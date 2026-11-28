@@ -38,6 +38,10 @@ lv-sds.workspace = true
 premium-discount-cpu-kernels.workspace = true
 premium-discount-quant.workspace = true
 premium-discount-eval.workspace = true
+# 장문 천공의 필수 문단: 키 조합 · 명령줄 옵션 · 표의 열/행 참조 (relay 의 기술 기호 판별 하나를 같이 쓴다)
+premium-discount-relay.workspace = true
+# 장문 천공의 필수 문단: 부정이 든 절 (짧은 부정 · 긴 부정 "-지 않-" · 금지 · "아니다")
+premium-discount-nms.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Memory"] }

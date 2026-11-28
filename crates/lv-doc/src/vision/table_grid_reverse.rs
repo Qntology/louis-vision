@@ -248,3 +248,103 @@ pub fn straight_borderless_grid(
     let (out, vx, vy) = inject_virtual_gridlines(&gray, min_row_bands)?;
     Some((out, vx, vy, deg))
 }
+
+/// One body cell of a table and the two header boxes that name it, so a scanned or canvas table gets the
+/// `[row × col × role]` address of a table cell (premium-discount-nms `TableCellContext`) without a document AST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxisHeaderCrops {
+    /// Body cell position (the header row and the header column are 0)
+    pub row: usize,
+    pub col: usize,
+    pub cell: Bbox,
+    /// The column header above it: the box of `(0, col)`
+    pub col_header: Bbox,
+    /// The row header to its left: the box of `(row, 0)`
+    pub row_header: Bbox,
+}
+
+/// Splits a `w × h` table at the column / row boundaries [`inject_virtual_gridlines`] restored (`valleys_x`,
+/// `valleys_y`: the 1px virtual gridline positions) and returns, for every body cell `(r ≥ 1, c ≥ 1)`, the crop pair
+/// { column header `(0, c)`, row header `(r, 0)` }. Boxes leave the gridline pixels out. A table with one column or
+/// one row has no body cell to name, so the result is empty.
+pub fn extract_visual_axis_headers(w: u32, h: u32, valleys_x: &[u32], valleys_y: &[u32]) -> Vec<AxisHeaderCrops> {
+    let spans = |size: u32, cuts: &[u32]| -> Vec<(u32, u32)> {
+        let mut cuts: Vec<u32> = cuts.iter().copied().filter(|&v| v > 0 && v + 1 < size).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out = Vec::with_capacity(cuts.len() + 1);
+        let mut start = 0;
+        for v in cuts {
+            if v > start {
+                out.push((start, v));
+            }
+            start = v + 1;
+        }
+        if size > start {
+            out.push((start, size));
+        }
+        out
+    };
+    let (cols, rows) = (spans(w, valleys_x), spans(h, valleys_y));
+    let bbox = |r: usize, c: usize| (cols[c].0, rows[r].0, cols[c].1, rows[r].1);
+    let mut out = Vec::with_capacity(rows.len().saturating_sub(1) * cols.len().saturating_sub(1));
+    for r in 1..rows.len() {
+        for c in 1..cols.len() {
+            out.push(AxisHeaderCrops {
+                row: r,
+                col: c,
+                cell: bbox(r, c),
+                col_header: bbox(0, c),
+                row_header: bbox(r, 0),
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3 rows × 4 columns of ink blocks on white, no rules
+    fn borderless_3x4() -> GrayImage {
+        let mut tbl = GrayImage::from_pixel(200, 110, Luma([252]));
+        for y_band in [12u32, 46, 80] {
+            for col in [15u32, 60, 105, 150] {
+                for y in y_band..y_band + 16 {
+                    for x in col..col + 24 {
+                        tbl.put_pixel(x, y, Luma([30]));
+                    }
+                }
+            }
+        }
+        tbl
+    }
+
+    #[test]
+    fn every_body_cell_gets_its_column_and_row_header_crops() {
+        let tbl = borderless_3x4();
+        let (_, vx, vy) = inject_virtual_gridlines(&tbl, 2).expect("borderless table detected");
+        assert_eq!((vx.len(), vy.len()), (3, 2), "{vx:?} {vy:?}");
+        let crops = extract_visual_axis_headers(tbl.width(), tbl.height(), &vx, &vy);
+        assert_eq!(crops.len(), 2 * 3, "body cells (rows 1..3) × (cols 1..4)");
+        let inside = |b: Bbox, x: u32, y: u32| b.0 <= x && x < b.2 && b.1 <= y && y < b.3;
+        for k in &crops {
+            // the header above shares the cell's columns, the header on the left its rows
+            assert_eq!((k.col_header.0, k.col_header.2), (k.cell.0, k.cell.2));
+            assert_eq!((k.row_header.1, k.row_header.3), (k.cell.1, k.cell.3));
+            assert_eq!((k.col_header.1, k.row_header.0), (0, 0), "headers sit in row 0 / column 0");
+            // the ink block of this row / column lies in the cell, its header blocks in the header boxes
+            let (bx, by) = ([15u32, 60, 105, 150][k.col], [12u32, 46, 80][k.row]);
+            assert!(inside(k.cell, bx + 12, by + 8), "{k:?}");
+            assert!(inside(k.col_header, bx + 12, 12 + 8) && inside(k.row_header, 15 + 12, by + 8), "{k:?}");
+            // no box takes a gridline pixel
+            for b in [k.cell, k.col_header, k.row_header] {
+                assert!(vx.iter().all(|&v| !(b.0..b.2).contains(&v)) && vy.iter().all(|&v| !(b.1..b.3).contains(&v)), "{b:?}");
+            }
+        }
+        // one column or one row: nothing to name
+        assert!(extract_visual_axis_headers(200, 110, &[], &vy).is_empty());
+        assert!(extract_visual_axis_headers(200, 110, &vx, &[]).is_empty());
+    }
+}

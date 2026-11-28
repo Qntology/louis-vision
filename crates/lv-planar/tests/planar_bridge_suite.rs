@@ -102,6 +102,8 @@ fn gate_p2_homography_doc_bridge_and_fail_closed_screen_zeroize() {
 
     #[cfg(feature = "screen")]
     {
+        // the privacy gate reads the full pass by default (a perforated read could clear a screen the full one redacts)
+        assert_eq!(PlanarScreenGuardCfg::default().screen.perforation, lv_screen::PerforationPolicy::Off);
         let epoch = AtomicU64::new(0);
         let res = inspect_and_guard_3d_screen(&mut rgb, &mut rect, &screen_patch, None, &epoch, 0, &PlanarScreenGuardCfg::default()).unwrap();
         match res {

@@ -30,6 +30,9 @@ pub const SAMPLES_PER_TOKEN: usize = 640;
 /// Conformer 인과 문맥(어텐션 12 + LightConv 4 = 16토큰, 640ms) 왼쪽 헤일로 폭
 pub const HALO_LEFT_TOKENS: usize = 16;
 
+/// 순환 프리롤 길이: 왼쪽 헤일로 16토큰 × 640 샘플 = 10,240 샘플 (640 ms)
+pub const PREROLL_RING_SAMPLES: usize = HALO_LEFT_TOKENS * SAMPLES_PER_TOKEN;
+
 const FRAME_LENGTH: usize = 320; // 20ms
 const HOP_LENGTH: usize = 160; // 10ms
 const FFT_LENGTH: usize = 512;
@@ -49,6 +52,89 @@ const CONV_KERNEL: usize = 5;
 const CONTEXT_LEFT: usize = 12;
 /// 상대 위치 임베딩 길이 (거리 0..=12)
 const POS_LEN: usize = CONTEXT_LEFT + 1;
+// 헤일로는 인과 문맥 전체를 덮는다: LightConv (커널 5 → 왼쪽 4) + 어텐션 왼쪽 12 = 16토큰
+const _: () = assert!(HALO_LEFT_TOKENS >= (CONV_KERNEL - 1) + CONTEXT_LEFT);
+
+/// 발화 시작 직전 640 ms 를 늘 들고 있는 순환 버퍼 (끊어 말하는 사용자의 첫 자음 · Conformer 인과 문맥을 지킨다).
+/// 마이크 프레임을 [`AudioPrerollRing::push_pcm_guarded`] 로 계속 넣고, VAD 가 유성 시작을 알리면
+/// [`AudioPrerollRing::halo_prefix`] 를 발화 앞에 붙인다.
+/// * 개인 화면 세대(`privacy_epoch`)가 바뀌거나 잠김(`locked`)이면 들고 있던 소리를 먼저 0 으로 지운다. 잠긴 동안 들어온
+///   소리는 담지 않는다
+/// * 버리거나 지울 때 메모리를 0 으로 덮는다 (`ZeroizeOnDrop`). `Debug` 는 소리 값을 찍지 않는다. 복제는 없다
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct AudioPrerollRing {
+    buf: Box<[f32]>,
+    write_pos: usize,
+    filled: usize,
+    last_epoch: u64,
+}
+
+impl AudioPrerollRing {
+    pub fn new(initial_epoch: u64) -> Self {
+        AudioPrerollRing {
+            buf: vec![0.0; PREROLL_RING_SAMPLES].into_boxed_slice(),
+            write_pos: 0,
+            filled: 0,
+            last_epoch: initial_epoch,
+        }
+    }
+
+    /// 16 kHz 모노 프레임을 담는다. 세대가 바뀌었거나 잠겼으면 먼저 지우고, 잠겼으면 담지 않는다
+    pub fn push_pcm_guarded(&mut self, samples: &[f32], current_epoch: u64, locked: bool) {
+        if current_epoch != self.last_epoch || locked {
+            self.purge_privacy_residue(current_epoch);
+            if locked {
+                return;
+            }
+        }
+        // 링보다 긴 프레임은 마지막 640 ms 만 남는다
+        let tail = &samples[samples.len().saturating_sub(PREROLL_RING_SAMPLES)..];
+        for &s in tail {
+            self.buf[self.write_pos] = s;
+            self.write_pos = (self.write_pos + 1) % PREROLL_RING_SAMPLES;
+        }
+        self.filled = (self.filled + tail.len()).min(PREROLL_RING_SAMPLES);
+    }
+
+    /// 마지막 640 ms 이하를 시간 순서대로 (복사본도 버릴 때 0 으로 덮인다). 링은 계속 돈다
+    #[doc(alias = "drain_halo_prefix")]
+    pub fn halo_prefix(&self) -> zeroize::Zeroizing<Vec<f32>> {
+        let mut out = Vec::with_capacity(self.filled);
+        if self.filled < PREROLL_RING_SAMPLES {
+            out.extend_from_slice(&self.buf[..self.filled]);
+        } else {
+            out.extend_from_slice(&self.buf[self.write_pos..]);
+            out.extend_from_slice(&self.buf[..self.write_pos]);
+        }
+        zeroize::Zeroizing::new(out)
+    }
+
+    /// 들고 있던 소리를 0 으로 지우고 새 세대에서 다시 시작한다
+    pub fn purge_privacy_residue(&mut self, new_epoch: u64) {
+        zeroize::Zeroize::zeroize(&mut *self.buf);
+        self.write_pos = 0;
+        self.filled = 0;
+        self.last_epoch = new_epoch;
+    }
+
+    /// 담겨 있는 샘플 수 (최대 [`PREROLL_RING_SAMPLES`])
+    pub fn len(&self) -> usize {
+        self.filled
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.filled == 0
+    }
+}
+
+impl std::fmt::Debug for AudioPrerollRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudioPrerollRing")
+            .field("filled", &self.filled)
+            .field("last_epoch", &self.last_epoch)
+            .finish_non_exhaustive()
+    }
+}
 const LOGIT_CAP: f32 = 50.0;
 const PROJ_DIM: usize = 1536;
 const RESIDUAL_WEIGHT: f64 = 0.5;
@@ -927,5 +1013,40 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].eval_start_token, 30 - HALO_LEFT_TOKENS);
         assert_eq!(merged[0].eval_end_token, 56);
+    }
+
+    #[test]
+    fn the_preroll_ring_keeps_the_last_640_ms_in_order_and_forgets_on_a_new_privacy_epoch() {
+        assert_eq!(PREROLL_RING_SAMPLES, 10_240);
+        let mut ring = AudioPrerollRing::new(1);
+        // fewer samples than the ring: all of them
+        let ramp: Vec<f32> = (0..1000).map(|i| i as f32 + 1.0).collect();
+        ring.push_pcm_guarded(&ramp, 1, false);
+        assert_eq!(*ring.halo_prefix(), ramp);
+        // more than the ring, 20 ms at a time: the last 10,240 in time order
+        let later: Vec<u32> = (1000..25_000).collect();
+        for chunk in later.chunks(320) {
+            let frame: Vec<f32> = chunk.iter().map(|&i| i as f32 + 1.0).collect();
+            ring.push_pcm_guarded(&frame, 1, false);
+        }
+        let halo = ring.halo_prefix();
+        assert_eq!(halo.len(), PREROLL_RING_SAMPLES);
+        assert!(halo.iter().copied().eq((25_000 - 10_240..25_000).map(|i| i as f32 + 1.0)));
+        // one frame longer than the ring
+        let long: Vec<f32> = (0..30_000).map(|i| -(i as f32) - 1.0).collect();
+        ring.push_pcm_guarded(&long, 1, false);
+        assert!(ring.halo_prefix().iter().copied().eq(long[30_000 - 10_240..].iter().copied()));
+        // the privacy epoch moves: no sample of the old sound is left, not even in the buffer
+        ring.push_pcm_guarded(&[], 2, false);
+        assert!(ring.is_empty() && ring.buf.iter().all(|&s| s == 0.0));
+        assert_eq!(ring.buf.len(), PREROLL_RING_SAMPLES);
+        // while locked nothing is kept; after the lock it fills again
+        ring.push_pcm_guarded(&ramp, 2, true);
+        assert!(ring.is_empty() && ring.buf.iter().all(|&s| s == 0.0));
+        ring.push_pcm_guarded(&ramp[..10], 2, false);
+        assert_eq!(ring.len(), 10);
+        // the log never shows the sound
+        let shown = format!("{ring:?}");
+        assert!(shown.contains("filled: 10") && !shown.contains("1.0"), "{shown}");
     }
 }

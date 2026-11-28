@@ -253,6 +253,47 @@ impl Drop for NaFlexInput {
     }
 }
 
+/// 가린 자리를 얼마나 넓히나
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarginPolicy {
+    /// 알림 토스트 · 떠 있는 창: 화면의 2 % (창 밖으로 번지는 그림자)와 "커널 지지 폭 × 축소 배율 + 4 px" 가운데 큰 만큼
+    FloatingShadow,
+    /// 터미널 비밀 한 줄 · 표의 민감한 칸: 그림자 없이 "커널 지지 폭 × 축소 배율 + 2 px" 만 (위아래 행 · 옆 칸을 지우지 않는다)
+    InlineFlat,
+}
+
+/// [`redact_rgb_for_naflex`] 에 자리마다 여백 규칙을 고르게 한 것. 규칙만 다르고 하는 일(패치 경계에 맞춰 0 으로 칠하고 그 칸을
+/// 돌려준다)은 같다. 어느 규칙이든 넓힌 거리가 리샘플 커널이 닿는 거리보다 길어 가리지 않은 칸에 원래 픽셀이 닿지 않는다
+pub fn redact_rgb_for_naflex_with_policy(
+    rgb: &mut [u8],
+    w: usize,
+    h: usize,
+    zones: &[((f32, f32, f32, f32), MarginPolicy)],
+    max_patches: usize,
+    pre: &Preprocess,
+) -> Vec<u32> {
+    let (th, tw) = image_size_for_max_patches(h, w, PATCH, max_patches);
+    let gw = tw / PATCH;
+    let mut masked = vec![false; (th / PATCH) * gw];
+    for &((zx, zy, zw, zh), policy) in zones {
+        let (Some((c0, c1)), Some((r0, r1))) = (
+            masked_cells(zx, zw, w, tw, pre.resample, policy),
+            masked_cells(zy, zh, h, th, pre.resample, policy),
+        ) else {
+            continue;
+        };
+        let (x0, x1) = (cell_start(c0, w, tw), cell_end(c1, w, tw));
+        for y in cell_start(r0, h, th)..cell_end(r1, h, th) {
+            rgb[(y * w + x0) * 3..(y * w + x1) * 3].fill(0);
+        }
+        for r in r0..r1 {
+            masked[r * gw + c0..r * gw + c1].fill(true);
+        }
+    }
+    (0..masked.len() as u32).filter(|&i| masked[i as usize]).collect()
+}
+
 /// 알림 토스트처럼 화면 일부만 가린다 (개인 화면 판정의 `PartialRedaction` 자리들). `zones` 는 0..1 정규화 `(x, y, w, h)`.
 ///
 /// 각 자리를 화면의 2 % 와 "리샘플 커널 지지 폭 × 축소 배율 + 4픽셀" 가운데 큰 만큼 넓힌 뒤, 출력 16 × 16 패치 경계에
@@ -270,26 +311,12 @@ pub fn redact_rgb_for_naflex(
     max_patches: usize,
     pre: &Preprocess,
 ) -> Vec<u32> {
-    let (th, tw) = image_size_for_max_patches(h, w, PATCH, max_patches);
-    let gw = tw / PATCH;
-    let mut masked = vec![false; (th / PATCH) * gw];
-    for &(zx, zy, zw, zh) in zones {
-        let (Some((c0, c1)), Some((r0, r1))) = (masked_cells(zx, zw, w, tw, pre.resample), masked_cells(zy, zh, h, th, pre.resample)) else {
-            continue;
-        };
-        let (x0, x1) = (cell_start(c0, w, tw), cell_end(c1, w, tw));
-        for y in cell_start(r0, h, th)..cell_end(r1, h, th) {
-            rgb[(y * w + x0) * 3..(y * w + x1) * 3].fill(0);
-        }
-        for r in r0..r1 {
-            masked[r * gw + c0..r * gw + c1].fill(true);
-        }
-    }
-    (0..masked.len() as u32).filter(|&i| masked[i as usize]).collect()
+    let zones: Vec<((f32, f32, f32, f32), MarginPolicy)> = zones.iter().map(|&z| (z, MarginPolicy::FloatingShadow)).collect();
+    redact_rgb_for_naflex_with_policy(rgb, w, h, &zones, max_patches, pre)
 }
 
 /// 한 축에서 정규화 시작 · 길이의 자리를 넓혀 덮는 패치 칸 범위 `[first, last)`. 빈 자리 · 화면 밖이면 `None`
-fn masked_cells(start: f32, len: f32, size: usize, out: usize, resample: Resample) -> Option<(usize, usize)> {
+fn masked_cells(start: f32, len: f32, size: usize, out: usize, resample: Resample, policy: MarginPolicy) -> Option<(usize, usize)> {
     if !(start.is_finite() && len.is_finite() && len > 0.0) || size == 0 || out < PATCH {
         return None;
     }
@@ -299,7 +326,11 @@ fn masked_cells(start: f32, len: f32, size: usize, out: usize, resample: Resampl
         return None;
     }
     let scale = size as f64 / out as f64;
-    let margin = (0.02 * size as f64).ceil().max((resample.base_support() * scale.max(1.0)).ceil() + 4.0);
+    let kernel = (resample.base_support() * scale.max(1.0)).ceil();
+    let margin = match policy {
+        MarginPolicy::FloatingShadow => (0.02 * size as f64).ceil().max(kernel + 4.0),
+        MarginPolicy::InlineFlat => kernel + 2.0,
+    };
     let (lo, hi) = ((a - margin).max(0.0), (b + margin).min(size as f64));
     let cell = PATCH as f64 * scale;
     let first = (lo / cell).floor() as usize;
@@ -501,6 +532,56 @@ mod tests {
             assert_eq!(a.patch(c), b.patch(c), "칠하기 전, 가리지 않은 칸 {c}");
         }
         assert_eq!(a2.patches, b2.patches, "칠한 뒤에는 토스트의 흔적이 없다 (번짐 0.0)");
+    }
+
+    /// 그림자 없는 비밀 한 줄 (터미널 `.env` 줄 같은 것): `rect` 안에만 글자 줄무늬
+    fn with_line(a: &[u8], w: usize, rect: (usize, usize, usize, usize)) -> Vec<u8> {
+        let mut b = a.to_vec();
+        let (x0, y0, x1, y1) = rect;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * w + x) * 3;
+                b[i..i + 3].fill(if (x / 3) % 2 == 0 { 15 } else { 240 });
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn an_inline_secret_line_is_masked_without_its_neighbouring_rows_and_never_bleeds() {
+        let (w, h, budget, pre) = (1920, 1080, 256, Preprocess::RAON_VE);
+        // 21 × 12 칸, 칸 높이 90 px: 줄의 아래 끝(612)이 6 | 7 행 경계(630) 18 px 위에 있다. 그림자 여백(22 px)은
+        // 7 행까지 닿고, 인라인 여백(바이큐빅 지지 12 px + 2 = 14 px)은 닿지 않는다
+        let line = (200, 590, 1700, 612);
+        let a = boss_screen(w, h);
+        let b = with_line(&a, w, line);
+        let zone = (line.0 as f32 / w as f32, line.1 as f32 / h as f32, (line.2 - line.0) as f32 / w as f32, (line.3 - line.1) as f32 / h as f32);
+        let mask = |img: &[u8], policy: MarginPolicy| {
+            let mut out = img.to_vec();
+            let cells = redact_rgb_for_naflex_with_policy(&mut out, w, h, &[(zone, policy)], budget, &pre);
+            (cells, out)
+        };
+        let (inline, a_inline) = mask(&a, MarginPolicy::InlineFlat);
+        let (_, b_inline) = mask(&b, MarginPolicy::InlineFlat);
+        let (shadow, _) = mask(&a, MarginPolicy::FloatingShadow);
+        // the old rule is the floating one, bit for bit
+        let mut old = a.clone();
+        assert_eq!(redact_rgb_for_naflex(&mut old, w, h, &[zone], budget, &pre), shadow);
+        // the inline rule hides fewer cells (no shadow allowance) and every one of them is also in the shadow mask
+        assert!(inline.iter().all(|c| shadow.binary_search(c).is_ok()));
+        assert!(inline.len() < shadow.len(), "inline {} vs shadow {}", inline.len(), shadow.len());
+        let grid = patchify_frame_with(&a, w, h, budget, &pre);
+        let rows: std::collections::BTreeSet<u32> = inline.iter().map(|c| c / grid.grid_w as u32).collect();
+        let shadow_rows: std::collections::BTreeSet<u32> = shadow.iter().map(|c| c / grid.grid_w as u32).collect();
+        assert!(rows.len() < shadow_rows.len(), "the rows above / below stay: {rows:?} vs {shadow_rows:?}");
+        // no bleed: outside the inline mask the line changes nothing, and after painting nothing at all
+        let grids = [
+            patchify_frame_with(&a, w, h, budget, &pre),
+            patchify_frame_with(&b, w, h, budget, &pre),
+            patchify_frame_with(&a_inline, w, h, budget, &pre),
+            patchify_frame_with(&b_inline, w, h, budget, &pre),
+        ];
+        assert_no_bleed(&inline, &grids);
     }
 
     #[test]

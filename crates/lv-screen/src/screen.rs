@@ -8,7 +8,8 @@
 //! 가린 칸(알림 토스트)을 인코더에 넣지 않는다.
 
 use crate::bank::{AnchorBank, VisionKind, VisionScore};
-use crate::perforate::{cells_to_open, fill_holes, first_cells, seeds, PerfReport, PerforatedCfg};
+use crate::perforate::{cells_to_open, fill_holes, first_cells, seeds, ExpandCfg, PerfReport, PerforatedCfg};
+use lv_sds::perforate::{initial_cells_2d_seeded, BudgetDecision, ExpansionBudgetGuard, PerforatePattern};
 use lv_core::siglip2::tower::{EpochWatch, SparsePass, VisionAbort, VisionTower};
 use anyhow::{bail, Result};
 use lv_core::siglip2::PatchGrid;
@@ -18,8 +19,8 @@ use std::sync::atomic::AtomicU64;
 pub struct ScreenConfig {
     /// NaFlex budget of the screen grid.
     pub max_patches: usize,
-    /// `None`: the full pass.
-    pub perforation: Option<PerforatedCfg>,
+    /// How the grid goes through the encoder ([`PerforationPolicy`]; `Off` is the full pass)
+    pub perforation: PerforationPolicy,
     /// Labels whose heat seeds the minesweeper opening (the best domains of the first pass).
     pub seed_labels: usize,
 }
@@ -28,8 +29,98 @@ impl Default for ScreenConfig {
     fn default() -> Self {
         ScreenConfig {
             max_patches: 256,
-            perforation: None,
+            perforation: PerforationPolicy::Off,
             seed_labels: 3,
+        }
+    }
+}
+
+/// How the screen grid goes through the encoder
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PerforationPolicy {
+    /// The full pass (what `perforation: None` was)
+    #[default]
+    Off,
+    /// On a CPU tower: a checkerboard first pass (half the cells) united with the [`PassGuard`]'s forced cells, then at most
+    /// one budgeted opening round ([`ExpansionBudgetGuard`]: radius 1, ≤ 20 % more, ≤ 65 % in all); when the first pass
+    /// alone would open more than 65 % of the grid, one full pass instead. On a GPU the full pass (no saving worth the shift).
+    /// Not the fovea pattern: its dense core opens 70 – 77 % of a screen grid (16 × 9, 21 × 12) before any seed, so every
+    /// Auto pass would fall back to the full pass and save nothing; small edge targets are kept by the forced cells instead.
+    Auto,
+    /// A fixed perforated pass (what `perforation: Some(cfg)` was)
+    Forced(PerforatedCfg),
+}
+
+impl From<Option<PerforatedCfg>> for PerforationPolicy {
+    fn from(cfg: Option<PerforatedCfg>) -> PerforationPolicy {
+        cfg.map_or(PerforationPolicy::Off, PerforationPolicy::Forced)
+    }
+}
+
+/// Wire form: `"off"` · `"auto"` · `{"forced": {...}}`; a config written as `Option<PerforatedCfg>` (`null` or the bare
+/// config object) still reads as `Off` / `Forced`.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum PolicyRepr {
+    Null(()),
+    Name(String),
+    Forced { forced: PerforatedCfg },
+    Legacy(PerforatedCfg),
+}
+
+impl<'de> serde::Deserialize<'de> for PerforationPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match PolicyRepr::deserialize(d)? {
+            PolicyRepr::Null(()) => PerforationPolicy::Off,
+            PolicyRepr::Name(n) => match n.as_str() {
+                "off" => PerforationPolicy::Off,
+                "auto" => PerforationPolicy::Auto,
+                other => return Err(serde::de::Error::custom(format!("unknown perforation policy {other:?} (off, auto, {{\"forced\": …}})"))),
+            },
+            PolicyRepr::Forced { forced } | PolicyRepr::Legacy(forced) => PerforationPolicy::Forced(forced),
+        })
+    }
+}
+
+impl serde::Serialize for PerforationPolicy {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            PerforationPolicy::Off => s.serialize_str("off"),
+            PerforationPolicy::Auto => s.serialize_str("auto"),
+            PerforationPolicy::Forced(cfg) => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry("forced", cfg)?;
+                m.end()
+            }
+        }
+    }
+}
+
+/// The schedule a policy picks on a device
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Schedule {
+    Full,
+    Fixed(PerforatedCfg),
+    Budgeted,
+}
+
+impl PerforationPolicy {
+    fn schedule(self, cpu: bool) -> Schedule {
+        match self {
+            PerforationPolicy::Off => Schedule::Full,
+            PerforationPolicy::Forced(cfg) => Schedule::Fixed(cfg),
+            PerforationPolicy::Auto if cpu => Schedule::Budgeted,
+            PerforationPolicy::Auto => Schedule::Full,
+        }
+    }
+
+    /// A short name for logs and the SDS scope (`off`, `auto`, the forced config's tag)
+    pub fn tag(&self) -> String {
+        match self {
+            PerforationPolicy::Off => "off".into(),
+            PerforationPolicy::Auto => "auto".into(),
+            PerforationPolicy::Forced(cfg) => cfg.tag(),
         }
     }
 }
@@ -56,9 +147,24 @@ pub struct PassGuard<'a> {
     /// 인코더에 넣지 않을 칸 (`naflex::redact_rgb_for_naflex` 가 가린 알림 토스트 칸). 확장이 열지 않고 시선 봉우리도
     /// 서지 않는다. 비어 있지 않으면 전체 패스도 그 칸을 뺀 희소 패스가 된다
     pub masked: &'a [u32],
+    /// 고스트 코스의 다음 체크포인트 자리 칸: [`PerforationPolicy::Auto`] 의 첫 패스가 늘 연다 (화면 가장자리의 작은 아이콘 ·
+    /// 프롬프트가 구멍에 빠지지 않게)
+    pub ghost_spatial_priors: &'a [u32],
+    /// 이벤트 카메라(LogLumSensor · 차분 셰이더)가 잡은 변화 칸: Auto 의 첫 패스가 늘 연다
+    pub event_roi_cells: &'a [u32],
+    /// 직전 프레임에서 본 개인 화면(`VisionKind::Privacy`) 최고점 칸: Auto 의 첫 패스가 늘 연다
+    pub last_privacy_peak: Option<u32>,
 }
 
 impl PassGuard<'_> {
+    /// Auto 첫 패스가 늘 여는 칸 (고스트 자리 ∪ 변화 칸 ∪ 직전 개인 화면 봉우리)
+    fn priority_cells(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.ghost_spatial_priors.iter().chain(self.event_roi_cells).copied().chain(self.last_privacy_peak).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     fn check(&self) -> Result<()> {
         match &self.epoch {
             Some(w) => Ok(w.check()?),
@@ -144,7 +250,7 @@ fn label_heats(tower: &VisionTower, pass: &SparsePass, bank: &AnchorBank, labels
 
 /// The pass over `grid` that `cfg` asks for: full, or perforated with the minesweeper opening.
 pub fn encode_pass(tower: &VisionTower, cfg: &ScreenConfig, grid: &PatchGrid, bank: &AnchorBank) -> Result<(SparsePass, PerfReport)> {
-    encode_gated(tower, cfg, grid, bank, &[], &mut || Ok(()))
+    encode_gated(tower, cfg, grid, bank, &[], &[], &mut || Ok(()))
 }
 
 /// [`encode_pass`] with a [`PassGuard`]. 개인 화면 세대가 바뀌면 `Err` 다 ([`VisionAbort::of`] 가 알아본다).
@@ -155,16 +261,18 @@ pub fn encode_pass_guarded(
     bank: &AnchorBank,
     guard: &PassGuard<'_>,
 ) -> Result<(SparsePass, PerfReport)> {
-    encode_gated(tower, cfg, grid, bank, guard.masked, &mut || guard.check())
+    encode_gated(tower, cfg, grid, bank, guard.masked, &guard.priority_cells(), &mut || guard.check())
 }
 
 /// 블록 · 확장 라운드에 들어가기 전마다 `gate` 를 부르고, `masked` 칸은 인코더에 넣지 않는 [`encode_pass`].
+/// `priority` 는 Auto 첫 패스가 늘 여는 칸이다 ([`PassGuard::priority_cells`]).
 fn encode_gated(
     tower: &VisionTower,
     cfg: &ScreenConfig,
     grid: &PatchGrid,
     bank: &AnchorBank,
     masked: &[u32],
+    priority: &[u32],
     gate: &mut dyn FnMut() -> Result<()>,
 ) -> Result<(SparsePass, PerfReport)> {
     let n = grid.cells();
@@ -176,7 +284,12 @@ fn encode_gated(
         }
     }
     let keep = |cells: Vec<u32>| -> Vec<u32> { cells.into_iter().filter(|&c| !hidden[c as usize]).collect() };
-    let Some(perf) = cfg.perforation else {
+    let perf = match cfg.perforation.schedule(tower.device().is_cpu()) {
+        Schedule::Full => None,
+        Schedule::Fixed(p) => Some(p),
+        Schedule::Budgeted => return encode_budgeted(tower, cfg, grid, bank, masked, priority, &keep, gate),
+    };
+    let Some(perf) = perf else {
         let cells = keep((0..n as u32).collect());
         if cells.is_empty() {
             bail!("every cell of the {}x{} grid is masked", grid.grid_h, grid.grid_w);
@@ -228,9 +341,92 @@ fn encode_gated(
     Ok((pass, rep))
 }
 
+/// [`PerforationPolicy::Auto`] on a CPU tower (see there): one sparse first pass and at most one budgeted opening round,
+/// or one full pass when the first pass alone would exceed the budget.
+#[allow(clippy::too_many_arguments)]
+fn encode_budgeted(
+    tower: &VisionTower,
+    cfg: &ScreenConfig,
+    grid: &PatchGrid,
+    bank: &AnchorBank,
+    masked: &[u32],
+    priority: &[u32],
+    keep: &dyn Fn(Vec<u32>) -> Vec<u32>,
+    gate: &mut dyn FnMut() -> Result<()>,
+) -> Result<(SparsePass, PerfReport)> {
+    let n = grid.cells();
+    let (cols, rows) = (grid.grid_w, grid.grid_h);
+    let excluded: Vec<usize> = masked.iter().map(|&c| c as usize).collect();
+    let forced: Vec<usize> = priority.iter().map(|&c| c as usize).collect();
+    // half the grid: room for the forced cells and one budgeted round under the 65 % cap
+    let pattern = PerforatePattern::Checker;
+    let plain = initial_cells_2d_seeded(rows, cols, pattern, &excluded, &[]);
+    let first: Vec<u32> = initial_cells_2d_seeded(rows, cols, pattern, &excluded, &forced).into_iter().map(|c| c as u32).collect();
+    if first.is_empty() {
+        bail!("every first-pass cell of the {}x{} grid is masked", grid.grid_h, grid.grid_w);
+    }
+    let budget = ExpansionBudgetGuard::default();
+    let mut rep = PerfReport {
+        cells: n,
+        priority_seeds: first.len() - plain.len(),
+        ..PerfReport::default()
+    };
+    if budget.initial_over_budget(n, first.len()) {
+        // a sparse schedule would cost more than one contiguous pass
+        let cells = keep((0..n as u32).collect());
+        let pass = tower.forward_sparse_gated(grid, &cells, gate)?;
+        rep.first = cells.len();
+        rep.tokens_run = cells.len();
+        rep.budget_fallback_full = true;
+        return Ok((pass, rep));
+    }
+    let mut pass = tower.forward_sparse_gated(grid, &first, gate)?;
+    rep.first = first.len();
+    rep.tokens_run = first.len();
+    if bank.is_empty() {
+        return Ok((pass, rep));
+    }
+    let (pooled, dense) = tower.pooled_and_dense(&pass)?;
+    let labels = seed_labels(bank, &bank.score(&pooled), cfg.seed_labels);
+    let heats = heats_from_dense(&pass.cells, &dense, bank, &labels, n);
+    let x = ExpandCfg { radius: 1, rounds: 1, ..ExpandCfg::default() };
+    let primary: Vec<usize> = seeds(&heats, cols as u32, rows as u32, &x).into_iter().map(|c| c as usize).collect();
+    // seed slot 0: the privacy domain's hottest evaluated cell, ahead of every scene peak
+    let privacy: Vec<usize> = labels
+        .iter()
+        .position(|&l| bank.domains[l].kind == VisionKind::Privacy)
+        .and_then(|k| {
+            heats[k]
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| h.is_finite())
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(c, _)| c)
+        })
+        .into_iter()
+        .collect();
+    rep.seeds = primary.len() + privacy.len();
+    let open: Vec<usize> = pass.cells.iter().map(|&c| c as usize).collect();
+    gate()?;
+    match budget.plan_2d(rows, cols, &open, &primary, &privacy, &excluded, 0) {
+        BudgetDecision::Expand(add) => {
+            let add = keep(add.into_iter().map(|c| c as u32).collect());
+            if !add.is_empty() {
+                let more = tower.extend_sparse_gated(grid, &pass, &add, gate)?;
+                pass = tower.merge_sparse(&pass, &more)?;
+                rep.opened += add.len();
+                rep.tokens_run += add.len();
+            }
+        }
+        BudgetDecision::FallbackFull => rep.budget_fallback_full = true,
+        BudgetDecision::StopConservative => {}
+    }
+    Ok((pass, rep))
+}
+
 /// Encodes, scores and locates.
 pub fn read_pass(tower: &VisionTower, cfg: &ScreenConfig, grid: &PatchGrid, bank: &AnchorBank) -> Result<ScreenReading> {
-    read_gated(tower, cfg, grid, bank, &[], &mut || Ok(()))
+    read_gated(tower, cfg, grid, bank, &[], &[], &mut || Ok(()))
 }
 
 /// [`read_pass`] with a [`PassGuard`]. 개인 화면 세대가 바뀌면(블록 경계에서 멈췄거나, 다 읽고 보니 바뀌었으면)
@@ -242,7 +438,7 @@ pub fn read_pass_guarded(
     bank: &AnchorBank,
     guard: &PassGuard<'_>,
 ) -> Result<Option<ScreenReading>> {
-    let result = read_gated(tower, cfg, grid, bank, guard.masked, &mut || guard.check());
+    let result = read_gated(tower, cfg, grid, bank, guard.masked, &guard.priority_cells(), &mut || guard.check());
     settle(result, guard.is_current(), grid)
 }
 
@@ -259,7 +455,7 @@ pub fn read_pass_cancellable(
 ) -> Result<Option<ScreenReading>> {
     let guard = PassGuard {
         epoch: Some(EpochWatch::new(privacy_epoch, captured_epoch)),
-        masked: &[],
+        ..PassGuard::default()
     };
     read_pass_guarded(tower, cfg, grid, bank, &guard)
 }
@@ -287,10 +483,11 @@ fn read_gated(
     grid: &PatchGrid,
     bank: &AnchorBank,
     masked: &[u32],
+    priority: &[u32],
     gate: &mut dyn FnMut() -> Result<()>,
 ) -> Result<ScreenReading> {
     let t0 = std::time::Instant::now();
-    let (pass, report) = encode_gated(tower, cfg, grid, bank, masked, gate)?;
+    let (pass, report) = encode_gated(tower, cfg, grid, bank, masked, priority, gate)?;
     gate()?;
     let (pooled, dense_opt) = if bank.is_empty() {
         (tower.pooled(&pass)?, None)
@@ -404,7 +601,7 @@ mod tests {
     fn perforated() -> ScreenConfig {
         ScreenConfig {
             max_patches: 256,
-            perforation: Some(PerforatedCfg {
+            perforation: PerforationPolicy::Forced(PerforatedCfg {
                 pattern: PerfPattern::Checker,
                 expand: Some(ExpandCfg::default()),
             }),
@@ -473,7 +670,7 @@ mod tests {
         // 1차 패스 블록 2 에 들어가기 직전 개인 화면 잠금이 세대를 1 → 2 로 올린다: 그 경계에서 바로 멈춘다
         let watch = EpochWatch::capture(&epoch);
         let mut calls = 0;
-        let r = encode_gated(&t, &cfg, &g, &b, &[], &mut || {
+        let r = encode_gated(&t, &cfg, &g, &b, &[], &[], &mut || {
             calls += 1;
             if calls == 3 {
                 epoch.fetch_add(1, Ordering::AcqRel);
@@ -501,6 +698,7 @@ mod tests {
         let guard = PassGuard {
             epoch: Some(EpochWatch::new(&epoch, 2)),
             masked: &all,
+            ..PassGuard::default()
         };
         assert!(read_pass_guarded(&t, &ScreenConfig::default(), &mut empty, &b, &guard).is_err());
         assert_eq!(empty.cells(), COLS * ROWS);
@@ -515,6 +713,7 @@ mod tests {
         let guard = PassGuard {
             epoch: None,
             masked: &masked,
+            ..PassGuard::default()
         };
         for cfg in [ScreenConfig::default(), perforated()] {
             let mut g = screen();
@@ -532,5 +731,80 @@ mod tests {
         // 가린 칸이 없으면 전체 패스는 예전처럼 모든 칸이다
         let (full, rep) = encode_pass_guarded(&t, &ScreenConfig::default(), &screen(), &b, &PassGuard::default()).unwrap();
         assert_eq!((full.cells.len(), rep.first), (COLS * ROWS, COLS * ROWS));
+    }
+
+    fn auto() -> ScreenConfig {
+        ScreenConfig {
+            perforation: PerforationPolicy::Auto,
+            ..ScreenConfig::default()
+        }
+    }
+
+    #[test]
+    fn auto_opens_every_forced_border_cell_in_the_first_pass() {
+        let t = toy::tower(D, 2);
+        let b = bank(VisionKind::Privacy);
+        // a small icon near the top-right edge and a prompt near the bottom-left one, each in a hole of the checkerboard
+        // first pass: the hole nearest each corner
+        let plain = initial_cells_2d_seeded(ROWS, COLS, PerforatePattern::Checker, &[], &[]);
+        let tr = (0..COLS).rev().find(|c| !plain.contains(c)).unwrap() as u32;
+        let bl = (0..COLS).map(|c| (ROWS - 1) * COLS + c).find(|c| !plain.contains(c)).unwrap() as u32;
+        assert!(tr as usize >= COLS - 2 && bl as usize <= (ROWS - 1) * COLS + 1, "next to the corners: {tr} {bl}");
+        let priors = [tr];
+        let roi = [bl];
+        let guard = PassGuard {
+            ghost_spatial_priors: &priors,
+            event_roi_cells: &roi,
+            ..PassGuard::default()
+        };
+        // the fovea pattern (dense core) would have sent every Auto pass to the full pass: 102 / 144 cells before any seed
+        let fovea = initial_cells_2d_seeded(ROWS, COLS, PerforatePattern::Fovea { border_ring: 2 }, &[], &[]);
+        assert!(ExpansionBudgetGuard::default().initial_over_budget(COLS * ROWS, fovea.len()), "{}", fovea.len());
+        let (pass, rep) = encode_pass_guarded(&t, &auto(), &screen(), &b, &guard).unwrap();
+        assert!(pass.cells.contains(&tr) && pass.cells.contains(&bl), "forced cells open: 100 %");
+        assert_eq!(rep.priority_seeds, 2);
+        assert!(!rep.budget_fallback_full);
+        assert!(rep.tokens_run < COLS * ROWS, "still a perforated pass: {rep:?}");
+        assert!(rep.opened * 5 <= COLS * ROWS, "one budgeted round opens at most 20 %: {rep:?}");
+    }
+
+    #[test]
+    fn auto_runs_one_full_pass_when_the_seeded_first_pass_is_over_budget() {
+        let t = toy::tower(D, 2);
+        let b = bank(VisionKind::Privacy);
+        // forcing every border cell pushes the first pass far beyond 65 %
+        let border: Vec<u32> = (0..(COLS * ROWS) as u32)
+            .filter(|&c| {
+                let (x, y) = (c as usize % COLS, c as usize / COLS);
+                x < 2 || y < 2 || x + 2 >= COLS || y + 2 >= ROWS
+            })
+            .collect();
+        let guard = PassGuard {
+            ghost_spatial_priors: &border,
+            ..PassGuard::default()
+        };
+        let (pass, rep) = encode_pass_guarded(&t, &auto(), &screen(), &b, &guard).unwrap();
+        assert!(rep.budget_fallback_full, "{rep:?}");
+        assert_eq!((pass.cells.len(), rep.tokens_run, rep.opened), (COLS * ROWS, COLS * ROWS, 0), "one pass, no second one");
+        // the full pass equals the Off policy's
+        let (off, _) = encode_pass(&t, &ScreenConfig::default(), &screen(), &b).unwrap();
+        assert_eq!(pass.cells, off.cells);
+    }
+
+    #[test]
+    fn perforation_policy_reads_old_configs_and_picks_the_full_pass_on_a_gpu() {
+        let forced = PerforatedCfg { pattern: PerfPattern::Fovea, expand: Some(ExpandCfg::default()) };
+        assert_eq!(serde_json::from_str::<PerforationPolicy>("null").unwrap(), PerforationPolicy::Off);
+        assert_eq!(serde_json::from_str::<PerforationPolicy>(&serde_json::to_string(&forced).unwrap()).unwrap(), PerforationPolicy::Forced(forced));
+        for p in [PerforationPolicy::Off, PerforationPolicy::Auto, PerforationPolicy::Forced(forced)] {
+            assert_eq!(serde_json::from_str::<PerforationPolicy>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        }
+        assert!(serde_json::from_str::<PerforationPolicy>("\"sometimes\"").is_err());
+        assert_eq!(PerforationPolicy::from(None), PerforationPolicy::Off);
+        assert_eq!(PerforationPolicy::from(Some(forced)), PerforationPolicy::Forced(forced));
+        assert_eq!(PerforationPolicy::Auto.schedule(false), Schedule::Full, "a GPU keeps the full pass");
+        assert_eq!(PerforationPolicy::Auto.schedule(true), Schedule::Budgeted);
+        assert_eq!(PerforationPolicy::Forced(forced).schedule(false), Schedule::Fixed(forced));
+        assert_eq!((PerforationPolicy::Auto.tag(), PerforationPolicy::Forced(forced).tag()), ("auto".to_string(), "fovea-x".to_string()));
     }
 }

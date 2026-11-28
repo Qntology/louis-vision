@@ -24,6 +24,10 @@ pub struct PlanarScreenGuardCfg {
     pub fail_closed_without_tower: bool,
 }
 
+/// The default reads the monitor plane with the full pass (`ScreenConfig::default()`, `PerforationPolicy::Off`), not the
+/// budgeted `Auto` pass: this read decides whether the quad is zeroed, and a perforated pooled read can move the privacy
+/// cosine by up to 0.16 against a 0.22 threshold, so it could clear a screen the full pass would redact. A host may still
+/// opt in through `screen.perforation`.
 impl Default for PlanarScreenGuardCfg {
     fn default() -> Self {
         Self {
@@ -174,7 +178,7 @@ pub fn inspect_and_guard_3d_screen(
             epoch: privacy_epoch,
             captured: captured_epoch,
         }),
-        masked: &[],
+        ..PassGuard::default()
     };
 
     let reading_opt = match read_pass_guarded(tower, &cfg.screen, &mut grid, bank, &guard) {
