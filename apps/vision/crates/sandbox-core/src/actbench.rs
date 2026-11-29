@@ -355,7 +355,7 @@ fn eval_grasp(body: &Body, s: &AxScenario) -> AxResult {
     let margin = m("min_margin");
     let mr = reference(Source::ArmLift, Segment::Foot, "margin", &RefCtx::default());
     match mr {
-        Some(r) => cells.push(cell(Layer::Coupling, "hand>foot:margin", Some("foot"), margin, Rule::Like { reference: r.value, tolerance: r.tolerance }, r.cite)),
+        Some(r) => cells.push(cell(Layer::Coupling, "hand>foot:margin", Some("foot"), margin, Rule::AtLeast { reference: r.value, tolerance: r.tolerance }, r.cite)),
         None => cells.push(cell(Layer::Coupling, "hand>foot:margin", Some("foot"), margin, Rule::Raw, "")),
     }
     cells.push(cell(Layer::Coupling, "hand>joints:peak_ratio", Some("hand_joints"), m("peak_ratio"), Rule::Raw, ""));
@@ -412,7 +412,7 @@ fn eval_bend(body: &Body, s: &AxScenario) -> AxResult {
     let mr = reference(Source::ArmLift, Segment::Foot, "margin", &RefCtx::default());
     let margin = plan.ok.then_some(plan.loaded.margin);
     match mr {
-        Some(rf) => cells.push(cell(Layer::Coupling, "waist>foot:margin", Some("foot"), margin, Rule::Like { reference: rf.value, tolerance: rf.tolerance }, rf.cite)),
+        Some(rf) => cells.push(cell(Layer::Coupling, "waist>foot:margin", Some("foot"), margin, Rule::AtLeast { reference: rf.value, tolerance: rf.tolerance }, rf.cite)),
         None => cells.push(cell(Layer::Coupling, "waist>foot:margin", Some("foot"), margin, Rule::Raw, "")),
     }
     cells.push(cell(Layer::Coupling, "waist>neck:camera_pitch_deg", Some("neck"), plan.ok.then(|| plan.loaded.pose.trunk_deg() + plan.loaded.pose.neck_deg), Rule::Raw, ""));
@@ -651,5 +651,27 @@ mod tests {
         let r = evaluate(&legs, &g1);
         assert!(r.gates.is_empty() && r.score > 0.0, "{:?}", r.gates);
         assert_eq!(evaluate(&legs, &g1).score, r.score, "deterministic");
+    }
+
+    /// A2: a stance wider than the human reference is protective, never a deficit. Only the narrow side is charged,
+    /// with the same reference and tolerance as before (a negative margin is still the `tip` gate).
+    #[test]
+    fn a_stance_margin_above_the_human_reference_is_not_a_deficit() {
+        let legs = Body::new(&BodyPlan::default(), BaseKind::HumanFoot, FingerCount::Five);
+        let mut seen = 0;
+        for id in ["G1", "B1"] {
+            let s = library().into_iter().find(|s| s.id == id).unwrap();
+            let r = evaluate(&legs, &s);
+            for c in r.cells.iter().filter(|c| c.axis.ends_with(">foot:margin") && c.rule != Rule::Raw) {
+                seen += 1;
+                let Rule::AtLeast { reference, tolerance } = c.rule else { panic!("{id} {}: {:?} is two-sided", c.axis, c.rule) };
+                let wide = cell(c.layer, c.axis, c.part, Some(reference + 3.0 * tolerance), c.rule, c.cite);
+                assert_eq!((wide.z, wide.score), (Some(0.0), Some(100.0)), "{id} {}", c.axis);
+                let narrow = cell(c.layer, c.axis, c.part, Some(reference - 1.5 * tolerance), c.rule, c.cite);
+                let two_sided = cell(c.layer, c.axis, c.part, Some(reference - 1.5 * tolerance), Rule::Like { reference, tolerance }, c.cite);
+                assert_eq!((narrow.z, narrow.score), (two_sided.z, two_sided.score), "{id} {}: the unsafe side is charged as before", c.axis);
+            }
+        }
+        assert_eq!(seen, 2, "the grasp and the bend each keep a referenced stance margin cell");
     }
 }

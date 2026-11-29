@@ -372,7 +372,7 @@ pub fn cells(body: &Body, s: &FxScenario, p: &Probe) -> Vec<FxCell> {
     }
     let mr = reference(p.posture_source, Segment::Foot, "margin", &ctx);
     match mr {
-        Some(r) => v.push(cell(Effect::Stability, "margin", Some(p.margin), Rule::Like { reference: r.value, tolerance: r.tolerance }, r.cite)),
+        Some(r) => v.push(cell(Effect::Stability, "margin", Some(p.margin), Rule::AtLeast { reference: r.value, tolerance: r.tolerance }, r.cite)),
         None => v.push(cell(Effect::Stability, "margin", Some(p.margin), Rule::Raw, "")),
     }
     v.push(cell(Effect::Stability, "tip", Some(-p.margin), Rule::AtMost { limit: 0.0 }, "ZMP가 지지면 밖이면 넘어짐"));
@@ -444,6 +444,29 @@ mod tests {
         let mut m = FxCell { value: None, z: None, score: None, ..c };
         judge(&mut m);
         assert_eq!(m.score, Some(0.0), "a missing model is not a pass");
+    }
+
+    /// A2: the stability margin is one-sided, like the stance cells of the action bench.
+    #[test]
+    fn a_stability_margin_above_the_reference_is_not_a_deficit() {
+        let legs = Body::new(&BodyPlan::default(), BaseKind::HumanFoot, FingerCount::Five);
+        let mut seen = 0;
+        for s in library() {
+            let p = probe(&legs, &s);
+            for c in cells(&legs, &s, &p).into_iter().filter(|c| c.effect == Effect::Stability && c.axis == "margin" && c.rule != Rule::Raw) {
+                let Rule::AtLeast { reference, tolerance } = c.rule else { panic!("{}: {:?} is two-sided", s.id, c.rule) };
+                let mut wide = FxCell { value: Some(reference + 3.0 * tolerance), z: None, score: None, ..c.clone() };
+                judge(&mut wide);
+                assert_eq!((wide.z, wide.score), (Some(0.0), Some(100.0)), "{}", s.id);
+                let mut narrow = FxCell { value: Some(reference - 1.5 * tolerance), z: None, score: None, ..c.clone() };
+                let mut two_sided = FxCell { rule: Rule::Like { reference, tolerance }, ..narrow.clone() };
+                judge(&mut narrow);
+                judge(&mut two_sided);
+                assert_eq!((narrow.z, narrow.score), (two_sided.z, two_sided.score), "{}: the unsafe side is charged as before", s.id);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "some scenario has a referenced stability margin");
     }
 
     #[test]
