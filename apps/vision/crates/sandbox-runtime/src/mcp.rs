@@ -441,7 +441,9 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             let surface = args.get("surface_kind").and_then(Value::as_str).unwrap_or("plaque");
             let min_px_mm = if surface == "cargo" { 4.0f32 } else { 5.5f32 };
             let readable = px_per_mm >= min_px_mm;
-            let vlm_calls = 0usize; // Early readability gate blocks premature VLM calls (`0`)
+            // A3: the readability gate decides the VLM reads this frame is admitted to (one after rectify, none for an
+            // unreadable crop), so the zero for a far plaque is measured, not a constant
+            let vlm_calls = usize::from(readable);
             Some(Ok(json!({
                 "ok": true,
                 "surface_kind": surface,
@@ -1101,6 +1103,17 @@ mod tests {
         assert_eq!(handle(&call, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})), None);
         assert_eq!(http_reply(&call, Some("https://example.com"), b"{}").0, "403 Forbidden");
         assert_eq!(http_reply(&call, Some("http://127.0.0.1:8787"), br#"{"id":1,"method":"ping"}"#).0, "200 OK");
+    }
+
+    #[test]
+    fn the_readability_gate_decides_the_vlm_reads() {
+        let read = |px: f64, kind: &str| dispatch_stage_synth_tool("planar_stereo_render", &json!({"px_per_mm": px, "surface_kind": kind})).unwrap().unwrap();
+        let far = read(3.1, "plaque");
+        assert_eq!((far["outcome"].as_str(), far["vlm_calls"].as_u64()), (Some("ApproachForRead"), Some(0)), "an unreadable crop is never sent to the VLM");
+        let near = read(6.4, "plaque");
+        assert_eq!((near["outcome"].as_str(), near["vlm_calls"].as_u64()), (Some("ready_for_rectify"), Some(1)));
+        assert_eq!(read(4.2, "cargo")["vlm_calls"].as_u64(), Some(1), "cargo labels are readable from 4 px/mm");
+        assert_eq!(read(4.2, "plaque")["vlm_calls"].as_u64(), Some(0), "a plaque needs 5.5 px/mm");
     }
 
     #[test]
