@@ -2,7 +2,7 @@
 //! - Single `( ✦ )` desktop anchor arbitration (`DESKTOP_ANCHOR_LOCK`) & 45 s Speculative reclamation,
 //! - Deep-link builders (`vision://stage/...`, `louis://doc/...`),
 //! - `StagePinnedLock` GPU <= 32.0 MB lease handoff & `DiskQueueOnly` queuing,
-//! - Global `privacy_epoch` dual-buffer `zeroize` & 3,000 ms + 3 clean ticks reprime gate,
+//! - Global `privacy_epoch` dual-buffer `zeroize` (plus caller-owned frame rings) & 3,000 ms + 3 clean ticks reprime gate,
 //! - 4 mobile WebRTC skins isolation (`CounterKiosk` jail, RFC1918 LAN check rejecting WAN),
 //! - IME-safe ESC stack & `F12` Blackout kill-switch preemption.
 
@@ -97,6 +97,21 @@ impl CrossAppPrivacySync {
         louis_2d_rgb.zeroize();
         vision_3d_quad_rgb.zeroize();
         self.privacy_epoch
+    }
+
+    /// Same lockdown, plus every caller-owned frame ring (e.g. the last-5 s vision/depth snapshot rings) is zeroized in the same synchronous call. No lock, no thread, no physical-plane argument.
+    pub fn trigger_lockdown_and_zeroize_rings(
+        &mut self,
+        now_ms: u64,
+        louis_2d_rgb: &mut [u8],
+        vision_3d_quad_rgb: &mut [u8],
+        rings: &mut [&mut dyn Zeroize],
+    ) -> u64 {
+        let epoch = self.trigger_lockdown_and_zeroize(now_ms, louis_2d_rgb, vision_3d_quad_rgb);
+        for r in rings.iter_mut() {
+            r.zeroize();
+        }
+        epoch
     }
 
     /// Requires BOTH `>= 3,000 ms` elapsed clean AND `>= 3` consecutive clean ticks to re-arm capture.
@@ -317,5 +332,47 @@ mod tests {
         assert!(!coord.handle_key_event(false));
         assert!(coord.handle_key_event(true));
         assert!(coord.blackout_active);
+    }
+
+    /// Test-only frame ring: zeroizes every frame but keeps the lengths so the bytes stay visible.
+    struct Slots(Vec<Vec<u8>>);
+
+    impl Zeroize for Slots {
+        fn zeroize(&mut self) {
+            for f in &mut self.0 {
+                f.as_mut_slice().zeroize();
+            }
+        }
+    }
+
+    #[test]
+    fn lockdown_wipes_every_caller_frame_ring_and_keeps_the_reprime_gate() {
+        let mut vision = Slots(vec![vec![0xC8; 16]; 3]);
+        let mut depth = Slots(vec![vec![0x5A; 8]; 2]);
+        let mut buf2d = vec![200u8; 64];
+        let mut buf3d = vec![180u8; 64];
+        let mut p = CrossAppPrivacySync::default();
+
+        let ep = p.trigger_lockdown_and_zeroize_rings(1_000, &mut buf2d, &mut buf3d, &mut [&mut vision, &mut depth]);
+        assert_eq!(ep, 1);
+        assert_eq!(p.privacy_epoch, 1);
+        assert!(p.locked);
+        assert!(buf2d.iter().all(|&b| b == 0) && buf3d.iter().all(|&b| b == 0));
+        assert_eq!(vision.0.len(), 3);
+        assert_eq!(depth.0.len(), 2);
+        assert!(vision.0.iter().all(|f| f.len() == 16 && f.iter().all(|&b| b == 0)));
+        assert!(depth.0.iter().all(|f| f.len() == 8 && f.iter().all(|&b| b == 0)));
+
+        assert!(!p.observe_clean_tick(1_500));
+        assert!(!p.observe_clean_tick(4_500));
+        assert!(p.observe_clean_tick(5_000));
+
+        let v = serde_json::to_value(CrossAppPrivacySync::default()).expect("serialize");
+        let mut keys: Vec<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["clean_since_ms", "consecutive_clean_ticks", "last_hit_ms", "locked", "privacy_epoch"]
+        );
     }
 }

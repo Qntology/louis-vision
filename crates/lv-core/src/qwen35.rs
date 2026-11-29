@@ -301,20 +301,25 @@ impl CascadeStep {
     }
 }
 
-/// Computes which Qwen3.5 tier handles a crop or document:
-/// - `needs_15pct_retry_or_redline` or complex 12-lang drafting -> `Heavy4B`
-/// - Non-Core12 Tier-2 script (`ru`, `uk`, `th`, `hi`, `el`, `he`) or general VLM OCR -> `Base2B`
-/// - Ambiguous Step-0 margin tie-break / kiosk open-grade -> `Nano08B`
+/// Computes which Qwen3.5 tier handles a readable crop or document. Checks run in this order:
+/// 1. Non-Core12 Tier-2 script (`ru`, `uk`, `th`, `hi`, `el`, `he`) -> `Base2B`, held there
+///    even when crop escalation is asked;
+/// 2. `needs_15pct_retry_or_redline` or complex 12-lang drafting on a readable crop -> `Heavy4B`;
+/// 3. Ambiguous Step-0 margin tie-break / kiosk open-grade -> `Nano08B`;
+/// 4. Otherwise general VLM OCR -> `Base2B`.
+///
+/// Unreadable crops must never reach this function: the readability gate answers them with
+/// `ApproachForRead` and 0 VLM calls.
 pub fn select_cascade_step(
     ambiguous_margin_only: bool,
     has_tier2_fallback_script: bool,
     needs_crop_escalation: bool,
 ) -> CascadeStep {
-    if needs_crop_escalation {
-        return CascadeStep::Step3Heavy4B;
-    }
     if has_tier2_fallback_script {
         return CascadeStep::Step2Base2B;
+    }
+    if needs_crop_escalation {
+        return CascadeStep::Step3Heavy4B;
     }
     if ambiguous_margin_only {
         return CascadeStep::Step1Nano08B;
@@ -386,5 +391,91 @@ mod tests {
         let remapped = [65_000, 65_001, 65_002, 65_003, 65_004];
         assert!(sync_vision_token_ids(Some(&remapped), 65_536).is_ok());
         assert!(sync_vision_token_ids(None, QWEN35_VOCAB_SIZE).is_ok());
+    }
+
+    /// Inputs whose expected step moved when the tier-2 script check was
+    /// placed before crop escalation. Every other row keeps its prior answer.
+    const CHANGED_FROM_PRIOR_ORDER: [(bool, bool, bool); 2] = [(false, true, true), (true, true, true)];
+
+    /// Expected step for (ambiguous_margin_only, has_tier2_fallback_script,
+    /// needs_crop_escalation), with the basis for each row.
+    fn expected(a: bool, t: bool, c: bool) -> (CascadeStep, &'static str) {
+        match (a, t, c) {
+            (false, false, false) => (CascadeStep::Step2Base2B, "docs: ordinary text on base tier"),
+            (false, false, true) => (
+                CascadeStep::Step3Heavy4B,
+                "docs: selective escalation of a readable crop",
+            ),
+            (false, true, false) => (CascadeStep::Step2Base2B, "docs: tier-2 script held on base tier"),
+            (false, true, true) => (
+                CascadeStep::Step2Base2B,
+                "docs: tier-2 script checked before crop escalation",
+            ),
+            (true, false, false) => (CascadeStep::Step1Nano08B, "docs: small-model tie-break"),
+            (true, false, true) => (CascadeStep::Step3Heavy4B, "current order, documents silent"),
+            (true, true, false) => (CascadeStep::Step2Base2B, "docs: tier-2 script held on base tier"),
+            (true, true, true) => (
+                CascadeStep::Step2Base2B,
+                "docs: tier-2 script checked before crop escalation",
+            ),
+        }
+    }
+
+    #[test]
+    fn cascade_step_pins_every_flag_combination() {
+        let mut mismatches = Vec::new();
+        for bits in 0u8..8 {
+            let (a, t, c) = (bits & 4 != 0, bits & 2 != 0, bits & 1 != 0);
+            let (want, basis) = expected(a, t, c);
+            let got = select_cascade_step(a, t, c);
+            if got != want {
+                mismatches.push(format!("({a},{t},{c}): got {got:?}, want {want:?}, {basis}"));
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
+        let changed: Vec<(bool, bool, bool)> = (0u8..8)
+            .map(|bits| (bits & 4 != 0, bits & 2 != 0, bits & 1 != 0))
+            .filter(|&(a, t, c)| expected(a, t, c).0 != prior_order(a, t, c))
+            .collect();
+        assert_eq!(changed, CHANGED_FROM_PRIOR_ORDER.to_vec(), "only the tier-2 script rows may differ from the prior order");
+    }
+
+    /// The order before the tier-2 script check moved ahead: crop escalation first.
+    fn prior_order(a: bool, t: bool, c: bool) -> CascadeStep {
+        if c {
+            CascadeStep::Step3Heavy4B
+        } else if t {
+            CascadeStep::Step2Base2B
+        } else if a {
+            CascadeStep::Step1Nano08B
+        } else {
+            CascadeStep::Step2Base2B
+        }
+    }
+
+    #[test]
+    fn cascade_step_serialized_names_and_models_unchanged() {
+        let cases = [
+            (CascadeStep::Step0ZeroLlm, "\"step0_zero_llm\"", ModelId::Gemma4),
+            (
+                CascadeStep::Step1Nano08B,
+                "\"step1_nano08_b\"",
+                ModelId::Qwen35(QwenTier::Nano08B),
+            ),
+            (
+                CascadeStep::Step2Base2B,
+                "\"step2_base2_b\"",
+                ModelId::Qwen35(QwenTier::Base2B),
+            ),
+            (
+                CascadeStep::Step3Heavy4B,
+                "\"step3_heavy4_b\"",
+                ModelId::Qwen35(QwenTier::Heavy4B),
+            ),
+        ];
+        for (step, name, model) in cases {
+            assert_eq!(serde_json::to_string(&step).unwrap(), name);
+            assert_eq!(step.model_id(), model);
+        }
     }
 }

@@ -9,6 +9,7 @@ pub mod bank;
 pub mod kind;
 pub mod naflex;
 pub mod perforate;
+pub mod ring_zeroize;
 pub mod screen;
 pub mod sensor;
 pub mod thumb;
@@ -31,6 +32,7 @@ pub use naflex::{
     patchify_frame, patchify_frame_with, redact_rgb_for_naflex, redact_rgb_for_naflex_with_policy, MarginPolicy, NaFlexInput, Preprocess, Resample,
 };
 pub use perforate::{ExpandCfg, PerfPattern, PerfReport, PerforatedCfg};
+pub use ring_zeroize::{RollingPrivacyFrameRing, PRIVACY_RING_WINDOW_MS};
 pub use screen::{PassGuard, PerforationPolicy, ScreenConfig, ScreenEncoder, ScreenReading};
 pub use sensor::{
     drop_rois_in_zones, extract_rois, EventDiffParams, EventDiffState, LogLumSensor,
