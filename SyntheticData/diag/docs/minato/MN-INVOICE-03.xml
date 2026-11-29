@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ja">
+  <Title>請求書</Title>
+  <InvoiceNumber>INV-MN-26-48046</InvoiceNumber>
+  <IssueDate>2026-06-28</IssueDate>
+  <SupplierName>北斗産業株式会社</SupplierName>
+  <PurchaseOrderReference>PO-MN-26-5209</PurchaseOrderReference>
+  <ItemName>保護帽(国家検定品)</ItemName>
+  <InvoicedQuantity>300</InvoicedQuantity>
+  <UnitPrice>1100.0</UnitPrice>
+  <TotalAmount>330000.0</TotalAmount>
+  <CurrencyCode>JPY</CurrencyCode>
+  <Remark>備考: 旧文書 INV-MN-26-36335 は廃止されました。</Remark>
+</TaxInvoice>

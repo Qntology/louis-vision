@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CbamQuarterlyReport lang="ko">
+  <Title>CBAM 내재배출량 신고서</Title>
+  <ReportId>CB-HB-26-8226</ReportId>
+  <IssueDate>2026-05-19</IssueDate>
+  <BatchId>B-HB-26-9446</BatchId>
+  <GoodsDescription>구조용 강판</GoodsDescription>
+  <NetMassTonnes>40</NetMassTonnes>
+  <EmbeddedEmissionsTCO2e>54.68</EmbeddedEmissionsTCO2e>
+  <Remark>참고: 이전 문서 CB-HB-26-7595 는 폐기되었습니다.</Remark>
+</CbamQuarterlyReport>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CbamQuarterlyReport lang="de">
+  <Title>CBAM-Emissionsbericht</Title>
+  <ReportId>CB-RW-26-8799</ReportId>
+  <IssueDate>2026-05-28</IssueDate>
+  <BatchId>B-RW-26-3123</BatchId>
+  <GoodsDescription>Baustahlblech</GoodsDescription>
+  <NetMassTonnes>120</NetMassTonnes>
+  <EmbeddedEmissionsTCO2e>114.48</EmbeddedEmissionsTCO2e>
+</CbamQuarterlyReport>

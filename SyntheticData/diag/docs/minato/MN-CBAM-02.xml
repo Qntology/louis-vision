@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CbamQuarterlyReport lang="ja">
+  <Title>CBAM 内包排出量報告書</Title>
+  <ReportId>CB-MN-26-2862</ReportId>
+  <IssueDate>2026-06-26</IssueDate>
+  <BatchId>B-MN-26-6339</BatchId>
+  <GoodsDescription>継目無鋼管</GoodsDescription>
+  <NetMassTonnes>150</NetMassTonnes>
+  <EmbeddedEmissionsTCO2e>89.78</EmbeddedEmissionsTCO2e>
+  <Remark>備考: 旧文書 CB-MN-26-0047 は廃止されました。</Remark>
+</CbamQuarterlyReport>

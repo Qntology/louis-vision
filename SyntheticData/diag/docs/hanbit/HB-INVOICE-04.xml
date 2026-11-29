@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ko">
+  <Title>전자세금계산서</Title>
+  <InvoiceNumber>INV-HB-26-60037</InvoiceNumber>
+  <IssueDate>2026-08-17</IssueDate>
+  <SupplierName>새빛화학(주)</SupplierName>
+  <SupplierRegistrationId>276-55-58680</SupplierRegistrationId>
+  <PurchaseOrderReference>PO-HB-26-9178</PurchaseOrderReference>
+  <ItemName>철근 커플러 D25</ItemName>
+  <InvoicedQuantity>500</InvoicedQuantity>
+  <UnitPrice>30000.0</UnitPrice>
+  <TotalAmount>15000000.0</TotalAmount>
+  <CurrencyCode>KRW</CurrencyCode>
+  <Remark>참고: 이전 문서 INV-HB-26-20272 는 폐기되었습니다.</Remark>
+</TaxInvoice>

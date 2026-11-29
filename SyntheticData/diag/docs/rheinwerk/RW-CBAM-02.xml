@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CbamQuarterlyReport lang="de">
+  <Title>CBAM-Emissionsbericht</Title>
+  <ReportId>CB-RW-26-8138</ReportId>
+  <IssueDate>2026-06-18</IssueDate>
+  <BatchId>B-RW-26-3586</BatchId>
+  <GoodsDescription>Aluminium-Strangpressprofil</GoodsDescription>
+  <NetMassTonnes>80</NetMassTonnes>
+  <EmbeddedEmissionsTCO2e>122.68</EmbeddedEmissionsTCO2e>
+</CbamQuarterlyReport>

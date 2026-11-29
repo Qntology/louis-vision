@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ko">
+  <Title>전자세금계산서</Title>
+  <InvoiceNumber>INV-HB-26-99799</InvoiceNumber>
+  <IssueDate>2026-05-26</IssueDate>
+  <SupplierName>한결알루미늄(주)</SupplierName>
+  <SupplierRegistrationId>835-59-32492</SupplierRegistrationId>
+  <PurchaseOrderReference>PO-HB-26-4779</PurchaseOrderReference>
+  <ItemName>알루미늄 압출 형재</ItemName>
+  <InvoicedQuantity>80</InvoicedQuantity>
+  <UnitPrice>810000.0</UnitPrice>
+  <TotalAmount>64800000.0</TotalAmount>
+  <CurrencyCode>KRW</CurrencyCode>
+</TaxInvoice>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ko">
+  <Title>전자세금계산서</Title>
+  <InvoiceNumber>INV-HB-26-73480</InvoiceNumber>
+  <IssueDate>2026-07-09</IssueDate>
+  <SupplierName>청림산업(주)</SupplierName>
+  <SupplierRegistrationId>734-25-46946</SupplierRegistrationId>
+  <PurchaseOrderReference>PO-HB-26-3770</PurchaseOrderReference>
+  <ItemName>안전모(KCS 인증)</ItemName>
+  <InvoicedQuantity>500</InvoicedQuantity>
+  <UnitPrice>44000.0</UnitPrice>
+  <TotalAmount>22000000.0</TotalAmount>
+  <CurrencyCode>KRW</CurrencyCode>
+</TaxInvoice>

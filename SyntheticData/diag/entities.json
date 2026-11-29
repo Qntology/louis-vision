@@ -1,0 +1,226 @@
+{
+ "hanbit": {
+  "contracts": [
+   "CT-HB-2026-659",
+   "CT-HB-2026-246"
+  ],
+  "debtor": {
+   "case": "2026회합100575",
+   "name": "새빛화학(주)"
+  },
+  "invoices": [
+   "INV-HB-26-23617",
+   "INV-HB-26-99799",
+   "INV-HB-26-73480",
+   "INV-HB-26-60037"
+  ],
+  "lang": "ko",
+  "name": "한빛건설산업(주)",
+  "pos": [
+   "PO-HB-26-3010",
+   "PO-HB-26-4779",
+   "PO-HB-26-3770",
+   "PO-HB-26-9178"
+  ],
+  "products": [
+   "구조용 강판",
+   "알루미늄 압출 형재"
+  ],
+  "sites": [
+   {
+    "name": "인천 송도 물류센터 신축공사",
+    "site_id": "ST-HB-8575"
+   },
+   {
+    "name": "평택 반도체 부지 정지공사",
+    "site_id": "ST-HB-8253"
+   }
+  ],
+  "workers": [
+   {
+    "name": "윤채원",
+    "site_id": "ST-HB-8575"
+   },
+   {
+    "name": "김민준",
+    "site_id": "ST-HB-8575"
+   },
+   {
+    "name": "최유진",
+    "site_id": "ST-HB-8253"
+   },
+   {
+    "name": "박지호",
+    "site_id": "ST-HB-8253"
+   }
+  ]
+ },
+ "minato": {
+  "contracts": [
+   "CT-MN-2026-419",
+   "CT-MN-2026-202"
+  ],
+  "debtor": {
+   "case": "令和8年(再)第333号",
+   "name": "三和化学株式会社"
+  },
+  "invoices": [
+   "INV-MN-26-84749",
+   "INV-MN-26-16774",
+   "INV-MN-26-48046",
+   "INV-MN-26-20384"
+  ],
+  "lang": "ja",
+  "name": "株式会社みなと工業",
+  "pos": [
+   "PO-MN-26-3466",
+   "PO-MN-26-4054",
+   "PO-MN-26-5209",
+   "PO-MN-26-9175"
+  ],
+  "products": [
+   "水素貯蔵タンク",
+   "継目無鋼管"
+  ],
+  "sites": [
+   {
+    "name": "横浜港 倉庫新築工事",
+    "site_id": "ST-MN-7070"
+   },
+   {
+    "name": "川崎 変電所 改修工事",
+    "site_id": "ST-MN-9242"
+   }
+  ],
+  "workers": [
+   {
+    "name": "山本 大和",
+    "site_id": "ST-MN-7070"
+   },
+   {
+    "name": "高橋 翔",
+    "site_id": "ST-MN-7070"
+   },
+   {
+    "name": "渡辺 陽菜",
+    "site_id": "ST-MN-9242"
+   },
+   {
+    "name": "鈴木 美咲",
+    "site_id": "ST-MN-9242"
+   }
+  ]
+ },
+ "northgate": {
+  "contracts": [
+   "CT-NG-2026-859",
+   "CT-NG-2026-107"
+  ],
+  "debtor": {
+   "case": "CR-2026-000367",
+   "name": "Corran Chemicals Ltd."
+  },
+  "invoices": [
+   "INV-NG-26-43731",
+   "INV-NG-26-83481",
+   "INV-NG-26-72142",
+   "INV-NG-26-82442"
+  ],
+  "lang": "en",
+  "name": "Northgate Engineering Ltd.",
+  "pos": [
+   "PO-NG-26-9226",
+   "PO-NG-26-2334",
+   "PO-NG-26-3730",
+   "PO-NG-26-6931"
+  ],
+  "products": [
+   "Cement clinker",
+   "Nitrogen fertiliser"
+  ],
+  "sites": [
+   {
+    "name": "Riverside Logistics Hub",
+    "site_id": "ST-NG-1688"
+   },
+   {
+    "name": "Eastport Substation Upgrade",
+    "site_id": "ST-NG-4548"
+   }
+  ],
+  "workers": [
+   {
+    "name": "Noah Bennett",
+    "site_id": "ST-NG-1688"
+   },
+   {
+    "name": "Oliver Hayes",
+    "site_id": "ST-NG-1688"
+   },
+   {
+    "name": "Ethan Price",
+    "site_id": "ST-NG-4548"
+   },
+   {
+    "name": "Grace Ward",
+    "site_id": "ST-NG-4548"
+   }
+  ]
+ },
+ "rheinwerk": {
+  "contracts": [
+   "CT-RW-2026-186",
+   "CT-RW-2026-710"
+  ],
+  "debtor": {
+   "case": "567 IN 26",
+   "name": "Elbchemie AG"
+  },
+  "invoices": [
+   "INV-RW-26-88100",
+   "INV-RW-26-98508",
+   "INV-RW-26-74688",
+   "INV-RW-26-83241"
+  ],
+  "lang": "de",
+  "name": "Rheinwerk Bau GmbH",
+  "pos": [
+   "PO-RW-26-4396",
+   "PO-RW-26-5747",
+   "PO-RW-26-1626",
+   "PO-RW-26-2522"
+  ],
+  "products": [
+   "Baustahlblech",
+   "Aluminium-Strangpressprofil"
+  ],
+  "sites": [
+   {
+    "name": "Logistikzentrum Duisburg Neubau",
+    "site_id": "ST-RW-8338"
+   },
+   {
+    "name": "Umspannwerk Köln Erweiterung",
+    "site_id": "ST-RW-6563"
+   }
+  ],
+  "workers": [
+   {
+    "name": "Mia Fischer",
+    "site_id": "ST-RW-8338"
+   },
+   {
+    "name": "Anna Schmidt",
+    "site_id": "ST-RW-8338"
+   },
+   {
+    "name": "Felix Wagner",
+    "site_id": "ST-RW-6563"
+   },
+   {
+    "name": "Paul Richter",
+    "site_id": "ST-RW-6563"
+   }
+  ]
+ }
+}

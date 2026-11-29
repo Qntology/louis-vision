@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ja">
+  <Title>請求書</Title>
+  <InvoiceNumber>INV-MN-26-20384</InvoiceNumber>
+  <IssueDate>2026-08-01</IssueDate>
+  <SupplierName>三和化学株式会社</SupplierName>
+  <PurchaseOrderReference>PO-MN-26-9175</PurchaseOrderReference>
+  <ItemName>鉄筋カプラー D25</ItemName>
+  <InvoicedQuantity>800</InvoicedQuantity>
+  <UnitPrice>5100.0</UnitPrice>
+  <TotalAmount>4080000.0</TotalAmount>
+  <CurrencyCode>JPY</CurrencyCode>
+</TaxInvoice>

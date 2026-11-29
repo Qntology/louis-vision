@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ja">
+  <Title>請求書</Title>
+  <InvoiceNumber>INV-MN-26-84749</InvoiceNumber>
+  <IssueDate>2026-05-03</IssueDate>
+  <SupplierName>日之出鋼材株式会社</SupplierName>
+  <PurchaseOrderReference>PO-MN-26-3466</PurchaseOrderReference>
+  <ItemName>水素貯蔵タンク</ItemName>
+  <InvoicedQuantity>60</InvoicedQuantity>
+  <UnitPrice>35900.0</UnitPrice>
+  <TotalAmount>2154000.0</TotalAmount>
+  <CurrencyCode>JPY</CurrencyCode>
+</TaxInvoice>

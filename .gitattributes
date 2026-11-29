@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# The synthetic corpus is checked byte for byte against its manifest (size, sha256): no end-of-line conversion
+SyntheticData/diag/** -text
