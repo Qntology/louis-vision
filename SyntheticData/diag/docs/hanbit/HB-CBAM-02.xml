@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CbamQuarterlyReport lang="ko">
+  <Title>CBAM 내재배출량 신고서</Title>
+  <ReportId>CB-HB-26-8988</ReportId>
+  <IssueDate>2026-06-24</IssueDate>
+  <BatchId>B-HB-26-4036</BatchId>
+  <GoodsDescription>알루미늄 압출 형재</GoodsDescription>
+  <NetMassTonnes>80</NetMassTonnes>
+  <EmbeddedEmissionsTCO2e>89.99</EmbeddedEmissionsTCO2e>
+  <Remark>참고: 이전 문서 CB-HB-26-2929 는 폐기되었습니다.</Remark>
+</CbamQuarterlyReport>

@@ -85,13 +85,27 @@ pub fn classify_domain_2depth(text: &str, filename_hint: Option<&str>) -> Domain
         }
     }
 
+    // A recognised document title (any of ko · en · ja · de) decides the pack when the keyword rules are weak: the rule
+    // keywords are mostly Korean / field-code tokens, so a German invoice or a Japanese permit scored 0 hits.
+    let kind = crate::fields::document_kind(text);
+    if let Some((_, code)) = kind {
+        if best_hits < 3 {
+            if let Some(rule) = PACK_2DEPTH_RULES.iter().find(|r| r.code == code) {
+                best_rule = rule;
+                best_hits = best_hits.max(3);
+            }
+        }
+    }
     let meta = reg.get(best_rule.code);
     let confidence = if best_hits == 0 {
         0.25
     } else {
         (0.55 + (best_hits.min(5) as f32) * 0.09).min(0.99)
     };
-    let depth2_form = if combined.contains("보완") || combined.contains("supplement") {
+    let titled_form = kind.filter(|(_, code)| *code == best_rule.code).map(|(k, _)| k);
+    let depth2_form = if let Some(k) = titled_form {
+        k.to_string()
+    } else if combined.contains("보완") || combined.contains("supplement") {
         format!("{}_supplement", best_rule.default_form)
     } else if combined.contains("반려") || combined.contains("reject") {
         format!("{}_reject", best_rule.default_form)
@@ -264,6 +278,31 @@ pub fn extract_domain_facts(pack_code: &str, text: &str) -> ExtractedDomainFacts
         }
         if max_amt > 0 {
             facts.amount_krw = Some(max_amt);
+        }
+    }
+
+    // Labeled fields (table rows, `label: value` lines, header rows, XML elements, PDF lines) under canonical names.
+    // `key=value` tokens read above keep priority; labeled values only fill what is still missing.
+    if let Some((kind, labeled)) = crate::fields::read_fields(text) {
+        facts.key_values.entry("doc_kind".into()).or_insert_with(|| kind.to_string());
+        if facts.primary_id.is_none() {
+            facts.primary_id = crate::fields::own_number_field(kind).and_then(|f| labeled.get(f).cloned());
+        }
+        if facts.amount_krw.is_none() {
+            facts.amount_krw = crate::fields::main_amount_field(kind)
+                .and_then(|f| labeled.get(f))
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|v| v.round() as i64);
+        }
+        for (alias_kind, field, required) in crate::fields::REQUIRED_ALIASES {
+            if *alias_kind == kind {
+                if let Some(v) = labeled.get(*field) {
+                    facts.key_values.entry((*required).to_string()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        for (k, v) in labeled {
+            facts.key_values.entry(k).or_insert(v);
         }
     }
     facts

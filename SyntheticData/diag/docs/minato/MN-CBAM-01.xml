@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CbamQuarterlyReport lang="ja">
+  <Title>CBAM 内包排出量報告書</Title>
+  <ReportId>CB-MN-26-9150</ReportId>
+  <IssueDate>2026-05-26</IssueDate>
+  <BatchId>B-MN-26-4245</BatchId>
+  <GoodsDescription>水素貯蔵タンク</GoodsDescription>
+  <NetMassTonnes>60</NetMassTonnes>
+  <EmbeddedEmissionsTCO2e>94.68</EmbeddedEmissionsTCO2e>
+  <Remark>備考: 旧文書 CB-MN-26-4063 は廃止されました。</Remark>
+</CbamQuarterlyReport>

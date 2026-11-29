@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ja">
+  <Title>請求書</Title>
+  <InvoiceNumber>INV-MN-26-16774</InvoiceNumber>
+  <IssueDate>2026-06-01</IssueDate>
+  <SupplierName>光洋アルミ株式会社</SupplierName>
+  <PurchaseOrderReference>PO-MN-26-4054</PurchaseOrderReference>
+  <ItemName>継目無鋼管</ItemName>
+  <InvoicedQuantity>150</InvoicedQuantity>
+  <UnitPrice>34800.0</UnitPrice>
+  <TotalAmount>5220000.0</TotalAmount>
+  <CurrencyCode>JPY</CurrencyCode>
+</TaxInvoice>

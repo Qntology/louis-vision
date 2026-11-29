@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TaxInvoice lang="ko">
+  <Title>전자세금계산서</Title>
+  <InvoiceNumber>INV-HB-26-23617</InvoiceNumber>
+  <IssueDate>2026-04-26</IssueDate>
+  <SupplierName>동방철강(주)</SupplierName>
+  <SupplierRegistrationId>126-54-95758</SupplierRegistrationId>
+  <PurchaseOrderReference>PO-HB-26-3010</PurchaseOrderReference>
+  <ItemName>구조용 강판</ItemName>
+  <InvoicedQuantity>40</InvoicedQuantity>
+  <UnitPrice>440000.0</UnitPrice>
+  <TotalAmount>17600000.0</TotalAmount>
+  <CurrencyCode>KRW</CurrencyCode>
+</TaxInvoice>
