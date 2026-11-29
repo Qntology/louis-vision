@@ -70,8 +70,8 @@ fn accel_faults() -> &'static Mutex<HashMap<AccelOp, bool>> {
     FAULTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Fault-injection hook for tests: forces the self-check for `op` to panic inside `catch_unwind`
-/// and cache a negative verdict until `reset_accel_cache()` is called.
+/// Fault-injection hook for tests: forces the self-check for `op` to fail (an `Err` before the probe runs, never a
+/// panic, so a `panic = "abort"` build survives it) and cache a negative verdict until `reset_accel_cache()` is called.
 pub fn set_accel_fault(op: AccelOp, fail: bool) {
     accel_faults().lock().unwrap_or_else(|p| p.into_inner()).insert(op, fail);
     if fail {
@@ -110,9 +110,6 @@ fn run_accel_probe(device: &Device, op: AccelOp) -> Result<bool> {
     use candle_core::{DType, Tensor};
     use candle_nn::ops::softmax_last_dim;
 
-    if accel_faults().lock().unwrap_or_else(|p| p.into_inner()).get(&op).copied().unwrap_or(false) {
-        panic!("injected accel fault for {op:?}");
-    }
     const TOL: f32 = 1e-3;
     let same_tol = |on: Tensor, cpu: Tensor, tol: f32| -> Result<bool> {
         let on = on.to_device(&Device::Cpu)?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
@@ -276,7 +273,8 @@ fn run_accel_probe(device: &Device, op: AccelOp) -> Result<bool> {
 }
 
 /// Checks whether `op` is safe and numerically accurate on `device`, caching the verdict per
-/// `(backend, ordinal, op)` with `catch_unwind` isolation against panicking GPU drivers/kernels.
+/// `(backend, ordinal, op)`. The probe runs through `premium_discount_quant::probe::run_probe`: an injected fault is
+/// an `Err` before the probe is called, and a panicking GPU driver / kernel is caught where panics unwind.
 pub fn accel_op_ok(device: &Device, op: AccelOp) -> bool {
     let backend = Backend::of(device);
     if backend == Backend::Cpu {
@@ -298,10 +296,8 @@ pub fn accel_op_ok(device: &Device, op: AccelOp) -> bool {
         return ok;
     }
     let dev = device.clone();
-    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_accel_probe(&dev, op)))
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or(false);
+    let injected = accel_faults().lock().unwrap_or_else(|p| p.into_inner()).get(&op).copied().unwrap_or(false);
+    let ok = premium_discount_quant::probe::run_probe(injected, || run_accel_probe(&dev, op)).unwrap_or(false);
     accel_cache().lock().unwrap_or_else(|p| p.into_inner()).insert(key, ok);
     ok
 }
@@ -852,7 +848,7 @@ mod tests {
             println!("[ACCEL] Vulkan native shader dispatches: {}", after - before);
         }
 
-        // Gate 5-A: fault injection must panic inside catch_unwind and persist negative cache until reset_accel_cache().
+        // Gate 5-A: an injected fault fails the probe (no panic) and the negative verdict stays cached until reset_accel_cache().
         set_accel_fault(AccelOp::FlashAttn, true);
         assert!(!accel_op_ok(&dev, AccelOp::FlashAttn), "fault injection must disable FlashAttn");
         set_accel_fault(AccelOp::FlashAttn, false);

@@ -28,10 +28,10 @@ pub use lv_sds::geometry::{
     classify_flow, BBox, FlowDirection, FlowThresholds, Polar, ScreenGeometry,
 };
 pub use naflex::{
-    patchify_frame, patchify_frame_with, redact_rgb_for_naflex, NaFlexInput, Preprocess, Resample,
+    patchify_frame, patchify_frame_with, redact_rgb_for_naflex, redact_rgb_for_naflex_with_policy, MarginPolicy, NaFlexInput, Preprocess, Resample,
 };
 pub use perforate::{ExpandCfg, PerfPattern, PerfReport, PerforatedCfg};
-pub use screen::{PassGuard, ScreenConfig, ScreenEncoder, ScreenReading};
+pub use screen::{PassGuard, PerforationPolicy, ScreenConfig, ScreenEncoder, ScreenReading};
 pub use sensor::{
     drop_rois_in_zones, extract_rois, EventDiffParams, EventDiffState, LogLumSensor,
     PurgableSensor, Roi, RoiTracker, TileStats, Track, EVENT_DIFF_PURGE_BINDINGS,

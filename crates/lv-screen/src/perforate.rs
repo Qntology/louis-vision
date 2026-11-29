@@ -225,6 +225,10 @@ pub struct PerfReport {
     pub opened: usize,
     /// Tokens that went through the encoder over all passes.
     pub tokens_run: usize,
+    /// The budget guard (65 %) chose one full pass instead of a sparse schedule, or held back the second pass
+    pub budget_fallback_full: bool,
+    /// Forced first-pass cells (ghost priors, event cells, the last privacy peak) that the pattern alone left closed
+    pub priority_seeds: usize,
 }
 
 #[cfg(test)]

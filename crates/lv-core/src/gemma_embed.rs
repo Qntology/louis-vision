@@ -126,11 +126,81 @@ pub enum GemmaQuantCache {
 /// 임베딩 실행 모드.
 /// - `CanonicalFull` (기본): 색인·검색·정규 벡터와 100% 동일한 전체 경로.
 /// - `LocalPerforated`: 장문(`> 512`토큰) 문단 고정+확장, 오디오 유성 연속 청크(`HALO_LEFT_TOKENS=16`) 적용.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// - `Auto`: 용도([`EmbedIntent`])와 입력으로 둘 가운데 하나를 고른다 ([`EmbedMode::resolve`], [`GemmaEmbedder::embed_parts_auto`]).
+///   천공은 코사인을 |Δpeak| 0.16 까지 옮기므로 서버 · 원장 · 작은 크롭 · 짧은 질의는 늘 전체 경로다. 용도 없이 임베더에
+///   그대로 들어온 `Auto` 는 `CanonicalFull` 로 돈다 (정하지 않은 용도는 천공하지 않는다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EmbedMode {
     #[default]
     CanonicalFull,
     LocalPerforated,
+    Auto,
+}
+
+/// 벡터를 어디에 쓰나: [`EmbedMode::Auto`] 가 천공을 허락하는지 정한다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedIntent {
+    /// 서버 제출(Outbox / Vectorize) · 정준 원장 봉인 · 작은 버튼 / 칸 크롭 비교: 언제나 `CanonicalFull`
+    CanonicalShared,
+    /// 기기 안 실시간 탐색 · 화면 / 비디오 감시 · 오디오 구간 · 로컬 장문 초안 발췌
+    LocalExplore,
+}
+
+/// 이 슈퍼셀 수 이하의 이미지 크롭은 천공하지 않는다 (UI 요소 대조 · 혼동 쌍 정리는 칸 하나하나가 답이다)
+pub const SMALL_CROP_SUPERCELL_MAX: usize = 16;
+
+impl EmbedMode {
+    /// 실제로 돌 경로 (`CanonicalFull` 또는 `LocalPerforated`). 차례대로:
+    /// 1. `CanonicalFull` 은 그대로, `LocalPerforated` 는 `CanonicalShared` 용도에서만 `CanonicalFull` 로 내린다
+    /// 2. `Auto`: `CanonicalShared` → 전체. 이미지 크롭(`image_supercells`)은 작거나(≤ [`SMALL_CROP_SUPERCELL_MAX`]) GPU 면 전체,
+    ///    아니면 천공. 오디오 · 비디오는 천공(유성 청크). 질의가 아닌 글이 [`LONG_DOC_PERFORATE_THRESHOLD`] 토큰을 넘으면
+    ///    천공. 나머지(짧은 글 · 모든 질의)는 전체
+    pub fn resolve(
+        self,
+        intent: EmbedIntent,
+        role: Role,
+        is_cpu_device: bool,
+        token_len: usize,
+        image_supercells: Option<usize>,
+        has_audio_or_video: bool,
+    ) -> Self {
+        match self {
+            Self::CanonicalFull => Self::CanonicalFull,
+            Self::LocalPerforated if intent == EmbedIntent::CanonicalShared => Self::CanonicalFull,
+            Self::LocalPerforated => Self::LocalPerforated,
+            Self::Auto => {
+                if intent == EmbedIntent::CanonicalShared {
+                    return Self::CanonicalFull;
+                }
+                if let Some(sc) = image_supercells {
+                    return if sc <= SMALL_CROP_SUPERCELL_MAX || !is_cpu_device {
+                        Self::CanonicalFull
+                    } else {
+                        Self::LocalPerforated
+                    };
+                }
+                if has_audio_or_video {
+                    return Self::LocalPerforated;
+                }
+                if role != Role::Query && token_len > LONG_DOC_PERFORATE_THRESHOLD {
+                    return Self::LocalPerforated;
+                }
+                Self::CanonicalFull
+            }
+        }
+    }
+
+    /// 로컬 SDS `Scope.secondary` / `ScopeKey.mode` 에만 붙이는 정밀도 지문 (봉투 cc 는 그대로): 천공 벡터의 통계가
+    /// 전체 경로의 통계와 섞이지 않게 한다
+    #[inline]
+    pub fn sds_mode_suffix(self) -> &'static str {
+        match self {
+            Self::LocalPerforated => "+perf",
+            Self::CanonicalFull | Self::Auto => "",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1155,10 +1225,54 @@ impl GemmaEmbedder {
     }
 
     /// Embeds arbitrary combinations of text, image, video, and 16 kHz audio parts under the chosen [`EmbedMode`].
+    /// An unresolved [`EmbedMode::Auto`] runs as `CanonicalFull` (see [`GemmaEmbedder::embed_parts_auto`]).
     pub fn embed_parts_with_mode(&self, parts: &[GemmaPart<'_>], mode: EmbedMode) -> Result<Vec<f32>> {
+        self.embed_parts_with_modes(parts, &vec![mode; parts.len()])
+    }
+
+    /// [`EmbedMode::Auto`] resolved part by part for `intent`: a text part by its own token count and `role`, an audio
+    /// part as voiced chunks, images and video frames always whole (this embedder has no perforated image path).
+    /// Returns the vector and the mode that actually ran: `LocalPerforated` only when some part really dropped input
+    /// (a long text whose pinned paragraphs are fewer than all of them, or an audio part), so the SDS mode suffix
+    /// ([`EmbedMode::sds_mode_suffix`]) never marks a full-path vector as perforated or the other way round.
+    pub fn embed_parts_auto(&self, parts: &[GemmaPart<'_>], intent: EmbedIntent, role: Role) -> Result<(Vec<f32>, EmbedMode)> {
+        let is_cpu = match &self.backend {
+            EmbedderBackend::Model { device, .. } => device.is_cpu(),
+            EmbedderBackend::Deterministic768 { .. } => true,
+        };
+        let mut modes = Vec::with_capacity(parts.len());
+        for part in parts {
+            let mode = match part {
+                GemmaPart::Text(text) => {
+                    // the text's own tokens, as the perforation check counts them (token_count adds BOS / EOS)
+                    let len = self.token_count(text)?.saturating_sub(2);
+                    let m = EmbedMode::Auto.resolve(intent, role, is_cpu, len, None, false);
+                    // nothing left out: the vector is the full path's, so it is not tagged as perforated
+                    if m == EmbedMode::LocalPerforated && select_perforated_document_text(text, 0.65) == *text {
+                        EmbedMode::CanonicalFull
+                    } else {
+                        m
+                    }
+                }
+                GemmaPart::Audio(_) => EmbedMode::Auto.resolve(intent, role, is_cpu, 0, None, true),
+                GemmaPart::Image(_) | GemmaPart::Video(_) => EmbedMode::CanonicalFull,
+            };
+            modes.push(mode);
+        }
+        let ran = if modes.contains(&EmbedMode::LocalPerforated) {
+            EmbedMode::LocalPerforated
+        } else {
+            EmbedMode::CanonicalFull
+        };
+        Ok((self.embed_parts_with_modes(parts, &modes)?, ran))
+    }
+
+    /// `parts[i]` under `modes[i]` (`Auto` runs as `CanonicalFull`)
+    fn embed_parts_with_modes(&self, parts: &[GemmaPart<'_>], modes: &[EmbedMode]) -> Result<Vec<f32>> {
         if parts.is_empty() {
             bail!("embed_parts requires at least one part");
         }
+        debug_assert_eq!(parts.len(), modes.len());
         match &self.backend {
             EmbedderBackend::Deterministic768 { seed } => Ok(synthetic_embed_parts(parts, *seed)),
             EmbedderBackend::Model {
@@ -1193,7 +1307,7 @@ impl GemmaEmbedder {
                     *guard = Some(Arc::clone(&tower));
                     Ok(tower)
                 };
-                for part in parts {
+                for (part, &mode) in parts.iter().zip(modes) {
                     match part {
                         GemmaPart::Text(text) => {
                             let enc_full = tokenizer
@@ -1229,7 +1343,7 @@ impl GemmaEmbedder {
                         GemmaPart::Audio(pcm) => {
                             let aud = get_audio()?;
                             let feat = match mode {
-                                EmbedMode::CanonicalFull => aud.encode_pcm(pcm)?,
+                                EmbedMode::CanonicalFull | EmbedMode::Auto => aud.encode_pcm(pcm)?,
                                 EmbedMode::LocalPerforated => aud.encode_pcm_voiced(pcm, 0.015)?.0,
                             };
                             let open = model.token_embeddings(&[BOA_ID])?;
@@ -1294,8 +1408,14 @@ fn load_audio_tower(
 }
 
 /// 장문 문서(`> 512`토큰) 천공용 문단 고정 + `±1` 인접 확장.
-/// 머리말(0번 문단) + 부정/예외/단서/조건/금액/식별자 문단을 필수로 고정하고,
+/// 머리말(0번 문단) + 부정/예외/단서/조건/금액/식별자 문단, 부정이 든 절이 있는 문단(premium-discount-nms 의 절 분석:
+/// "안 · 못", "-지 않- · -지 못하-", "-지 마", "아니다" — 낱말 목록에 없는 "적용하지 않는다" 도 잡는다), 그리고 기술 기호 문단(키 조합 `Ctrl+Shift+B`, 명령줄 옵션
+/// `-j` · `-O2` · `--release`, 표의 열 · 행 참조 `C 열` · `3행` · `row 3`: premium-discount-relay 의 [`technical_tokens`])을
+/// 필수로 고정한다 — 개발 매뉴얼 · 작업 지시서의 바뀐 조작 문단이 첫 표본에서 빠지지 않게. "진행" · "실행" 처럼 `행` 이
+/// 들어간 낱말은 참조가 아니다 (낱말 대조라 부분 문자열로 고정하지 않는다).
 /// 선택 비율이 `max_ratio`(기본 0.65)를 초과하면 원본 전문을 그대로 반환(FallbackFull)한다.
+///
+/// [`technical_tokens`]: premium_discount_relay::technical_tokens
 pub fn select_perforated_document_text(text: &str, max_ratio: f32) -> String {
     let paras: Vec<&str> = text
         .split("\n\n")
@@ -1320,7 +1440,15 @@ pub fn select_perforated_document_text(text: &str, max_ratio: f32) -> String {
             || p.contains("원")
             || p.contains("KRW")
             || p.contains("USD");
-        if has_negation_or_condition || has_numeric_or_id {
+        let has_technical = !premium_discount_relay::technical_tokens(p).is_empty();
+        let has_negated_clause = has_negation_or_condition || {
+            use premium_discount_nms::analyze::{clauses, Analyzer, RuleAnalyzer};
+            // the rule analyzer marks the negators (roles) that the clause count reads
+            let mut n = premium_discount_nms::normalize::normalize(p);
+            RuleAnalyzer.analyze(&mut n);
+            clauses(&n.words).iter().any(|c| c.negators > 0)
+        };
+        if has_negated_clause || has_numeric_or_id || has_technical {
             pinned[idx] = true;
             if idx > 0 {
                 pinned[idx - 1] = true;
@@ -1611,5 +1739,102 @@ mod tests {
         assert!(selected.contains("일반 안내 문단 4호"), "-1 neighbor must be expanded");
         assert!(selected.contains("일반 안내 문단 6호"), "+1 neighbor must be expanded");
         assert!(!selected.contains("일반 안내 문단 9호"), "unpinned distant paragraph should be omitted");
+    }
+
+    #[test]
+    fn technical_paragraphs_are_pinned_but_words_that_merely_contain_haeng_are_not() {
+        let names = "가나다라마바사아자차카타파하거너더러머버서어";
+        let mut paras = vec!["빌드 안내".to_string()];
+        for i in 1..=20 {
+            paras.push(match i {
+                4 => "빌드 단축키가 Ctrl+Shift+B 로 바뀌었다".to_string(),
+                10 => "병렬 빌드는 cargo build -j 1 로 돌린다".to_string(),
+                16 => "검수 결과는 C 열에 적는다".to_string(),
+                _ => format!("작업 {} 을 진행하고 실행 기록에 남긴다", names.chars().nth(i).unwrap()),
+            });
+        }
+        // a substring rule for "행" would pin every filler paragraph (진행 · 실행) and fall back to the full text
+        assert!(paras.iter().enumerate().skip(1).filter(|(i, _)| ![4, 10, 16].contains(i)).all(|(_, p)| p.contains('행')));
+        let doc = paras.join("\n\n");
+        let selected = select_perforated_document_text(&doc, 0.65);
+        assert_ne!(selected, doc, "a perforated selection, not the fallback");
+        for i in [0, 3, 4, 5, 9, 10, 11, 15, 16, 17] {
+            assert!(selected.contains(paras[i].as_str()), "paragraph {i} pinned: {}", paras[i]);
+        }
+        for i in [1, 2, 7, 13, 19, 20] {
+            assert!(!selected.contains(paras[i].as_str()), "paragraph {i} left out: {}", paras[i]);
+        }
+    }
+
+    #[test]
+    fn a_long_negation_the_word_list_misses_still_pins_its_paragraph() {
+        let mut paras = vec!["근무 규정".to_string()];
+        for i in 1..=12 {
+            paras.push(if i == 6 {
+                "야간 작업에는 이 수당을 적용하지 않는다".to_string()
+            } else {
+                format!("근무 시간은 팀 일정표를 따른다 {}", "가나다라마바사아자차카타파".chars().nth(i).unwrap())
+            });
+        }
+        // the word list alone has no entry for "-지 않-"
+        let list = ["단서", "예외", "제외", "불가", "금지", "아닌", "아니", "미만", "초과", "이하", "이상", "경우", "조건", "한하여"];
+        assert!(!list.iter().any(|k| paras[6].contains(k)));
+        let selected = select_perforated_document_text(&paras.join("\n\n"), 0.65);
+        for i in [5, 6, 7] {
+            assert!(selected.contains(paras[i].as_str()), "paragraph {i}: {}", paras[i]);
+        }
+        assert!(!selected.contains(paras[2].as_str()) && !selected.contains(paras[11].as_str()));
+    }
+
+    #[test]
+    fn auto_mode_keeps_shared_queries_and_small_crops_on_the_full_path() {
+        use EmbedIntent::{CanonicalShared, LocalExplore};
+        use EmbedMode::{Auto, CanonicalFull, LocalPerforated};
+        // shared vectors: always the full path, even a long CPU document with audio
+        assert_eq!(Auto.resolve(CanonicalShared, Role::Document, true, 4096, None, true), CanonicalFull);
+        assert_eq!(LocalPerforated.resolve(CanonicalShared, Role::Document, true, 4096, None, false), CanonicalFull);
+        assert_eq!(LocalPerforated.resolve(LocalExplore, Role::Query, true, 3, None, false), LocalPerforated);
+        assert_eq!(CanonicalFull.resolve(LocalExplore, Role::Document, true, 4096, None, true), CanonicalFull);
+        // crops: small or on a GPU -> full, a large CPU crop -> perforated
+        assert_eq!(Auto.resolve(LocalExplore, Role::Document, true, 0, Some(SMALL_CROP_SUPERCELL_MAX), false), CanonicalFull);
+        assert_eq!(Auto.resolve(LocalExplore, Role::Document, false, 0, Some(400), false), CanonicalFull);
+        assert_eq!(Auto.resolve(LocalExplore, Role::Document, true, 0, Some(SMALL_CROP_SUPERCELL_MAX + 1), false), LocalPerforated);
+        // audio / video: voiced chunks
+        assert_eq!(Auto.resolve(LocalExplore, Role::Query, false, 0, None, true), LocalPerforated);
+        // text: never a query, a document only past 512 tokens
+        assert_eq!(Auto.resolve(LocalExplore, Role::Query, true, 4096, None, false), CanonicalFull);
+        assert_eq!(Auto.resolve(LocalExplore, Role::Document, true, LONG_DOC_PERFORATE_THRESHOLD, None, false), CanonicalFull);
+        assert_eq!(Auto.resolve(LocalExplore, Role::Document, true, LONG_DOC_PERFORATE_THRESHOLD + 1, None, false), LocalPerforated);
+        // only the perforated path changes the SDS scope
+        assert_eq!((LocalPerforated.sds_mode_suffix(), CanonicalFull.sds_mode_suffix(), Auto.sds_mode_suffix()), ("+perf", "", ""));
+        assert_eq!(serde_json::to_value(Auto).unwrap(), "auto");
+        assert_eq!(serde_json::from_str::<EmbedMode>("\"local_perforated\"").unwrap(), LocalPerforated);
+    }
+
+    #[test]
+    fn embed_parts_auto_reports_the_path_that_ran() {
+        use EmbedIntent::{CanonicalShared, LocalExplore};
+        let g = GemmaEmbedder::deterministic_for_tests(7);
+        let mut paras = vec!["머리말".to_string()];
+        for i in 1..=20 {
+            paras.push(format!("문단 {i} {}", "낱말 ".repeat(40)));
+        }
+        let long = paras.join("\n\n");
+        assert!(g.token_count(&long).unwrap() > LONG_DOC_PERFORATE_THRESHOLD + 2);
+        let ran = |parts: &[GemmaPart<'_>], intent, role| g.embed_parts_auto(parts, intent, role).unwrap().1;
+        assert_eq!(ran(&[GemmaPart::Text(&long)], LocalExplore, Role::Document), EmbedMode::LocalPerforated);
+        assert_eq!(ran(&[GemmaPart::Text(&long)], CanonicalShared, Role::Document), EmbedMode::CanonicalFull);
+        assert_eq!(ran(&[GemmaPart::Text(&long)], LocalExplore, Role::Query), EmbedMode::CanonicalFull);
+        assert_eq!(ran(&[GemmaPart::Text("짧은 메모")], LocalExplore, Role::Document), EmbedMode::CanonicalFull);
+        // every paragraph pinned: the selection is the whole text, so the vector is the full path's and is not tagged
+        let all_pinned = (0..21).map(|i| format!("단서 {i} {}", "낱말 ".repeat(40))).collect::<Vec<_>>().join("\n\n");
+        assert_eq!(ran(&[GemmaPart::Text(&all_pinned)], LocalExplore, Role::Document), EmbedMode::CanonicalFull);
+        let pcm = vec![0.1f32; 16_000];
+        let img = RgbImage::new(8, 8, vec![0; 8 * 8 * 3]).unwrap();
+        assert_eq!(ran(&[GemmaPart::Text("소리"), GemmaPart::Audio(&pcm)], LocalExplore, Role::Query), EmbedMode::LocalPerforated);
+        assert_eq!(ran(&[GemmaPart::Image(&img)], LocalExplore, Role::Document), EmbedMode::CanonicalFull);
+        // the plain call still takes an unresolved Auto as the full path
+        let parts = [GemmaPart::Text(long.as_str())];
+        assert_eq!(g.embed_parts_with_mode(&parts, EmbedMode::Auto).unwrap(), g.embed_parts(&parts).unwrap());
     }
 }
