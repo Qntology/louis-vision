@@ -136,3 +136,160 @@ fn holdout_seeds_live_in_one_place() {
     assert_eq!(a, b);
     assert!(a.iter().any(|x| x.phases.len() >= 2));
 }
+
+/// The cargo decision path: the decision files plus the cargo gate module, which sits outside
+/// `DECISION_FILES` but decides Take, Split, Shuttle or Refuse before the pick is issued.
+const CARGO_DECISION_FILE: &str = "crates/sandbox-runtime/src/cargo.rs";
+
+/// Item-table (Truth) mass reads. Control code must not read `ItemSpec::mass_kg`
+/// (`Provenance::Truth`); it may use what it sensed (Experience) and the body's ratings (Spec).
+/// "mass_kg" counts every other `mass_kg` read (such as `spec.mass_kg` on a bound spec); it
+/// leaves out "spec().mass_kg", counted on its own, and `body.mass_kg()`, the body's own rated
+/// mass (Spec), which is allowed. The world queries plan with `kind.spec().mass_kg * amount`
+/// inside the world (acts.rs fork_check, reach_ground, side_reach, push_route; world.rs
+/// grasp_for, grip_capacity_for, grip_capacity_n).
+const TRUTH_MASS_NEEDLES: [&str; 9] = ["spec().mass_kg", "mass_kg", "fork_check(", "reach_ground(", "grasp_for(", "grip_capacity_for(", "grip_capacity_n(", "side_reach(", "push_route("];
+
+const HEFT_FIRST: &str = "pending decision: heft before the cargo decision; the load is learned from the preload and the force at lift-off, not the item table";
+const HELD_FELT: &str = "pending decision: held quest cargo from the felt load, not the item table";
+const SIDE_REACH: &str = "pending decision: side approach planned on the table mass; fix it or keep it as an exception";
+const PUSH_PULSE: &str = "pending decision: push resistance from a probe pulse, not the table mass";
+
+/// Today's exact counts in the non-test part of each file. A ratchet: it may only shrink.
+const TRUTH_MASS_READS: &[(&str, &str, usize, &str)] = &[
+    ("crates/sandbox-runtime/src/driver.rs", "spec().mass_kg", 1, HELD_FELT),
+    ("crates/sandbox-runtime/src/driver.rs", "fork_check(", 1, HEFT_FIRST),
+    ("crates/sandbox-runtime/src/driver.rs", "reach_ground(", 1, HEFT_FIRST),
+    ("crates/sandbox-runtime/src/driver.rs", "side_reach(", 1, SIDE_REACH),
+    ("crates/sandbox-runtime/src/driver.rs", "push_route(", 1, PUSH_PULSE),
+    ("crates/sandbox-runtime/src/mldrive.rs", "spec().mass_kg", 1, HELD_FELT),
+    ("crates/sandbox-runtime/src/mldrive.rs", "fork_check(", 1, HEFT_FIRST),
+    ("crates/sandbox-runtime/src/mldrive.rs", "reach_ground(", 1, HEFT_FIRST),
+    ("crates/sandbox-runtime/src/mldrive.rs", "push_route(", 1, PUSH_PULSE),
+    ("crates/sandbox-runtime/src/cargo.rs", "mass_kg", 2, HEFT_FIRST),
+    ("crates/sandbox-runtime/src/cargo.rs", "grasp_for(", 1, HEFT_FIRST),
+    ("crates/sandbox-runtime/src/cargo.rs", "grip_capacity_for(", 1, HEFT_FIRST),
+];
+
+/// The part of a file that runs outside tests: the text before its one `#[cfg(test)]`, which must
+/// sit on the test module at the end of the file. A second mark, a mark on anything but a module,
+/// or a top-level item after the test module (rustfmt puts those at column 0) would hide reads
+/// from this guard, so such a file is refused instead of counted short.
+fn non_test_code(text: &str) -> Result<&str, String> {
+    const MARK: &str = "#[cfg(test)]";
+    let marks = text.matches(MARK).count();
+    let Some(i) = text.find(MARK) else { return Ok(text) };
+    let mut rest = text[i + MARK.len()..].lines().skip_while(|l| l.trim().is_empty());
+    if marks > 1 || !rest.next().is_some_and(|l| l.starts_with("mod ")) {
+        return Err(format!("{marks} `{MARK}` marks: keep exactly one, on the test module, so every read stays visible"));
+    }
+    if let Some(l) = rest.find(|l| !l.is_empty() && !l.starts_with(char::is_whitespace) && l.trim_end() != "}" && !l.starts_with("//")) {
+        return Err(format!("`{}` follows the test module: move it above `{MARK}` so the guard sees it", l.trim_end()));
+    }
+    Ok(&text[..i])
+}
+
+/// Occurrences of `needle` with the same identifier boundaries as `bench::names`.
+fn count_names(text: &str, needle: &str) -> usize {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let open_start = needle.chars().next().is_some_and(ident);
+    let open_end = needle.chars().next_back().is_some_and(ident);
+    text.match_indices(needle)
+        .filter(|(i, _)| {
+            let before = open_start && text[..*i].chars().next_back().is_some_and(ident);
+            let after = open_end && text[*i + needle.len()..].chars().next().is_some_and(ident);
+            !before && !after
+        })
+        .count()
+}
+
+/// Every Truth-mass needle with a count above 0 in the non-test part of `text`.
+fn truth_mass_reads(text: &str) -> Result<Vec<(&'static str, usize)>, String> {
+    let code = non_test_code(text)?;
+    Ok(TRUTH_MASS_NEEDLES
+        .iter()
+        .map(|&n| {
+            let c = match n {
+                "mass_kg" => count_names(code, "mass_kg").saturating_sub(count_names(code, "spec().mass_kg") + count_names(code, "body.mass_kg()")),
+                _ => count_names(code, n),
+            };
+            (n, c)
+        })
+        .filter(|(_, c)| *c > 0)
+        .collect())
+}
+
+/// Differences between what the files read and what the table records. A refused file is
+/// reported once and its rows are not judged, since its counts are unknown.
+fn truth_mass_drift(files: &[(&str, String)], table: &[(&str, &str, usize, &str)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut refused = Vec::new();
+    let mut found: Vec<(&str, &str, usize)> = Vec::new();
+    for (f, text) in files {
+        match truth_mass_reads(text) {
+            Ok(reads) => found.extend(reads.into_iter().map(|(n, c)| (*f, n, c))),
+            Err(why) => {
+                out.push(format!("{f}: refused: {why}"));
+                refused.push(*f);
+            }
+        }
+    }
+    for (f, n, want, why) in table {
+        if refused.contains(f) {
+            continue;
+        }
+        let got = found.iter().find(|(ff, nn, _)| ff == f && nn == n).map_or(0, |x| x.2);
+        if got > *want {
+            out.push(format!("{f}: {got} `{n}` reads, {want} recorded: a new item-table (Truth) mass read was added; sense the load instead ({why})"));
+        } else if got < *want {
+            out.push(format!("{f}: {got} `{n}` reads, {want} recorded: a Truth read was removed; shrink TRUTH_MASS_READS to {got}"));
+        }
+    }
+    for (f, n, got) in &found {
+        if !table.iter().any(|(tf, tn, _, _)| tf == f && tn == n) {
+            out.push(format!("{f}: {got} `{n}` reads, none recorded: a new item-table (Truth) mass read was added outside TRUTH_MASS_READS"));
+        }
+    }
+    out
+}
+
+#[test]
+fn cargo_decisions_never_add_a_truth_mass_read() {
+    let paths: Vec<&str> = DECISION_FILES.iter().copied().chain([CARGO_DECISION_FILE]).collect();
+    let files: Vec<(&str, String)> = paths.iter().map(|f| (*f, read(f))).collect();
+
+    for (i, (f, n, c, why)) in TRUTH_MASS_READS.iter().enumerate() {
+        assert!(paths.contains(f), "{f} is not on the cargo decision path");
+        assert!(TRUTH_MASS_NEEDLES.contains(n), "`{n}` is not a Truth-mass needle");
+        assert!(*c > 0, "{f} `{n}`: a zero count is a removed read; drop the row");
+        assert!(why.starts_with("pending decision: "), "{f} `{n}` must name the pending decision");
+        assert!(!TRUTH_MASS_READS[..i].iter().any(|(ff, nn, _, _)| ff == f && nn == n), "{f} `{n}` is listed twice");
+    }
+
+    // Self-check on synthetic input: the guard must be able to fail.
+    let driver = "crates/sandbox-runtime/src/driver.rs";
+    let real = &files.iter().find(|(f, _)| *f == driver).expect("driver.rs is a decision file").1;
+    let added = vec![(driver, format!("let kg = item.spec().mass_kg;\n{real}"))];
+    let table: Vec<_> = TRUTH_MASS_READS.iter().copied().filter(|r| r.0 == driver).collect();
+    let drift = truth_mass_drift(&added, &table);
+    assert!(drift.len() == 1 && drift[0].contains("`spec().mass_kg`") && drift[0].contains("was added"), "the guard misses an extra spec().mass_kg read: {drift:?}");
+    let in_tests = vec![("x.rs", "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let kg = item.spec().mass_kg; }\n}\n".to_string())];
+    let drift = truth_mass_drift(&in_tests, &[]);
+    assert!(drift.is_empty(), "a read inside the test module must not count: {drift:?}");
+    let early = vec![(driver, format!("#[cfg(test)]\nfn helper() {{}}\n{real}"))];
+    let drift = truth_mass_drift(&early, &table);
+    assert!(drift.len() == 1 && drift[0].contains("refused") && !drift[0].contains("shrink"), "an early #[cfg(test)] must refuse the file, not shrink its counts: {drift:?}");
+    let after = vec![("x.rs", "fn a() {}\n#[cfg(test)]\nmod tests {\n}\nfn after() { let kg = item.spec().mass_kg; }\n".to_string())];
+    let drift = truth_mass_drift(&after, &[]);
+    assert!(drift.len() == 1 && drift[0].contains("follows the test module"), "code after the test module must refuse the file: {drift:?}");
+    let bound = vec![("x.rs", "let spec = kind.spec();\nlet kg = spec.mass_kg * amount + body.mass_kg();\nlet f = w.fork_check(kind, 1.0);\nlet g = w.grasp_for_kg(kind, 1.0, kg);\n".to_string())];
+    let drift = truth_mass_drift(&bound, &[]);
+    assert!(drift.len() == 2 && drift.iter().any(|m| m.contains("`mass_kg`")) && drift.iter().any(|m| m.contains("`fork_check(`")), "unlisted reads must be reported, body.mass_kg() and grasp_for_kg( must not: {drift:?}");
+    let removed = vec![(driver, real.replacen("spec().mass_kg", "felt_kg", 1))];
+    let drift = truth_mass_drift(&removed, &table);
+    assert!(drift.len() == 1 && drift[0].contains("shrink TRUTH_MASS_READS"), "a removed read must ask the list to shrink: {drift:?}");
+
+    let drift = truth_mass_drift(&files, TRUTH_MASS_READS);
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    println!("[SRC] 화물 결정 경로 {}개 파일 · 정답 질량 읽기 {}곳 (기록과 같음)", files.len(), TRUTH_MASS_READS.iter().map(|r| r.2).sum::<usize>());
+}
