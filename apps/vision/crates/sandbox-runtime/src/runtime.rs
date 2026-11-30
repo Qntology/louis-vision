@@ -331,6 +331,12 @@ pub struct Runtime {
     pub(crate) iso: crate::views::IsoFollow,
     /// Sub-workers' lanes and the team flow (`crew`).
     pub(crate) crew: crate::crew::Crew,
+    /// The load per unit felt at lift-off on each kind hefted in this world (kg), which the held
+    /// quest cargo is weighed with.
+    pub(crate) felt_unit_kg: std::collections::HashMap<sandbox_world::ItemKind, f32>,
+    /// The push pulse taken on each drop in this world: the drop's amount when it was taken, and
+    /// what it registered.
+    pub(crate) felt_push: std::collections::HashMap<u32, (f32, sandbox_world::world::PushFelt)>,
 }
 
 impl Runtime {
@@ -406,6 +412,8 @@ impl Runtime {
             vstats: VisionStats::default(),
             iso: crate::views::IsoFollow::default(),
             crew: crate::crew::Crew::default(),
+            felt_unit_kg: std::collections::HashMap::new(),
+            felt_push: std::collections::HashMap::new(),
         };
         rt.nn_live.sync_run(
             &rt.run_id,
@@ -1181,6 +1189,8 @@ impl Runtime {
         let world = new_world(&next)?;
         self.cfg = next;
         self.world = world;
+        self.felt_unit_kg.clear();
+        self.felt_push.clear();
         self.nn_live.sync_run(
             &self.run_id,
             &self.pass,
@@ -1231,6 +1241,8 @@ impl Runtime {
             crate::nnlive::Clock { seq: self.clock_seq, tick: self.world.tick, time_s: self.world.time_s },
         );
         self.world.reset_world_keep_body().map_err(|e| anyhow!("월드를 되돌릴 수 없습니다: {e}"))?;
+        self.felt_unit_kg.clear();
+        self.felt_push.clear();
         let mode = self.crew.mode;
         self.crew = crate::crew::Crew { mode, ..crate::crew::Crew::default() };
         for w in &self.world.crew {

@@ -148,28 +148,37 @@ const CARGO_DECISION_FILE: &str = "crates/sandbox-runtime/src/cargo.rs";
 /// mass (Spec), which is allowed. The world queries plan with `kind.spec().mass_kg * amount`
 /// inside the world (acts.rs fork_check, reach_ground, side_reach, push_route; world.rs
 /// grasp_for, grip_capacity_for, grip_capacity_n).
-const TRUTH_MASS_NEEDLES: [&str; 9] = ["spec().mass_kg", "mass_kg", "fork_check(", "reach_ground(", "grasp_for(", "grip_capacity_for(", "grip_capacity_n(", "side_reach(", "push_route("];
+/// "carried_kg(" is the load the body holds, which the world sums from the item table.
+const TRUTH_MASS_NEEDLES: [&str; 10] = ["spec().mass_kg", "mass_kg", "fork_check(", "reach_ground(", "grasp_for(", "grip_capacity_for(", "grip_capacity_n(", "side_reach(", "push_route(", "carried_kg("];
 
-const HEFT_FIRST: &str = "pending decision: heft before the cargo decision; the load is learned from the preload and the force at lift-off, not the item table";
-const HELD_FELT: &str = "pending decision: held quest cargo from the felt load, not the item table";
-const SIDE_REACH: &str = "pending decision: side approach planned on the table mass; fix it or keep it as an exception";
-const PUSH_PULSE: &str = "pending decision: push resistance from a probe pulse, not the table mass";
+const HELD_LOAD: &str = "pending decision: the load already held is summed from the item table; a reading of the load the body bears would make it Experience";
 
 /// Today's exact counts in the non-test part of each file. A ratchet: it may only shrink.
-const TRUTH_MASS_READS: &[(&str, &str, usize, &str)] = &[
-    ("crates/sandbox-runtime/src/driver.rs", "spec().mass_kg", 1, HELD_FELT),
-    ("crates/sandbox-runtime/src/driver.rs", "fork_check(", 1, HEFT_FIRST),
-    ("crates/sandbox-runtime/src/driver.rs", "reach_ground(", 1, HEFT_FIRST),
-    ("crates/sandbox-runtime/src/driver.rs", "side_reach(", 1, SIDE_REACH),
-    ("crates/sandbox-runtime/src/driver.rs", "push_route(", 1, PUSH_PULSE),
-    ("crates/sandbox-runtime/src/mldrive.rs", "spec().mass_kg", 1, HELD_FELT),
-    ("crates/sandbox-runtime/src/mldrive.rs", "fork_check(", 1, HEFT_FIRST),
-    ("crates/sandbox-runtime/src/mldrive.rs", "reach_ground(", 1, HEFT_FIRST),
-    ("crates/sandbox-runtime/src/mldrive.rs", "push_route(", 1, PUSH_PULSE),
-    ("crates/sandbox-runtime/src/cargo.rs", "mass_kg", 2, HEFT_FIRST),
-    ("crates/sandbox-runtime/src/cargo.rs", "grasp_for(", 1, HEFT_FIRST),
-    ("crates/sandbox-runtime/src/cargo.rs", "grip_capacity_for(", 1, HEFT_FIRST),
-];
+/// The cargo decision itself and the held quest cargo read the felt load (`World::heft`,
+/// `World::lift_off`), the side approach is planned with nothing felt (`side_reach_kg`) and the
+/// push route with the pulse felt at touch (`push_probe`, `push_route_kg`), so they have no row.
+/// What stays is the load already held: driver.rs logs it and checks for empty hands, and the
+/// cargo gates weigh it.
+const TRUTH_MASS_READS: &[(&str, &str, usize, &str)] = &[("crates/sandbox-runtime/src/driver.rs", "carried_kg(", 2, HELD_LOAD), ("crates/sandbox-runtime/src/cargo.rs", "carried_kg(", 1, HELD_LOAD)];
+
+/// Calls that give the load with no touch check: `World::lift_off`, and `cargo::decide`, which
+/// wraps it. Control code feels the load with `World::heft` (or the crew's `crew_lift_off`), both
+/// gated by touch, and decides with `decide_felt`.
+const PRE_TOUCH_LOAD_CALLS: [&str; 2] = [".lift_off(", "decide("];
+
+/// Pre-touch load calls in the non-test `code` of file `f`.
+fn pre_touch_calls(f: &str, code: &str) -> Vec<String> {
+    PRE_TOUCH_LOAD_CALLS
+        .iter()
+        .filter_map(|c| {
+            let n = count_names(code, c);
+            (n > 0).then(|| format!("{f}: {n} `{c}` calls: the load is known only after touch; feel it with `.heft(` and decide with `decide_felt`"))
+        })
+        .collect()
+}
+
+/// Where the load is felt before the cargo decision: each file must call it in its non-test code.
+const FELT_LOAD_CALLS: [(&str, &str); 3] = [("crates/sandbox-runtime/src/driver.rs", ".heft("), ("crates/sandbox-runtime/src/mldrive.rs", ".heft("), (CARGO_DECISION_FILE, ".lift_off(")];
 
 /// The part of a file that runs outside tests: the text before its one `#[cfg(test)]`, which must
 /// sit on the test module at the end of the file. A second mark, a mark on anything but a module,
@@ -285,11 +294,161 @@ fn cargo_decisions_never_add_a_truth_mass_read() {
     let bound = vec![("x.rs", "let spec = kind.spec();\nlet kg = spec.mass_kg * amount + body.mass_kg();\nlet f = w.fork_check(kind, 1.0);\nlet g = w.grasp_for_kg(kind, 1.0, kg);\n".to_string())];
     let drift = truth_mass_drift(&bound, &[]);
     assert!(drift.len() == 2 && drift.iter().any(|m| m.contains("`mass_kg`")) && drift.iter().any(|m| m.contains("`fork_check(`")), "unlisted reads must be reported, body.mass_kg() and grasp_for_kg( must not: {drift:?}");
-    let removed = vec![(driver, real.replacen("spec().mass_kg", "felt_kg", 1))];
-    let drift = truth_mass_drift(&removed, &table);
+    let removed = vec![("x.rs", "let fit = w.heft(&d);\n".to_string())];
+    let drift = truth_mass_drift(&removed, &[("x.rs", "fork_check(", 1, "pending decision: synthetic")]);
     assert!(drift.len() == 1 && drift[0].contains("shrink TRUTH_MASS_READS"), "a removed read must ask the list to shrink: {drift:?}");
+
+    let planted = format!("let dec = cargo::decide(&self.world, &d, &ctx);\n{real}");
+    let early_call = pre_touch_calls(driver, non_test_code(&planted).expect("driver.rs keeps one test module"));
+    assert!(early_call.len() == 1 && early_call[0].contains("`decide(`"), "the guard misses a pre-touch decision: {early_call:?}");
+    let peek = pre_touch_calls(driver, "let h = self.world.lift_off(&d);\nlet fair = self.world.heft(&d);\nlet dec = cargo::decide_felt(&self.world, &d, &ctx, &f);\n");
+    assert!(peek.len() == 1 && peek[0].contains("`.lift_off(`"), "only the untouched lift is a pre-touch call: {peek:?}");
 
     let drift = truth_mass_drift(&files, TRUTH_MASS_READS);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
+    for (f, text) in files.iter().filter(|(f, _)| *f != CARGO_DECISION_FILE) {
+        let early = pre_touch_calls(f, non_test_code(text).unwrap_or_else(|why| panic!("{f}: {why}")));
+        assert!(early.is_empty(), "{}", early.join("\n"));
+    }
+    for (f, call) in FELT_LOAD_CALLS {
+        let text = &files.iter().find(|(ff, _)| *ff == f).unwrap_or_else(|| panic!("{f} is on the cargo decision path")).1;
+        let code = non_test_code(text).unwrap_or_else(|why| panic!("{f}: {why}"));
+        assert!(code.contains(call), "{f} must feel the load with `{call}` before its cargo decision");
+    }
     println!("[SRC] 화물 결정 경로 {}개 파일 · 정답 질량 읽기 {}곳 (기록과 같음)", files.len(), TRUTH_MASS_READS.iter().map(|r| r.2).sum::<usize>());
+}
+
+/// The crew dispatcher: it plans sub-workers' picks and the batches they take before touch, so it
+/// sits on the decision path although it is not in `DECISION_FILES`.
+const CREW_DISPATCH_FILE: &str = "crates/sandbox-runtime/src/crew.rs";
+
+/// The load the crew dispatcher reads from the item table today: what a worker already holds, in
+/// the room check and in the status it reports. A ratchet: it may only shrink.
+const CREW_TRUTH_READS: &[(&str, &str, usize, &str)] = &[(CREW_DISPATCH_FILE, "carried_kg(", 2, HELD_LOAD)];
+
+/// What the crew dispatcher in `text` does that it must not: a Truth-mass read beyond `table`, a
+/// pre-touch load call, the world's room check (which weighs the item table), no use of the crew's
+/// felt load, or a pick arm that does not feel the load it takes (one `self.crew_heft(` in each
+/// of the two).
+fn crew_dispatch_drift(text: &str, table: &[(&str, &str, usize, &str)]) -> Vec<String> {
+    let mut out = truth_mass_drift(&[(CREW_DISPATCH_FILE, text.to_string())], table);
+    let code = match non_test_code(text) {
+        Ok(code) => code,
+        Err(_) => return out,
+    };
+    out.extend(pre_touch_calls(CREW_DISPATCH_FILE, code));
+    let room = count_names(code, "room_for(");
+    if room > 0 {
+        out.push(format!("{CREW_DISPATCH_FILE}: {room} `room_for(` calls: it weighs the item table; plan with the felt load and the rated capacity"));
+    }
+    for needle in [".crew_lift_off(", "felt_unit_kg"] {
+        if !code.contains(needle) {
+            out.push(format!("{CREW_DISPATCH_FILE}: no `{needle}`: the crew must plan with what it felt at lift-off"));
+        }
+    }
+    let hefts = count_names(code, "self.crew_heft(");
+    if hefts != 2 {
+        out.push(format!("{CREW_DISPATCH_FILE}: {hefts} `self.crew_heft(` calls: each of the two pick arms must feel the load it takes"));
+    }
+    out
+}
+
+#[test]
+fn crew_dispatch_never_reads_the_item_table_mass() {
+    let text = read(CREW_DISPATCH_FILE);
+    let base = crew_dispatch_drift(&text, CREW_TRUTH_READS);
+
+    // Self-checks on the file with one planted change each: the guard must be able to fail.
+    let room = crew_dispatch_drift(&format!("let r = w.room_for(item);\n{text}"), CREW_TRUTH_READS);
+    assert!(room.iter().any(|m| m.contains("`room_for(`")), "the guard misses a room_for( call: {room:?}");
+    let spec = crew_dispatch_drift(&format!("let k = item.spec().mass_kg;\n{text}"), CREW_TRUTH_READS);
+    let rows: Vec<&String> = spec.iter().filter(|m| m.contains("`spec().mass_kg`")).collect();
+    assert!(rows.len() == 1 && rows[0].contains("was added"), "the guard misses a spec().mass_kg read: {spec:?}");
+    let unfelt = crew_dispatch_drift(&text.replacen("self.crew_heft(", "self.crew_skip(", 1), CREW_TRUTH_READS);
+    assert!(unfelt.iter().any(|m| m.contains("`self.crew_heft(`")), "the guard misses a pick arm that does not feel its load: {unfelt:?}");
+    let peek = crew_dispatch_drift(&format!("let h = w.lift_off(&d);\n{text}"), CREW_TRUTH_READS);
+    assert!(peek.iter().any(|m| m.contains("`.lift_off(`")), "the guard misses a pre-touch lift: {peek:?}");
+    let held = crew_dispatch_drift(&format!("let kg = w.carried_kg();\n{text}"), CREW_TRUTH_READS);
+    assert!(held.iter().any(|m| m.contains("`carried_kg(`") && m.contains("was added")), "the guard misses a new held-load read: {held:?}");
+    let clean = "fn a() { self.crew_heft(1, 2); }\nfn b() { self.crew_heft(1, 3); }\nfn c() { w.crew_lift_off(1, d); felt_unit_kg; }\n#[cfg(test)]\nmod tests {\n    fn t() { w.room_for(item); item.spec().mass_kg; w.lift_off(&d); }\n}\n";
+    let in_tests = crew_dispatch_drift(clean, &[]);
+    assert!(in_tests.is_empty(), "reads inside the test module must not count: {in_tests:?}");
+
+    assert!(base.is_empty(), "{}", base.join("\n"));
+    println!("[SRC] 작업자 배차: 정답 질량 읽기 0곳 · 들어 올린 무게로 계획");
+}
+
+/// The grasp act. The world passes the item's true mass in `GraspInput::mass_kg` as the plant (the
+/// physics of the item in the hand); the grasp controller reads it only at these places, each a
+/// decision still pending or the plant itself. A ratchet: it may only shrink.
+const GRASP_FILE: &str = "crates/sandbox-core/src/act/grasp.rs";
+const GRASP_TRUTH_READS: &[(&str, usize, &str)] = &[
+    ("TopHands::of(&pads.closed, inp.mass_kg", 1, "pending decision: hand count before touch; the documents give TopHands but not how to apply it without a load"),
+    ("ReachGoal::ground_object(inp.size_m[1], inp.mass_kg", 1, "pending decision: the documents put the APA realignment after the lift-off estimate; re-plan the loaded posture from the felt load in its own item"),
+    ("lift_plan(body, &plan, &stand, &hold, two_arms, inp.cargo_kg, if two_arms { 0.5 * inp.mass_kg } else { inp.mass_kg }, inp.mass_kg,", 3, "pending decision: the forecast metrics lift_s, p_success and rise_s still know the weight"),
+    ("Plant::new(inp.mass_kg", 1, "plant: the physics keeps the true mass"),
+];
+
+/// Reads of `Plant` inside `grasp`: the item's true mass and weight acting on the hand (the load,
+/// the rise, forces, impacts, loaded kinematics) and the evaluation of runs that failed before
+/// lift-off. A ratchet on the count: the controller's commands after lift-off use the felt load,
+/// so a new `plant.` read is the controller reading the truth again until a review shows it is
+/// physics. Only then is the count raised.
+const GRASP_PLANT_READS: usize = 17;
+
+/// The body of `grasp` in `text`: from its signature to the first closing brace at column 0.
+fn grasp_body(text: &str) -> Option<&str> {
+    let start = text.find("pub fn grasp(inp: &GraspInput) -> ActRollout {")?;
+    let rest = &text[start..];
+    let end = ["\n}\r\n", "\n}\n"].iter().filter_map(|m| rest.find(m)).min()?;
+    Some(&rest[..end + 2])
+}
+
+/// What the grasp body in `text` reads of the item mass beyond `GRASP_TRUTH_READS`, or fewer.
+fn grasp_truth_drift(text: &str) -> Vec<String> {
+    let Some(body) = grasp_body(text) else { return vec![format!("{GRASP_FILE}: no `pub fn grasp`")] };
+    let mut out = Vec::new();
+    for (snippet, count, why) in GRASP_TRUTH_READS {
+        let n = body.matches(snippet).count();
+        if n != 1 {
+            out.push(format!("{GRASP_FILE}: `{snippet}` occurs {n} times in grasp, want exactly 1 ({why})"));
+        }
+        let own = count_names(snippet, "inp.mass_kg");
+        if own != *count {
+            out.push(format!("{GRASP_FILE}: `{snippet}` holds {own} `inp.mass_kg` reads, {count} recorded"));
+        }
+    }
+    let got = count_names(body, "inp.mass_kg");
+    let want: usize = GRASP_TRUTH_READS.iter().map(|r| r.1).sum();
+    if got != want {
+        out.push(format!("{GRASP_FILE}: {got} `inp.mass_kg` reads in grasp, {want} recorded: the controller must use what it felt, the plant reads `Plant`"));
+    }
+    let plant = count_names(body, "plant.");
+    if plant != GRASP_PLANT_READS {
+        out.push(format!("{GRASP_FILE}: {plant} `plant.` reads in grasp, {GRASP_PLANT_READS} recorded: commands after lift-off use the felt load; review the change before recording it"));
+    }
+    out
+}
+
+#[test]
+fn the_grasp_rollout_reads_the_item_mass_only_where_listed() {
+    for (snippet, _, why) in GRASP_TRUTH_READS {
+        assert!(why.starts_with("pending decision: ") || why.starts_with("plant: "), "`{snippet}`: {why}");
+    }
+    let text = read(GRASP_FILE);
+    let body = grasp_body(&text).expect("grasp.rs has `pub fn grasp`");
+    assert!(body.contains("ActRollout { kind: ActKind::Grasp") && !body.contains("fn look_up("), "the body ends at the end of grasp");
+
+    // Self-checks with one planted change each: the guard must be able to fail.
+    let sig = "pub fn grasp(inp: &GraspInput) -> ActRollout {";
+    let added = grasp_truth_drift(&text.replacen(sig, &format!("{sig}\n    let x = inp.mass_kg;"), 1));
+    assert!(added.iter().any(|m| m.contains("reads in grasp")), "the guard misses a new read: {added:?}");
+    let removed = grasp_truth_drift(&text.replacen("Plant::new(inp.mass_kg", "Plant::new(felt_kg", 1));
+    assert!(removed.iter().any(|m| m.contains("occurs 0 times")), "a removed read must ask the list to shrink: {removed:?}");
+    let peek = grasp_truth_drift(&text.replacen(sig, &format!("{sig}\n    let ahead = plant.per_hand_kg;"), 1));
+    assert!(peek.iter().any(|m| m.contains("`plant.` reads")), "the guard misses a controller reading the plant: {peek:?}");
+
+    let base = grasp_truth_drift(&text);
+    assert!(base.is_empty(), "{}", base.join("\n"));
+    println!("[SRC] 집기 동작: 정답 질량 읽기 {}곳 (기록과 같음)", GRASP_TRUTH_READS.iter().map(|r| r.1).sum::<usize>());
 }

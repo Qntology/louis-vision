@@ -24,7 +24,7 @@ use crate::render::Obb;
 use crate::snapshot::{drop_id, node_id, waypoint_id, CarryView};
 use crate::terrain::cell_center;
 use crate::world::traffic::{self, Rider, RiderPhase};
-use crate::world::{add_stock, CargoRide, DropItem, MoveState, Stride, TimedEvent, WalkState, Waypoint, World, WorldEvent, AMOUNT_EPS, DELIVER_REACH_M, MINE_REACH_M, PICKUP_REACH_M};
+use crate::world::{add_stock, CargoRide, DropItem, Heft, HeftStop, MoveState, Stride, TimedEvent, WalkState, Waypoint, World, WorldEvent, AMOUNT_EPS, DELIVER_REACH_M, MINE_REACH_M, PICKUP_REACH_M};
 
 /// At most this many sub-workers (with the first worker, nine robots on one map).
 pub const CREW_MAX: usize = 8;
@@ -411,6 +411,16 @@ impl Worker {
     }
 }
 
+/// How far from a drop a sub-worker can take hold of it: a lift truck at the end of its tines, a
+/// humanoid within arm's reach.
+fn pick_touch_m(w: &Worker) -> f32 {
+    if w.form == Form::Forklift {
+        (PICKUP_REACH_M + 1.2).max(sandbox_core::act::fork::standoff_x(&w.body, 0.5) + 0.3)
+    } else {
+        PICKUP_REACH_M + 0.35
+    }
+}
+
 fn wrap(a: f32) -> f32 {
     let mut a = a % std::f32::consts::TAU;
     if a > std::f32::consts::PI {
@@ -514,6 +524,25 @@ impl World {
         self.crew.iter_mut().find(|w| w.id == id)
     }
 
+    /// What sub-worker `id`'s hands or tines register on `d` as they take its weight, only within
+    /// touch (the radius a pick reaches; `None` beyond it, or for an unknown worker). It lifts at the
+    /// load at lift-off while its rated capacity has room. Otherwise it stalls at the most it held,
+    /// a lower bound. Instant in this phase: probe time is not modelled.
+    pub fn crew_lift_off(&self, id: u32, d: &DropItem) -> Option<Heft> {
+        // Only the drop's id counts: its place and amount are the world's own copy.
+        let d = self.drop_item(d.id)?;
+        let w = self.crew_worker(id)?;
+        if (d.x - w.x).hypot(d.z - w.z) > pick_touch_m(w) {
+            return None;
+        }
+        let cargo = w.carried_kg();
+        // The same check a pick is admitted by when its time is up.
+        let lifted = w.room_for(d.kind);
+        let m = d.mass_kg();
+        let kg = if lifted { m } else { (w.capacity_kg - cargo).clamp(0.0, m) };
+        Some(Heft { kg, amount: d.amount, lifted, stop: (!lifted).then_some(HeftStop::Stall), cargo_kg: cargo })
+    }
+
     /// Gives a sub-worker a job; a move plans its route now (an error when there is none).
     pub fn crew_command(&mut self, id: u32, job: Job) -> Result<(), String> {
         let route = match &job {
@@ -532,7 +561,7 @@ impl World {
         let (wx, wz) = (w.x, w.z);
         let check = match &job {
             Job::Mine { node } => self.node(*node).map(|n| (n.x - wx).hypot(n.z - wz) <= if w.form == Form::Forklift { traffic::rider_reach_m(&w.body) } else { MINE_REACH_M + 0.35 }).ok_or("unknown_target"),
-            Job::Pick { drop } => self.drop_item(*drop).map(|d| (d.x - wx).hypot(d.z - wz) <= if w.form == Form::Forklift { (PICKUP_REACH_M + 1.2).max(sandbox_core::act::fork::standoff_x(&w.body, 0.5) + 0.3) } else { PICKUP_REACH_M + 0.35 }).ok_or("unknown_target"),
+            Job::Pick { drop } => self.drop_item(*drop).map(|d| (d.x - wx).hypot(d.z - wz) <= pick_touch_m(w)).ok_or("unknown_target"),
             // A lift truck sets a load down at the end of its tines.
             Job::Deliver { waypoint } | Job::Stage { bay: waypoint } => self.waypoint(*waypoint).map(|p| (p.x - wx).hypot(p.z - wz) <= (DELIVER_REACH_M + 0.6).max(if w.form == Form::Forklift { w.footprint.front_m + 0.3 } else { 0.0 })).ok_or("unknown_target"),
             _ => Ok(true),
@@ -1184,5 +1213,59 @@ mod tests {
         assert!(all.iter().any(|e| matches!(e.event, WorldEvent::Delivered { .. })), "the first worker's driver still hears the delivery");
         assert_eq!(w.staged_at(bay).len(), 2, "two logs on the ground in the bay's row");
         assert_eq!(w.waypoint(bay).unwrap().stock_of(ItemKind::Log), 0.0);
+    }
+
+    #[test]
+    fn a_sub_workers_lift_off_reads_the_load_only_within_touch_and_room() {
+        let mut base = world();
+        base.drops.clear();
+        let ids = base.add_crew(&[Form::Humanoid, Form::Forklift], 1);
+        assert_eq!(ids.len(), 2);
+        let (mut lifted, mut stalled) = (0, 0);
+        for &id in &ids {
+            for (i, &kind) in ItemKind::ALL.iter().enumerate() {
+                for full in [false, true] {
+                    let mut w = base.clone();
+                    let m = kind.spec().mass_kg;
+                    let (wx, wz, cap) = w.crew_worker(id).map(|c| (c.x, c.z, c.capacity_kg)).unwrap();
+                    // Loaded to half a piece short of its rating: the next whole piece does not fit.
+                    let n = (cap - 0.5 * m) / m;
+                    if full && n > 0.0 {
+                        w.crew_worker_mut(id).unwrap().carried = vec![(kind, n)];
+                    }
+                    let d = DropItem::whole(9000 + i as u32, kind, wx + 0.5, wz);
+                    w.drops.push(d.clone());
+                    let h = w.crew_lift_off(id, &d);
+                    let admitted = w.clone().crew_command(id, Job::Pick { drop: d.id }).is_ok();
+                    assert_eq!(h.is_some(), admitted, "worker {id} {kind:?}: felt exactly when a pick is admitted");
+                    let h = h.unwrap_or_else(|| panic!("worker {id} {kind:?} lies 0.5 m away, in touch"));
+                    let c = w.crew_worker(id).unwrap();
+                    let (room, cargo) = (c.room_for(kind), c.carried_kg());
+                    assert_eq!(h.lifted, room, "worker {id} {kind:?}: it lifts exactly when its rating has room: {h:?}");
+                    assert_eq!(h.cargo_kg.to_bits(), cargo.to_bits());
+                    assert_eq!(h.amount, d.amount);
+                    if h.lifted {
+                        lifted += 1;
+                        assert!(h.kg.to_bits() == d.mass_kg().to_bits() && h.stop.is_none(), "worker {id} {kind:?} comes up at its load: {h:?}");
+                    } else {
+                        stalled += 1;
+                        assert!(h.stop == Some(HeftStop::Stall) && 0.0 <= h.kg && h.kg < d.mass_kg(), "worker {id} {kind:?} stalls short of its load: {h:?}");
+                    }
+                    w.crew_command(id, Job::Pick { drop: d.id }).unwrap();
+                    let (ok, why) = run(&mut w, id, 30.0);
+                    assert_eq!(ok, h.lifted, "worker {id} {kind:?}: the pick comes up exactly when the heft did ({why})");
+                    assert_eq!(w.drop_item(d.id).is_none(), h.lifted, "worker {id} {kind:?}");
+                }
+            }
+            let mut w = base.clone();
+            let c = w.crew_worker(id).unwrap().clone();
+            let far = DropItem::whole(9100, ItemKind::Coal, c.x + pick_touch_m(&c) + 0.5, c.z);
+            w.drops.push(far.clone());
+            assert!(w.crew_lift_off(id, &far).is_none(), "worker {id}: nothing is felt out of touch");
+            assert!(w.crew_command(id, Job::Pick { drop: far.id }).is_err());
+        }
+        assert!(lifted > 0 && stalled > 0, "both outcomes are covered: {lifted} lifted, {stalled} stalled");
+        let d = DropItem::whole(9200, ItemKind::Coal, base.agent.x, base.agent.z);
+        assert!(base.crew_lift_off(99, &d).is_none(), "an unknown worker feels nothing");
     }
 }

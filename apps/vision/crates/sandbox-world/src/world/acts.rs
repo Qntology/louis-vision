@@ -12,6 +12,71 @@ pub const SIDE_SHUFFLE_MAX_M: f32 = 0.5;
 pub const PILE_PIECE_H_M: f32 = 0.12;
 /// How long a slipping foot takes to catch (s) [추정: about a reaction].
 const REACTION_JOLT_S: f32 = 0.1;
+/// Bisection steps of the loading ramp when the drop does not come up (resolves 2^-24 of its load).
+const HEFT_STEPS: usize = 24;
+
+/// Why the loading ramp ended before lift-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeftStop {
+    /// The grip began to slip.
+    Slip,
+    /// An arm joint or the balance reached its limit.
+    Stall,
+}
+
+/// What the hands or tines register on a drop in the isometric preload and the stepwise loading
+/// ramp. The ramp ends at lift-off (`kg` is the load then) or at the body's first slip or stall
+/// limit (`kg` is the largest load held, a lower bound). Instant in this phase: the probe's time
+/// and its contact act are not modelled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Heft {
+    /// The load registered (kg): at lift-off, or the largest held.
+    pub kg: f32,
+    /// The amount of the drop that was loaded.
+    pub amount: f32,
+    /// Whether the drop came up.
+    pub lifted: bool,
+    /// What ended the ramp short of lift-off.
+    pub stop: Option<HeftStop>,
+    /// What the body carried while it loaded the drop (kg).
+    pub cargo_kg: f32,
+}
+
+/// Why a drop could not be loaded at all.
+#[derive(Clone, Debug)]
+pub enum HeftError {
+    /// Out of touch, or on a support the body cannot take it from: the error a pick gives.
+    Reach(ActionError),
+    /// The tines or the reach to the ground cannot bear it, felt in the attempt.
+    Cannot(String),
+}
+
+/// What a short impedance pulse on a floor item registers before a push. It is the static
+/// resistance back-computed from the force-displacement response, on the ground under the item
+/// (Experience). `load_kg` is the load that resistance stands for under the material-on-ground
+/// friction the route planner assumes. Instant in this phase: pulse force and time are not modelled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PushFelt {
+    /// The static resistance registered (N).
+    pub resistance_n: f64,
+    /// The material-on-ground friction the resistance is read against.
+    pub mu_prior: f32,
+    /// The ground under the item.
+    pub ground: sandbox_core::Surface,
+}
+
+impl PushFelt {
+    /// The load the resistance stands for (kg); 0 on a ground with no friction to read it against.
+    pub fn load_kg(&self) -> f32 {
+        if self.mu_prior > 1e-6 {
+            (self.resistance_n / (sandbox_core::balance::G as f64 * self.mu_prior as f64)) as f32
+        } else {
+            0.0
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ActPlay {
@@ -353,7 +418,12 @@ impl World {
 
     /// Whether the tines can lift the item here (wheeled and tracked bases), with what they carry already.
     pub fn fork_check(&self, kind: ItemKind, amount: f32) -> Result<fork::ForkFit, String> {
-        fork::check(&self.body, kind.spec().mass_kg * amount, kind.spec().piece_size_m(amount), 0.0, self.carried_kg())
+        self.fork_check_kg(kind, amount, kind.spec().mass_kg * amount)
+    }
+
+    /// `fork_check` for `amount` of `kind` weighing `kg`.
+    pub(crate) fn fork_check_kg(&self, kind: ItemKind, amount: f32, kg: f32) -> Result<fork::ForkFit, String> {
+        fork::check(&self.body, kg, kind.spec().piece_size_m(amount), 0.0, self.carried_kg())
     }
 
     /// Keeps the head where the look left it until the base moves again (or a pick-up starts from it).
@@ -643,8 +713,13 @@ impl World {
     }
 
     pub fn reach_ground(&self, kind: ItemKind, amount: f32) -> Result<(), String> {
+        self.reach_ground_kg(kind, amount, kind.spec().mass_kg * amount)
+    }
+
+    /// `reach_ground` for `amount` of `kind` weighing `kg`.
+    pub(crate) fn reach_ground_kg(&self, kind: ItemKind, amount: f32, kg: f32) -> Result<(), String> {
         let size = kind.spec().piece_size_m(amount);
-        let goal = sandbox_core::act::reach::ReachGoal::ground_object(size[1], kind.spec().mass_kg * amount, false, self.carried_kg());
+        let goal = sandbox_core::act::reach::ReachGoal::ground_object(size[1], kg, false, self.carried_kg());
         let plan = sandbox_core::act::reach::plan(&self.body, &goal);
         if plan.ok {
             return Ok(());
@@ -657,13 +732,78 @@ impl World {
         }
     }
 
+    /// What the hands or tines register on `d` when they load it: the isometric preload, then the
+    /// stepwise ramp up to lift-off. Tines lift what fits on them (their topple check is `heft`'s),
+    /// so for a lift truck the drop comes up at its own load. Hands stop at lift-off or at the first
+    /// limit of the body: the grip slipping, or an arm or the balance stalling. The bisection keeps
+    /// the largest load the body held, which is a lower bound on the drop when it did not come up.
+    /// It checks no touch: it is the physics of the lift. Control code takes the load through
+    /// `heft`, which needs touch and support first.
+    pub fn lift_off(&self, d: &DropItem) -> Heft {
+        let cargo = self.carried_kg();
+        let m = d.mass_kg();
+        let up = |kg: f32| Heft { kg, amount: d.amount, lifted: true, stop: None, cargo_kg: cargo };
+        if fork::applies(&self.body) {
+            return up(m);
+        }
+        let holds = |k: f32| {
+            let g = self.grasp_for_kg(d.kind, d.amount, k);
+            g.stable || 2.0 * g.margin >= 1.0
+        };
+        let lifts = |k: f32| self.body.lift(k, cargo, &self.ff_for(Source::ArmLift), self.grip_capacity_for_kg(d.kind, d.amount, k)).0.feasible;
+        if holds(m) && lifts(m) {
+            return up(m);
+        }
+        let (mut lo, mut hi) = (0.0f32, m);
+        for _ in 0..HEFT_STEPS {
+            let mid = 0.5 * (lo + hi);
+            if holds(mid) && lifts(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // The arms and the balance are checked last on a pick, so a stall wins when both bind.
+        let stop = if !holds(hi) && lifts(hi) { HeftStop::Slip } else { HeftStop::Stall };
+        Heft { kg: lo, lifted: false, stop: Some(stop), ..up(lo) }
+    }
+
+    /// Takes hold of `d` and loads it, as a pick would: the drop must be in touch and on a support
+    /// the body can take it from (`HeftError::Reach`, the error the pick itself gives), and the tines
+    /// or the reach to the ground must bear it (`HeftError::Cannot`, felt in the attempt). Then the
+    /// load at lift-off, or the largest held (`lift_off`). Instant in this phase: the time the probe
+    /// takes and its contact act are not modelled. Only `d.id` is taken from the caller: the place
+    /// and the amount are the world's own, so a copy moved or resized by the caller cannot be felt
+    /// from afar.
+    pub fn heft(&self, d: &DropItem) -> Result<Heft, HeftError> {
+        let d = self.drop_item(d.id).ok_or(HeftError::Reach(ActionError::UnknownTarget))?;
+        let forks = fork::applies(&self.body);
+        let reach = if forks {
+            let size = d.kind.spec().piece_size_m(d.amount);
+            PICKUP_REACH_M.max(fork::standoff_x(&self.body, size[0].max(size[2])) + 0.2)
+        } else {
+            PICKUP_REACH_M
+        };
+        self.check_reach(d.x, d.z, reach).map_err(HeftError::Reach)?;
+        self.support_ok(d).map_err(HeftError::Reach)?;
+        let bears = if forks { self.fork_check_kg(d.kind, d.amount, d.mass_kg()).map(|_| ()) } else { self.reach_ground_kg(d.kind, d.amount, d.mass_kg()) };
+        bears.map_err(HeftError::Cannot)?;
+        Ok(self.lift_off(d))
+    }
+
     pub fn side_reach(&self, kind: ItemKind, amount: f32) -> Option<(f32, f32)> {
-        let key = (kind, (amount * 1000.0).round() as i32, (self.carried_kg() * 10.0).round() as i32);
+        self.side_reach_kg(kind, amount, kind.spec().mass_kg * amount)
+    }
+
+    /// The passing side grasp planned for a load of `kg`. The decision path passes 0: nothing is
+    /// felt before touch. The world's grasp vetoes with the true load.
+    pub fn side_reach_kg(&self, kind: ItemKind, amount: f32, kg: f32) -> Option<(f32, f32)> {
+        let key = (kind, (amount * 1000.0).round() as i32, (self.carried_kg() * 10.0).round() as i32, kg.to_bits());
         if let Some(v) = self.side_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return *v;
         }
         let size = kind.spec().piece_size_m(amount);
-        let goal = sandbox_core::act::reach::ReachGoal::ground_object(size[1], kind.spec().mass_kg * amount, false, self.carried_kg());
+        let goal = sandbox_core::act::reach::ReachGoal::ground_object(size[1], kg, false, self.carried_kg());
         let plan = sandbox_core::act::reach::plan_side(&self.body, &goal, 0.5 * size[2]);
         let v = plan.ok.then_some((plan.object_x, plan.object_y));
         self.side_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, v);
@@ -684,7 +824,41 @@ impl World {
         Some(d.amount)
     }
 
+    /// What a short impedance pulse on floor item `drop` registers before a push (`PushFelt`). It
+    /// refuses as `push_route` does (a legged body, an unknown drop, a support that is not the
+    /// ground, a place off the grid), and then needs touch: the radius a pick-up reaches.
+    pub fn push_probe(&self, drop: u32) -> Result<PushFelt, ActionError> {
+        if self.body.legged() {
+            return Err(ActionError::CannotPush { reason: "다리형은 범퍼가 없어 바닥의 물체를 밀지 않음 (들어서 옮김)".into() });
+        }
+        let d = self.drop_item(drop).ok_or(ActionError::UnknownTarget)?;
+        if !d.support.is_ground() {
+            return Err(ActionError::CannotPush { reason: format!("{}의 물체는 범퍼로 밀 수 없음", d.support.label_ko()) });
+        }
+        let cell = self.terrain.cell_of(d.x, d.z).ok_or(ActionError::UnknownTarget)?;
+        let reach = if fork::applies(&self.body) {
+            let s = d.kind.spec().piece_size_m(d.amount);
+            PICKUP_REACH_M.max(fork::standoff_x(&self.body, s[0].max(s[2])) + 0.2)
+        } else {
+            PICKUP_REACH_M
+        };
+        self.check_reach(d.x, d.z, reach)?;
+        let ground = self.ground_at(cell).surface();
+        let mu = material::item_on(material_of(d.kind), ground).0.mean;
+        // The plant registers the response of the true load; it draws no random number.
+        Ok(PushFelt { resistance_n: d.mass_kg() as f64 * (sandbox_core::balance::G as f64 * mu as f64), mu_prior: mu, ground })
+    }
+
     pub fn push_route(&self, drop: u32, x: f32, z: f32) -> Result<(nav::Plan, (f32, f32, f32)), ActionError> {
+        self.push_route_load(drop, x, z, None)
+    }
+
+    /// The push route planned for a load of `kg`, as a controller that felt the load asks it.
+    pub fn push_route_kg(&self, drop: u32, x: f32, z: f32, kg: f32) -> Result<(nav::Plan, (f32, f32, f32)), ActionError> {
+        self.push_route_load(drop, x, z, Some(kg))
+    }
+
+    fn push_route_load(&self, drop: u32, x: f32, z: f32, kg: Option<f32>) -> Result<(nav::Plan, (f32, f32, f32)), ActionError> {
         if self.body.legged() {
             return Err(ActionError::CannotPush { reason: "다리형은 범퍼가 없어 바닥의 물체를 밀지 않음 (들어서 옮김)".into() });
         }
@@ -697,7 +871,7 @@ impl World {
         let t = &self.terrain;
         let blocked = |cx: usize, cz: usize| nodes.contains(&(cx, cz)) || t.curb_m(cx, cz) > 0.0;
         let spec = self.drive_spec();
-        let load = nav::PushLoad { mass_kg: d.kind.spec().mass_kg * d.amount, material: material_of(d.kind) };
+        let load = nav::PushLoad { mass_kg: kg.unwrap_or(d.kind.spec().mass_kg * d.amount), material: material_of(d.kind) };
         let plan = nav::plan_with(&spec, t, &blocked, start, Goal::Within { x, z, reach_m: 0.5 }, Some(load)).ok_or(ActionError::NoPath)?;
         let side = d.kind.spec().piece_size_m(d.amount)[0];
         let lead = apush::lead_m(&self.body, side);

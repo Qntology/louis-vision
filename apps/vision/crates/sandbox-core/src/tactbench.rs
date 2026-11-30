@@ -238,11 +238,14 @@ fn eval_lift(body: &Body, s: &TxScenario) -> TxResult {
     let m = |k: &str| mean(&held.iter().filter_map(|r| r.metric(k)).collect::<Vec<_>>());
     let share = |code: &str| runs.iter().filter(|r| r.outcome.code == Some(code)).count() as f32 / runs.len().max(1) as f32;
     let incipient = held.iter().filter(|r| r.metric("incipient_slips").unwrap_or(0.0) > 0.0).count() as f32 / held.len().max(1) as f32;
+    // A run that slipped before the item rose has no lift-off; its failure time is not a rushed lift.
+    let rose = mean(&held.iter().filter(|r| r.events.iter().any(|e| e.kind == "lift_off")).filter_map(|r| r.metric("lift_off_s")).collect::<Vec<_>>());
     let cells = vec![
         cell(Layer::Outcome, "success_rate", Some("hand"), Some(ok), Rule::Raw, ""),
         cell(Layer::Outcome, "slip_rate", Some("hand"), Some(share("grasp_slip")), Rule::Raw, ""),
         cell(Layer::Outcome, "incipient_share", Some("hand"), Some(incipient), Rule::Raw, ""),
-        cell(Layer::TimeSeries, "lift_off_s", Some("hand"), m("lift_off_s"), like(LIFT_OFF_S), CITE_LIFT_OFF),
+        // A2: a lift-off later than the reference is the stepwise loading that finds the weight; only a rush is charged.
+        cell(Layer::TimeSeries, "lift_off_s", Some("hand"), rose, Rule::AtLeast { reference: LIFT_OFF_S.0, tolerance: LIFT_OFF_S.1 }, CITE_LIFT_OFF),
         cell(Layer::TimeSeries, "gf_lf_corr", Some("hand"), m("gf_lf_corr"), Rule::Raw, ""),
         cell(Layer::TimeSeries, "gf_lead_s", Some("hand"), m("gf_lead_s"), Rule::Raw, ""),
         cell(Layer::Part, "mu_pad", Some("hand"), m("mu_pad"), Rule::Raw, ""),
@@ -373,5 +376,21 @@ mod tests {
             assert!(r.cells.iter().all(|c| c.value.map_or(true, f32::is_finite)));
             assert_eq!(evaluate(&wheel, s), r, "deterministic");
         }
+    }
+
+    /// A2: a heavier item comes up later because the hand loads it in steps until it rises. A lift-off later than the
+    /// reference is not a deficit; an earlier one is charged as before.
+    #[test]
+    fn a_slow_lift_off_is_not_a_deficit() {
+        let legs = Body::new(&BodyPlan::default(), BaseKind::HumanFoot, FingerCount::Five);
+        let t2 = library().into_iter().find(|s| s.id == "T2").unwrap();
+        let r = evaluate(&legs, &t2);
+        let c = r.cells.iter().find(|c| c.axis == "lift_off_s").expect("a lift_off_s cell");
+        assert_eq!(c.rule, Rule::AtLeast { reference: LIFT_OFF_S.0, tolerance: LIFT_OFF_S.1 }, "{:?}", c.rule);
+        let late = cell(c.layer, c.axis, c.part, Some(LIFT_OFF_S.0 + 3.0 * LIFT_OFF_S.1), c.rule, c.cite);
+        assert_eq!((late.z, late.score), (Some(0.0), Some(100.0)));
+        let early = cell(c.layer, c.axis, c.part, Some(LIFT_OFF_S.0 - 1.5 * LIFT_OFF_S.1), c.rule, c.cite);
+        let two_sided = cell(c.layer, c.axis, c.part, Some(LIFT_OFF_S.0 - 1.5 * LIFT_OFF_S.1), like(LIFT_OFF_S), c.cite);
+        assert_eq!((early.z, early.score), (two_sided.z, two_sided.score), "the rush side is charged as before");
     }
 }

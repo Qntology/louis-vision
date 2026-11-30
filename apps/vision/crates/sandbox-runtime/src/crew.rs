@@ -765,6 +765,39 @@ impl Runtime {
         self.world.crew_worker(id).map_or((0.0, 0.0), |w| (w.x, w.z))
     }
 
+    /// One unit's load of `item` as the crew felt it at lift-off (Experience, shared by every worker):
+    /// `None` until someone has lifted one.
+    fn felt_unit(&self, item: ItemKind) -> Option<f32> {
+        self.felt_unit_kg.get(&item).copied()
+    }
+
+    /// Whether sub-worker `id` has room for one more `item`, by the load the crew felt and the worker's
+    /// rated capacity (Spec). With nothing felt it tries only with empty hands or tines, where the lift
+    /// is the probe.
+    fn crew_room(&self, id: u32, item: ItemKind) -> bool {
+        let Some(w) = self.world.crew_worker(id) else { return false };
+        match self.felt_unit(item) {
+            Some(u) => w.carried_kg() + u <= w.capacity_kg + 1e-3,
+            None => w.carried.is_empty(),
+        }
+    }
+
+    /// How many `item` a rated capacity of `capacity_kg` takes, by the load the crew felt: one until
+    /// someone has lifted one.
+    fn units_in(&self, capacity_kg: f32, item: ItemKind) -> usize {
+        self.felt_unit(item).map_or(1, |u| (capacity_kg / u).floor().max(1.0) as usize)
+    }
+
+    /// Sub-worker `id` takes the weight of `drop` as its pick starts (touch is checked by then), and
+    /// the crew learns the load per unit when it comes up. A heft that did not lift gives only a
+    /// lower bound and is not recorded.
+    fn crew_heft(&mut self, id: u32, drop: u32) {
+        let felt = self.world.drop_item(drop).and_then(|d| self.world.crew_lift_off(id, d).map(|h| (d.kind, h)));
+        if let Some((kind, h)) = felt.filter(|(_, h)| h.lifted && h.amount > 0.0) {
+            self.felt_unit_kg.insert(kind, h.kg / h.amount);
+        }
+    }
+
     /// A humanoid's lane (and a solo lift truck's): fell, pick, then carry — to the bay (협업) or the destination (개별).
     fn harvest_lane(&mut self, id: u32, mut lane: Lane, outcome: Option<(bool, String)>) {
         let item = lane.item.unwrap_or(ItemKind::Log);
@@ -800,6 +833,7 @@ impl Runtime {
             }
             (Stage::ToDrop { drop }, Some((true, _))) => match self.world.crew_command(id, Job::Pick { drop }) {
                 Ok(()) => {
+                    self.crew_heft(id, drop);
                     lane.stage = Stage::Picking { drop };
                     self.lane_quest_to(&lane, StepKind::Collect, None);
                 }
@@ -903,7 +937,8 @@ impl Runtime {
     /// What an idle harvesting lane does next.
     fn lane_next(&mut self, id: u32, lane: &mut Lane, step: &str, reach_pick: f32) {
         let item = lane.item.unwrap_or(ItemKind::Log);
-        let (carried, room) = self.world.crew_worker(id).map_or((0.0, false), |w| (w.carried_count(), w.room_for(item)));
+        let carried = self.world.crew_worker(id).map_or(0.0, |w| w.carried_count());
+        let room = self.crew_room(id, item);
         let me = self.worker_at(id);
         if let Some(team) = self.crew.team.clone() {
             if team.done {
@@ -1036,7 +1071,10 @@ impl Runtime {
                 return;
             }
             (Stage::ToDrop { drop }, Some((true, _))) => match self.world.crew_command(id, Job::Pick { drop }) {
-                Ok(()) => lane.stage = Stage::Picking { drop },
+                Ok(()) => {
+                    self.crew_heft(id, drop);
+                    lane.stage = Stage::Picking { drop };
+                }
                 Err(e) => {
                     lane.picks.retain(|d| *d != drop);
                     lane.note = e;
@@ -1088,7 +1126,7 @@ impl Runtime {
         }
         if lane.stage == Stage::Parked {
             let carried = self.world.crew_worker(id).map_or(0.0, |w| w.carried_count());
-            let room = self.world.crew_worker(id).is_some_and(|w| w.room_for(team.item));
+            let room = self.crew_room(id, team.item);
             lane.picks.retain(|d| self.world.drop_item(*d).is_some());
             if let Some(&d) = lane.picks.first().filter(|_| room) {
                 if let Some((x, z)) = self.world.drop_item(d).map(|d| (d.x, d.z)) {
@@ -1143,7 +1181,7 @@ impl Runtime {
             return None;
         }
         let cap = match self.world.crew_worker(id) {
-            Some(w) => (w.capacity_kg / t.item.spec().mass_kg).floor().max(1.0) as usize,
+            Some(w) => self.units_in(w.capacity_kg, t.item),
             None => sandbox_world::crew::BAY_SLOTS,
         };
         let in_transit: f32 = self.crew.lanes.values().filter(|l| l.role == Role::Hauler).filter_map(|l| self.world.crew_worker(l.worker)).map(|w| w.carried_count()).sum::<f32>()
@@ -1183,7 +1221,7 @@ impl Runtime {
         match team.main_role {
             Role::Harvester => {
                 if self.team_needs_harvest() {
-                    let cap = (self.world.capacity_kg() / team.item.spec().mass_kg).floor().max(1.0) as u32;
+                    let cap = self.units_in(self.world.capacity_kg(), team.item) as u32;
                     let left = (team.want as f32 - team.staged.max(team.loaded).max(team.delivered)).ceil().max(1.0) as u32;
                     self.main_harvest(cap.min(left));
                 }
@@ -1216,7 +1254,7 @@ impl Runtime {
         if staged.is_empty() {
             return None;
         }
-        let cap = (self.world.capacity_kg() / t.item.spec().mass_kg).floor().max(1.0) as usize;
+        let cap = self.units_in(self.world.capacity_kg(), t.item);
         let in_transit: f32 = self.crew.lanes.values().filter(|l| l.role == Role::Hauler).filter_map(|l| self.world.crew_worker(l.worker)).map(|w| w.carried_count()).sum();
         let remaining = (t.want as f32 - t.delivered - in_transit).ceil().max(0.0) as usize;
         let batch = cap.min(remaining).min(sandbox_world::crew::BAY_SLOTS);
@@ -1384,5 +1422,123 @@ impl Runtime {
             "workers": workers, "team": team,
             "notes": self.crew.notes.iter().rev().take(24).map(|n| json!({"tick": n.tick, "time_s": (n.time_s * 10.0).round() / 10.0, "worker": n.worker, "step": n.step, "text": n.text})).collect::<Vec<_>>(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::RuntimeConfig;
+    use sandbox_world::world::DropItem;
+
+    const LEX: &str = include_str!("../../../data/world_lexicon.json");
+
+    fn rt() -> Runtime {
+        Runtime::new(RuntimeConfig::default(), LEX, None).expect("runtime")
+    }
+
+    /// Sub-worker `id` at a lying `kind` `dx` metres beside it, told to take it: its pick arm.
+    fn pick_beside(rt: &mut Runtime, id: u32, drop: u32, kind: ItemKind, dx: f32) {
+        let (x, z) = rt.worker_at(id);
+        rt.world.drops.push(DropItem::whole(drop, kind, x + dx, z));
+        let form = rt.world.crew_worker(id).map(|w| w.form).expect("a sub-worker");
+        let lane = Lane { stage: Stage::ToDrop { drop }, item: Some(kind), ..Lane::idle(id, form) };
+        rt.harvest_lane(id, lane, Some((true, String::new())));
+    }
+
+    #[test]
+    fn the_crew_plans_with_what_it_has_felt_not_the_item_table() {
+        let mut rt = rt();
+        let id = rt.crew_add(1, "forklift", None).expect("a lift truck")[0];
+        let log = ItemKind::Log;
+        let unit = log.spec().mass_kg;
+        let cap = rt.world.crew_worker(id).unwrap().capacity_kg;
+        assert!(cap > 2.0 * unit, "a lift truck takes more than two logs: {cap}");
+
+        // Nothing felt yet: one at a time, and only with empty tines.
+        assert!(rt.felt_unit_kg.is_empty());
+        assert_eq!(rt.units_in(cap, log), 1);
+        assert!(rt.crew_room(id, log), "empty tines try: the lift is the probe");
+        rt.world.crew_worker_mut(id).unwrap().carried = vec![(log, 1.0)];
+        assert!(!rt.crew_room(id, log), "loaded tines do not take an unfelt kind");
+        assert!(!rt.crew_room(99, log), "an unknown worker has no room");
+
+        // Felt at half the table's unit: the plan follows what was felt.
+        rt.felt_unit_kg.insert(log, 0.5 * unit);
+        let felt_n = (cap / (0.5 * unit)).floor().max(1.0) as usize;
+        let table_n = (cap / unit).floor().max(1.0) as usize;
+        assert_eq!(rt.units_in(cap, log), felt_n);
+        assert_ne!(felt_n, table_n, "the felt count differs from the table's");
+        rt.world.crew_worker_mut(id).unwrap().carried = vec![(log, (cap - 0.7 * unit) / unit)];
+        let w = rt.world.crew_worker(id).unwrap();
+        assert!(!w.room_for(log) && rt.crew_room(id, log), "room by the felt load, not the table: {} kg aboard", w.carried_kg());
+
+        // Felt at the table's own unit: the plan is today's, bit for bit.
+        for kind in ItemKind::ALL {
+            let m = kind.spec().mass_kg;
+            rt.felt_unit_kg.insert(kind, m);
+            for frac in [0.0f32, 0.3, 0.9, 0.97, 0.999, 1.0, 1.2] {
+                rt.world.crew_worker_mut(id).unwrap().carried = vec![(kind, frac * cap / m)];
+                let w = rt.world.crew_worker(id).unwrap();
+                assert_eq!(rt.crew_room(id, kind), w.room_for(kind), "{kind:?} at {frac} of the rating");
+            }
+            assert_eq!(rt.units_in(cap, kind), (cap / m).floor().max(1.0) as usize, "{kind:?}");
+            let main = rt.world.capacity_kg();
+            assert_eq!(rt.units_in(main, kind), (main / m).floor().max(1.0) as usize, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_sub_workers_pick_teaches_the_crew_the_lift_off_load() {
+        let stone = ItemKind::Stone;
+        let unit = stone.spec().mass_kg;
+
+        let mut rt = rt();
+        let id = rt.crew_add(1, "humanoid", None).expect("a humanoid")[0];
+        rt.felt_unit_kg.clear();
+        pick_beside(&mut rt, id, 9000, stone, 0.5);
+        assert_eq!(rt.crew.lanes[&id].stage, Stage::Picking { drop: 9000 }, "the pick is under way");
+        assert_eq!(rt.felt_unit_kg.get(&stone).map(|k| k.to_bits()), Some(unit.to_bits()), "the crew learns the load at lift-off");
+
+        // Hands with no room left: the heft stalls, a lower bound, which is not recorded.
+        let mut rt = self::rt();
+        let id = rt.crew_add(1, "humanoid", None).expect("a humanoid")[0];
+        rt.felt_unit_kg.clear();
+        let cap = rt.world.crew_worker(id).unwrap().capacity_kg;
+        rt.world.crew_worker_mut(id).unwrap().carried = vec![(stone, (cap - 0.5 * unit) / unit)];
+        pick_beside(&mut rt, id, 9001, stone, 0.5);
+        assert_eq!(rt.crew.lanes[&id].stage, Stage::Picking { drop: 9001 });
+        assert!(rt.felt_unit_kg.get(&stone).is_none(), "a heft that did not lift is never recorded: {:?}", rt.felt_unit_kg);
+
+        // Out of touch: the pick is refused and nothing is felt.
+        let mut rt = self::rt();
+        let id = rt.crew_add(1, "humanoid", None).expect("a humanoid")[0];
+        rt.felt_unit_kg.clear();
+        pick_beside(&mut rt, id, 9002, stone, PICKUP_REACH_M + 1.0);
+        assert!(rt.world.drop_item(9002).is_some() && !matches!(rt.crew.lanes[&id].stage, Stage::Picking { .. }));
+        assert!(rt.felt_unit_kg.get(&stone).is_none(), "nothing is felt out of touch: {:?}", rt.felt_unit_kg);
+    }
+
+    #[test]
+    fn a_sub_worker_that_cannot_lift_a_piece_still_leaves_it_today() {
+        let stone = ItemKind::Stone;
+        let mut rt = rt();
+        let id = rt.crew_add(1, "humanoid", None).expect("a humanoid")[0];
+        rt.felt_unit_kg.clear();
+        rt.world.crew_worker_mut(id).unwrap().capacity_kg = 0.5 * stone.spec().mass_kg;
+        pick_beside(&mut rt, id, 9003, stone, 0.5);
+        assert_eq!(rt.crew.lanes[&id].stage, Stage::Picking { drop: 9003 });
+        let mut outcome = None;
+        for _ in 0..2000 {
+            rt.world.tick();
+            outcome = rt.world.crew_take_outcome(id);
+            if outcome.is_some() {
+                break;
+            }
+        }
+        // No crew act halves a piece yet: the world refuses and the piece stays where it lies.
+        assert_eq!(outcome, Some((false, "적재 한계".to_string())));
+        assert!(rt.world.drop_item(9003).is_some_and(|d| d.amount == 1.0), "the piece still lies whole");
+        assert!(rt.felt_unit_kg.get(&stone).is_none(), "{:?}", rt.felt_unit_kg);
     }
 }

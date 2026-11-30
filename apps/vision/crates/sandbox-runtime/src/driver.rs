@@ -6,12 +6,12 @@ use sandbox_search::{DropTarget, Plan};
 use serde_json::json;
 use sandbox_world::explore::{Coverage, Viewpoint};
 use sandbox_world::nav::Goal;
-use sandbox_world::world::{AMOUNT_EPS, DELIVER_REACH_M, MINE_REACH_M, PICKUP_REACH_M};
+use sandbox_world::world::{HeftError, AMOUNT_EPS, DELIVER_REACH_M, MINE_REACH_M, PICKUP_REACH_M};
 use sandbox_world::{amount_text, Action, ActionError, ItemKind, NodeKind, TimedEvent, WorldEvent};
 
 use sandbox_search::text::eul_reul;
 
-use crate::cargo::{self, CargoAction, CargoCtx, CargoDecision};
+use crate::cargo::{self, CargoAction, CargoCtx, CargoDecision, FeltLoad};
 use crate::vision::{gaze_to_see, memory_ok, Memory, ASSOC_RATIO, ASSOC_REACH_M, EYE_LEAD_S};
 
 pub(crate) const MAX_GRASP_TRIES: u32 = 3;
@@ -864,7 +864,8 @@ impl Runtime {
                 None => (at.1 - mz).atan2(at.0 - mx),
             };
             let _ = myaw;
-            if let Some((ox, oy)) = self.world.side_reach(item, 1.0) {
+            // Planned with nothing felt: the item is not yet touched, and the grasp vetoes with what it feels.
+            if let Some((ox, oy)) = self.world.side_reach_kg(item, 1.0, 0.0) {
                 t.side = Some((id, heading));
                 let (s, c) = heading.sin_cos();
                 let spot = (at.0 - ox * c - oy * s, at.1 - ox * s + oy * c);
@@ -1033,7 +1034,8 @@ impl Runtime {
             .iter()
             .map(|x| {
                 let mine = (x.picked - amount_of(&t.delivered, &x.resource)).max(0.0);
-                self.world.carried_amount(x.item).min(mine) * x.item.spec().mass_kg
+                // A kind never felt at lift-off counts as foreign cargo.
+                self.world.carried_amount(x.item).min(mine) * self.felt_unit_kg.get(&x.item).copied().unwrap_or(0.0)
             })
             .sum()
     }
@@ -1163,46 +1165,56 @@ impl Runtime {
                     }
                 }
             }
-            let can_take =if forks { self.world.fork_check(d.kind, d.amount).map(|_| ()) } else { self.world.reach_ground(d.kind, d.amount) };
-            if let Err(why) = can_take {
-                if t.destination.is_none() || !forks {
-                    return fail("reach_ground", format!("{name}{} 집을 수 없습니다: {why}", eul_reul(&name)));
-                }
-                self.log("quest", Level::Info, format!("{name}: 포크로 들 수 없어 범퍼로 밀어 옮김 — {why}"), Some(json!({"drop": id})));
-                t.push = Some(PushJob { drop: id, tries: 0 });
-                if self.cfg.vision.gaze_before_pick && t.gazed != Some(id) {
-                    t.gazed = Some(id);
-                    if self.issue(t, Action::Look { x: m.x, z: m.z }, Act::Look(id)).is_ok() {
-                        return Flow::Continue;
+            // The robot hefts the item before it decides how to take it: the load comes from its hands or tines.
+            let heft = match self.world.heft(&d) {
+                Err(HeftError::Cannot(why)) => {
+                    if t.destination.is_none() || !forks {
+                        return fail("reach_ground", format!("{name}{} 집을 수 없습니다: {why}", eul_reul(&name)));
                     }
-                }
-                return self.push_step(t);
-            }
-            let ctx = CargoCtx { quest_cargo_kg: self.quest_cargo_kg(t), destination: self.waypoint_of(t).map(|(_, x, z, _)| (x, z)) };
-            let dec = cargo::decide(&self.world, &d, &ctx);
-            self.note_cargo(t, id, &dec);
-            match dec.action {
-                CargoAction::Take => {}
-                CargoAction::Split { portion } => {
-                    let (picked, wanted) = (t.target().picked, t.target().wanted);
-                    self.progress(t, picked / wanted as f32, Some(format!("{}개 · {name} 쪼개는 중 ({:.0}%만 들 수 있음)", amount_text(picked), portion * 100.0)));
-                    return match self.issue(t, Action::Split { drop: id, portion }, Act::Split(id)) {
-                        Ok(()) => Flow::Continue,
-                        Err(e) => fail(e.code(), action_error_ko(&e)),
-                    };
-                }
-                CargoAction::Shuttle => {
-                    if t.trips >= self.cfg.max_trips {
-                        return fail("too_many_trips", format!("{}회 왕복해도 다 나르지 못했습니다", t.trips));
+                    self.log("quest", Level::Info, format!("{name}: 포크로 들 수 없어 범퍼로 밀어 옮김 — {why}"), Some(json!({"drop": id})));
+                    t.push = Some(PushJob { drop: id, tries: 0 });
+                    if self.cfg.vision.gaze_before_pick && t.gazed != Some(id) {
+                        t.gazed = Some(id);
+                        if self.issue(t, Action::Look { x: m.x, z: m.z }, Act::Look(id)).is_ok() {
+                            return Flow::Continue;
+                        }
                     }
-                    t.trips += 1;
-                    let (sx, sz, _) = self.me();
-                    t.trip = Some(Trip { back: (sx, sz), back_odo_m: self.world.odom.travelled_m, stage: TripStage::Out });
-                    let dest = self.waypoint_of(t).map(|w| w.3).unwrap_or_default();
-                    self.log("quest", Level::Info, format!("{} · 왕복 {}회차: 실은 짐을 {dest}에 내려놓고 {name}에게 돌아옴", t.quest, t.trips), Some(json!({"trip": t.trips, "carried_kg": self.world.carried_kg(), "capacity_kg": self.world.capacity_kg()})));
-                    return self.trip_step(t).unwrap_or(Flow::Continue);
+                    return self.push_step(t);
                 }
-                CargoAction::Refuse => return fail(dec.code.unwrap_or("lift_overload"), dec.summary_ko.clone()),
+                // Out of touch or off its support: the pick below meets the same error, and its arms handle it.
+                Err(HeftError::Reach(_)) => None,
+                Ok(h) => Some(h),
+            };
+            if let Some(h) = heft {
+                if h.lifted {
+                    self.felt_unit_kg.insert(d.kind, h.kg / h.amount);
+                }
+                let ctx = CargoCtx { quest_cargo_kg: self.quest_cargo_kg(t), destination: self.waypoint_of(t).map(|(_, x, z, _)| (x, z)) };
+                let dec = cargo::decide_felt(&self.world, &d, &ctx, &FeltLoad::from(h));
+                self.note_cargo(t, id, &dec);
+                match dec.action {
+                    CargoAction::Take => {}
+                    CargoAction::Split { portion } => {
+                        let (picked, wanted) = (t.target().picked, t.target().wanted);
+                        self.progress(t, picked / wanted as f32, Some(format!("{}개 · {name} 쪼개는 중 ({:.0}%만 들 수 있음)", amount_text(picked), portion * 100.0)));
+                        return match self.issue(t, Action::Split { drop: id, portion }, Act::Split(id)) {
+                            Ok(()) => Flow::Continue,
+                            Err(e) => fail(e.code(), action_error_ko(&e)),
+                        };
+                    }
+                    CargoAction::Shuttle => {
+                        if t.trips >= self.cfg.max_trips {
+                            return fail("too_many_trips", format!("{}회 왕복해도 다 나르지 못했습니다", t.trips));
+                        }
+                        t.trips += 1;
+                        let (sx, sz, _) = self.me();
+                        t.trip = Some(Trip { back: (sx, sz), back_odo_m: self.world.odom.travelled_m, stage: TripStage::Out });
+                        let dest = self.waypoint_of(t).map(|w| w.3).unwrap_or_default();
+                        self.log("quest", Level::Info, format!("{} · 왕복 {}회차: 실은 짐을 {dest}에 내려놓고 {name}에게 돌아옴", t.quest, t.trips), Some(json!({"trip": t.trips, "carried_kg": self.world.carried_kg(), "capacity_kg": self.world.capacity_kg()})));
+                        return self.trip_step(t).unwrap_or(Flow::Continue);
+                    }
+                    CargoAction::Refuse => return fail(dec.code.unwrap_or("lift_overload"), dec.summary_ko.clone()),
+                }
             }
             let pick = match self.pick_from_memory(t, id, d.kind, d.amount) {
                 Ok(a) => a,
@@ -1737,6 +1749,20 @@ impl Runtime {
         Some(m.fuse_adaptive(x, z, mem.sigma_obs(depth), odo, self.world.tick, rate))
     }
 
+    /// The load the push pulse taken at touch stands for (kg), kept for this drop while its amount
+    /// is unchanged; out of touch and never felt, it answers the reach error.
+    pub(crate) fn push_felt(&mut self, drop: u32) -> Result<f32, ActionError> {
+        let amount = self.world.drop_item(drop).map(|d| d.amount);
+        if let Some((a, f)) = self.felt_push.get(&drop) {
+            if amount.is_some_and(|x| x.to_bits() == a.to_bits()) {
+                return Ok(f.load_kg());
+            }
+        }
+        let f = self.world.push_probe(drop)?;
+        self.felt_push.insert(drop, (amount.unwrap_or(0.0), f));
+        Ok(f.load_kg())
+    }
+
     fn push_step(&mut self, t: &mut Task) -> Flow {
         let Some(job) = t.push else { return Flow::Continue };
         let Some((wid, wx, wz, place)) = self.waypoint_of(t) else { return fail("unknown_target", "목적지를 찾을 수 없습니다") };
@@ -1769,7 +1795,18 @@ impl Runtime {
             }
         }
         let (tx, tz) = self.world.true_of(wx, wz);
-        let (_, (lx, lz, yaw)) = match self.world.push_route(job.drop, tx, tz) {
+        // Touch, then the pulse, then the route: out of touch the robot walks up to the item first.
+        let kg = match self.push_felt(job.drop) {
+            Ok(kg) => kg,
+            Err(ActionError::OutOfReach { reach_m, .. }) => {
+                return match self.issue(t, Action::MoveTo { x: px, z: pz, reach_m: (reach_m - 0.1).max(0.2) }, Act::Move(MoveFor::PushLineUp(job.drop))) {
+                    Ok(()) => Flow::Continue,
+                    Err(e) => fail(e.code(), action_error_ko(&e)),
+                };
+            }
+            Err(e) => return fail(e.code(), format!("{name}{} {place}까지 밀 수 없습니다: {}", eul_reul(&name), action_error_ko(&e))),
+        };
+        let (_, (lx, lz, yaw)) = match self.world.push_route_kg(job.drop, tx, tz, kg) {
             Ok(r) => r,
             Err(e) => return fail(e.code(), format!("{name}{} {place}까지 밀 수 없습니다: {}", eul_reul(&name), action_error_ko(&e))),
         };
@@ -2595,5 +2632,34 @@ mod tests {
         t.mem.insert(901, Memory::seen(mx + (x - mx) * k, mz + (z - mz) * k, 0.03, rt.world.odom.travelled_m, rt.world.tick));
         let n = reorders_in_one_step(&mut rt, &mut t);
         assert!(n < 3, "{n} reorders in one step");
+    }
+
+    #[test]
+    fn the_push_pulse_is_felt_at_touch_and_kept_for_the_drop() {
+        let (mut rt, mut t) = collecting(&[(901, 0.5, 0.0), (902, 3.0, 0.0)]);
+        let kg = rt.push_felt(901).expect("the near log is in touch");
+        assert_eq!(kg.to_bits(), rt.world.drop_item(901).unwrap().mass_kg().to_bits());
+        assert!(rt.felt_push.contains_key(&901));
+        assert!(matches!(rt.push_felt(902), Err(ActionError::OutOfReach { .. })), "{:?}", rt.push_felt(902));
+        assert!(!rt.felt_push.contains_key(&902), "nothing is felt out of touch");
+
+        // No push is planned before the pulse: out of touch the robot walks up to the log.
+        let Err(ActionError::OutOfReach { reach_m: touch, .. }) = rt.world.push_probe(902) else { panic!("902 lies out of touch") };
+        t.push = Some(PushJob { drop: 902, tries: 0 });
+        let _ = rt.push_step(&mut t);
+        assert_eq!(t.act, Some(Act::Move(MoveFor::PushLineUp(902))));
+        let walk = rt.world.current_action().unwrap_or_default();
+        let to_touch = format!("reach={:.1})", (touch - 0.1).max(0.2));
+        assert!(walk.starts_with("move_to(") && walk.ends_with(&to_touch) && !walk.ends_with("reach=0.4)"), "it walks to touch, not to a planned line-up: {walk} (want {to_touch})");
+        assert!(!rt.felt_push.contains_key(&902));
+
+        let yaw = rt.world.agent.yaw;
+        rt.world.agent.x -= 2.0 * yaw.cos();
+        rt.world.agent.z -= 2.0 * yaw.sin();
+        assert!(matches!(rt.world.push_probe(901), Err(ActionError::OutOfReach { .. })));
+        assert_eq!(rt.push_felt(901), Ok(kg), "the pulse taken at touch is kept for the drop");
+
+        rt.world.drops.iter_mut().find(|d| d.id == 901).unwrap().amount = 0.5;
+        assert!(matches!(rt.push_felt(901), Err(ActionError::OutOfReach { .. })), "a changed load is felt again, not read from the old pulse");
     }
 }

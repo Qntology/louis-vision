@@ -18,6 +18,11 @@ pub const TIP_LEVER_M: f32 = 0.06;
 pub const BAY_DROP_M: f32 = 0.03;
 pub const LIFT_SLOWEST_S: f32 = 3.0;
 pub const MIN_JERK_ACC: f32 = 5.77;
+/// One loading step per hand: the pull rises by this much, then holds for one detection delay so the pads can report
+/// whether the item came up before the next step. No larger than a probe push; the size is a design choice.
+pub const LOAD_STEP_N: f32 = 5.0;
+/// The rise that ends the loading ramp: once the item is this far off the ground the pull stops rising.
+pub const LIFT_OFF_RISE_M: f32 = 0.001;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GraspInput<'a> {
@@ -468,6 +473,165 @@ fn hand_force(two_arms: bool, f: [f32; 3]) -> [[f32; 3]; 2] {
     }
 }
 
+/// The item as the world holds it: its true mass lives here and nowhere in the controller. The hand sees only what
+/// the pads report (`Grip::load_n`) and the rise, one `contact::detect_delay_s()` late.
+#[derive(Clone, Copy, Debug)]
+struct Plant {
+    mass_kg: f32,
+    per_hand_kg: f32,
+    per_hand_n: f32,
+}
+
+impl Plant {
+    fn new(mass_kg: f32, two_arms: bool) -> Plant {
+        let per_hand_kg = if two_arms { 0.5 * mass_kg } else { mass_kg };
+        Plant { mass_kg, per_hand_kg, per_hand_n: per_hand_kg * G }
+    }
+
+    /// What one hand carries for a pull: the pull itself while the item rests on the ground, then its weight.
+    fn load_n(&self, pull_n: f32) -> f32 {
+        pull_n.min(self.per_hand_n)
+    }
+
+    /// Whether this pull lifts the item off the ground.
+    fn rises(&self, pull_n: f32) -> bool {
+        pull_n >= self.per_hand_n
+    }
+}
+
+/// The pull the hand programs before it knows the weight: steps of `step_n`, each rising over `rise_s` and held for
+/// `hold_s`, so the pads can report whether the item came up before the next step. It knows nothing about the item;
+/// `stop` freezes it once the rise is felt.
+#[derive(Clone, Copy, Debug)]
+struct LoadRamp {
+    t0: f32,
+    step_n: f32,
+    rise_s: f32,
+    hold_s: f32,
+    stop: Option<f32>,
+}
+
+impl LoadRamp {
+    fn new(t0: f32) -> LoadRamp {
+        LoadRamp { t0, step_n: LOAD_STEP_N, rise_s: LOOP_RISE_S, hold_s: contact::detect_delay_s(), stop: None }
+    }
+
+    fn period_s(&self) -> f32 {
+        self.rise_s + self.hold_s
+    }
+
+    fn free_n(&self, t: f32) -> f32 {
+        if t <= self.t0 {
+            return 0.0;
+        }
+        let p = self.period_s();
+        let k = ((t - self.t0) / p).floor();
+        let into = (t - self.t0 - k * p).max(0.0);
+        self.step_n * (k + (into / self.rise_s.max(1e-6)).min(1.0))
+    }
+
+    /// The commanded pull at `t`: 0 before `t0`, frozen at its value at `stop` once that is set.
+    fn pull_n(&self, t: f32) -> f32 {
+        self.free_n(self.stop.map_or(t, |s| t.min(s)))
+    }
+
+    /// The earliest time the pull reaches `level_n`.
+    fn time_of(&self, level_n: f32) -> f32 {
+        if level_n <= 0.0 {
+            return self.t0;
+        }
+        let k = ((level_n / self.step_n).ceil() - 1.0).max(0.0);
+        self.t0 + k * self.period_s() + (level_n / self.step_n - k).clamp(0.0, 1.0) * self.rise_s
+    }
+
+    /// Every start and end of a step's rise up to `until`.
+    fn corners(&self, until: f32) -> Vec<f32> {
+        let p = self.period_s();
+        let mut out = Vec::new();
+        for k in 0u32.. {
+            let a = self.t0 + k as f32 * p;
+            if a > until {
+                break;
+            }
+            out.push(a);
+            if a + self.rise_s <= until {
+                out.push(a + self.rise_s);
+            }
+        }
+        out
+    }
+}
+
+/// Where two sample times closer than this are merged into one.
+const MERGE_S: f32 = 1e-5;
+
+/// The sample times of the loading span: the grid from contact, the fixed times, the ramp's corners and the same
+/// corners one grip lead earlier (where the grip command bends), and the exact times, which always win over a nearby
+/// grid time. Strictly increasing, after `t_contact`, up to `until`.
+fn loading_times(t_contact: f32, fixed: &[f32], ramp: &LoadRamp, until: f32, exact: &[f32]) -> Vec<f32> {
+    let mut c: Vec<(f32, bool)> = Vec::new();
+    for i in 1usize.. {
+        let t = t_contact + i as f32 * SAMPLE_S;
+        if t > until {
+            break;
+        }
+        c.push((t, false));
+    }
+    c.extend(fixed.iter().map(|&t| (t, false)));
+    for k in ramp.corners(until) {
+        c.push((k, false));
+        c.push((k - GRIP_LEAD_S, false));
+    }
+    c.extend(exact.iter().map(|&t| (t, true)));
+    c.retain(|x| x.0 > t_contact + MERGE_S && x.0 <= until);
+    c.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, bool)> = Vec::with_capacity(c.len());
+    for (t, keep) in c {
+        match out.last_mut() {
+            Some(last) if t - last.0 < MERGE_S => {
+                if keep && !last.1 {
+                    *last = (t, keep);
+                }
+            }
+            _ => out.push((t, keep)),
+        }
+    }
+    out.into_iter().map(|x| x.0).collect()
+}
+
+/// The lift the hand plans for a load: the rise time, slower when the grip cap leaves too little room, and the
+/// friction that rise needs.
+struct LiftPlan {
+    plan_rise_s: f32,
+    rise_s: f32,
+    need_mu: f32,
+    slow_note: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lift_plan(body: &Body, plan: &reach::ReachPlan, stand: &KinPose, hold: &KinPose, two_arms: bool, cargo_kg: f32, per_hand_kg: f32, total_kg: f32, mu_mean: f32, squeeze_max: f32, preload_n: f32) -> LiftPlan {
+    let plan_rise_s = if body.mast_arms() {
+        let up = kin::solve_fast(body, &KinPose { cargo_kg, lift_m: hold.lift_m, ..*stand }, &KinLoads::holding(total_kg, two_arms, 0.0));
+        reach::move_time(&plan.loaded, &up).max(lift_travel_s(body, &plan.pose, hold))
+    } else {
+        plan.rise_s
+    };
+    let rise_dz = (kin::solve_fast(body, hold, &KinLoads::default()).hands[0][2] - plan.empty.hands[0][2]).max(0.05);
+    let a_plan = MIN_JERK_ACC * rise_dz / (plan_rise_s * plan_rise_s);
+    let grip_target = preload_n + GRIP_SAFETY * per_hand_kg * (G + a_plan) / (SQUEEZE_SURFACES * mu_mean.max(0.05));
+    let grip_peak = grip_target.min(squeeze_max);
+    let a_room = SQUEEZE_SURFACES * mu_mean * (squeeze_max - preload_n) / (GRIP_SAFETY * per_hand_kg.max(1e-3)) - G;
+    let (rise_s, slow_note) = if a_room >= a_plan {
+        (plan_rise_s, None)
+    } else {
+        let slowest = LIFT_SLOWEST_S.max(plan_rise_s);
+        let t = if a_room > 1e-3 { (MIN_JERK_ACC * rise_dz / a_room).sqrt() } else { slowest };
+        (t.clamp(plan_rise_s, slowest), Some(format!("목표 쥠 {:.0} N > 손가락 한계 {:.0} N: 한계로 쥐고 {:.1} s에 걸쳐 천천히 듦", grip_target, squeeze_max, t.clamp(plan_rise_s, slowest))))
+    };
+    let need_mu = per_hand_kg * (G + MIN_JERK_ACC * rise_dz / (rise_s * rise_s)) / (SQUEEZE_SURFACES * grip_peak.max(1e-3));
+    LiftPlan { plan_rise_s, rise_s, need_mu, slow_note }
+}
+
 pub fn grasp(inp: &GraspInput) -> ActRollout {
     let body = inp.body;
     let mut d = Draw::new(inp.seed);
@@ -505,6 +669,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         _ => two_asked,
     };
     metrics.push(("arms", if two_arms { 2.0 } else { 1.0 }));
+    let plant = Plant::new(inp.mass_kg, two_arms);
     if both_needed && two_arms {
         notes.push(format!("한 손 접촉으로는 {:.0} N까지 버팀 < 안전계수 {GRIP_SAFETY:.0} × 무게 {:.0} N: 두 손으로 잡음", planned.hold_n, planned.weight_n));
     }
@@ -521,38 +686,21 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         metrics.push(("memory_offset_m", inp.aim_offset_m[0].hypot(inp.aim_offset_m[1])));
         metrics.push(("memory_sigma_m", inp.memory_sigma_m));
     }
-    let per_hand_kg = if two_arms { 0.5 * inp.mass_kg } else { inp.mass_kg };
-    let cap = capacity_for(body, &working, inp.size_m, per_hand_kg, mu.mean);
+    // The hand's rated squeeze does not depend on the load (the payload mass only sets `required_n`, unread here).
+    let cap = capacity_for(body, &working, inp.size_m, 0.0, mu.mean);
     let touching = pads.touching();
     let jaw_force = body.gripper.as_ref().filter(|_| body.gripper_only()).and_then(|g| g.peak_n).is_some() && cap.contacts == 2;
     let squeeze_max = if jaw_force { cap.squeeze_n } else { pads.squeeze_max_n() };
     let preload_n = contact::PRELOAD_N * touching as f32;
     let mut ctl = GripCtl { preload_n, cap_n: squeeze_max, mu_est: mu.mean, react: None };
     let hold = hold_pose_for(body, two_arms, inp.cargo_kg);
-    let plan_rise_s = if body.mast_arms() {
-        let up = kin::solve_fast(body, &KinPose { cargo_kg: inp.cargo_kg, lift_m: hold.lift_m, ..stand }, &KinLoads::holding(inp.mass_kg, two_arms, 0.0));
-        reach::move_time(&plan.loaded, &up).max(lift_travel_s(body, &plan.pose, &hold))
-    } else {
-        plan.rise_s
-    };
-    let rise_dz = (kin::solve_fast(body, &hold, &KinLoads::default()).hands[0][2] - plan.empty.hands[0][2]).max(0.05);
-    let a_plan = MIN_JERK_ACC * rise_dz / (plan_rise_s * plan_rise_s);
-    let grip_target = preload_n + GRIP_SAFETY * per_hand_kg * (G + a_plan) / (SQUEEZE_SURFACES * mu.mean.max(0.05));
-    let grip_peak = grip_target.min(squeeze_max);
-    let a_room = SQUEEZE_SURFACES * mu.mean * (squeeze_max - preload_n) / (GRIP_SAFETY * per_hand_kg.max(1e-3)) - G;
-    let rise_s = if a_room >= a_plan {
-        plan_rise_s
-    } else {
-        let slowest = LIFT_SLOWEST_S.max(plan_rise_s);
-        let t = if a_room > 1e-3 { (MIN_JERK_ACC * rise_dz / a_room).sqrt() } else { slowest };
-        notes.push(format!("목표 쥠 {:.0} N > 손가락 한계 {:.0} N: 한계로 쥐고 {:.1} s에 걸쳐 천천히 듦", grip_target, squeeze_max, t.clamp(plan_rise_s, slowest)));
-        t.clamp(plan_rise_s, slowest)
-    };
-    metrics.push(("lift_s", rise_s));
+    // A forecast for the metrics only (lift_s, p_success, rise_s): the lift itself is planned from the load felt at
+    // lift-off, below.
+    let forecast = lift_plan(body, &plan, &stand, &hold, two_arms, inp.cargo_kg, if two_arms { 0.5 * inp.mass_kg } else { inp.mass_kg }, inp.mass_kg, mu.mean, squeeze_max, preload_n);
+    metrics.push(("lift_s", forecast.rise_s));
     let sigma_expect = inp.aim_sigma_m.hypot(inp.memory_sigma_m);
     let hit = |half: f32| if sigma_expect > 1e-6 { super::erf(half / (sigma_expect * std::f32::consts::SQRT_2)) } else { 1.0 };
-    let need_mu = per_hand_kg * (G + MIN_JERK_ACC * rise_dz / (rise_s * rise_s)) / (SQUEEZE_SURFACES * grip_peak.max(1e-3));
-    let p_success = if touching >= 2 { hit(half[0]) * hit(half[1]) * super::lognormal_above(mu.mean, mu.cov, need_mu) } else { 0.0 };
+    let p_success = if touching >= 2 { hit(half[0]) * hit(half[1]) * super::lognormal_above(mu.mean, mu.cov, forecast.need_mu) } else { 0.0 };
     metrics.push(("p_success", p_success));
 
     let mut bottom = KinPose { closure: 0.0, ..plan.pose };
@@ -625,10 +773,16 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     let delay = contact::detect_delay_s();
     let t_seat = t_contact + delay;
     let t_pull = t_seat + LOOP_RISE_S;
-    let t_lift = t_pull + LOOP_RISE_S;
-    let weight = per_hand_kg * G;
     let seat_at = |t: f32| ((t - t_seat) / LOOP_RISE_S).clamp(0.0, 1.0);
-    let pull_at = |t: f32| weight * ((t - t_pull) / LOOP_RISE_S).clamp(0.0, 1.0);
+    // The load goes on in steps the hand programs without knowing the weight; the world says when the item comes up
+    // (`t_rise`), and the pads report it one detection delay later (`t_felt`).
+    let mut ramp = LoadRamp::new(t_pull);
+    let t_rise = ramp.time_of(plant.per_hand_n);
+    let t_felt = t_rise + delay;
+    let in_time = t_felt - ramp.t0 <= contact::RAMP_MAX_S;
+    let t_until = if in_time { t_felt } else { ramp.t0 + contact::RAMP_MAX_S + SAMPLE_S };
+    let exact = if in_time { vec![t_rise, t_felt] } else { vec![t_until] };
+    let times = loading_times(t_contact, &[t_seat, t_pull], &ramp, t_until, &exact);
     let lever = aim[1].abs();
     let palm_blocks = touching >= 3;
     let mut pivoted = false;
@@ -676,40 +830,67 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     };
     let tilt = lever.atan2(0.5 * inp.size_m[1]).to_degrees();
     let pivot_label = |g: f32, load: f32| format!("물체가 손 안에서 {tilt:.0}° 돌아 매달림: 무게 모멘트 {:.2} N·m가 패드 한계면을 넘음 (비틀림 마찰 {:.2} N·m)", load * lever, pads.state(mu_act, g, load, 0.0).torsion_cap_nm);
-    let m_pre = ((t_lift - t_contact) / SAMPLE_S).ceil().max(1.0) as usize;
-    for i in 1..=m_pre {
-        let t = t_contact + i as f32 * SAMPLE_S;
-        let load = pull_at(t);
-        let g = ctl.grip(t, pull_at(t + GRIP_LEAD_S), seat_at(t));
+    // The load felt when the rise is reported: the controller's only measure of the weight.
+    let mut lift_off_load_n: Option<f32> = None;
+    for &t in &times {
+        let felt_now = in_time && t == t_felt;
+        if felt_now {
+            ramp.stop = Some(t);
+        }
+        let load = plant.load_n(ramp.pull_n(t));
+        let g = if felt_now {
+            lift_off_load_n = Some(load);
+            ctl.grip(t, load, 1.0)
+        } else {
+            // Before the rise is felt the grip leads the hand's own planned pull (an efference copy), not the weight.
+            ctl.grip(t, ramp.pull_n(t + GRIP_LEAD_S), seat_at(t))
+        };
         let pivot_now = turns(g, load, pivoted);
         let (gr, st) = feel(t, g, load, held_closure, &mut ctl, &mut s, pivoted || pivot_now);
         if load > 1e-6 {
             slip_min = slip_min.min(gr.slip_ratio);
         }
-        if load > 1e-6 && st.shared.gross_slip && failed.is_none() {
+        if load > 1e-6 && st.shared.gross_slip {
             failed = Some(("grasp_slip", format!("들기 전에 미끄러짐: 패드 마찰 {:.2} × 쥠 {:.0} N로 하중 {:.0} N를 못 버팀", st.mu_mean, g, load), t));
+        } else if t - ramp.t0 > contact::RAMP_MAX_S {
+            failed = Some(("lift_overload", format!("{:.0} s 동안 당겨도 들리지 않음 (당김 {:.0} N)", contact::RAMP_MAX_S, ramp.pull_n(t)), t));
         } else if pivot_now {
             pivoted = true;
             s.events.push(ActEvent::new(t, "pivot", pivot_label(g, load), &[Part::Hand, Part::HandJoints], Some(tilt), true));
             metrics.push(("pivot_deg", tilt));
         }
         let phase = if t < t_pull { "squeeze" } else { "load" };
-        s.push(body, t, phase, KinPose { closure: held_closure, ..bottom }, KinLoads { hand_force: hand_force(two_arms, [0.0, 0.0, -inp.mass_kg * G * load / weight.max(1e-6)]), ..KinLoads::default() }, Some(gr), Some(obj_ground));
+        let up = if felt_now && failed.is_none() && plant.rises(ramp.pull_n(t)) { LIFT_OFF_RISE_M } else { 0.0 };
+        s.push(body, t, phase, KinPose { closure: held_closure, ..bottom }, KinLoads { hand_force: hand_force(two_arms, [0.0, 0.0, -plant.mass_kg * G * load / plant.per_hand_n.max(1e-6)]), ..KinLoads::default() }, Some(gr), Some([obj_ground[0], obj_ground[1], obj_ground[2] + up]));
+        if failed.is_some() {
+            break;
+        }
     }
     let t_grid = s.end();
-    metrics.push(("lift_off_s", t_lift - t_contact));
+    metrics.push(("lift_off_s", t_grid - t_contact));
     metrics.push(("preload_s", t_pull - t_contact));
-    metrics.push(("loading_s", t_lift - t_pull));
+    metrics.push(("loading_s", t_grid - t_pull));
     let pre: Vec<(f32, f32, f32)> = s.samples.iter().filter(|x| x.t > t_contact && x.t <= t_grid + 1e-6).filter_map(|x| x.grip.map(|g| (x.t, g.grip_n, g.load_n))).collect();
     let gf_end = pre.last().map_or(ctl.preload_n, |p| p.1);
-    let t_lf = rise_time(&pre.iter().map(|p| (p.0, p.2)).collect::<Vec<_>>(), 0.5 * weight);
+    let t_lf = rise_time(&pre.iter().map(|p| (p.0, p.2)).collect::<Vec<_>>(), 0.5 * plant.per_hand_n);
     let t_gf = rise_time(&pre.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), ctl.preload_n + 0.5 * (gf_end - ctl.preload_n));
     if let (Some(tl), Some(tg)) = (t_lf, t_gf) {
         metrics.push(("gf_lead_s", tl - tg));
     }
-    if failed.is_none() {
-        s.events.push(ActEvent::new(t_lift, "lift_off", format!("들림 · 쥠 {:.0} N / 하중 {:.0} N", ctl.grip(t_lift, weight, 1.0), weight), &[Part::Hand, Part::Waist, Part::FootJoints], Some(ctl.grip(t_lift, weight, 1.0) / weight.max(1e-3)), true));
-    }
+    // What the hand knows of the item once it is up: the load it felt per hand, and the total for the arms it uses.
+    let felt_kg_hand = lift_off_load_n.filter(|_| failed.is_none()).map(|n| n / G);
+    let felt_total_kg = felt_kg_hand.map(|k| if two_arms { 2.0 * k } else { k });
+    let command = match (lift_off_load_n, felt_kg_hand, felt_total_kg) {
+        (Some(felt_n), Some(kg), Some(total)) => {
+            let grip_up = ctl.grip(t_grid, felt_n, 1.0);
+            s.events.push(ActEvent::new(t_grid, "lift_off", format!("들림 · 쥠 {:.0} N / 하중 {:.0} N", grip_up, felt_n), &[Part::Hand, Part::Waist, Part::FootJoints], Some(grip_up / felt_n.max(1e-3)), true));
+            let c = lift_plan(body, &plan, &stand, &hold, two_arms, inp.cargo_kg, kg, total, mu.mean, squeeze_max, preload_n);
+            notes.extend(c.slow_note.clone());
+            Some(c)
+        }
+        _ => None,
+    };
+    let rise_s = command.as_ref().map_or(forecast.rise_s, |c| c.rise_s);
 
     let hold = KinPose { closure: held_closure, ..hold };
     let path = LiftPath::new(body, &bottom, &hold, two_arms, rise_s);
@@ -723,7 +904,10 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     let n = (lift_s / SAMPLE_S).ceil().max(2.0) as usize;
     let dt = lift_s / n as f32;
     let palm = |u: f32| kin::solve_fast(body, &at(u * lift_s), &KinLoads::default()).hands[0];
-    let mut prof: Vec<([f32; 3], [f32; 3], f32)> = Vec::with_capacity(n + 1);
+    // Each step of the lift: the palm, its acceleration, the load the item puts on one hand (the plant) and the load
+    // the hand expects from what it felt at lift-off (the controller's feed-forward).
+    let ahead_kg = felt_kg_hand.unwrap_or(plant.per_hand_kg);
+    let mut prof: Vec<([f32; 3], [f32; 3], f32, f32)> = Vec::with_capacity(n + 1);
     let mut prev_p: Option<[f32; 3]> = None;
     for i in 1..=n {
         let u = i as f32 / n as f32;
@@ -733,15 +917,15 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         prev_p = Some(p);
         let ay = if two_arms { 0.0 } else { (p_next[1] - 2.0 * p[1] + p_prev[1]) / (dt * dt) };
         let acc = [(p_next[0] - 2.0 * p[0] + p_prev[0]) / (dt * dt), ay, (p_next[2] - 2.0 * p[2] + p_prev[2]) / (dt * dt)];
-        let load = per_hand_kg * ((G + acc[2]).powi(2) + acc[0] * acc[0] + acc[1] * acc[1]).sqrt();
-        prof.push((p, acc, load));
+        let mag = ((G + acc[2]).powi(2) + acc[0] * acc[0] + acc[1] * acc[1]).sqrt();
+        prof.push((p, acc, plant.per_hand_kg * mag, ahead_kg * mag));
     }
     let load_ahead = |i: usize| {
         let x = i as f32 + GRIP_LEAD_S / dt;
         let k = (x.floor() as usize).min(prof.len() - 1);
         let k1 = (k + 1).min(prof.len() - 1);
         let f = (x - x.floor()).clamp(0.0, 1.0);
-        prof[k].2 + (prof[k1].2 - prof[k].2) * f
+        prof[k].3 + (prof[k1].3 - prof[k].3) * f
     };
     let mut dropped_at: Option<[f32; 3]> = None;
     let t0 = t_grid;
@@ -749,7 +933,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         if failed.is_some() {
             break;
         }
-        let (p, acc, load) = prof[i - 1];
+        let (p, acc, load, _) = prof[i - 1];
         let t = t0 + i as f32 * dt;
         let g = ctl.grip(t, load_ahead(i - 1), 1.0);
         let pivot_now = turns(g, load, pivoted);
@@ -758,7 +942,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         if st.torsion_cap_nm > 1e-6 {
             twist_max = twist_max.max(load * lever / st.torsion_cap_nm);
         }
-        let f_obj = [-inp.mass_kg * acc[0], -inp.mass_kg * acc[1], -inp.mass_kg * (G + acc[2])];
+        let f_obj = [-plant.mass_kg * acc[0], -plant.mass_kg * acc[1], -plant.mass_kg * (G + acc[2])];
         // The arm solves in its own plane, so the palm sits off the shoulder; the item stays in line with where it
         // was picked up.
         let obj = [p[0], obj_ground[1], p[2] - 0.5 * inp.size_m[1] - reach::PALM_CLEARANCE_M];
@@ -794,7 +978,10 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
             metrics.push(("gf_lf_corr", cov / (vg * vl).sqrt()));
         }
     }
-    let grip_hold = ctl.grip(f32::INFINITY, weight, 1.0);
+    // The hold grip is set from the load felt at lift-off. A run that failed before lift-off issued no hold command:
+    // its hold metrics are an evaluation on the item's weight, as before.
+    let weight = plant.per_hand_n;
+    let grip_hold = ctl.grip(f32::INFINITY, felt_kg_hand.and(lift_off_load_n).unwrap_or(weight), 1.0);
     let st_hold = pads.state(mu_act, grip_hold, weight, 0.0);
     metrics.push(("grip_n", grip_hold));
     metrics.push(("gf_lf_hold", grip_hold / weight.max(1e-3)));
@@ -805,11 +992,11 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     metrics.push(("finger_share_max", shares.iter().copied().fold(0.0, f32::max)));
     metrics.push(("finger_share_min", shares.iter().copied().fold(1.0, f32::min)));
     metrics.push(("reach_s", plan.descend_s));
-    metrics.push(("rise_s", plan_rise_s));
+    metrics.push(("rise_s", forecast.plan_rise_s));
     if let Some((code, why, t)) = failed {
         let at = dropped_at.unwrap_or(plan.empty.hands[0]);
         let h = (at[2] - inp.size_m[1] - reach::PALM_CLEARANCE_M).max(0.0);
-        let (f, dt) = material::impact((2.0 * G * h).sqrt(), inp.mass_kg, material::ground_stiffness(inp.ground));
+        let (f, dt) = material::impact((2.0 * G * h).sqrt(), plant.mass_kg, material::ground_stiffness(inp.ground));
         let e = material::restitution(inp.material, inp.ground);
         s.events.push(ActEvent::new(t, if code == "lift_overload" { "stall" } else { "slip" }, why.clone(), &[Part::Hand, Part::HandJoints], Some(slip_min), false));
         s.events.push(ActEvent::new(t + (2.0 * h / G).sqrt(), "drop", format!("{:.2} m에서 떨어짐 · 충격 {:.0} N ({:.1} ms) · 튀어 오름 {:.3} m", h, f, dt * 1000.0, e * e * h), &[Part::Hand], Some(f), false));
@@ -838,7 +1025,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         notes.push(if body.cargo_geom().is_some() { "적재 위치 위로 손이 가지 못함: 물건을 손(집게)에 든 채 운반" } else { "적재 공간 없음: 물건을 손(집게)에 든 채 운반" }.to_string());
         if eyes_lead {
             let last = s.samples.last().cloned();
-            look_up(body, &mut s, stand.neck_deg, KinLoads::holding(inp.mass_kg, two_arms, 0.0), last.as_ref().and_then(|x| x.grip), last.and_then(|x| x.object));
+            look_up(body, &mut s, stand.neck_deg, KinLoads::holding(plant.mass_kg, two_arms, 0.0), last.as_ref().and_then(|x| x.grip), last.and_then(|x| x.object));
         }
         let dur = s.end();
         metrics.push(("duration_s", dur));
@@ -847,8 +1034,10 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         return ActRollout { kind: ActKind::Grasp, samples: s.samples, events: s.events, outcome: Outcome::ok(), duration_s: dur, metrics, notes };
     };
     let bay = KinPose { closure: held_closure, ..bay };
-    let r_hold = kin::solve_fast(body, &hold, &KinLoads::holding(inp.mass_kg, two_arms, 0.0));
-    let r_bay = kin::solve_fast(body, &bay, &KinLoads::holding(inp.mass_kg, two_arms, 0.0));
+    // The stow move is planned with the load felt at lift-off; the stow samples carry the item's own weight.
+    let felt_total = felt_total_kg.unwrap_or(plant.mass_kg);
+    let r_hold = kin::solve_fast(body, &hold, &KinLoads::holding(felt_total, two_arms, 0.0));
+    let r_bay = kin::solve_fast(body, &bay, &KinLoads::holding(felt_total, two_arms, 0.0));
     let t_stow = reach::move_time(&r_hold, &r_bay).max(lift_travel_s(body, &hold, &bay));
     let n = (t_stow / SAMPLE_S).ceil().max(1.0) as usize;
     let grip_stow = held_grip(&pads, &ctl, mu_act, grip_hold, weight);
@@ -857,7 +1046,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         let pose = KinPose::lerp(&hold, &bay, u);
         let p = kin::solve_fast(body, &pose, &KinLoads::default()).hands[0];
         let obj = [p[0], obj_ground[1] * (1.0 - u), p[2] - 0.5 * inp.size_m[1]];
-        s.push(body, t_hold + i as f32 * SAMPLE_S, "stow", track(pose, obj), KinLoads::holding(inp.mass_kg, two_arms, 0.0), Some(grip_stow), Some(obj));
+        s.push(body, t_hold + i as f32 * SAMPLE_S, "stow", track(pose, obj), KinLoads::holding(plant.mass_kg, two_arms, 0.0), Some(grip_stow), Some(obj));
     }
     let t_open = s.end();
     let bay = KinPose { neck_deg: s.samples.last().map_or(bay.neck_deg, |x| x.pose.neck_deg), ..bay };
@@ -869,7 +1058,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         }
         _ => (BAY_DROP_M, "적재함"),
     };
-    let (f_bay, _) = material::impact((2.0 * G * drop_m).sqrt(), inp.mass_kg, material::ground_stiffness(Surface::Firm));
+    let (f_bay, _) = material::impact((2.0 * G * drop_m).sqrt(), plant.mass_kg, material::ground_stiffness(Surface::Firm));
     let m_open = (t_close / SAMPLE_S).ceil().max(1.0) as usize;
     for i in 1..=m_open {
         let u = i as f32 / m_open as f32;
@@ -1224,6 +1413,77 @@ mod tests {
         assert!(a.metric("drop_height_m").unwrap() < 0.05, "{:?}", a.metric("drop_height_m"));
         assert!(b.metric("drop_height_m").unwrap() > 0.3, "{:?}", b.metric("drop_height_m"));
         assert!(b.metric("impact_n").unwrap() > a.metric("impact_n").unwrap());
+    }
+
+    fn wood_in_two_hands<'a>(b: &'a Body, h: &'a Hand, kg: f32) -> GraspInput<'a> {
+        GraspInput::front(b, h, ItemMaterial::Wood, kg, [0.15; 3], Surface::Gravel, true, 0.0, 0.0, 3)
+    }
+
+    fn event_t(r: &ActRollout, kind: &str) -> f32 {
+        r.events.iter().find(|e| e.kind == kind).unwrap_or_else(|| panic!("no {kind}: {:?}", r.events.iter().map(|e| e.kind).collect::<Vec<_>>())).t
+    }
+
+    /// The loading span after contact, as (offset from contact, grip, load) per sample up to lift-off, and the
+    /// lift-off offset.
+    fn loading_span(r: &ActRollout) -> (Vec<(f32, f32, f32)>, f32) {
+        let (t_contact, t_up) = (event_t(r, "contact"), event_t(r, "lift_off"));
+        let span = r.samples.iter().filter(|s| s.t > t_contact && s.t <= t_up + 1e-6).filter_map(|s| s.grip.map(|g| (s.t - t_contact, g.grip_n, g.load_n))).collect();
+        (span, t_up - t_contact)
+    }
+
+    #[test]
+    fn the_grip_before_lift_off_cannot_tell_a_heavy_item_from_a_light_one() {
+        let (b, h) = setup(BaseKind::HumanFoot, FingerCount::Five);
+        let light = grasp(&wood_in_two_hands(&b, &h, 1.2));
+        let heavy = grasp(&wood_in_two_hands(&b, &h, 2.4));
+        assert!(light.outcome.ok && heavy.outcome.ok, "{:?} {:?}", light.outcome, heavy.outcome);
+        let (ls, l_up) = loading_span(&light);
+        let (hs, h_up) = loading_span(&heavy);
+        // Until the lighter item comes up, both hands pull the same and feel the same.
+        let t_rise = l_up - contact::detect_delay_s();
+        let before: Vec<&(f32, f32, f32)> = ls.iter().filter(|x| x.0 < t_rise - 2.0 * MERGE_S).collect();
+        assert!(before.len() >= 8 && hs.len() > before.len(), "{} {}", before.len(), hs.len());
+        assert!(before.iter().any(|x| x.2 > 1.0), "the span reaches into the loading: {before:?}");
+        for (i, a) in before.iter().enumerate() {
+            let o = hs[i];
+            assert!((a.0 - o.0).abs() < 1e-5, "sample {i}: {} vs {} s", a.0, o.0);
+            assert!((a.2 - o.2).abs() < 1e-4, "sample {i} at {:.4} s: load {} vs {} N", a.0, a.2, o.2);
+            assert!((a.1 - o.1).abs() < 1e-4, "sample {i} at {:.4} s: grip {} vs {} N, the grip knew the weight", a.0, a.1, o.1);
+        }
+        assert!(h_up > l_up + 1e-3, "the heavier item comes up later: {h_up} vs {l_up} s");
+        assert!((light.metric("preload_s").unwrap() - heavy.metric("preload_s").unwrap()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_hold_grip_is_set_from_the_load_felt_at_lift_off() {
+        let (b, h) = setup(BaseKind::HumanFoot, FingerCount::Five);
+        let r = grasp(&wood_in_two_hands(&b, &h, 1.2));
+        assert!(r.outcome.ok, "{:?}", r.outcome);
+        let m = |k: &str| r.metric(k).unwrap_or_else(|| panic!("no {k}"));
+        let (grip, cap) = (m("grip_n"), m("squeeze_cap_n"));
+        assert!(grip < cap - 1e-3, "the grip cap must not bind here: {grip} vs {cap} N");
+        let t_up = event_t(&r, "lift_off");
+        let at = r.samples.iter().find(|s| (s.t - t_up).abs() < 1e-6).and_then(|s| s.grip).expect("a sample at lift-off");
+        let felt = at.load_n;
+        assert!((felt - 0.5 * 1.2 * G).abs() < 1e-4, "the load felt at lift-off is the weight on one hand: {felt}");
+        let mu_ctl = if m("incipient_slips") > 0.0 { m("mu_seen") } else { m("mu_est") };
+        let hold = (m("touching") * contact::PRELOAD_N + GRIP_SAFETY * felt / (SQUEEZE_SURFACES * mu_ctl.max(0.05))).min(cap);
+        assert!((grip - hold).abs() < 1e-3, "hold grip {grip} vs {hold} N from the felt load");
+        assert!((at.grip_n - hold).abs() < 1e-3, "the grip at lift-off {} vs {hold} N: it must not keep the planned pull's lead", at.grip_n);
+        assert!(m("safety_margin") >= 0.40, "{}", m("safety_margin"));
+    }
+
+    #[test]
+    fn a_heavier_item_takes_more_load_steps_and_the_preload_stays() {
+        let (b, h) = setup(BaseKind::HumanFoot, FingerCount::Five);
+        let runs: Vec<ActRollout> = [0.6f32, 1.2, 2.4].iter().map(|&kg| grasp(&wood_in_two_hands(&b, &h, kg))).collect();
+        for r in &runs {
+            assert!(r.events.iter().any(|e| e.kind == "lift_off"), "{:?}", r.outcome);
+        }
+        let loading: Vec<f32> = runs.iter().map(|r| r.metric("loading_s").unwrap()).collect();
+        assert!(loading.windows(2).all(|w| w[1] > w[0]), "{loading:?}");
+        let preload: Vec<f32> = runs.iter().map(|r| r.metric("preload_s").unwrap()).collect();
+        assert!(preload.iter().all(|p| (p - preload[0]).abs() < 1e-6), "{preload:?}");
     }
 
     const WORLD_ITEMS: [(ItemMaterial, f32, [f32; 3]); 5] = [(ItemMaterial::Wood, 2.4, [0.15; 3]), (ItemMaterial::Stone, 2.6, [0.10; 3]), (ItemMaterial::Coal, 1.4, [0.10; 3]), (ItemMaterial::IronOre, 4.0, [0.10; 3]), (ItemMaterial::Cardboard, 0.7, [0.16, 0.10, 0.12])];

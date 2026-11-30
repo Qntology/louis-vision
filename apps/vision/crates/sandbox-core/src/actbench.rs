@@ -338,7 +338,8 @@ fn eval_grasp(body: &Body, s: &AxScenario) -> AxResult {
     cells.push(cell(Layer::Outcome, "slip_rate", Some("hand"), Some(rate_of("grasp_slip")), Rule::Raw, ""));
     cells.push(cell(Layer::Outcome, "overload_rate", Some("hand_joints"), Some(rate_of("lift_overload")), Rule::Raw, ""));
     cells.push(cell(Layer::TimeSeries, "preload_s", Some("hand"), m("preload_s"), like(PRELOAD_S), CITE_GUILLERY));
-    cells.push(cell(Layer::TimeSeries, "loading_s", Some("hand"), m("loading_s"), like(LOADING_S), CITE_GUILLERY));
+    // A2: a slower stepwise loading is the probe that finds the weight, never a deficit; only a rush is charged.
+    cells.push(cell(Layer::TimeSeries, "loading_s", Some("hand"), m("loading_s"), Rule::AtLeast { reference: LOADING_S.0, tolerance: LOADING_S.1 }, CITE_GUILLERY));
     cells.push(cell(Layer::TimeSeries, "gf_lead_s", Some("hand"), m("gf_lead_s"), like(GF_LEAD_S), CITE_GUILLERY));
     cells.push(cell(Layer::TimeSeries, "gf_lf_corr", Some("hand"), m("gf_lf_corr"), like(GF_LF_CORR), CITE_GUILLERY));
     cells.push(cell(Layer::TimeSeries, "safety_margin", Some("hand"), m("safety_margin"), like(SAFETY_MARGIN), CITE_GUILLERY));
@@ -673,5 +674,21 @@ mod tests {
             }
         }
         assert_eq!(seen, 2, "the grasp and the bend each keep a referenced stance margin cell");
+    }
+
+    /// A2: loading the item in steps until it comes up takes longer than the human reference for a heavier item.
+    /// That is the probe, never a deficit; a loading shorter than the reference is charged as before.
+    #[test]
+    fn a_slow_stepwise_loading_is_not_a_deficit() {
+        let legs = Body::new(&BodyPlan::default(), BaseKind::HumanFoot, FingerCount::Five);
+        let g1 = library().into_iter().find(|s| s.id == "G1").unwrap();
+        let r = evaluate(&legs, &g1);
+        let c = r.cells.iter().find(|c| c.axis == "loading_s").expect("a loading_s cell");
+        assert_eq!(c.rule, Rule::AtLeast { reference: LOADING_S.0, tolerance: LOADING_S.1 }, "{:?}", c.rule);
+        let slow = cell(c.layer, c.axis, c.part, Some(LOADING_S.0 + 3.0 * LOADING_S.1), c.rule, c.cite);
+        assert_eq!((slow.z, slow.score), (Some(0.0), Some(100.0)));
+        let rush = cell(c.layer, c.axis, c.part, Some(LOADING_S.0 - 1.5 * LOADING_S.1), c.rule, c.cite);
+        let two_sided = cell(c.layer, c.axis, c.part, Some(LOADING_S.0 - 1.5 * LOADING_S.1), like(LOADING_S), c.cite);
+        assert_eq!((rush.z, rush.score), (two_sided.z, two_sided.score), "the rush side is charged as before");
     }
 }
