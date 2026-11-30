@@ -25,7 +25,7 @@ mod motion;
 pub mod steps;
 pub mod traffic;
 mod turns;
-pub use acts::{camera_of, material_of, ActPlay, GazeHold, PushState, WalkState, GET_UP_S, PUSH_START_SLACK_M, SIDE_SHUFFLE_MAX_M};
+pub use acts::{camera_of, material_of, ActPlay, GazeHold, Heft, HeftError, HeftStop, PushFelt, PushState, WalkState, GET_UP_S, PUSH_START_SLACK_M, SIDE_SHUFFLE_MAX_M};
 pub use cargo::CargoRide;
 pub use steps::{StepSeen, Stride};
 pub(crate) use motion::Follow;
@@ -417,7 +417,7 @@ pub struct World {
     pub odom: Odometry,
     odom_over: f32,
     pub eye: EyeState,
-    side_cache: Mutex<std::collections::HashMap<(ItemKind, i32, i32), Option<(f32, f32)>>>,
+    side_cache: Mutex<std::collections::HashMap<(ItemKind, i32, i32, u32), Option<(f32, f32)>>>,
     pub site: Option<Site>,
     pub fixtures: Vec<Fixture>,
     pub gaze: Option<GazeHold>,
@@ -933,6 +933,25 @@ impl World {
         g.margin * item.spec().mass_kg * amount * sandbox_core::balance::G * GRIP_SAFETY
     }
 
+    /// The grasp on `amount` of `item` when it weighs `kg`, as a controller that felt the load asks it.
+    /// For a whole item at its own weight this is the cached `grasp_info`, as in `grasp_for`; any other
+    /// weight is solved afresh.
+    pub fn grasp_for_kg(&self, item: ItemKind, amount: f32, kg: f32) -> GraspInfo {
+        let own = item.spec().mass_kg;
+        if (amount - 1.0).abs() < AMOUNT_EPS && (kg.to_bits() == own.to_bits() || kg.to_bits() == (own * amount).to_bits()) {
+            return self.grasp_info(item).clone();
+        }
+        top_grasp_info_kg(&self.hand, item, amount, kg)
+    }
+
+    /// The friction force the grip can hold on `amount` of `item` weighing `kg` (N). At the item's own
+    /// weight it can differ from `grip_capacity_for` by about 1 ulp when `amount` is not a power of two,
+    /// since the product is formed in another order.
+    pub fn grip_capacity_for_kg(&self, item: ItemKind, amount: f32, kg: f32) -> f32 {
+        let g = self.grasp_for_kg(item, amount, kg);
+        g.margin * kg * sandbox_core::balance::G * GRIP_SAFETY
+    }
+
     pub fn split_time_s(&self, item: ItemKind, amount: f32) -> f32 {
         item.split_time_s() * amount.max(MIN_PIECE).powf(2.0 / 3.0) / self.mining_rate().max(0.05)
     }
@@ -1343,6 +1362,11 @@ impl World {
 
     fn check_support(&self, drop: u32) -> Result<(), ActionError> {
         let Some(d) = self.drop_item(drop) else { return Err(ActionError::UnknownTarget) };
+        self.support_ok(d)
+    }
+
+    /// Whether the body can take `d` from where it rests, standing where it stands.
+    fn support_ok(&self, d: &DropItem) -> Result<(), ActionError> {
         let here = self.agent_ground_m();
         let at = self.drop_base_m(d);
         match d.support {
@@ -2254,8 +2278,14 @@ impl World {
 }
 
 fn top_grasp_info(hand: &Hand, item: ItemKind, amount: f32) -> GraspInfo {
+    top_grasp_info_kg(hand, item, amount, item.spec().mass_kg * amount)
+}
+
+/// The grasp on `amount` of `item` taken as weighing `kg`: the size and the material come from
+/// the item, the load from the caller.
+fn top_grasp_info_kg(hand: &Hand, item: ItemKind, amount: f32, kg: f32) -> GraspInfo {
     let s = item.spec();
-    let mass = s.mass_kg * amount;
+    let mass = kg;
     let mu = sandbox_core::act::material::pad_on(material_of(item)).mean;
     let cap = sandbox_core::act::grasp::capacity(hand, s.piece_size_m(amount), mass, mu);
     let need = mass * sandbox_core::balance::G * GRIP_SAFETY;
@@ -2587,6 +2617,19 @@ mod tests {
     }
 
     #[test]
+    fn heft_feels_the_worlds_own_copy_of_the_drop() {
+        let mut w = world(FingerCount::Two, BaseKind::HumanFoot);
+        let d = DropItem { amount: 8.0, ..DropItem::whole(520, ItemKind::Log, w.agent.x + 0.4, w.agent.z) };
+        w.drops.push(d.clone());
+        let far = DropItem { id: 522, amount: 1.0, x: w.agent.x + 9.0, ..d.clone() };
+        w.drops.push(far.clone());
+        let forged = DropItem { x: w.agent.x + 0.4, z: w.agent.z, ..far.clone() };
+        assert!(matches!(w.heft(&forged), Err(HeftError::Reach(ActionError::OutOfReach { .. }))), "a copy moved next to the body is not felt from afar");
+        let unknown = DropItem { id: 521, ..d.clone() };
+        assert!(matches!(w.heft(&unknown), Err(HeftError::Reach(ActionError::UnknownTarget))), "a drop the world does not hold cannot be hefted");
+    }
+
+    #[test]
     fn capacity_limit_stops_the_pickup() {
         let mut w = world(FingerCount::Five, BaseKind::Mecanum);
         let item = ItemKind::ALL.into_iter().find(|&k| w.grasp_info(k).stable).expect("some item is holdable");
@@ -2672,6 +2715,113 @@ mod tests {
         let ev = run(&mut track, 20.0);
         assert!(ev.iter().any(|e| matches!(e.event, WorldEvent::ItemPicked { .. })), "{ev:?}");
         assert!(track.current_kin_pose().neck_deg.abs() < 1e-3, "the rider never bends to the floor");
+    }
+
+    #[test]
+    fn heft_reads_the_lift_off_load_and_only_that() {
+        let mut w = world_with(BodyPlan::standard(), BaseKind::HumanFoot);
+        let mut taken = 0;
+        for (i, &kind) in ItemKind::ALL.iter().enumerate() {
+            let d = DropItem::whole(700 + i as u32, kind, w.agent.x + 0.4, w.agent.z);
+            w.drops.push(d.clone());
+            let h = w.heft(&d).unwrap_or_else(|e| panic!("{kind:?} lies in touch: {e:?}"));
+            match w.clone().command(Action::pick(d.id)) {
+                Ok(_) => {
+                    taken += 1;
+                    assert!(h.lifted && h.stop.is_none() && h.kg.to_bits() == d.mass_kg().to_bits(), "{kind:?} comes up at its load: {h:?}");
+                }
+                Err(ActionError::GraspUnstable { .. } | ActionError::LiftOverload { .. }) => {
+                    assert!(!h.lifted && h.stop.is_some() && h.kg < d.mass_kg(), "{kind:?} does not come up: {h:?}");
+                }
+                Err(_) => {}
+            }
+            w.drops.pop();
+        }
+        assert!(taken > 0, "a standard body picks something up");
+
+        let mut budget = world_with(BodyPlan { arm: sandbox_core::Tier::Budget, ..BodyPlan::standard() }, BaseKind::HumanFoot);
+        let log = DropItem::whole(710, ItemKind::Log, budget.agent.x + 0.4, budget.agent.z);
+        budget.drops.push(log.clone());
+        let h = budget.heft(&log).unwrap();
+        assert!(!h.lifted && h.stop == Some(HeftStop::Stall) && 0.0 < h.kg && h.kg < log.mass_kg(), "budget arms stall under a log: {h:?}");
+
+        let mut track = world_with(BodyPlan::standard(), BaseKind::Track);
+        let coal = DropItem::whole(711, ItemKind::Coal, track.agent.x + 0.4, track.agent.z);
+        track.drops.push(coal.clone());
+        let h = track.heft(&coal).unwrap();
+        assert!(h.lifted && h.kg.to_bits() == coal.mass_kg().to_bits(), "{h:?}");
+
+        let far = DropItem::whole(712, ItemKind::Coal, w.agent.x + 2.0, w.agent.z);
+        w.drops.push(far.clone());
+        assert!(matches!(w.heft(&far), Err(HeftError::Reach(ActionError::OutOfReach { .. }))));
+        assert!(matches!(w.command(Action::pick(far.id)), Err(ActionError::OutOfReach { .. })));
+    }
+
+    #[test]
+    fn a_push_pulse_answers_at_touch_and_plans_the_route_the_load_would() {
+        let mut w = world_with(BodyPlan::standard(), BaseKind::Track);
+        let mut ore = None;
+        for (i, &k) in ItemKind::ALL.iter().enumerate() {
+            let d = DropItem::whole(700 + i as u32, k, w.agent.x + 0.5, w.agent.z);
+            w.drops.push(d.clone());
+            let f = w.push_probe(d.id).unwrap_or_else(|e| panic!("{k:?} lies in touch: {e:?}"));
+            assert!(f.resistance_n > 0.0, "{k:?}: {f:?}");
+            assert_eq!(f.load_kg().to_bits(), d.mass_kg().to_bits(), "{k:?}: the pulse stands for the load, bit for bit: {f:?}");
+            if k == ItemKind::IronOre {
+                ore = Some((d.id, f));
+            }
+        }
+        let (id, f) = ore.expect("iron ore is a kind");
+        let (tx, tz) = (w.agent.x + 4.0, w.agent.z);
+        let a = w.push_route(id, tx, tz);
+        let b = w.push_route_kg(id, tx, tz, f.load_kg());
+        assert!(a.is_ok(), "{a:?}");
+        assert_eq!(a, b, "the felt load plans the route the load would");
+        let a = a.unwrap();
+        match w.push_route_kg(id, tx, tz, 1.0e4) {
+            Err(ActionError::NoPath) => {}
+            Ok(p) => assert!(p.0.time_s > a.0.time_s, "a far heavier load is pushed slower: {} vs {}", p.0.time_s, a.0.time_s),
+            Err(e) => panic!("{e:?}"),
+        }
+
+        let s = ItemKind::Coal.spec().piece_size_m(1.0);
+        let reach = PICKUP_REACH_M.max(sandbox_core::act::fork::standoff_x(&w.body, s[0].max(s[2])) + 0.2);
+        let far = DropItem::whole(720, ItemKind::Coal, w.agent.x + reach + 1.0, w.agent.z);
+        w.drops.push(far.clone());
+        assert!(matches!(w.push_probe(far.id), Err(ActionError::OutOfReach { .. })), "{:?}", w.push_probe(far.id));
+
+        let mut legs = world_with(BodyPlan::standard(), BaseKind::HumanFoot);
+        legs.drops.push(DropItem::whole(730, ItemKind::Coal, legs.agent.x + 0.5, legs.agent.z));
+        let (p, r) = (legs.push_probe(730), legs.push_route(730, legs.agent.x + 4.0, legs.agent.z));
+        match (&p, &r) {
+            (Err(ActionError::CannotPush { reason: a }), Err(ActionError::CannotPush { reason: b })) => assert_eq!(a, b),
+            _ => panic!("a legged body neither feels nor plans a push: {p:?} {r:?}"),
+        }
+    }
+
+    #[test]
+    fn side_reach_kg_keys_its_cache_by_the_load() {
+        let fresh = || world_with(BodyPlan::standard(), BaseKind::HumanFoot);
+        // Each answer below comes from a world that was asked nothing else, so no cache can answer it.
+        let loads = [5.0f32, 20.0, 50.0, 200.0, 1000.0];
+        let (kind, base, heavy, want) = ItemKind::ALL
+            .iter()
+            .find_map(|&k| {
+                let base = fresh().side_reach(k, 1.0);
+                loads.iter().map(|&kg| (kg, fresh().side_reach_kg(k, 1.0, kg))).find(|(_, v)| *v != base).map(|(kg, v)| (k, base, kg, v))
+            })
+            .unwrap_or_else(|| panic!("no kind's side plan changes with a load in {loads:?}"));
+
+        let w1 = fresh();
+        assert_eq!(w1.side_reach_kg(kind, 1.0, heavy), want);
+        assert_eq!(w1.side_reach(kind, 1.0), base, "{kind:?}: a heavier query first does not answer for the table load");
+        let w2 = fresh();
+        assert_eq!(w2.side_reach(kind, 1.0), base);
+        assert_eq!(w2.side_reach_kg(kind, 1.0, heavy), want, "{kind:?}: the table load first does not answer for a heavier one");
+
+        for k in ItemKind::ALL {
+            assert_eq!(fresh().side_reach(k, 1.0), fresh().side_reach_kg(k, 1.0, k.spec().mass_kg), "{k:?}");
+        }
     }
 
     #[test]

@@ -7,10 +7,10 @@ use crate::ts::{Predictor, TtmPredictor};
 use crate::vision_compat::{DecideCfg, Decider, Decision, TriStep};
 use serde_json::json;
 use sandbox_world::explore::{line_of_sight, Coverage, TARGET_H_M};
-use sandbox_world::world::{AMOUNT_EPS, DELIVER_REACH_M, MINE_REACH_M, PICKUP_REACH_M};
+use sandbox_world::world::{DropItem, HeftError, AMOUNT_EPS, DELIVER_REACH_M, MINE_REACH_M, PICKUP_REACH_M};
 use sandbox_world::{amount_text, Action, ActionError, ItemKind, NodeKind, TimedEvent, WorldEvent};
 
-use crate::cargo::{self, CargoAction, CargoCtx};
+use crate::cargo::{self, CargoAction, CargoCtx, FeltLoad};
 use crate::driver::{action_error_ko, MAX_FALLS, MAX_GRASP_TRIES, MAX_PUSH_TRIES, PLACE_REACH_M};
 use crate::vision::{gaze_to_see, memory_ok, Memory};
 
@@ -909,7 +909,8 @@ impl Runtime {
             .iter()
             .map(|x| {
                 let given: f32 = t.delivered.iter().filter(|(k, _)| *k == x.resource).map(|(_, a)| *a).sum();
-                self.world.carried_amount(x.item).min((x.picked - given).max(0.0)) * x.item.spec().mass_kg
+                // A kind never felt at lift-off counts as foreign cargo.
+                self.world.carried_amount(x.item).min((x.picked - given).max(0.0)) * self.felt_unit_kg.get(&x.item).copied().unwrap_or(0.0)
             })
             .sum()
     }
@@ -966,44 +967,33 @@ impl Runtime {
             return Flow::Continue;
         }
         let dest = t.destination.as_deref().and_then(|k| self.world.waypoint_by_key(k)).map(|w| (w.id, w.x, w.z));
-        let can_take = if forks { self.world.fork_check(d.kind, d.amount).map(|_| ()) } else { self.world.reach_ground(d.kind, d.amount) };
-        if let Err(why) = can_take {
-            if dest.is_none() || self.world.body.legged() {
-                return fail("reach_ground", format!("[ML] {}을(를) 집을 수 없습니다: {why}", d.kind.spec().label_ko));
+        // The robot hefts the item before it decides how to take it: the load comes from its hands or tines.
+        let dec = match self.world.heft(&d) {
+            Err(HeftError::Cannot(why)) => {
+                if dest.is_none() || self.world.body.legged() {
+                    return fail("reach_ground", format!("[ML] {}을(를) 집을 수 없습니다: {why}", d.kind.spec().label_ko));
+                }
+                t.push = Some((id, 0));
+                return self.ml_push(t);
             }
-            t.push = Some((id, 0));
-            return self.ml_push(t);
-        }
-        let ctx = CargoCtx { quest_cargo_kg: self.ml_quest_cargo_kg(t), destination: dest.map(|w| (w.1, w.2)) };
-        let dec = cargo::decide(&self.world, &d, &ctx);
+            // Out of touch or off its support: the pick meets the same error, and its outcome handles it.
+            Err(HeftError::Reach(_)) => {
+                self.ml_take(t, id, &d, m);
+                return Flow::Continue;
+            }
+            Ok(h) => {
+                if h.lifted {
+                    self.felt_unit_kg.insert(d.kind, h.kg / h.amount);
+                }
+                let ctx = CargoCtx { quest_cargo_kg: self.ml_quest_cargo_kg(t), destination: dest.map(|w| (w.1, w.2)) };
+                cargo::decide_felt(&self.world, &d, &ctx, &FeltLoad::from(h))
+            }
+        };
         if dec.action != CargoAction::Take {
             self.log("quest", Level::Info, format!("[ML] 적재 판단 · {} ({})", dec.summary_ko, dec.action.label_ko()), Some(json!({"drop": id, "action": dec.action})));
         }
         match dec.action {
-            CargoAction::Take => {
-                t.drop_idx += 1;
-                t.last_pick = Some(id);
-                let (rate, odo) = (self.drift_rate(), self.world.odom.travelled_m);
-                let size = d.kind.spec().piece_size_m(d.amount);
-                let mut m = m;
-                if !memory_ok(m.sigma_m(odo, rate), 0.5 * size[0].min(size[2]), &self.cfg.vision) {
-                    if let Some((pan, tilt)) = gaze_to_see(&self.cam, self.world.standing_eye_m(), self.me(), m.x, m.z) {
-                        if self.scan_gaze("glance", pan, tilt).is_ok() {
-                            if let Some((fused, innov)) = self.refresh_memory(&m, d.kind, odo) {
-                                let before = m.sigma_m(odo, rate);
-                                m = fused;
-                                t.mem.insert(id, m);
-                                self.note_look("glance", format!("ML d{id}"), Some(before), Some(m.sigma_m(odo, rate)), Some(innov));
-                            }
-                        }
-                    }
-                }
-                let sigma = m.sigma_m(odo, rate);
-                if gaze_to_see(&self.cam, self.world.standing_eye_m(), self.me(), m.x, m.z).is_none() {
-                    self.note_look("blind", format!("ML d{id}"), Some(sigma), None, None);
-                }
-                t.queue.push_back(Action::PickUp { drop: id, aim: Some((m.x, m.z)), side: false, memory_sigma_m: sigma });
-            }
+            CargoAction::Take => self.ml_take(t, id, &d, m),
             CargoAction::Split { portion } => t.queue.push_back(Action::Split { drop: id, portion }),
             CargoAction::Shuttle => {
                 let Some((wid, wx, wz)) = dest else { return fail("capacity_exceeded", dec.summary_ko) };
@@ -1023,6 +1013,33 @@ impl Runtime {
             CargoAction::Refuse => return fail(dec.code.unwrap_or("lift_overload"), format!("[ML] {}", dec.summary_ko)),
         }
         Flow::Continue
+    }
+
+    /// Queues the pick of `d`, remembered as `m`, glancing at it first when the memory is too loose
+    /// for the item's size.
+    fn ml_take(&mut self, t: &mut MlTask, id: u32, d: &DropItem, m: Memory) {
+        t.drop_idx += 1;
+        t.last_pick = Some(id);
+        let (rate, odo) = (self.drift_rate(), self.world.odom.travelled_m);
+        let size = d.kind.spec().piece_size_m(d.amount);
+        let mut m = m;
+        if !memory_ok(m.sigma_m(odo, rate), 0.5 * size[0].min(size[2]), &self.cfg.vision) {
+            if let Some((pan, tilt)) = gaze_to_see(&self.cam, self.world.standing_eye_m(), self.me(), m.x, m.z) {
+                if self.scan_gaze("glance", pan, tilt).is_ok() {
+                    if let Some((fused, innov)) = self.refresh_memory(&m, d.kind, odo) {
+                        let before = m.sigma_m(odo, rate);
+                        m = fused;
+                        t.mem.insert(id, m);
+                        self.note_look("glance", format!("ML d{id}"), Some(before), Some(m.sigma_m(odo, rate)), Some(innov));
+                    }
+                }
+            }
+        }
+        let sigma = m.sigma_m(odo, rate);
+        if gaze_to_see(&self.cam, self.world.standing_eye_m(), self.me(), m.x, m.z).is_none() {
+            self.note_look("blind", format!("ML d{id}"), Some(sigma), None, None);
+        }
+        t.queue.push_back(Action::PickUp { drop: id, aim: Some((m.x, m.z)), side: false, memory_sigma_m: sigma });
     }
 
     fn ml_push(&mut self, t: &mut MlTask) -> Flow {
@@ -1052,7 +1069,16 @@ impl Runtime {
             }
         }
         let (tx, tz) = self.world.true_of(wx, wz);
-        let (_, (lx, lz, yaw)) = match self.world.push_route(id, tx, tz) {
+        // Touch, then the pulse, then the route: out of touch, walk up to the item and come back.
+        let kg = match self.push_felt(id) {
+            Ok(kg) => kg,
+            Err(ActionError::OutOfReach { reach_m, .. }) => {
+                t.queue.push_back(Action::MoveTo { x: px, z: pz, reach_m: (reach_m - 0.1).max(0.2) });
+                return Flow::Continue;
+            }
+            Err(e) => return fail(e.code(), format!("[ML] 밀 수 없습니다: {}", action_error_ko(&e))),
+        };
+        let (_, (lx, lz, yaw)) = match self.world.push_route_kg(id, tx, tz, kg) {
             Ok(r) => r,
             Err(e) => return fail(e.code(), format!("[ML] 밀 수 없습니다: {}", action_error_ko(&e))),
         };

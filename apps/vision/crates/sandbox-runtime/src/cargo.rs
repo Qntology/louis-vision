@@ -2,8 +2,48 @@ use sandbox_core::balance::{FeedForward, Source};
 use serde::Serialize;
 use sandbox_world::kinds::MIN_PIECE;
 use sandbox_world::nav::Goal;
-use sandbox_world::world::{DropItem, AMOUNT_EPS};
+use sandbox_world::world::{DropItem, Heft, HeftStop, AMOUNT_EPS};
 use sandbox_world::{amount_text, World};
+
+/// The load the body felt on a drop when it hefted it (`sds::Provenance::Experience`): the load
+/// at lift-off, or, when the drop did not come up, the largest load held, a lower bound. The cargo
+/// decision takes the load from here and from nowhere else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeltLoad {
+    kg: f32,
+    amount: f32,
+    lifted: bool,
+    stop: Option<HeftStop>,
+    cargo_kg: f32,
+}
+
+impl From<Heft> for FeltLoad {
+    fn from(h: Heft) -> Self {
+        FeltLoad { kg: h.kg, amount: h.amount, lifted: h.lifted, stop: h.stop, cargo_kg: h.cargo_kg }
+    }
+}
+
+impl FeltLoad {
+    /// The load felt (kg).
+    pub fn kg(&self) -> f32 {
+        self.kg
+    }
+
+    /// Whether the drop came up.
+    pub fn lifted(&self) -> bool {
+        self.lifted
+    }
+
+    /// What ended the loading short of lift-off.
+    pub fn stop(&self) -> Option<HeftStop> {
+        self.stop
+    }
+
+    /// The amount of the drop that was hefted.
+    pub fn amount(&self) -> f32 {
+        self.amount
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -84,21 +124,39 @@ fn gate(id: &'static str, label_ko: &'static str, value: f32, limit: f32, unit: 
     CargoGate { id, label_ko, value, limit, unit, severity, action, message }
 }
 
-fn gates_for(w: &World, d: &DropItem, amount: f32, cargo_kg: f32, ctx: &CargoCtx) -> Vec<CargoGate> {
+/// The gates on taking `share` of `d` (1.0 for the whole drop) with `cargo_kg` aboard, judged on
+/// the load `felt` when the drop was hefted. A whole drop that did not come up, at the cargo it was
+/// hefted with or more, fails the limit that stopped it, whatever the lower bound would allow.
+fn gates_for(w: &World, d: &DropItem, share: f32, cargo_kg: f32, ctx: &CargoCtx, felt: &FeltLoad) -> Vec<CargoGate> {
     let spec = d.kind.spec();
-    let kg = spec.mass_kg * amount;
+    let amount = d.amount * share;
+    let kg = felt.kg * share;
     let split = if spec.divisible { CargoAction::Split { portion: 0.5 } } else { CargoAction::Refuse };
+    let beyond = !felt.lifted && share == 1.0 && cargo_kg >= felt.cargo_kg - 1e-6;
+    let stopped = |s: HeftStop| beyond && felt.stop == Some(s);
+    let unlifted = format!(" · 들리지 않음 (≥ {} kg)", fmt_kg(kg));
     let mut out = Vec::new();
-    let g = w.grasp_for(d.kind, amount);
+    let g = w.grasp_for_kg(d.kind, amount, kg);
     let both = 2.0 * g.margin;
-    let sev = if both < 1.0 { 3 } else if g.margin < 1.2 { 1 } else { 0 };
+    let slip = stopped(HeftStop::Slip);
+    let sev = if both < 1.0 || slip { 3 } else if g.margin < 1.2 { 1 } else { 0 };
     let how = if g.stable { String::new() } else if both >= 1.0 { format!(" · 두 손이면 {both:.2}") } else { String::new() };
-    out.push(gate("grip", "손 마찰", if g.stable { g.margin } else { both }, 1.0, "×", sev, if sev >= 2 { split } else { CargoAction::Take }, format!("마찰 용량 / 필요 힘 {:.2}{how} ({} {} kg)", g.margin, spec.label_ko, fmt_kg(kg))));
+    out.push(gate(
+        "grip",
+        "손 마찰",
+        if g.stable { g.margin } else { both },
+        1.0,
+        "×",
+        sev,
+        if sev >= 2 { split } else { CargoAction::Take },
+        format!("마찰 용량 / 필요 힘 {:.2}{how} ({} {} kg){}", g.margin, spec.label_ko, fmt_kg(kg), if slip { unlifted.as_str() } else { "" }),
+    ));
     let ff = FeedForward { enabled: w.ff_enabled, gain: w.ff_gains.get(&Source::ArmLift).copied().unwrap_or(1.0) };
-    let (rep, two) = w.body.lift(kg, cargo_kg, &ff, w.grip_capacity_for(d.kind, amount));
+    let (rep, two) = w.body.lift(kg, cargo_kg, &ff, w.grip_capacity_for_kg(d.kind, amount, kg));
     let worst = rep.worst().map_or(0.0, |j| j.peak_ratio);
     let joint = rep.worst().map(|j| j.joint.clone()).unwrap_or_default();
-    let sev = if !rep.feasible { 3 } else if worst > 0.9 || rep.margin < 0.1 { 1 } else { 0 };
+    let stall = stopped(HeftStop::Stall);
+    let sev = if !rep.feasible || stall { 3 } else if worst > 0.9 || rep.margin < 0.1 { 1 } else { 0 };
     out.push(gate(
         "lift",
         "팔 토크·균형",
@@ -108,12 +166,13 @@ fn gates_for(w: &World, d: &DropItem, amount: f32, cargo_kg: f32, ctx: &CargoCtx
         sev,
         if sev >= 2 { split } else { CargoAction::Take },
         format!(
-            "{}{} 피크 대비 {:.0}% · 균형 여유 {:.2}{}",
+            "{}{} 피크 대비 {:.0}% · 균형 여유 {:.2}{}{}",
             if two { "두 팔 · " } else { "" },
             joint,
             worst * 100.0,
             rep.margin,
-            rep.limiting.as_ref().filter(|_| !rep.feasible).map(|l| format!(" · 한계 {l}")).unwrap_or_default()
+            rep.limiting.as_ref().filter(|_| !rep.feasible).map(|l| format!(" · 한계 {l}")).unwrap_or_default(),
+            if stall { unlifted.as_str() } else { "" }
         ),
     ));
     let cap = w.capacity_kg();
@@ -156,9 +215,20 @@ pub fn rule_action(gates: &[CargoGate]) -> CargoAction {
     gates.iter().filter(|g| g.severity == worst).map(|g| g.action).max_by_key(|a| a.conservativeness()).unwrap_or(CargoAction::Take)
 }
 
+/// The cargo decision on `d` as the body would heft it here and now (`World::lift_off`). Adds no
+/// reach or topple refusal and checks no touch, so it is for tests and tools: a controller hefts
+/// with `World::heft` and calls `decide_felt`, and the source guard keeps this out of the decision
+/// files.
 pub fn decide(w: &World, d: &DropItem, ctx: &CargoCtx) -> CargoDecision {
+    decide_felt(w, d, ctx, &FeltLoad::from(w.lift_off(d)))
+}
+
+/// Take, Shuttle, Split or Refuse for `d`, judged on the load `felt` when it was hefted. A part of
+/// the drop is taken as its share of that load, a lower bound when the drop did not come up, and
+/// is hefted again when its turn comes.
+pub fn decide_felt(w: &World, d: &DropItem, ctx: &CargoCtx, felt: &FeltLoad) -> CargoDecision {
     let cargo = w.carried_kg();
-    let gates = gates_for(w, d, d.amount, cargo, ctx);
+    let gates = gates_for(w, d, 1.0, cargo, ctx, felt);
     let rule = rule_action(&gates);
     let reasons: Vec<String> = gates.iter().filter(|g| g.severity >= 2).map(|g| format!("[{}] {}", g.label_ko, g.message)).collect();
     let spec = d.kind.spec();
@@ -170,7 +240,7 @@ pub fn decide(w: &World, d: &DropItem, ctx: &CargoCtx) -> CargoDecision {
     }
     let passes = |gs: &[CargoGate]| gs.iter().all(|g| g.passed());
     let foreign = (cargo - ctx.quest_cargo_kg).max(0.0);
-    if ctx.destination.is_some() && ctx.quest_cargo_kg > AMOUNT_EPS && passes(&gates_for(w, d, d.amount, foreign, ctx)) {
+    if ctx.destination.is_some() && ctx.quest_cargo_kg > AMOUNT_EPS && passes(&gates_for(w, d, 1.0, foreign, ctx, felt)) {
         out.action = CargoAction::Shuttle;
         out.summary_ko = format!("{name} {}개를 더 실을 수 없어 먼저 실은 짐을 운반하고 돌아옵니다", amount_text(d.amount));
         return out;
@@ -179,14 +249,14 @@ pub fn decide(w: &World, d: &DropItem, ctx: &CargoCtx) -> CargoDecision {
     if spec.divisible && !blocked_by_foreign {
         let mut portion = 0.5f32;
         while d.amount * portion >= MIN_PIECE - AMOUNT_EPS {
-            let part = d.amount * portion;
-            if passes(&gates_for(w, d, part, cargo, ctx)) {
+            if passes(&gates_for(w, d, portion, cargo, ctx, felt)) {
                 out.action = CargoAction::Split { portion };
                 out.portion = portion;
-                out.summary_ko = format!("{name} {}개는 {} — 쪼개서 {:.0}%({} kg)만 들고 나릅니다", amount_text(d.amount), gates.iter().filter(|g| g.severity >= 2).map(|g| g.label_ko).collect::<Vec<_>>().join("·") + " 초과", portion * 100.0, fmt_kg(spec.mass_kg * part));
+                let at_least = if felt.lifted { "" } else { "≥ " };
+                out.summary_ko = format!("{name} {}개는 {} — 쪼개서 {:.0}%({at_least}{} kg)만 들고 나릅니다", amount_text(d.amount), gates.iter().filter(|g| g.severity >= 2).map(|g| g.label_ko).collect::<Vec<_>>().join("·") + " 초과", portion * 100.0, fmt_kg(felt.kg * portion));
                 return out;
             }
-            if ctx.destination.is_some() && ctx.quest_cargo_kg > AMOUNT_EPS && passes(&gates_for(w, d, part, foreign, ctx)) {
+            if ctx.destination.is_some() && ctx.quest_cargo_kg > AMOUNT_EPS && passes(&gates_for(w, d, portion, foreign, ctx, felt)) {
                 out.action = CargoAction::Shuttle;
                 out.summary_ko = format!("{name}을(를) 쪼개도 지금은 실을 자리가 없어 먼저 운반하고 돌아옵니다");
                 return out;
@@ -225,6 +295,54 @@ mod tests {
 
     fn piece(w: &World, kind: ItemKind, amount: f32) -> DropItem {
         DropItem { amount, ..DropItem::whole(900, kind, w.agent.x + 0.4, w.agent.z) }
+    }
+
+    fn felt(kg: f32, amount: f32, lifted: bool, stop: Option<HeftStop>, cargo_kg: f32) -> FeltLoad {
+        FeltLoad { kg, amount, lifted, stop, cargo_kg }
+    }
+
+    #[test]
+    fn the_cargo_decision_follows_what_was_felt_not_the_item_table() {
+        let none = CargoCtx { quest_cargo_kg: 0.0, destination: None };
+        let w = world(BodyPlan { arm: Tier::Budget, ..BodyPlan::default() }, BaseKind::Wheel, FingerCount::Five);
+        let stone = piece(&w, ItemKind::Stone, 1.0);
+        assert!(matches!(decide(&w, &stone, &none).action, CargoAction::Split { .. }));
+        let light = decide_felt(&w, &stone, &none, &felt(0.3, 1.0, true, None, w.carried_kg()));
+        assert_eq!(light.action, CargoAction::Take, "a stone felt at 0.3 kg is taken: {light:?}");
+
+        let w = world(BodyPlan::default(), BaseKind::Wheel, FingerCount::Five);
+        let coal = piece(&w, ItemKind::Coal, 1.0);
+        assert_eq!(decide(&w, &coal, &none).action, CargoAction::Take);
+        let heavy = decide_felt(&w, &coal, &none, &felt(40.0, 1.0, false, Some(HeftStop::Stall), w.carried_kg()));
+        assert_ne!(heavy.action, CargoAction::Take, "coal that stalled the arms at 40 kg is not taken: {heavy:?}");
+        let lift = heavy.gates.iter().find(|g| g.id == "lift").expect("a lift gate");
+        assert!(lift.severity >= 2 && lift.message.contains("들리지 않음"), "{lift:?}");
+    }
+
+    #[test]
+    fn a_drop_whose_grip_gave_way_before_lift_off_is_not_taken() {
+        let none = CargoCtx { quest_cargo_kg: 0.0, destination: None };
+        let w = world(BodyPlan::default(), BaseKind::Wheel, FingerCount::Five);
+        let coal = piece(&w, ItemKind::Coal, 1.0);
+        let held = 0.5 * ItemKind::Coal.spec().mass_kg;
+        let slipped = decide_felt(&w, &coal, &none, &felt(held, 1.0, false, Some(HeftStop::Slip), w.carried_kg()));
+        assert_ne!(slipped.action, CargoAction::Take, "a grip that slipped at half the load is not a take: {slipped:?}");
+        let grip = slipped.gates.iter().find(|g| g.id == "grip").expect("a grip gate");
+        assert!(grip.severity >= 2 && grip.message.contains("들리지 않음"), "the grip gate carries the slip: {grip:?}");
+        let lifted = decide_felt(&w, &coal, &none, &felt(held, 1.0, true, None, w.carried_kg()));
+        assert_eq!(lifted.action, CargoAction::Take, "the same load lifted is taken: {lifted:?}");
+    }
+
+    #[test]
+    fn a_drop_that_did_not_lift_is_still_shuttled_when_cargo_is_the_reason() {
+        let mut w = world(BodyPlan::standard(), BaseKind::Track, FingerCount::Five);
+        let log = ItemKind::Log.spec().mass_kg;
+        let n = (w.capacity_kg() / log).floor();
+        w.agent.carried.push((ItemKind::Log, n));
+        let dest = Some((w.waypoints[1].x, w.waypoints[1].z));
+        let ctx = CargoCtx { quest_cargo_kg: n * log, destination: dest };
+        let d = decide_felt(&w, &piece(&w, ItemKind::Log, 1.0), &ctx, &felt(0.9 * log, 1.0, false, Some(HeftStop::Stall), w.carried_kg()));
+        assert_eq!(d.action, CargoAction::Shuttle, "unloaded, the body holds what it held loaded: {d:?}");
     }
 
     #[test]
