@@ -13,7 +13,9 @@
 //! the wrists' poses keeps every wrist's pose in the item's frame; a time scale resamples the motion (its velocities by
 //! 1/α, its accelerations by 1/α²: a faster copy must be checked against the actuators again).
 
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::Result;
 use sandbox_core::act::retarget::{Demo, Rigid};
@@ -194,6 +196,120 @@ impl AlignedEpisode {
     }
 }
 
+/// `LeRobotDataset v3.0` sharded metadata schema (`meta/info.json`), replacing archived RLDS tooling.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeRobotV3Meta {
+    pub codebase_version: String,
+    pub robot_type: String,
+    pub fps: f32,
+    pub data_path: String,
+    pub video_path: String,
+    pub delta_timestamps_s: BTreeMap<String, Vec<f32>>,
+    pub features: BTreeMap<String, String>,
+    pub total_episodes: usize,
+    pub total_frames: usize,
+}
+
+/// Per-episode indexing record capturing acclimation duration, 4-trial protocol index, and TCXO clock ppm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeRobotV3EpisodeRecord {
+    pub episode_index: usize,
+    pub task: String,
+    pub disability_profile: String,
+    pub adaptation_duration_min: f32,
+    pub trial_index_1based: u32,
+    pub clock_tcxo_ppm: f32,
+    pub length_frames: usize,
+}
+
+/// Croissant 1.1 + Responsible AI (RAI) descriptor for NeurIPS ED & public assistive benchmark releases.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CroissantRaiDescriptor {
+    pub name: String,
+    pub description: String,
+    pub license: String,
+    pub has_synthetic_data: bool,
+    pub data_limitations: String,
+    pub data_biases: String,
+    pub data_use_cases: String,
+    pub storage_tier_gb: (f64, f64),
+}
+
+pub fn build_lerobot_v3_info(
+    episodes: &[(&AlignedEpisode, &LeRobotV3EpisodeRecord)],
+    robot_type: &str,
+) -> LeRobotV3Meta {
+    let total_episodes = episodes.len();
+    let total_frames: usize = episodes.iter().map(|(ep, rec)| ep.steps.len().max(rec.length_frames)).sum();
+    let fps = episodes
+        .first()
+        .map(|(ep, _)| (1.0 / ep.dt_s.max(1e-4)).round())
+        .unwrap_or(50.0);
+    let mut delta_timestamps_s = BTreeMap::new();
+    delta_timestamps_s.insert("observation.image".into(), vec![-0.2, -0.1, 0.0]);
+    delta_timestamps_s.insert("observation.state".into(), vec![-0.1, -0.05, 0.0]);
+    let mut features = BTreeMap::new();
+    features.insert("observation.state".into(), "float32[joints]".into());
+    features.insert("observation.depth_zstd16".into(), "uint16_zstd_sidecar".into());
+    features.insert("action".into(), "float32[joints]".into());
+    features.insert("adaptation_duration_min".into(), "float32".into());
+    features.insert("trial_index_1based".into(), "uint32".into());
+    features.insert("clock_tcxo_ppm".into(), "float32".into());
+    LeRobotV3Meta {
+        codebase_version: "v3.0".into(),
+        robot_type: robot_type.into(),
+        fps,
+        data_path: "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet".into(),
+        video_path: "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4".into(),
+        delta_timestamps_s,
+        features,
+        total_episodes,
+        total_frames,
+    }
+}
+
+/// Writes `meta/info.json`, `meta/episodes.jsonl`, and `croissant_rai.jsonld` under `dir`.
+pub fn write_lerobot_v3_bundle(
+    dir: &Path,
+    info: &LeRobotV3Meta,
+    records: &[LeRobotV3EpisodeRecord],
+    croissant: &CroissantRaiDescriptor,
+) -> Result<()> {
+    let meta_dir = dir.join("meta");
+    std::fs::create_dir_all(&meta_dir)?;
+    std::fs::write(meta_dir.join("info.json"), serde_json::to_string_pretty(info)?)?;
+    let mut ep_lines = String::new();
+    for r in records {
+        ep_lines.push_str(&serde_json::to_string(r)?);
+        ep_lines.push('\n');
+    }
+    std::fs::write(meta_dir.join("episodes.jsonl"), ep_lines)?;
+    let jsonld = serde_json::json!({
+        "@context": {
+            "@vocab": "https://schema.org/",
+            "rai": "http://mlcommons.org/croissant/RAI/"
+        },
+        "@type": "Dataset",
+        "conformsTo": [
+            "http://mlcommons.org/croissant/1.1",
+            "http://mlcommons.org/croissant/RAI/1.0"
+        ],
+        "name": croissant.name,
+        "description": croissant.description,
+        "license": croissant.license,
+        "rai:hasSyntheticData": croissant.has_synthetic_data,
+        "rai:dataLimitations": croissant.data_limitations,
+        "rai:dataBiases": croissant.data_biases,
+        "rai:dataUseCases": croissant.data_use_cases,
+        "rai:storageTierGb": {
+            "tier1_clean_tb": croissant.storage_tier_gb.0,
+            "tier2_full_tb": croissant.storage_tier_gb.1
+        }
+    });
+    std::fs::write(dir.join("croissant_rai.jsonld"), serde_json::to_string_pretty(&jsonld)?)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +368,49 @@ mod tests {
         let mut buf = Vec::new();
         ep.write_jsonl(&mut buf).unwrap();
         assert_eq!(String::from_utf8(buf).unwrap().lines().count(), 47);
+    }
+
+    #[test]
+    fn lerobot_v3_and_croissant_rai_bundle_export_has_required_metadata() {
+        let ep = AlignedEpisode::build(
+            "stair_descent",
+            "exosuit",
+            vec!["knee_l".into()],
+            &[reach()],
+            &(0..46).map(|i| format!("kf{i}")).collect::<Vec<_>>(),
+            0.02,
+            0.02,
+            LeadRule::None,
+        );
+        let rec = LeRobotV3EpisodeRecord {
+            episode_index: 0,
+            task: "stair_descent".into(),
+            disability_profile: "D2".into(),
+            adaptation_duration_min: 105.0,
+            trial_index_1based: 2,
+            clock_tcxo_ppm: 0.5,
+            length_frames: 46,
+        };
+        let info = build_lerobot_v3_info(&[(&ep, &rec)], "biped_exo");
+        assert_eq!(info.codebase_version, "v3.0");
+        assert!(info.features.contains_key("adaptation_duration_min"));
+        let desc = CroissantRaiDescriptor {
+            name: "track_a_assistive_gait".into(),
+            description: "synchronized assistive locomotion trajectories".into(),
+            license: "Apache-2.0".into(),
+            has_synthetic_data: true,
+            data_limitations: "simulated perturbations and proxy contact".into(),
+            data_biases: "single-center controlled track".into(),
+            data_use_cases: "offline assistive gait controller validation".into(),
+            storage_tier_gb: (719.2, 1820.0),
+        };
+        let tmp = std::env::temp_dir().join(format!("lv-lerobot-v3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        write_lerobot_v3_bundle(&tmp, &info, &[rec], &desc).unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tmp.join("meta/info.json")).unwrap()).unwrap();
+        let rai: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tmp.join("croissant_rai.jsonld")).unwrap()).unwrap();
+        assert_eq!(meta["codebase_version"], "v3.0");
+        assert_eq!(rai["rai:hasSyntheticData"], true);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

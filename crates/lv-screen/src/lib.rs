@@ -6,6 +6,8 @@
 //! geometry to `lv-sds::geometry`, and gate/calibration evaluation to `premium-discount-eval`.
 
 pub mod bank;
+pub mod color_contrast;
+pub mod gpu_probe;
 pub mod kind;
 pub mod naflex;
 pub mod perforate;
@@ -21,6 +23,10 @@ use candle_core::Device;
 use premium_discount_quant::safetensors::SafeTensors;
 
 pub use bank::{Acceptance, AnchorBank, VisionDomainSpec, VisionKind, VisionScore};
+pub use color_contrast::{
+    inspect_canvas_color_pair, relative_luminance_srgb, wcag_contrast_ratio, ColorContrastReadout, RgbColor,
+};
+pub use gpu_probe::{classify_gpu_surface_single_frame, GpuProbeFeatures, GpuSurfaceClass};
 pub use lv_core::siglip2::tower::{
     EpochWatch, LayerKv, SparsePass, VisionAbort, VisionTower, WeightFormat,
 };
@@ -36,8 +42,8 @@ pub use ring_zeroize::{RollingPrivacyFrameRing, PRIVACY_RING_WINDOW_MS};
 pub use screen::{PassGuard, PerforationPolicy, ScreenConfig, ScreenEncoder, ScreenReading};
 pub use sensor::{
     drop_rois_in_zones, extract_rois, EventDiffParams, EventDiffState, LogLumSensor,
-    PurgableSensor, Roi, RoiTracker, TileStats, Track, EVENT_DIFF_PURGE_BINDINGS,
-    EVENT_DIFF_WGSL, REPRIME_THRESHOLD_MILLI,
+    MonotonicCaptureStamp, PurgableSensor, Roi, RoiTracker, SpinnerFilterConfig, SpinnerSuppressor, TileStats, Track,
+    EVENT_DIFF_PURGE_BINDINGS, EVENT_DIFF_WGSL, REPRIME_THRESHOLD_MILLI,
 };
 pub use thumb::LumaThumb;
 
