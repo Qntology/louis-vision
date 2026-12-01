@@ -47,6 +47,34 @@ impl Tier {
     }
 }
 
+/// Hardware quality track separating low-end non-backdrivable servos from high-end waveform fidelity systems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareSim2RealTrack {
+    LowEndBudgetEnvelope,
+    HighEndWaveformFidelity,
+}
+
+impl HardwareSim2RealTrack {
+    pub fn from_body_plan(plan: &BodyPlan) -> Self {
+        if matches!(plan.arm, Tier::Budget | Tier::BudgetPlus)
+            || matches!(plan.leg, Tier::Budget | Tier::BudgetPlus)
+        {
+            Self::LowEndBudgetEnvelope
+        } else {
+            Self::HighEndWaveformFidelity
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ActuatorNonIdealities {
+    pub backlash_rad: f32,
+    pub stiction_nm: f32,
+    pub bus_jitter_s: f32,
+    pub low_battery_derate: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Actuator {
     pub name: &'static str,
@@ -95,6 +123,40 @@ impl Actuator {
 
     pub fn torque_at(&self, omega: f32) -> f32 {
         self.peak_nm * (1.0 - (omega.abs() / self.speed_rad_s.max(1e-3))).clamp(0.0, 1.0)
+    }
+
+    pub fn non_idealities(&self) -> ActuatorNonIdealities {
+        match self.reducer {
+            Reducer::Spur => ActuatorNonIdealities {
+                backlash_rad: 0.018,
+                stiction_nm: 0.12 * self.cont_nm,
+                bus_jitter_s: 0.004,
+                low_battery_derate: 0.82,
+            },
+            Reducer::Planetary => ActuatorNonIdealities {
+                backlash_rad: 0.002,
+                stiction_nm: 0.02 * self.cont_nm,
+                bus_jitter_s: 0.0005,
+                low_battery_derate: 0.95,
+            },
+            Reducer::Cycloid => ActuatorNonIdealities {
+                backlash_rad: 0.001,
+                stiction_nm: 0.03 * self.cont_nm,
+                bus_jitter_s: 0.0005,
+                low_battery_derate: 0.96,
+            },
+        }
+    }
+
+    pub fn effective_torque_at(&self, omega: f32, battery_low: bool) -> f32 {
+        let ni = self.non_idealities();
+        let scale = if battery_low { ni.low_battery_derate } else { 1.0 };
+        let base = self.torque_at(omega) * scale;
+        if omega.abs() < 0.05 {
+            (base - ni.stiction_nm).max(0.0)
+        } else {
+            base
+        }
     }
 }
 

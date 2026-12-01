@@ -43,7 +43,7 @@ function checksFor(base) {
 
 export function rigValidate({ id }) {
   const p = presetById(id);
-  return { mass_kg: 64.2, com_m: 0.84, eye_m: 1.54, margin: 0.34, joints: 15, dof: 15, width_m: 0.42, length_m: 0.3, weakest: { name: 'knee_r', ratio: 0.46 }, warnings: [], checks: checksFor(p.base) };
+  return { mock: true, native_runtime: false, mass_kg: 64.2, com_m: 0.84, eye_m: 1.54, margin: 0.34, joints: 15, dof: 15, width_m: 0.42, length_m: 0.3, weakest: { name: 'knee_r', ratio: 0.46 }, warnings: [], checks: checksFor(p.base) };
 }
 
 export function rigDesign({ id }) {
@@ -114,6 +114,7 @@ export function rigCommit({ unit, name, urdf }) {
   slot.setBase(base);
   log('mcp', 'info', `${name}: 검증 통과 · 유닛 #${unit} 제자리 교체 (모의)`, { unit, preset: id });
   return {
+    mock: true, native_runtime: false,
     ok: true, unit, preset_id: id, name_ko: name, summary_ko: `${name} 저장 · 제자리 교체 완료 (모의)`,
     checks: checksFor(preset.base), warnings: [], mass_kg: 64.2, com_m: 0.84, eye_m: 1.54, sds_key: `scraft:${id}:0000beef`,
   };
@@ -138,7 +139,7 @@ export function unitApply({ unit, preset, base, cameras }) {
   }
   log('crew', 'info', `유닛 #${unit}: ${said.join(' · ')} 적용 (모의)`, { unit });
   const row = unitRows().find((u) => u.id === unit);
-  return { ok: true, unit, summary_ko: `${said.join(' · ')} 적용 (모의, 월드 유지)`, checks: checksFor(row.base), warnings: [] };
+  return { mock: true, native_runtime: false, ok: true, unit, summary_ko: `${said.join(' · ')} 적용 (모의, 월드 유지)`, checks: checksFor(row.base), warnings: [] };
 }
 
 // ── 부품 등급 ───────────────────────────────────────────────────
@@ -158,6 +159,7 @@ export function bodyPlanEval({ body, base }) {
   const mass = 38 + parts.reduce((n, t) => n + (TIER_KG[t] ?? 5.5), 0);
   const limits = (kg) => ({ max_speed_mps: base === 'human_foot' ? 1.2 - kg * 0.01 : 1.5 - kg * 0.01, max_slope_deg: 18, max_step_m: 0.12, capacity_kg: p.arm === 'pro' ? 26 : 20, reasons: kg ? [] : ['모의 값입니다'] });
   return {
+    mock: true, native_runtime: false,
     id: [...new Set(parts)].join('+'), mass_kg: mass, com_height_m: p.battery_low ? 0.82 : 0.84, battery_wh: 720, cost_usd: 18000 + mass * 120,
     limits_empty: limits(0), limits_loaded: limits(8),
     lifts: [
@@ -168,4 +170,4 @@ export function bodyPlanEval({ body, base }) {
   };
 }
 
-export const worldBody = () => ({ plan, id: 'mid', limits: {} });
+export const worldBody = () => ({ mock: true, native_runtime: false, plan, id: 'mid', limits: {} });

@@ -28,7 +28,7 @@ pub mod tactbench;
 pub mod wear;
 
 pub use balance::{reference, Body, BalanceReport, Coupling, DriveLimits, FeedForward, JointLoad, Posture, RefCtx, Reference, Source};
-pub use parts::{BodyPlan, Segment, Tier};
+pub use parts::{ActuatorNonIdealities, BodyPlan, HardwareSim2RealTrack, Segment, Tier};
 pub use base::{simulate_drive, BaseKind, BaseSpec, DriveReport, Terrain};
 pub use bench::{BenchCell, BenchScenario, Rule as BenchRule, Summary as BenchSummary};
 pub use body::{

@@ -2,17 +2,19 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use sandbox_core::{grasp, Actuation, BaseKind, ContactSource, GraspResult, GraspType, Hand, JointAngles, JointKind};
-use lancedb::arrow::arrow_array::{ArrayRef, BooleanArray, Float32Array, Int32Array, Int64Array, RecordBatch, StringArray};
+use lancedb::arrow::arrow_array::{ArrayRef, BinaryArray, BooleanArray, Float32Array, Int32Array, Int64Array, RecordBatch, StringArray};
 
 use crate::scene::SceneSpec;
-use crate::schema::{contacts_schema, joint_states_schema, samples_schema};
+use crate::schema::{contacts_schema, joint_states_schema, point_cloud_schema, samples_schema, tactile_schema};
 
-pub const RECORDED_LAYERS: &str = "joint_states,contacts,object_pose,friction,mass_properties";
+pub const RECORDED_LAYERS: &str = "joint_states,contacts,object_pose,friction,mass_properties,tactile,point_cloud,surface_normals";
 
 pub struct SampleRows {
     pub samples: RecordBatch,
     pub contacts: RecordBatch,
     pub joint_states: RecordBatch,
+    pub tactile: RecordBatch,
+    pub point_cloud: RecordBatch,
     pub stable: bool,
 }
 
@@ -55,6 +57,8 @@ pub fn simulate_scene(scene: &SceneSpec) -> Result<SampleRows> {
         samples: sample_batch(scene, &hand, &outcome.result)?,
         contacts: contact_batch(scene, &outcome.result)?,
         joint_states: joint_batch(scene, &hand, &outcome.angles)?,
+        tactile: tactile_batch(scene, &hand, &outcome.result)?,
+        point_cloud: point_cloud_batch(scene)?,
         stable: outcome.result.stable,
     })
 }
@@ -105,9 +109,9 @@ fn sample_batch(scene: &SceneSpec, hand: &Hand, r: &GraspResult) -> Result<Recor
         Arc::new(Float32Array::from(vec![0.0f32])),
         Arc::new(Float32Array::from(vec![object_y])),
         Arc::new(Float32Array::from(vec![scene.setup.z_offset])),
-        Arc::new(Float32Array::from(vec![0.0f32])),
-        Arc::new(Float32Array::from(vec![0.0f32])),
-        Arc::new(Float32Array::from(vec![0.0f32])),
+        Arc::new(Float32Array::from(vec![scene.object_rpy_rad[0]])),
+        Arc::new(Float32Array::from(vec![scene.object_rpy_rad[1]])),
+        Arc::new(Float32Array::from(vec![scene.object_rpy_rad[2]])),
         Arc::new(StringArray::from(vec![grasp_type_name(r.grasp_type)])),
         Arc::new(Int32Array::from(vec![finger_contacts])),
         Arc::new(Int32Array::from(vec![r.contacts.len() as i32])),
@@ -198,4 +202,117 @@ fn joint_batch(scene: &SceneSpec, hand: &Hand, angles: &[Vec<JointAngles>]) -> R
         Arc::new(Float32Array::from(max_torque)),
     ];
     Ok(RecordBatch::try_new(joint_states_schema(), columns)?)
+}
+
+fn tactile_batch(scene: &SceneSpec, hand: &Hand, r: &GraspResult) -> Result<RecordBatch> {
+    const ROWS: usize = 4;
+    const COLS: usize = 4;
+    // Nominal pad contact area ~ 1.44 cm^2 -> Pa = N / 1.44e-4
+    const PAD_AREA_M2: f32 = 1.44e-4;
+    let n_fingers = hand.fingers.len();
+    let sample_ids: Vec<&str> = vec![scene.sample_id.as_str(); n_fingers];
+    let finger_indices: Vec<i32> = (0..n_fingers as i32).collect();
+    let rows_col: Vec<i32> = vec![ROWS as i32; n_fingers];
+    let cols_col: Vec<i32> = vec![COLS as i32; n_fingers];
+    let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(n_fingers);
+
+    for fi in 0..n_fingers {
+        let finger_force: f32 = r
+            .contacts
+            .iter()
+            .filter(|c| matches!(c.source, ContactSource::Finger { index } if index == fi))
+            .map(|c| c.force_n)
+            .sum();
+        let center_pa = (finger_force / PAD_AREA_M2).max(0.0);
+        let mut grid_bytes = Vec::with_capacity(ROWS * COLS * 4);
+        for rr in 0..ROWS {
+            for cc in 0..COLS {
+                let dx = rr as f32 - 1.5;
+                let dy = cc as f32 - 1.5;
+                let w = (-(dx * dx + dy * dy) / 2.2).exp();
+                let val = center_pa * w;
+                grid_bytes.extend_from_slice(&val.to_le_bytes());
+            }
+        }
+        blobs.push(grid_bytes);
+    }
+
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(sample_ids)),
+        Arc::new(Int32Array::from(finger_indices)),
+        Arc::new(Int32Array::from(rows_col)),
+        Arc::new(Int32Array::from(cols_col)),
+        Arc::new(BinaryArray::from_iter_values(blobs.iter().map(Vec::as_slice))),
+    ];
+    Ok(RecordBatch::try_new(tactile_schema(), columns)?)
+}
+
+fn point_cloud_batch(scene: &SceneSpec) -> Result<RecordBatch> {
+    let [w, h, d] = scene.payload.size_m;
+    let (hx, hy, hz) = (w * 0.5, h * 0.5, d * 0.5);
+    let cy = h * 0.5;
+    let cz = scene.setup.z_offset;
+    let [roll, pitch, yaw] = scene.object_rpy_rad;
+    let (sr, cr) = roll.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let (sy, cyw) = yaw.sin_cos();
+    let rot = |v: [f32; 3]| -> [f32; 3] {
+        // Intrinsic ZYX rotation matrix applied to local offset/normal
+        let x1 = v[0];
+        let y1 = v[1] * cr - v[2] * sr;
+        let z1 = v[1] * sr + v[2] * cr;
+        let x2 = x1 * cp + z1 * sp;
+        let y2 = y1;
+        let z2 = -x1 * sp + z1 * cp;
+        [x2 * cyw - y2 * sy, x2 * sy + y2 * cyw, z2]
+    };
+
+    let faces: [([f32; 3], [f32; 3], [f32; 3], f32); 6] = [
+        ([1.0, 0.0, 0.0], [0.0, hy * 0.5, 0.0], [0.0, 0.0, hz * 0.5], hx),
+        ([-1.0, 0.0, 0.0], [0.0, hy * 0.5, 0.0], [0.0, 0.0, hz * 0.5], hx),
+        ([0.0, 1.0, 0.0], [hx * 0.5, 0.0, 0.0], [0.0, 0.0, hz * 0.5], hy),
+        ([0.0, -1.0, 0.0], [hx * 0.5, 0.0, 0.0], [0.0, 0.0, hz * 0.5], hy),
+        ([0.0, 0.0, 1.0], [hx * 0.5, 0.0, 0.0], [0.0, hy * 0.5, 0.0], hz),
+        ([0.0, 0.0, -1.0], [hx * 0.5, 0.0, 0.0], [0.0, hy * 0.5, 0.0], hz),
+    ];
+
+    let mut xs = Vec::with_capacity(24);
+    let mut ys = Vec::with_capacity(24);
+    let mut zs = Vec::with_capacity(24);
+    let mut nxs = Vec::with_capacity(24);
+    let mut nys = Vec::with_capacity(24);
+    let mut nzs = Vec::with_capacity(24);
+    for (n_loc, u, v, ext) in faces {
+        let nw = rot(n_loc);
+        for su in [-1.0f32, 1.0f32] {
+            for sv in [-1.0f32, 1.0f32] {
+                let p_loc = [
+                    n_loc[0] * ext + su * u[0] + sv * v[0],
+                    n_loc[1] * ext + su * u[1] + sv * v[1],
+                    n_loc[2] * ext + su * u[2] + sv * v[2],
+                ];
+                let pw = rot(p_loc);
+                xs.push(pw[0]);
+                ys.push(cy + pw[1]);
+                zs.push(cz + pw[2]);
+                nxs.push(nw[0]);
+                nys.push(nw[1]);
+                nzs.push(nw[2]);
+            }
+        }
+    }
+
+    let n = xs.len();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![scene.sample_id.as_str(); n])),
+        Arc::new(Int32Array::from((0..n as i32).collect::<Vec<_>>())),
+        Arc::new(StringArray::from(vec!["object"; n])),
+        Arc::new(Float32Array::from(xs)),
+        Arc::new(Float32Array::from(ys)),
+        Arc::new(Float32Array::from(zs)),
+        Arc::new(Float32Array::from(nxs)),
+        Arc::new(Float32Array::from(nys)),
+        Arc::new(Float32Array::from(nzs)),
+    ];
+    Ok(RecordBatch::try_new(point_cloud_schema(), columns)?)
 }

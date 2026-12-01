@@ -221,6 +221,10 @@ pub enum GemmaPart<'a> {
     Video(&'a [RgbImage]),
     /// 16 kHz mono f32 PCM audio (40 ms per token, capped at 30 s = 480,000 samples).
     Audio(&'a [f32]),
+    /// Tactile gel-pad Laplacian curvature / pressure grid normalized for shared 768d embedding.
+    TactileCurvature(&'a [f32]),
+    /// 4 kHz structural vibration or contact acoustic spectrum bins for shared 768d embedding.
+    AudioVibro4kHz(&'a [f32]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1181,6 +1185,13 @@ impl GemmaEmbedder {
         OUTPUT_DIM
     }
 
+    pub fn space_tag(&self) -> &'static str {
+        match &self.backend {
+            EmbedderBackend::Model { .. } => "embeddinggemma-2-768-v1",
+            EmbedderBackend::Deterministic768 { .. } => "embeddinggemma-2-det-768-v1",
+        }
+    }
+
     pub fn quant_cache(&self) -> GemmaQuantCache {
         match &self.backend {
             EmbedderBackend::Model { quant_cache, .. } => *quant_cache,
@@ -1205,6 +1216,14 @@ impl GemmaEmbedder {
 
     pub fn embed_audio(&self, pcm_16khz: &[f32]) -> Result<Vec<f32>> {
         self.embed_parts(&[GemmaPart::Audio(pcm_16khz)])
+    }
+
+    pub fn embed_tactile_curvature(&self, curvature: &[f32]) -> Result<Vec<f32>> {
+        self.embed_parts(&[GemmaPart::TactileCurvature(curvature)])
+    }
+
+    pub fn embed_audio_vibro_4khz(&self, spectrum: &[f32]) -> Result<Vec<f32>> {
+        self.embed_parts(&[GemmaPart::AudioVibro4kHz(spectrum)])
     }
 
     pub fn token_count(&self, text: &str) -> Result<usize> {
@@ -1255,7 +1274,10 @@ impl GemmaEmbedder {
                     }
                 }
                 GemmaPart::Audio(_) => EmbedMode::Auto.resolve(intent, role, is_cpu, 0, None, true),
-                GemmaPart::Image(_) | GemmaPart::Video(_) => EmbedMode::CanonicalFull,
+                GemmaPart::Image(_)
+                | GemmaPart::Video(_)
+                | GemmaPart::TactileCurvature(_)
+                | GemmaPart::AudioVibro4kHz(_) => EmbedMode::CanonicalFull,
             };
             modes.push(mode);
         }
@@ -1346,6 +1368,20 @@ impl GemmaEmbedder {
                                 EmbedMode::CanonicalFull | EmbedMode::Auto => aud.encode_pcm(pcm)?,
                                 EmbedMode::LocalPerforated => aud.encode_pcm_voiced(pcm, 0.015)?.0,
                             };
+                            let open = model.token_embeddings(&[BOA_ID])?;
+                            let close = model.token_embeddings(&[EOA_ID])?;
+                            segments.push(Tensor::cat(&[open, feat, close], 0)?);
+                        }
+                        GemmaPart::TactileCurvature(grid) => {
+                            let desc = extract_tactile_descriptors(grid);
+                            let feat = descriptor_soft_tokens(&desc, 0x7A1C_711E_0000_0001, device)?;
+                            let open = model.token_embeddings(&[BOI_ID])?;
+                            let close = model.token_embeddings(&[EOI_ID])?;
+                            segments.push(Tensor::cat(&[open, feat, close], 0)?);
+                        }
+                        GemmaPart::AudioVibro4kHz(spec) => {
+                            let desc = extract_vibro_descriptors(spec);
+                            let feat = descriptor_soft_tokens(&desc, 0xA4D1_04C2_0000_0002, device)?;
                             let open = model.token_embeddings(&[BOA_ID])?;
                             let close = model.token_embeddings(&[EOA_ID])?;
                             segments.push(Tensor::cat(&[open, feat, close], 0)?);
@@ -1523,10 +1559,135 @@ fn synthetic_embed_parts(parts: &[GemmaPart<'_>], seed: u64) -> Vec<f32> {
                 }
             }
             GemmaPart::Audio(pcm) => accumulate_audio_signature(pcm, seed, &mut out),
+            GemmaPart::TactileCurvature(grid) => {
+                let desc = extract_tactile_descriptors(grid);
+                accumulate_descriptor_signature(&desc, seed ^ 0x7A1C_711E_0000_0001, &mut out);
+            }
+            GemmaPart::AudioVibro4kHz(spec) => {
+                let desc = extract_vibro_descriptors(spec);
+                accumulate_descriptor_signature(&desc, seed ^ 0xA4D1_04C2_0000_0002, &mut out);
+            }
         }
     }
     normalize_l2(&mut out);
     out
+}
+
+fn centered_finite(raw: Vec<f32>) -> Vec<f32> {
+    if raw.is_empty() {
+        return raw;
+    }
+    let clean: Vec<f32> = raw
+        .into_iter()
+        .map(|v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    let mean = clean.iter().sum::<f32>() / clean.len() as f32;
+    clean.into_iter().map(|v| v - mean).collect()
+}
+
+fn extract_tactile_descriptors(grid: &[f32]) -> Vec<f32> {
+    if grid.is_empty() {
+        return Vec::new();
+    }
+    let clean: Vec<f32> = grid
+        .iter()
+        .map(|&v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    let side = (clean.len() as f32).sqrt().round() as usize;
+    let (rows, cols) = if side >= 2 && side * side == clean.len() {
+        (side, side)
+    } else {
+        (1, clean.len())
+    };
+    let mut feat = centered_finite(clean.iter().take(32).copied().collect());
+    let mut lap = Vec::with_capacity(clean.len().min(32));
+    for r in 0..rows {
+        for c in 0..cols {
+            if lap.len() >= 32 {
+                break;
+            }
+            let center = clean[r * cols + c];
+            let up = if r > 0 { clean[(r - 1) * cols + c] } else { center };
+            let down = if r + 1 < rows { clean[(r + 1) * cols + c] } else { center };
+            let left = if c > 0 { clean[r * cols + (c - 1)] } else { center };
+            let right = if c + 1 < cols { clean[r * cols + (c + 1)] } else { center };
+            lap.push(4.0 * center - up - down - left - right);
+        }
+    }
+    feat.extend(centered_finite(lap));
+    feat
+}
+
+fn extract_vibro_descriptors(spectrum: &[f32]) -> Vec<f32> {
+    if spectrum.is_empty() {
+        return Vec::new();
+    }
+    let clean: Vec<f32> = spectrum
+        .iter()
+        .map(|&v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    let mut log_bins = Vec::with_capacity(16);
+    let step = (clean.len() / 16).max(1);
+    for chunk in clean.chunks(step).take(16) {
+        let power = chunk.iter().map(|&v| v * v).sum::<f32>() / chunk.len().max(1) as f32;
+        log_bins.push((power + 1e-9).ln());
+    }
+    let total_e: f32 = clean.iter().map(|&v| v * v).sum::<f32>().max(1e-9);
+    let weighted_idx: f32 = clean.iter().enumerate().map(|(i, &v)| i as f32 * v * v).sum();
+    let centroid = weighted_idx / (total_e * clean.len().max(1) as f32);
+    let mid = clean.len() / 2;
+    let hi_e: f32 = clean[mid..].iter().map(|&v| v * v).sum();
+    let hi_ratio = hi_e / total_e;
+    let mut out = centered_finite(log_bins);
+    out.push(centroid - 0.5);
+    out.push(hi_ratio - 0.5);
+    out
+}
+
+fn descriptor_soft_tokens(desc: &[f32], salt: u64, device: &Device) -> candle_core::Result<Tensor> {
+    const N_TOK: usize = 4;
+    let mut data = vec![0.0f32; N_TOK * TEXT_HIDDEN_SIZE];
+    let scale = 1.0 / (TEXT_HIDDEN_SIZE as f32).sqrt();
+    for tok in 0..N_TOK {
+        let tok_salt = salt ^ ((tok as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        for (i, &val) in desc.iter().enumerate() {
+            if !val.is_finite() || val == 0.0 {
+                continue;
+            }
+            for col in 0..TEXT_HIDDEN_SIZE {
+                let mut x = ((i as u64) << 32) ^ (col as u64) ^ tok_salt;
+                x ^= x >> 30;
+                x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                x ^= x >> 27;
+                x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+                x ^= x >> 31;
+                let sign = if (x & 1) == 0 { 1.0 } else { -1.0 };
+                data[tok * TEXT_HIDDEN_SIZE + col] += val * sign * scale;
+            }
+        }
+    }
+    Tensor::from_vec(data, (N_TOK, TEXT_HIDDEN_SIZE), device)
+}
+
+fn accumulate_descriptor_signature(desc: &[f32], salt: u64, dst: &mut [f32]) {
+    if desc.is_empty() {
+        return;
+    }
+    for (i, &val) in desc.iter().enumerate() {
+        if !val.is_finite() || val == 0.0 {
+            continue;
+        }
+        for (j, out) in dst.iter_mut().enumerate() {
+            let mut x = ((i as u64) << 32) ^ (j as u64) ^ salt;
+            x ^= x >> 30;
+            x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x ^= x >> 27;
+            x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^= x >> 31;
+            let sign = if (x & 1) == 0 { 1.0 } else { -1.0 };
+            *out += val * sign;
+        }
+    }
 }
 
 fn accumulate_audio_signature(pcm: &[f32], seed: u64, dst: &mut [f32]) {
@@ -1836,5 +1997,66 @@ mod tests {
         // the plain call still takes an unresolved Auto as the full path
         let parts = [GemmaPart::Text(long.as_str())];
         assert_eq!(g.embed_parts_with_mode(&parts, EmbedMode::Auto).unwrap(), g.embed_parts(&parts).unwrap());
+    }
+
+    #[test]
+    fn model_backend_embeds_tactile_curvature_and_vibro_4khz_into_768d_space() {
+        let dir = std::env::temp_dir().join(format!("lv-gemma-tac-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let weights = dir.join("model.safetensors");
+        let cfg = GemmaTextConfig {
+            hidden_size: 64,
+            intermediate_size: 128,
+            num_layers: 2,
+            num_heads: 2,
+            num_kv_heads: 1,
+            head_dim: 32,
+            global_head_dim: 64,
+            global_kv_heads: 1,
+            vocab_size: 128,
+            ple_dim: 64,
+            output_dim: OUTPUT_DIM,
+        };
+        write_synthetic_gemma_safetensors(&weights, &cfg);
+        let device = Device::Cpu;
+        let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[&weights], DType::F32, &device).unwrap() };
+        let tok = GemmaTokenTable::open(&weights, cfg.vocab_size, cfg.hidden_size, &device).unwrap();
+        let model = GemmaTextModel::from_vb_with_config(
+            cfg,
+            &vb,
+            tok,
+            &device,
+            true,
+            &QuantRecipe::Off,
+            Kernel::Dequant,
+            None,
+        )
+        .unwrap();
+
+        let center_peak = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let tac_desc = extract_tactile_descriptors(&center_peak);
+        let tac_soft = descriptor_soft_tokens(&tac_desc, 0x7A1C_711E_0000_0001, &device)
+            .unwrap()
+            .narrow(1, 0, cfg.hidden_size)
+            .unwrap();
+        let tac_hidden = model.forward_embeds(&tac_soft.unsqueeze(0).unwrap()).unwrap();
+        let tac_out = model.embed_hidden(&tac_hidden).unwrap();
+        assert_eq!(tac_out.len(), OUTPUT_DIM);
+        let tac_norm = tac_out.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((tac_norm - 1.0).abs() < 1e-4, "tac_norm={tac_norm}");
+
+        let vibro: Vec<f32> = (0..32).map(|i| if i < 6 { 3.0 - 0.3 * i as f32 } else { 0.02 }).collect();
+        let vib_desc = extract_vibro_descriptors(&vibro);
+        let vib_soft = descriptor_soft_tokens(&vib_desc, 0xA4D1_04C2_0000_0002, &device)
+            .unwrap()
+            .narrow(1, 0, cfg.hidden_size)
+            .unwrap();
+        let vib_hidden = model.forward_embeds(&vib_soft.unsqueeze(0).unwrap()).unwrap();
+        let vib_out = model.embed_hidden(&vib_hidden).unwrap();
+        assert_eq!(vib_out.len(), OUTPUT_DIM);
+        let vib_norm = vib_out.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((vib_norm - 1.0).abs() < 1e-4, "vib_norm={vib_norm}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

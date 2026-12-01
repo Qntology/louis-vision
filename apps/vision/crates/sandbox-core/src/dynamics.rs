@@ -3,6 +3,7 @@ use serde::Serialize;
 use crate::balance::{step_knee_lever, Body, FeedForward, Posture, Source, G, REACTION_DELAY_S};
 use crate::morph::{column_top_m, HeadMount, Torso};
 use crate::parts::*;
+use crate::wear::heat_step;
 
 type V = [f64; 3];
 type M = [[f64; 3]; 3];
@@ -1082,6 +1083,179 @@ fn limb_box(name: &'static str, segment: Segment, a: [f32; 3], b: [f32; 3], w: f
     };
     let x = cross(y, z);
     LinkBox { name, segment, center: f3(scale(add(a, b), 0.5)), axes: [f3(x), f3(y), f3(z)], half: [w, w, (len / 2.0) as f32] }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WaveformTrace {
+    pub t_s: Vec<f32>,
+    pub v_grf_bw: Vec<f64>,
+    pub ap_grf_bw: Vec<f64>,
+    pub ml_grf_bw: Vec<f64>,
+    pub sagittal_moment_nm_kg: Vec<f64>,
+    pub zmp_margin: Vec<f32>,
+    pub gmo_residual_nm: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TrackRollout {
+    pub track: HardwareSim2RealTrack,
+    pub rollout: Rollout,
+    pub waveform: WaveformTrace,
+    pub backlash_lag_deg: f32,
+    pub peak_heat: f32,
+    pub thermal_endurance_s: f32,
+    pub gmo_max_residual_nm: f32,
+    pub gmo_detect_latency_ms: Option<f32>,
+}
+
+/// Runs `simulate` with explicit track-conditioned actuator non-idealities (Track L) or
+/// 4-axis normalized GRF/moment telemetry and generalized momentum disturbance observer (Track H).
+pub fn simulate_for_track(
+    body: &Body,
+    from: &Posture,
+    to: &Posture,
+    ff: &FeedForward,
+    grip_capacity_n: f32,
+    cfg: &DynCfg,
+    external_disturbance: Option<(f32, f32)>,
+) -> TrackRollout {
+    let mut rollout = simulate(body, from, to, ff, grip_capacity_n, cfg);
+    let track = HardwareSim2RealTrack::from_body_plan(&body.plan);
+
+    let arm = body.plan.arm_preset();
+    let leg = body.plan.leg_preset();
+    let probe_act = if body.has_manipulator() { arm.elbow } else { leg.knee };
+    let ni = probe_act.non_idealities();
+    let backlash_lag_deg = if track == HardwareSim2RealTrack::LowEndBudgetEnvelope {
+        ni.backlash_rad.to_degrees() + ni.bus_jitter_s * probe_act.speed_rad_s.to_degrees() * 0.25
+    } else {
+        ni.backlash_rad.to_degrees()
+    };
+
+    let body_mass_kg = (body.mass_kg() as f64).max(1e-3);
+    let bw_n = (body_mass_kg * G as f64).max(1e-3);
+    let hip_idx = rollout.joints.iter().position(|j| j.name == "hip_pitch_r");
+    let knee_idx = rollout.joints.iter().position(|j| j.name == "knee_r");
+    let ankle_idx = rollout.joints.iter().position(|j| j.name == "ankle_r");
+    let drive_idx = rollout.joints.iter().position(|j| j.name == "drive");
+
+    let n_samples = rollout.samples.len();
+    let mut t_s = Vec::with_capacity(n_samples);
+    let mut v_grf_bw = Vec::with_capacity(n_samples);
+    let mut ap_grf_bw = Vec::with_capacity(n_samples);
+    let mut ml_grf_bw = Vec::with_capacity(n_samples);
+    let mut sagittal_moment_nm_kg = Vec::with_capacity(n_samples);
+    let mut zmp_margin = Vec::with_capacity(n_samples);
+    let mut gmo_residual_nm = Vec::with_capacity(n_samples);
+
+    let mut heat = 0.0f32;
+    let mut peak_heat = 0.0f32;
+    let mut max_cont_effort = 0.0f32;
+    let mut derated_peak_ratio = rollout.peak_ratio;
+    let backdrivable = probe_act.backdrivable && track == HardwareSim2RealTrack::HighEndWaveformFidelity;
+
+    // Fine-step GMO filter at `cfg.dt_s` resolution to measure disturbance detection latency (<= 5 ms on QDD/Cycloid)
+    let gmo_dt = (cfg.dt_s as f64).clamp(1e-4, 0.005);
+    let gmo_gain_s = 420.0f64;
+    let gmo_alpha = 1.0 - (-gmo_gain_s * gmo_dt).exp();
+    let mut gmo_detect_latency_ms: Option<f32> = None;
+    let mut gmo_max_residual_nm = 0.0f32;
+    if let Some((onset_s, dist_tau_nm)) = external_disturbance {
+        if backdrivable && dist_tau_nm.abs() > ni.stiction_nm {
+            let mut r = 0.0f64;
+            let thresh = (0.35 * dist_tau_nm.abs() as f64).max(1.2);
+            let substeps = ((rollout.duration_s + cfg.settle_s) as f64 / gmo_dt).ceil().max(1.0) as usize;
+            for step in 0..=substeps {
+                let tt = step as f64 * gmo_dt;
+                let tau_ext = if tt >= onset_s as f64 { dist_tau_nm as f64 } else { 0.0 };
+                r += gmo_alpha * (tau_ext - r);
+                gmo_max_residual_nm = gmo_max_residual_nm.max(r.abs() as f32);
+                if gmo_detect_latency_ms.is_none() && tt >= onset_s as f64 && r.abs() >= thresh {
+                    gmo_detect_latency_ms = Some(((tt - onset_s as f64) * 1000.0) as f32);
+                }
+            }
+        }
+    }
+
+    for s in &rollout.samples {
+        t_s.push(s.t);
+        v_grf_bw.push(s.grf[2] as f64 / bw_n);
+        ap_grf_bw.push(s.grf[0] as f64 / bw_n + (s.root.accel as f64 / G as f64) * 0.15);
+        ml_grf_bw.push(s.grf[1] as f64 / bw_n);
+        zmp_margin.push(s.margin);
+
+        let sag_mom = if body.legged() {
+            let h_t = hip_idx.and_then(|i| s.tau_nm.get(i)).copied().unwrap_or(0.0) as f64;
+            let k_t = knee_idx.and_then(|i| s.tau_nm.get(i)).copied().unwrap_or(0.0) as f64;
+            let a_t = ankle_idx.and_then(|i| s.tau_nm.get(i)).copied().unwrap_or(0.0) as f64;
+            (h_t + k_t + 0.5 * a_t) / body_mass_kg
+        } else {
+            let d_f = drive_idx.and_then(|i| s.tau_nm.get(i)).copied().unwrap_or(0.0) as f64;
+            d_f * (body.chassis.com_m as f64).max(0.08) / body_mass_kg
+        };
+        sagittal_moment_nm_kg.push(sag_mom + (s.root.accel as f64) * 0.18);
+
+        let gmo_at_t = match external_disturbance {
+            Some((onset_s, dist_tau_nm)) if backdrivable && s.t >= onset_s => {
+                let elapsed = (s.t - onset_s).max(0.0) as f64;
+                (dist_tau_nm.abs() as f64 * (1.0 - (-gmo_gain_s * elapsed).exp())) as f32
+            }
+            _ => 0.0,
+        };
+        gmo_max_residual_nm = gmo_max_residual_nm.max(gmo_at_t);
+        gmo_residual_nm.push(gmo_at_t);
+
+        let mut step_effort = 0.0f32;
+        for (j_idx, j_def) in rollout.joints.iter().enumerate() {
+            if j_def.kind == "structure" {
+                continue;
+            }
+            let r_j = s.ratio.get(j_idx).copied().unwrap_or(0.0);
+            let adj_r = if track == HardwareSim2RealTrack::LowEndBudgetEnvelope && body.plan.battery_low {
+                r_j / ni.low_battery_derate
+            } else {
+                r_j
+            };
+            derated_peak_ratio = derated_peak_ratio.max(adj_r);
+            let cont_e = s.tau_nm.get(j_idx).copied().unwrap_or(0.0) / j_def.cont_nm.max(1e-3);
+            step_effort = step_effort.max(cont_e);
+        }
+        max_cont_effort = max_cont_effort.max(step_effort);
+        heat = heat_step(heat, step_effort, cfg.sample_s, probe_act.thermal_tau_s);
+        peak_heat = peak_heat.max(heat);
+    }
+
+    if track == HardwareSim2RealTrack::LowEndBudgetEnvelope && body.plan.battery_low && derated_peak_ratio > 1.0 {
+        rollout.feasible = false;
+        rollout.peak_ratio = derated_peak_ratio;
+        rollout.notes.push("저전압 디레이팅으로 구동기 토크 여유 초과".into());
+    }
+
+    let thermal_endurance_s = if max_cont_effort > 1.02 {
+        let e2 = max_cont_effort * max_cont_effort;
+        (-probe_act.thermal_tau_s * (1.0 - 1.0 / e2).ln()).clamp(1.0, 1800.0)
+    } else {
+        1800.0
+    };
+
+    TrackRollout {
+        track,
+        rollout,
+        waveform: WaveformTrace {
+            t_s,
+            v_grf_bw,
+            ap_grf_bw,
+            ml_grf_bw,
+            sagittal_moment_nm_kg,
+            zmp_margin,
+            gmo_residual_nm,
+        },
+        backlash_lag_deg,
+        peak_heat,
+        thermal_endurance_s,
+        gmo_max_residual_nm,
+        gmo_detect_latency_ms,
+    }
 }
 
 #[cfg(test)]
