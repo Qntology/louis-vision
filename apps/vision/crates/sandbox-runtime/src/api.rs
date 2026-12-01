@@ -626,6 +626,22 @@ impl Runtime {
             "load": {"carried_kg": r3(w.carried_kg()), "body_kg": r3(w.body.mass_kg()), "capacity_kg": r3(w.capacity_kg()), "capacity_here_kg": r3(w.capacity_here())},
             "live": live,
             "surfaces": sandbox_core::surface::SURFACES,
+            "assistive_biomech": {
+                "tasks_nm_kg": {
+                    "flat_walk": r3(sandbox_core::act::assistive::HighLoadLocomotionTask::FlatWalk.nominal_knee_flexion_moment_nm_kg()),
+                    "sit_to_stand": r3(sandbox_core::act::assistive::HighLoadLocomotionTask::SitToStand.nominal_knee_flexion_moment_nm_kg()),
+                    "stair_ascent": r3(sandbox_core::act::assistive::HighLoadLocomotionTask::StairAscent.nominal_knee_flexion_moment_nm_kg()),
+                    "stair_descent": r3(sandbox_core::act::assistive::HighLoadLocomotionTask::StairDescent.nominal_knee_flexion_moment_nm_kg()),
+                },
+                "upper_limb_bw_pct": {
+                    "walker": r3(sandbox_core::act::assistive::AssistiveAidKind::Walker.nominal_upper_limb_bw_pct()),
+                    "forearm_crutches": r3(sandbox_core::act::assistive::AssistiveAidKind::ForearmCrutches.nominal_upper_limb_bw_pct()),
+                    "single_cane": r3(sandbox_core::act::assistive::AssistiveAidKind::SingleCane.nominal_upper_limb_bw_pct()),
+                },
+                "harness_terminal_bw_pct": 30.0,
+                "harness_recovery_1s_ma_bw_pct": 4.5,
+                "socket_shear_limit_kpa": 6.0,
+            },
         })
     }
 

@@ -27,6 +27,76 @@ pub enum RouteTarget {
     Spatial3D,
 }
 
+/// Dimension gate surface classification separating flat GPU canvases from true 2.5D/3D spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceDimensionTier {
+    Confirmed2D,
+    GpuFlat2D,
+    Planar2_5D,
+    True3D,
+}
+
+/// Dimension gate routing outcome: `Confirmed2D` and `GpuFlat2D` demote to `Planar2D` without 3D weights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DimensionRouteDecision {
+    pub tier: SurfaceDimensionTier,
+    pub target: RouteTarget,
+    pub requires_3d_weights: bool,
+}
+
+pub const fn route_surface_dimension(tier: SurfaceDimensionTier) -> DimensionRouteDecision {
+    match tier {
+        SurfaceDimensionTier::Confirmed2D | SurfaceDimensionTier::GpuFlat2D => DimensionRouteDecision {
+            tier,
+            target: RouteTarget::Planar2D,
+            requires_3d_weights: false,
+        },
+        SurfaceDimensionTier::Planar2_5D | SurfaceDimensionTier::True3D => DimensionRouteDecision {
+            tier,
+            target: RouteTarget::Spatial3D,
+            requires_3d_weights: true,
+        },
+    }
+}
+
+/// Time-to-live (45 s) for speculative headless 3D asset verification (e.g. `.urdf`) before VRAM reclamation.
+pub const SPECULATIVE_HEADLESS_TTL_S: u64 = 45;
+
+/// Tracks speculative VRAM reserved for headless 3D asset checks so VRAM is reclaimed once expired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeculativeHeadlessLease {
+    pub asset_tag: String,
+    pub allocated_vram_bytes: u64,
+    pub acquired_at_s: u64,
+    pub ttl_s: u64,
+    pub reclaimed: bool,
+}
+
+impl SpeculativeHeadlessLease {
+    pub fn new(asset_tag: impl Into<String>, allocated_vram_bytes: u64, acquired_at_s: u64) -> Self {
+        Self {
+            asset_tag: asset_tag.into(),
+            allocated_vram_bytes,
+            acquired_at_s,
+            ttl_s: SPECULATIVE_HEADLESS_TTL_S,
+            reclaimed: false,
+        }
+    }
+
+    pub fn is_expired(&self, now_s: u64) -> bool {
+        now_s.saturating_sub(self.acquired_at_s) >= self.ttl_s
+    }
+
+    pub fn reclaim_if_expired(&mut self, now_s: u64) -> u64 {
+        if self.reclaimed || !self.is_expired(now_s) {
+            return 0;
+        }
+        self.reclaimed = true;
+        self.allocated_vram_bytes
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RouterError {
     #[error("ReadOnly cache access cannot evict or load model {model:?}/{phase}; already-resident slot required")]
@@ -279,5 +349,22 @@ mod tests {
             .filter(|t| t.action == lv_core::residency::Action::Release)
             .count();
         assert_eq!(rel_count, 0);
+    }
+
+    #[test]
+    fn gpu_flat_demotes_to_2d_and_speculative_lease_reclaims_vram_after_45s() {
+        let flat = route_surface_dimension(SurfaceDimensionTier::GpuFlat2D);
+        assert_eq!(flat.target, RouteTarget::Planar2D);
+        assert!(!flat.requires_3d_weights);
+        let spatial = route_surface_dimension(SurfaceDimensionTier::True3D);
+        assert_eq!(spatial.target, RouteTarget::Spatial3D);
+        assert!(spatial.requires_3d_weights);
+
+        let mut lease = SpeculativeHeadlessLease::new("asset.urdf", 512 * 1024 * 1024, 100);
+        assert_eq!(lease.reclaim_if_expired(144), 0);
+        assert!(!lease.reclaimed);
+        assert_eq!(lease.reclaim_if_expired(145), 512 * 1024 * 1024);
+        assert!(lease.reclaimed);
+        assert_eq!(lease.reclaim_if_expired(200), 0);
     }
 }

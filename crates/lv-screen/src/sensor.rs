@@ -433,6 +433,123 @@ impl PurgableSensor for RoiTracker {
     }
 }
 
+/// Configuration for filtering in-place periodic loading spinners / busy-icon glyphs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpinnerFilterConfig {
+    pub max_width_px: f32,
+    pub max_height_px: f32,
+    pub max_centroid_drift_px: f32,
+    pub min_repeat_frames: u32,
+}
+
+impl Default for SpinnerFilterConfig {
+    fn default() -> Self {
+        Self {
+            max_width_px: 64.0,
+            max_height_px: 64.0,
+            max_centroid_drift_px: 8.0,
+            min_repeat_frames: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SpinnerSlot {
+    centroid: (f32, f32),
+    hits: u32,
+    seen_this_frame: bool,
+}
+
+impl Zeroize for SpinnerSlot {
+    fn zeroize(&mut self) {
+        self.centroid.zeroize();
+        self.hits.zeroize();
+        self.seen_this_frame = false;
+    }
+}
+
+/// Suppresses small stationary oscillating ROIs (loading spinners, busy indicators)
+/// so they never receive interactive navigation badge numbers (`0` badges assigned).
+#[derive(Debug, Clone, Default)]
+pub struct SpinnerSuppressor {
+    pub config: SpinnerFilterConfig,
+    slots: Vec<SpinnerSlot>,
+}
+
+impl SpinnerSuppressor {
+    pub fn new(config: SpinnerFilterConfig) -> Self {
+        Self { config, slots: Vec::new() }
+    }
+
+    /// Filters repeating small in-place ROIs; returns `(surviving_rois, suppressed_spinner_count)`.
+    pub fn filter_rois(&mut self, rois: Vec<Roi>) -> (Vec<Roi>, usize) {
+        for slot in &mut self.slots {
+            slot.seen_this_frame = false;
+        }
+        let mut kept = Vec::with_capacity(rois.len());
+        let mut suppressed = 0usize;
+        let min_hits = self.config.min_repeat_frames.max(1);
+        for roi in rois {
+            let w = (roi.bbox.x1 - roi.bbox.x0).abs();
+            let h = (roi.bbox.y1 - roi.bbox.y0).abs();
+            if w <= self.config.max_width_px && h <= self.config.max_height_px {
+                let matched = self
+                    .slots
+                    .iter_mut()
+                    .find(|s| {
+                        let dx = s.centroid.0 - roi.centroid.0;
+                        let dy = s.centroid.1 - roi.centroid.1;
+                        (dx * dx + dy * dy).sqrt() <= self.config.max_centroid_drift_px
+                    });
+                let hits = match matched {
+                    Some(slot) => {
+                        slot.hits = slot.hits.saturating_add(1);
+                        slot.centroid = roi.centroid;
+                        slot.seen_this_frame = true;
+                        slot.hits
+                    }
+                    None => {
+                        self.slots.push(SpinnerSlot {
+                            centroid: roi.centroid,
+                            hits: 1,
+                            seen_this_frame: true,
+                        });
+                        1
+                    }
+                };
+                if hits >= min_hits {
+                    suppressed += 1;
+                    continue;
+                }
+            }
+            kept.push(roi);
+        }
+        self.slots.retain(|s| s.seen_this_frame);
+        (kept, suppressed)
+    }
+}
+
+impl PurgableSensor for SpinnerSuppressor {
+    fn purge_privacy_residue(&mut self) {
+        self.slots.zeroize();
+        self.slots.clear();
+    }
+}
+
+/// Capture-time monotonic clock stamp with external sync-pulse offset for Shift Test validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonotonicCaptureStamp {
+    pub frame_seq: u64,
+    pub monotonic_us: u64,
+    pub sync_pulse_offset_us: i64,
+}
+
+impl MonotonicCaptureStamp {
+    pub fn sync_offset_within_ms(&self, max_ms: f64) -> bool {
+        max_ms.is_finite() && (self.sync_pulse_offset_us.unsigned_abs() as f64 / 1_000.0) <= max_ms
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,6 +705,35 @@ mod tests {
         assert!(!EventDiffParams::new(4, 4, f32::MAX).is_reprime());
         assert_eq!(EventDiffParams::new(4, 4, -1.0).threshold_milli, 0);
         assert_eq!(p.reprime().width, 1920);
+    }
+
+    #[test]
+    fn spinner_suppressor_drops_repeating_small_busy_glyphs_and_purges_cleanly() {
+        let screen = ScreenGeometry::new(1280, 720);
+        let mk_roi = |x0: f32, y0: f32, w: f32, h: f32| Roi {
+            bbox: BBox::new(x0, y0, x0 + w, y0 + h),
+            centroid: (x0 + w * 0.5, y0 + h * 0.5),
+            polar: screen.to_polar(x0 + w * 0.5, y0 + h * 0.5),
+            mean_r: 1.0,
+            events: 10,
+            energy: 2.0,
+            on_ratio: 0.5,
+        };
+        let mut sup = SpinnerSuppressor::default();
+        // First 2 frames pass before threshold min_repeat_frames=3; frame 3+ suppresses the small spinner while keeping wide controls
+        let r1 = sup.filter_rois(vec![mk_roi(100.0, 100.0, 24.0, 24.0), mk_roi(300.0, 200.0, 140.0, 40.0)]);
+        assert_eq!((r1.0.len(), r1.1), (2, 0));
+        let r2 = sup.filter_rois(vec![mk_roi(101.0, 100.0, 24.0, 24.0), mk_roi(300.0, 200.0, 140.0, 40.0)]);
+        assert_eq!((r2.0.len(), r2.1), (2, 0));
+        let r3 = sup.filter_rois(vec![mk_roi(100.5, 101.0, 24.0, 24.0), mk_roi(300.0, 200.0, 140.0, 40.0)]);
+        assert_eq!((r3.0.len(), r3.1), (1, 1), "spinning glyph suppressed to 0 candidates while wide button remains");
+        sup.purge_privacy_residue();
+        let after_purge = sup.filter_rois(vec![mk_roi(100.0, 100.0, 24.0, 24.0)]);
+        assert_eq!((after_purge.0.len(), after_purge.1), (1, 0));
+
+        let stamp = MonotonicCaptureStamp { frame_seq: 1, monotonic_us: 100_000, sync_pulse_offset_us: -420 };
+        assert!(stamp.sync_offset_within_ms(1.0));
+        assert!(!stamp.sync_offset_within_ms(0.2));
     }
 }
 
