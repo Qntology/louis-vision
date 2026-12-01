@@ -642,6 +642,8 @@ impl Runtime {
                 "harness_recovery_1s_ma_bw_pct": 4.5,
                 "socket_shear_limit_kpa": 6.0,
             },
+            "hardware_track": sandbox_core::parts::HardwareSim2RealTrack::from_body_plan(&w.body.plan),
+            "native_runtime": true,
         })
     }
 

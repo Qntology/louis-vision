@@ -65,6 +65,7 @@ pub struct SceneSpec {
     pub hand: SandboxConfig,
     pub payload: Payload,
     pub setup: GraspSetup,
+    pub object_rpy_rad: [f32; 3],
 }
 
 pub fn random_scene(seed: u64, label: &str) -> SceneSpec {
@@ -108,6 +109,12 @@ pub fn random_scene(seed: u64, label: &str) -> SceneSpec {
         ..GraspSetup::default()
     };
 
+    let object_rpy_rad = [
+        rng.range(-0.25, 0.25),
+        rng.range(-0.25, 0.25),
+        rng.range(-std::f32::consts::PI, std::f32::consts::PI),
+    ];
+
     SceneSpec {
         sample_id: format!("syn-{seed:016x}"),
         seed,
@@ -116,6 +123,7 @@ pub fn random_scene(seed: u64, label: &str) -> SceneSpec {
         hand,
         payload,
         setup,
+        object_rpy_rad,
     }
 }
 

@@ -128,6 +128,41 @@ pub fn tactile_stream(hands: &[(&[PadGeom], &[f32], &FingerContacts)], cfg: &Tac
     out
 }
 
+/// Projects active gel-pad indentations and Hertz forces onto a `rows x cols` spatial Laplacian
+/// curvature grid suitable for shared 768d tactile-visual encoding (`TactileCurvature`).
+pub fn tactile_curvature_grid(geom: &[PadGeom], rows: usize, cols: usize) -> Vec<f32> {
+    if rows == 0 || cols == 0 {
+        return Vec::new();
+    }
+    let mut pressure = vec![0.0f32; rows * cols];
+    for g in geom {
+        let force = hertz_force_n(g.indentation_m);
+        if force <= 0.0 || !force.is_finite() {
+            continue;
+        }
+        let r0 = g.finger % rows;
+        let c0 = g.phalanx % cols;
+        pressure[r0 * cols + c0] += force * 0.70;
+        for (dr, dc) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+            let rr = (r0 as isize + dr).clamp(0, rows as isize - 1) as usize;
+            let cc = (c0 as isize + dc).clamp(0, cols as isize - 1) as usize;
+            pressure[rr * cols + cc] += force * 0.075;
+        }
+    }
+    let mut curvature = Vec::with_capacity(rows * cols);
+    for r in 0..rows {
+        for c in 0..cols {
+            let center = pressure[r * cols + c];
+            let up = if r > 0 { pressure[(r - 1) * cols + c] } else { center };
+            let down = if r + 1 < rows { pressure[(r + 1) * cols + c] } else { center };
+            let left = if c > 0 { pressure[r * cols + (c - 1)] } else { center };
+            let right = if c + 1 < cols { pressure[r * cols + (c + 1)] } else { center };
+            curvature.push(4.0 * center - up - down - left - right);
+        }
+    }
+    curvature
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

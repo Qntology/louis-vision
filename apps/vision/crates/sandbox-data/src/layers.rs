@@ -67,9 +67,11 @@ impl Layer {
             | Layer::ObjectPose
             | Layer::Friction
             | Layer::MassProperties
-            | Layer::Contacts => Readiness::Now,
-            Layer::PointCloud | Layer::SurfaceNormals => Readiness::Next,
-            Layer::Rgb | Layer::Depth | Layer::Segmentation | Layer::Tactile => Readiness::Planned,
+            | Layer::Contacts
+            | Layer::Tactile
+            | Layer::PointCloud
+            | Layer::SurfaceNormals => Readiness::Now,
+            Layer::Rgb | Layer::Depth | Layer::Segmentation => Readiness::Planned,
         }
     }
 
@@ -105,11 +107,11 @@ impl Layer {
             Layer::Rgb => "렌더러 필요. 조명·그림자·텍스처 무작위화 포함",
             Layer::Depth => "객체·손 형상에 대한 광선 투사로 생성 예정",
             Layer::Segmentation => "기하 래스터화로 손가락·palm·객체 클래스 라벨 생성 예정",
-            Layer::PointCloud => "박스와 손가락 링크 표면을 해석적으로 샘플링 예정",
-            Layer::SurfaceNormals => "샘플 점마다 면 법선 계산 예정. 픽셀 단위는 렌더러 필요",
-            Layer::Tactile => "접촉점과 수직력을 손가락 끝 taxel 격자로 분배하는 모델 예정",
+            Layer::PointCloud => "박스 6면 표면을 해석적으로 샘플링해 기록",
+            Layer::SurfaceNormals => "표면 샘플 점마다 외향 단위 법선을 계산해 기록",
+            Layer::Tactile => "접촉점과 수직력을 손가락 끝 4x4 taxel 압력 격자로 분배해 기록",
             Layer::JointState => "굴곡·외전·비틀림 각도와 토크 한계 기록. 실제 적용 토크 추정은 예정",
-            Layer::ObjectPose => "배치 위치 기록. roll·pitch·yaw는 아직 0으로 기록",
+            Layer::ObjectPose => "배치 위치 및 roll·pitch·yaw 6DoF 회전을 기록",
             Layer::Friction => "재질별 마찰 계수 무작위화하여 기록",
             Layer::MassProperties => "박스 관성 텐서를 해석식으로 기록. 비대칭 물체는 예정",
             Layer::Contacts => "접촉점, 법선, 접촉력을 기록",

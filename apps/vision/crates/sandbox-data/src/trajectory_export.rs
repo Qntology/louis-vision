@@ -210,8 +210,8 @@ pub struct LeRobotV3Meta {
     pub total_frames: usize,
 }
 
-/// Per-episode indexing record capturing acclimation duration, 4-trial protocol index, and TCXO clock ppm.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Per-episode indexing record capturing acclimation duration, 4-trial protocol index, TCXO clock ppm, and hardware track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LeRobotV3EpisodeRecord {
     pub episode_index: usize,
     pub task: String,
@@ -220,6 +220,10 @@ pub struct LeRobotV3EpisodeRecord {
     pub trial_index_1based: u32,
     pub clock_tcxo_ppm: f32,
     pub length_frames: usize,
+    #[serde(default)]
+    pub hardware_track: String,
+    #[serde(default)]
+    pub servo_model: String,
 }
 
 /// Croissant 1.1 + Responsible AI (RAI) descriptor for NeurIPS ED & public assistive benchmark releases.
@@ -310,6 +314,153 @@ pub fn write_lerobot_v3_bundle(
     Ok(())
 }
 
+/// 50 Hz dynamic waveform sample emitted by physical hardware logs or `sandbox_core::dynamics::simulate_for_track`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaveformLogSample {
+    pub t_s: f32,
+    pub v_grf_bw: f64,
+    pub ap_grf_bw: f64,
+    pub ml_grf_bw: f64,
+    pub sagittal_moment_nm_kg: f64,
+    pub foot_sliding_pct: f64,
+    pub zmp_margin: f32,
+    pub gmo_residual_nm: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaveformAxisScore {
+    pub pearson_r: f64,
+    pub nrmse_pct: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaveformReplayAudit {
+    pub v_grf: WaveformAxisScore,
+    pub ap_grf: WaveformAxisScore,
+    pub sagittal_moment: WaveformAxisScore,
+    pub ml_grf: WaveformAxisScore,
+    pub best_lag_frames: i32,
+    pub sync_aligned: bool,
+    pub passed: bool,
+}
+
+fn axis_score(real: &[f64], sim: &[f64]) -> Option<WaveformAxisScore> {
+    if real.len() < 2 || real.len() != sim.len() || real.iter().chain(sim).any(|x| !x.is_finite()) {
+        return None;
+    }
+    let n = real.len() as f64;
+    let mr = real.iter().sum::<f64>() / n;
+    let ms = sim.iter().sum::<f64>() / n;
+    let (mut cov, mut vr, mut vs, mut mse) = (0.0, 0.0, 0.0, 0.0);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (&r, &s) in real.iter().zip(sim.iter()) {
+        let dr = r - mr;
+        let ds = s - ms;
+        cov += dr * ds;
+        vr += dr * dr;
+        vs += ds * ds;
+        let e = r - s;
+        mse += e * e;
+        lo = lo.min(r);
+        hi = hi.max(r);
+    }
+    let range = hi - lo;
+    if vr <= 1e-18 || vs <= 1e-18 || range <= 1e-12 {
+        return None;
+    }
+    Some(WaveformAxisScore {
+        pearson_r: (cov / (vr.sqrt() * vs.sqrt())).clamp(-1.0, 1.0),
+        nrmse_pct: 100.0 * (mse / n).sqrt() / range,
+    })
+}
+
+fn shift_corr(a: &[f64], b: &[f64], lag: i32) -> Option<f64> {
+    let n = a.len().min(b.len());
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let j = i as isize + lag as isize;
+        if j >= 0 && (j as usize) < n {
+            xs.push(a[i]);
+            ys.push(b[j as usize]);
+        }
+    }
+    axis_score(&xs, &ys).map(|s| s.pearson_r)
+}
+
+pub fn write_waveform_log_jsonl(out: &mut dyn Write, rows: &[WaveformLogSample]) -> Result<()> {
+    for row in rows {
+        writeln!(out, "{}", serde_json::to_string(row)?)?;
+    }
+    Ok(())
+}
+
+pub fn read_waveform_log_jsonl(text: &str) -> Result<Vec<WaveformLogSample>> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            rows.push(serde_json::from_str::<WaveformLogSample>(t)?);
+        }
+    }
+    Ok(rows)
+}
+
+/// Audits a 50 Hz simulated vs hardware `WaveformLogSample` replay across all 4 axes and lag-0 Shift Test.
+pub fn audit_waveform_replay(
+    real: &[WaveformLogSample],
+    sim: &[WaveformLogSample],
+    max_lag: usize,
+) -> Option<WaveformReplayAudit> {
+    if real.len() < 4 || real.len() != sim.len() {
+        return None;
+    }
+    let col = |rows: &[WaveformLogSample], f: fn(&WaveformLogSample) -> f64| -> Vec<f64> {
+        rows.iter().map(f).collect()
+    };
+    let vr = col(real, |r| r.v_grf_bw);
+    let vs = col(sim, |r| r.v_grf_bw);
+    let v_grf = axis_score(&vr, &vs)?;
+    let ap_grf = axis_score(&col(real, |r| r.ap_grf_bw), &col(sim, |r| r.ap_grf_bw))?;
+    let sagittal_moment = axis_score(&col(real, |r| r.sagittal_moment_nm_kg), &col(sim, |r| r.sagittal_moment_nm_kg))?;
+    let ml_grf = axis_score(&col(real, |r| r.ml_grf_bw), &col(sim, |r| r.ml_grf_bw))?;
+
+    let c0 = shift_corr(&vr, &vs, 0)?;
+    let (mut best_lag_frames, mut max_c) = (0i32, c0);
+    let m = max_lag.min(16) as i32;
+    for lag in -m..=m {
+        if let Some(c) = shift_corr(&vr, &vs, lag) {
+            if c > max_c + 1e-9 || (c > max_c && lag == 0) {
+                max_c = c;
+                best_lag_frames = lag;
+            }
+        }
+    }
+    let sync_aligned = best_lag_frames == 0;
+    let slide_max = real
+        .iter()
+        .chain(sim.iter())
+        .map(|s| s.foot_sliding_pct)
+        .fold(0.0f64, f64::max);
+    let primary_ok = |a: WaveformAxisScore| a.pearson_r >= 0.94 && a.nrmse_pct <= 8.0;
+    let passed = primary_ok(v_grf)
+        && primary_ok(ap_grf)
+        && primary_ok(sagittal_moment)
+        && (ml_grf.pearson_r >= 0.80 && ml_grf.nrmse_pct <= 15.0)
+        && slide_max.is_finite()
+        && slide_max < 10.0
+        && sync_aligned;
+
+    Some(WaveformReplayAudit {
+        v_grf,
+        ap_grf,
+        sagittal_moment,
+        ml_grf,
+        best_lag_frames,
+        sync_aligned,
+        passed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,6 +541,8 @@ mod tests {
             trial_index_1based: 2,
             clock_tcxo_ppm: 0.5,
             length_frames: 46,
+            hardware_track: "high_end_waveform_fidelity".into(),
+            servo_model: "computed_torque".into(),
         };
         let info = build_lerobot_v3_info(&[(&ep, &rec)], "biped_exo");
         assert_eq!(info.codebase_version, "v3.0");
