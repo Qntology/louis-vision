@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{anyhow, bail, Result};
 use candle_core::quantized::QTensor;
@@ -20,16 +20,27 @@ use candle_core::{DType, Device, IndexOp, Tensor, D};
 use candle_nn::{ops, Linear, Module, VarBuilder};
 use safetensors::Dtype as SafeDtype;
 use tokenizers::Tokenizer;
+use zeroize::Zeroize;
 
-use crate::device::{accel_op_ok, device_from_env_or_cpu, AccelOp};
+use crate::device::{
+    accel_op_ok, device_from_env_or_cpu, trim_gpu_pool_scoped, AccelOp, PurgeScope,
+};
 use crate::gemma_audio::AudioTower;
 use crate::gemma_vision::{
-    RgbImage, VisionTower, IMAGE_MAX_SOFT_TOKENS, VIDEO_MAX_SOFT_TOKENS,
+    GemmaDenseGrid, RgbImage, VisionTower, IMAGE_MAX_SOFT_TOKENS, VIDEO_MAX_SOFT_TOKENS,
 };
 use crate::qcache::{cache_path, Fingerprint, QCache};
 use crate::quant::{
     load_lin_with_encoder, Bits, Kernel, Lin, Proj, QuantEncoder, QuantRecipe, TowerQuant,
     TowerQuantPlan,
+};
+use crate::watch::EpochWatch;
+use premium_discount_distill::heads::GemmaDensePatchHead;
+use premium_discount_distill::mrl::unit_64_inplace;
+use premium_discount_distill::role::{
+    format_document, format_factcheck_claim, format_query, format_similarity, gm2p_cache_key,
+    EmbedRoleId, CANON_DOCUMENT_PREFIX_NO_TITLE, CANON_FACTCHECK_PREFIX, CANON_QUERY_PREFIX,
+    CANON_SIMILARITY_PREFIX,
 };
 
 pub const WEIGHTS_FILE: &str = "model.safetensors";
@@ -71,24 +82,52 @@ pub const EOA_ID: u32 = 258_883;
 /// 장문 텍스트 천공 기준 토큰 수 (`LocalPerforated` 모드에서 초과 시 문단 고정 + 인접 확장 적용)
 pub const LONG_DOC_PERFORATE_THRESHOLD: usize = 512;
 
-pub const PROMPT_QUERY: &str = "task: search result | query: ";
-pub const PROMPT_DOCUMENT: &str = "title: none | text: ";
-pub const PROMPT_SIMILARITY: &str = "task: sentence similarity | query: ";
+pub const PROMPT_QUERY: &str = CANON_QUERY_PREFIX;
+pub const PROMPT_DOCUMENT: &str = CANON_DOCUMENT_PREFIX_NO_TITLE;
+pub const PROMPT_SIMILARITY: &str = CANON_SIMILARITY_PREFIX;
+pub const PROMPT_FACTCHECK: &str = CANON_FACTCHECK_PREFIX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Query,
     Document,
     Similarity,
+    FactCheck,
+}
+
+impl Role {
+    pub fn embed_role_id(self) -> EmbedRoleId {
+        match self {
+            Role::Query => EmbedRoleId::Query,
+            Role::Document => EmbedRoleId::Document,
+            Role::Similarity => EmbedRoleId::Similarity,
+            Role::FactCheck => EmbedRoleId::FactCheckQuery,
+        }
+    }
 }
 
 pub fn with_prompt(role: Role, text: &str) -> String {
-    let prefix = match role {
-        Role::Query => PROMPT_QUERY,
-        Role::Document => PROMPT_DOCUMENT,
-        Role::Similarity => PROMPT_SIMILARITY,
-    };
-    format!("{prefix}{text}")
+    with_prompt_titled(role, None, text)
+}
+
+pub fn with_prompt_titled(role: Role, title: Option<&str>, text: &str) -> String {
+    match role {
+        Role::Query => format_query(text),
+        Role::Document => format_document(title, text),
+        Role::Similarity => format_similarity(text),
+        Role::FactCheck => format_factcheck_claim(text),
+    }
+}
+
+/// Computes canonical 256-bit `BLAKE3(space_tag || quant_plan_tag || role_id || normalized_text)`
+/// so `Query` and `Similarity` vectors never collide in `GM2P` disk caches.
+pub fn cache_key_blake3(
+    space_tag: &str,
+    quant_plan_tag: &str,
+    role_id: EmbedRoleId,
+    text: &str,
+) -> [u8; 32] {
+    gm2p_cache_key(space_tag, quant_plan_tag, role_id, text)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +242,90 @@ impl EmbedMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchingPolicy {
+    WarmCacheHysteresis { budget_bytes: u64 },
+    StrictThreeWay,
+}
+
+impl Default for SwitchingPolicy {
+    fn default() -> Self {
+        Self::WarmCacheHysteresis {
+            budget_bytes: 512 << 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotStats {
+    pub audio_loads: u64,
+    pub vision_loads: u64,
+    pub text_loads: u64,
+    pub evictions: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayModality {
+    Audio,
+    Vision,
+}
+
+/// Ephemeral host-staged soft-token relay buffer (`[N, 512]` F32), zeroized automatically on drop.
+#[derive(Debug, Clone)]
+pub struct SoftTokenRelayBuf {
+    data: Vec<f32>,
+    pub tokens: usize,
+    pub dim: usize,
+    pub modality: RelayModality,
+}
+
+impl SoftTokenRelayBuf {
+    pub fn from_tensor(t: &Tensor, modality: RelayModality) -> candle_core::Result<Self> {
+        let (tokens, dim) = t.dims2()?;
+        let data = t
+            .to_device(&Device::Cpu)?
+            .to_dtype(DType::F32)?
+            .contiguous()?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        Ok(Self {
+            data,
+            tokens,
+            dim,
+            modality,
+        })
+    }
+
+    pub fn from_raw(data: Vec<f32>, tokens: usize, dim: usize, modality: RelayModality) -> Self {
+        debug_assert_eq!(data.len(), tokens * dim);
+        Self {
+            data,
+            tokens,
+            dim,
+            modality,
+        }
+    }
+
+    pub fn to_tensor(&self, device: &Device) -> candle_core::Result<Tensor> {
+        Tensor::from_vec(self.data.clone(), (self.tokens, self.dim), device)
+    }
+
+    pub fn data(&self) -> &[f32] {
+        &self.data
+    }
+
+    pub fn wipe(&mut self) {
+        self.data.zeroize();
+        self.tokens = 0;
+    }
+}
+
+impl Drop for SoftTokenRelayBuf {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GemmaLoadOptions {
     pub quant: QuantRecipe,
@@ -213,6 +336,7 @@ pub struct GemmaLoadOptions {
     pub audio_quant: Option<TowerQuantPlan>,
     pub load_vision_on_init: bool,
     pub load_audio_on_init: bool,
+    pub switching: SwitchingPolicy,
 }
 
 pub enum GemmaPart<'a> {
@@ -250,7 +374,7 @@ pub struct GemmaTokenTable {
     rows: usize,
     cols: usize,
     kind: RowType,
-    pinned: HashMap<u32, Box<[f32]>>,
+    pinned: RwLock<HashMap<u32, Box<[f32]>>>,
     device: Device,
 }
 
@@ -292,27 +416,28 @@ impl GemmaTokenTable {
             rows,
             cols,
             kind,
-            pinned: HashMap::new(),
+            pinned: RwLock::new(HashMap::new()),
             device: device.clone(),
         })
     }
 
-    pub fn pin(&mut self, ids: &[u32]) -> candle_core::Result<()> {
+    pub fn pin(&self, ids: &[u32]) -> candle_core::Result<()> {
+        let mut pinned = self.pinned.write().unwrap_or_else(|p| p.into_inner());
         let view = self.file.get(&self.name)?;
         let data = view.data();
         for &id in ids {
-            if self.pinned.contains_key(&id) {
+            if pinned.contains_key(&id) {
                 continue;
             }
             let mut row = vec![0f32; self.cols];
             self.read_row(data, id, &mut row)?;
-            self.pinned.insert(id, row.into_boxed_slice());
+            pinned.insert(id, row.into_boxed_slice());
         }
         Ok(())
     }
 
     pub fn pinned_len(&self) -> usize {
-        self.pinned.len()
+        self.pinned.read().unwrap_or_else(|p| p.into_inner()).len()
     }
 
     pub fn table_mode(&self) -> &'static str {
@@ -320,20 +445,21 @@ impl GemmaTokenTable {
     }
 
     pub fn resident_table_bytes(&self) -> usize {
-        self.pinned.len() * self.cols * std::mem::size_of::<f32>()
+        self.pinned_len() * self.cols * std::mem::size_of::<f32>()
     }
 
     pub fn rows(&self, ids: &[u32]) -> candle_core::Result<Tensor> {
         let mut out = vec![0f32; ids.len() * self.cols];
+        let pinned = self.pinned.read().unwrap_or_else(|p| p.into_inner());
         let mut data: Option<&[u8]> = None;
         let view;
-        if ids.iter().any(|id| !self.pinned.contains_key(id)) {
+        if ids.iter().any(|id| !pinned.contains_key(id)) {
             view = self.file.get(&self.name)?;
             data = Some(view.data());
         }
         for (i, &id) in ids.iter().enumerate() {
             let dst = &mut out[i * self.cols..(i + 1) * self.cols];
-            match self.pinned.get(&id) {
+            match pinned.get(&id) {
                 Some(row) => dst.copy_from_slice(row),
                 None => self.read_row(data.expect("mmap slice initialized"), id, dst)?,
             }
@@ -747,7 +873,7 @@ impl Default for GemmaTextConfig {
 /// 24-layer Gemma4 text backbone projecting 512d tokens into 768d L2-normalized embeddings.
 pub struct GemmaTextModel {
     cfg: GemmaTextConfig,
-    tokens: GemmaTokenTable,
+    tokens: Arc<GemmaTokenTable>,
     ple_proj: Linear,
     ple_norm: RmsNorm,
     layers: Vec<GemmaLayer>,
@@ -767,7 +893,7 @@ impl GemmaTextModel {
 
     pub fn from_vb(
         vb: &VarBuilder,
-        tokens: GemmaTokenTable,
+        tokens: impl Into<Arc<GemmaTokenTable>>,
         device: &Device,
         bidirectional: bool,
         recipe: &QuantRecipe,
@@ -790,7 +916,7 @@ impl GemmaTextModel {
     pub fn from_vb_with_config(
         cfg: GemmaTextConfig,
         vb: &VarBuilder,
-        tokens: GemmaTokenTable,
+        tokens: impl Into<Arc<GemmaTokenTable>>,
         device: &Device,
         bidirectional: bool,
         recipe: &QuantRecipe,
@@ -814,7 +940,7 @@ impl GemmaTextModel {
     pub fn from_vb_with_config_and_encoder(
         cfg: GemmaTextConfig,
         vb: &VarBuilder,
-        tokens: GemmaTokenTable,
+        tokens: impl Into<Arc<GemmaTokenTable>>,
         device: &Device,
         bidirectional: bool,
         recipe: &QuantRecipe,
@@ -822,6 +948,7 @@ impl GemmaTextModel {
         encoder: QuantEncoder,
         mut cache: Option<&mut QCache>,
     ) -> candle_core::Result<Self> {
+        let tokens = tokens.into();
         let lm = vb.pp("language_model");
         let ple = lm.pp("ple");
         let ple_proj = Linear::new(
@@ -992,7 +1119,7 @@ impl GemmaTextModel {
             .sum()
     }
 
-    pub fn pin_tokens(&mut self, ids: &[u32]) -> candle_core::Result<()> {
+    pub fn pin_tokens(&self, ids: &[u32]) -> candle_core::Result<()> {
         self.tokens.pin(ids)
     }
 
@@ -1053,23 +1180,36 @@ impl GemmaTextModel {
     pub fn embed_hidden(&self, hidden: &Tensor) -> candle_core::Result<Vec<f32>> {
         let pooled_hidden = hidden.mean(1)?;
         let pooled = self.projection.forward(&pooled_hidden)?;
-        let norm = pooled.sqr()?.sum_keepdim(D::Minus1)?.sqrt()?;
-        pooled.broadcast_div(&norm)?.squeeze(0)?.to_vec1::<f32>()
+        let mut vec = pooled
+            .to_device(&Device::Cpu)?
+            .to_dtype(DType::F32)?
+            .squeeze(0)?
+            .to_vec1::<f32>()?;
+        unit_64_inplace(&mut vec);
+        Ok(vec)
     }
 }
 
 enum EmbedderBackend {
     Model {
         tokenizer: Tokenizer,
-        model: GemmaTextModel,
+        text_cfg: GemmaTextConfig,
+        slot0_tokens: Arc<GemmaTokenTable>,
+        slot_a: Mutex<Option<Arc<AudioTower>>>,
+        slot_v: Mutex<Option<Arc<VisionTower>>>,
+        slot_t: Mutex<Option<Arc<GemmaTextModel>>>,
         weights: PathBuf,
         device: Device,
-        vision: Mutex<Option<Arc<VisionTower>>>,
-        audio: Mutex<Option<Arc<AudioTower>>>,
         quant_cache: GemmaQuantCache,
+        quant_recipe: QuantRecipe,
+        encoder: QuantEncoder,
         vision_plan: TowerQuantPlan,
         audio_plan: TowerQuantPlan,
         kernel: Kernel,
+        switching: SwitchingPolicy,
+        stats: Mutex<SlotStats>,
+        #[cfg(test)]
+        test_vision_layers: Option<usize>,
     },
     /// Explicit deterministic 768d unit-vector projection backend for zero-checkpoint Tier 1 & diag unit tests.
     Deterministic768 { seed: u64 },
@@ -1091,48 +1231,48 @@ impl GemmaEmbedder {
     }
 
     pub fn load_with_on(dir: &Path, options: GemmaLoadOptions, device: Device) -> Result<Self> {
+        Self::load_with_config_on(dir, GemmaTextConfig::default(), options, device)
+    }
+
+    pub fn load_with_config_on(
+        dir: &Path,
+        text_cfg: GemmaTextConfig,
+        options: GemmaLoadOptions,
+        device: Device,
+    ) -> Result<Self> {
         let tokenizer = Tokenizer::from_file(dir.join(TOKENIZER_FILE))
             .map_err(|e| anyhow!("failed to load embeddinggemma tokenizer: {e}"))?;
         let weights = weights_file(dir)
             .ok_or_else(|| anyhow!("missing {WEIGHTS_FILE} or {TEXT_WEIGHTS_FILE} in {}", dir.display()))?;
-        let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[&weights], DType::F32, &device)? };
-        let tokens = GemmaTokenTable::open(&weights, TEXT_VOCAB_SIZE, TEXT_HIDDEN_SIZE, &device)?;
-        let fp = options.quant.key("text").and_then(|k| Fingerprint::of(&weights, "text", &k).ok());
-        let mut cache = fp.as_ref().and_then(|f| QCache::load(&cache_path(&weights, f), f, &device));
-        let cached = cache.as_ref().map_or(0, |c| c.len());
-        let mut model = GemmaTextModel::from_vb_with_config_and_encoder(
-            GemmaTextConfig::default(),
-            &vb,
-            tokens,
+        let slot0_tokens = Arc::new(GemmaTokenTable::open(
+            &weights,
+            text_cfg.vocab_size,
+            text_cfg.hidden_size,
             &device,
-            true,
-            &options.quant,
-            options.kernel,
-            options.encoder,
-            cache.as_mut(),
-        )?;
-        let quant_cache = match &fp {
-            None => GemmaQuantCache::Off,
-            Some(f) => {
-                let tensors = model.quantized_tensors();
-                if cached > 0 && cached == tensors.len() {
-                    GemmaQuantCache::Hit
-                } else if QCache::save(&cache_path(&weights, f), f, &tensors).is_ok() {
-                    GemmaQuantCache::Built
-                } else {
-                    GemmaQuantCache::Unwritable
-                }
-            }
-        };
+        )?);
         let mut pin_ids = vec![BOS_ID, EOS_ID, BOI_ID, EOI_ID, BOA_ID, EOA_ID];
-        for prompt in [PROMPT_QUERY, PROMPT_DOCUMENT, PROMPT_SIMILARITY] {
+        for prompt in [PROMPT_QUERY, PROMPT_DOCUMENT, PROMPT_SIMILARITY, PROMPT_FACTCHECK] {
             if let Ok(enc) = tokenizer.encode(prompt, false) {
                 pin_ids.extend_from_slice(enc.get_ids());
             }
         }
         pin_ids.sort_unstable();
         pin_ids.dedup();
-        model.pin_tokens(&pin_ids)?;
+        let valid_pin: Vec<u32> = pin_ids
+            .into_iter()
+            .filter(|&id| (id as usize) < text_cfg.vocab_size)
+            .collect();
+        slot0_tokens.pin(&valid_pin)?;
+
+        let (text_model, quant_cache) = load_text_slot_model(
+            &weights,
+            &device,
+            text_cfg,
+            Arc::clone(&slot0_tokens),
+            &options.quant,
+            options.kernel,
+            options.encoder,
+        )?;
 
         let vision_plan = options.vision_quant.clone().unwrap_or_else(|| TowerQuantPlan {
             default_bits: options.tower_bits,
@@ -1158,18 +1298,41 @@ impl GemmaEmbedder {
             None
         };
 
+        let mut initial_stats = SlotStats {
+            audio_loads: u64::from(audio_opt.is_some()),
+            vision_loads: u64::from(vision_opt.is_some()),
+            text_loads: 1,
+            evictions: 0,
+        };
+        let slot_t_init = if matches!(options.switching, SwitchingPolicy::StrictThreeWay)
+            && (vision_opt.is_some() || audio_opt.is_some())
+        {
+            initial_stats.evictions += 1;
+            None
+        } else {
+            Some(Arc::new(text_model))
+        };
+
         Ok(Self {
             backend: EmbedderBackend::Model {
                 tokenizer,
-                model,
+                text_cfg,
+                slot0_tokens,
+                slot_a: Mutex::new(audio_opt),
+                slot_v: Mutex::new(vision_opt),
+                slot_t: Mutex::new(slot_t_init),
                 weights,
                 device,
-                vision: Mutex::new(vision_opt),
-                audio: Mutex::new(audio_opt),
                 quant_cache,
+                quant_recipe: options.quant,
+                encoder: options.encoder,
                 vision_plan,
                 audio_plan,
                 kernel: options.kernel,
+                switching: options.switching,
+                stats: Mutex::new(initial_stats),
+                #[cfg(test)]
+                test_vision_layers: None,
             },
         })
     }
@@ -1178,6 +1341,59 @@ impl GemmaEmbedder {
     pub fn deterministic_for_tests(seed: u64) -> Self {
         Self {
             backend: EmbedderBackend::Deterministic768 { seed },
+        }
+    }
+
+    /// HoldGate yield: releases `Slot A`, `Slot V`, and `Slot T` and trims GPU pool,
+    /// leaving `Slot 0` (`GemmaTokenTable` host mmap) intact at `0 B` GPU VRAM.
+    pub fn release_all_slots_for_hold_gate(&self) {
+        if let EmbedderBackend::Model {
+            slot_a,
+            slot_v,
+            slot_t,
+            device,
+            stats,
+            ..
+        } = &self.backend
+        {
+            let mut evicted = 0u64;
+            if slot_a.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                evicted += 1;
+            }
+            if slot_v.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                evicted += 1;
+            }
+            if slot_t.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                evicted += 1;
+            }
+            if evicted > 0 {
+                stats.lock().unwrap_or_else(|p| p.into_inner()).evictions += evicted;
+                trim_gpu_pool_scoped(device, PurgeScope::TaskEnd);
+            }
+        }
+    }
+
+    /// Returns `(audio_loaded, vision_loaded, text_loaded)` residency booleans.
+    pub fn active_slots(&self) -> (bool, bool, bool) {
+        match &self.backend {
+            EmbedderBackend::Model {
+                slot_a,
+                slot_v,
+                slot_t,
+                ..
+            } => (
+                slot_a.lock().unwrap_or_else(|p| p.into_inner()).is_some(),
+                slot_v.lock().unwrap_or_else(|p| p.into_inner()).is_some(),
+                slot_t.lock().unwrap_or_else(|p| p.into_inner()).is_some(),
+            ),
+            EmbedderBackend::Deterministic768 { .. } => (false, false, false),
+        }
+    }
+
+    pub fn slot_stats(&self) -> SlotStats {
+        match &self.backend {
+            EmbedderBackend::Model { stats, .. } => *stats.lock().unwrap_or_else(|p| p.into_inner()),
+            EmbedderBackend::Deterministic768 { .. } => SlotStats::default(),
         }
     }
 
@@ -1201,7 +1417,7 @@ impl GemmaEmbedder {
 
     pub fn token_table_mode(&self) -> &'static str {
         match &self.backend {
-            EmbedderBackend::Model { model, .. } => model.token_table_mode(),
+            EmbedderBackend::Model { slot0_tokens, .. } => slot0_tokens.table_mode(),
             EmbedderBackend::Deterministic768 { .. } => "mapped",
         }
     }
@@ -1249,11 +1465,7 @@ impl GemmaEmbedder {
         self.embed_parts_with_modes(parts, &vec![mode; parts.len()])
     }
 
-    /// [`EmbedMode::Auto`] resolved part by part for `intent`: a text part by its own token count and `role`, an audio
-    /// part as voiced chunks, images and video frames always whole (this embedder has no perforated image path).
-    /// Returns the vector and the mode that actually ran: `LocalPerforated` only when some part really dropped input
-    /// (a long text whose pinned paragraphs are fewer than all of them, or an audio part), so the SDS mode suffix
-    /// ([`EmbedMode::sds_mode_suffix`]) never marks a full-path vector as perforated or the other way round.
+    /// [`EmbedMode::Auto`] resolved part by part for `intent`.
     pub fn embed_parts_auto(&self, parts: &[GemmaPart<'_>], intent: EmbedIntent, role: Role) -> Result<(Vec<f32>, EmbedMode)> {
         let is_cpu = match &self.backend {
             EmbedderBackend::Model { device, .. } => device.is_cpu(),
@@ -1263,10 +1475,8 @@ impl GemmaEmbedder {
         for part in parts {
             let mode = match part {
                 GemmaPart::Text(text) => {
-                    // the text's own tokens, as the perforation check counts them (token_count adds BOS / EOS)
                     let len = self.token_count(text)?.saturating_sub(2);
                     let m = EmbedMode::Auto.resolve(intent, role, is_cpu, len, None, false);
-                    // nothing left out: the vector is the full path's, so it is not tagged as perforated
                     if m == EmbedMode::LocalPerforated && select_perforated_document_text(text, 0.65) == *text {
                         EmbedMode::CanonicalFull
                     } else {
@@ -1289,116 +1499,429 @@ impl GemmaEmbedder {
         Ok((self.embed_parts_with_modes(parts, &modes)?, ran))
     }
 
-    /// `parts[i]` under `modes[i]` (`Auto` runs as `CanonicalFull`)
+    /// Phase-Batched 3-Way Relay (`Audio Slot A -> Vision Slot V -> Text Slot T`):
+    /// bounds slot transitions to at most 3 total loads per batch `B` regardless of batch size.
+    pub fn embed_batch_parts(
+        &self,
+        batch: &[&[GemmaPart<'_>]],
+        mode: EmbedMode,
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>> {
+        let mode_vecs: Vec<Vec<EmbedMode>> = batch.iter().map(|p| vec![mode; p.len()]).collect();
+        let mode_slices: Vec<&[EmbedMode]> = mode_vecs.iter().map(|v| v.as_slice()).collect();
+        self.embed_batch_parts_with_modes(batch, &mode_slices, watch)
+    }
+
     fn embed_parts_with_modes(&self, parts: &[GemmaPart<'_>], modes: &[EmbedMode]) -> Result<Vec<f32>> {
-        if parts.is_empty() {
-            bail!("embed_parts requires at least one part");
+        let mut out = self.embed_batch_parts_with_modes(&[parts], &[modes], None)?;
+        Ok(out.remove(0))
+    }
+
+    fn embed_batch_parts_with_modes(
+        &self,
+        batch: &[&[GemmaPart<'_>]],
+        batch_modes: &[&[EmbedMode]],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>> {
+        if batch.is_empty() {
+            return Ok(Vec::new());
         }
-        debug_assert_eq!(parts.len(), modes.len());
+        for parts in batch {
+            if parts.is_empty() {
+                bail!("embed_parts requires at least one part");
+            }
+        }
         match &self.backend {
-            EmbedderBackend::Deterministic768 { seed } => Ok(synthetic_embed_parts(parts, *seed)),
+            EmbedderBackend::Deterministic768 { seed } => {
+                let mut results = Vec::with_capacity(batch.len());
+                for parts in batch {
+                    if let Some(w) = watch {
+                        w.check().map_err(anyhow::Error::new)?;
+                    }
+                    results.push(synthetic_embed_parts(parts, *seed));
+                }
+                Ok(results)
+            }
             EmbedderBackend::Model {
                 tokenizer,
-                model,
+                text_cfg,
+                slot0_tokens,
+                slot_a,
+                slot_v,
+                slot_t,
                 weights,
                 device,
-                vision,
-                audio,
+                quant_recipe,
+                encoder,
                 vision_plan,
                 audio_plan,
                 kernel,
+                switching,
+                stats,
+                #[cfg(test)]
+                test_vision_layers,
                 ..
             } => {
-                let mut segments = Vec::with_capacity(parts.len() + 2);
-                segments.push(model.token_embeddings(&[BOS_ID])?);
-                let get_vision = || -> Result<Arc<VisionTower>> {
-                    let mut guard = vision.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(v) = guard.as_ref() {
-                        return Ok(Arc::clone(v));
+                let strict = matches!(switching, SwitchingPolicy::StrictThreeWay);
+                let evict_other = |a: bool, v: bool, t: bool| {
+                    let mut n_ev = 0u64;
+                    if a && slot_a.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                        n_ev += 1;
                     }
-                    let tower = Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?);
-                    *guard = Some(Arc::clone(&tower));
-                    Ok(tower)
-                };
-                let get_audio = || -> Result<Arc<AudioTower>> {
-                    let mut guard = audio.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(a) = guard.as_ref() {
-                        return Ok(Arc::clone(a));
+                    if v && slot_v.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                        n_ev += 1;
                     }
-                    let tower = Arc::new(load_audio_tower(weights, device, audio_plan, *kernel)?);
-                    *guard = Some(Arc::clone(&tower));
-                    Ok(tower)
+                    if t && slot_t.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                        n_ev += 1;
+                    }
+                    if n_ev > 0 {
+                        stats.lock().unwrap_or_else(|p| p.into_inner()).evictions += n_ev;
+                        trim_gpu_pool_scoped(device, PurgeScope::Phase);
+                    }
                 };
-                for (part, &mode) in parts.iter().zip(modes) {
-                    match part {
-                        GemmaPart::Text(text) => {
-                            let enc_full = tokenizer
-                                .encode(*text, false)
-                                .map_err(|e| anyhow!("tokenization failed: {e}"))?;
-                            if mode == EmbedMode::LocalPerforated
-                                && enc_full.get_ids().len() > LONG_DOC_PERFORATE_THRESHOLD
-                            {
-                                let perf = select_perforated_document_text(text, 0.65);
-                                let enc_perf = tokenizer
-                                    .encode(perf.as_str(), false)
-                                    .map_err(|e| anyhow!("tokenization failed: {e}"))?;
-                                segments.push(model.token_embeddings(enc_perf.get_ids())?);
-                            } else {
-                                segments.push(model.token_embeddings(enc_full.get_ids())?);
+
+                let mut audio_bufs: HashMap<(usize, usize), SoftTokenRelayBuf> = HashMap::new();
+                let mut vision_bufs: HashMap<(usize, usize), Vec<SoftTokenRelayBuf>> = HashMap::new();
+
+                let has_audio = batch
+                    .iter()
+                    .any(|parts| parts.iter().any(|p| matches!(p, GemmaPart::Audio(_))));
+                let has_vision = batch.iter().any(|parts| {
+                    parts
+                        .iter()
+                        .any(|p| matches!(p, GemmaPart::Image(_) | GemmaPart::Video(_)))
+                });
+
+                // Phase 1: Slot A (Audio)
+                if has_audio {
+                    if strict {
+                        evict_other(false, true, true);
+                    }
+                    let aud = {
+                        let mut guard = slot_a.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(a) = guard.as_ref() {
+                            Arc::clone(a)
+                        } else {
+                            let tower = Arc::new(load_audio_tower(weights, device, audio_plan, *kernel)?);
+                            stats.lock().unwrap_or_else(|p| p.into_inner()).audio_loads += 1;
+                            *guard = Some(Arc::clone(&tower));
+                            tower
+                        }
+                    };
+                    for (bi, (parts, modes)) in batch.iter().zip(batch_modes).enumerate() {
+                        for (pi, (part, &mode)) in parts.iter().zip(*modes).enumerate() {
+                            if let GemmaPart::Audio(pcm) = part {
+                                if let Some(w) = watch {
+                                    w.check().map_err(anyhow::Error::new)?;
+                                }
+                                let feat = match mode {
+                                    EmbedMode::CanonicalFull | EmbedMode::Auto => aud.encode_pcm(pcm)?,
+                                    EmbedMode::LocalPerforated => aud.encode_pcm_voiced(pcm, 0.015)?.0,
+                                };
+                                audio_bufs.insert((bi, pi), SoftTokenRelayBuf::from_tensor(&feat, RelayModality::Audio)?);
                             }
                         }
-                        GemmaPart::Image(image) => {
-                            let feat = get_vision()?.encode_image(image, IMAGE_TOKENS)?;
-                            let open = model.token_embeddings(&[BOI_ID])?;
-                            let close = model.token_embeddings(&[EOI_ID])?;
-                            segments.push(Tensor::cat(&[open, feat, close], 0)?);
+                    }
+                    drop(aud);
+                    if strict {
+                        evict_other(true, false, false);
+                    }
+                }
+
+                // Phase 2: Slot V (Vision)
+                if has_vision {
+                    if strict {
+                        evict_other(true, false, true);
+                    }
+                    let vis = {
+                        let mut guard = slot_v.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(v) = guard.as_ref() {
+                            Arc::clone(v)
+                        } else {
+                            #[cfg(test)]
+                            let tower = if let Some(layers) = test_vision_layers {
+                                Arc::new(VisionTower::synthetic_for_tests(*layers, device)?)
+                            } else {
+                                Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?)
+                            };
+                            #[cfg(not(test))]
+                            let tower = Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?);
+                            stats.lock().unwrap_or_else(|p| p.into_inner()).vision_loads += 1;
+                            *guard = Some(Arc::clone(&tower));
+                            tower
                         }
-                        GemmaPart::Video(frames) => {
-                            let vis = get_vision()?;
-                            for frame in frames.iter() {
-                                let feat = vis.encode_image(frame, VIDEO_FRAME_TOKENS)?;
-                                let open = model.token_embeddings(&[BOI_ID])?;
-                                let close = model.token_embeddings(&[EOI_ID])?;
+                    };
+                    for (bi, parts) in batch.iter().enumerate() {
+                        for (pi, part) in parts.iter().enumerate() {
+                            match part {
+                                GemmaPart::Image(image) => {
+                                    if let Some(w) = watch {
+                                        w.check().map_err(anyhow::Error::new)?;
+                                    }
+                                    let feat = vis.encode_image(image, IMAGE_TOKENS)?;
+                                    vision_bufs.insert(
+                                        (bi, pi),
+                                        vec![SoftTokenRelayBuf::from_tensor(&feat, RelayModality::Vision)?],
+                                    );
+                                }
+                                GemmaPart::Video(frames) => {
+                                    let mut bufs = Vec::with_capacity(frames.len());
+                                    for frame in frames.iter() {
+                                        if let Some(w) = watch {
+                                            w.check().map_err(anyhow::Error::new)?;
+                                        }
+                                        let feat = vis.encode_image(frame, VIDEO_FRAME_TOKENS)?;
+                                        bufs.push(SoftTokenRelayBuf::from_tensor(&feat, RelayModality::Vision)?);
+                                    }
+                                    vision_bufs.insert((bi, pi), bufs);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    drop(vis);
+                    if strict {
+                        evict_other(false, true, false);
+                    }
+                }
+
+                // Phase 3: Slot T (Text Fusion)
+                if strict {
+                    evict_other(true, true, false);
+                }
+                let text_model = {
+                    let mut guard = slot_t.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(m) = guard.as_ref() {
+                        Arc::clone(m)
+                    } else {
+                        let (loaded, _) = load_text_slot_model(
+                            weights,
+                            device,
+                            *text_cfg,
+                            Arc::clone(slot0_tokens),
+                            quant_recipe,
+                            *kernel,
+                            *encoder,
+                        )?;
+                        let arc = Arc::new(loaded);
+                        stats.lock().unwrap_or_else(|p| p.into_inner()).text_loads += 1;
+                        *guard = Some(Arc::clone(&arc));
+                        arc
+                    }
+                };
+
+                let mut outputs = Vec::with_capacity(batch.len());
+                for (bi, (parts, modes)) in batch.iter().zip(batch_modes).enumerate() {
+                    if let Some(w) = watch {
+                        w.check().map_err(anyhow::Error::new)?;
+                    }
+                    let mut segments = Vec::with_capacity(parts.len() + 2);
+                    segments.push(text_model.token_embeddings(&[BOS_ID])?);
+                    for (pi, (part, &mode)) in parts.iter().zip(*modes).enumerate() {
+                        match part {
+                            GemmaPart::Text(text) => {
+                                let enc_full = tokenizer
+                                    .encode(*text, false)
+                                    .map_err(|e| anyhow!("tokenization failed: {e}"))?;
+                                if mode == EmbedMode::LocalPerforated
+                                    && enc_full.get_ids().len() > LONG_DOC_PERFORATE_THRESHOLD
+                                {
+                                    let perf = select_perforated_document_text(text, 0.65);
+                                    let enc_perf = tokenizer
+                                        .encode(perf.as_str(), false)
+                                        .map_err(|e| anyhow!("tokenization failed: {e}"))?;
+                                    segments.push(text_model.token_embeddings(enc_perf.get_ids())?);
+                                } else {
+                                    segments.push(text_model.token_embeddings(enc_full.get_ids())?);
+                                }
+                            }
+                            GemmaPart::Image(_) => {
+                                let buf = vision_bufs.get(&(bi, pi)).and_then(|v| v.first()).ok_or_else(|| anyhow!("missing vision relay buf"))?;
+                                let open = text_model.token_embeddings(&[BOI_ID])?;
+                                let close = text_model.token_embeddings(&[EOI_ID])?;
+                                segments.push(Tensor::cat(&[open, buf.to_tensor(device)?, close], 0)?);
+                            }
+                            GemmaPart::Video(_) => {
+                                let bufs = vision_bufs.get(&(bi, pi)).ok_or_else(|| anyhow!("missing video relay bufs"))?;
+                                for buf in bufs {
+                                    let open = text_model.token_embeddings(&[BOI_ID])?;
+                                    let close = text_model.token_embeddings(&[EOI_ID])?;
+                                    segments.push(Tensor::cat(&[open, buf.to_tensor(device)?, close], 0)?);
+                                }
+                            }
+                            GemmaPart::Audio(_) => {
+                                let buf = audio_bufs.get(&(bi, pi)).ok_or_else(|| anyhow!("missing audio relay buf"))?;
+                                let open = text_model.token_embeddings(&[BOA_ID])?;
+                                let close = text_model.token_embeddings(&[EOA_ID])?;
+                                segments.push(Tensor::cat(&[open, buf.to_tensor(device)?, close], 0)?);
+                            }
+                            GemmaPart::TactileCurvature(grid) => {
+                                let desc = extract_tactile_descriptors(grid);
+                                let feat = descriptor_soft_tokens(&desc, 0x7A1C_711E_0000_0001, device)?;
+                                let open = text_model.token_embeddings(&[BOI_ID])?;
+                                let close = text_model.token_embeddings(&[EOI_ID])?;
+                                segments.push(Tensor::cat(&[open, feat, close], 0)?);
+                            }
+                            GemmaPart::AudioVibro4kHz(spec) => {
+                                let desc = extract_vibro_descriptors(spec);
+                                let feat = descriptor_soft_tokens(&desc, 0xA4D1_04C2_0000_0002, device)?;
+                                let open = text_model.token_embeddings(&[BOA_ID])?;
+                                let close = text_model.token_embeddings(&[EOA_ID])?;
                                 segments.push(Tensor::cat(&[open, feat, close], 0)?);
                             }
                         }
-                        GemmaPart::Audio(pcm) => {
-                            let aud = get_audio()?;
-                            let feat = match mode {
-                                EmbedMode::CanonicalFull | EmbedMode::Auto => aud.encode_pcm(pcm)?,
-                                EmbedMode::LocalPerforated => aud.encode_pcm_voiced(pcm, 0.015)?.0,
-                            };
-                            let open = model.token_embeddings(&[BOA_ID])?;
-                            let close = model.token_embeddings(&[EOA_ID])?;
-                            segments.push(Tensor::cat(&[open, feat, close], 0)?);
-                        }
-                        GemmaPart::TactileCurvature(grid) => {
-                            let desc = extract_tactile_descriptors(grid);
-                            let feat = descriptor_soft_tokens(&desc, 0x7A1C_711E_0000_0001, device)?;
-                            let open = model.token_embeddings(&[BOI_ID])?;
-                            let close = model.token_embeddings(&[EOI_ID])?;
-                            segments.push(Tensor::cat(&[open, feat, close], 0)?);
-                        }
-                        GemmaPart::AudioVibro4kHz(spec) => {
-                            let desc = extract_vibro_descriptors(spec);
-                            let feat = descriptor_soft_tokens(&desc, 0xA4D1_04C2_0000_0002, device)?;
-                            let open = model.token_embeddings(&[BOA_ID])?;
-                            let close = model.token_embeddings(&[EOA_ID])?;
-                            segments.push(Tensor::cat(&[open, feat, close], 0)?);
-                        }
                     }
+                    segments.push(text_model.token_embeddings(&[EOS_ID])?);
+                    let total: usize = segments.iter().map(|s| s.dim(0).unwrap_or(0)).sum();
+                    if total > MAX_INPUT_TOKENS {
+                        bail!("input uses {total} tokens, limit is {MAX_INPUT_TOKENS}");
+                    }
+                    let input = Tensor::cat(&segments, 0)?.unsqueeze(0)?;
+                    let hidden = text_model.forward_embeds(&input)?;
+                    outputs.push(text_model.embed_hidden(&hidden)?);
                 }
-                segments.push(model.token_embeddings(&[EOS_ID])?);
-                let total: usize = segments.iter().map(|s| s.dim(0).unwrap_or(0)).sum();
-                if total > MAX_INPUT_TOKENS {
-                    bail!("input uses {total} tokens, limit is {MAX_INPUT_TOKENS}");
-                }
-                let input = Tensor::cat(&segments, 0)?.unsqueeze(0)?;
-                let hidden = model.forward_embeds(&input)?;
-                Ok(model.embed_hidden(&hidden)?)
+                Ok(outputs)
             }
         }
     }
+
+    /// Vision Fast-Path (Slot V only, 0 B text/audio weights): returns 16×16 dense patch grid + Option B pooled vector.
+    /// When `self` is `Deterministic768`, generates deterministic 16-multiple grid embeddings in 768d unit space.
+    pub fn embed_dense_grid(
+        &self,
+        image: &RgbImage,
+        max_patches: usize,
+        head: Option<&GemmaDensePatchHead>,
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<GemmaDenseGrid> {
+        if let Some(w) = watch {
+            w.check().map_err(anyhow::Error::new)?;
+        }
+        match &self.backend {
+            EmbedderBackend::Deterministic768 { seed } => {
+                let prep = crate::gemma_vision::preprocess_dense(image, max_patches)?;
+                let (ph, pw) = prep.grid;
+                let cells = ph * pw;
+                let mut patch_embeds = Vec::with_capacity(cells * OUTPUT_DIM);
+                let mut probe_weights = vec![1.0 / (cells.max(1) as f32); cells];
+                let mut pooled_768 = vec![0.0f32; OUTPUT_DIM];
+                for c in 0..cells {
+                    let mut pvec = vec![0.0f32; OUTPUT_DIM];
+                    let patch = &prep.pixels[c * (16 * 16 * 3)..(c + 1) * (16 * 16 * 3)];
+                    let mean_rgb: f32 = patch.iter().sum::<f32>() / (patch.len() as f32);
+                    let key = format!("det-patch:{ph}x{pw}:{c}:{mean_rgb:.2}");
+                    accumulate_char_ngrams(&key, *seed, &mut pvec);
+                    unit_64_inplace(&mut pvec);
+                    for (acc, &val) in pooled_768.iter_mut().zip(pvec.iter()) {
+                        *acc += val;
+                    }
+                    patch_embeds.extend_from_slice(&pvec);
+                }
+                unit_64_inplace(&mut pooled_768);
+                if probe_weights.is_empty() {
+                    probe_weights.push(1.0);
+                }
+                Ok(GemmaDenseGrid {
+                    grid: (ph, pw),
+                    open_cells: (0..cells).collect(),
+                    patch_embeds,
+                    probe_weights,
+                    pooled_768,
+                    watchdog_triggered: false,
+                })
+            }
+            EmbedderBackend::Model {
+                slot_a,
+                slot_v,
+                slot_t,
+                weights,
+                device,
+                vision_plan,
+                kernel,
+                switching,
+                stats,
+                #[cfg(test)]
+                test_vision_layers,
+                ..
+            } => {
+                let head = head.ok_or_else(|| anyhow!("embed_dense_grid requires GemmaDensePatchHead on Model backend"))?;
+                if matches!(switching, SwitchingPolicy::StrictThreeWay) {
+                    let mut ev = 0u64;
+                    if slot_a.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                        ev += 1;
+                    }
+                    if slot_t.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                        ev += 1;
+                    }
+                    if ev > 0 {
+                        stats.lock().unwrap_or_else(|p| p.into_inner()).evictions += ev;
+                        trim_gpu_pool_scoped(device, PurgeScope::Phase);
+                    }
+                }
+                let vis = {
+                    let mut guard = slot_v.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(v) = guard.as_ref() {
+                        Arc::clone(v)
+                    } else {
+                        #[cfg(test)]
+                        let tower = if let Some(layers) = test_vision_layers {
+                            Arc::new(VisionTower::synthetic_for_tests(*layers, device)?)
+                        } else {
+                            Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?)
+                        };
+                        #[cfg(not(test))]
+                        let tower = Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?);
+                        stats.lock().unwrap_or_else(|p| p.into_inner()).vision_loads += 1;
+                        *guard = Some(Arc::clone(&tower));
+                        tower
+                    }
+                };
+                vis.encode_dense_grid(image, max_patches, head, watch)
+            }
+        }
+    }
+}
+
+fn load_text_slot_model(
+    weights: &Path,
+    device: &Device,
+    text_cfg: GemmaTextConfig,
+    slot0_tokens: Arc<GemmaTokenTable>,
+    quant: &QuantRecipe,
+    kernel: Kernel,
+    encoder: QuantEncoder,
+) -> Result<(GemmaTextModel, GemmaQuantCache)> {
+    let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[weights], DType::F32, device)? };
+    let fp = quant.key("text").and_then(|k| Fingerprint::of(weights, "text", &k).ok());
+    let mut cache = fp
+        .as_ref()
+        .and_then(|f| QCache::load(&cache_path(weights, f), f, device));
+    let cached = cache.as_ref().map_or(0, |c| c.len());
+    let model = GemmaTextModel::from_vb_with_config_and_encoder(
+        text_cfg,
+        &vb,
+        slot0_tokens,
+        device,
+        true,
+        quant,
+        kernel,
+        encoder,
+        cache.as_mut(),
+    )?;
+    let quant_cache = match &fp {
+        None => GemmaQuantCache::Off,
+        Some(f) => {
+            let tensors = model.quantized_tensors();
+            if cached > 0 && cached == tensors.len() {
+                GemmaQuantCache::Hit
+            } else if QCache::save(&cache_path(weights, f), f, &tensors).is_ok() {
+                GemmaQuantCache::Built
+            } else {
+                GemmaQuantCache::Unwritable
+            }
+        }
+    };
+    Ok((model, quant_cache))
 }
 
 fn load_vision_tower(
@@ -1453,58 +1976,7 @@ fn load_audio_tower(
 ///
 /// [`technical_tokens`]: premium_discount_relay::technical_tokens
 pub fn select_perforated_document_text(text: &str, max_ratio: f32) -> String {
-    let paras: Vec<&str> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    if paras.len() <= 3 {
-        return text.to_string();
-    }
-    let mut pinned = vec![false; paras.len()];
-    pinned[0] = true; // Header / title paragraph always pinned
-    for (idx, p) in paras.iter().enumerate() {
-        let low = p.to_ascii_lowercase();
-        let has_negation_or_condition = [
-            "단서", "예외", "제외", "불가", "금지", "아닌", "아니", "미만", "초과", "이하", "이상",
-            "경우", "조건", "한하여", "unless", "except", "not ", "never", "prohibited", "provided that",
-            "only if", "subject to", "excluded", "void",
-        ]
-        .iter()
-        .any(|k| low.contains(k));
-        let has_numeric_or_id = p.chars().filter(|c| c.is_ascii_digit()).count() >= 4
-            || p.contains("원")
-            || p.contains("KRW")
-            || p.contains("USD");
-        let has_technical = !premium_discount_relay::technical_tokens(p).is_empty();
-        let has_negated_clause = has_negation_or_condition || {
-            use premium_discount_nms::analyze::{clauses, Analyzer, RuleAnalyzer};
-            // the rule analyzer marks the negators (roles) that the clause count reads
-            let mut n = premium_discount_nms::normalize::normalize(p);
-            RuleAnalyzer.analyze(&mut n);
-            clauses(&n.words).iter().any(|c| c.negators > 0)
-        };
-        if has_negated_clause || has_numeric_or_id || has_technical {
-            pinned[idx] = true;
-            if idx > 0 {
-                pinned[idx - 1] = true;
-            }
-            if idx + 1 < paras.len() {
-                pinned[idx + 1] = true;
-            }
-        }
-    }
-    let kept = pinned.iter().filter(|&&b| b).count();
-    if (kept as f32 / paras.len() as f32) > max_ratio {
-        return text.to_string();
-    }
-    paras
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| pinned[*i])
-        .map(|(_, p)| *p)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    premium_discount_relay::select_perforated_paragraphs(text, max_ratio).text
 }
 
 pub fn check_total_tokens(total: usize) -> Result<usize> {
@@ -2058,5 +2530,177 @@ mod tests {
         assert!((vib_norm - 1.0).abs() < 1e-4, "vib_norm={vib_norm}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn perforated_text_no_longer_false_pins_won_substrings() {
+        let mut paras = vec!["문서 제목".to_string()];
+        for i in 1..=10 {
+            paras.push(match i {
+                5 => "단가 5000원 지급 기준".to_string(),
+                _ => format!("원산지 원본 회원 원하는 안내 문단 {i}"),
+            });
+        }
+        let doc = paras.join("\n\n");
+        let selected = select_perforated_document_text(&doc, 0.65);
+        assert_ne!(selected, doc, "substring '원' must not cause fallback to full text");
+        assert!(selected.contains("단가 5000원"));
+        assert!(!selected.contains("문단 9"));
+    }
+
+    #[test]
+    fn canonical_roles_and_blake3_cache_keys_isolate_query_vs_similarity() {
+        assert_eq!(with_prompt(Role::FactCheck, " claim "), "task: fact checking | query: claim");
+        assert_eq!(
+            with_prompt_titled(Role::Document, Some("DOC-9"), " body "),
+            "title: DOC-9 | text: body"
+        );
+        let k_q = cache_key_blake3("gemma2-distill-768-v1", "q8", Role::Query.embed_role_id(), "alpha");
+        let k_s = cache_key_blake3("gemma2-distill-768-v1", "q8", Role::Similarity.embed_role_id(), "alpha");
+        let k_f = cache_key_blake3("gemma2-distill-768-v1", "q8", Role::FactCheck.embed_role_id(), "alpha");
+        assert_ne!(k_q, k_s);
+        assert_ne!(k_q, k_f);
+        assert_ne!(k_s, k_f);
+    }
+
+    #[test]
+    fn soft_token_relay_buf_zeroizes_on_drop_and_wipe() {
+        let mut buf = SoftTokenRelayBuf::from_raw(vec![1.5, -2.5, 3.0, 4.0], 2, 2, RelayModality::Vision);
+        assert_eq!(buf.data().len(), 4);
+        buf.wipe();
+        assert_eq!(buf.tokens, 0);
+        assert!(buf.data().iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn four_slot_switching_hold_gate_and_phase_batched_relay_work_on_synthetic_tensors() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = std::env::temp_dir().join(format!("lv-gemma-3way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let weights = dir.join("model.safetensors");
+        let cfg = GemmaTextConfig {
+            hidden_size: 64,
+            intermediate_size: 128,
+            num_layers: 2,
+            num_heads: 2,
+            num_kv_heads: 1,
+            head_dim: 32,
+            global_head_dim: 64,
+            global_kv_heads: 1,
+            vocab_size: 128,
+            ple_dim: 64,
+            output_dim: OUTPUT_DIM,
+        };
+        write_synthetic_gemma_safetensors(&weights, &cfg);
+
+        // Minimal WordLevel tokenizer JSON compatible with tokenizers crate
+        let mut vocab_entries = Vec::with_capacity(128);
+        vocab_entries.push("\"<unk>\":0".to_string());
+        for i in 1..128 {
+            let tok = match i {
+                1 => "eos".to_string(),
+                2 => "bos".to_string(),
+                3 => "alpha".to_string(),
+                4 => "beta".to_string(),
+                5 => "gamma".to_string(),
+                _ => format!("w{i}"),
+            };
+            vocab_entries.push(format!("\"{tok}\":{i}"));
+        }
+        let tok_json = format!(
+            "{{\"version\":\"1.0\",\"truncation\":null,\"padding\":null,\"added_tokens\":[],\"normalizer\":null,\"pre_tokenizer\":{{\"type\":\"Whitespace\"}},\"post_processor\":null,\"decoder\":null,\"model\":{{\"type\":\"WordLevel\",\"vocab\":{{{}}},\"unk_token\":\"<unk>\"}}}}",
+            vocab_entries.join(",")
+        );
+        std::fs::write(dir.join("tokenizer.json"), tok_json).unwrap();
+
+        let opts = GemmaLoadOptions {
+            switching: SwitchingPolicy::StrictThreeWay,
+            ..Default::default()
+        };
+        let mut embedder = GemmaEmbedder::load_with_config_on(&dir, cfg, opts, Device::Cpu).unwrap();
+        if let EmbedderBackend::Model { test_vision_layers, .. } = &mut embedder.backend {
+            *test_vision_layers = Some(1);
+        }
+
+        // Text-only loads neither Slot A nor Slot V
+        let v1 = embedder.embed_text("alpha beta").unwrap();
+        assert_eq!(embedder.active_slots(), (false, false, true));
+        assert_eq!(embedder.slot_stats().vision_loads, 0);
+        assert_eq!(embedder.slot_stats().audio_loads, 0);
+
+        // HoldGate release drops Slot T while Slot 0 stays mapped; subsequent call reloads identically
+        embedder.release_all_slots_for_hold_gate();
+        assert_eq!(embedder.active_slots(), (false, false, false));
+        let v2 = embedder.embed_text("alpha beta").unwrap();
+        assert!(cosine(&v1, &v2) >= 0.999999);
+
+        // Phase-Batched Relay with B=4 text items loads Slot T once
+        let before = embedder.slot_stats();
+        let batch_items = [
+            vec![GemmaPart::Text("alpha")],
+            vec![GemmaPart::Text("beta")],
+            vec![GemmaPart::Text("gamma")],
+            vec![GemmaPart::Text("alpha gamma")],
+        ];
+        let refs: Vec<&[GemmaPart<'_>]> = batch_items.iter().map(|v| v.as_slice()).collect();
+        let outs = embedder.embed_batch_parts(&refs, EmbedMode::CanonicalFull, None).unwrap();
+        assert_eq!(outs.len(), 4);
+        assert_eq!(embedder.slot_stats().text_loads, before.text_loads);
+
+        // EpochWatch cancels cleanly
+        let epoch = AtomicU64::new(1);
+        let watch = EpochWatch::capture(&epoch);
+        epoch.store(2, Ordering::Release);
+        let aborted = embedder.embed_batch_parts(&refs, EmbedMode::CanonicalFull, Some(&watch));
+        assert_eq!(
+            crate::watch::VisionAbort::of(&aborted.err().unwrap()),
+            Some(crate::watch::VisionAbort::PrivacyLocked)
+        );
+
+        // Model-backend Vision Fast-Path evicts Slot T and loads only Slot V (0 B Text VRAM)
+        assert!(embedder.active_slots().2);
+        let before_dense = embedder.slot_stats();
+        let img = RgbImage::new(64, 48, vec![80u8; 64 * 48 * 3]).unwrap();
+        let dense_head = GemmaDensePatchHead::synthetic_for_tests(
+            premium_discount_distill::heads::DensePatchHeadConfig::default(),
+            7,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let dense_grid = embedder.embed_dense_grid(&img, 12, Some(&dense_head), None).unwrap();
+        assert_eq!(embedder.active_slots(), (false, true, false));
+        let after_dense = embedder.slot_stats();
+        assert_eq!(after_dense.vision_loads, before_dense.vision_loads + 1);
+        assert_eq!(after_dense.text_loads, before_dense.text_loads);
+        assert!(after_dense.evictions > before_dense.evictions);
+        assert_eq!(dense_grid.pooled_768.len(), OUTPUT_DIM);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deterministic_dense_grid_enforces_unit_norm_epoch_watch_and_wipe() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let det = GemmaEmbedder::deterministic_for_tests(20260501);
+        let img = RgbImage::new(64, 48, vec![42u8; 64 * 48 * 3]).unwrap();
+        let epoch = AtomicU64::new(3);
+        let watch = EpochWatch::capture(&epoch);
+
+        let mut g1 = det.embed_dense_grid(&img, 12, None, Some(&watch)).unwrap();
+        let g2 = det.embed_dense_grid(&img, 12, None, Some(&watch)).unwrap();
+        assert_eq!(g1.pooled_768, g2.pooled_768);
+        assert_eq!(g1.patch_embeds, g2.patch_embeds);
+        let norm: f64 = g1.pooled_768.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-5, "norm={norm}");
+
+        g1.wipe();
+        assert!(g1.pooled_768.iter().all(|&v| v == 0.0));
+
+        epoch.store(4, Ordering::Release);
+        let err = det.embed_dense_grid(&img, 12, None, Some(&watch)).err().unwrap();
+        assert_eq!(
+            crate::watch::VisionAbort::of(&err),
+            Some(crate::watch::VisionAbort::PrivacyLocked)
+        );
     }
 }

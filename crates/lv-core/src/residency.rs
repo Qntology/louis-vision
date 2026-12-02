@@ -43,8 +43,46 @@ pub enum Group {
     Blocks { start: u32, end: u32 },
     Output,
     Vision,
+    Audio,
     Head,
     Text,
+}
+
+/// 3-Way isolated Gemma4 residency slot identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GemmaSlot {
+    Audio,
+    Vision,
+    Text,
+}
+
+/// RAII lease holding an `Arc<T>` so an active slot bundle cannot be evicted mid-forward.
+#[derive(Debug)]
+pub struct SlotLease<T> {
+    pub slot: GemmaSlot,
+    inner: Arc<T>,
+}
+
+impl<T> SlotLease<T> {
+    pub fn new(slot: GemmaSlot, inner: Arc<T>) -> Self {
+        Self { slot, inner }
+    }
+
+    pub fn get(&self) -> &T {
+        &self.inner
+    }
+
+    pub fn arc(&self) -> &Arc<T> {
+        &self.inner
+    }
+}
+
+impl<T> std::ops::Deref for SlotLease<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 impl Group {
@@ -394,6 +432,11 @@ impl Residency {
         trim_gpu_pool_scoped(&self.device, scope);
         Ok(())
     }
+
+    /// HoldGate yield: evicts all warm/pinned Gemma/Embedding slots so generative decoders receive maximum VRAM.
+    pub fn release_for_hold_gate(&mut self) -> Result<()> {
+        self.purge(PurgeScope::TaskEnd)
+    }
 }
 
 #[cfg(test)]
@@ -481,5 +524,22 @@ mod tests {
         assert_eq!(got.qweight.dtype(), GgmlDType::Q8_0);
         assert!(loaded.dense(HEAD_VIEW).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slot_lease_and_group_audio_hold_gate() {
+        let mut res = Residency::new(Device::Cpu, 2048, ResidencyMode::StrictSwap);
+        let aud_p = Phase::new("gemma4:audio", [Group::Audio]);
+        let handles = res
+            .enter_phase(ModelId::Gemma4, &aud_p, None, |g| Ok(Arc::new(Loaded::empty(g, 218))))
+            .unwrap();
+        let lease = SlotLease::new(GemmaSlot::Audio, Arc::clone(&handles[0]));
+        assert_eq!(lease.get().group, Group::Audio);
+        drop(handles);
+        // Active SlotLease still blocks release
+        assert!(res.release_for_hold_gate().is_err());
+        drop(lease);
+        res.release_for_hold_gate().unwrap();
+        assert_eq!(res.resident_bytes(), 0);
     }
 }

@@ -291,6 +291,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq 0.6.2",
+ "cpufeatures 0.3.1",
+]
+
+[[package]]
 name = "block"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -671,6 +684,15 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "core-foundation"
@@ -2074,6 +2096,7 @@ name = "lv-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "candle-core",
  "candle-nn",
  "candle-rocm",
@@ -2084,6 +2107,7 @@ dependencies = [
  "memmap2",
  "once_cell",
  "premium-discount-cpu-kernels",
+ "premium-discount-distill",
  "premium-discount-eval",
  "premium-discount-nms",
  "premium-discount-quant",
@@ -2940,16 +2964,33 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "half",
  "rayon",
 ]
 
 [[package]]
+name = "premium-discount-distill"
+version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "candle-core",
+ "candle-nn",
+ "half",
+ "premium-discount-cpu-kernels",
+ "premium-discount-quant",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "anyhow",
  "serde",
@@ -2959,7 +3000,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -2967,7 +3008,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "anyhow",
  "premium-discount-cpu-kernels",
@@ -2978,7 +3019,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "anyhow",
  "half",
@@ -2996,7 +3037,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "premium-discount-nms",
  "premium-discount-sds",
@@ -3006,7 +3047,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6#7810fdc8c145fa7b5ca28d32d21f8528dddfb3b6"
+source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
 dependencies = [
  "anyhow",
  "serde",
@@ -4523,7 +4564,7 @@ checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
 dependencies = [
  "aes 0.9.4",
  "bzip2",
- "constant_time_eq",
+ "constant_time_eq 0.4.2",
  "crc32fast",
  "deflate64",
  "flate2",

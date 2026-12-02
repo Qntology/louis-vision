@@ -8,10 +8,10 @@ repository.workspace = true
 
 [features]
 default = []
-cuda = ["candle-core/cuda", "candle-nn/cuda"]
-rocm = ["candle-core/rocm", "candle-nn/rocm", "dep:candle-rocm"]
-vulkan = ["candle-core/vulkan", "candle-nn/vulkan"]
-metal = ["candle-core/metal", "candle-nn/metal"]
+cuda = ["candle-core/cuda", "candle-nn/cuda", "premium-discount-distill/cuda"]
+rocm = ["candle-core/rocm", "candle-nn/rocm", "dep:candle-rocm", "premium-discount-distill/rocm"]
+vulkan = ["candle-core/vulkan", "candle-nn/vulkan", "premium-discount-distill/vulkan"]
+metal = ["candle-core/metal", "candle-nn/metal", "premium-discount-distill/metal"]
 flash-attn = ["candle-nn/flash-attn"]
 turbo-quant = ["candle-nn/turbo-quant"]
 
@@ -26,6 +26,7 @@ memmap2.workspace = true
 rayon.workspace = true
 smallvec.workspace = true
 sha2.workspace = true
+blake3.workspace = true
 zeroize.workspace = true
 safetensors.workspace = true
 image.workspace = true
@@ -42,6 +43,7 @@ premium-discount-eval.workspace = true
 premium-discount-relay.workspace = true
 # 장문 천공의 필수 문단: 부정이 든 절 (짧은 부정 · 긴 부정 "-지 않-" · 금지 · "아니다")
 premium-discount-nms.workspace = true
+premium-discount-distill.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Memory"] }
