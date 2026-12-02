@@ -15,7 +15,8 @@ use candle_nn::{ops, Linear, Module, VarBuilder};
 use zeroize::Zeroize;
 
 use crate::quant::{Lin, TowerQuant};
-use crate::siglip2::tower::{EpochWatch, VisionAbort};
+use crate::watch::{EpochWatch, VisionAbort};
+use premium_discount_distill::heads::{DensePatchHeadOutput, GemmaDensePatchHead};
 
 /// 패치 한 변 (픽셀)
 pub const PATCH_SIZE: usize = 16;
@@ -235,6 +236,67 @@ pub fn preprocess(image: &RgbImage, max_soft_tokens: usize) -> Result<Preprocess
         &owned
     };
 
+    let (ph, pw) = (th / PATCH_SIZE, tw / PATCH_SIZE);
+    let mut pixels = vec![0.0f32; ph * pw * PATCH_DIM];
+    premium_discount_cpu_kernels::patchify_norm_hwc_u8_f32(
+        &img.pixels,
+        tw,
+        th,
+        PATCH_SIZE,
+        1,
+        [0.5; 3],
+        [0.5; 3],
+        &mut pixels,
+    );
+    let mut positions = Vec::with_capacity(ph * pw);
+    for py in 0..ph {
+        for px in 0..pw {
+            positions.push([px as u32, py as u32]);
+        }
+    }
+    Ok(Preprocessed {
+        pixels,
+        positions,
+        grid: (ph, pw),
+    })
+}
+
+/// 16배수 목표 크기 `(높이, 너비)`: 16×16 풀링 전 조밀 패치(`max_patches`) 예산 내에서 비율을 보존한다.
+pub fn target_size_dense(height: usize, width: usize, max_patches: usize) -> Result<(usize, usize)> {
+    if height == 0 || width == 0 || max_patches == 0 {
+        return Err(candle_core::Error::Msg("target_size_dense requires positive dims and max_patches".into()));
+    }
+    let target_px = (max_patches * PATCH_SIZE * PATCH_SIZE) as f64;
+    let factor = (target_px / (height * width) as f64).sqrt();
+    let side = PATCH_SIZE as f64;
+    let mut th = ((factor * height as f64) / side).floor() as usize * PATCH_SIZE;
+    let mut tw = ((factor * width as f64) / side).floor() as usize * PATCH_SIZE;
+    if th == 0 && tw == 0 {
+        return Err(candle_core::Error::Msg(format!(
+            "cannot resize {height}x{width} to a multiple of {PATCH_SIZE}"
+        )));
+    }
+    let max_side = max_patches * PATCH_SIZE;
+    if th == 0 {
+        th = PATCH_SIZE;
+        tw = ((width / height.max(1)) * PATCH_SIZE).clamp(PATCH_SIZE, max_side);
+    } else if tw == 0 {
+        tw = PATCH_SIZE;
+        th = ((height / width.max(1)) * PATCH_SIZE).clamp(PATCH_SIZE, max_side);
+    }
+    Ok((th, tw))
+}
+
+/// 16배수 조밀 전처리 (`preprocess_dense`): 3×3 풀링 없이 `[ph, pw]` 패치 그리드를 직접 생성한다.
+pub fn preprocess_dense(image: &RgbImage, max_patches: usize) -> Result<Preprocessed> {
+    let (th, tw) = target_size_dense(image.height, image.width, max_patches)?;
+    let owned;
+    let img = if (th, tw) == (image.height, image.width) {
+        image
+    } else {
+        owned = resize_bicubic(image, th, tw);
+        &owned
+    };
     let (ph, pw) = (th / PATCH_SIZE, tw / PATCH_SIZE);
     let mut pixels = vec![0.0f32; ph * pw * PATCH_DIM];
     premium_discount_cpu_kernels::patchify_norm_hwc_u8_f32(
@@ -488,6 +550,48 @@ impl VisionTower {
         })
     }
 
+    /// 테스트용 초경량 합성 `VisionTower` (`layers` 층, zero-checkpoint 단위 시험용).
+    pub fn synthetic_for_tests(layers: usize, device: &Device) -> Result<Self> {
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut fill = |rows: usize, cols: usize, scale: f32| -> Result<Tensor> {
+            let v: Vec<f32> = (0..rows * cols)
+                .map(|_| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    (((rng >> 11) as f32 / (1u64 << 53) as f32) - 0.5) * 2.0 * scale
+                })
+                .collect();
+            Tensor::from_vec(v, (rows, cols), device)
+        };
+        let mut blocks = Vec::with_capacity(layers);
+        for _ in 0..layers {
+            blocks.push(Block {
+                input_norm: Tensor::ones((HIDDEN,), candle_core::DType::F32, device)?,
+                post_attn_norm: Tensor::ones((HIDDEN,), candle_core::DType::F32, device)?,
+                pre_ff_norm: Tensor::ones((HIDDEN,), candle_core::DType::F32, device)?,
+                post_ff_norm: Tensor::ones((HIDDEN,), candle_core::DType::F32, device)?,
+                q_proj: Lin::Dense(Linear::new(fill(HIDDEN, HIDDEN, 0.03)?, None)),
+                k_proj: Lin::Dense(Linear::new(fill(HIDDEN, HIDDEN, 0.03)?, None)),
+                v_proj: Lin::Dense(Linear::new(fill(HIDDEN, HIDDEN, 0.03)?, None)),
+                o_proj: Lin::Dense(Linear::new(fill(HIDDEN, HIDDEN, 0.03)?, None)),
+                q_norm: Tensor::ones((HEAD_DIM,), candle_core::DType::F32, device)?,
+                k_norm: Tensor::ones((HEAD_DIM,), candle_core::DType::F32, device)?,
+                gate: Lin::Dense(Linear::new(fill(INTERMEDIATE, HIDDEN, 0.02)?, None)),
+                up: Lin::Dense(Linear::new(fill(INTERMEDIATE, HIDDEN, 0.02)?, None)),
+                down: Lin::Dense(Linear::new(fill(HIDDEN, INTERMEDIATE, 0.02)?, None)),
+            });
+        }
+        Ok(Self {
+            input_proj: Linear::new(fill(HIDDEN, PATCH_DIM, 0.03)?, None),
+            pos_x: fill(POSITION_TABLE, HIDDEN, 0.05)?,
+            pos_y: fill(POSITION_TABLE, HIDDEN, 0.05)?,
+            blocks,
+            embed_proj: Linear::new(fill(SOFT_TOKEN_DIM, HIDDEN, 0.03)?, None),
+            device: device.clone(),
+        })
+    }
+
     /// 양자화된 선형층 (캐시에 쓸 때)
     pub fn quantized_tensors(&self) -> Vec<(String, &QTensor)> {
         let mut out = Vec::new();
@@ -565,20 +669,324 @@ impl VisionTower {
             h = h.broadcast_add(&m)?;
         }
 
-        // 3x3 평균 풀링 (칸마다 1/9), 그다음 sqrt(768) 배율 — dense sparse-zeros matmul 대신 exact reshape+mean
-        let (ph, pw) = prep.grid;
-        let (oh, ow) = (ph / POOLING_KERNEL, pw / POOLING_KERNEL);
-        let cells = oh * ow;
-        let pooled = h
-            .reshape((oh, POOLING_KERNEL, ow, POOLING_KERNEL, HIDDEN))?
-            .mean(3)?
-            .mean(1)?
-            .reshape((cells, HIDDEN))?
-            .affine((HIDDEN as f64).sqrt(), 0.0)?;
+        let pooled = Self::pool_3x3_tokens(&h, prep.grid)?;
         let normed = rms_norm(&pooled, None)?;
         self.embed_proj.forward(&normed)
     }
 
+    fn pool_3x3_tokens(h: &Tensor, grid: (usize, usize)) -> Result<Tensor> {
+        let (ph, pw) = grid;
+        let (oh, ow) = (ph / POOLING_KERNEL, pw / POOLING_KERNEL);
+        let cells = oh * ow;
+        h.reshape((oh, POOLING_KERNEL, ow, POOLING_KERNEL, HIDDEN))?
+            .mean(3)?
+            .mean(1)?
+            .reshape((cells, HIDDEN))?
+            .affine((HIDDEN as f64).sqrt(), 0.0)
+    }
+
+    /// 16층 ViT `blocks[last]` 직후(3×3 풀링 직전) `h_tap [N, 768]`을 탭핑한다.
+    /// `watch`가 주어지면 블록 경계마다 `EpochWatch`를 검사해 세대 불일치 시 `VisionAbort::PrivacyLocked`로 중단한다.
+    pub fn forward_dense_tap(
+        &self,
+        prep: &Preprocessed,
+        include_soft_tokens: bool,
+        watch: Option<&EpochWatch<'_>>,
+    ) -> anyhow::Result<DenseTapOutput> {
+        let dev = &self.device;
+        let n = prep.positions.len();
+        let xs: Vec<u32> = prep.positions.iter().map(|p| p[0]).collect();
+        let ys: Vec<u32> = prep.positions.iter().map(|p| p[1]).collect();
+        let x_emb = self.pos_x.index_select(&Tensor::from_vec(xs, n, dev)?, 0)?;
+        let y_emb = self.pos_y.index_select(&Tensor::from_vec(ys, n, dev)?, 0)?;
+        let (cos, sin) = rope_tables(&prep.positions, dev)?;
+
+        let patches = Tensor::from_vec(prep.pixels.clone(), (n, PATCH_DIM), dev)?;
+        let mut h = self
+            .input_proj
+            .forward(&patches)?
+            .broadcast_add(&x_emb)?
+            .broadcast_add(&y_emb)?;
+
+        let fused_decoder = !dev.is_cpu()
+            && crate::device::accel_op_ok(dev, crate::device::AccelOp::DecoderOps);
+        for block in &self.blocks {
+            if let Some(w) = watch {
+                w.check().map_err(anyhow::Error::new)?;
+            }
+            let x = rms_norm(&h, Some(&block.input_norm))?;
+            let a = block.attention(&x, &cos, &sin)?;
+            let a = rms_norm(&a, Some(&block.post_attn_norm))?;
+            let x = if fused_decoder {
+                match candle_core::decoder_ops::residual_rmsnorm_inplace(
+                    h.clone(),
+                    Some(&a),
+                    &block.pre_ff_norm,
+                    RMS_EPS as f32,
+                    false,
+                ) {
+                    Ok((res, normed)) => {
+                        h = res;
+                        normed
+                    }
+                    Err(_) => {
+                        h = h.broadcast_add(&a)?;
+                        rms_norm(&h, Some(&block.pre_ff_norm))?
+                    }
+                }
+            } else {
+                h = h.broadcast_add(&a)?;
+                rms_norm(&h, Some(&block.pre_ff_norm))?
+            };
+
+            let g = block.gate.forward(&x)?.gelu()?;
+            let u = block.up.forward(&x)?;
+            let m = block.down.forward(&g.broadcast_mul(&u)?)?;
+            let m = rms_norm(&m, Some(&block.post_ff_norm))?;
+            h = h.broadcast_add(&m)?;
+        }
+
+        let soft_tokens = if include_soft_tokens {
+            let (ph, pw) = prep.grid;
+            if ph >= POOLING_KERNEL && pw >= POOLING_KERNEL && ph.is_multiple_of(POOLING_KERNEL) && pw.is_multiple_of(POOLING_KERNEL) {
+                let pooled = Self::pool_3x3_tokens(&h, prep.grid)?;
+                let normed = rms_norm(&pooled, None)?;
+                Some(self.embed_proj.forward(&normed)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(DenseTapOutput {
+            h_tap: h,
+            grid: prep.grid,
+            positions: prep.positions.clone(),
+            cells: (0..n).collect(),
+            soft_tokens,
+        })
+    }
+
+    /// 16×16 패치 단위 희소 KV 패스 (`DenseSparsePass`).
+    pub fn forward_dense_sparse(
+        &self,
+        prep: &Preprocessed,
+        cells: &[usize],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> anyhow::Result<DenseSparsePass> {
+        self.run_dense_sparse_internal(prep, None, cells, watch)
+    }
+
+    /// 1차 `DenseSparsePass`의 층별 KV를 문맥으로 추가 패치 셀(`new_cells`)을 1-way 확장한다.
+    pub fn extend_dense_sparse(
+        &self,
+        prep: &Preprocessed,
+        first: &DenseSparsePass,
+        new_cells: &[usize],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> anyhow::Result<DenseSparsePass> {
+        self.run_dense_sparse_internal(prep, Some(first), new_cells, watch)
+    }
+
+    fn run_dense_sparse_internal(
+        &self,
+        prep: &Preprocessed,
+        ctx: Option<&DenseSparsePass>,
+        cells: &[usize],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> anyhow::Result<DenseSparsePass> {
+        let (ph, pw) = prep.grid;
+        let total = ph * pw;
+        if cells.is_empty() {
+            anyhow::bail!("forward_dense_sparse requires at least one patch cell");
+        }
+        let mut selected_pixels = Vec::with_capacity(cells.len() * PATCH_DIM);
+        let mut selected_positions = Vec::with_capacity(cells.len());
+        for &c in cells {
+            if c >= total {
+                anyhow::bail!("patch cell {c} out of range for {ph}x{pw} grid");
+            }
+            let off = c * PATCH_DIM;
+            selected_pixels.extend_from_slice(&prep.pixels[off..off + PATCH_DIM]);
+            selected_positions.push(prep.positions[c]);
+        }
+
+        let dev = &self.device;
+        let n = selected_positions.len();
+        let xs: Vec<u32> = selected_positions.iter().map(|p| p[0]).collect();
+        let ys: Vec<u32> = selected_positions.iter().map(|p| p[1]).collect();
+        let x_emb = self.pos_x.index_select(&Tensor::from_vec(xs, n, dev)?, 0)?;
+        let y_emb = self.pos_y.index_select(&Tensor::from_vec(ys, n, dev)?, 0)?;
+        let (cos, sin) = rope_tables(&selected_positions, dev)?;
+
+        let patches = Tensor::from_vec(selected_pixels, (n, PATCH_DIM), dev)?;
+        let mut h = self
+            .input_proj
+            .forward(&patches)?
+            .broadcast_add(&x_emb)?
+            .broadcast_add(&y_emb)?;
+
+        let mut kv_out = Vec::with_capacity(self.blocks.len());
+        for (l_idx, block) in self.blocks.iter().enumerate() {
+            if let Some(w) = watch {
+                w.check().map_err(anyhow::Error::new)?;
+            }
+            let x = rms_norm(&h, Some(&block.input_norm))?;
+            let ctx_l = ctx.and_then(|c| c.kv.get(l_idx));
+            let (a, layer_kv) = block.attention_kv(&x, &cos, &sin, ctx_l)?;
+            kv_out.push(layer_kv);
+            let a = rms_norm(&a, Some(&block.post_attn_norm))?;
+            h = h.broadcast_add(&a)?;
+            let x = rms_norm(&h, Some(&block.pre_ff_norm))?;
+            let g = block.gate.forward(&x)?.gelu()?;
+            let u = block.up.forward(&x)?;
+            let m = block.down.forward(&g.broadcast_mul(&u)?)?;
+            let m = rms_norm(&m, Some(&block.post_ff_norm))?;
+            h = h.broadcast_add(&m)?;
+        }
+
+        let mut guard = PassGuard::new(cells.to_vec());
+        guard.mark_ready();
+        Ok(DenseSparsePass {
+            cells: cells.to_vec(),
+            grid: (ph, pw),
+            h_tap: h,
+            kv: kv_out,
+            guard,
+        })
+    }
+
+    /// Vision Fast-Path (Slot V 단독 실행): 16×16 조밀 패치 격자 + Option B 전역 풀링 벡터를 산출한다.
+    pub fn encode_dense_grid(
+        &self,
+        image: &RgbImage,
+        max_patches: usize,
+        head: &GemmaDensePatchHead,
+        watch: Option<&EpochWatch<'_>>,
+    ) -> anyhow::Result<GemmaDenseGrid> {
+        let prep = preprocess_dense(image, max_patches)?;
+        let tap = self.forward_dense_tap(&prep, false, watch)?;
+        let DensePatchHeadOutput {
+            patch_embeds,
+            probe_weights,
+            pooled_768,
+            watchdog_triggered,
+        } = head.forward_masked(&tap.h_tap, tap.grid, &[])?;
+        Ok(GemmaDenseGrid {
+            grid: tap.grid,
+            open_cells: tap.cells,
+            patch_embeds,
+            probe_weights,
+            pooled_768,
+            watchdog_triggered,
+        })
+    }
+
+    /// 희소 천공 `DenseSparsePass` 결과를 조밀 헤드(`Masked Partial DWConv3x3`)로 투영한다.
+    pub fn encode_dense_grid_sparse(
+        &self,
+        pass: &DenseSparsePass,
+        head: &GemmaDensePatchHead,
+    ) -> anyhow::Result<GemmaDenseGrid> {
+        let (ph, pw) = pass.grid;
+        let total = ph * pw;
+        let hidden = pass.h_tap.dim(1)?;
+        let mut full_h = vec![0.0f32; total * hidden];
+        let sparse_h = pass
+            .h_tap
+            .to_device(&Device::Cpu)?
+            .contiguous()?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        for (i, &cell) in pass.cells.iter().enumerate() {
+            full_h[cell * hidden..(cell + 1) * hidden]
+                .copy_from_slice(&sparse_h[i * hidden..(i + 1) * hidden]);
+        }
+        let full_t = Tensor::from_vec(full_h, (total, hidden), pass.h_tap.device())?;
+        let DensePatchHeadOutput {
+            patch_embeds,
+            probe_weights,
+            pooled_768,
+            watchdog_triggered,
+        } = head.forward_masked(&full_t, pass.grid, &pass.cells)?;
+        Ok(GemmaDenseGrid {
+            grid: pass.grid,
+            open_cells: pass.cells.clone(),
+            patch_embeds,
+            probe_weights,
+            pooled_768,
+            watchdog_triggered,
+        })
+    }
+}
+
+/// 16층 ViT `blocks[last]` 직후(3×3 풀링 직전) 탭 출력.
+pub struct DenseTapOutput {
+    pub h_tap: Tensor,
+    pub grid: (usize, usize),
+    pub positions: Vec<[u32; 2]>,
+    pub cells: Vec<usize>,
+    pub soft_tokens: Option<Tensor>,
+}
+
+/// 16×16 패치 단위 희소 패스 결과 (`cells`, `h_tap [k, 768]`, 층별 KV).
+pub struct DenseSparsePass {
+    pub cells: Vec<usize>,
+    pub grid: (usize, usize),
+    pub h_tap: Tensor,
+    pub kv: Vec<(Tensor, Tensor)>,
+    pub guard: PassGuard,
+}
+
+impl DenseSparsePass {
+    /// 민감 화면 전환 시 즉시 KV 및 스크래치를 비운다 (`PS-07`).
+    pub fn purge(&mut self) {
+        self.kv.clear();
+        self.cells.clear();
+        self.guard.clear_now();
+    }
+
+    /// 열린 패치 이진 마스크 `[ph * pw]` (`1` = open, `0` = closed).
+    pub fn open_mask(&self) -> Vec<u8> {
+        let mut mask = vec![0u8; self.grid.0 * self.grid.1];
+        for &c in &self.cells {
+            if c < mask.len() {
+                mask[c] = 1;
+            }
+        }
+        mask
+    }
+}
+
+/// 16×16 조밀 패치 격자 + Option B 전역 풀링 출력 (`Zeroize` on drop).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GemmaDenseGrid {
+    pub grid: (usize, usize),
+    pub open_cells: Vec<usize>,
+    pub patch_embeds: Vec<f32>,
+    pub probe_weights: Vec<f32>,
+    pub pooled_768: Vec<f32>,
+    pub watchdog_triggered: bool,
+}
+
+impl GemmaDenseGrid {
+    pub fn wipe(&mut self) {
+        self.patch_embeds.zeroize();
+        self.probe_weights.zeroize();
+        self.pooled_768.zeroize();
+        self.open_cells.clear();
+        self.grid = (0, 0);
+    }
+}
+
+impl Drop for GemmaDenseGrid {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl VisionTower {
     /// 3x3 슈퍼셀 단위의 희소 패스 (`LocalPerforated`).
     /// `supercells`는 `(oh, ow) = (ph/3, pw/3)` 격자 위의 셀 인덱스이며, 각 슈퍼셀은
     /// 정확히 9개의 16x16 패치를 2D `(x, y)` 위치/RoPE 그대로 통과시켜 3x3 평균 풀링으로 512d 소프트 토큰을 만든다.
@@ -1197,6 +1605,47 @@ mod tests {
         assert_eq!(vecs[0].len(), 768);
         assert!((vecs[0][0] - 1.0).abs() < 1e-5);
         assert!((vecs[1][1] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn dense_tap_sparse_epoch_watch_and_dense_grid_zeroize() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let img = formula(64, 48);
+        let prep = preprocess_dense(&img, 12).unwrap();
+        assert_eq!(prep.grid.0 % 1, 0);
+        assert_eq!(prep.positions.len(), prep.grid.0 * prep.grid.1);
+
+        let tower = VisionTower::synthetic_for_tests(2, &Device::Cpu).unwrap();
+        let epoch = AtomicU64::new(7);
+        let watch_ok = EpochWatch::capture(&epoch);
+        let tap = tower.forward_dense_tap(&prep, false, Some(&watch_ok)).unwrap();
+        assert_eq!(tap.h_tap.dims(), &[prep.positions.len(), HIDDEN]);
+
+        // Epoch mismatch aborts immediately with VisionAbort::PrivacyLocked
+        epoch.store(8, Ordering::Release);
+        let err = tower.forward_dense_tap(&prep, false, Some(&watch_ok)).err().unwrap();
+        assert_eq!(VisionAbort::of(&err), Some(VisionAbort::PrivacyLocked));
+
+        // Sparse dense pass + extension + GemmaDensePatchHead + zeroize
+        let watch2 = EpochWatch::capture(&epoch);
+        let first = tower.forward_dense_sparse(&prep, &[0, 2, 4], Some(&watch2)).unwrap();
+        assert_eq!(first.h_tap.dim(0).unwrap(), 3);
+        let ext = tower.extend_dense_sparse(&prep, &first, &[1], Some(&watch2)).unwrap();
+        assert_eq!(ext.h_tap.dim(0).unwrap(), 1);
+
+        let head = GemmaDensePatchHead::synthetic_for_tests(
+            premium_discount_distill::heads::DensePatchHeadConfig::default(),
+            42,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let mut grid = tower.encode_dense_grid(&img, 12, &head, Some(&watch2)).unwrap();
+        assert_eq!(grid.pooled_768.len(), 768);
+        assert_eq!(grid.patch_embeds.len(), grid.open_cells.len() * 768);
+        assert!(!grid.watchdog_triggered);
+        grid.wipe();
+        assert!(grid.pooled_768.iter().all(|&v| v == 0.0));
+        assert!(grid.patch_embeds.iter().all(|&v| v == 0.0));
     }
 }
 

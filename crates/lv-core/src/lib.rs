@@ -11,3 +11,4 @@ pub mod residency;
 pub mod siglip2;
 pub mod vlm;
 pub mod vocab_trim;
+pub mod watch;
