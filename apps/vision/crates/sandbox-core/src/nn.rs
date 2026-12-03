@@ -664,6 +664,20 @@ pub fn library(body: &Body) -> Vec<ScenarioSpec> {
         .collect()
 }
 
+/// Resolve all live-executable scenarios in `defs()` (`S1..S4, S6, T1..T3, Y1, L1..L2, G1..G2, E1..E2, M1`).
+/// Excludes `Reserved`, `Aggregate`, `RecordOnly`, and offline-only scenarios (`C1..C3`).
+pub fn live_scenarios(body: &Body) -> Vec<ScenarioSpec> {
+    defs()
+        .iter()
+        .filter(|d| {
+            d.live
+                && !d.phases.is_empty()
+                && !matches!(d.kind, ScenarioKind::Reserved | ScenarioKind::Aggregate | ScenarioKind::RecordOnly)
+        })
+        .map(|d| resolve(d, body))
+        .collect()
+}
+
 /// Resolve all executable definitions (core + extended phase/sequence/crew/record_only) for `body`.
 pub fn all_scenarios(body: &Body) -> Vec<ScenarioSpec> {
     defs()
@@ -890,6 +904,161 @@ pub fn composite_reference(source: Source, target: Segment, axis: &str, accel: f
         (Source::ArmLift, Segment::Belly, "slope_moment_ratio") => Some((1.068, 0.05, "경사 들기 L5/S1 모멘트 +6.8% (Mirka & Shin 2004) — 허용폭 선택")),
         _ => None,
     }
+}
+
+/// Directional polarity for scoring physical axes so defensive/safer controllers are not penalized by symmetric similarity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AxisPolarity {
+    LowerIsBetter,
+    HigherIsBetter,
+    TwoSided,
+}
+
+/// Classifies an N:N metric axis into its one-sided safety polarity or two-sided likeness default.
+pub fn axis_polarity(axis: &str) -> AxisPolarity {
+    match axis {
+        "lean_deg"
+        | "cop_shift_frac"
+        | "com_shift_frac"
+        | "slip_ratio"
+        | "peak_ratio"
+        | "tip_risk"
+        | "zmp_err_m"
+        | "head_acc_g"
+        | "impact_az_mps2"
+        | "preload_mass_err_frac"
+        | "gmo_detect_ms"
+        | "rcof_over_acof"
+        | "pelvis_lat_acc"
+        | "ff_dip_ratio" => AxisPolarity::LowerIsBetter,
+        "static_margin_m"
+        | "split_ap_span_m"
+        | "clearance_m"
+        | "grip_margin"
+        | "endurance_s"
+        | "valid_ratio"
+        | "step_clearance_m" => AxisPolarity::HigherIsBetter,
+        _ => AxisPolarity::TwoSided,
+    }
+}
+
+/// Scores a single cell with explicit directional safety polarity (`Rule::NoWorse` / `Rule::AtLeast` / `Rule::Like`).
+pub fn scored_with_polarity(c: &mut Cell, pol: AxisPolarity) {
+    if let (Some(reference), Some(tolerance)) = (c.reference, c.tolerance) {
+        let rule = match pol {
+            AxisPolarity::LowerIsBetter => crate::bench::Rule::NoWorse { reference, tolerance },
+            AxisPolarity::HigherIsBetter => crate::bench::Rule::AtLeast { reference, tolerance },
+            AxisPolarity::TwoSided => crate::bench::Rule::Like { reference, tolerance },
+        };
+        let v = crate::bench::judge(Some(c.value), rule);
+        c.z = v.z;
+        c.score = v.score;
+    }
+}
+
+/// Canonical 8 morphology profiles covered by `vision_sim_nn_v2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct CanonicalForm {
+    pub id: &'static str,
+    pub plan: &'static str,
+    pub base: BaseKind,
+    pub fingers: FingerCount,
+    pub is_rider: bool,
+}
+
+impl CanonicalForm {
+    pub const ALL_8: [CanonicalForm; 8] = [
+        CanonicalForm { id: "humanfoot_5f", plan: "mid", base: BaseKind::HumanFoot, fingers: FingerCount::Five, is_rider: false },
+        CanonicalForm { id: "wheel_5f", plan: "mid", base: BaseKind::Wheel, fingers: FingerCount::Five, is_rider: false },
+        CanonicalForm { id: "wheel_2f_gripper", plan: "mid", base: BaseKind::Wheel, fingers: FingerCount::Two, is_rider: false },
+        CanonicalForm { id: "wheel_forklift", plan: "wheel_lift", base: BaseKind::Wheel, fingers: FingerCount::Five, is_rider: false },
+        CanonicalForm { id: "track_5f", plan: "mid", base: BaseKind::Track, fingers: FingerCount::Five, is_rider: false },
+        CanonicalForm { id: "mecanum_3f", plan: "mid", base: BaseKind::Mecanum, fingers: FingerCount::Three, is_rider: false },
+        CanonicalForm { id: "compact_humanoid", plan: "budget", base: BaseKind::HumanFoot, fingers: FingerCount::Four, is_rider: false },
+        CanonicalForm { id: "rider_humanfoot", plan: "mid", base: BaseKind::HumanFoot, fingers: FingerCount::Five, is_rider: true },
+    ];
+
+    pub fn to_body(&self) -> Body {
+        let plan = BodyPlan::named(self.plan).unwrap_or_default();
+        Body::new(&plan, self.base, self.fingers)
+    }
+
+    pub fn from_body(body: &Body, is_rider: bool) -> Self {
+        if is_rider {
+            return Self::ALL_8[7];
+        }
+        Self::ALL_8
+            .iter()
+            .copied()
+            .find(|f| !f.is_rider && f.base == body.base && f.fingers == body.fingers && f.plan == body.plan.id())
+            .or_else(|| Self::ALL_8.iter().copied().find(|f| !f.is_rider && f.base == body.base && f.plan == body.plan.id()))
+            .or_else(|| Self::ALL_8.iter().copied().find(|f| !f.is_rider && f.base == body.base))
+            .unwrap_or(Self::ALL_8[0])
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct VisionV2FormDef {
+    pub id: String,
+    pub plan: String,
+    pub base: String,
+    pub fingers: u8,
+    pub legged: bool,
+    pub has_arms: bool,
+    pub label_ko: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct VisionV2ScenarioDef {
+    pub id: String,
+    pub name_ko: String,
+    #[serde(default)]
+    pub legacy_ids: Vec<String>,
+    #[serde(default)]
+    pub stress_axes: Vec<String>,
+    #[serde(default)]
+    pub forms: Vec<String>,
+    #[serde(default)]
+    pub valid_phase_dag: Vec<String>,
+    #[serde(default)]
+    pub polarity_axes: BTreeMap<String, AxisPolarity>,
+    #[serde(default)]
+    pub hard_gates: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct VisionV2Catalog {
+    pub schema_version: String,
+    pub diag_seed: u64,
+    pub holdout_seed_key: String,
+    pub holdout_prefix: String,
+    pub holdout_count: usize,
+    pub canonical_forms: Vec<VisionV2FormDef>,
+    pub stress_axes: Vec<serde_json::Value>,
+    pub probe_split_defaults: serde_json::Value,
+    pub scenarios: Vec<VisionV2ScenarioDef>,
+}
+
+const VISION_NN_V2_RAW: &str = include_str!("../../../data/vision_sim_nn_scenarios.json");
+static VISION_V2_CATALOG: OnceLock<VisionV2Catalog> = OnceLock::new();
+static VISION_V2_REV: OnceLock<String> = OnceLock::new();
+
+pub fn vision_v2_catalog() -> &'static VisionV2Catalog {
+    VISION_V2_CATALOG.get_or_init(|| serde_json::from_str(VISION_NN_V2_RAW).expect("valid data/vision_sim_nn_scenarios.json"))
+}
+
+pub fn vision_nn_defs_rev() -> &'static str {
+    VISION_V2_REV
+        .get_or_init(|| {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in VISION_NN_V2_RAW.as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            format!("{:08x}", (h ^ (h >> 32)) as u32)
+        })
+        .as_str()
 }
 
 fn scored(c: &mut Cell) {
@@ -2142,5 +2311,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn v2_polarity_live_scenarios_and_catalog_hold_invariants() {
+        // Safer defensive controller values must receive score 100.0 (zero penalty) under one-sided polarity.
+        let mut lean = Cell { source: Source::Slope, target: Segment::Belly, axis: "lean_deg".into(), value: 0.0, reference: Some(4.5), tolerance: Some(1.5), cite: None, z: None, score: None, dynamic: false, ref_state: RefState::Human, ref_note: None };
+        scored_with_polarity(&mut lean, axis_polarity("lean_deg"));
+        assert_eq!((lean.z, lean.score), (Some(0.0), Some(100.0)));
+
+        let mut cop = Cell { source: Source::FootLift, target: Segment::Foot, axis: "cop_shift_frac".into(), value: 0.04, reference: Some(0.18), tolerance: Some(0.06), cite: None, z: None, score: None, dynamic: false, ref_state: RefState::Human, ref_note: None };
+        scored_with_polarity(&mut cop, axis_polarity("cop_shift_frac"));
+        assert_eq!((cop.z, cop.score), (Some(0.0), Some(100.0)));
+
+        let mut ap = Cell { source: Source::StepUp, target: Segment::Foot, axis: "split_ap_span_m".into(), value: 0.72, reference: Some(0.55), tolerance: Some(0.08), cite: None, z: None, score: None, dynamic: false, ref_state: RefState::Human, ref_note: None };
+        scored_with_polarity(&mut ap, axis_polarity("split_ap_span_m"));
+        assert_eq!((ap.z, ap.score), (Some(0.0), Some(100.0)));
+
+        // live_scenarios opens core + live extended scenarios (`d.live == true`, 15 scenarios; S3/S5/S5-A/S7/C1..C3 excluded).
+        let body = Body::new(&BodyPlan::default(), BaseKind::HumanFoot, FingerCount::Five);
+        let live = live_scenarios(&body);
+        assert_eq!(live.len(), 15, "expected 15 live scenarios (d.live == true), got {}", live.len());
+        for expected in ["S1", "S2", "S4", "S6", "T1", "T2", "T3", "Y1", "L1", "L2", "G1", "G2", "E1", "E2", "M1"] {
+            assert!(live.iter().any(|s| s.id == expected), "live_scenarios missing {expected}");
+        }
+        for excluded in ["S3", "S5", "S5-A", "S7", "C1", "C2", "C3"] {
+            assert!(!live.iter().any(|s| s.id == excluded), "live_scenarios must exclude {excluded}");
+        }
+
+        // V2 catalog covers all 22 legacy IDs across 12 scenarios and 8 canonical forms.
+        let cat = vision_v2_catalog();
+        assert_eq!(cat.schema_version, "vision_sim_nn_v2");
+        assert_eq!(cat.scenarios.len(), 12);
+        assert_eq!(cat.canonical_forms.len(), CanonicalForm::ALL_8.len());
+        assert_eq!(vision_nn_defs_rev().len(), 8);
+        let mut covered = std::collections::BTreeSet::new();
+        for sc in &cat.scenarios {
+            for lid in &sc.legacy_ids {
+                covered.insert(lid.as_str());
+            }
+        }
+        for def in defs() {
+            assert!(covered.contains(def.id.as_str()), "v2 catalog missing legacy id {}", def.id);
+        }
+        assert!(crate::bench::holdout_seed(&cat.holdout_seed_key) != crate::bench::holdout_seed("NN"));
     }
 }

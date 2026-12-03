@@ -201,6 +201,7 @@ impl World {
             hand: &self.hand,
             material: material_of(d.kind),
             mass_kg: d.mass_kg(),
+            felt_mass_kg: None,
             size_m: size,
             ground,
             two_arms,

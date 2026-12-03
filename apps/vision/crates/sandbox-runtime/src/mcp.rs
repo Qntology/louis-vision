@@ -359,7 +359,12 @@ pub fn tools() -> Value {
         {"name": "cue_timeline_synth", "description": "Z_bg 30프레임 잠금, 3중 안전 인터록 Halt, Blackout 1프레임 암전 및 오디오 Vamp/Halt 싱크 검증.", "inputSchema": {"type": "object", "properties": {"bg_frames": {"type": "integer"}, "obb_intrusion": {"type": "boolean"}, "blackout": {"type": "boolean"}, "audio_event": {"type": "string"}}}},
         {"name": "char_prompt", "description": "한국어/영어 프롬프트로 키스 해링·젤리 무대 아바타의 BPM 모티프·헤드 프롭·월렛 시드를 생성하고 Rule 6(순도 >= 99.5%, 0px 틈) 감사를 검증합니다.", "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}, "text": {"type": "string"}, "actor_id": {"type": "string"}, "wallet": {"type": "string"}, "bpm": {"type": "number"}, "motif": {"type": "string"}, "head_prop": {"type": "string"}}}},
         {"name": "stage_cad_prompt", "description": "프롬프트 기반 헤드리스 SolidCraft 무대 소품·리깅(무빙헤드·커브드 LED·분할 LED·런웨이·물류 랙) URDF 조립 및 Hazard OBB 자동 생성.", "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}, "text": {"type": "string"}, "name": {"type": "string"}, "moving_heads": {"type": "integer"}, "curved_led": {"type": "boolean"}, "split_led": {"type": "boolean"}, "runway": {"type": "boolean"}, "rack": {"type": "boolean"}}}},
-        {"name": "stage_slice_program", "description": "10초 단위 슬라이스(slice_unit_s)에 카메라·DMX 6계층·관절 별칭 정규화 및 Universe 64 파이로 격리를 프로그래밍합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "slice_unit_s": {"type": "number"}, "adopted_cam_id": {"type": "string"}, "joints": {"type": "object"}, "dmx_dimmer_u16": {"type": "integer"}, "pyro_universe": {"type": "integer"}, "pyro_non_dimmable": {"type": "boolean"}, "pyro_armed": {"type": "boolean"}, "blackout": {"type": "boolean"}, "laser_in_frustum": {"type": "boolean"}, "inherit_from_prev": {"type": "boolean"}}}},
+        {"name": "stage_slice_program", "description": "10초 단위 슬라이스(slice_unit_s)에 카메라·DMX 6계층·관절 별칭 정규화 및 Universe 64 파이로 격리를 프로그래밍합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "slice_unit_s": {"type": "number"}, "adopted_cam_id": {"type": "string"}, "joints": {"type": "object"}, "dmx_dimmer_u16": {"type": "integer"}, "pyro_universe": {"type": "integer"}, "pyro_non_dimmable": {"type": "boolean"}, "pyro_armed": {"type": "boolean"}, "blackout": {"type": "boolean"}, "laser_in_frustum": {"type": "boolean"}, "inherit_from_prev": {"type": "boolean"}, "freeze": {"type": "boolean"}, "sneak_s": {"type": "number"}, "clear_stage": {"type": "integer"}, "group_master_mode": {"type": "string"}}}},
+        {"name": "stage_mask_apply", "description": "전경/배경 포인트 기반 슬라이스 마스크 정제 및 프레임 전파를 수행합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "points": {"type": "array"}}}},
+        {"name": "stage_render_step", "description": "채택된 카메라(adopted_cam_id) 단독 Cycles 패스 스텝을 진행합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "adopted_cam_id": {"type": "string"}, "completed_passes": {"type": "integer"}, "samples_per_pass": {"type": "integer"}, "target_samples": {"type": "integer"}}}},
+        {"name": "stage_render_abort", "description": "진행 중인 채택 카메라 베이크를 <=16.6ms 내에 즉시 중단합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "adopted_cam_id": {"type": "string"}}}},
+        {"name": "stage_dmx_state", "description": "XR Stage 6계층 DMX IPCB 우선순위 승자, Group Master 4모드, MIB, Freeze/Sneak/Clear 및 Universe 64 격리 상태를 조회·갱신합니다.", "inputSchema": {"type": "object", "properties": {"scenario": {"type": "string"}, "freeze": {"type": "boolean"}, "sneak_s": {"type": "number"}, "clear_stage": {"type": "integer"}, "group_master_mode": {"type": "string"}, "palette_slot": {"type": "integer"}, "blackout": {"type": "boolean"}, "interlock_halt": {"type": "boolean"}}}},
+        {"name": "stage_scenario_switch", "description": "XR Stage 6종 시나리오(S1..S6) 프리셋으로 DMX·BPM·9슬롯 Dual-Space 팔레트를 무리로드 전환합니다.", "inputSchema": {"type": "object", "properties": {"scenario": {"type": "string"}}}},
     ])
 }
 
@@ -818,6 +823,21 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             }
             let t_start_s = slice_idx as f64 * slice_unit_s;
             let t_end_s = t_start_s + slice_unit_s;
+            let freeze = args.get("freeze").and_then(Value::as_bool).unwrap_or(false);
+            let sneak_s = args.get("sneak_s").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 30.0);
+            let group_master_mode = args
+                .get("group_master_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("scaling");
+            let dimmer_winner = if blackout {
+                "L2Blackout"
+            } else if freeze {
+                "L4Inspector"
+            } else {
+                "L6CueSlice"
+            };
+            let laser_winner = if blackout || laser_in_frustum { "L3LaserBam" } else { "L6CueSlice" };
+            let mib_state = if dmx_dimmer_u16 == 0 { "Prepositioned" } else { "BlockedByActiveDimmer" };
             let summary_ko = format!(
                 "슬라이스 #{slice_idx} ({t_start_s:.0}~{t_end_s:.0}s) · 캠 {adopted_cam_id} · DMX {dmx_dimmer_u16}/65535 · 관절 {}개",
                 normalized_joints.len()
@@ -837,6 +857,16 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 "laser_bam_pct": laser_bam_pct,
                 "blackout": blackout,
                 "inherit_from_prev": inherit_from_prev,
+                "freeze": freeze,
+                "sneak_s": sneak_s,
+                "group_master_mode": group_master_mode,
+                "mib_state": mib_state,
+                "dmx_attr_winners": {
+                    "dimmer": dimmer_winner,
+                    "pan_tilt": if freeze { "L4Inspector" } else { "L5PhaserRoboSpot" },
+                    "color": if blackout { "L2Blackout" } else { "L6CueSlice" },
+                    "laser_bam": laser_winner
+                },
                 "summary_ko": summary_ko
             })))
         }
@@ -963,6 +993,74 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 "adopted_cam_id": adopted_cam_id,
                 "abort_latency_us": abort_latency_us,
                 "within_frame_budget": abort_latency_us <= 16_666
+            })))
+        }
+        "stage_scenario_switch" | "stage_dmx_state" => {
+            let scn = args
+                .get("scenario")
+                .and_then(Value::as_str)
+                .unwrap_or("S1")
+                .trim()
+                .to_ascii_uppercase();
+            let presets = [
+                ("S1", "concert_opening", "S1 콘서트 오프닝", 120.0, 55_705u64, [255, 206, 108], false, 2),
+                ("S2", "club_laser", "S2 클럽 레이저", 128.0, 58_982u64, [110, 242, 255], true, 4),
+                ("S3", "broadcast_key", "S3 방송 키라이트", 96.0, 51_117u64, [214, 232, 255], false, 3),
+                ("S4", "idol_dance", "S4 아이돌 댄스", 132.0, 60_292u64, [255, 138, 238], true, 5),
+                ("S5", "drama_soft", "S5 드라마 소프트", 74.0, 31_456u64, [202, 168, 255], false, 8),
+                ("S6", "finale_full", "S6 피날레 풀", 136.0, 65_535u64, [255, 224, 118], true, 9),
+            ];
+            let picked = presets.iter().find(|p| p.0 == scn).unwrap_or(&presets[0]);
+            let freeze = args.get("freeze").and_then(Value::as_bool).unwrap_or(false);
+            let blackout = args.get("blackout").and_then(Value::as_bool).unwrap_or(false);
+            let interlock_halt = args.get("interlock_halt").and_then(Value::as_bool).unwrap_or(false);
+            let clear_stage = args.get("clear_stage").and_then(Value::as_u64).unwrap_or(0).min(3);
+            let sneak_s = args.get("sneak_s").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 30.0);
+            let gm_mode = args.get("group_master_mode").and_then(Value::as_str).unwrap_or("scaling");
+            let valid_gm = matches!(gm_mode, "scaling" | "exclusive" | "additive" | "inhibit");
+            if !valid_gm {
+                return Some(Err(format!("invalid group_master_mode '{gm_mode}'")));
+            }
+            let slot = args.get("palette_slot").and_then(Value::as_u64).unwrap_or(picked.7 as u64).clamp(1, 9);
+            let eff_dimmer = if blackout { 0 } else { picked.4 };
+            let winner_top = if interlock_halt {
+                "L1SafetyPark"
+            } else if blackout {
+                "L2Blackout"
+            } else if picked.6 {
+                "L3LaserBam"
+            } else if freeze {
+                "L4Inspector"
+            } else {
+                "L6CueSlice"
+            };
+            Some(Ok(json!({
+                "ok": true,
+                "scenario": picked.0,
+                "slug": picked.1,
+                "label_ko": picked.2,
+                "bpm": picked.3,
+                "dimmer_16bit": eff_dimmer,
+                "key_rgb": if blackout { [0, 0, 0] } else { picked.5 },
+                "laser_armed": picked.6 && !blackout && !interlock_halt,
+                "palette_slot": slot,
+                "freeze": freeze,
+                "sneak_s": sneak_s,
+                "clear_stage": clear_stage,
+                "group_master_mode": gm_mode,
+                "blackout": blackout,
+                "interlock_halt": interlock_halt,
+                "pyro_universe": 64,
+                "pyro_non_dimmable": true,
+                "active_universes": [1, 2],
+                "dmx_attr_winners": {
+                    "dimmer": if blackout { "L2Blackout" } else if freeze { "L4Inspector" } else { "L6CueSlice" },
+                    "pan_tilt": if interlock_halt { "L1SafetyPark" } else if freeze { "L4Inspector" } else { "L5PhaserRoboSpot" },
+                    "color": if blackout { "L2Blackout" } else { "L4Inspector" },
+                    "laser_bam": if blackout || interlock_halt { winner_top } else if picked.6 { "L3LaserBam" } else { "L6CueSlice" },
+                    "top": winner_top
+                },
+                "summary_ko": format!("{} ({:.0} BPM · GM:{gm_mode} · Slot {slot} · U64 격리)", picked.2, picked.3)
             })))
         }
         _ => None,
@@ -1139,7 +1237,16 @@ mod tests {
     fn v18_spatial_deck_mcp_tools_roundtrip_and_enforce_safety() {
         let listed = tools();
         let arr = listed.as_array().unwrap();
-        for name in ["char_prompt", "stage_cad_prompt", "stage_slice_program"] {
+        for name in [
+            "char_prompt",
+            "stage_cad_prompt",
+            "stage_slice_program",
+            "stage_mask_apply",
+            "stage_render_step",
+            "stage_render_abort",
+            "stage_dmx_state",
+            "stage_scenario_switch",
+        ] {
             assert!(arr.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
 

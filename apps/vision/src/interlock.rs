@@ -47,6 +47,14 @@ pub enum CueTriggerSource {
     SandboxCueRemote,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterlockOpticalPolicy {
+    #[default]
+    StrictOpticalHalt,
+    SensoryReweightSlowdown,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InterlockInputs {
     pub active_view_valid_ratios: Vec<f32>,
@@ -54,12 +62,21 @@ pub struct InterlockInputs {
     pub fusion_residual_m: Option<f64>,
     pub residual_history_m: Vec<f64>,
     pub residual_sds_sd_m: Option<f64>,
+    #[serde(default)]
+    pub glare_hole_ratio: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterlockDecision {
     Clear {
+        temporal_outcome: String,
+    },
+    SensoryReweightSlowdown {
+        max_speed_mps: f32,
+        knee_preflex_deg: f32,
+        gpis_tactile_active: bool,
+        reasons: Vec<String>,
         temporal_outcome: String,
     },
     Halt {
@@ -87,6 +104,7 @@ const CLEAR_RING_CAP: usize = 128;
 pub struct SandboxInterlock {
     pub hazards: Vec<SandboxHazardObb>,
     gate_cfg: GateConfig,
+    optical_policy: InterlockOpticalPolicy,
     audit: AuditLog,
     tick: u64,
     last_was_clear: bool,
@@ -99,6 +117,7 @@ impl SandboxInterlock {
         Self {
             hazards,
             gate_cfg: GateConfig::default(),
+            optical_policy: InterlockOpticalPolicy::default(),
             audit: AuditLog::memory(audit_capacity.max(8)),
             tick: 0,
             last_was_clear: false,
@@ -117,12 +136,22 @@ impl SandboxInterlock {
         Ok(Self {
             hazards,
             gate_cfg: GateConfig::default(),
+            optical_policy: InterlockOpticalPolicy::default(),
             audit,
             tick: 0,
             last_was_clear: false,
             suppressed_steady_clears: 0,
             recent_clear_ticks: VecDeque::with_capacity(CLEAR_RING_CAP),
         })
+    }
+
+    pub fn with_optical_policy(mut self, policy: InterlockOpticalPolicy) -> Self {
+        self.optical_policy = policy;
+        self
+    }
+
+    pub fn optical_policy(&self) -> InterlockOpticalPolicy {
+        self.optical_policy
     }
 
     pub fn recent_clear_ring_len(&self) -> usize {
@@ -136,19 +165,26 @@ impl SandboxInterlock {
     /// Evaluates Steps 1-3 cleanly, logging to the hash-chained `AuditLog` on every check.
     pub fn evaluate(&mut self, inputs: &InterlockInputs) -> InterlockDecision {
         self.tick += 1;
-        let mut reasons = Vec::new();
+        let mut optical_reasons = Vec::new();
+        let mut hard_reasons = Vec::new();
 
         // Step 1: MetricZoneClear — stereo coverage >= 0.85 across all active views & 0 hazard intrusions.
         if inputs.active_view_valid_ratios.is_empty() {
-            reasons.push("metric_zone_clear: no active stereo views".to_string());
+            optical_reasons.push("metric_zone_clear: no active stereo views".to_string());
         } else {
             for (idx, &ratio) in inputs.active_view_valid_ratios.iter().enumerate() {
                 if !ratio.is_finite() || ratio < MIN_STEREO_VALID_RATIO {
-                    reasons.push(format!(
+                    optical_reasons.push(format!(
                         "metric_zone_clear: view[{idx}] valid_ratio={ratio:.3} < {MIN_STEREO_VALID_RATIO:.2}"
                     ));
                 }
             }
+        }
+        if !inputs.glare_hole_ratio.is_finite() || inputs.glare_hole_ratio > 0.25 {
+            optical_reasons.push(format!(
+                "metric_zone_clear: glare_hole_ratio={:.3} > 0.25",
+                inputs.glare_hole_ratio
+            ));
         }
 
         for obb in &self.hazards {
@@ -158,7 +194,7 @@ impl SandboxInterlock {
                 .filter(|&&p| obb.contains(p))
                 .count();
             if count > 0 {
-                reasons.push(format!(
+                hard_reasons.push(format!(
                     "metric_zone_clear: hazard_obb_occupied:{}:{count}",
                     obb.name
                 ));
@@ -169,13 +205,13 @@ impl SandboxInterlock {
         let residual_val = match inputs.fusion_residual_m {
             Some(r) if r.is_finite() && r < MAX_FUSION_RESIDUAL_M => r,
             Some(r) => {
-                reasons.push(format!(
+                hard_reasons.push(format!(
                     "rig_sync_steady: fusion_residual_m={r:.4} >= {MAX_FUSION_RESIDUAL_M:.2}"
                 ));
                 r
             }
             None => {
-                reasons.push("rig_sync_steady: fusion_residual_m missing".to_string());
+                hard_reasons.push("rig_sync_steady: fusion_residual_m missing".to_string());
                 f64::NAN
             }
         };
@@ -201,10 +237,10 @@ impl SandboxInterlock {
             )
         };
         if verdict.outcome == TemporalOutcome::Held || !verdict.passes() {
-            reasons.push(format!("temporal_gate_clear: held ({})", verdict.reason));
+            hard_reasons.push(format!("temporal_gate_clear: held ({})", verdict.reason));
         }
 
-        if reasons.is_empty() {
+        if hard_reasons.is_empty() && optical_reasons.is_empty() {
             if self.recent_clear_ticks.len() >= CLEAR_RING_CAP {
                 self.recent_clear_ticks.pop_front();
             }
@@ -244,7 +280,33 @@ impl SandboxInterlock {
             InterlockDecision::Clear {
                 temporal_outcome: format!("{:?}", verdict.outcome),
             }
+        } else if hard_reasons.is_empty()
+            && self.optical_policy == InterlockOpticalPolicy::SensoryReweightSlowdown
+        {
+            self.last_was_clear = false;
+            self.suppressed_steady_clears = 0;
+            self.audit.log_with_tick(
+                "interlock",
+                Level::Info,
+                "sandbox_interlock_sensory_reweight",
+                Some(json!({
+                    "max_speed_mps": 0.65,
+                    "knee_preflex_deg": 11.0,
+                    "gpis_tactile_active": true,
+                    "reasons": optical_reasons,
+                })),
+                Some(self.tick),
+            );
+            InterlockDecision::SensoryReweightSlowdown {
+                max_speed_mps: 0.65,
+                knee_preflex_deg: 11.0,
+                gpis_tactile_active: true,
+                reasons: optical_reasons,
+                temporal_outcome: format!("{:?}", verdict.outcome),
+            }
         } else {
+            let mut reasons = hard_reasons;
+            reasons.extend(optical_reasons);
             let suppressed = self.suppressed_steady_clears;
             self.last_was_clear = false;
             self.suppressed_steady_clears = 0;
@@ -277,7 +339,8 @@ impl SandboxInterlock {
     ) -> Result<InterlockDispatch> {
         let decision = self.evaluate(inputs);
         let (allowed, osc_address) = match &decision {
-            InterlockDecision::Clear { .. } => {
+            InterlockDecision::Clear { .. }
+            | InterlockDecision::SensoryReweightSlowdown { .. } => {
                 let clean = cue_name.trim().trim_start_matches('/');
                 (true, format!("/louis/cue/{clean}"))
             }
@@ -326,6 +389,7 @@ mod tests {
                 .map(|i| 0.005 + 0.0005 * (((i * 7 + 3) % 5) as f64 - 2.0))
                 .collect(),
             residual_sds_sd_m: Some(0.002),
+            glare_hole_ratio: 0.0,
         }
     }
 
@@ -406,5 +470,43 @@ mod tests {
         assert_eq!(after_halt, clear_lines + 1);
         drop(il);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optical_dropout_triggers_sensory_reweight_only_without_hazard_intrusion() {
+        let hazards = vec![SandboxHazardObb {
+            name: "runway_lift".to_string(),
+            min_xyz: [-0.6, 0.0, 2.4],
+            max_xyz: [0.6, 2.0, 3.6],
+        }];
+        let mut il = SandboxInterlock::new_memory(hazards, 32)
+            .with_optical_policy(InterlockOpticalPolicy::SensoryReweightSlowdown);
+        let mut blinded = steady_inputs();
+        blinded.metric_points_m = vec![[3.5, 1.0, 2.5]];
+        blinded.active_view_valid_ratios = vec![0.42, 0.35];
+        blinded.glare_hole_ratio = 0.60;
+
+        let d = il.dispatch_cue(CueTriggerSource::AutoTimecode, "tactile_walk", &blinded).unwrap();
+        assert!(d.allowed);
+        match d.decision {
+            InterlockDecision::SensoryReweightSlowdown {
+                max_speed_mps,
+                knee_preflex_deg,
+                gpis_tactile_active,
+                ..
+            } => {
+                assert!((max_speed_mps - 0.65).abs() < 1e-4);
+                assert!((knee_preflex_deg - 11.0).abs() < 1e-4);
+                assert!(gpis_tactile_active);
+            }
+            other => panic!("expected SensoryReweightSlowdown, got {other:?}"),
+        }
+
+        // Hazard OBB intrusion STILL forces immediate Halt even in SensoryReweightSlowdown.
+        let mut hazard_blind = blinded;
+        hazard_blind.metric_points_m = vec![[0.0, 1.0, 3.0]];
+        let d_halt = il.dispatch_cue(CueTriggerSource::AutoTimecode, "tactile_walk", &hazard_blind).unwrap();
+        assert!(!d_halt.allowed);
+        assert!(matches!(d_halt.decision, InterlockDecision::Halt { .. }));
     }
 }

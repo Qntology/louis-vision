@@ -97,6 +97,9 @@ function summaryLine() {
   if (cat.load_error) return { pct: 0, text: cat.load_error, err: true };
   if (dl.phase === 'cancelled') return { pct: 0, text: '받기를 취소했습니다. 받은 부분(.part)은 남아 있어 이어 받을 수 있습니다.' };
   const hint = cat.gpu_hint ? ` ${cat.gpu_hint}` : '';
+  if (cat.sensory_mode === 'degraded_or_blind_tactile') {
+    return { pct: 100, text: '촉각·블라인드 모드 활성 (비전 모델 생략 가능 · 감속 + Pre-flex)' };
+  }
   if (cat.ready) return { pct: 100, text: `${cat.cameras === 2 ? '필요한 두 모델(카메라 2대: SGBM 가중치 0 B)이' : '세 모델 모두'} ${cat.device.backend.toUpperCase()} #${cat.device.ordinal} 에 올라가 있습니다.${hint}`, err: !!cat.gpu_hint };
   if (cat.all_present) return { pct: 100, text: '모든 파일을 받았습니다. 불러오기를 누르면 장치에 올립니다.' };
   return { pct: 0, text: `받아야 할 용량 ${size(missingBytes())} — 받기 전에는 시뮬레이터가 실행되지 않습니다.` };
@@ -140,8 +143,9 @@ function render() {
     }
   }
   const gate = $('model-gate');
-  if (gate) gate.hidden = !(cat.required && !cat.ready);
-  document.body.classList.toggle('models-blocked', !!(cat.required && !cat.ready));
+  const gateOpen = !!(cat.required && !cat.ready && cat.sensory_mode !== 'degraded_or_blind_tactile');
+  if (gate) gate.hidden = !gateOpen;
+  document.body.classList.toggle('models-blocked', gateOpen);
 }
 
 async function refresh() {
@@ -240,14 +244,31 @@ export function activate() {
 }
 
 function settle() {
-  if (cat?.ready || !cat?.required) {
+  if (cat?.ready || !cat?.required || cat?.sensory_mode === 'degraded_or_blind_tactile') {
     while (waiters.length) waiters.shift()(true);
+  }
+}
+
+async function startTactileBlindMode() {
+  try {
+    const res = await call('sensory_mode_set', { mode: 'degraded_or_blind_tactile' });
+    state.sensoryMode = res?.sensory_mode ?? 'degraded_or_blind_tactile';
+    await refresh();
+    if (cat) {
+      cat.ready = true;
+      cat.sensory_mode = state.sensoryMode;
+    }
+    render();
+    settle();
+    setStatus('촉각·블라인드 모드로 전환했습니다 (0.65 m/s 감속 · GPIS 촉각 탐침 활성)');
+  } catch {
+    /* api-error 가 표시 */
   }
 }
 
 /** 시뮬레이터를 돌려도 될 때(필수 모델이 모두 올라갔거나, 모델이 필요 없는 백엔드) 풀리는 Promise. */
 export function modelsReady() {
-  if (!cat || !cat.required || cat.ready) return Promise.resolve(true);
+  if (!cat || !cat.required || cat.ready || cat.sensory_mode === 'degraded_or_blind_tactile') return Promise.resolve(true);
   return new Promise((resolve) => waiters.push(resolve));
 }
 
@@ -256,6 +277,7 @@ export async function initModels() {
     ['model-get-all', () => startDownload(null)], ['model-gate-get', () => startDownload(null)],
     ['model-cancel', onCancel], ['model-gate-cancel', onCancel],
     ['model-load', activate], ['model-gate-load', activate],
+    ['model-gate-tactile', startTactileBlindMode],
   ]) $(id)?.addEventListener('click', fn);
   // 연산 장치를 바꾸면 백엔드가 모델을 내려놓으므로 새 장치에 다시 올린다.
   bus.on('device-changed', async () => {

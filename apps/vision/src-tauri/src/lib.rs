@@ -56,6 +56,7 @@ pub fn run() {
             sim::test_db_mirror,
             sim::tips_use,
             sim::stereo_mode_use,
+            sim::sensory_mode_use,
             sim::sam_use,
             sim::vision_stage_bake_adopted_cam,
             sim::vision_stage_validate_local_addr,

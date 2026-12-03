@@ -63,6 +63,7 @@ pub async fn rt_call(state: App<'_>, cmd: String, args: Option<Value>) -> Result
             let out = rt.api_call(&cmd, &a);
             // The eye's camera count decides which models are needed: keep the app's copy in step with the runtime.
             shared.set_stereo(rt.stereo());
+            shared.set_tactile_blind(rt.is_tactile_blind());
             if matches!(cmd.as_str(), "test_step" | "test_start" | "test_cancel" | "world_new" | "world_reset") {
                 shared.refresh_read_cache(rt);
             }
@@ -127,6 +128,31 @@ pub async fn stereo_mode_use(state: App<'_>, enabled: Option<bool>) -> Result<Va
 #[tauri::command]
 pub async fn sam_use(state: App<'_>, enabled: Option<bool>) -> Result<Value, String> {
     stereo_mode_use(state, enabled).await
+}
+
+#[tauri::command]
+pub async fn sensory_mode_use(state: App<'_>, mode: String) -> Result<Value, String> {
+    let shared: Arc<AppState> = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        let parsed = match mode.as_str() {
+            "degraded_or_blind_tactile" | "blind" | "tactile" => {
+                sandbox_runtime::RuntimeSensoryMode::DegradedOrBlindTactile
+            }
+            "full_multimodal" | "full" => sandbox_runtime::RuntimeSensoryMode::FullMultimodal,
+            other => {
+                return Err(format!(
+                    "모르는 감각 모드 '{other}' (full_multimodal | degraded_or_blind_tactile)"
+                ))
+            }
+        };
+        shared.with_world(|rt| {
+            rt.set_sensory_mode(parsed);
+            shared.set_tactile_blind(rt.is_tactile_blind());
+            models_json(&shared, rt)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// V-07: Direct Tauri link to `vision-sandbox::stage_render::FrameStepCycles` tiled CPU raycaster.
@@ -292,7 +318,8 @@ pub(crate) fn models_json(state: &AppState, rt: &Runtime) -> Result<Value, Strin
     v["stereo_tier"] = json!(rt.stereo_tier_name());
     let s = state.startup();
     v["startup"] = json!({"backend": s.backend.name(), "ordinal": s.ordinal, "reason": s.reason});
-    v["ready"] = json!(state.models_ready());
+    v["sensory_mode"] = json!(rt.sensory_mode);
+    v["ready"] = json!(state.models_ready() || state.is_tactile_blind());
     Ok(v)
 }
 

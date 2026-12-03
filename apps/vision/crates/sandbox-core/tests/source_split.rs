@@ -383,9 +383,6 @@ fn crew_dispatch_never_reads_the_item_table_mass() {
 /// decision still pending or the plant itself. A ratchet: it may only shrink.
 const GRASP_FILE: &str = "crates/sandbox-core/src/act/grasp.rs";
 const GRASP_TRUTH_READS: &[(&str, usize, &str)] = &[
-    ("TopHands::of(&pads.closed, inp.mass_kg", 1, "pending decision: hand count before touch; the documents give TopHands but not how to apply it without a load"),
-    ("ReachGoal::ground_object(inp.size_m[1], inp.mass_kg", 1, "pending decision: the documents put the APA realignment after the lift-off estimate; re-plan the loaded posture from the felt load in its own item"),
-    ("lift_plan(body, &plan, &stand, &hold, two_arms, inp.cargo_kg, if two_arms { 0.5 * inp.mass_kg } else { inp.mass_kg }, inp.mass_kg,", 3, "pending decision: the forecast metrics lift_s, p_success and rise_s still know the weight"),
     ("Plant::new(inp.mass_kg", 1, "plant: the physics keeps the true mass"),
 ];
 

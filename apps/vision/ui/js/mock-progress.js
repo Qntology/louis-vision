@@ -7,6 +7,7 @@ const MATRIX_SRCS = ['arm_raise', 'arm_lift', 'foot_lift', 'step_up', 'slope', '
 const S4_LADDER = [
   { id: 'carry', score: 86.2, ungated: 86.2, item: 2, gated: false, excused: false },
   { id: 'brake_0.5', score: 82.5, ungated: 82.5, item: 2, gated: false, excused: false },
+  { id: 'brake_1.0', score: 78.8, ungated: 78.8, item: 1, gated: false, excused: false },
   { id: 'brake_1.5', score: 74.1, ungated: 74.1, item: 1, gated: false, excused: false },
   { id: 'brake_2.5', score: 69.0, ungated: 76.4, item: 1, gated: true, excused: true },
 ];
@@ -47,9 +48,14 @@ export function mockProgress(tick = 0, focus = 1) {
     quest: { kind: 'carry', index: 4, count: 6, progress: 0.62, label_ko: '원목 운반 (모의)', title: '원목 1개 가져오기' },
     procedure: focus === 1 ? { mechanism: 'hand', stage: 'lift', stage_ko: '들어올림', index: 6, count: 8, segment: null } : null,
     nn: focus === 1
-      ? { status: 'computed', reason: null, form_id: 'mid:humanfoot:f5', rev: mockRevs(tick).nn, now, trail }
-      : { status: 'not_computed', reason: '서브 작업자 N:N 미계산', form_id: 'crew', rev: 0, now: [], trail: [] },
+      ? {
+          status: 'computed', reason: null, form_id: 'mid:humanfoot:f5', rev: mockRevs(tick).nn, now, trail,
+          substep_envelope: { step_shock_az_mps2_max: 3.2, gmo_residual_peak_nm: 4.1, gmo_detect_ms: 16.6, rcof_over_acof_max: 0.42, physics_stall_ticks: 0, preload_mass_err_frac: 0.04, tactile_probe_count: 2, sensory_reweight_active: false },
+          latched_events: [{ tick: Math.max(0, tick - 2), kind: 'curb', scenario: 'S2', ttl_s: 60.0 }],
+        }
+      : { status: 'not_computed', reason: '서브 작업자 N:N 미계산', form_id: 'crew', rev: 0, now: [], trail: [], latched_events: [] },
     holds: { hold_count: 1, abstain_count: 3, items: holds },
+    holds_summary: { hold_count: 1, abstain_count: 3, items: holds },
     workers: [{ id: 1, first: true, form: 'humanoid', quest_ko: '원목 운반', stage_ko: '들어올림', nn: 'computed', holds_n: 1 }],
   };
 }
@@ -88,10 +94,24 @@ export function mockNnStatus(args = {}, tick = 0) {
   }));
   return {
     ref_rev: 1,
+    v2_defs_rev: 2,
     rev: revs.nn,
     epoch: 1,
     form_id: 'mid:humanfoot:f5',
     engine_rev: 'mock',
+    substep_envelope: {
+      step_shock_az_mps2_max: 3.2,
+      gmo_residual_peak_nm: 4.1,
+      gmo_detect_ms: 16.6,
+      rcof_over_acof_max: 0.42,
+      physics_stall_ticks: 0,
+      preload_mass_err_frac: 0.04,
+      tactile_probe_count: 2,
+      sensory_reweight_active: false,
+    },
+    latched_events: [{ tick: Math.max(0, tick - 2), kind: 'curb', scenario: 'S2', ttl_s: 60.0 }],
+    shift: { sli: 0.24, heat_max: 0.18, tasks: [] },
+    i2_mixed: { S4: { i2: 0.12, mixed: false, low_power_k: false, phases_k: 5 } },
     catalog: scenario_states.map((s) => ({ id: s.scenario, name_ko: s.name_ko, needs_legs: s.scenario === 'S2' || s.scenario === 'S3', skipped_reason: s.state === 'skipped_form' ? '다리 전용 시나리오' : null })),
     scenario_states,
     detail: {
@@ -105,7 +125,8 @@ export function mockNnStatus(args = {}, tick = 0) {
     },
     matrix,
     holds: mockProgress(tick, 1).holds,
-    scenarios: [{ scenario: 'S4', name_ko: '짐 들고 제동 (강도 사다리)', phases_seen: ['carry', 'brake_0.5', 'brake_1.5', 'brake_2.5'], score: 69.0, events: 6, gated: 1, min_margin: 0.04, peak_ratio: 0.72 }],
+    holds_summary: mockProgress(tick, 1).holds,
+    scenarios: [{ scenario: 'S4', name_ko: '짐 들고 제동 (강도 사다리)', phases_seen: ['carry', 'brake_0.5', 'brake_1.0', 'brake_1.5', 'brake_2.5'], score: 69.0, events: 6, gated: 1, min_margin: 0.04, peak_ratio: 0.72 }],
     phases: S4_LADDER.map((r) => ({ scenario: 'S4', phase: r.id, count: 3, score_mean: r.score, gated: r.gated ? 1 : 0 })),
   };
 }

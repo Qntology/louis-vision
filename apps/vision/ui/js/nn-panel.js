@@ -13,7 +13,26 @@ const DOMAIN_KO = { traffic: '통행', precision: '정밀도', decide: '결정',
 let activeTab = 'scenarios'; // 'scenarios' | 'matrix' | 'holds'
 let selScenario = 'S4';
 let selPhase = null;
+let lastSeq = 0;
+let lastWorker = 1;
 let data = null;
+
+function normalizeHolds(src, fallbackSrc) {
+  const raw = src ?? fallbackSrc;
+  if (Array.isArray(raw)) {
+    return {
+      items: raw,
+      hold_count: raw.filter((x) => x.verdict === 'held').length,
+      abstain_count: raw.filter((x) => x.verdict === 'abstained').length,
+    };
+  }
+  const items = raw?.items ?? [];
+  return {
+    items,
+    hold_count: raw?.hold_count ?? items.filter((x) => x.verdict === 'held').length,
+    abstain_count: raw?.abstain_count ?? items.filter((x) => x.verdict === 'abstained').length,
+  };
+}
 
 function rungClass(p) {
   if (p.excused) return 'excused';
@@ -32,11 +51,18 @@ function renderScenarioList(box) {
     return;
   }
   const catMap = new Map((data?.catalog ?? []).map((c) => [c.id, c]));
+  const i2Map = data?.i2_mixed ?? {};
   for (const s of list) {
     const sid = s.scenario;
     const cat = catMap.get(sid);
     const scScore = (s.phases ?? []).map((p) => p.score).filter((x) => x != null);
     const minSc = scScore.length ? Math.min(...scScore) : null;
+    const twList = (s.phases ?? []).map((p) => p.score_tw).filter((x) => x != null);
+    const p10List = (s.phases ?? []).map((p) => p.score_p10).filter((x) => x != null);
+    const twTxt = twList.length ? ` · tw ${fmt.n(Math.min(...twList), 1)}` : '';
+    const p10Txt = p10List.length ? ` · p10 ${fmt.n(Math.min(...p10List), 1)}` : '';
+    const i2Info = i2Map[sid];
+    const i2Txt = i2Info?.mixed ? ` · I²=${fmt.n(i2Info.i2, 2)}` : '';
     const stCls = s.state === 'active' ? 'now' : s.state === 'seen' ? 'observed' : s.state === 'skipped_form' ? 'skipped' : 'unrecorded';
     const card = el('button', {
       type: 'button', class: `nn-scn-card${sid === selScenario ? ' selected' : ''}`,
@@ -45,7 +71,7 @@ function renderScenarioList(box) {
       el('div', { class: 'nn-scn-head' },
         el('strong', { text: `${sid} ${s.name_ko ?? ''}` }),
         el('span', { class: `nn-state ${stCls}`, text: STATE_KO[s.state] ?? s.state })),
-      el('div', { class: 'hint', style: 'margin:0', text: minSc != null ? `점수 ${fmt.n(minSc, 1)}` : (cat?.skipped_reason ?? '—') }));
+      el('div', { class: 'hint', style: 'margin:0', text: minSc != null ? `점수 ${fmt.n(minSc, 1)}${twTxt}${p10Txt}${i2Txt}` : (cat?.skipped_reason ?? '—') }));
     if (s.phases?.length) {
       const lad = el('div', { class: 'nn-ladder' });
       for (const ph of s.phases) {
@@ -133,9 +159,9 @@ function renderMatrix(box) {
 
 function renderHolds(box) {
   clear(box);
-  const h = data?.holds ?? state.progress?.holds;
-  const items = h?.items ?? [];
-  box.append(el('div', { class: 'ct-sec', text: `통합 보류(${h?.hold_count ?? 0}) · 기권(${h?.abstain_count ?? 0})` }));
+  const h = normalizeHolds(data?.holds_summary ?? data?.holds, state.progress?.holds_summary ?? state.progress?.holds);
+  const items = h.items;
+  box.append(el('div', { class: 'ct-sec', text: `통합 보류(${h.hold_count}) · 기권(${h.abstain_count})` }));
   if (!items.length) {
     box.append(el('p', { class: 'empty-note', text: '최근 보류나 기권 기록이 없습니다.' }));
     return;
@@ -155,12 +181,34 @@ function render() {
   const body = $('nn-dropup-body');
   if (!body) return;
   clear(body);
-  $('nn-meta').textContent = data ? `형태 ${data.form_id ?? '—'} · rev ${data.rev ?? 0}` : '';
+  const sli = data?.shift?.sli;
+  const heatMax = data?.shift?.heat_max;
+  const covLen = data?.coverage ? Object.keys(data.coverage).length : null;
+  const metaParts = [
+    `형태 ${data?.form_id ?? '—'}`,
+    `rev ${data?.rev ?? 0}`,
+    data?.v2_defs_rev != null ? `v2.${data.v2_defs_rev}` : null,
+    sli != null ? `SLI ${fmt.n(sli, 3)}` : null,
+    heatMax != null ? `열 ${fmt.n(heatMax, 2)}` : null,
+    covLen != null ? `형태커버리지 ${covLen}` : null,
+  ].filter(Boolean);
+  $('nn-meta').textContent = data ? metaParts.join(' · ') : '';
   document.querySelectorAll('#nn-tabs .nn-tab').forEach((b) => {
     const isSel = b.dataset.tab === activeTab;
     b.classList.toggle('active', isSel);
     b.setAttribute('aria-selected', String(isSel));
   });
+  const env = data?.substep_envelope;
+  const latched = data?.latched_events ?? [];
+  if (env || latched.length) {
+    const strip = el('div', { class: 'hint', style: 'margin:0 0 6px' });
+    const envTxt = env
+      ? `충격az ${fmt.n(env.step_shock_az_mps2_max, 1)}m/s² · GMO ${fmt.n(env.gmo_residual_peak_nm, 1)}Nm · μ비 ${fmt.n(env.rcof_over_acof_max, 2)}${env.sensory_reweight_active ? ' · 감각재가중' : ''}`
+      : '';
+    const latTxt = latched.length ? ` · 래치(${latched.slice(-3).map((e) => e.scenario ?? e.kind ?? e.code ?? 'ev').join(', ')})` : '';
+    strip.textContent = `${envTxt}${latTxt}`;
+    body.append(strip);
+  }
   if (activeTab === 'holds') {
     renderHolds(body);
     return;
@@ -181,12 +229,24 @@ function render() {
 }
 
 async function fetchNn() {
+  const worker = state.progressWorker ?? 1;
+  if (worker !== lastWorker) {
+    lastWorker = worker;
+    lastSeq = 0;
+  }
   try {
-    data = await call('nn_status', {
-      worker: state.progressWorker ?? 1,
+    const res = await call('nn_status', {
+      worker,
       scenario: selScenario,
       phase: selPhase,
+      since: lastSeq,
     }, { quiet: true });
+    data = res;
+    if (typeof res?.last_seq === 'number' && res.last_seq > lastSeq) {
+      lastSeq = res.last_seq;
+    } else if (typeof res?.seq === 'number' && res.seq > lastSeq) {
+      lastSeq = res.seq;
+    }
     render();
   } catch { /* 조용히 */ }
 }

@@ -135,3 +135,84 @@ pub fn audit_haring_rig_invariants(rig: &HaringDancerRig) -> Result<HaringRigAud
         passed,
     })
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DmxExternalRimLight {
+    pub rim_rgb: [u8; 3],
+    pub intensity: f32,
+}
+
+/// Applies an external DMX rim tint halo strictly outside the `#000000` outer border
+/// so interior body fill and Rule 6 `>= 99.5%` purity remain completely invariant.
+pub fn apply_dmx_rim_tint(
+    rig: &HaringDancerRig,
+    w: usize,
+    h: usize,
+    bg: [u8; 3],
+    tint: DmxExternalRimLight,
+) -> Result<(Vec<u8>, HaringRigAudit)> {
+    let audit = audit_haring_rig_invariants(rig)?;
+    let mut rgb = render_haring_orthographic_rgb(rig, w, h, 0, bg);
+    let intensity = tint.intensity.clamp(0.0, 1.0);
+    if intensity > 0.0 && w > 2 && h > 2 {
+        let orig = rgb.clone();
+        let px_at = |x: usize, y: usize| -> [u8; 3] {
+            let o = (y * w + x) * 3;
+            [orig[o], orig[o + 1], orig[o + 2]]
+        };
+        for y in 1..(h - 1) {
+            for x in 1..(w - 1) {
+                if px_at(x, y) != bg {
+                    continue;
+                }
+                let near_black_outline = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                    .into_iter()
+                    .any(|(nx, ny)| px_at(nx, ny) == [0, 0, 0]);
+                if near_black_outline {
+                    let o = (y * w + x) * 3;
+                    for c in 0..3 {
+                        rgb[o + c] = ((bg[c] as f32) * (1.0 - intensity)
+                            + (tint.rim_rgb[c] as f32) * intensity)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+    Ok((rgb, audit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dmx_rim_tint_preserves_rule6_interior_purity_and_zero_outline_leakage() {
+        let spec = JellyActorSpec {
+            actor_id: "HARING-DMX-RIM".into(),
+            wallet_0x: "0x742d35cc6634c0532925a3b844bc454e4438f44e".into(),
+            origin_xz: [0.0, 0.0],
+            bpm: 128.0,
+            motif: BpmMotif::GrooveWave,
+            head_prop: HeadPropKind::Crown,
+        };
+        let rig = build_rig_from_jelly_actor(&spec, 1.0);
+        let bg = [242u8, 244, 247];
+        let (buf, audit) = apply_dmx_rim_tint(
+            &rig,
+            192,
+            192,
+            bg,
+            DmxExternalRimLight {
+                rim_rgb: [110, 242, 255],
+                intensity: 0.5,
+            },
+        )
+        .unwrap();
+        assert_eq!(buf.len(), 192 * 192 * 3);
+        assert!(audit.interior_purity_pct >= 99.5);
+        assert_eq!(audit.outline_leak_px, 0);
+        assert!(audit.floating_tick_count >= 4);
+    }
+}

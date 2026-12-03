@@ -19,6 +19,7 @@ pub mod pos2;
 pub mod pyramid;
 pub mod stairs;
 pub mod stereo;
+pub mod tactile_gpis;
 pub mod tips;
 pub mod track;
 pub mod triangulate;

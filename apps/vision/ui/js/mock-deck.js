@@ -156,6 +156,15 @@ export async function stageSliceProgram(args = {}) {
   }
   const t_start_s = slice_idx * slice_unit_s;
   const t_end_s = t_start_s + slice_unit_s;
+  const freeze = !!args.freeze;
+  const sneak_s = Number.isFinite(args.sneak_s) ? Math.max(0, Math.min(30, Number(args.sneak_s))) : 0;
+  const group_master_mode = String(args.group_master_mode || 'scaling');
+  if (!['scaling', 'exclusive', 'additive', 'inhibit'].includes(group_master_mode)) {
+    throw `invalid group_master_mode '${group_master_mode}'`;
+  }
+  const dimmer_winner = blackout ? 'L2Blackout' : freeze ? 'L4Inspector' : 'L6CueSlice';
+  const laser_winner = blackout || laser_in_frustum ? 'L3LaserBam' : 'L6CueSlice';
+  const mib_state = dmx_dimmer_u16 === 0 ? 'Prepositioned' : 'BlockedByActiveDimmer';
   return {
     ok: true,
     slice_idx,
@@ -171,6 +180,16 @@ export async function stageSliceProgram(args = {}) {
     laser_bam_pct,
     blackout,
     inherit_from_prev,
+    freeze,
+    sneak_s,
+    group_master_mode,
+    mib_state,
+    dmx_attr_winners: {
+      dimmer: dimmer_winner,
+      pan_tilt: freeze ? 'L4Inspector' : 'L5PhaserRoboSpot',
+      color: blackout ? 'L2Blackout' : 'L6CueSlice',
+      laser_bam: laser_winner,
+    },
     summary_ko: `슬라이스 #${slice_idx} (${t_start_s}~${t_end_s}s) · 캠 ${adopted_cam_id} · DMX ${dmx_dimmer_u16}/65535 · 관절 ${Object.keys(normalized_joints).length}개`,
   };
 }
@@ -232,4 +251,76 @@ export async function stageRenderAbort(args = {}) {
     abort_latency_us,
     within_frame_budget: abort_latency_us <= 16666,
   };
+}
+
+const DMX_SCENARIO_PRESETS = [
+  { scenario: 'S1', slug: 'concert_opening', label_ko: 'S1 콘서트 오프닝', bpm: 120.0, dimmer: 55705, rgb: [255, 206, 108], laser: false, slot: 2 },
+  { scenario: 'S2', slug: 'club_laser', label_ko: 'S2 클럽 레이저', bpm: 128.0, dimmer: 58982, rgb: [110, 242, 255], laser: true, slot: 4 },
+  { scenario: 'S3', slug: 'broadcast_key', label_ko: 'S3 방송 키라이트', bpm: 96.0, dimmer: 51117, rgb: [214, 232, 255], laser: false, slot: 3 },
+  { scenario: 'S4', slug: 'idol_dance', label_ko: 'S4 아이돌 댄스', bpm: 132.0, dimmer: 60292, rgb: [255, 138, 238], laser: true, slot: 5 },
+  { scenario: 'S5', slug: 'drama_soft', label_ko: 'S5 드라마 소프트', bpm: 74.0, dimmer: 31456, rgb: [202, 168, 255], laser: false, slot: 8 },
+  { scenario: 'S6', slug: 'finale_full', label_ko: 'S6 피날레 풀', bpm: 136.0, dimmer: 65535, rgb: [255, 224, 118], laser: true, slot: 9 },
+];
+
+function computeDmxState(args = {}) {
+  const scn = String(args.scenario || 'S1').trim().toUpperCase();
+  const picked = DMX_SCENARIO_PRESETS.find((p) => p.scenario === scn) ?? DMX_SCENARIO_PRESETS[0];
+  const freeze = !!args.freeze;
+  const blackout = !!args.blackout;
+  const interlock_halt = !!args.interlock_halt;
+  const clear_stage = Number.isFinite(args.clear_stage) ? Math.max(0, Math.min(3, Math.floor(args.clear_stage))) : 0;
+  const sneak_s = Number.isFinite(args.sneak_s) ? Math.max(0, Math.min(30, Number(args.sneak_s))) : 0.0;
+  const gm_mode = String(args.group_master_mode || 'scaling');
+  if (!['scaling', 'exclusive', 'additive', 'inhibit'].includes(gm_mode)) {
+    throw `invalid group_master_mode '${gm_mode}'`;
+  }
+  const slot = Number.isFinite(args.palette_slot)
+    ? Math.max(1, Math.min(9, Math.floor(args.palette_slot)))
+    : picked.slot;
+  const eff_dimmer = blackout ? 0 : (clear_stage >= 3 ? 0 : picked.dimmer);
+  const winner_top = interlock_halt
+    ? 'L1SafetyPark'
+    : blackout
+      ? 'L2Blackout'
+      : picked.laser
+        ? 'L3LaserBam'
+        : freeze
+          ? 'L4Inspector'
+          : 'L6CueSlice';
+  return {
+    ok: true,
+    scenario: picked.scenario,
+    slug: picked.slug,
+    label_ko: picked.label_ko,
+    bpm: picked.bpm,
+    dimmer_16bit: eff_dimmer,
+    key_rgb: blackout ? [0, 0, 0] : picked.rgb,
+    laser_armed: picked.laser && !blackout && !interlock_halt,
+    palette_slot: slot,
+    freeze,
+    sneak_s,
+    clear_stage,
+    group_master_mode: gm_mode,
+    blackout,
+    interlock_halt,
+    pyro_universe: 64,
+    pyro_non_dimmable: true,
+    active_universes: [1, 2],
+    dmx_attr_winners: {
+      dimmer: blackout ? 'L2Blackout' : freeze ? 'L4Inspector' : 'L6CueSlice',
+      pan_tilt: interlock_halt ? 'L1SafetyPark' : freeze ? 'L4Inspector' : 'L5PhaserRoboSpot',
+      color: blackout ? 'L2Blackout' : 'L4Inspector',
+      laser_bam: blackout || interlock_halt ? winner_top : picked.laser ? 'L3LaserBam' : 'L6CueSlice',
+      top: winner_top,
+    },
+    summary_ko: `${picked.label_ko} (${Math.round(picked.bpm)} BPM · GM:${gm_mode} · Slot ${slot} · U64 격리)`,
+  };
+}
+
+export async function stageScenarioSwitch(args = {}) {
+  return computeDmxState(args);
+}
+
+export async function stageDmxState(args = {}) {
+  return computeDmxState(args);
 }

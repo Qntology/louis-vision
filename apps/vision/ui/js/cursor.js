@@ -2,6 +2,7 @@
 import { call } from './api.js';
 import { bus, state } from './state.js';
 import { $, clear, el, fmt } from './util.js';
+import { getShowClockState, setReplayMs, transitionShowClock } from './show-clock.js';
 
 const cursor = { mode: 'live', tick: null, pass: 'game', dual: false, ctx: null };
 let reqSeq = 0;
@@ -41,6 +42,10 @@ export async function setCursor(tick, pass = 'game') {
   cursor.tick = Math.max(0, Math.round(tick));
   cursor.pass = pass === 'ml' ? 'ml' : 'game';
   state.cursor = { ...cursor };
+  if (getShowClockState().state !== 'BLACKOUT_HALT') {
+    transitionShowClock('REPLAY_SCRUB');
+  }
+  setReplayMs(cursor.tick * 100);
   renderBanner();
   const seq = ++reqSeq;
   try {
@@ -64,6 +69,9 @@ export function toLive() {
   cursor.ctx = null;
   cursor.dual = false;
   state.cursor = { ...cursor };
+  if (getShowClockState().state !== 'BLACKOUT_HALT') {
+    transitionShowClock('LIVE_RUN');
+  }
   renderBanner();
   bus.emit('cursor', { ...cursor });
 }

@@ -40,6 +40,46 @@ impl MobileSkinKind {
             DeviceRole::PersonalPhone => Self::PersonalPhone,
         }
     }
+
+    pub fn from_pairing_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "counter_kiosk" | "kiosk" => Some(Self::CounterKiosk),
+            "wireless_camera_rig" | "camera_rig" | "cam_rig" => Some(Self::WirelessCameraRig),
+            "stage_cue_remote" | "cue_remote" => Some(Self::StageCueRemote),
+            "personal_phone" | "phone" => Some(Self::PersonalPhone),
+            _ => None,
+        }
+    }
+
+    /// Strict RBAC matrix for XR Stage remote actions per mobile device kind.
+    /// `CounterKiosk` is denied all stage actions; `ArmPyro` is NEVER permitted remotely.
+    pub fn allows_stage_action(self, action: StageRemoteAction) -> bool {
+        match (self, action) {
+            (Self::CounterKiosk, _) => false,
+            (_, StageRemoteAction::ArmPyro) => false,
+            (Self::PersonalPhone, StageRemoteAction::ReadStatus) => true,
+            (Self::PersonalPhone, _) => false,
+            (Self::WirelessCameraRig, StageRemoteAction::ReadStatus) => true,
+            (Self::WirelessCameraRig, _) => false,
+            (
+                Self::StageCueRemote,
+                StageRemoteAction::ReadStatus
+                | StageRemoteAction::TriggerCueGo
+                | StageRemoteAction::TriggerBlackout
+                | StageRemoteAction::EditDmxProgrammer,
+            ) => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageRemoteAction {
+    ReadStatus,
+    TriggerCueGo,
+    TriggerBlackout,
+    EditDmxProgrammer,
+    ArmPyro,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +317,18 @@ pub fn validate_mobile_skin_webrtc_ip(skin: MobileSkinKind, raw_ip: &str) -> Res
     }
 }
 
+/// Validates both device RBAC eligibility (`CounterKiosk` rejected) and port-separated RFC1918/loopback host.
+pub fn validate_mobile_skin_endpoint(
+    skin: MobileSkinKind,
+    raw_host: &str,
+    port: u16,
+) -> Result<(), VaultError> {
+    if port == 0 {
+        return Err(VaultError::CryptoFailed);
+    }
+    validate_mobile_skin_webrtc_ip(skin, raw_host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +425,27 @@ mod tests {
         assert_eq!(
             keys,
             ["clean_since_ms", "consecutive_clean_ticks", "last_hit_ms", "locked", "privacy_epoch"]
+        );
+    }
+
+    #[test]
+    fn mobile_skin_rbac_and_endpoint_validation_enforced() {
+        assert_eq!(MobileSkinKind::from_pairing_key("cue_remote"), Some(MobileSkinKind::StageCueRemote));
+        assert_eq!(MobileSkinKind::from_pairing_key("kiosk"), Some(MobileSkinKind::CounterKiosk));
+
+        assert!(!MobileSkinKind::CounterKiosk.allows_stage_action(StageRemoteAction::ReadStatus));
+        assert!(!MobileSkinKind::PersonalPhone.allows_stage_action(StageRemoteAction::TriggerCueGo));
+        assert!(MobileSkinKind::PersonalPhone.allows_stage_action(StageRemoteAction::ReadStatus));
+        assert!(MobileSkinKind::StageCueRemote.allows_stage_action(StageRemoteAction::TriggerBlackout));
+        assert!(MobileSkinKind::StageCueRemote.allows_stage_action(StageRemoteAction::EditDmxProgrammer));
+        assert!(!MobileSkinKind::StageCueRemote.allows_stage_action(StageRemoteAction::ArmPyro));
+
+        assert!(validate_mobile_skin_endpoint(MobileSkinKind::StageCueRemote, "192.168.10.5", 8443).is_ok());
+        assert!(validate_mobile_skin_endpoint(MobileSkinKind::StageCueRemote, "192.168.10.5", 0).is_err());
+        assert!(validate_mobile_skin_endpoint(MobileSkinKind::StageCueRemote, "8.8.8.8", 8443).is_err());
+        assert_eq!(
+            validate_mobile_skin_endpoint(MobileSkinKind::CounterKiosk, "127.0.0.1", 8443),
+            Err(VaultError::KioskForbidden)
         );
     }
 }

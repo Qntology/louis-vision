@@ -14,8 +14,11 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 75] = [
+pub const COMMANDS: [&str; 78] = [
     "act_status",
+    "sensory_mode_set",
+    "stage_dmx_state",
+    "stage_scenario_switch",
     "units_list",
     "unit_frame",
     "unit_apply",
@@ -1832,6 +1835,26 @@ impl Runtime {
             }
             "physics_status" => Ok(self.api_physics_status()),
             "act_status" => Ok(self.api_act_status()),
+            "sensory_mode_set" => {
+                let mode = text(args, "mode").unwrap_or("full_multimodal");
+                let parsed = match mode {
+                    "degraded_or_blind_tactile" | "blind" | "tactile" => {
+                        crate::RuntimeSensoryMode::DegradedOrBlindTactile
+                    }
+                    "full_multimodal" | "full" => crate::RuntimeSensoryMode::FullMultimodal,
+                    other => {
+                        return Err(format!(
+                            "unknown sensory mode '{other}' (full_multimodal | degraded_or_blind_tactile)"
+                        ))
+                    }
+                };
+                self.set_sensory_mode(parsed);
+                Ok(json!({
+                    "ok": true,
+                    "sensory_mode": self.sensory_mode,
+                    "tactile_blind": self.is_tactile_blind(),
+                }))
+            }
             "world_light" => self.api_world_light(args),
             "log_tail" => self.api_log_tail(num(args, "afterSeq").unwrap_or(0.0).max(0.0) as u64, num(args, "limit").unwrap_or(200.0) as usize, text(args, "category")),
             other => Err(format!("unknown command {other}")),
@@ -2168,6 +2191,9 @@ mod tests {
             "stage_mask_apply",
             "stage_render_step",
             "stage_render_abort",
+            "stage_dmx_state",
+            "stage_scenario_switch",
+            "sensory_mode_set",
         ];
         let serve_rs = include_str!("../examples/serve.rs");
         let api_js = include_str!("../../../ui/js/api.js");

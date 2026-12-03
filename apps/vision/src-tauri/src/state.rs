@@ -43,6 +43,7 @@ pub struct AppState {
     models_ready: AtomicBool,
     /// The robot's eye is a stereo pair (two cameras): its depth is SGBM's, and TIPSv2 is neither needed nor loaded.
     stereo: AtomicBool,
+    tactile_blind: AtomicBool,
     loading: Mutex<Option<String>>,
     load_error: Mutex<Option<String>>,
     live_devices: Mutex<std::collections::BTreeMap<String, String>>,
@@ -61,6 +62,7 @@ impl AppState {
             downloads: Arc::default(),
             models_ready: AtomicBool::new(false),
             stereo: AtomicBool::new(false),
+            tactile_blind: AtomicBool::new(false),
             loading: Mutex::new(None),
             load_error: Mutex::new(None),
             live_devices: Mutex::new(Default::default()),
@@ -97,7 +99,7 @@ impl AppState {
     }
 
     pub fn require_models(&self) -> Result<(), String> {
-        if self.models_ready() {
+        if self.models_ready() || self.is_tactile_blind() {
             Ok(())
         } else {
             Err(crate::models::not_ready_message(self.stereo()))
@@ -110,6 +112,14 @@ impl AppState {
 
     pub fn set_stereo(&self, on: bool) {
         self.stereo.store(on, Ordering::Release);
+    }
+
+    pub fn is_tactile_blind(&self) -> bool {
+        self.tactile_blind.load(Ordering::Acquire)
+    }
+
+    pub fn set_tactile_blind(&self, on: bool) {
+        self.tactile_blind.store(on, Ordering::Release);
     }
 
     pub fn models_ready(&self) -> bool {
