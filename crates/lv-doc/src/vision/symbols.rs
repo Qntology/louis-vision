@@ -480,19 +480,96 @@ impl SymbolDict {
         std::fs::write(path, self.to_bytes()).with_context(|| format!("failed to save symbol dict: {}", path.display()))
     }
 
+    /// Matches `query` against dictionary entries without per-entry heap decoding.
+    /// Automatically projects `> 256d` queries onto leading `256d` MRL dimensions when `self.dim == 256`.
     pub fn match_vec(&self, query: &[f32], top_k: usize) -> Vec<(&SymbolEntry, f32)> {
-        if query.len() != self.dim || self.entries.is_empty() {
+        if self.entries.is_empty() || self.dim == 0 || top_k == 0 {
             return Vec::new();
         }
-        let mut buf = vec![0.0f32; self.dim];
+        let mut mrl_buf = [0.0f32; 256];
+        let q: &[f32] = if query.len() == self.dim {
+            query
+        } else if query.len() > self.dim && self.dim == 256 {
+            let mut norm_sq = 0.0f64;
+            for (dst, &src) in mrl_buf.iter_mut().zip(&query[..256]) {
+                *dst = src;
+                norm_sq += (src as f64) * (src as f64);
+            }
+            let norm = norm_sq.sqrt();
+            if norm <= 1e-12 || !norm.is_finite() {
+                return Vec::new();
+            }
+            let inv = 1.0 / norm;
+            for x in mrl_buf.iter_mut() {
+                *x = ((*x as f64) * inv) as f32;
+            }
+            &mrl_buf
+        } else {
+            return Vec::new();
+        };
+
+        let dim = self.dim;
+        let chunks = dim / 4;
+        let (mut q0, mut q1, mut q2, mut q3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for c in 0..chunks {
+            let i = c * 4;
+            let (x0, x1, x2, x3) = (q[i] as f64, q[i + 1] as f64, q[i + 2] as f64, q[i + 3] as f64);
+            q0 += x0 * x0;
+            q1 += x1 * x1;
+            q2 += x2 * x2;
+            q3 += x3 * x3;
+        }
+        let mut q_sq = (q0 + q1) + (q2 + q3);
+        for i in (chunks * 4)..dim {
+            let x = q[i] as f64;
+            q_sq += x * x;
+        }
+        if q_sq <= 1e-12 || !q_sq.is_finite() {
+            return Vec::new();
+        }
+        let q_norm = q_sq.sqrt();
+
         let mut scored: Vec<(&SymbolEntry, f32)> = self
             .entries
             .iter()
             .map(|e| {
-                for (d, &c) in buf.iter_mut().zip(&e.codes) {
-                    *d = c as f32 * e.scale;
+                if e.codes.len() < dim || e.scale == 0.0 || !e.scale.is_finite() {
+                    return (e, 0.0);
                 }
-                (e, super::cosine(query, &buf))
+                let codes = &e.codes[..dim];
+                let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                let (mut n0, mut n1, mut n2, mut n3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                for c in 0..chunks {
+                    let i = c * 4;
+                    let (c0, c1, c2, c3) = (
+                        codes[i] as f64,
+                        codes[i + 1] as f64,
+                        codes[i + 2] as f64,
+                        codes[i + 3] as f64,
+                    );
+                    d0 += (q[i] as f64) * c0;
+                    n0 += c0 * c0;
+                    d1 += (q[i + 1] as f64) * c1;
+                    n1 += c1 * c1;
+                    d2 += (q[i + 2] as f64) * c2;
+                    n2 += c2 * c2;
+                    d3 += (q[i + 3] as f64) * c3;
+                    n3 += c3 * c3;
+                }
+                let mut dot = (d0 + d1) + (d2 + d3);
+                let mut n_sq = (n0 + n1) + (n2 + n3);
+                for i in (chunks * 4)..dim {
+                    let ci = codes[i] as f64;
+                    dot += (q[i] as f64) * ci;
+                    n_sq += ci * ci;
+                }
+                let sim = if n_sq <= 1e-12 {
+                    0.0
+                } else {
+                    let scale_sign = if e.scale < 0.0 { -1.0f64 } else { 1.0f64 };
+                    ((dot * scale_sign) / (q_norm * n_sq.sqrt())) as f32
+                };
+                (e, sim)
             })
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));

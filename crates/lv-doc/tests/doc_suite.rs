@@ -379,3 +379,37 @@ fn gate_docs_docx_hwpx_pdf_and_caches_round_trip() {
     // Ensure direct build_docx also compiles & parses cleanly
     let _ = parse_docs_bytes("docx", &build_docx(&["테스트"], &[]).unwrap()).unwrap();
 }
+
+#[test]
+fn symbol_dict_256d_mrl_projection_and_zero_scale_safety() {
+    let mut codes_a = vec![0i8; 256];
+    codes_a[0] = 100;
+    codes_a[1] = 25;
+    let mut codes_b = vec![0i8; 256];
+    codes_b[1] = 100;
+    let sym = SymbolDict {
+        dim: 256,
+        entries: vec![
+            SymbolEntry { name: "pump".into(), category: "equip".into(), scale: 0.01, codes: codes_a.clone() },
+            SymbolEntry { name: "valve".into(), category: "piping".into(), scale: 0.02, codes: codes_b },
+            SymbolEntry { name: "zero_scale".into(), category: "none".into(), scale: 0.0, codes: codes_a.clone() },
+            SymbolEntry { name: "neg_scale".into(), category: "inv".into(), scale: -0.01, codes: codes_a },
+        ],
+    };
+    let rt = SymbolDict::from_bytes(&sym.to_bytes()).unwrap();
+
+    // 768D query auto-projects onto 256D MRL prefix
+    let mut q768 = vec![0.0f32; 768];
+    q768[0] = 1.0;
+    q768[1] = 0.25;
+    q768[600] = 9.0; // tail beyond 256 must not disturb 256D MRL cosine
+    let hits = rt.match_vec(&q768, 4);
+    assert_eq!(hits[0].0.name, "pump");
+    assert!((hits[0].1 - 1.0).abs() < 1e-5, "pump sim={}", hits[0].1);
+    assert!(hits.iter().find(|h| h.0.name == "zero_scale").unwrap().1 == 0.0);
+    assert!((hits.iter().find(|h| h.0.name == "neg_scale").unwrap().1 + 1.0).abs() < 1e-5);
+
+    // Zero vector & mismatched query dimension safely return empty
+    assert!(rt.match_vec(&[0.0f32; 768], 2).is_empty());
+    assert!(rt.match_vec(&[1.0f32; 128], 2).is_empty());
+}

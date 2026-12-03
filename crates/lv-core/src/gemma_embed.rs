@@ -36,7 +36,7 @@ use crate::quant::{
 };
 use crate::watch::EpochWatch;
 use premium_discount_distill::heads::GemmaDensePatchHead;
-use premium_discount_distill::mrl::unit_64_inplace;
+use premium_discount_distill::mrl::{truncate_mrl_unit_64, unit_64_inplace, MRL_MIN_DIM};
 use premium_discount_distill::role::{
     format_document, format_factcheck_claim, format_query, format_similarity, gm2p_cache_key,
     EmbedRoleId, CANON_DOCUMENT_PREFIX_NO_TITLE, CANON_FACTCHECK_PREFIX, CANON_QUERY_PREFIX,
@@ -50,6 +50,7 @@ pub const EMBED_TOKENS: &str = "language_model.embed_tokens.weight";
 
 pub const MODEL_ID: &str = "google/embeddinggemma-2";
 pub const OUTPUT_DIM: usize = 768;
+pub const MRL_256_DIM: usize = MRL_MIN_DIM;
 pub const MAX_INPUT_TOKENS: usize = 8192;
 pub const IMAGE_TOKENS: usize = IMAGE_MAX_SOFT_TOKENS;
 pub const VIDEO_FRAME_TOKENS: usize = VIDEO_MAX_SOFT_TOKENS;
@@ -1721,8 +1722,31 @@ impl GemmaEmbedder {
         self.embed_parts(&[GemmaPart::Text(text)])
     }
 
+    /// Embeds text using Matryoshka (MRL) 256D projection + F64 L2 renormalization.
+    pub fn embed_text_mrl_256(&self, text: &str) -> Result<Vec<f32>> {
+        let full = self.embed_text(text)?;
+        truncate_mrl_256(&full)
+    }
+
+    /// Batched 256D MRL text embeddings over the Phase-Batched 3-Way Relay (`Slot T`).
+    pub fn embed_texts_mrl_256(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let parts: Vec<[GemmaPart<'_>; 1]> = texts.iter().map(|&t| [GemmaPart::Text(t)]).collect();
+        let refs: Vec<&[GemmaPart<'_>]> = parts.iter().map(|p| p.as_slice()).collect();
+        let full = self.embed_batch_parts(&refs, EmbedMode::CanonicalFull, None)?;
+        full.into_iter().map(|v| truncate_mrl_256(&v)).collect()
+    }
+
     pub fn embed_image(&self, img: &RgbImage) -> Result<Vec<f32>> {
         self.embed_parts(&[GemmaPart::Image(img)])
+    }
+
+    /// Embeds an image using Matryoshka (MRL) 256D projection + F64 L2 renormalization.
+    pub fn embed_image_mrl_256(&self, img: &RgbImage) -> Result<Vec<f32>> {
+        let full = self.embed_image(img)?;
+        truncate_mrl_256(&full)
     }
 
     pub fn embed_audio(&self, pcm_16khz: &[f32]) -> Result<Vec<f32>> {
@@ -2286,15 +2310,63 @@ pub fn check_total_tokens(total: usize) -> Result<usize> {
     Ok(total)
 }
 
+/// Projects an embedding (`>= 256d`) onto the leading 256 MRL dimensions with F64 L2 renorm.
+pub fn truncate_mrl_256(vec768: &[f32]) -> Result<Vec<f32>> {
+    truncate_mrl_unit_64(vec768, MRL_256_DIM)
+}
+
+/// Fast 4-way unrolled inner product with F64 accumulation for L2-unit vectors.
+#[inline]
+pub fn dot_unit_fast(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let chunks = n / 4;
+    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for c in 0..chunks {
+        let i = c * 4;
+        d0 += (a[i] as f64) * (b[i] as f64);
+        d1 += (a[i + 1] as f64) * (b[i + 1] as f64);
+        d2 += (a[i + 2] as f64) * (b[i + 2] as f64);
+        d3 += (a[i + 3] as f64) * (b[i + 3] as f64);
+    }
+    let mut dot = (d0 + d1) + (d2 + d3);
+    for i in (chunks * 4)..n {
+        dot += (a[i] as f64) * (b[i] as f64);
+    }
+    dot as f32
+}
+
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     if n == 0 {
         return 0.0;
     }
-    let mut dot = 0.0f64;
-    let mut na = 0.0f64;
-    let mut nb = 0.0f64;
-    for i in 0..n {
+    let chunks = n / 4;
+    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut a0, mut a1, mut a2, mut a3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut b0, mut b1, mut b2, mut b3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for c in 0..chunks {
+        let i = c * 4;
+        let (x0, y0) = (a[i] as f64, b[i] as f64);
+        let (x1, y1) = (a[i + 1] as f64, b[i + 1] as f64);
+        let (x2, y2) = (a[i + 2] as f64, b[i + 2] as f64);
+        let (x3, y3) = (a[i + 3] as f64, b[i + 3] as f64);
+        d0 += x0 * y0;
+        a0 += x0 * x0;
+        b0 += y0 * y0;
+        d1 += x1 * y1;
+        a1 += x1 * x1;
+        b1 += y1 * y1;
+        d2 += x2 * y2;
+        a2 += x2 * x2;
+        b2 += y2 * y2;
+        d3 += x3 * y3;
+        a3 += x3 * x3;
+        b3 += y3 * y3;
+    }
+    let mut dot = (d0 + d1) + (d2 + d3);
+    let mut na = (a0 + a1) + (a2 + a3);
+    let mut nb = (b0 + b1) + (b2 + b3);
+    for i in (chunks * 4)..n {
         let x = a[i] as f64;
         let y = b[i] as f64;
         dot += x * y;
@@ -3170,5 +3242,51 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir_direct);
         let _ = std::fs::remove_dir_all(&dir_cached);
+    }
+
+    #[test]
+    fn mrl_256_projection_norm_parity_and_fast_cosine() {
+        assert_eq!(MRL_256_DIM, 256);
+        let det = GemmaEmbedder::deterministic_for_tests(20260501);
+        let texts = [
+            "BL-2026-08814 Commercial Invoice HS 8471.30",
+            "선하증권 및 수입신고필증 품목 8471.30 검수 내역",
+            "Completely unrelated garden trowel soil report",
+        ];
+        let mut singles_256 = Vec::new();
+        for &t in &texts {
+            let full = det.embed_text(t).unwrap();
+            assert_eq!(full.len(), OUTPUT_DIM);
+            let mrl = det.embed_text_mrl_256(t).unwrap();
+            assert_eq!(mrl.len(), MRL_256_DIM);
+            let ref_mrl = truncate_mrl_unit_64(&full, MRL_256_DIM).unwrap();
+            assert_eq!(mrl, ref_mrl);
+            let norm: f64 = mrl.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-6, "256d norm drifted: {norm}");
+            singles_256.push(mrl);
+        }
+        let batched_256 = det.embed_texts_mrl_256(&texts).unwrap();
+        assert_eq!(batched_256, singles_256);
+
+        let img = RgbImage {
+            width: 32,
+            height: 32,
+            pixels: (0..(32 * 32 * 3)).map(|i| ((i * 37) % 251) as u8).collect(),
+        };
+        let img_full = det.embed_image(&img).unwrap();
+        let img_256 = det.embed_image_mrl_256(&img).unwrap();
+        assert_eq!(img_256, truncate_mrl_256(&img_full).unwrap());
+
+        for i in 0..batched_256.len() {
+            for j in 0..batched_256.len() {
+                let d = dot_unit_fast(&batched_256[i], &batched_256[j]);
+                let c = cosine(&batched_256[i], &batched_256[j]);
+                assert!((d - c).abs() < 1e-6, "dot_unit_fast={d} vs cosine={c}");
+            }
+        }
+        // Tail non-multiple-of-4 vector check
+        let a = vec![0.6f32, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let b = vec![0.6f32, -0.8, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert!((dot_unit_fast(&a, &b) - cosine(&a, &b)).abs() < 1e-6);
     }
 }
