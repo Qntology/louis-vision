@@ -6,7 +6,10 @@ use std::collections::{BTreeSet, HashMap};
 use anyhow::Result;
 use lv_agent::factcheck::draft_or_fallback;
 use lv_agent::gates::check_citizen_text;
-use lv_core::gemma_embed::{cosine, normalize_l2, with_prompt, GemmaEmbedder, Role, OUTPUT_DIM};
+use lv_core::gemma_embed::{
+    cosine, dot_unit_fast, normalize_l2, truncate_mrl_256, with_prompt, GemmaEmbedder, Role,
+    MRL_256_DIM, OUTPUT_DIM,
+};
 use lv_doc::docs::ir::DocBlock;
 use lv_doc::docs::sanitize::sanitize_doc_ir;
 use lv_doc::docs::sheet_pdf::detect_xlsx_very_hidden_sheets;
@@ -277,6 +280,10 @@ pub struct IndexedDoc {
     #[serde(skip)]
     pub sparse_vec: Vec<(u16, f32)>,
     #[serde(skip)]
+    pub mrl_256_vec: Vec<f32>,
+    #[serde(skip)]
+    pub dense_is_unit: bool,
+    #[serde(skip)]
     pub primary_id_low: String,
     #[serde(skip)]
     pub checksum_low: String,
@@ -296,7 +303,26 @@ impl IndexedDoc {
         for (idx, &v) in self.dense_vec.iter().enumerate() {
             if v.abs() > 1e-7 && idx < u16::MAX as usize {
                 self.sparse_vec.push((idx as u16, v));
+                if self.sparse_vec.len() > MRL_256_DIM {
+                    self.sparse_vec.clear();
+                    break;
+                }
             }
+        }
+        let dense_norm_sq: f64 = self.dense_vec.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        self.dense_is_unit = (dense_norm_sq - 1.0).abs() < 1e-3;
+        if self.dense_vec.len() >= MRL_256_DIM {
+            let prefix_sq: f64 = self.dense_vec[..MRL_256_DIM]
+                .iter()
+                .map(|&x| (x as f64) * (x as f64))
+                .sum();
+            if prefix_sq > 1e-8 && prefix_sq.is_finite() {
+                self.mrl_256_vec = truncate_mrl_256(&self.dense_vec).unwrap_or_default();
+            } else {
+                self.mrl_256_vec.clear();
+            }
+        } else {
+            self.mrl_256_vec.clear();
         }
         self.primary_id_low = self.primary_id.to_ascii_lowercase();
         self.checksum_low = self.checksum_code.to_ascii_lowercase();
@@ -365,6 +391,7 @@ pub struct InMemoryHybridIndex {
     avg_doc_len: f64,
     topic_vocab: BTreeSet<String>,
     link_index: HashMap<String, Vec<usize>>,
+    doc_id_pos: HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -908,6 +935,8 @@ pub fn index_world_seed2(
             tokens,
             term_freqs: HashMap::new(),
             sparse_vec: Vec::new(),
+            mrl_256_vec: Vec::new(),
+            dense_is_unit: false,
             primary_id_low: String::new(),
             checksum_low: String::new(),
             norm_checksum_low: String::new(),
@@ -1082,6 +1111,8 @@ pub fn index_world_e2e(
             tokens,
             term_freqs: HashMap::new(),
             sparse_vec: Vec::new(),
+            mrl_256_vec: Vec::new(),
+            dense_is_unit: false,
             primary_id_low: String::new(),
             checksum_low: String::new(),
             norm_checksum_low: String::new(),
@@ -1094,8 +1125,8 @@ pub fn index_world_e2e(
     Ok((index, stats))
 }
 
-fn fast_cosine(q_vec: &[f32], doc: &IndexedDoc) -> f32 {
-    if !doc.sparse_vec.is_empty() && doc.sparse_vec.len() <= 256 {
+fn fast_cosine_unit(q_vec: &[f32], q_is_unit: bool, doc: &IndexedDoc) -> f32 {
+    if !doc.sparse_vec.is_empty() && doc.sparse_vec.len() <= MRL_256_DIM {
         let mut dot = 0.0f64;
         for &(idx, dv) in &doc.sparse_vec {
             if let Some(&qv) = q_vec.get(idx as usize) {
@@ -1103,6 +1134,8 @@ fn fast_cosine(q_vec: &[f32], doc: &IndexedDoc) -> f32 {
             }
         }
         dot as f32
+    } else if q_is_unit && doc.dense_is_unit && q_vec.len() == doc.dense_vec.len() {
+        dot_unit_fast(q_vec, &doc.dense_vec)
     } else {
         cosine(q_vec, &doc.dense_vec)
     }
@@ -1112,7 +1145,7 @@ fn synthesize_grounded_answer(
     req: &SearchRequest,
     hits: &[SearchHit],
     docs: &[IndexedDoc],
-    doc_pos: &HashMap<&str, usize>,
+    doc_pos: &HashMap<String, usize>,
     sql_guard_passed: bool,
     sql_guard_error: Option<&str>,
 ) -> GroundedAnswer {
@@ -1349,12 +1382,6 @@ impl SearchIndexBackend for InMemoryHybridIndex {
     fn search(&self, req: &SearchRequest, embedder: &dyn DenseTextEmbedder) -> Result<SearchResponse> {
         let mut sql_guard_passed = true;
         let mut sql_guard_error = None;
-        let doc_pos: HashMap<&str, usize> = self
-            .docs
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (d.doc_id.as_str(), i))
-            .collect();
 
         if let Some(ref sql) = req.sql_probe {
             let wl = default_arrow_view_whitelist();
@@ -1373,7 +1400,7 @@ impl SearchIndexBackend for InMemoryHybridIndex {
                         req,
                         &[],
                         &self.docs,
-                        &doc_pos,
+                        &self.doc_id_pos,
                         false,
                         sql_guard_error.as_deref(),
                     );
@@ -1448,6 +1475,23 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             .collect();
 
         let q_vec = embedder.embed_query(&req.query_text)?;
+        let q_norm_sq: f64 = q_vec.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        let q_is_unit = (q_norm_sq - 1.0).abs() < 1e-3;
+        let q_mrl_256: Vec<f32> = if q_vec.len() >= MRL_256_DIM {
+            let prefix_sq: f64 = q_vec[..MRL_256_DIM]
+                .iter()
+                .map(|&x| (x as f64) * (x as f64))
+                .sum();
+            if prefix_sq > 1e-8 && prefix_sq.is_finite() {
+                truncate_mrl_256(&q_vec).unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let use_mrl_screen = filtered_indices.len() > 64 && !q_mrl_256.is_empty();
+
         let q_toks = tokenize_for_search(&req.query_text);
         let q_toks_norm: Vec<(String, String)> = q_toks
             .iter()
@@ -1490,7 +1534,6 @@ impl SearchIndexBackend for InMemoryHybridIndex {
                 }
             }
 
-            let dense_sim = fast_cosine(&q_vec, doc).max(0.0) as f64;
             let primary_match = q_toks_norm
                 .iter()
                 .any(|(qt_low, _)| doc.primary_id_low == *qt_low);
@@ -1507,11 +1550,19 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             if !q_id_toks.is_empty() && !exact_id_hit && lex_hits == 0 {
                 continue;
             }
+            if lex_hits == 0 && !exact_id_hit && use_mrl_screen && !doc.mrl_256_vec.is_empty() {
+                if dot_unit_fast(&q_mrl_256, &doc.mrl_256_vec) < 0.22 {
+                    continue;
+                }
+            }
+
+            let dense_sim = fast_cosine_unit(&q_vec, q_is_unit, doc).max(0.0) as f64;
             if lex_hits == 0 && !exact_id_hit && dense_sim < 0.28 {
                 continue;
             }
 
-            let mut total = bm25 + dense_sim * 8.0;
+            let dense_weight = if lex_hits > 0 { 3.5 } else { 8.0 };
+            let mut total = bm25 + dense_sim * dense_weight;
             if primary_match {
                 total += 200.0;
             }
@@ -1648,7 +1699,7 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             req,
             &results,
             &self.docs,
-            &doc_pos,
+            &self.doc_id_pos,
             sql_guard_passed,
             sql_guard_error.as_deref(),
         );
@@ -1674,6 +1725,7 @@ impl InMemoryHybridIndex {
             avg_doc_len: 1.0,
             topic_vocab: build_topic_vocab_set(),
             link_index: HashMap::new(),
+            doc_id_pos: HashMap::new(),
         }
     }
 
@@ -1697,9 +1749,11 @@ impl InMemoryHybridIndex {
     fn rebuild_stats(&mut self) {
         self.doc_freq.clear();
         self.link_index.clear();
+        self.doc_id_pos.clear();
         let mut total_len = 0usize;
         for (doc_idx, d) in self.docs.iter().enumerate() {
             total_len += d.tokens.len();
+            self.doc_id_pos.insert(d.doc_id.clone(), doc_idx);
             for t in d.term_freqs.keys() {
                 *self.doc_freq.entry(t.clone()).or_insert(0) += 1;
             }
@@ -1712,5 +1766,153 @@ impl InMemoryHybridIndex {
         } else {
             total_len as f64 / self.docs.len() as f64
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDetEmbedder(GemmaEmbedder);
+
+    impl DenseTextEmbedder for TestDetEmbedder {
+        fn dim(&self) -> usize {
+            OUTPUT_DIM
+        }
+        fn model_id(&self) -> &str {
+            "det-768"
+        }
+        fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+            self.0.embed_text(&with_prompt(Role::Query, text))
+        }
+        fn embed_document(&self, title: Option<&str>, text: &str) -> Result<Vec<f32>> {
+            let joined = match title {
+                Some(t) if !t.is_empty() => format!("{t} {text}"),
+                _ => text.to_string(),
+            };
+            self.0.embed_text(&with_prompt(Role::Document, &joined))
+        }
+    }
+
+    #[test]
+    fn mrl_256_coarse_screen_preserves_top_k_and_beats_768d_throughput() {
+        let embedder = TestDetEmbedder(GemmaEmbedder::deterministic_for_tests(20260501));
+        let mut idx = InMemoryHybridIndex::new_empty();
+        let mut batch = Vec::new();
+        for i in 0..96 {
+            let text = if i == 42 {
+                "선하증권 BL-2026-08814 노트북 HS 8471.30 수입신고 검수 완료".to_string()
+            } else {
+                format!("일반 창고 정기 점검 보고서 품목 코드 ITEM-{i:04} 비고 사항")
+            };
+            let dense_vec = embedder.embed_document(None, &text).unwrap();
+            let tokens = tokenize_for_search(&text);
+            batch.push(IndexedDoc {
+                doc_id: format!("DOC-{i:03}"),
+                domain_id: "DOM-08".into(),
+                pack_id: "trade".into(),
+                form_code: "CI".into(),
+                doc_lang: "ko".into(),
+                vault_id: "V1".into(),
+                n2sf_grade: N2sfGrade::Open,
+                revision: 1,
+                entity_group_key: String::new(),
+                supersedes: None,
+                superseded_by: None,
+                title: "DOC".into(),
+                text,
+                primary_id: format!("ID-{i:03}"),
+                checksum_code: String::new(),
+                link_keys: Vec::new(),
+                counterparty: String::new(),
+                subject_item: String::new(),
+                governing_statute: String::new(),
+                clause_excerpts: Vec::new(),
+                revision_note: String::new(),
+                line_item_count: 1,
+                line_item_sum_krw: 1000,
+                media_count: 0,
+                amount_krw: 1000,
+                doc_date: "2026-05-01".into(),
+                status: "OK".into(),
+                is_covert_role: false,
+                audio_spans_ms: Vec::new(),
+                dense_vec,
+                sanitized_covert_count: 0,
+                tokens,
+                term_freqs: HashMap::new(),
+                sparse_vec: Vec::new(),
+                mrl_256_vec: Vec::new(),
+                dense_is_unit: false,
+                primary_id_low: String::new(),
+                checksum_low: String::new(),
+                norm_checksum_low: String::new(),
+                link_keys_low: Vec::new(),
+            });
+        }
+        idx.upsert_batch(batch).unwrap();
+        assert!(idx.docs()[42].dense_is_unit);
+        assert_eq!(idx.docs()[42].mrl_256_vec.len(), MRL_256_DIM);
+        assert!(
+            idx.docs()[42].sparse_vec.len() <= MRL_256_DIM,
+            "sparse cache must stay bounded by MRL_256_DIM"
+        );
+        let mut dense_only = idx.docs()[42].clone();
+        dense_only.dense_vec = (0..OUTPUT_DIM)
+            .map(|k| ((k as f32) * 0.137).sin() + 0.5)
+            .collect();
+        normalize_l2(&mut dense_only.dense_vec);
+        dense_only.prepare_caches();
+        assert!(dense_only.dense_is_unit);
+        assert_eq!(dense_only.mrl_256_vec.len(), MRL_256_DIM);
+        assert!(
+            dense_only.sparse_vec.is_empty(),
+            "truly dense vec (>256 non-zeros) must not retain sparse_vec"
+        );
+
+        let resp = idx
+            .search(
+                &SearchRequest {
+                    query_text: "선하증권 노트북 8471.30 검수".into(),
+                    caller_role: DeviceRole::PersonalPhone,
+                    caller_vault_id: "V1".into(),
+                    caller_max_grade: N2sfGrade::Open,
+                    scope_forms: Vec::new(),
+                    min_amount_krw: None,
+                    status_filter: None,
+                    require_relay_hops: 0,
+                    include_superseded: false,
+                    sql_probe: None,
+                    top_k: 5,
+                },
+                &embedder,
+            )
+            .unwrap();
+        assert_eq!(resp.hits.first().map(|h| h.doc_id.as_str()), Some("DOC-042"));
+
+        // Inner-loop throughput benchmark: 256D dot_unit_fast vs 768D cosine
+        let q768 = &idx.docs()[42].dense_vec;
+        let q256 = &idx.docs()[42].mrl_256_vec;
+        let d768 = &idx.docs()[7].dense_vec;
+        let d256 = &idx.docs()[7].mrl_256_vec;
+        let iters = 20_000;
+        let t0 = std::time::Instant::now();
+        let mut acc768 = 0.0f64;
+        for _ in 0..iters {
+            acc768 += cosine(q768, d768) as f64;
+        }
+        let elapsed_768 = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let mut acc256 = 0.0f64;
+        for _ in 0..iters {
+            acc256 += dot_unit_fast(q256, d256) as f64;
+        }
+        let elapsed_256 = t1.elapsed();
+        assert!(acc768.is_finite() && acc256.is_finite());
+        println!(
+            "[MRL-256-BENCH] {iters}x: cosine_768={:?} vs dot_unit_fast_256={:?}",
+            elapsed_768, elapsed_256
+        );
+        assert!(elapsed_256 <= elapsed_768);
     }
 }

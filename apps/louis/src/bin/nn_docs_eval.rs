@@ -234,6 +234,8 @@ fn indexed(embedder: &dyn DenseTextEmbedder, d: IndexFields) -> Result<IndexedDo
         tokens,
         term_freqs: HashMap::new(),
         sparse_vec: Vec::new(),
+        mrl_256_vec: Vec::new(),
+        dense_is_unit: false,
         primary_id_low: String::new(),
         checksum_low: String::new(),
         norm_checksum_low: String::new(),
