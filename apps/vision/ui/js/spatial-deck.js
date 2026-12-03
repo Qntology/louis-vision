@@ -424,6 +424,22 @@ export function renderDeck() {
   if (readout) readout.textContent = `${deck.playheadS.toFixed(1)}s / ${totalS.toFixed(0)}s`;
 }
 
+const LOCK_INERT_SELECTORS = ['#world-wrap', '#spatial-deck', '#hub', '.corner-tl', '.corner-tr'];
+
+export function setWirelessCamLock(enabled) {
+  const lockOn = !!enabled;
+  document.body.classList.toggle('wireless-cam-lock', lockOn);
+  for (const sel of LOCK_INERT_SELECTORS) {
+    const node = document.querySelector(sel);
+    if (node) node.inert = lockOn;
+  }
+  const unlockBar = $('wireless-cam-unlock-bar');
+  if (unlockBar) unlockBar.hidden = !lockOn;
+  const btn = $('deck-cam-lock-btn');
+  if (btn) btn.setAttribute('aria-pressed', String(lockOn));
+  return lockOn;
+}
+
 export function initSpatialDeck() {
   if (!$('spatial-deck')) return;
   // Seed initial 2 slices (20s total, 2 cards each by default, Slice 2 inherits Slice 1)
@@ -443,8 +459,9 @@ export function initSpatialDeck() {
   $('deck-undo-btn')?.addEventListener('click', () => undoDeckAction());
   $('master-scrubber')?.addEventListener('input', (e) => setPlayheadS(e.target.value));
   $('deck-cam-lock-btn')?.addEventListener('click', () => {
-    document.body.classList.toggle('wireless-cam-lock');
+    setWirelessCamLock(!document.body.classList.contains('wireless-cam-lock'));
   });
+  $('wireless-cam-unlock-btn')?.addEventListener('click', () => setWirelessCamLock(false));
 
   // Sync when overlays.js closes spatial-deck via ESC
   bus.on('panel', ({ id, open }) => {
@@ -456,9 +473,14 @@ export function initSpatialDeck() {
     }
   });
 
-  // Keyboard shortcuts: Ctrl+Z undo, S split when deck expanded and not typing
+  // Keyboard shortcuts: Ctrl+Z undo, S split when deck expanded and not typing; Escape exits OLED touch-lock
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && document.body.classList.contains('wireless-cam-lock')) {
+      e.preventDefault();
+      setWirelessCamLock(false);
+      return;
+    }
     if (deck.state !== 'expanded') return;
     const tag = document.activeElement?.tagName;
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
@@ -485,6 +507,7 @@ export function initSpatialDeck() {
       playheadS: deck.playheadS,
       gestureLock: deck.gestureLock,
       undoDepth: deck.undoStack.length,
+      wirelessCamLock: document.body.classList.contains('wireless-cam-lock'),
       slices: deck.slices.map((s) => ({
         id: s.id, idx: s.idx, t_start_s: s.t_start_s, t_end_s: s.t_end_s,
         muted: s.muted, inherited: s.inherited,
@@ -499,6 +522,7 @@ export function initSpatialDeck() {
     toggleMuteOrDeleteSlice,
     undoDeckAction,
     setPlayheadS,
+    setWirelessCamLock,
     resolveTwoAxisGesture,
     renderDeck,
   };

@@ -2099,7 +2099,21 @@ impl Runtime {
                 });
                 (depth, "TIPSv2")
             }
-            crate::ml::DepthEngine::StandIn(s) => (Some(s.run(&truth)), "깊이 대역"),
+            crate::ml::DepthEngine::StandIn(s) => {
+                let mut d = s.run(&truth);
+                if let Some(cfg) = &fix.align {
+                    crate::vision_compat::ground_align_with(
+                        &mut d,
+                        None,
+                        &intr,
+                        &pose,
+                        None,
+                        Some(crate::ml::TIPS_MAX_DEPTH_M),
+                        cfg,
+                    );
+                }
+                (Some(d), "깊이 대역")
+            }
         };
         let Some(depth) = depth else { return };
         if let Some(read) = crate::vision_compat::stairs::read_step(&depth, &intr, &pose, &crate::vision_compat::stairs::StepCfg::default()).filter(|r| r.height_m.abs() <= STEP_READ_MAX_M) {

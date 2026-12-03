@@ -521,6 +521,7 @@ fn x1_to_x8_xr_stage_live_36cell_matrix() {
             fusion_residual_m: Some(if *pert == "truss_vibration_3mm" { 0.008 } else { 0.005 }),
             residual_history_m: vec![0.006; 16],
             residual_sds_sd_m: Some(0.002),
+            glare_hole_ratio: 0.0,
         };
         let d_ok = il
             .dispatch_cue(CueTriggerSource::AutoTimecode, "go_01", &steady)

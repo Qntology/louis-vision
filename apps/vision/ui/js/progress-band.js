@@ -21,12 +21,15 @@ function openNnFor(scenario = null, phase = null, tab = 'scenarios') {
 function render(p) {
   const root = $('progress-band');
   if (!root || !p) return;
+  const hNorm = Array.isArray(p.holds)
+    ? { hold_count: p.holds_n ?? p.holds.filter((x) => x.verdict === 'held').length, abstain_count: p.abstains_n ?? p.holds.filter((x) => x.verdict === 'abstained').length }
+    : { hold_count: p.holds_n ?? p.holds?.hold_count ?? 0, abstain_count: p.abstains_n ?? p.holds?.abstain_count ?? 0 };
   const sig = JSON.stringify([
     collapsed, p.focus, p.quest?.label_ko, p.quest?.index, p.quest?.count,
     p.procedure?.stage_ko, p.procedure?.segment, p.nn?.status, p.nn?.rev,
     (p.nn?.now ?? []).map((x) => `${x.scenario}:${x.phase}:${Math.round(x.score)}:${x.item}:${x.excused}`),
-    p.holds?.hold_count, p.holds?.abstain_count,
-    (p.workers ?? []).map((w) => `${w.id}:${w.stage_ko}:${w.holds_n}`),
+    hNorm.hold_count, hNorm.abstain_count,
+    (p.workers ?? []).map((w) => `${w.id}:${w.nn}:${w.stage_ko}:${w.holds_n}`),
   ]);
   if (sig === lastSig) return;
   lastSig = sig;
@@ -50,11 +53,11 @@ function render(p) {
   const workers = p.workers ?? [];
   if (workers.length > 1) {
     for (const w of workers) {
-      const cls = `pb-chip worker${w.id === p.focus ? ' active' : ''}${w.nn === 'not_computed' ? ' not-comp' : ''}`;
-      const lbl = `W${w.id}${w.nn === 'not_computed' ? ' 미계산' : ''}${w.holds_n ? ` ⚠${w.holds_n}` : ''}`;
+      const cls = `pb-chip worker${w.id === p.focus ? ' active' : ''}${w.nn === 'not_computed' ? ' not-comp' : w.first ? '' : ' computed'}`;
+      const lbl = `W${w.id}${w.nn === 'not_computed' ? ' 미계산' : w.first ? '' : ' · NN'}${w.holds_n ? ` ⚠${w.holds_n}` : ''}`;
       end.append(el('button', {
         type: 'button', class: cls, text: lbl,
-        title: `작업자 ${w.id} (${w.form}) · ${w.stage_ko}${w.nn === 'not_computed' ? ' · N:N 미계산' : ''}`,
+        title: `작업자 ${w.id} (${w.form}) · ${w.stage_ko}${w.nn === 'not_computed' ? ' · N:N 미계산' : ' · N:N 실시간'}`,
         on: { click: () => { state.progressWorker = w.id; bus.emit('progress-worker', w.id); } },
       }));
     }
@@ -90,6 +93,17 @@ function render(p) {
   } else {
     chips.append(el('span', { class: 'pb-chip', text: '정적/해당 위상 없음', on: { click: () => openNnFor(null, null, 'scenarios') } }));
   }
+  const latched = p.nn?.latched_events ?? [];
+  if (latched.length) {
+    const lastLatch = latched[latched.length - 1];
+    chips.append(el('button', {
+      type: 'button',
+      class: 'pb-chip hold',
+      text: `래치:${lastLatch.scenario ?? lastLatch.kind ?? 'ev'}`,
+      title: `최근 60초 래치 사건 ${latched.length}건`,
+      on: { click: () => openNnFor(lastLatch.scenario ?? null, null, 'scenarios') },
+    }));
+  }
   row2.append(chips);
 
   const trail = p.nn?.trail ?? [];
@@ -102,8 +116,8 @@ function render(p) {
   }
 
   const hEnd = el('span', { class: 'pb-end' });
-  const hCnt = p.holds?.hold_count ?? 0;
-  const aCnt = p.holds?.abstain_count ?? 0;
+  const hCnt = hNorm.hold_count;
+  const aCnt = hNorm.abstain_count;
   hEnd.append(el('button', {
     type: 'button', class: `pb-chip${hCnt ? ' hold' : ''}`, text: `보류 ${hCnt}`,
     title: '최근 보류(Hold) 기록 보기',

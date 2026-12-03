@@ -14,12 +14,130 @@ use lv_spatial::egoexo::{fuse, ViewObs};
 use lv_spatial::fit3::{M3, V3};
 use serde::{Deserialize, Serialize};
 
+use crate::dmx_engine::{
+    dynamic_frustum_hit, merge_dmx_ipcb, DmxAttrMask, DmxChannelState, DmxFixturePatch,
+    DmxMaskedOverride, GroupMasterMode, IpcbMergeConfig, IpcbMergedOutput,
+};
+use crate::interlock::InterlockDecision;
 use crate::sandbox_stereo::{SandboxFrameOut, StereoSandboxLive};
 use lv_spatial::frame::{DepthMap, Rgb};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 pub const TARGET_FPS: u32 = 60;
 pub const FRAME_BUDGET_US: u64 = 16_666;
 pub const MAX_FUSION_RESIDUAL_M: f64 = 0.02;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PerformerTrack3D {
+    pub performer_id: u32,
+    pub pos_m: [f32; 3],
+    pub active: bool,
+}
+
+/// Solves clamped RoboSpot pan (540 deg = +/-270 deg) and tilt (270 deg = +/-135 deg) into 16-bit DMX.
+pub fn solve_robospot_ik_16bit(fixture_pos_m: [f32; 3], performer_pos_m: [f32; 3]) -> (u16, u16) {
+    let dx = performer_pos_m[0] - fixture_pos_m[0];
+    let dy = performer_pos_m[1] - fixture_pos_m[1];
+    let dz = performer_pos_m[2] - fixture_pos_m[2];
+    let horiz = dx.hypot(dz).max(1e-4);
+    let pan_deg = dz.atan2(dx).to_degrees().clamp(-270.0, 270.0);
+    let tilt_deg = (-dy).atan2(horiz).to_degrees().clamp(-135.0, 135.0);
+    let pan_u16 = (((pan_deg + 270.0) / 540.0).clamp(0.0, 1.0) * 65_535.0).round() as u16;
+    let tilt_u16 = (((tilt_deg + 135.0) / 270.0).clamp(0.0, 1.0) * 65_535.0).round() as u16;
+    (pan_u16, tilt_u16)
+}
+
+/// Double-buffered lock-free front-index DMX output bus for 60 Hz frame rendering & UDP senders.
+pub struct DmxOutputBus {
+    front_idx: AtomicUsize,
+    buffers: [Mutex<Vec<IpcbMergedOutput>>; 2],
+}
+
+impl Default for DmxOutputBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DmxOutputBus {
+    pub fn new() -> Self {
+        Self {
+            front_idx: AtomicUsize::new(0),
+            buffers: [Mutex::new(Vec::new()), Mutex::new(Vec::new())],
+        }
+    }
+
+    pub fn publish(&self, next: Vec<IpcbMergedOutput>) {
+        let cur = self.front_idx.load(Ordering::Acquire);
+        let back = cur ^ 1;
+        if let Ok(mut guard) = self.buffers[back].lock() {
+            *guard = next;
+        }
+        self.front_idx.store(back, Ordering::Release);
+    }
+
+    pub fn read_snapshot(&self) -> Vec<IpcbMergedOutput> {
+        let cur = self.front_idx.load(Ordering::Acquire);
+        self.buffers[cur].lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+/// Evaluates one 60 Hz XR stage frame's RoboSpot IK (L5), dynamic laser frustum hit (L3),
+/// and interlock halt (L1) across all active patches and publishes into `DmxOutputBus`.
+pub fn step_stage_dmx_frame(
+    bus: &DmxOutputBus,
+    patches: &[DmxFixturePatch],
+    fixture_positions: &[[f32; 3]],
+    performers: &[PerformerTrack3D],
+    audience_obb_min: [f32; 3],
+    audience_obb_max: [f32; 3],
+    interlock: &InterlockDecision,
+    blackout_active: bool,
+    cue_slice: DmxChannelState,
+) -> Result<Vec<IpcbMergedOutput>> {
+    let halt = matches!(interlock, InterlockDecision::Halt { .. });
+    let active_perf = performers.iter().find(|p| p.active);
+    let mut out = Vec::with_capacity(patches.len());
+
+    for (idx, p) in patches.iter().enumerate() {
+        let mut eff_patch = p.clone();
+        let fpos = fixture_positions.get(idx).copied().unwrap_or([0.0, 5.5, 0.0]);
+        let (pan_16bit, tilt_16bit) = if let Some(perf) = active_perf {
+            solve_robospot_ik_16bit(fpos, perf.pos_m)
+        } else {
+            (cue_slice.pan_16bit, cue_slice.tilt_16bit)
+        };
+        if eff_patch.is_laser {
+            let beam_dir = if let Some(perf) = active_perf {
+                [perf.pos_m[0] - fpos[0], perf.pos_m[1] - fpos[1], perf.pos_m[2] - fpos[2]]
+            } else {
+                [0.0, -1.0, 0.4]
+            };
+            if dynamic_frustum_hit(fpos, beam_dir, 0.25, audience_obb_min, audience_obb_max) {
+                eff_patch.in_camera_frustum = true;
+            }
+        }
+        let phaser_robospot = active_perf.map(|_| DmxMaskedOverride {
+            mask: DmxAttrMask::PAN_TILT,
+            values: DmxChannelState { pan_16bit, tilt_16bit, ..cue_slice },
+            active: true,
+        });
+        let cfg = IpcbMergeConfig {
+            interlock_halt: halt,
+            blackout_active,
+            phaser_robospot,
+            cue_slice,
+            group_master_mode: GroupMasterMode::Scaling,
+            group_master_level: 1.0,
+            ..Default::default()
+        };
+        let merged = merge_dmx_ipcb(&eff_patch, &cfg)?;
+        out.push(merged);
+    }
+    bus.publish(out.clone());
+    Ok(out)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MultiViewFusionResult {

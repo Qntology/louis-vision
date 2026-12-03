@@ -4,11 +4,18 @@
 // Provenance separation, HaringDancerRig canvas (`Gate UI-HARING`), and bottom-right ( ✦ ) panel toggle.
 
 import { call } from './api.js';
-import { state } from './state.js';
+import { bus, state } from './state.js';
 import { $ } from './util.js';
 import { openPanel, togglePanel } from './overlays.js';
 import { setStatus } from './toast.js';
 import { deriveBlockiesHaringSpec } from './blockies-haring.js';
+import {
+  formatSmpte2997Df,
+  getShowClockState,
+  haringBeatPhaseRad,
+  stepLiveMs,
+  transitionShowClock,
+} from './show-clock.js';
 
 let zbgFrames = 0;
 let zkeyLocked = false;
@@ -256,8 +263,11 @@ export async function switchVisionMode(mode) {
   if ($('stage-interlock-hud')) $('stage-interlock-hud').hidden = !isStage;
   if ($('stage-haring-panel')) $('stage-haring-panel').hidden = !isStage;
   if ($('frame-budget-pill')) $('frame-budget-pill').hidden = !isStage;
+  if ($('dmx-console-dock')) $('dmx-console-dock').hidden = !isStage;
+  if (!isStage && $('cue-replay-dropup')) $('cue-replay-dropup').hidden = true;
 
   state.visionMode = isStage ? 'stage' : 'sim';
+  transitionShowClock(blackoutActive ? 'BLACKOUT_HALT' : (stageCueManual ? 'LIVE_HOLD' : 'LIVE_RUN'));
   if (isStage) {
     renderHaringDancerFrame(haringPhase);
     startHaringAnim();
@@ -272,6 +282,7 @@ export async function switchVisionMode(mode) {
     $('frame-budget-pill').textContent = `${dt.toFixed(1)} / 16.6 ms · ${isStage ? 'StagePinnedLock' : 'CoexistSim'}`;
   }
   syncInterlockHud();
+  bus.emit('vision-mode', { mode: state.visionMode });
   return dt;
 }
 
@@ -279,6 +290,7 @@ export function triggerEmergencyBlackout() {
   const t0 = performance.now();
   blackoutActive = true;
   stopHaringAnim();
+  transitionShowClock('BLACKOUT_HALT');
   document.body.dataset.blackout = 'true';
   syncInterlockHud();
   const latencyMs = Math.max(0.1, performance.now() - t0);
@@ -322,16 +334,18 @@ export function initStageMode() {
 
   $('btn-cue-go')?.addEventListener('click', () => {
     cueIndex += 1;
-    const sec = cueIndex * 2;
-    const frm = (cueIndex * 7) % 30;
-    if ($('smpte-tc')) $('smpte-tc').textContent = `00:00:${String(sec).padStart(2, '0')}:${String(frm).padStart(2, '0')}`;
+    stepLiveMs(2000);
+    const clk = getShowClockState();
+    if ($('smpte-tc')) $('smpte-tc').textContent = formatSmpte2997Df(clk.live_t_ms);
     if ($('cue-next-label')) $('cue-next-label').textContent = `다음 큐: ${CUE_LABELS[cueIndex % CUE_LABELS.length]}`;
-    haringPhase += 0.6;
+    haringPhase = haringBeatPhaseRad(clk.live_t_ms, clk.bpm) + 0.6;
     renderHaringDancerFrame(haringPhase);
     setStatus(`큐 발사 완료: /louis/cue/main (${CUE_LABELS[(cueIndex - 1) % CUE_LABELS.length]})`);
   });
 
   $('btn-cue-replay')?.addEventListener('click', () => {
+    const drop = $('cue-replay-dropup');
+    if (drop) drop.hidden = !drop.hidden;
     if ($('stage-interlock-status')) {
       $('stage-interlock-status').textContent = 'stage_cues 복기: 3건 통과 · max fusion delta = 0.008 m (< 0.020 m)';
     }
@@ -351,6 +365,9 @@ export function initStageMode() {
   $('cue-mode-toggle')?.addEventListener('click', () => {
     stageCueManual = !stageCueManual;
     $('cue-mode-toggle').textContent = stageCueManual ? 'Manual' : 'AutoTimecode';
+    if (!blackoutActive) {
+      transitionShowClock(stageCueManual ? 'LIVE_HOLD' : 'LIVE_RUN');
+    }
   });
 
   $('tg-oracle')?.addEventListener('click', () => {
@@ -399,6 +416,7 @@ export function initStageMode() {
       interlocks.rigSync = true;
       interlocks.temporal = true;
       document.body.dataset.blackout = 'false';
+      transitionShowClock(stageCueManual ? 'LIVE_HOLD' : 'LIVE_RUN');
       syncInterlockHud();
       if (state.visionMode === 'stage') startHaringAnim();
     },

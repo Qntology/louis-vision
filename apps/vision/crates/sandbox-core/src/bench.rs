@@ -17,6 +17,7 @@ pub const HOLDOUT_SEED: u64 = 20261024;
 /// Central holdout seed registry by benchmark area (Phase 6 – Part 1 · D6).
 pub const HOLDOUT_SEEDS: &[(&str, u64)] = &[
     ("NN", 20261024),
+    ("VISION_NN_V2", 20261126),
     ("AX", 20261024),
     ("FX", 20261024),
     ("TX", 20261027),
@@ -272,6 +273,66 @@ pub fn from_nn(form: &str, r: &ScenarioResult) -> BenchScenario {
         r.phases.iter().any(|p| p.seg_scores.iter().any(Option::is_some)).then_some(r.score)
     };
     BenchScenario { area: "NN", id: r.id.into(), name_ko: r.name_ko.into(), form: form.into(), holdout: r.holdout, skipped: r.skipped.clone(), cells, score, gates: r.gates.clone(), passed: r.passed }
+}
+
+/// V2 directional N:N conversion mapping safety axes to one-sided [`Rule::NoWorse`] / [`Rule::AtLeast`] rules
+/// while preserving [`from_nn`] for v1 baseline regressions.
+pub fn from_nn_v2(form: &str, r: &ScenarioResult) -> BenchScenario {
+    let mut cells = Vec::new();
+    let mut gates = r.gates.clone();
+    for p in &r.phases {
+        for c in &p.cells {
+            let pol = nn::axis_polarity(&c.axis);
+            let rule = match (c.reference, c.tolerance, pol) {
+                (Some(reference), Some(tolerance), nn::AxisPolarity::LowerIsBetter) => Rule::NoWorse { reference, tolerance },
+                (Some(reference), Some(tolerance), nn::AxisPolarity::HigherIsBetter) => Rule::AtLeast { reference, tolerance },
+                (Some(reference), Some(tolerance), nn::AxisPolarity::TwoSided) => Rule::Like { reference, tolerance },
+                _ => Rule::Raw,
+            };
+            let v = judge(Some(c.value), rule);
+            let gate = v.broken.map(|(x, l)| {
+                let msg = format!("{}/{}/{}: {x:.3} > {l:.3}", r.id, p.id, c.axis);
+                gates.push(msg.clone());
+                msg
+            });
+            cells.push(BenchCell {
+                area: "NN",
+                scenario: r.id.into(),
+                layer: p.id.clone(),
+                axis: c.axis.clone(),
+                part: Some(format!("{}>{}", c.source.id(), c.target.id())),
+                form: form.into(),
+                value: Some(c.value),
+                rule,
+                cite: c.cite.unwrap_or("").into(),
+                z: v.z,
+                score: v.score,
+                gate,
+                holdout: r.holdout,
+            });
+        }
+    }
+    let scored_vals: Vec<f32> = cells.iter().filter_map(|c| c.score).collect();
+    let score = if r.skipped.is_some() || r.kind == nn::ScenarioKind::RecordOnly {
+        None
+    } else if r.gated || !gates.is_empty() {
+        Some(0.0)
+    } else {
+        mean(&scored_vals)
+    };
+    let within = cells.iter().all(|c| c.score.is_none() || c.z.map_or(c.score.unwrap_or(0.0) > 0.0, |z| z.abs() <= 2.0));
+    BenchScenario {
+        area: "NN",
+        id: r.id.into(),
+        name_ko: r.name_ko.into(),
+        form: form.into(),
+        holdout: r.holdout,
+        skipped: r.skipped.clone(),
+        cells,
+        score,
+        gates: gates.clone(),
+        passed: !r.gated && gates.is_empty() && r.skipped.is_none() && within,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -9,6 +9,8 @@ import { onRevs } from './poller.js';
 const STEP_MS = 125;
 let timer = null;
 let pending = false;
+let pendingStepTicks = 0;
+let lastNnRev = -1;
 
 function applySnapshot(snap, reset = false) {
   state.snapshot = snap;
@@ -76,7 +78,13 @@ export async function step(ticks) {
   bus.emit('sim-events', r.events ?? []);
   bus.emit('sim-test', r.test ?? null);
   if (r.progress) bus.emit('progress', r.progress);
-  if (r.revs) onRevs(r.revs);
+  if (r.revs) {
+    onRevs(r.revs);
+    if (r.revs.nn != null && r.revs.nn !== lastNnRev) {
+      lastNnRev = r.revs.nn;
+      bus.emit('nn-sync-needed', r.revs);
+    }
+  }
   return r;
 }
 
@@ -121,13 +129,23 @@ export function setPlaying(on) {
 export function initSim() {
   $('sim-play').addEventListener('click', () => setPlaying(!state.playing));
   $('sim-step').addEventListener('click', async () => {
-    if (state.playing || pending || !state.snapshot) return;
+    if (state.playing || !state.snapshot) return;
+    if (pending) {
+      pendingStepTicks = Math.min(32, pendingStepTicks + state.speed);
+      return;
+    }
     pending = true;
+    let ticksToRun = state.speed;
     try {
-      await step(state.speed);
+      while (ticksToRun > 0) {
+        pendingStepTicks = 0;
+        await step(ticksToRun);
+        ticksToRun = pendingStepTicks;
+      }
     } catch {
       /* api-error 가 표시 */
     } finally {
+      pendingStepTicks = 0;
       pending = false;
     }
   });

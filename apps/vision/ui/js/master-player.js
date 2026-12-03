@@ -3,6 +3,7 @@
 import { bus } from './state.js';
 import { $ } from './util.js';
 import { setDeckState, setPlayheadS } from './spatial-deck.js';
+import { setReplayMs, transitionShowClock } from './show-clock.js';
 
 let playing = false;
 let rafId = null;
@@ -53,6 +54,8 @@ export function enterTheater() {
   bar.hidden = false;
   playing = true;
   lastTs = 0;
+  transitionShowClock('THEATER_PLAY');
+  setReplayMs(playheadS * 1000);
   syncBar();
   if (rafId === null) rafId = requestAnimationFrame(stepLoop);
 }
@@ -62,6 +65,7 @@ export function exitTheaterToSlice() {
   stopLoop();
   if (bar) bar.hidden = true;
   setDeckState('expanded');
+  transitionShowClock('REPLAY_PAUSED');
 }
 
 export function initMasterPlayer() {
@@ -83,6 +87,7 @@ export function initMasterPlayer() {
   $('theater-scrubber')?.addEventListener('input', (e) => {
     playheadS = Number(e.target.value) || 0;
     setPlayheadS(playheadS);
+    setReplayMs(playheadS * 1000);
     syncBar();
   });
   $('theater-export-mode')?.addEventListener('change', (e) => {

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use sandbox_core::balance::{Body, Posture, Source};
-use sandbox_core::nn::{self, causes_of, matching_phases, MatchClass, PhaseResult, PhaseSpec, ScenarioSpec};
+use sandbox_core::nn::{self, causes_of, matching_phases_classified, MatchClass, PhaseResult, PhaseSpec, ScenarioSpec};
 use sandbox_core::{BaseKind, BodyPlan, FingerCount};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -14,6 +14,63 @@ use sandbox_world::{BodySense, TimedEvent, WorldEvent};
 const MAX_PARTITIONS: usize = 20;
 const MAX_CLOSED_SPANS: usize = 2_000;
 const MAX_CLOSED_INSTANCES: usize = 512;
+const MAX_LATCHED_EVENTS: usize = 128;
+pub const EVENT_LATCH_TTL_S: f64 = 60.0;
+
+/// Peak substep & sensory-reflex envelope latched across 100 ms / 125 ms polling steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct SubstepEnvelope {
+    pub step_shock_az_mps2_max: f32,
+    pub gmo_residual_peak_nm: f32,
+    pub gmo_detect_ms: f32,
+    pub rcof_over_acof_max: f32,
+    pub physics_stall_ticks: u32,
+    pub preload_mass_err_frac: f32,
+    pub tactile_probe_count: u32,
+    pub sensory_reweight_active: bool,
+}
+
+impl SubstepEnvelope {
+    pub fn merge(&mut self, other: &SubstepEnvelope) {
+        self.step_shock_az_mps2_max = self.step_shock_az_mps2_max.max(other.step_shock_az_mps2_max);
+        self.gmo_residual_peak_nm = self.gmo_residual_peak_nm.max(other.gmo_residual_peak_nm);
+        self.gmo_detect_ms = if self.gmo_detect_ms > 0.0 && other.gmo_detect_ms > 0.0 {
+            self.gmo_detect_ms.min(other.gmo_detect_ms)
+        } else {
+            self.gmo_detect_ms.max(other.gmo_detect_ms)
+        };
+        self.rcof_over_acof_max = self.rcof_over_acof_max.max(other.rcof_over_acof_max);
+        self.physics_stall_ticks = self.physics_stall_ticks.saturating_add(other.physics_stall_ticks);
+        self.preload_mass_err_frac = self.preload_mass_err_frac.max(other.preload_mass_err_frac);
+        self.tactile_probe_count = self.tactile_probe_count.saturating_add(other.tactile_probe_count);
+        self.sensory_reweight_active |= other.sensory_reweight_active;
+    }
+}
+
+/// 60-second latched event bypassing 2-tick hysteresis so transient/substep impulses are never missed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LatchedEvent {
+    pub seq: u64,
+    pub tick: u64,
+    pub time_s: f64,
+    pub expires_s: f64,
+    pub worker: u32,
+    pub kind: String,
+    pub value: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Non-postural live world state passed into `NnLive` per tick so scan/reverse/probe/reweight contexts stay visible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct WorldPhaseContext {
+    pub scanning_surround: bool,
+    pub reversing_blind_alley: bool,
+    pub step_probing_ahead: bool,
+    pub sensory_reweight_slowdown: bool,
+    pub privacy_zeroize_active: bool,
+    pub substep: SubstepEnvelope,
+}
 
 /// Unique key partitioning live N:N state by run, pass, worker, and body form.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -506,6 +563,9 @@ pub struct Partition {
     pub closed_spans: VecDeque<PhaseSpan>,
     pub closed_instances: VecDeque<Instance>,
     pub cause_ticks: BTreeMap<String, u64>,
+    pub context_ticks: BTreeMap<String, u64>,
+    pub substep: SubstepEnvelope,
+    pub latched_events: VecDeque<LatchedEvent>,
     pub worker_marks: VecDeque<Mark>,
     slope_latched: bool,
     accel_latched: i8,
@@ -515,6 +575,18 @@ pub struct Partition {
 impl Partition {
     fn new(key: RunKey) -> Self {
         Self { key, ..Self::default() }
+    }
+
+    pub fn push_latched(&mut self, ev: LatchedEvent) {
+        let now_s = ev.time_s;
+        while let Some(front) = self.latched_events.front() {
+            if now_s > front.expires_s || self.latched_events.len() >= MAX_LATCHED_EVENTS {
+                self.latched_events.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.latched_events.push_back(ev);
     }
 
     fn record_phase_stat(&mut self, scenario: &str, name_ko: &str, r: &PhaseResult) {
@@ -549,7 +621,7 @@ impl Partition {
         }
     }
 
-    fn summary(&self) -> Vec<Value> {
+    pub fn summary(&self) -> Vec<Value> {
         let mut by: BTreeMap<&str, Vec<&PhaseStat>> = BTreeMap::new();
         for p in self.phases.values() {
             by.entry(p.scenario.as_str()).or_default().push(p);
@@ -599,7 +671,7 @@ pub struct NnLive {
     active_key: RunKey,
     next_span_id: u64,
     next_instance_id: u64,
-    cached_lib: Option<(String, Vec<ScenarioSpec>)>,
+    cached_libs: BTreeMap<String, Vec<ScenarioSpec>>,
     last_seq: u64,
     epoch: u32,
     closed_queue: VecDeque<SpanClosed>,
@@ -620,7 +692,7 @@ impl Default for NnLive {
             active_key: key,
             next_span_id: 1,
             next_instance_id: 1,
-            cached_lib: None,
+            cached_libs: BTreeMap::new(),
             last_seq: 0,
             epoch: 1,
             closed_queue: VecDeque::new(),
@@ -717,13 +789,29 @@ fn finalize_instance(inst: &mut Instance, spec: Option<&ScenarioSpec>, scores: &
 }
 
 impl NnLive {
-    /// Return the cached N:N scenario library for the given body form, rebuilding only when the form changes.
+    /// Return the cached live N:N scenario library (core + extended live scenarios) for `form_id`.
     pub fn library_for(&mut self, form_id: &str, body: &Body) -> &[ScenarioSpec] {
-        let needs = self.cached_lib.as_ref().map_or(true, |(f, _)| f != form_id);
-        if needs {
-            self.cached_lib = Some((form_id.to_string(), nn::library(body)));
+        if !self.cached_libs.contains_key(form_id) {
+            self.cached_libs.insert(form_id.to_string(), nn::live_scenarios(body));
         }
-        &self.cached_lib.as_ref().unwrap().1
+        self.cached_libs.get(form_id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Look up the RunKey for `worker` in the current `(run_id, pass)`, falling back to any partition matching `worker`.
+    pub fn key_for_worker(&self, worker: u32) -> Option<&RunKey> {
+        if worker == 1 {
+            return Some(&self.active_key);
+        }
+        self.partitions
+            .keys()
+            .rev()
+            .find(|k| k.worker == worker && k.run_id == self.active_key.run_id && k.pass == self.active_key.pass)
+            .or_else(|| self.partitions.keys().rev().find(|k| k.worker == worker))
+    }
+
+    pub fn partition_for_worker(&self, worker: u32) -> Option<&Partition> {
+        let k = self.key_for_worker(worker)?;
+        self.partitions.get(k)
     }
 
     pub fn active_key(&self) -> &RunKey {
@@ -862,7 +950,7 @@ impl NnLive {
     /// Close all open spans and open instances in the active partition.
     pub fn close_all(&mut self, why: CloseWhy, clock: Clock) {
         let key = self.active_key.clone();
-        let lib_snapshot = self.cached_lib.as_ref().map(|(_, l)| l.clone());
+        let lib_snapshot = self.cached_libs.get(&key.form).cloned();
         let legged = lib_snapshot.as_ref().map_or(false, |l| l.iter().any(|s| s.id == "S6" && s.phases.iter().any(|p| p.id == "start" && p.posture.single_support)));
         let Some(part) = self.partitions.get_mut(&key) else { return };
         let mut newly_closed: Vec<(SpanClosed, Option<f32>)> = Vec::new();
@@ -948,8 +1036,7 @@ impl NnLive {
         (None, None)
     }
 
-    /// Observe one world tick: applies hysteresis, updates open/closed spans and instances,
-    /// attaches world-event marks, and emits the [`NnTick`] summary.
+    /// Observe one world tick with explicit context envelope (scan/reverse/probe/reweight/substep).
     #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
@@ -966,6 +1053,40 @@ impl NnLive {
         peak_ratio: f32,
         events: &[TimedEvent],
     ) -> NnTick {
+        self.observe_with_context(
+            clock,
+            run_id,
+            pass,
+            plan,
+            base,
+            fingers,
+            body,
+            posture,
+            sense,
+            static_margin,
+            peak_ratio,
+            events,
+            &WorldPhaseContext::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_with_context(
+        &mut self,
+        clock: Clock,
+        run_id: &str,
+        pass: &str,
+        plan: &BodyPlan,
+        base: BaseKind,
+        fingers: FingerCount,
+        body: &Body,
+        posture: &Posture,
+        sense: &BodySense,
+        static_margin: f32,
+        peak_ratio: f32,
+        events: &[TimedEvent],
+        ctx: &WorldPhaseContext,
+    ) -> NnTick {
         self.last_seq = clock.seq;
         self.sync_run(run_id, pass, 1, plan, base, fingers, clock);
         let form = self.active_key.form.clone();
@@ -977,24 +1098,131 @@ impl NnLive {
         for te in events {
             if let Some((w, mark)) = event_to_mark(clock.seq, &te.event) {
                 if w > 1 {
-                    let wk_key = RunKey {
-                        run_id: run_id.into(),
-                        pass: pass.into(),
-                        worker: w,
-                        form: format!("crew:{w}"),
-                    };
+                    let wk_key = self
+                        .key_for_worker(w)
+                        .cloned()
+                        .unwrap_or_else(|| RunKey {
+                            run_id: run_id.into(),
+                            pass: pass.into(),
+                            worker: w,
+                            form: format!("crew:{w}"),
+                        });
                     self.ensure_partition(wk_key.clone());
                     if let Some(p) = self.partitions.get_mut(&wk_key) {
-                        p.worker_marks.push_back(mark);
+                        p.worker_marks.push_back(mark.clone());
                         while p.worker_marks.len() > 256 {
                             p.worker_marks.pop_front();
                         }
+                        p.push_latched(LatchedEvent {
+                            seq: clock.seq,
+                            tick: clock.tick,
+                            time_s: clock.time_s,
+                            expires_s: clock.time_s + EVENT_LATCH_TTL_S,
+                            worker: w,
+                            kind: mark.kind.to_string(),
+                            value: mark.value,
+                            detail: mark.detail,
+                        });
                     }
                 }
             }
         }
 
-        // Collect primary-worker marks & event-driven closes for this tick.
+        let key = self.active_key.clone();
+        self.step_partition_observation(
+            &key,
+            clock,
+            &lib,
+            body.mass_kg(),
+            legged,
+            hyst,
+            posture,
+            sense,
+            static_margin,
+            peak_ratio,
+            events,
+            Some(ctx),
+        );
+
+        let open = self.open_span_ids();
+        NnTick {
+            seq: clock.seq,
+            run: key,
+            tick: clock.tick,
+            time_s: clock.time_s,
+            open,
+            static_margin,
+            peak_ratio,
+            accel_meas: sense.accel_meas_mps2,
+            accel_plan: sense.accel_plan_mps2,
+            pitch_deg: sense.pitch_deg,
+            use_ratio: sense.cargo_use_ratio,
+        }
+    }
+
+    /// Observe one non-primary unit (`worker > 1` or dismounted Rider `RIDER_ID + ...`) in an isolated partition
+    /// without mutating `active_key` or polluting worker 1 stats.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_worker_partition(
+        &mut self,
+        clock: Clock,
+        run_id: &str,
+        pass: &str,
+        worker: u32,
+        form_id: &str,
+        body: &Body,
+        posture: &Posture,
+        sense: &BodySense,
+        static_margin: f32,
+        peak_ratio: f32,
+        events: &[TimedEvent],
+        ctx: Option<&WorldPhaseContext>,
+    ) -> RunKey {
+        self.last_seq = self.last_seq.max(clock.seq);
+        let key = RunKey {
+            run_id: run_id.into(),
+            pass: pass.into(),
+            worker,
+            form: form_id.into(),
+        };
+        self.ensure_partition(key.clone());
+        let lib: Vec<ScenarioSpec> = self.library_for(form_id, body).to_vec();
+        let hyst = self.hyst;
+        self.step_partition_observation(
+            &key,
+            clock,
+            &lib,
+            body.mass_kg(),
+            body.legged(),
+            hyst,
+            posture,
+            sense,
+            static_margin,
+            peak_ratio,
+            events,
+            ctx,
+        );
+        key
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_partition_observation(
+        &mut self,
+        key: &RunKey,
+        clock: Clock,
+        lib: &[ScenarioSpec],
+        body_mass_kg: f32,
+        legged: bool,
+        hyst: Hysteresis,
+        posture: &Posture,
+        sense: &BodySense,
+        static_margin: f32,
+        peak_ratio: f32,
+        events: &[TimedEvent],
+        ctx: Option<&WorldPhaseContext>,
+    ) {
+        let worker_id = key.worker;
+        let is_rider_unit = key.form.starts_with("rider:");
         let mut tick_marks: Vec<Mark> = Vec::new();
         let mut close_step = false;
         let mut close_cargo = false;
@@ -1002,27 +1230,79 @@ impl NnLive {
         let mut had_hold = false;
         for te in events {
             match &te.event {
-                WorldEvent::ActionDone { .. } => close_work = true,
-                WorldEvent::StepTaken { worker: 1, .. } => close_step = true,
-                WorldEvent::CargoLost { worker: 1, .. } => close_cargo = true,
-                WorldEvent::Hold { worker: 1, .. } => had_hold = true,
+                WorldEvent::ActionDone { .. } if worker_id == 1 => close_work = true,
+                WorldEvent::StepTaken { worker, .. } if *worker == worker_id => close_step = true,
+                WorldEvent::CargoLost { worker, .. } if *worker == worker_id => close_cargo = true,
+                WorldEvent::Hold { worker, .. } if *worker == worker_id => had_hold = true,
                 _ => {}
             }
-            if let Some((1, mark)) = event_to_mark(clock.seq, &te.event) {
-                tick_marks.push(mark);
+            if let Some((w, mark)) = event_to_mark(clock.seq, &te.event) {
+                if w == worker_id || (is_rider_unit && matches!(te.event, WorldEvent::Rider { .. })) {
+                    tick_marks.push(mark);
+                }
             }
         }
 
         let plan_gap = (sense.accel_meas_mps2 - sense.accel_plan_mps2).abs();
-        let key = self.active_key.clone();
         let mut closed_out: Vec<(SpanClosed, Option<f32>)> = Vec::new();
         let mut closed_insts_out: Vec<Instance> = Vec::new();
         let mut next_span_id = self.next_span_id;
         let mut next_inst_id = self.next_instance_id;
 
         {
-            let part = self.partitions.get_mut(&key).expect("active partition");
+            let part = self.partitions.get_mut(key).expect("partition");
             part.last_clock = clock;
+
+            if let Some(c) = ctx {
+                part.substep.merge(&c.substep);
+                for (flag, name) in [
+                    (c.scanning_surround, "scanning_surround"),
+                    (c.reversing_blind_alley, "reversing_blind_alley"),
+                    (c.step_probing_ahead, "step_probing_ahead"),
+                    (c.sensory_reweight_slowdown, "sensory_reweight_slowdown"),
+                    (c.privacy_zeroize_active, "privacy_zeroize_active"),
+                ] {
+                    if flag {
+                        *part.context_ticks.entry(name.into()).or_insert(0) += 1;
+                    }
+                }
+                if c.substep.gmo_detect_ms > 0.0 {
+                    part.push_latched(LatchedEvent {
+                        seq: clock.seq,
+                        tick: clock.tick,
+                        time_s: clock.time_s,
+                        expires_s: clock.time_s + EVENT_LATCH_TTL_S,
+                        worker: worker_id,
+                        kind: "gmo_contact".into(),
+                        value: c.substep.gmo_detect_ms,
+                        detail: Some(format!("peak={:.2}Nm", c.substep.gmo_residual_peak_nm)),
+                    });
+                }
+                if c.substep.step_shock_az_mps2_max > 0.0 {
+                    part.push_latched(LatchedEvent {
+                        seq: clock.seq,
+                        tick: clock.tick,
+                        time_s: clock.time_s,
+                        expires_s: clock.time_s + EVENT_LATCH_TTL_S,
+                        worker: worker_id,
+                        kind: "step_shock".into(),
+                        value: c.substep.step_shock_az_mps2_max,
+                        detail: None,
+                    });
+                }
+            }
+            for m in &tick_marks {
+                part.push_latched(LatchedEvent {
+                    seq: m.seq,
+                    tick: clock.tick,
+                    time_s: clock.time_s,
+                    expires_s: clock.time_s + EVENT_LATCH_TTL_S,
+                    worker: worker_id,
+                    kind: m.kind.to_string(),
+                    value: m.value,
+                    detail: m.detail.clone(),
+                });
+            }
 
             // Schmitt triggers on slope and acceleration.
             let mut eff_post = *posture;
@@ -1053,14 +1333,14 @@ impl NnLive {
             let ckey = cause_combo_key(&eff_post);
             *part.cause_ticks.entry(ckey).or_insert(0) += 1;
 
-            // Match candidate phases per scenario.
-            let matched = matching_phases(&lib, &eff_post);
+            // Match candidate phases per scenario using true body mass.
+            let matched = matching_phases_classified(lib, &eff_post, body_mass_kg);
             let mut by_scn: BTreeMap<&'static str, &PhaseSpec> = BTreeMap::new();
-            for (s, p) in matched {
+            for (s, p, _, _) in matched {
                 by_scn.insert(s.id, p);
             }
 
-            for spec in &lib {
+            for spec in lib {
                 let scn_id = spec.id;
                 let lane = part.lanes.entry(scn_id).or_default();
 
@@ -1358,7 +1638,7 @@ impl NnLive {
                 self.closed_inst_queue.pop_front();
             }
         }
-        if let Some(part) = self.partitions.get_mut(&key) {
+        if let Some(part) = self.partitions.get_mut(key) {
             for (c, sc) in closed_out {
                 part.add_dwell_to_stat(c.scenario, &c.phase, c.dwell_s, sc);
                 self.closed_queue.push_back(c);
@@ -1367,28 +1647,16 @@ impl NnLive {
                 }
             }
         }
-
-        let open = self.open_span_ids();
-        NnTick {
-            seq: clock.seq,
-            run: key,
-            tick: clock.tick,
-            time_s: clock.time_s,
-            open,
-            static_margin,
-            peak_ratio,
-            accel_meas: sense.accel_meas_mps2,
-            accel_plan: sense.accel_plan_mps2,
-            pitch_deg: sense.pitch_deg,
-            use_ratio: sense.cargo_use_ratio,
-        }
     }
 
-    /// Attach a scored [`PhaseResult`] at `tick` to the active partition's stats and matching span
-    /// (open, pending during enter hysteresis, or recently closed covering `tick`).
+    /// Attach a scored [`PhaseResult`] at `tick` to the partition for `key` (or active partition via `attach_scores`).
     pub fn attach_scores(&mut self, tick: u64, scenario: &str, name_ko: &str, r: &PhaseResult) {
         let key = self.active_key.clone();
-        let Some(part) = self.partitions.get_mut(&key) else { return };
+        self.attach_scores_for_key(&key, tick, scenario, name_ko, r);
+    }
+
+    pub fn attach_scores_for_key(&mut self, key: &RunKey, tick: u64, scenario: &str, name_ko: &str, r: &PhaseResult) {
+        let Some(part) = self.partitions.get_mut(key) else { return };
         part.record_phase_stat(scenario, name_ko, r);
         let pkey = (scenario.to_string(), r.id.clone());
         part.last_ticks.insert(pkey.clone(), tick);
@@ -1457,11 +1725,48 @@ impl NnLive {
         self.active_partition().open_span_ids()
     }
 
-    pub fn spans_for_worker(&self, worker: u32) -> Vec<&PhaseSpan> {
-        if worker != 1 {
-            return Vec::new();
+    pub fn set_now_for_key(&mut self, key: &RunKey, items: Vec<ActiveNow>) {
+        let Some(part) = self.partitions.get_mut(key) else { return };
+        for it in &items {
+            let dup = part.trail.back().is_some_and(|b| {
+                b.scenario == it.scenario && b.phase == it.phase && b.since_tick == it.since_tick
+            });
+            if !dup {
+                part.trail.push_back(it.clone());
+                while part.trail.len() > TRAIL_CAP {
+                    part.trail.pop_front();
+                }
+            }
         }
-        let p = self.active_partition();
+        part.now = items;
+        part.rev = part.rev.saturating_add(1);
+    }
+
+    pub fn clear_now_for_key(&mut self, key: &RunKey) {
+        let Some(part) = self.partitions.get_mut(key) else { return };
+        if !part.now.is_empty() {
+            part.now.clear();
+            part.rev = part.rev.saturating_add(1);
+        }
+    }
+
+    pub fn record_series_sample_for_key(&mut self, key: &RunKey, scenario: &str, phase: &str, time_s: f32, pr: PhaseResult, mc: MatchClass, is_transition: bool) {
+        let Some(part) = self.partitions.get_mut(key) else { return };
+        part.series
+            .entry((scenario.to_string(), phase.to_string()))
+            .or_default()
+            .push(time_s, pr, mc, is_transition);
+    }
+
+    pub fn record_shift_task_for_key(&mut self, key: &RunKey, task_key: &str, time_s: f32, li: f32, lmax: f32) {
+        let Some(part) = self.partitions.get_mut(key) else { return };
+        part.shift.observe(task_key, time_s, li, lmax);
+    }
+
+    pub fn spans_for_worker(&self, worker: u32) -> Vec<&PhaseSpan> {
+        let Some(p) = self.partition_for_worker(worker) else {
+            return Vec::new();
+        };
         let mut out: Vec<&PhaseSpan> = p.closed_spans.iter().collect();
         for l in p.lanes.values() {
             if let Some(sp) = &l.open {
@@ -1476,9 +1781,13 @@ impl NnLive {
         self.active_partition().summary()
     }
 
-    /// Incremental status view since `since_seq` (Phase 1 – Part 1 · D3 & D5).
     pub fn status_since(&self, since_seq: u64) -> Value {
-        let p = self.active_partition();
+        self.status_since_for_worker(1, since_seq)
+    }
+
+    /// Incremental status view since `since_seq` for `worker` (`1` = primary, `> 1` = sub-worker / Rider).
+    pub fn status_since_for_worker(&self, worker: u32, since_seq: u64) -> Value {
+        let p = self.partition_for_worker(worker).unwrap_or_else(|| self.active_partition());
         let now_s = p.last_clock.time_s;
         let open: Vec<Value> = p
             .lanes
@@ -1567,7 +1876,7 @@ impl NnLive {
             }
         }
         let mut coverage = serde_json::Map::new();
-        for def in nn::defs().iter().filter(|d| d.core && d.kind == nn::ScenarioKind::Phase) {
+        for def in nn::defs().iter().filter(|d| d.live && !d.phases.is_empty() && !matches!(d.kind, nn::ScenarioKind::Reserved | nn::ScenarioKind::Aggregate | nn::ScenarioKind::RecordOnly)) {
             let seen: Vec<String> = def
                 .phases
                 .iter()
@@ -1581,6 +1890,11 @@ impl NnLive {
             let live_unreachable: Vec<String> = def.phases.iter().filter(|ph| !ph.live).map(|ph| ph.id.clone()).collect();
             coverage.insert(def.id.clone(), json!({ "seen": seen, "live_unreachable": live_unreachable }));
         }
+        let latched_events: Vec<&LatchedEvent> = p
+            .latched_events
+            .iter()
+            .filter(|e| e.seq > since_seq || since_seq == 0)
+            .collect();
         json!({
             "run": p.key,
             "seq": self.last_seq,
@@ -1589,6 +1903,9 @@ impl NnLive {
             "instances": instances,
             "coverage": Value::Object(coverage),
             "cause_ticks": p.cause_ticks,
+            "context_ticks": p.context_ticks,
+            "substep_envelope": p.substep,
+            "latched_events": latched_events,
             "partitions": self.partitions.len(),
         })
     }
@@ -1628,6 +1945,18 @@ fn event_to_mark(seq: u64, ev: &WorldEvent) -> Option<(u32, Mark)> {
         WorldEvent::Hold { worker, gap_m, .. } => Some((
             *worker,
             Mark { seq, kind: "hold", value: *gap_m, detail: None },
+        )),
+        WorldEvent::Rider { worker, phase, label } => Some((
+            sandbox_world::world::traffic::RIDER_ID + if *worker == 1 { 0 } else { *worker },
+            Mark { seq, kind: "rider", value: 1.0, detail: Some(format!("{phase}:{label}")) },
+        )),
+        WorldEvent::CurbClimbed { height_m } => Some((
+            1,
+            Mark { seq, kind: "curb_climbed", value: *height_m, detail: None },
+        )),
+        WorldEvent::Act { act, kind, ok, value, .. } => Some((
+            1,
+            Mark { seq, kind: "act", value: value.unwrap_or(if *ok { 1.0 } else { 0.0 }), detail: Some(format!("{act}:{kind}")) },
         )),
         _ => None,
     }

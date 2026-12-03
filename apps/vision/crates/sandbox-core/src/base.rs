@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 const STEP_TIME_S: f32 = 0.5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BaseKind {
     Wheel,

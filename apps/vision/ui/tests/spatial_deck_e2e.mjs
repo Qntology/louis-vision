@@ -148,6 +148,7 @@ test('static hygiene: zero inline script, zero on*=, zero forbidden tokens, all 
   for (const id of [
     'spatial-deck', 'deck-toggle-btn', 'deck-drag-handle', 'deck-filter-bar',
     'slice-v-scroll', 'slide-h-track', 'master-scrubber', 'master-theater-btn', 'master-theater-bar',
+    'dmx-console-dock', 'wireless-cam-unlock-bar', 'cue-replay-dropup',
   ]) {
     assert.ok(html.includes(`id="${id}"`), `index.html missing id="${id}"`);
   }
@@ -279,6 +280,110 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
     })()`);
     assert.equal(theater.inTheater.visible, true);
     assert.equal(theater.afterExit, 'expanded');
+
+    // 5.5 XR Stage DMX Console, ShowClock 6-State FSM + 29.97df, Cue Replay Drop-up & Wireless OLED Lock Recovery
+    const trackB = await cdp.evalExpr(sessionId, `(async () => {
+      document.getElementById('mode-btn-stage').click();
+      await new Promise((r) => setTimeout(r, 90));
+      const dockVisible = !document.getElementById('dmx-console-dock').hidden;
+      const forbiddenInStage = /\\bSAM\\b|MobileSAM|4종/.test(document.body.innerHTML);
+
+      // ShowClock invariants + 29.97df + independent replay timebase
+      const clkStates = window.__showClock.STATES.slice();
+      const df1799 = window.__showClock.framesToSmpte2997Df(1799);
+      const df1800 = window.__showClock.framesToSmpte2997Df(1800);
+      const df17982 = window.__showClock.framesToSmpte2997Df(17982);
+      const beatPi = window.__showClock.haringBeatPhaseRad(250, 120);
+      window.__showClock.transition('LIVE_HOLD');
+      window.__showClock.transition('LIVE_RUN');
+      window.__showClock.setLiveMs(2000);
+      window.__showClock.setReplayMs(5500);
+      const clkAfterScrub = window.__showClock.getState();
+
+      // DMX Console scenarios, Freeze/Sneak/3-stage Clear, 4-mode Group Master, 9-slot palette, XY pad, Tombstone
+      document.querySelector('[data-dmx-scenario="S4"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const s4Bpm = window.__dmxConsole.getState().bpm;
+      document.getElementById('dmx-freeze-btn').click();
+      document.getElementById('dmx-sneak-btn').click();
+      document.getElementById('dmx-clear-btn').click();
+      document.getElementById('dmx-clear-btn').click();
+      document.getElementById('dmx-clear-btn').click();
+      const gmSelect = document.getElementById('dmx-gm-mode');
+      const gmOptions = Array.from(gmSelect.options).map((o) => o.value);
+      gmSelect.value = 'exclusive';
+      gmSelect.dispatchEvent(new Event('change'));
+      document.querySelector('[data-palette-slot="7"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+      const dmxState = window.__dmxConsole.getState();
+      const paletteCount = document.querySelectorAll('[data-palette-slot]').length;
+      const xyRect = document.getElementById('dmx-xy-pad').getBoundingClientRect();
+      const scanCanvasCount = document.querySelectorAll('canvas[data-transient-scan="true"]').length;
+      const tombstoneDim = document.getElementById('dmx-tombstone-dim').textContent;
+
+      // Cue Replay Drop-up keeps live_t_ms invariant while scrubbing replay_t_ms
+      document.getElementById('btn-cue-replay').click();
+      const replayOpen = !document.getElementById('cue-replay-dropup').hidden;
+      const scrub = document.getElementById('cue-replay-scrubber');
+      scrub.value = '12000';
+      scrub.dispatchEvent(new Event('input'));
+      const clkAfterDropupScrub = window.__showClock.getState();
+      document.getElementById('cue-replay-close').click();
+      const replayClosed = document.getElementById('cue-replay-dropup').hidden;
+
+      // WirelessCameraRig OLED lock sets inert & exposes floating unlock bar; clicking unlock restores UI
+      document.getElementById('deck-cam-lock-btn').click();
+      const lockedClass = document.body.classList.contains('wireless-cam-lock');
+      const hubInertWhenLocked = document.getElementById('hub').inert === true;
+      const unlockBarShown = !document.getElementById('wireless-cam-unlock-bar').hidden;
+      document.getElementById('wireless-cam-unlock-btn').click();
+      const unlockedClass = !document.body.classList.contains('wireless-cam-lock');
+      const hubInertAfterUnlock = document.getElementById('hub').inert === false;
+      const unlockBarHidden = document.getElementById('wireless-cam-unlock-bar').hidden;
+
+      document.getElementById('mode-btn-sim').click();
+      await new Promise((r) => setTimeout(r, 50));
+
+      return {
+        dockVisible, forbiddenInStage, clkStates, df1799, df1800, df17982, beatPi,
+        clkAfterScrub, s4Bpm, gmOptions, dmxState, paletteCount,
+        xyW: xyRect.width, xyH: xyRect.height, scanCanvasCount, tombstoneDim,
+        replayOpen, clkAfterDropupScrub, replayClosed,
+        lockedClass, hubInertWhenLocked, unlockBarShown,
+        unlockedClass, hubInertAfterUnlock, unlockBarHidden,
+      };
+    })()`);
+    assert.equal(trackB.dockVisible, true);
+    assert.equal(trackB.forbiddenInStage, false);
+    assert.deepEqual(trackB.clkStates, ['LIVE_RUN', 'LIVE_HOLD', 'REPLAY_PAUSED', 'REPLAY_SCRUB', 'THEATER_PLAY', 'BLACKOUT_HALT']);
+    assert.equal(trackB.df1799, '00:00:59;29');
+    assert.equal(trackB.df1800, '00:01:00;02');
+    assert.equal(trackB.df17982, '00:10:00;00');
+    assert.ok(Math.abs(trackB.beatPi - Math.PI) < 1e-6, `unexpected Haring phase: ${trackB.beatPi}`);
+    assert.equal(trackB.clkAfterScrub.live_t_ms, 2000);
+    assert.equal(trackB.clkAfterScrub.replay_t_ms, 5500);
+    assert.equal(trackB.s4Bpm, 132);
+    assert.deepEqual(trackB.gmOptions, ['scaling', 'exclusive', 'additive', 'inhibit']);
+    assert.equal(trackB.dmxState.freeze, true);
+    assert.equal(trackB.dmxState.sneak_s, 3);
+    assert.equal(trackB.dmxState.clear_stage, 3);
+    assert.equal(trackB.dmxState.dimmer_16bit, 0);
+    assert.equal(trackB.dmxState.group_master_mode, 'exclusive');
+    assert.equal(trackB.dmxState.palette_slot, 7);
+    assert.equal(trackB.paletteCount, 9);
+    assert.ok(trackB.xyW >= 56 && trackB.xyH >= 56, `XY pad too small: ${trackB.xyW}x${trackB.xyH}`);
+    assert.equal(trackB.scanCanvasCount, 1);
+    assert.ok(trackB.tombstoneDim.includes('L'), `missing Tombstone layer: ${trackB.tombstoneDim}`);
+    assert.equal(trackB.replayOpen, true);
+    assert.equal(trackB.clkAfterDropupScrub.live_t_ms, 2000);
+    assert.equal(trackB.clkAfterDropupScrub.replay_t_ms, 12000);
+    assert.equal(trackB.replayClosed, true);
+    assert.equal(trackB.lockedClass, true);
+    assert.equal(trackB.hubInertWhenLocked, true);
+    assert.equal(trackB.unlockBarShown, true);
+    assert.equal(trackB.unlockedClass, true);
+    assert.equal(trackB.hubInertAfterUnlock, true);
+    assert.equal(trackB.unlockBarHidden, true);
 
     // 6. Mobile (<760px) 4-stack layout check (390x844, viewport >= 45% height, >= 36px touch buttons)
     await cdp.send('Emulation.setDeviceMetricsOverride', {

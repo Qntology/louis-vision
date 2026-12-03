@@ -64,6 +64,10 @@ impl Runtime {
                     sds.record_baseline(&sc, "a_z", *a_z as f64);
                     sds.record_agreement(&sc, "ok", true);
                 }
+                WorldEvent::Rider { phase, .. } => {
+                    let sc = Scope::new(Track::Act, "world:rider", "rider:humanfoot:f5");
+                    sds.record_agreement(&sc, &format!("phase:{phase}"), true);
+                }
                 _ => {}
             }
         }

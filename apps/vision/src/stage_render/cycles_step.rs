@@ -266,6 +266,29 @@ fn trace_stage_ray(ro: [f32; 3], rd: [f32; 3], scene: &[StageBox]) -> [f32; 3] {
     ]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DmxRenderLightHook {
+    pub dimmer_norm: f32,
+    pub key_rgb: [f32; 3],
+    pub velocity_mps: f32,
+}
+
+fn trace_stage_ray_with_dmx(
+    ro: [f32; 3],
+    rd: [f32; 3],
+    scene: &[StageBox],
+    hook: Option<&DmxRenderLightHook>,
+) -> [f32; 3] {
+    let base = trace_stage_ray(ro, rd, scene);
+    let Some(h) = hook else { return base };
+    let dim = h.dimmer_norm.clamp(0.0, 1.5);
+    [
+        base[0] * (0.25 + 0.75 * dim) * h.key_rgb[0].clamp(0.1, 1.5),
+        base[1] * (0.25 + 0.75 * dim) * h.key_rgb[1].clamp(0.1, 1.5),
+        base[2] * (0.25 + 0.75 * dim) * h.key_rgb[2].clamp(0.1, 1.5),
+    ]
+}
+
 impl FrameStepCycles {
     pub fn new() -> Self {
         Self {
@@ -288,10 +311,16 @@ impl FrameStepCycles {
         self.abort_flag.store(false, Ordering::Release);
     }
 
-    /// Executes tiled jittered CPU raycasting STRICTLY for `job.adopted_cam_id`
-    /// (skipping all non-adopted cameras) and checks `abort_flag` at every tile boundary
-    /// for `<= 16.6 ms` cancellation responsiveness.
     pub fn bake_adopted_cam(&self, job: &CyclesBakeJob) -> (CyclesBakeReport, Vec<u8>) {
+        self.bake_adopted_cam_with_dmx(job, None)
+    }
+
+    /// Executes tiled jittered CPU raycasting STRICTLY for `job.adopted_cam_id` with optional DMX key light modulation.
+    pub fn bake_adopted_cam_with_dmx(
+        &self,
+        job: &CyclesBakeJob,
+        dmx_hook: Option<&DmxRenderLightHook>,
+    ) -> (CyclesBakeReport, Vec<u8>) {
         let t0 = Instant::now();
         let tile = job.tile_size.max(16);
         let cols = job.width.div_ceil(tile) as usize;
@@ -347,7 +376,7 @@ impl FrameStepCycles {
                                 pt[1] - view.origin[1],
                                 pt[2] - view.origin[2],
                             ]);
-                            let col = trace_stage_ray(view.origin, rd, &scene);
+                            let col = trace_stage_ray_with_dmx(view.origin, rd, &scene, dmx_hook);
                             acc[0] += col[0];
                             acc[1] += col[1];
                             acc[2] += col[2];

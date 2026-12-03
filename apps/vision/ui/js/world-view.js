@@ -38,6 +38,38 @@ export function frameRect() {
   return { left: box.offsetLeft, top: box.offsetTop, width: box.offsetWidth, height: box.offsetHeight };
 }
 
+export function computeStageUnoccludedInsets(W, H) {
+  if (state.visionMode !== 'stage') return { top: 0, right: 0, bottom: 0, left: 0 };
+  const wrap = $('world-wrap');
+  if (!wrap) return { top: 0, right: 0, bottom: 0, left: 0 };
+  const wr = wrap.getBoundingClientRect();
+  let top = 0;
+  let bottom = 0;
+  for (const sel of ['.corner-tl', '.corner-tr', '#stage-interlock-hud']) {
+    const elNode = document.querySelector(sel);
+    if (!elNode || elNode.hidden) continue;
+    const r = elNode.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.bottom > wr.top && r.top < wr.top + H * 0.4) {
+      top = Math.max(top, Math.min(H * 0.35, r.bottom - wr.top + 6));
+    }
+  }
+  for (const sel of ['#dmx-console-dock', '#hub', '#spatial-deck']) {
+    const elNode = document.querySelector(sel);
+    if (!elNode || elNode.hidden) continue;
+    const r = elNode.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.top < wr.bottom && r.bottom > wr.top + H * 0.4) {
+      bottom = Math.max(bottom, Math.min(H * 0.45, wr.bottom - r.top + 6));
+    }
+  }
+  const maxSumH = H * 0.58;
+  if (top + bottom > maxSumH) {
+    const scale = maxSumH / (top + bottom);
+    top *= scale;
+    bottom *= scale;
+  }
+  return { top, right: 0, bottom, left: 0 };
+}
+
 // ── 배치: 프레임을 비율 유지로 화면에 맞춘다 ─────────────────────
 function layoutFrame() {
   const wrap = $('world-wrap');
@@ -46,12 +78,15 @@ function layoutFrame() {
   if (!W || !H) return;
   const fw = state.frame?.width ?? 3;
   const fh = state.frame?.height ?? 2;
-  const s = Math.min(W / fw, H / fh);
+  const ins = computeStageUnoccludedInsets(W, H);
+  const availW = Math.max(W * 0.42, W - ins.left - ins.right);
+  const availH = Math.max(H * 0.42, H - ins.top - ins.bottom);
+  const s = Math.min(availW / fw, availH / fh);
   const w = fw * s;
   const h = fh * s;
   const box = $('frame-box');
-  box.style.left = `${(W - w) / 2}px`;
-  box.style.top = `${(H - h) / 2}px`;
+  box.style.left = `${ins.left + (availW - w) / 2}px`;
+  box.style.top = `${ins.top + (availH - h) / 2}px`;
   box.style.width = `${w}px`;
   box.style.height = `${h}px`;
 }
@@ -323,6 +358,8 @@ export function initWorldView() {
   bus.on('frame-stale', () => { lastKey = ''; poll(true); });
   bus.on('world-error', (m) => showEmpty(`월드를 만들지 못했습니다: ${m}`, true, () => $('world-new').click()));
   bus.on('dock', () => { layoutFrame(); lastKey = ''; poll(true); });
+  bus.on('vision-mode', () => { layoutFrame(); lastKey = ''; poll(true); });
+  bus.on('deck-state', () => layoutFrame());
   bus.on('cursor', (c) => {
     if (c.mode === 'past') drawPastCursor(c);
     else { lastKey = ''; poll(true); }

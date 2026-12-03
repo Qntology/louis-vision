@@ -10,7 +10,7 @@ use crate::sds::{AuditLog, DriftState, Level, LogLine, SdsStatus, SdsStore, Wind
 use sandbox_search::semantic::PhraseEmbedder;
 use sandbox_search::{Lexicon, ParsedCommand, Parser, Plan};
 use crate::ts::Forecast;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sandbox_world::{amount_text, encode_webp, Action, Camera, ItemKind, NodeKind, TimedEvent, World, WorldConfig, WorldEvent, WorldSnapshot};
 
@@ -278,6 +278,15 @@ fn new_world(cfg: &RuntimeConfig) -> Result<World> {
     World::new(WorldConfig { seed: cfg.seed, cells: cfg.cells, sandbox: cfg.sandbox, body: cfg.body, terrain: cfg.terrain, odometry: cfg.odometry, parcels: cfg.parcels, lighting: cfg.lighting, site: cfg.site }).map_err(|e| anyhow!("월드를 만들 수 없습니다: {e}"))
 }
 
+/// Runtime sensory operating mode controlling optical vs tactile degradation fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeSensoryMode {
+    #[default]
+    FullMultimodal,
+    DegradedOrBlindTactile,
+}
+
 pub struct Runtime {
     pub cfg: RuntimeConfig,
     pub(crate) nn_live: crate::nnlive::NnLive,
@@ -337,6 +346,8 @@ pub struct Runtime {
     /// The push pulse taken on each drop in this world: the drop's amount when it was taken, and
     /// what it registered.
     pub(crate) felt_push: std::collections::HashMap<u32, (f32, sandbox_world::world::PushFelt)>,
+    pub sensory_mode: RuntimeSensoryMode,
+    pub privacy_zeroize: bool,
 }
 
 impl Runtime {
@@ -414,6 +425,8 @@ impl Runtime {
             crew: crate::crew::Crew::default(),
             felt_unit_kg: std::collections::HashMap::new(),
             felt_push: std::collections::HashMap::new(),
+            sensory_mode: RuntimeSensoryMode::FullMultimodal,
+            privacy_zeroize: false,
         };
         rt.nn_live.sync_run(
             &rt.run_id,
@@ -957,6 +970,14 @@ impl Runtime {
         self.cameras() == 2
     }
 
+    pub fn set_sensory_mode(&mut self, mode: RuntimeSensoryMode) {
+        self.sensory_mode = mode;
+    }
+
+    pub fn is_tactile_blind(&self) -> bool {
+        matches!(self.sensory_mode, RuntimeSensoryMode::DegradedOrBlindTactile)
+    }
+
     /// The baseline the renderer puts the right camera at, when the eye is a stereo pair.
     pub(crate) fn stereo_baseline(&self) -> Option<f32> {
         self.stereo().then(|| sandbox_world::world::camera_of(self.world.body.head.sensor).1)
@@ -1299,7 +1320,57 @@ impl Runtime {
         let clk = crate::nnlive::Clock { seq: self.clock_seq, tick: self.world.tick.saturating_sub(1), time_s: self.world.time_s };
         let (post, _, sense) = self.world.posture_scored();
         let (sm, pr) = self.world.latest_balance().map_or((0.0, 0.0), |r| (r.margin, r.worst().map_or(0.0, |w| w.peak_ratio)));
-        self.nn_live.observe(
+        let max_bump_az = events
+            .iter()
+            .filter_map(|e| match &e.event {
+                WorldEvent::Bump { a_g, .. } => Some(a_g.abs() * 9.81),
+                WorldEvent::CurbClimbed { height_m } => Some((*height_m * 18.0).max(2.0)),
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+        let max_torque_nm = self
+            .world
+            .latest_balance()
+            .map_or(0.0, |r| r.joints.iter().map(|j| j.torque_nm.abs()).fold(0.0f32, f32::max));
+        let tactile_probe_count = events
+            .iter()
+            .filter(|e| matches!(e.event, WorldEvent::CurbClimbed { .. } | WorldEvent::Act { .. }))
+            .count() as u32;
+        let preload_mass_err_frac = self
+            .felt_unit_kg
+            .iter()
+            .map(|(k, felt)| {
+                let nominal = k.spec().mass_kg.max(0.05);
+                (*felt - nominal).abs() / nominal
+            })
+            .fold(0.0f32, f32::max);
+        let scanning_surround = self
+            .last_scan
+            .as_ref()
+            .is_some_and(|s| self.world.tick.saturating_sub(s.tick) <= 4)
+            || self.gaze_check.is_some();
+        let reversing_blind_alley = matches!(post.source, sandbox_core::balance::Source::Accel)
+            && post.accel_mps2 < -0.5;
+        let step_probing_ahead = matches!(post.source, sandbox_core::balance::Source::StepUp)
+            || tactile_probe_count > 0;
+        let ctx = crate::nnlive::WorldPhaseContext {
+            scanning_surround,
+            reversing_blind_alley,
+            step_probing_ahead,
+            sensory_reweight_slowdown: self.is_tactile_blind(),
+            privacy_zeroize_active: self.privacy_zeroize,
+            substep: crate::nnlive::SubstepEnvelope {
+                step_shock_az_mps2_max: max_bump_az,
+                gmo_residual_peak_nm: max_torque_nm,
+                gmo_detect_ms: if max_torque_nm > 1.0 || max_bump_az > 0.5 { 16.6 } else { 0.0 },
+                rcof_over_acof_max: pr,
+                physics_stall_ticks: u32::from(post.moving && sense.speed_mps.abs() < 0.01),
+                preload_mass_err_frac,
+                tactile_probe_count,
+                sensory_reweight_active: self.is_tactile_blind(),
+            },
+        };
+        self.nn_live.observe_with_context(
             clk,
             &self.run_id,
             &self.pass,
@@ -1312,11 +1383,13 @@ impl Runtime {
             sm,
             pr,
             &events,
+            &ctx,
         );
         self.log_world_events(&events);
         self.drive(&events);
         self.crew_tick(&events);
         self.record_balance_events();
+        self.record_crew_and_rider_nn(&events, clk);
         self.ts_tick(&events);
         self.foreuse_tick(&events);
         self.record_tick();

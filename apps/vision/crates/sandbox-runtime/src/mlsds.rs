@@ -824,6 +824,268 @@ impl Runtime {
         results
     }
 
+    /// Live N:N evaluation for active sub-workers and dismounted riders on isolated worker partitions.
+    /// Idle newly spawned sub-workers are skipped so their live status remains `"not_computed"`.
+    pub(crate) fn record_crew_and_rider_nn(
+        &mut self,
+        events: &[sandbox_world::TimedEvent],
+        clk: crate::nnlive::Clock,
+    ) {
+        use sandbox_core::balance::{FeedForward, Posture};
+
+        struct LiveActorSnap {
+            worker: u32,
+            form_id: String,
+            body: sandbox_core::balance::Body,
+            post: Posture,
+            sense: sandbox_world::BodySense,
+            state: String,
+        }
+
+        let ff = FeedForward::default();
+        let tick = clk.tick;
+        let run_id = self.run_id.clone();
+        let pass = self.pass.clone();
+        let build_sense = |x: f32,
+                           z: f32,
+                           yaw: f32,
+                           speed: f32,
+                           body: &sandbox_core::balance::Body,
+                           post: &Posture| {
+            let (pitch_rad, roll_rad) = self.world.chassis_attitude(x, z, yaw);
+            let support = if !body.legged() {
+                sandbox_world::StanceSupport::Wheels
+            } else if post.single_support {
+                sandbox_world::StanceSupport::Single
+            } else {
+                sandbox_world::StanceSupport::Double
+            };
+            sandbox_world::BodySense {
+                speed_mps: speed,
+                accel_meas_mps2: post.accel_mps2,
+                accel_plan_mps2: if post.source == Source::Accel {
+                    post.accel_mps2
+                } else {
+                    0.0
+                },
+                pitch_deg: pitch_rad.to_degrees(),
+                roll_deg: roll_rad.to_degrees(),
+                support,
+                rest_s: if speed > 0.02 { 0.0 } else { 1.0 },
+                cargo_use_ratio: 0.0,
+                cargo_accel_body: [0.0, 0.0],
+            }
+        };
+
+        let mut snaps: Vec<LiveActorSnap> = Vec::new();
+        let mut any_main_rider_off = false;
+        if let Some(r) = &self.world.rider {
+            if r.off() {
+                any_main_rider_off = true;
+                let rider_b = sandbox_world::world::traffic::rider_body(&self.world.body);
+                let gnd = self
+                    .world
+                    .terrain
+                    .cell_of(r.x, r.z)
+                    .map_or(sandbox_core::surface::Surface::Firm, |(ix, iz)| {
+                        self.world.terrain.ground_at(ix, iz).surface()
+                    });
+                let (pitch, _) = self.world.chassis_attitude(r.x, r.z, r.yaw);
+                let slope_deg = pitch.to_degrees();
+                let moving = !matches!(
+                    r.phase,
+                    sandbox_world::world::traffic::RiderPhase::Mine
+                );
+                let mut post = if moving {
+                    Posture::quiet(0.0)
+                } else {
+                    Posture::arm_raise(0.0)
+                };
+                post.source = if moving {
+                    if slope_deg.abs() >= 3.0 {
+                        Source::Slope
+                    } else {
+                        Source::FootLift
+                    }
+                } else {
+                    Source::ArmRaise
+                };
+                post.slope_deg = slope_deg;
+                post.ground = gnd;
+                post.moving = moving;
+                post.single_support = moving;
+                let speed = if moving { 1.0 } else { 0.0 };
+                let sense = build_sense(r.x, r.z, r.yaw, speed, &rider_b, &post);
+                snaps.push(LiveActorSnap {
+                    worker: sandbox_world::world::traffic::RIDER_ID,
+                    form_id: "rider:humanfoot:f5".into(),
+                    body: rider_b,
+                    post,
+                    sense,
+                    state: format!("rider:{}", r.phase.label_ko()),
+                });
+            }
+        }
+        if !any_main_rider_off {
+            if let Some(rkey) = self
+                .nn_live
+                .key_for_worker(sandbox_world::world::traffic::RIDER_ID)
+                .cloned()
+            {
+                self.nn_live.clear_now_for_key(&rkey);
+            }
+        }
+
+        for cw in &self.world.crew {
+            let active = !matches!(cw.job, sandbox_world::crew::Job::Idle)
+                || cw.speed_mps > 0.02
+                || !cw.carried.is_empty()
+                || cw.rider.as_ref().is_some_and(|r| r.off());
+            if !active {
+                continue;
+            }
+            let (pitch, _) = self.world.chassis_attitude(cw.x, cw.z, cw.yaw);
+            let gnd = self
+                .world
+                .terrain
+                .cell_of(cw.x, cw.z)
+                .map_or(sandbox_core::surface::Surface::Firm, |(cx, cz)| {
+                    self.world.terrain.ground_at(cx, cz).surface()
+                });
+            let (post, state) = cw.posture_now(pitch.to_degrees(), gnd);
+            let sense = build_sense(cw.x, cw.z, cw.yaw, cw.speed_mps, &cw.body, &post);
+            snaps.push(LiveActorSnap {
+                worker: cw.id,
+                form_id: cw.form.id().to_string(),
+                body: cw.body.clone(),
+                post,
+                sense,
+                state,
+            });
+            if let Some(r) = &cw.rider {
+                if r.off() {
+                    let rider_b = sandbox_world::world::traffic::rider_body(&cw.body);
+                    let r_gnd = self
+                        .world
+                        .terrain
+                        .cell_of(r.x, r.z)
+                        .map_or(sandbox_core::surface::Surface::Firm, |(ix, iz)| {
+                            self.world.terrain.ground_at(ix, iz).surface()
+                        });
+                    let (rpitch, _) = self.world.chassis_attitude(r.x, r.z, r.yaw);
+                    let rslope = rpitch.to_degrees();
+                    let moving = !matches!(
+                        r.phase,
+                        sandbox_world::world::traffic::RiderPhase::Mine
+                    );
+                    let mut rpost = if moving {
+                        Posture::quiet(0.0)
+                    } else {
+                        Posture::arm_raise(0.0)
+                    };
+                    rpost.source = if moving {
+                        if rslope.abs() >= 3.0 {
+                            Source::Slope
+                        } else {
+                            Source::FootLift
+                        }
+                    } else {
+                        Source::ArmRaise
+                    };
+                    rpost.slope_deg = rslope;
+                    rpost.ground = r_gnd;
+                    rpost.moving = moving;
+                    rpost.single_support = moving;
+                    let rspeed = if moving { 1.0 } else { 0.0 };
+                    let rsense = build_sense(r.x, r.z, r.yaw, rspeed, &rider_b, &rpost);
+                    snaps.push(LiveActorSnap {
+                        worker: sandbox_world::world::traffic::RIDER_ID + cw.id,
+                        form_id: "rider:humanfoot:f5".into(),
+                        body: rider_b,
+                        post: rpost,
+                        sense: rsense,
+                        state: format!("rider:{}", r.phase.label_ko()),
+                    });
+                }
+            }
+        }
+
+        for snap in snaps {
+            let rep = snap.body.solve(&snap.post, &ff, 1e3);
+            let sm = rep.margin;
+            let pr_worst = rep.worst().map_or(0.0, |w| w.peak_ratio);
+            let key = self.nn_live.observe_worker_partition(
+                clk,
+                &run_id,
+                &pass,
+                snap.worker,
+                &snap.form_id,
+                &snap.body,
+                &snap.post,
+                &snap.sense,
+                sm,
+                pr_worst,
+                events,
+                None,
+            );
+            let lib = self.nn_live.library_for(&snap.form_id, &snap.body).to_vec();
+            let matched =
+                sandbox_core::nn::matching_phases_classified(&lib, &snap.post, snap.body.mass_kg());
+            let task_lmax = rep
+                .joints
+                .iter()
+                .map(|j| j.effort)
+                .fold(0.0f32, f32::max)
+                .max(pr_worst);
+            self.nn_live
+                .record_shift_task_for_key(&key, &snap.state, clk.time_s as f32, pr_worst, task_lmax);
+            if matched.is_empty() {
+                self.nn_live.clear_now_for_key(&key);
+                continue;
+            }
+            let mut now_items = Vec::with_capacity(matched.len());
+            for (spec, ph, _dist, mc) in matched {
+                let cs = sandbox_core::nn::cells(&snap.body, &snap.post, &rep, None);
+                let pr = sandbox_core::nn::score_phase(ph, &spec.seg_w, cs, &rep, None);
+                self.nn_live
+                    .attach_scores_for_key(&key, tick, spec.id, spec.name_ko, &pr);
+                self.nn_live.record_series_sample_for_key(
+                    &key,
+                    spec.id,
+                    &ph.id,
+                    clk.time_s as f32,
+                    pr.clone(),
+                    mc,
+                    true,
+                );
+                let bd = crate::progress::breakdown(&pr, &spec.seg_w);
+                for hi in crate::progress::hold_items_from_nn(
+                    tick,
+                    snap.worker,
+                    spec.id,
+                    &ph.id,
+                    &pr.gate_hits,
+                ) {
+                    self.holds.push(hi);
+                }
+                now_items.push(crate::nnlive::ActiveNow {
+                    scenario: spec.id.to_string(),
+                    phase: ph.id.clone(),
+                    ladder: ph.ladder.map(Into::into),
+                    since_tick: tick,
+                    state: snap.state.clone(),
+                    score: (pr.score * 10.0).round() / 10.0,
+                    ungated: (bd.ungated * 10.0).round() / 10.0,
+                    item: pr.item,
+                    gated: !pr.gates.is_empty(),
+                    excused: !pr.beyond_human.is_empty(),
+                    top_loss: bd.top_loss,
+                });
+            }
+            self.nn_live.set_now_for_key(&key, now_items);
+        }
+    }
+
     pub(crate) fn record_quest_run(&mut self, quest_id: &str, attempts: &[u32]) {
         let Some(q) = self.quests.get(quest_id).cloned() else { return };
         let kind = match &q.plan {

@@ -45,6 +45,23 @@ impl ItemMaterial {
     pub fn shape(self) -> ShapeKind {
         ShapeKind::Box
     }
+
+    /// Physical bulk density (kg/m^3) used as the open-loop pre-liftoff mass prior from visual/geometric size.
+    pub fn bulk_density_kg_m3(self) -> f32 {
+        match self {
+            ItemMaterial::Wood => 711.111,
+            ItemMaterial::Stone => 2600.0,
+            ItemMaterial::Coal => 1400.0,
+            ItemMaterial::IronOre => 4000.0,
+            ItemMaterial::Cardboard => 364.583,
+        }
+    }
+
+    /// Open-loop pre-liftoff mass prior from material class and observable bounding volume.
+    pub fn prior_mass_kg(self, size_m: [f32; 3]) -> f32 {
+        let vol = size_m[0].max(0.01) * size_m[1].max(0.01) * size_m[2].max(0.01);
+        (self.bulk_density_kg_m3() * vol).clamp(0.05, 50.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

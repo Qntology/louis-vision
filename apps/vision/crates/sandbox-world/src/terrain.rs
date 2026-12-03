@@ -69,6 +69,82 @@ impl CurbKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TactilePatchKind {
+    /// Fine 1..=3 cm surface micro-step / tactile guidance paving below the 5 cm base quantization.
+    MicroStep { delta_m: f32, tactile_paving: bool },
+    /// Thin low-friction film (`mu = 0.12` default) over nominal pavement/floor.
+    OilFilm { mu_override: f32 },
+    /// Soft or brittle crust trap (`bearing_ratio = 0.25`, `collapse_index = 0.75`).
+    CollapsingCrust {
+        bearing_ratio: f32,
+        collapse_index: f32,
+        max_load_n: f32,
+        collapsed: bool,
+    },
+    /// Yielding foliage / curtain with `< 5 N` push-through resistance (navigable).
+    PassThroughFoliage { push_resistance_n: f32 },
+    /// Transparent/matte overhead fixture (`+0.22 m` above floor) liable to depth dropout.
+    OverheadShelfObb {
+        min_z_m: f32,
+        max_z_m: f32,
+        transparent_or_matte: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TactilePatch {
+    pub id: String,
+    pub x_min_m: f32,
+    pub x_max_m: f32,
+    pub z_min_m: f32,
+    pub z_max_m: f32,
+    pub patch: TactilePatchKind,
+}
+
+impl TactilePatch {
+    pub fn contains_xz(&self, x: f32, z: f32) -> bool {
+        x >= self.x_min_m && x <= self.x_max_m && z >= self.z_min_m && z <= self.z_max_m
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TactilePatchMap {
+    pub patches: Vec<TactilePatch>,
+}
+
+impl TactilePatchMap {
+    pub fn is_empty(&self) -> bool {
+        self.patches.is_empty()
+    }
+
+    pub fn insert(&mut self, patch: TactilePatch) {
+        self.patches.push(patch);
+    }
+
+    pub fn at(&self, x: f32, z: f32) -> impl Iterator<Item = &TactilePatch> {
+        self.patches.iter().filter(move |p| p.contains_xz(x, z))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroundBearingProbe {
+    pub bearing_ratio: f32,
+    pub collapse_index: f32,
+    pub collapsed: bool,
+}
+
+impl Default for GroundBearingProbe {
+    fn default() -> Self {
+        Self {
+            bearing_ratio: 1.0,
+            collapse_index: 0.0,
+            collapsed: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Terrain {
     pub w: usize,
@@ -78,6 +154,8 @@ pub struct Terrain {
     ground: Vec<Ground>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     curb_kind: Vec<u8>,
+    #[serde(default, skip_serializing_if = "TactilePatchMap::is_empty")]
+    tactile_patches: TactilePatchMap,
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -144,6 +222,7 @@ impl Terrain {
             curb_cm: vec![0; w * d],
             ground,
             curb_kind: Vec::new(),
+            tactile_patches: TactilePatchMap::default(),
         }
     }
 
@@ -486,6 +565,90 @@ impl Terrain {
         let rise = (self.height_m(a.0, a.1) - self.height_m(b.0, b.1)).abs();
         rise.atan2(run).to_degrees()
     }
+
+    pub fn tactile_patches(&self) -> &TactilePatchMap {
+        &self.tactile_patches
+    }
+
+    pub fn insert_tactile_patch(&mut self, patch: TactilePatch) {
+        self.tactile_patches.insert(patch);
+    }
+
+    /// Fine sub-5 cm surface elevation delta contributed by micro-step / tactile paving overlays.
+    pub fn micro_height_delta_m(&self, x: f32, z: f32) -> f32 {
+        let mut delta = 0.0f32;
+        for p in self.tactile_patches.at(x, z) {
+            if let TactilePatchKind::MicroStep { delta_m, .. } = p.patch {
+                delta += delta_m;
+            }
+        }
+        delta
+    }
+
+    /// Fine surface elevation combining base cell + curb + continuous micro-step overlay.
+    pub fn surface_fine_m(&self, x: f32, z: f32) -> f32 {
+        let base = match self.cell_of(x, z) {
+            Some((cx, cz)) => self.height_m(cx, cz) + self.curb_m(cx, cz),
+            None => 0.0,
+        };
+        base + self.micro_height_delta_m(x, z)
+    }
+
+    /// Returns effective surface friction at `(x, z)`, applying any oil-film patch override (`min`).
+    pub fn tactile_mu_at(&self, x: f32, z: f32, base_mu: f32) -> f32 {
+        let mut mu = base_mu;
+        for p in self.tactile_patches.at(x, z) {
+            if let TactilePatchKind::OilFilm { mu_override } = p.patch {
+                mu = mu.min(mu_override.clamp(0.01, 2.0));
+            }
+        }
+        mu
+    }
+
+    /// Probes ground bearing capacity at `(x, z)` under vertical contact force `load_n`.
+    pub fn probe_ground_bearing(&mut self, x: f32, z: f32, load_n: f32) -> GroundBearingProbe {
+        let mut out = GroundBearingProbe::default();
+        for p in &mut self.tactile_patches.patches {
+            if !p.contains_xz(x, z) {
+                continue;
+            }
+            if let TactilePatchKind::CollapsingCrust {
+                bearing_ratio,
+                collapse_index,
+                max_load_n,
+                collapsed,
+            } = &mut p.patch
+            {
+                if load_n > *max_load_n {
+                    *collapsed = true;
+                }
+                out.bearing_ratio = out.bearing_ratio.min(*bearing_ratio);
+                out.collapse_index = out.collapse_index.max(*collapse_index);
+                out.collapsed |= *collapsed;
+            }
+        }
+        out
+    }
+
+    /// Returns `true` when any obstacle at `(x, z)` yields below `probe_n` (`< 5 N` foliage/curtain pass-through).
+    pub fn is_passthrough_obstacle(&self, x: f32, z: f32, probe_n: f32) -> bool {
+        self.tactile_patches.at(x, z).any(|p| {
+            matches!(p.patch, TactilePatchKind::PassThroughFoliage { push_resistance_n } if push_resistance_n < 5.0 && probe_n >= push_resistance_n)
+        })
+    }
+
+    /// Returns minimum overhead OBB clearance `Some((min_z_m, transparent_or_matte))` above `(x, z)`.
+    pub fn overhead_clearance_m(&self, x: f32, z: f32) -> Option<(f32, bool)> {
+        let mut best: Option<(f32, bool)> = None;
+        for p in self.tactile_patches.at(x, z) {
+            if let TactilePatchKind::OverheadShelfObb { min_z_m, transparent_or_matte, .. } = p.patch {
+                if best.is_none_or(|(bz, _)| min_z_m < bz) {
+                    best = Some((min_z_m, transparent_or_matte));
+                }
+            }
+        }
+        best
+    }
 }
 
 pub fn cell_center(cx: usize, cz: usize) -> (f32, f32) {
@@ -620,5 +783,49 @@ mod tests {
         t.heights_cm[1] = 20;
         let deg = t.slope_deg((0, 0), (1, 0));
         assert!((deg - (0.2f32 / 0.5).atan().to_degrees()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tactile_patch_overlays_preserve_base_grid_and_model_micro_traps() {
+        let base = sample();
+        let mut t = sample();
+        assert!(t.tactile_patches().is_empty());
+        assert_eq!(base.heights_cm, t.heights_cm);
+
+        t.insert_tactile_patch(TactilePatch {
+            id: "micro_step_2cm".into(),
+            x_min_m: 1.0, x_max_m: 2.0, z_min_m: 1.0, z_max_m: 2.0,
+            patch: TactilePatchKind::MicroStep { delta_m: 0.025, tactile_paving: true },
+        });
+        t.insert_tactile_patch(TactilePatch {
+            id: "oil".into(),
+            x_min_m: 2.5, x_max_m: 3.5, z_min_m: 1.0, z_max_m: 2.0,
+            patch: TactilePatchKind::OilFilm { mu_override: 0.12 },
+        });
+        t.insert_tactile_patch(TactilePatch {
+            id: "crust".into(),
+            x_min_m: 4.0, x_max_m: 5.0, z_min_m: 1.0, z_max_m: 2.0,
+            patch: TactilePatchKind::CollapsingCrust { bearing_ratio: 0.25, collapse_index: 0.75, max_load_n: 80.0, collapsed: false },
+        });
+        t.insert_tactile_patch(TactilePatch {
+            id: "bush".into(),
+            x_min_m: 5.5, x_max_m: 6.5, z_min_m: 1.0, z_max_m: 2.0,
+            patch: TactilePatchKind::PassThroughFoliage { push_resistance_n: 3.2 },
+        });
+        t.insert_tactile_patch(TactilePatch {
+            id: "shelf".into(),
+            x_min_m: 7.0, x_max_m: 8.0, z_min_m: 1.0, z_max_m: 2.0,
+            patch: TactilePatchKind::OverheadShelfObb { min_z_m: 1.72, max_z_m: 1.94, transparent_or_matte: true },
+        });
+
+        assert!((t.micro_height_delta_m(1.5, 1.5) - 0.025).abs() < 1e-6);
+        assert!((t.tactile_mu_at(3.0, 1.5, 0.58) - 0.12).abs() < 1e-6);
+        let before_c = t.probe_ground_bearing(4.5, 1.5, 50.0);
+        assert!(!before_c.collapsed && (before_c.bearing_ratio - 0.25).abs() < 1e-6 && (before_c.collapse_index - 0.75).abs() < 1e-6);
+        let after_c = t.probe_ground_bearing(4.5, 1.5, 120.0);
+        assert!(after_c.collapsed);
+        assert!(t.is_passthrough_obstacle(6.0, 1.5, 4.0));
+        assert!(!t.is_passthrough_obstacle(6.0, 1.5, 2.0));
+        assert_eq!(t.overhead_clearance_m(7.5, 1.5), Some((1.72, true)));
     }
 }

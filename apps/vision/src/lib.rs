@@ -186,6 +186,7 @@ pub fn run_selftest(osc_target: Option<SocketAddr>) -> Result<String> {
         fusion_residual_m: Some(fused.residual_m),
         residual_history_m: vec![0.005; 16],
         residual_sds_sd_m: Some(0.003),
+        glare_hole_ratio: 0.0,
     };
     let dispatch = interlock.dispatch_cue(CueTriggerSource::AutoTimecode, "cue_main", &inputs)?;
     ensure!(matches!(dispatch.decision, InterlockDecision::Clear { .. }));

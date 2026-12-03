@@ -30,6 +30,7 @@ pub struct GraspInput<'a> {
     pub hand: &'a Hand,
     pub material: ItemMaterial,
     pub mass_kg: f32,
+    pub felt_mass_kg: Option<f32>,
     pub size_m: [f32; 3],
     pub ground: Surface,
     pub two_arms: bool,
@@ -45,7 +46,68 @@ pub struct GraspInput<'a> {
 
 impl<'a> GraspInput<'a> {
     pub fn front(body: &'a Body, hand: &'a Hand, material: ItemMaterial, mass_kg: f32, size_m: [f32; 3], ground: Surface, two_arms: bool, cargo_kg: f32, aim_sigma_m: f32, seed: u64) -> GraspInput<'a> {
-        GraspInput { body, hand, material, mass_kg, size_m, ground, two_arms, cargo_kg, aim_sigma_m, seed, mode: ReachMode::Front, aim_offset_m: [0.0; 2], memory_sigma_m: 0.0, lead: None, look_first: false }
+        GraspInput { body, hand, material, mass_kg, felt_mass_kg: None, size_m, ground, two_arms, cargo_kg, aim_sigma_m, seed, mode: ReachMode::Front, aim_offset_m: [0.0; 2], memory_sigma_m: 0.0, lead: None, look_first: false }
+    }
+
+    pub fn with_felt_mass(mut self, felt_kg: f32) -> Self {
+        self.felt_mass_kg = Some(felt_kg.max(0.01));
+        self
+    }
+}
+
+/// Online mass estimator over the initial preload interval (`70..=130 ms`, `1..=5 N` preload) using only
+/// observable pad/wrench reaction vs commanded pull (never truth mass).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct PreloadMassEstimator {
+    pub prior_mass_kg: f32,
+    pub two_arms: bool,
+    pub preload_n: f32,
+    pub window_min_s: f32,
+    pub window_max_s: f32,
+    pub observed_window_s: f32,
+    pub peak_preload_n: f32,
+    pub est_mass_kg: f32,
+    pub lifted: bool,
+}
+
+impl PreloadMassEstimator {
+    pub fn new(prior_mass_kg: f32, two_arms: bool, preload_n: f32) -> Self {
+        let prior = prior_mass_kg.max(0.01);
+        Self {
+            prior_mass_kg: prior,
+            two_arms,
+            preload_n: preload_n.clamp(1.0, 5.0 * 5.0),
+            window_min_s: 0.070,
+            window_max_s: 0.130,
+            observed_window_s: 0.0,
+            peak_preload_n: preload_n,
+            est_mass_kg: prior,
+            lifted: false,
+        }
+    }
+
+    pub fn observe(&mut self, t_since_contact_s: f32, pull_cmd_n: f32, measured_load_n: f32, lifted: bool) -> f32 {
+        let dt = t_since_contact_s.max(0.0);
+        if dt <= self.window_max_s || !self.lifted {
+            self.observed_window_s = self.observed_window_s.max(dt.min(self.window_max_s));
+        }
+        if pull_cmd_n.is_finite() {
+            self.peak_preload_n = self.peak_preload_n.max(pull_cmd_n);
+        }
+        if lifted && measured_load_n.is_finite() && measured_load_n > 1e-4 {
+            let arms = if self.two_arms { 2.0 } else { 1.0 };
+            self.est_mass_kg = (arms * measured_load_n / G).max(0.01);
+            self.lifted = true;
+        }
+        self.est_mass_kg
+    }
+
+    pub fn estimate_kg(&self) -> f32 {
+        self.est_mass_kg
+    }
+
+    pub fn window_ms(&self) -> f32 {
+        self.observed_window_s * 1000.0
     }
 }
 
@@ -642,11 +704,12 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     let mu = material::pad_on(inp.material);
     let working = body.working_hand(inp.hand);
     let pads = HandPads::shaped(&working, inp.size_m, inp.material.shape(), pad_surface(inp.ground), inp.seed);
-    let planned = TopHands::of(&pads.closed, inp.mass_kg, mu.mean);
+    let controller_prior_kg = inp.felt_mass_kg.unwrap_or_else(|| inp.material.prior_mass_kg(inp.size_m));
+    let planned = TopHands::of(&pads.closed, controller_prior_kg, mu.mean);
     // One arm has no second hand to call on: it tries alone, and the grip decides.
     let both_needed = inp.mode == ReachMode::Front && !inp.two_arms && planned.hands != 1 && body.arm_count() > 1;
     let two_asked = inp.two_arms || both_needed;
-    let goal = ReachGoal::ground_object(inp.size_m[1], inp.mass_kg, two_asked, inp.cargo_kg);
+    let goal = ReachGoal::ground_object(inp.size_m[1], controller_prior_kg, two_asked, inp.cargo_kg);
     let plan = match inp.mode {
         ReachMode::Front => reach::plan_or_straddle(body, &goal, half[1]),
         ReachMode::Side => reach::plan_side(body, &goal, half[1]),
@@ -692,11 +755,12 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     let jaw_force = body.gripper.as_ref().filter(|_| body.gripper_only()).and_then(|g| g.peak_n).is_some() && cap.contacts == 2;
     let squeeze_max = if jaw_force { cap.squeeze_n } else { pads.squeeze_max_n() };
     let preload_n = contact::PRELOAD_N * touching as f32;
+    let mut preload_est = PreloadMassEstimator::new(controller_prior_kg, two_arms, preload_n);
     let mut ctl = GripCtl { preload_n, cap_n: squeeze_max, mu_est: mu.mean, react: None };
     let hold = hold_pose_for(body, two_arms, inp.cargo_kg);
-    // A forecast for the metrics only (lift_s, p_success, rise_s): the lift itself is planned from the load felt at
-    // lift-off, below.
-    let forecast = lift_plan(body, &plan, &stand, &hold, two_arms, inp.cargo_kg, if two_arms { 0.5 * inp.mass_kg } else { inp.mass_kg }, inp.mass_kg, mu.mean, squeeze_max, preload_n);
+    let est_prior_kg = preload_est.estimate_kg();
+    let per_hand_prior_kg = if two_arms { 0.5 * est_prior_kg } else { est_prior_kg };
+    let forecast = lift_plan(body, &plan, &stand, &hold, two_arms, inp.cargo_kg, per_hand_prior_kg, est_prior_kg, mu.mean, squeeze_max, preload_n);
     metrics.push(("lift_s", forecast.rise_s));
     let sigma_expect = inp.aim_sigma_m.hypot(inp.memory_sigma_m);
     let hit = |half: f32| if sigma_expect > 1e-6 { super::erf(half / (sigma_expect * std::f32::consts::SQRT_2)) } else { 1.0 };
@@ -838,6 +902,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
             ramp.stop = Some(t);
         }
         let load = plant.load_n(ramp.pull_n(t));
+        preload_est.observe(t - t_contact, ramp.pull_n(t), load, felt_now && failed.is_none());
         let g = if felt_now {
             lift_off_load_n = Some(load);
             ctl.grip(t, load, 1.0)
@@ -870,6 +935,9 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     metrics.push(("lift_off_s", t_grid - t_contact));
     metrics.push(("preload_s", t_pull - t_contact));
     metrics.push(("loading_s", t_grid - t_pull));
+    metrics.push(("prior_mass_kg", controller_prior_kg));
+    metrics.push(("est_mass_kg", preload_est.estimate_kg()));
+    metrics.push(("preload_window_ms", preload_est.window_ms()));
     let pre: Vec<(f32, f32, f32)> = s.samples.iter().filter(|x| x.t > t_contact && x.t <= t_grid + 1e-6).filter_map(|x| x.grip.map(|g| (x.t, g.grip_n, g.load_n))).collect();
     let gf_end = pre.last().map_or(ctl.preload_n, |p| p.1);
     let t_lf = rise_time(&pre.iter().map(|p| (p.0, p.2)).collect::<Vec<_>>(), 0.5 * plant.per_hand_n);
@@ -1591,5 +1659,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn preload_mass_estimator_tracks_window_and_hides_true_mass_before_liftoff() {
+        let (b, h) = setup(BaseKind::HumanFoot, FingerCount::Five);
+        let light = grasp(&wood_in_two_hands(&b, &h, 1.2));
+        let heavy = grasp(&wood_in_two_hands(&b, &h, 2.4));
+        assert!((light.metric("prior_mass_kg").unwrap() - heavy.metric("prior_mass_kg").unwrap()).abs() < 1e-6);
+        assert!((light.metric("est_mass_kg").unwrap() - 1.2).abs() < 0.05);
+        assert!((heavy.metric("est_mass_kg").unwrap() - 2.4).abs() < 0.05);
+        let win_ms = light.metric("preload_window_ms").unwrap();
+        assert!((70.0..=130.0).contains(&win_ms), "preload window {win_ms} ms out of 70..=130");
+
+        let mut est = PreloadMassEstimator::new(2.0, false, 4.0);
+        assert!((est.observe(0.080, 4.0, 4.0, false) - 2.0).abs() < 1e-6);
+        assert!(!est.lifted);
+        let after = est.observe(0.125, 1.5 * G, 1.5 * G, true);
+        assert!(est.lifted && (after - 1.5).abs() < 1e-4);
     }
 }

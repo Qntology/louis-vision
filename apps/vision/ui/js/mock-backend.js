@@ -186,6 +186,13 @@ const handlers = {
   stage_mask_apply: deck.stageMaskApply,
   stage_render_step: deck.stageRenderStep,
   stage_render_abort: deck.stageRenderAbort,
+  stage_dmx_state: deck.stageDmxState,
+  stage_scenario_switch: deck.stageScenarioSwitch,
+  sensory_mode_set: async ({ mode = 'full_multimodal' } = {}) => ({
+    ok: true,
+    sensory_mode: mode,
+    tactile_blind: mode === 'degraded_or_blind_tactile',
+  }),
   sds_generations: async () => ({ current: 'mock+000000000000', parent: null, inherit: 'fresh', generations: [], archive_bytes: 0 }),
   sds_archive: async () => ({ action: 'list', entries: [], archive_bytes: 0 }),
   audit_verify: async () => ({ files: [{ session: 'mock', lines: 0, broken_at: null, reason: null, anchor_ok: true, seal_ok: true }] }),

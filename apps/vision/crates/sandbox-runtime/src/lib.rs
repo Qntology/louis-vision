@@ -35,6 +35,7 @@ pub mod testrun;
 pub mod tshub;
 pub mod views;
 pub mod vision;
+pub mod vision_eval_v2;
 pub mod vocab;
 
 pub use config::{CameraCfg, GateCfg, NoiseCfg, RuntimeConfig};
@@ -45,7 +46,7 @@ pub use ml::{DepthEngine, LocateEngine, MlPipeline};
 pub use record::{RecordCfg, Recording};
 pub use testrun::{TestCfg, TestPhase, TestSession};
 pub use vision::{DriftRate, Memory, VisionCfg, VisionMark};
-pub use runtime::{label_ko, Detection, EvalCounters, EvalSummary, FrameOut, FrameView, Runtime, ScanReport, Submission, TsView};
+pub use runtime::{label_ko, Detection, EvalCounters, EvalSummary, FrameOut, FrameView, Runtime, RuntimeSensoryMode, ScanReport, Submission, TsView};
 pub use vocab::vocab_texts;
 
 /// Automatic 12-hex SHA-256 fingerprint of engine source files (Phase 2 – Part 3 · D2).

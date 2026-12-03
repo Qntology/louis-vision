@@ -502,12 +502,89 @@
 
       <div class="vp-glass cue-row" id="stage-cue-row" hidden>
         <div id="cue-bar" class="cmd-row">
-          <span class="badge">SMPTE <strong id="smpte-tc">00:00:00:00</strong></span>
+          <span class="badge">SMPTE <strong id="smpte-tc">00:00:00;00</strong></span>
           <button type="button" class="vt-btn" id="cue-mode-toggle">AutoTimecode</button>
           <span class="vt-label" id="cue-next-label">다음 큐: CUE-02 메인 조명 전환</span>
           <button type="button" class="btn btn-sm" id="btn-cue-go">[GO] 큐 발사</button>
           <button type="button" class="vt-btn" id="btn-cue-replay">위반·오차 복기</button>
         </div>
+      </div>
+    </section>
+
+    <section class="vp-glass dmx-console-dock" id="dmx-console-dock" aria-label="XR Stage DMX 콘솔" hidden>
+      <div class="dmx-row dmx-row-top">
+        <div class="dmx-seg" role="group" aria-label="DMX 시나리오 S1..S6">
+          <button type="button" class="vt-btn" data-dmx-scenario="S1" aria-pressed="true">S1</button>
+          <button type="button" class="vt-btn" data-dmx-scenario="S2" aria-pressed="false">S2</button>
+          <button type="button" class="vt-btn" data-dmx-scenario="S3" aria-pressed="false">S3</button>
+          <button type="button" class="vt-btn" data-dmx-scenario="S4" aria-pressed="false">S4</button>
+          <button type="button" class="vt-btn" data-dmx-scenario="S5" aria-pressed="false">S5</button>
+          <button type="button" class="vt-btn" data-dmx-scenario="S6" aria-pressed="false">S6</button>
+        </div>
+        <div class="dmx-actions">
+          <button type="button" class="vt-btn" id="dmx-freeze-btn" aria-pressed="false">Freeze</button>
+          <button type="button" class="vt-btn" id="dmx-sneak-btn" aria-pressed="false">Sneak 3s</button>
+          <button type="button" class="vt-btn" id="dmx-clear-btn">Clear (0/3)</button>
+          <button type="button" class="btn btn-sm btn-danger" id="dmx-blackout-btn" aria-pressed="false">Blackout</button>
+          <button type="button" class="vt-btn btn-danger" id="dmx-halt-btn" aria-pressed="false">Halt</button>
+        </div>
+      </div>
+      <div class="dmx-row dmx-row-mid">
+        <div class="dmx-xy-wrap">
+          <div id="dmx-xy-pad" class="dmx-xy-pad" role="slider" aria-label="Pan/Tilt 16-bit XY 패드" tabindex="0">
+            <span id="dmx-xy-dot" class="dmx-xy-dot"></span>
+          </div>
+          <div class="dmx-readouts">
+            <span class="dmx-num" id="dmx-dimmer-readout">S1 · 120 BPM · Dim 55705/65535</span>
+            <span class="dmx-num" id="dmx-pt-readout">Pan 32768 · Tilt 32768</span>
+          </div>
+        </div>
+        <label class="dmx-gm-field" for="dmx-gm-mode">
+          <span>그룹 마스터 (4모드)</span>
+          <select id="dmx-gm-mode" aria-label="그룹 마스터 (4모드)">
+            <option value="scaling" selected>Scaling</option>
+            <option value="exclusive">Exclusive</option>
+            <option value="additive">Additive</option>
+            <option value="inhibit">Inhibit</option>
+          </select>
+        </label>
+        <div class="dmx-palette-wrap" aria-label="Dual-Space 9슬롯 팔레트">
+          <div class="dmx-palette-grid">
+            <button type="button" class="dmx-swatch" data-palette-slot="1" aria-label="슬롯 1 Pure" aria-pressed="false">1</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="2" aria-label="슬롯 2 Warm" aria-pressed="true">2</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="3" aria-label="슬롯 3 Cyan" aria-pressed="false">3</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="4" aria-label="슬롯 4 Lime" aria-pressed="false">4</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="5" aria-label="슬롯 5 Mag" aria-pressed="false">5</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="6" aria-label="슬롯 6 Amber" aria-pressed="false">6</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="7" aria-label="슬롯 7 Viol" aria-pressed="false">7</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="8" aria-label="슬롯 8 Sky" aria-pressed="false">8</button>
+            <button type="button" class="dmx-swatch" data-palette-slot="9" aria-label="슬롯 9 Gold" aria-pressed="false">9</button>
+          </div>
+          <div class="dmx-color-readout">
+            <input type="text" id="dmx-hex-input" class="dmx-hex-input" value="#FFCE6C" aria-label="KEY Light HEX" maxlength="7" />
+            <span class="dmx-num" id="dmx-rgb-readout">RGB 255, 206, 108</span>
+          </div>
+        </div>
+        <canvas id="dmx-meter-canvas" width="96" height="40" aria-hidden="true" data-transient-scan="true"></canvas>
+      </div>
+      <div class="dmx-row dmx-tombstone-row" id="dmx-tombstone-row">
+        <span class="badge dmx-num" id="dmx-tombstone-dim">Dim: L6CueSlice</span>
+        <span class="badge dmx-num" id="dmx-tombstone-pt">P/T: L5PhaserRoboSpot</span>
+        <span class="badge dmx-num" id="dmx-tombstone-col">Col: L4Inspector</span>
+        <span class="badge dmx-num" id="dmx-tombstone-bam">BAM: L6CueSlice</span>
+        <span class="badge prov-spec" id="dmx-universe-badge">U1..U63 / U64 Pyro 격리</span>
+      </div>
+    </section>
+
+    <section class="vp-glass ov-panel dropup cue-replay-dropup" id="cue-replay-dropup" aria-label="큐 타임코드 복기" hidden>
+      <div class="ov-head">
+        <b>🎞️ 큐 · SMPTE 복기 (독립 Replay 타임베이스)</b>
+        <span class="badge dmx-num" id="cue-replay-state-badge">LIVE_RUN · gen 1</span>
+        <button type="button" class="ov-close" id="cue-replay-close" aria-label="닫기">✕</button>
+      </div>
+      <div class="cue-replay-body">
+        <div class="dmx-num">Live TC: <strong id="cue-replay-live-tc">00:00:00;00</strong> · Replay TC: <strong id="cue-replay-tc">00:00:00;00</strong></div>
+        <input type="range" id="cue-replay-scrubber" min="0" max="60000" step="100" value="0" aria-label="복기 타임코드 스크러버" />
       </div>
     </section>
 
@@ -684,8 +761,13 @@
         <button type="button" class="btn" id="model-gate-get">모두 받기</button>
         <button type="button" class="btn btn-outline" id="model-gate-cancel" disabled>취소</button>
         <button type="button" class="btn btn-outline" id="model-gate-load">불러오기</button>
+        <button type="button" class="btn btn-outline" id="model-gate-tactile">촉각·블라인드 모드로 시작</button>
       </div>
     </div>
+  </div>
+
+  <div id="wireless-cam-unlock-bar" class="wireless-cam-unlock-bar" role="region" aria-label="무선 카메라 OLED 잠금 해제" hidden>
+    <button type="button" class="btn btn-sm" id="wireless-cam-unlock-btn">🔓 터치 잠금 해제 (Esc)</button>
   </div>
 
   <footer class="status-bar" role="contentinfo">

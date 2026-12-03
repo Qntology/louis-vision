@@ -337,13 +337,18 @@ pub fn build_progress(rt: &Runtime, focus: u32) -> ProgressView {
             .get(&cw.id)
             .map(|l| l.stage.label_ko())
             .unwrap_or_else(|| cw.status_ko());
+        let nn = if rt.nn_live.partition_for_worker(cw.id).is_some() {
+            "computed"
+        } else {
+            "not_computed"
+        };
         workers.push(WorkerLine {
             id: cw.id,
             first: false,
             form: cw.form.id().to_string(),
             quest_ko: cw.status_ko(),
             stage_ko: stage,
-            nn: "not_computed",
+            nn,
             holds_n: rt.holds.hold_count(cw.id, tick, HOLD_WINDOW_TICKS),
         });
     }
@@ -422,6 +427,21 @@ pub fn build_progress(rt: &Runtime, focus: u32) -> ProgressView {
             now: rt.nn_live.active_now().to_vec(),
             trail: rt.nn_live.trail(),
         }
+    } else if let Some(part) = rt.nn_live.partition_for_worker(focus_id) {
+        let form = rt
+            .nn_live
+            .key_for_worker(focus_id)
+            .map(|k| k.form.clone())
+            .or_else(|| w.crew_worker(focus_id).map(|c| c.form.id().to_string()))
+            .unwrap_or_else(|| "crew".into());
+        NnLane {
+            status: "computed",
+            reason: None,
+            form_id: form,
+            rev: part.rev,
+            now: part.now.clone(),
+            trail: part.trail.iter().rev().take(6).cloned().collect(),
+        }
     } else {
         let form = w
             .crew_worker(focus_id)
@@ -429,7 +449,7 @@ pub fn build_progress(rt: &Runtime, focus: u32) -> ProgressView {
             .unwrap_or_else(|| "crew".into());
         NnLane {
             status: "not_computed",
-            reason: Some("서브 작업자는 동역학·N:N 라이브 채점을 계산하지 않습니다"),
+            reason: Some("대기 중인 서브 작업자는 동역학·N:N 라이브 채점을 아직 시작하지 않았습니다"),
             form_id: form,
             rev: 0,
             now: Vec::new(),
@@ -465,10 +485,32 @@ pub fn build_nn_status_full(
     since: u64,
     window: Option<&str>,
 ) -> Value {
-    let mut out = rt.nn_live.status_since(since);
-    let lib = nn::library(&rt.world().body);
-    let legged = rt.world().body.legged();
-    let part = rt.nn_live.active_partition();
+    let mut out = rt.nn_live.status_since_for_worker(worker, since);
+    let rider_id = sandbox_world::world::traffic::RIDER_ID;
+    let rider_owned_body = if worker == rider_id {
+        Some(sandbox_world::world::traffic::rider_body(&rt.world().body))
+    } else if worker > rider_id {
+        rt.world()
+            .crew_worker(worker - rider_id)
+            .map(|cw| sandbox_world::world::traffic::rider_body(&cw.body))
+    } else {
+        None
+    };
+    let worker_body = if let Some(rb) = rider_owned_body.as_ref() {
+        rb
+    } else if worker != 1 {
+        rt.world()
+            .crew_worker(worker)
+            .map(|c| &c.body)
+            .unwrap_or(&rt.world().body)
+    } else {
+        &rt.world().body
+    };
+    let lib = nn::live_scenarios(worker_body);
+    let legged = worker_body.legged();
+    let worker_part = rt.nn_live.partition_for_worker(worker);
+    let computed = worker == 1 || worker_part.is_some();
+    let part = worker_part.unwrap_or_else(|| rt.nn_live.active_partition());
 
     let catalog: Vec<Value> = lib
         .iter()
@@ -598,13 +640,17 @@ pub fn build_nn_status_full(
             .map(|n| (n.scenario.clone(), n.phase.clone()))
             .or_else(|| part.phases.keys().next().cloned()),
     };
-    let detail = if worker == 1 {
+    let detail = if computed {
         pick_key.and_then(|(sc, ph)| {
             let st = part.phases.get(&(sc.clone(), ph.clone()))?;
             let pr = st.last.as_ref()?;
             let spec = lib.iter().find(|s| s.id == sc)?;
             let bd = breakdown(pr, &spec.seg_w);
-            let hist = rt.nn_live.phase_history(&sc, &ph);
+            let hist: Vec<_> = part
+                .phase_history
+                .get(&(sc.clone(), ph.clone()))
+                .map(|q| q.iter().cloned().collect())
+                .unwrap_or_default();
             Some(json!({
                 "scenario": sc,
                 "name_ko": spec.name_ko,
@@ -698,16 +744,26 @@ pub fn build_nn_status_full(
         })
         .collect();
     let heat_max = rt.world().heat.values().copied().fold(0.0f32, f32::max);
+    let form_id_out = rt
+        .nn_live
+        .key_for_worker(worker)
+        .map_or_else(|| rt.nn_live.form_id().to_string(), |k| k.form.clone());
+    let hold_items = rt.holds.all();
+    let hold_count = hold_items.iter().filter(|h| h.verdict == "held").count();
+    let abstain_count = hold_items.iter().filter(|h| h.verdict == "abstained").count();
 
     if let Some(obj) = out.as_object_mut() {
         obj.insert("ref_rev".into(), json!(nn::REF_REV));
         obj.insert("defs_rev".into(), json!(nn::defs_rev()));
+        obj.insert("v2_defs_rev".into(), json!(nn::vision_nn_defs_rev()));
         obj.insert("engine_rev".into(), json!(sandbox_core::bench::ENGINE_REV));
         obj.insert("worker".into(), json!(worker));
-        obj.insert("status".into(), json!(if worker == 1 { "computed" } else { "not_computed" }));
-        obj.insert("rev".into(), json!(rt.nn_live.rev()));
+        obj.insert("status".into(), json!(if computed { "computed" } else { "not_computed" }));
+        obj.insert("rev".into(), json!(part.rev));
         obj.insert("epoch".into(), json!(rt.nn_live.epoch()));
-        obj.insert("form_id".into(), json!(rt.nn_live.form_id()));
+        obj.insert("form_id".into(), json!(form_id_out));
+        obj.insert("rider_active".into(), json!(rt.world().rider.is_some()));
+        obj.insert("sensory_mode".into(), json!(rt.sensory_mode));
         obj.insert("catalog".into(), json!(catalog));
         obj.insert("defs".into(), json!(defs_meta));
         obj.insert("coverage".into(), json!(nn::coverage_matrix()));
@@ -717,7 +773,12 @@ pub fn build_nn_status_full(
         obj.insert("i2_mixed".into(), Value::Object(i2_mixed));
         obj.insert("detail".into(), detail.unwrap_or(Value::Null));
         obj.insert("matrix".into(), json!(matrix));
-        obj.insert("holds".into(), json!(rt.holds.all()));
+        obj.insert("holds".into(), json!(hold_items));
+        obj.insert("holds_summary".into(), json!({
+            "hold_count": hold_count,
+            "abstain_count": abstain_count,
+            "items": hold_items,
+        }));
         if let Some(win) = window {
             let view = crate::nnlive::NnView::from_store(rt.sds(), win, &rt.nn_live);
             obj.insert("window".into(), json!(win));
@@ -725,8 +786,8 @@ pub fn build_nn_status_full(
             obj.insert("phases".into(), view["phases"].clone());
         } else {
             obj.insert("window".into(), json!("instance"));
-            obj.insert("scenarios".into(), json!(rt.nn_live.summary()));
-            obj.insert("phases".into(), json!(rt.nn_live.phases().collect::<Vec<_>>()));
+            obj.insert("scenarios".into(), json!(part.summary()));
+            obj.insert("phases".into(), json!(part.phases.values().collect::<Vec<_>>()));
         }
     }
     out

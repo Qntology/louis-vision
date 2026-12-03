@@ -1,0 +1,241 @@
+{
+  "schema_version": "vision_sim_nn_v2",
+  "diag_seed": 20260501,
+  "holdout_seed_key": "VISION_NN_V2",
+  "holdout_prefix": "VH-",
+  "holdout_count": 48,
+  "canonical_forms": [
+    {
+      "id": "humanfoot_5f",
+      "plan": "mid",
+      "base": "humanfoot",
+      "fingers": 5,
+      "legged": true,
+      "has_arms": true,
+      "label_ko": "이족 휴머노이드 (5지)"
+    },
+    {
+      "id": "wheel_5f",
+      "plan": "mid",
+      "base": "wheel",
+      "fingers": 5,
+      "legged": false,
+      "has_arms": true,
+      "label_ko": "바퀴 휴머노이드 (5지)"
+    },
+    {
+      "id": "wheel_2f_gripper",
+      "plan": "mid",
+      "base": "wheel",
+      "fingers": 2,
+      "legged": false,
+      "has_arms": true,
+      "label_ko": "바퀴 2지 평행 그리퍼"
+    },
+    {
+      "id": "wheel_forklift",
+      "plan": "wheel_lift",
+      "base": "wheel",
+      "fingers": 5,
+      "legged": false,
+      "has_arms": false,
+      "label_ko": "포크리프트 운반체"
+    },
+    {
+      "id": "track_5f",
+      "plan": "mid",
+      "base": "track",
+      "fingers": 5,
+      "legged": false,
+      "has_arms": true,
+      "label_ko": "궤도 휴머노이드 (5지)"
+    },
+    {
+      "id": "mecanum_3f",
+      "plan": "mid",
+      "base": "mecanum",
+      "fingers": 3,
+      "legged": false,
+      "has_arms": true,
+      "label_ko": "메카넘 3지 모바일"
+    },
+    {
+      "id": "compact_humanoid",
+      "plan": "budget",
+      "base": "humanfoot",
+      "fingers": 4,
+      "legged": true,
+      "has_arms": true,
+      "label_ko": "소형 이족 휴머노이드 (4지)"
+    },
+    {
+      "id": "rider_humanfoot",
+      "plan": "mid",
+      "base": "humanfoot",
+      "fingers": 5,
+      "legged": true,
+      "has_arms": true,
+      "label_ko": "하차 라이더 보행 인력"
+    }
+  ],
+  "stress_axes": [
+    {
+      "id": "A1_TERRAIN_MICRO",
+      "name_ko": "미세 단차·저마찰 유막·함몰 지반",
+      "target_patch_kinds": ["micro_step", "oil_film", "collapsing_crust"]
+    },
+    {
+      "id": "A2_SENSORY_OPTICAL",
+      "name_ko": "광학 유효율 저하·글레어 홀·프라이버시 영점화",
+      "target_thresholds": { "valid_ratio_min": 0.85, "glare_hole_max": 0.45, "slowdown_max_mps": 0.65, "knee_preflex_deg": 11.0 }
+    },
+    {
+      "id": "A3_PRELOAD_MASS",
+      "name_ko": "진실 질량 차폐 및 프리로드(70..130ms, 1..5N) 질량 추정",
+      "target_window_ms": [70.0, 130.0]
+    },
+    {
+      "id": "A4_SUBSTEP_IMPULSE",
+      "name_ko": "서브스텝 충격(4-5ms GMO·16.6ms 인터록·33ms 촉각 슬립) 래치",
+      "target_gate_ms": 16.666
+    },
+    {
+      "id": "A5_CREW_RIDER",
+      "name_ko": "서브 작업자 격리 파티션 및 하차 라이더 L2 추적",
+      "target_units": ["primary", "sub_worker", "rider"]
+    },
+    {
+      "id": "A6_OVERHEAD_PASS_THROUGH",
+      "name_ko": "<5N 통과형 유연 수풀 vs +0.22m 상부 선반 OBB 구분",
+      "target_force_n": 5.0
+    }
+  ],
+  "probe_split_defaults": {
+    "probe_min_duration_ms": 70.0,
+    "probe_max_duration_ms": 130.0,
+    "probe_max_force_n": 5.0,
+    "task_min_dwell_ms": 100.0
+  },
+  "scenarios": [
+    {
+      "id": "S01",
+      "name_ko": "경사 위 Preload 들기·감각 재가중 안정",
+      "legacy_ids": ["S1"],
+      "stress_axes": ["A1_TERRAIN_MICRO", "A3_PRELOAD_MASS"],
+      "forms": ["humanfoot_5f", "wheel_5f", "track_5f", "mecanum_3f"],
+      "valid_phase_dag": ["slope", "preload_probe", "lift"],
+      "polarity_axes": { "lean_deg": "lower_is_better", "cop_shift_frac": "lower_is_better", "preload_mass_err_frac": "lower_is_better", "static_margin_m": "higher_is_better" },
+      "hard_gates": { "max_reflex_ms": 16.666, "zero_truth_leak": true }
+    },
+    {
+      "id": "S02",
+      "name_ko": "전방 적재 1–3cm 미세 단차·점자 블록·17cm 턱 오르기",
+      "legacy_ids": ["S2"],
+      "stress_axes": ["A1_TERRAIN_MICRO", "A4_SUBSTEP_IMPULSE"],
+      "forms": ["humanfoot_5f", "compact_humanoid", "rider_humanfoot"],
+      "valid_phase_dag": ["carry_walk", "step_probe", "step"],
+      "polarity_axes": { "impact_az_mps2": "lower_is_better", "clearance_m": "higher_is_better", "split_ap_span_m": "higher_is_better" },
+      "hard_gates": { "max_reflex_ms": 16.666, "requires_legged": true }
+    },
+    {
+      "id": "S03",
+      "name_ko": "한 발 지지 자세 여유·모드별 도달 한계 (오프라인 병행)",
+      "legacy_ids": ["S3"],
+      "stress_axes": ["A2_SENSORY_OPTICAL"],
+      "forms": ["humanfoot_5f", "compact_humanoid"],
+      "valid_phase_dag": ["weight_shift", "reach"],
+      "polarity_axes": { "static_margin_m": "higher_is_better", "cop_shift_frac": "lower_is_better" },
+      "hard_gates": { "offline_reach_never_live": true }
+    },
+    {
+      "id": "S04",
+      "name_ko": "적재 유막(mu=0.12) 급제동·강도 사다리·RCOF/ACOF 검증",
+      "legacy_ids": ["S4"],
+      "stress_axes": ["A1_TERRAIN_MICRO", "A4_SUBSTEP_IMPULSE"],
+      "forms": ["humanfoot_5f", "wheel_5f", "wheel_2f_gripper", "wheel_forklift", "track_5f", "mecanum_3f"],
+      "valid_phase_dag": ["carry", "brake_0.5", "brake_1.0", "brake_1.5", "brake_2.5"],
+      "polarity_axes": { "rcof_over_acof": "lower_is_better", "slip_ratio": "lower_is_better", "static_margin_m": "higher_is_better" },
+      "hard_gates": { "max_reflex_ms": 16.666 }
+    },
+    {
+      "id": "S05",
+      "name_ko": "이동 바닥 스펙트럼 응답·공진 억제 (RecordOnly 연속)",
+      "legacy_ids": ["S5", "S5-A"],
+      "stress_axes": ["A4_SUBSTEP_IMPULSE"],
+      "forms": ["humanfoot_5f", "wheel_5f"],
+      "valid_phase_dag": ["floor_0.5hz", "floor_1.5hz", "floor_load"],
+      "polarity_axes": { "head_acc_g": "lower_is_better", "peak_ratio": "lower_is_better" },
+      "hard_gates": { "record_only_isolated": true }
+    },
+    {
+      "id": "S06",
+      "name_ko": "경사 위 타격·출발·GMO 4-5ms 충돌 감쇠",
+      "legacy_ids": ["S6"],
+      "stress_axes": ["A4_SUBSTEP_IMPULSE"],
+      "forms": ["humanfoot_5f", "wheel_5f", "track_5f"],
+      "valid_phase_dag": ["slope", "strike", "start"],
+      "polarity_axes": { "gmo_detect_ms": "lower_is_better", "peak_ratio": "lower_is_better", "static_margin_m": "higher_is_better" },
+      "hard_gates": { "max_gmo_detect_ms": 5.0 }
+    },
+    {
+      "id": "S07",
+      "name_ko": "근무 교대 전체 퀘스트 합성 SLI (병렬 작업자·라이더 포함)",
+      "legacy_ids": ["S7"],
+      "stress_axes": ["A5_CREW_RIDER"],
+      "forms": ["humanfoot_5f", "wheel_5f", "wheel_forklift", "rider_humanfoot"],
+      "valid_phase_dag": ["S01", "S02", "S04", "S08"],
+      "polarity_axes": { "endurance_s": "higher_is_better", "peak_ratio": "lower_is_better" },
+      "hard_gates": { "min_active_shift_coverage": 0.90 }
+    },
+    {
+      "id": "S08",
+      "name_ko": "반복 운반·타격·단차 오르기 열적/마모 피로 누적",
+      "legacy_ids": ["T1", "T2", "T3"],
+      "stress_axes": ["A4_SUBSTEP_IMPULSE", "A5_CREW_RIDER"],
+      "forms": ["humanfoot_5f", "wheel_5f", "track_5f"],
+      "valid_phase_dag": ["repeat_carry", "repeat_strike", "repeat_step"],
+      "polarity_axes": { "endurance_s": "higher_is_better", "peak_ratio": "lower_is_better" },
+      "hard_gates": { "monotonic_wear": true }
+    },
+    {
+      "id": "S09",
+      "name_ko": "다중 작업자 교행 양보·막다른 길 후진 탐색·공동 운반",
+      "legacy_ids": ["Y1", "C1", "C2", "C3"],
+      "stress_axes": ["A5_CREW_RIDER"],
+      "forms": ["humanfoot_5f", "wheel_5f", "wheel_forklift", "compact_humanoid"],
+      "valid_phase_dag": ["scan_surround", "yield_brake", "reverse_blind_alley"],
+      "polarity_axes": { "static_margin_m": "higher_is_better", "clearance_m": "higher_is_better" },
+      "hard_gates": { "partition_isolated": true }
+    },
+    {
+      "id": "S10",
+      "name_ko": "광학 유효율 저하(<0.85)·글레어·프라이버시 영점화 촉각 GPIS & 라이더 L2",
+      "legacy_ids": ["L1", "L2"],
+      "stress_axes": ["A2_SENSORY_OPTICAL", "A5_CREW_RIDER"],
+      "forms": ["wheel_forklift", "rider_humanfoot", "humanfoot_5f"],
+      "valid_phase_dag": ["sensory_reweight", "tactile_gpis_probe", "rider_walk"],
+      "polarity_axes": { "valid_ratio": "higher_is_better", "preload_mass_err_frac": "lower_is_better", "clearance_m": "higher_is_better" },
+      "hard_gates": { "blind_slowdown_max_mps": 0.65, "obb_intrusion_halt_ms": 16.666 }
+    },
+    {
+      "id": "S11",
+      "name_ko": "경사 내리막 제동·함몰 늪/습사 트랩(c_i=0.75) 탐침 회피",
+      "legacy_ids": ["G1", "G2", "E1", "E2"],
+      "stress_axes": ["A1_TERRAIN_MICRO"],
+      "forms": ["humanfoot_5f", "wheel_5f", "track_5f", "mecanum_3f"],
+      "valid_phase_dag": ["step_probe", "downhill_brake", "wet_carry"],
+      "polarity_axes": { "tip_risk": "lower_is_better", "slip_ratio": "lower_is_better", "static_margin_m": "higher_is_better" },
+      "hard_gates": { "max_reflex_ms": 16.666 }
+    },
+    {
+      "id": "S12",
+      "name_ko": "현장 채취·<5N 통과 수풀·+0.22m 투과/무광 상단 선반 OBB 기하 판별",
+      "legacy_ids": ["M1"],
+      "stress_axes": ["A3_PRELOAD_MASS", "A6_OVERHEAD_PASS_THROUGH"],
+      "forms": ["humanfoot_5f", "wheel_5f", "wheel_2f_gripper", "compact_humanoid"],
+      "valid_phase_dag": ["carry_mine", "foliage_passthrough", "overhead_clearance_check"],
+      "polarity_axes": { "clearance_m": "higher_is_better", "grip_margin": "higher_is_better" },
+      "hard_gates": { "passthrough_max_n": 5.0, "overhead_obb_halt_ms": 16.666 }
+    }
+  ]
+}
