@@ -8,8 +8,9 @@
 //! README 16절의 민감도 표와 결정 근거를 볼 것.
 
 use candle_core::quantized::{ggml_file::qtensor_from_ggml, GgmlDType, QMatMul, QTensor};
-use candle_core::{DType, Module, Result, Tensor};
+use candle_core::{DType, Device, Module, Result, Tensor};
 use candle_nn::{Linear, VarBuilder};
+use premium_discount_cpu_kernels::{Blocking, PackedBF16W, PackedQ8W};
 use premium_discount_quant::kquant::{encode as kquant_encode, Format as KQuantFormat};
 
 use crate::qcache::QCache;
@@ -489,14 +490,25 @@ pub enum Kernel {
     Dequant,
     /// candle의 양자화 행렬곱. 활성값도 8비트로 바꿔 내적한다 (오차가 더 크고, 이 모델의 CPU 실측에서는 6~9배 느렸다)
     Native,
+    /// CPU 전용 `NR = 32` k-major 패킹 커널 (`PackedQ8W` / `PackedBF16W`, 활성값 F32 보존 + F32 FMA 누산).
+    CpuPacked,
 }
 
 impl Kernel {
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
+        match s.trim().to_ascii_lowercase().as_str() {
             "dequant" | "" => Some(Self::Dequant),
             "native" => Some(Self::Native),
+            "packed" | "cpu_packed" | "cpu-packed" => Some(Self::CpuPacked),
             _ => None,
+        }
+    }
+
+    pub fn for_device(device: &Device) -> Self {
+        if device.is_cpu() {
+            Self::CpuPacked
+        } else {
+            Self::Dequant
         }
     }
 }
@@ -508,6 +520,38 @@ pub enum Lin {
     Quant(QMatMul),
     /// 양자화해 보관하고 계산할 때 F32로 푼다 (Kernel::Dequant)
     Packed(QTensor),
+    /// CPU `NR = 32` k-major 패킹 Q8_0 (F32 활성값 + F32 FMA 누산)
+    CpuPackedQ8(PackedQ8W),
+    /// CPU `NR = 32` k-major 패킹 BF16 (F32 활성값 + F32 FMA 누산)
+    CpuPackedBf16(PackedBF16W),
+}
+
+fn cpu_packed_forward<F>(x: &Tensor, n_valid: usize, k: usize, matmul: F) -> Result<Tensor>
+where
+    F: FnOnce(&[f32], usize, &mut [f32]),
+{
+    let dims = x.dims();
+    let last = *dims
+        .last()
+        .ok_or_else(|| candle_core::Error::Msg("cpu_packed_forward: empty input".into()))?;
+    if last != k {
+        return Err(candle_core::Error::ShapeMismatchBinaryOp {
+            lhs: x.shape().clone(),
+            rhs: candle_core::Shape::from((n_valid, k)),
+            op: "cpu_packed_forward",
+        });
+    }
+    let m: usize = dims[..dims.len() - 1].iter().product();
+    let a = x
+        .to_dtype(DType::F32)?
+        .contiguous()?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    let mut out = vec![0.0f32; m * n_valid];
+    matmul(&a, m, &mut out);
+    let mut out_dims = dims.to_vec();
+    *out_dims.last_mut().unwrap() = n_valid;
+    Tensor::from_vec(out, out_dims, x.device())
 }
 
 impl Lin {
@@ -523,6 +567,20 @@ impl Lin {
         kernel: Kernel,
         encoder: QuantEncoder,
     ) -> Result<Self> {
+        if kernel == Kernel::CpuPacked && weight.device().is_cpu() {
+            if let &[n, k] = weight.dims() {
+                let raw = weight
+                    .to_dtype(DType::F32)?
+                    .contiguous()?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
+                match bits {
+                    None => return Ok(Self::CpuPackedBf16(PackedBF16W::pack_from_f32(&raw, n, k))),
+                    Some(Bits::Q8_0) => return Ok(Self::CpuPackedQ8(PackedQ8W::pack_from_f32(&raw, n, k))),
+                    Some(_) => {}
+                }
+            }
+        }
         let Some(b) = bits else {
             return Ok(Self::Dense(Linear::new(weight, None)));
         };
@@ -558,10 +616,24 @@ impl Lin {
         match kernel {
             Kernel::Native => Ok(Self::Quant(QMatMul::from_qtensor(q)?)),
             Kernel::Dequant => Ok(Self::Packed(q)),
+            Kernel::CpuPacked => {
+                if q.device().is_cpu() && q.dtype() == GgmlDType::Q8_0 {
+                    if let &[n, k] = q.shape().dims() {
+                        let raw = q
+                            .dequantize(&Device::Cpu)?
+                            .to_dtype(DType::F32)?
+                            .contiguous()?
+                            .flatten_all()?
+                            .to_vec1::<f32>()?;
+                        return Ok(Self::CpuPackedQ8(PackedQ8W::pack_from_f32(&raw, n, k)));
+                    }
+                }
+                Ok(Self::Packed(q))
+            }
         }
     }
 
-    /// 양자화된 가중치 (캐시에 쓸 때). F32 층이면 None
+    /// 양자화된 가중치 (캐시에 쓸 때). F32/CPU-Packed 층이면 None
     pub fn qtensor(&self) -> Option<&QTensor> {
         match self {
             Self::Packed(q) => Some(q),
@@ -578,6 +650,8 @@ impl Lin {
             Self::Packed(q) => q.storage_size_in_bytes(),
             Self::Quant(QMatMul::Tensor(t)) => t.elem_count() * t.dtype().size_in_bytes(),
             Self::Quant(QMatMul::TensorF16(t)) => t.elem_count() * 2,
+            Self::CpuPackedQ8(p) => p.ram_bytes(),
+            Self::CpuPackedBf16(p) => p.ram_bytes(),
         }
     }
 
@@ -633,6 +707,18 @@ impl Module for Lin {
             }
             // 층 하나 분량(최대 2048 x 512 x 4 = 4MB)만 잠깐 F32로 풀었다가 버린다
             Self::Packed(q) => Linear::new(q.dequantize(x.device())?, None).forward(x),
+            Self::CpuPackedQ8(p) => {
+                let threads = rayon::current_num_threads().max(1);
+                cpu_packed_forward(x, p.n_valid, p.k, |a, m, out| {
+                    p.gemm(a, m, out, Blocking::default(), threads);
+                })
+            }
+            Self::CpuPackedBf16(p) => {
+                let threads = rayon::current_num_threads().max(1);
+                cpu_packed_forward(x, p.n_valid, p.k, |a, m, out| {
+                    p.gemm(a, m, out, Blocking::default(), threads);
+                })
+            }
         }
     }
 }
@@ -784,5 +870,45 @@ mod tests {
                 "KQuantWeightedLs {bits:?} cosine regression: kq={c_kq:.6} vs candle={c_cf:.6} (min={min_c})"
             );
         }
+    }
+
+    #[test]
+    fn cpu_packed_q8_and_bf16_match_dense_across_batched_shapes() {
+        assert_eq!(Kernel::parse("packed"), Some(Kernel::CpuPacked));
+        assert_eq!(Kernel::parse("cpu_packed"), Some(Kernel::CpuPacked));
+        assert_eq!(Kernel::for_device(&Device::Cpu), Kernel::CpuPacked);
+
+        let (n, k) = (192usize, 256usize);
+        let w = weight(n, k);
+        let x = Tensor::from_vec(
+            (0..4 * 5 * k).map(|i| ((i as f32) * 0.29).sin()).collect::<Vec<f32>>(),
+            (4, 5, k),
+            &Device::Cpu,
+        )
+        .unwrap();
+
+        let dense = Lin::new(w.clone(), None, Kernel::Dequant).unwrap();
+        let dense_bytes = dense.weight_bytes();
+        let ref_y = dense.forward(&x).unwrap();
+
+        let packed_bf16 = Lin::new(w.clone(), None, Kernel::CpuPacked).unwrap();
+        let y_bf16 = packed_bf16.forward(&x).unwrap();
+        assert_eq!(y_bf16.dims(), &[4, 5, n]);
+        assert!(packed_bf16.weight_bytes() <= (dense_bytes * 55) / 100 + 4096);
+        let cos_bf16 = cosine(&y_bf16.flatten_all().unwrap(), &ref_y.flatten_all().unwrap());
+        assert!(cos_bf16 >= 0.9999, "CpuPacked BF16 cosine={cos_bf16}");
+
+        let packed_q8 = Lin::new(w.clone(), Some(Bits::Q8_0), Kernel::CpuPacked).unwrap();
+        let y_q8 = packed_q8.forward(&x).unwrap();
+        assert_eq!(y_q8.dims(), &[4, 5, n]);
+        assert!(packed_q8.weight_bytes() < dense_bytes / 3);
+        let cos_q8 = cosine(&y_q8.flatten_all().unwrap(), &ref_y.flatten_all().unwrap());
+        assert!(cos_q8 >= 0.999, "CpuPacked Q8_0 cosine={cos_q8}");
+
+        let qt = QTensor::quantize(&w, Bits::Q8_0.ggml()).unwrap();
+        let from_qt = Lin::from_qtensor(qt, Kernel::CpuPacked).unwrap();
+        let y_qt = from_qt.forward(&x).unwrap();
+        let cos_qt = cosine(&y_qt.flatten_all().unwrap(), &ref_y.flatten_all().unwrap());
+        assert!(cos_qt >= 0.999, "from_qtensor CpuPacked Q8_0 cosine={cos_qt}");
     }
 }

@@ -339,6 +339,21 @@ pub struct GemmaLoadOptions {
     pub switching: SwitchingPolicy,
 }
 
+impl GemmaLoadOptions {
+    /// CPU-optimized preset: `Q8_0` uniform text backbone packed into `PackedQ8W` (`NR = 32`) + 3-Way switching.
+    pub fn cpu_packed() -> Self {
+        Self {
+            quant: QuantRecipe::Uniform {
+                groups: crate::quant::ProjGroup::ALL.to_vec(),
+                bits: Bits::Q8_0,
+            },
+            kernel: Kernel::CpuPacked,
+            switching: SwitchingPolicy::StrictThreeWay,
+            ..Default::default()
+        }
+    }
+}
+
 pub enum GemmaPart<'a> {
     Text(&'a str),
     Image(&'a RgbImage),
@@ -503,14 +518,45 @@ impl GemmaTokenTable {
 
 struct RmsNorm {
     weight: Option<Tensor>,
+    weight_cpu: Option<Vec<f32>>,
 }
 
 impl RmsNorm {
+    fn new(weight: Option<Tensor>) -> candle_core::Result<Self> {
+        let weight_cpu = match &weight {
+            Some(w) if w.device().is_cpu() => Some(
+                w.to_dtype(DType::F32)?
+                    .contiguous()?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?,
+            ),
+            _ => None,
+        };
+        Ok(Self { weight, weight_cpu })
+    }
+
     fn forward(&self, x: &Tensor) -> candle_core::Result<Tensor> {
         if let Some(w) = &self.weight {
             if !x.device().is_cpu() && accel_op_ok(x.device(), AccelOp::DecoderOps) {
                 if let Ok(y) = candle_core::decoder_ops::rmsnorm_fused(x, w, RMS_EPS as f32, false) {
                     return Ok(y);
+                }
+            }
+        }
+        if x.device().is_cpu() && x.dtype() == DType::F32 {
+            let dims = x.dims();
+            if let Some(&h) = dims.last() {
+                if h > 0 && (self.weight.is_none() || self.weight_cpu.is_some()) {
+                    let x_vec = x.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+                    let mut out = vec![0.0f32; x_vec.len()];
+                    premium_discount_cpu_kernels::par_rms_norm_f32(
+                        &x_vec,
+                        h,
+                        self.weight_cpu.as_deref(),
+                        RMS_EPS as f32,
+                        &mut out,
+                    );
+                    return Tensor::from_vec(out, dims, x.device());
                 }
             }
         }
@@ -606,6 +652,43 @@ fn attention_mask(t: usize, sliding: bool, bidirectional: bool, dev: &Device) ->
         }
     }
     Tensor::from_vec(v, (t, t), dev)
+}
+
+fn attention_mask_batch(
+    lengths: &[usize],
+    t_max: usize,
+    sliding: bool,
+    bidirectional: bool,
+    dev: &Device,
+) -> candle_core::Result<Tensor> {
+    let b = lengths.len();
+    let stride = t_max * t_max;
+    let mut v = vec![0f32; b * stride];
+    for (bi, &raw_len) in lengths.iter().enumerate() {
+        let valid_len = raw_len.min(t_max);
+        let base = bi * stride;
+        for q in 0..t_max {
+            for k in 0..t_max {
+                let ok = if q >= valid_len {
+                    k == q
+                } else {
+                    let key_ok = k < valid_len;
+                    let causal_ok = bidirectional || k <= q;
+                    let window_ok = !sliding
+                        || if bidirectional {
+                            q.abs_diff(k) <= BIDIRECTIONAL_SLIDING_WINDOW
+                        } else {
+                            k + SLIDING_WINDOW > q
+                        };
+                    key_ok && causal_ok && window_ok
+                };
+                if !ok {
+                    v[base + q * t_max + k] = MASKED;
+                }
+            }
+        }
+    }
+    Tensor::from_vec(v, (b, 1, t_max, t_max), dev)
 }
 
 struct SelfAttention {
@@ -779,6 +862,7 @@ struct GemmaLayer {
     ple_proj: Lin,
     post_ple_norm: RmsNorm,
     layer_scalar: Tensor,
+    layer_scalar_f32: Option<f32>,
 }
 
 impl GemmaLayer {
@@ -820,15 +904,43 @@ impl GemmaLayer {
             (h, x)
         };
 
-        let x = self.gate.forward(&x)?.gelu()?.broadcast_mul(&self.up.forward(&x)?)?;
+        let x = if x.device().is_cpu() && x.dtype() == DType::F32 {
+            let g = self.gate.forward(&x)?;
+            let u = self.up.forward(&x)?;
+            let dims = g.dims();
+            let gv = g.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+            let uv = u.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+            let mut out = vec![0.0f32; gv.len()];
+            premium_discount_cpu_kernels::par_geglu_f32(&gv, &uv, &mut out);
+            Tensor::from_vec(out, dims, x.device())?
+        } else {
+            self.gate.forward(&x)?.gelu()?.broadcast_mul(&self.up.forward(&x)?)?
+        };
         let x = self.down.forward(&x)?;
         let x = self.post_ff_norm.forward(&x)?;
         let h = h.broadcast_add(&x)?;
 
-        let g = self.ple_gate.forward(&h)?.gelu()?;
-        let g = g.broadcast_mul(ple)?;
+        let g = if h.device().is_cpu() && h.dtype() == DType::F32 {
+            let g_pre = self.ple_gate.forward(&h)?;
+            let dims = g_pre.dims();
+            let gv = g_pre.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+            let pv = ple.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+            let mut out = vec![0.0f32; gv.len()];
+            premium_discount_cpu_kernels::par_ple_gate_scale_f32(&gv, &pv, &mut out);
+            Tensor::from_vec(out, dims, h.device())?
+        } else {
+            self.ple_gate.forward(&h)?.gelu()?.broadcast_mul(ple)?
+        };
         let p = self.post_ple_norm.forward(&self.ple_proj.forward(&g)?)?;
         let h = h.broadcast_add(&p)?;
+        if h.device().is_cpu() && h.dtype() == DType::F32 {
+            if let Some(scalar) = self.layer_scalar_f32 {
+                let dims = h.dims();
+                let mut hv = h.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+                premium_discount_cpu_kernels::par_layer_scalar_f32(&mut hv, scalar);
+                return Tensor::from_vec(hv, dims, h.device());
+            }
+        }
         h.broadcast_mul(&self.layer_scalar)
     }
 }
@@ -956,12 +1068,8 @@ impl GemmaTextModel {
                 .get((cfg.num_layers * cfg.ple_dim, cfg.hidden_size), "weight")?,
             None,
         );
-        let ple_norm = RmsNorm {
-            weight: Some(ple.pp("per_layer_projection_norm").get(cfg.ple_dim, "weight")?),
-        };
-        let norm = RmsNorm {
-            weight: Some(lm.pp("norm").get(cfg.hidden_size, "weight")?),
-        };
+        let ple_norm = RmsNorm::new(Some(ple.pp("per_layer_projection_norm").get(cfg.ple_dim, "weight")?))?;
+        let norm = RmsNorm::new(Some(lm.pp("norm").get(cfg.hidden_size, "weight")?))?;
         let projection = Linear::new(
             vb.get((cfg.output_dim, cfg.hidden_size), "language_model.embedding_projection.weight")?,
             None,
@@ -987,24 +1095,30 @@ impl GemmaTextModel {
                 k_proj: load_lin_with_encoder(&a.pp("k_proj"), (kv_dim, cfg.hidden_size), recipe.bits(i, Proj::K), kernel, encoder, &mut cache, layer_key(i, "k_proj"))?,
                 v_proj: load_lin_with_encoder(&a.pp("v_proj"), (kv_dim, cfg.hidden_size), recipe.bits(i, Proj::V), kernel, encoder, &mut cache, layer_key(i, "v_proj"))?,
                 o_proj: load_lin_with_encoder(&a.pp("o_proj"), (cfg.hidden_size, q_dim), recipe.bits(i, Proj::O), kernel, encoder, &mut cache, layer_key(i, "o_proj"))?,
-                q_norm: RmsNorm {
-                    weight: Some(a.pp("q_norm").get(head_dim, "weight")?),
-                },
-                k_norm: RmsNorm {
-                    weight: Some(a.pp("k_norm").get(head_dim, "weight")?),
-                },
-                v_norm: RmsNorm { weight: None },
+                q_norm: RmsNorm::new(Some(a.pp("q_norm").get(head_dim, "weight")?))?,
+                k_norm: RmsNorm::new(Some(a.pp("k_norm").get(head_dim, "weight")?))?,
+                v_norm: RmsNorm::new(None)?,
                 heads: cfg.num_heads,
                 kv_heads,
                 head_dim,
             };
             let m = l.pp("mlp");
             let hidden_norm = |name: &str| -> candle_core::Result<RmsNorm> {
-                Ok(RmsNorm {
-                    weight: Some(l.pp(name).get(cfg.hidden_size, "weight")?),
-                })
+                RmsNorm::new(Some(l.pp(name).get(cfg.hidden_size, "weight")?))
             };
             let p = l.pp("ple_block");
+            let layer_scalar = l.get(1, "layer_scalar")?;
+            let layer_scalar_f32 = if device.is_cpu() {
+                layer_scalar
+                    .to_dtype(DType::F32)?
+                    .contiguous()?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?
+                    .first()
+                    .copied()
+            } else {
+                None
+            };
             layers.push(GemmaLayer {
                 kind,
                 attn,
@@ -1033,10 +1147,9 @@ impl GemmaTextModel {
                     &mut cache,
                     layer_key(i, "per_layer_projection"),
                 )?,
-                post_ple_norm: RmsNorm {
-                    weight: Some(p.pp("post_per_layer_input_norm").get(cfg.hidden_size, "weight")?),
-                },
-                layer_scalar: l.get(1, "layer_scalar")?,
+                post_ple_norm: RmsNorm::new(Some(p.pp("post_per_layer_input_norm").get(cfg.hidden_size, "weight")?))?,
+                layer_scalar,
+                layer_scalar_f32,
             });
         }
 
@@ -1188,6 +1301,181 @@ impl GemmaTextModel {
         unit_64_inplace(&mut vec);
         Ok(vec)
     }
+
+    pub fn forward_embeds_padded(&self, input: &Tensor, lengths: &[usize]) -> candle_core::Result<Tensor> {
+        let (b, t_max, _) = input.dims3()?;
+        if b == 1 {
+            return self.forward_embeds(input);
+        }
+        if lengths.len() != b {
+            candle_core::bail!("forward_embeds_padded length mismatch: b={b}, lengths={}", lengths.len());
+        }
+        let dev = &self.device;
+        let mut h = input.clone();
+
+        let ple = self
+            .ple_proj
+            .forward(&h)?
+            .affine(1.0 / (self.cfg.hidden_size as f64).sqrt(), 0.0)?
+            .reshape((b, t_max, self.cfg.num_layers, self.cfg.ple_dim))?;
+        let ple = self.ple_norm.forward(&ple)?;
+
+        let (rope_s, rope_f) = self.cached_ropes(t_max)?;
+        let uniform_full = lengths.iter().all(|&l| l == t_max);
+        let mask_sliding = if self.bidirectional && uniform_full && t_max <= BIDIRECTIONAL_SLIDING_WINDOW + 1 {
+            None
+        } else {
+            Some(attention_mask_batch(lengths, t_max, true, self.bidirectional, dev)?)
+        };
+        let mask_full = if self.bidirectional && uniform_full {
+            None
+        } else {
+            Some(attention_mask_batch(lengths, t_max, false, self.bidirectional, dev)?)
+        };
+
+        for (i, layer) in self.layers.iter().enumerate() {
+            let ple_i = ple.i((.., .., i, ..))?;
+            h = match layer.kind {
+                GemmaAttention::Full => layer.forward(&h, &ple_i, &rope_f, mask_full.as_ref(), None)?,
+                GemmaAttention::Sliding => layer.forward(&h, &ple_i, &rope_s, mask_sliding.as_ref(), None)?,
+            };
+        }
+        self.norm.forward(&h)
+    }
+
+    pub fn embed_hidden_batch(&self, hidden: &Tensor, lengths: &[usize]) -> candle_core::Result<Vec<Vec<f32>>> {
+        let (b, t_max, _) = hidden.dims3()?;
+        if lengths.len() != b {
+            candle_core::bail!("embed_hidden_batch length mismatch: b={b}, lengths={}", lengths.len());
+        }
+        if b == 1 && lengths[0] == t_max {
+            return Ok(vec![self.embed_hidden(hidden)?]);
+        }
+        let pooled = if lengths.iter().all(|&l| l == t_max) {
+            hidden.mean(1)?
+        } else {
+            let mut mask = vec![0.0f32; b * t_max];
+            for (bi, &len) in lengths.iter().enumerate() {
+                let l = len.clamp(1, t_max);
+                let inv = 1.0f32 / (l as f32);
+                for t in 0..l {
+                    mask[bi * t_max + t] = inv;
+                }
+            }
+            let w = Tensor::from_vec(mask, (b, t_max, 1), hidden.device())?;
+            hidden.broadcast_mul(&w)?.sum(1)?
+        };
+        let projected = self.projection.forward(&pooled)?;
+        let out_dim = self.cfg.output_dim;
+        let flat = projected
+            .to_device(&Device::Cpu)?
+            .to_dtype(DType::F32)?
+            .contiguous()?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        Ok(flat
+            .chunks_exact(out_dim)
+            .map(|c| {
+                let mut v = c.to_vec();
+                unit_64_inplace(&mut v);
+                v
+            })
+            .collect())
+    }
+
+    pub fn embed_embeds_batch(
+        &self,
+        items: &[Tensor],
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<Vec<Vec<f32>>> {
+        const MAX_BATCH: usize = 16;
+        const MAX_LEN_BUCKET: usize = 512;
+        const MAX_TOKENS_PER_BUCKET: usize = 4096;
+
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        if items.len() == 1 {
+            if let Some(w) = watch {
+                w.check().map_err(anyhow::Error::new)?;
+            }
+            let hidden = self.forward_embeds(&items[0].unsqueeze(0)?)?;
+            return Ok(vec![self.embed_hidden(&hidden)?]);
+        }
+
+        let mut indexed: Vec<(usize, usize)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Ok((i, t.dim(0)?)))
+            .collect::<candle_core::Result<_>>()?;
+        indexed.sort_by_key(|&(i, l)| (l, i));
+
+        let mut out: Vec<Option<Vec<f32>>> = vec![None; items.len()];
+        let mut cursor = 0usize;
+        while cursor < indexed.len() {
+            let (first_idx, first_len) = indexed[cursor];
+            if first_len > MAX_LEN_BUCKET {
+                if let Some(w) = watch {
+                    w.check().map_err(anyhow::Error::new)?;
+                }
+                let hidden = self.forward_embeds(&items[first_idx].unsqueeze(0)?)?;
+                out[first_idx] = Some(self.embed_hidden(&hidden)?);
+                cursor += 1;
+                continue;
+            }
+            let min_bound = first_len.max(16) * 2;
+            let mut end = cursor + 1;
+            while end < indexed.len() {
+                let (_, len) = indexed[end];
+                let next_count = end - cursor + 1;
+                if len > MAX_LEN_BUCKET
+                    || next_count > MAX_BATCH
+                    || len > min_bound
+                    || next_count * len > MAX_TOKENS_PER_BUCKET
+                {
+                    break;
+                }
+                end += 1;
+            }
+
+            if let Some(w) = watch {
+                w.check().map_err(anyhow::Error::new)?;
+            }
+            let slice = &indexed[cursor..end];
+            if slice.len() == 1 {
+                let (idx, _) = slice[0];
+                let hidden = self.forward_embeds(&items[idx].unsqueeze(0)?)?;
+                out[idx] = Some(self.embed_hidden(&hidden)?);
+            } else {
+                let t_max = slice.iter().map(|&(_, l)| l).max().unwrap_or(1);
+                let h = items[slice[0].0].dim(1)?;
+                let mut rows = Vec::with_capacity(slice.len());
+                let mut lengths = Vec::with_capacity(slice.len());
+                for &(idx, len) in slice {
+                    let row = &items[idx];
+                    if len < t_max {
+                        let pad = Tensor::zeros((t_max - len, h), row.dtype(), &self.device)?;
+                        rows.push(Tensor::cat(&[row, &pad], 0)?);
+                    } else {
+                        rows.push(row.clone());
+                    }
+                    lengths.push(len);
+                }
+                let batch_in = Tensor::stack(&rows, 0)?;
+                let hidden = self.forward_embeds_padded(&batch_in, &lengths)?;
+                let vecs = self.embed_hidden_batch(&hidden, &lengths)?;
+                for (&(idx, _), vec) in slice.iter().zip(vecs.into_iter()) {
+                    out[idx] = Some(vec);
+                }
+            }
+            cursor = end;
+        }
+
+        out.into_iter()
+            .enumerate()
+            .map(|(i, v)| v.ok_or_else(|| anyhow!("missing batched embedding for item {i}")))
+            .collect()
+    }
 }
 
 enum EmbedderBackend {
@@ -1237,9 +1525,16 @@ impl GemmaEmbedder {
     pub fn load_with_config_on(
         dir: &Path,
         text_cfg: GemmaTextConfig,
-        options: GemmaLoadOptions,
+        mut options: GemmaLoadOptions,
         device: Device,
     ) -> Result<Self> {
+        if device.is_cpu()
+            && options.kernel == Kernel::Dequant
+            && std::env::var("LV_EMBED_CPU_KERNEL")
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("packed"))
+        {
+            options.kernel = Kernel::CpuPacked;
+        }
         let tokenizer = Tokenizer::from_file(dir.join(TOKENIZER_FILE))
             .map_err(|e| anyhow!("failed to load embeddinggemma tokenizer: {e}"))?;
         let weights = weights_file(dir)
@@ -1710,7 +2005,7 @@ impl GemmaEmbedder {
                     }
                 };
 
-                let mut outputs = Vec::with_capacity(batch.len());
+                let mut item_tensors = Vec::with_capacity(batch.len());
                 for (bi, (parts, modes)) in batch.iter().zip(batch_modes).enumerate() {
                     if let Some(w) = watch {
                         w.check().map_err(anyhow::Error::new)?;
@@ -1776,11 +2071,11 @@ impl GemmaEmbedder {
                     if total > MAX_INPUT_TOKENS {
                         bail!("input uses {total} tokens, limit is {MAX_INPUT_TOKENS}");
                     }
-                    let input = Tensor::cat(&segments, 0)?.unsqueeze(0)?;
-                    let hidden = text_model.forward_embeds(&input)?;
-                    outputs.push(text_model.embed_hidden(&hidden)?);
+                    item_tensors.push(Tensor::cat(&segments, 0)?);
                 }
-                Ok(outputs)
+                drop(vision_bufs);
+                drop(audio_bufs);
+                text_model.embed_embeds_batch(&item_tensors, watch)
             }
         }
     }
@@ -1908,12 +2203,15 @@ fn load_text_slot_model(
         encoder,
         cache.as_mut(),
     )?;
+    let remaining = cache.as_ref().map_or(0, |c| c.len());
     let quant_cache = match &fp {
         None => GemmaQuantCache::Off,
         Some(f) => {
             let tensors = model.quantized_tensors();
-            if cached > 0 && cached == tensors.len() {
+            if cached > 0 && remaining == 0 {
                 GemmaQuantCache::Hit
+            } else if tensors.is_empty() {
+                GemmaQuantCache::Off
             } else if QCache::save(&cache_path(weights, f), f, &tensors).is_ok() {
                 GemmaQuantCache::Built
             } else {
@@ -1936,9 +2234,10 @@ fn load_vision_tower(
     let cached = cache.as_ref().map_or(0, |c| c.len());
     let quant = TowerQuant::from_plan(plan, kernel, cache.as_mut());
     let tower = VisionTower::load_with(&vb, device, quant)?;
+    let remaining = cache.as_ref().map_or(0, |c| c.len());
     if let Some(f) = &fp {
         let t = tower.quantized_tensors();
-        if cached == 0 || cached != t.len() {
+        if !(cached > 0 && remaining == 0) && !t.is_empty() && (cached == 0 || cached != t.len()) {
             let _ = QCache::save(&cache_path(weights, f), f, &t);
         }
     }
@@ -1957,9 +2256,10 @@ fn load_audio_tower(
     let cached = cache.as_ref().map_or(0, |c| c.len());
     let quant = TowerQuant::from_plan(plan, kernel, cache.as_mut());
     let tower = AudioTower::load_with(&vb, device, quant)?;
+    let remaining = cache.as_ref().map_or(0, |c| c.len());
     if let Some(f) = &fp {
         let t = tower.quantized_tensors();
-        if cached == 0 || cached != t.len() {
+        if !(cached > 0 && remaining == 0) && !t.is_empty() && (cached == 0 || cached != t.len()) {
             let _ = QCache::save(&cache_path(weights, f), f, &t);
         }
     }
@@ -2702,5 +3002,173 @@ mod tests {
             crate::watch::VisionAbort::of(&err),
             Some(crate::watch::VisionAbort::PrivacyLocked)
         );
+    }
+
+    #[test]
+    fn batched_text_forward_and_cpu_packed_match_single_item_across_mixed_lengths() {
+        let write_full_rank = |path: &Path, cfg: &GemmaTextConfig| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut tensors = HashMap::<String, Tensor>::new();
+            let det = |rows: usize, cols: usize, seed: u64| -> Tensor {
+                let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                let v: Vec<f32> = (0..rows * cols)
+                    .map(|_| {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 7;
+                        rng ^= rng << 17;
+                        (((rng >> 11) as f32 / (1u64 << 53) as f32) - 0.5) * 2.0 * 0.06
+                    })
+                    .collect();
+                Tensor::from_vec(v, (rows, cols), &Device::Cpu).unwrap()
+            };
+            let ones = |n: usize| Tensor::ones((n,), DType::F32, &Device::Cpu).unwrap();
+
+            tensors.insert(EMBED_TOKENS.into(), det(cfg.vocab_size, cfg.hidden_size, 1).to_dtype(DType::BF16).unwrap());
+            tensors.insert("language_model.ple.per_layer_model_projection.weight".into(), det(cfg.num_layers * cfg.ple_dim, cfg.hidden_size, 2));
+            tensors.insert("language_model.ple.per_layer_projection_norm.weight".into(), ones(cfg.ple_dim));
+            tensors.insert("language_model.norm.weight".into(), ones(cfg.hidden_size));
+            tensors.insert("language_model.embedding_projection.weight".into(), det(cfg.output_dim, cfg.hidden_size, 3));
+
+            for i in 0..cfg.num_layers {
+                let is_full = i + 1 == cfg.num_layers;
+                let (hd, kvh) = if is_full { (cfg.global_head_dim, cfg.global_kv_heads) } else { (cfg.head_dim, cfg.num_kv_heads) };
+                let qd = cfg.num_heads * hd;
+                let kvd = kvh * hd;
+                let p = format!("language_model.layers.{i}");
+                tensors.insert(format!("{p}.self_attn.q_proj.weight"), det(qd, cfg.hidden_size, 10 + i as u64));
+                tensors.insert(format!("{p}.self_attn.k_proj.weight"), det(kvd, cfg.hidden_size, 20 + i as u64));
+                tensors.insert(format!("{p}.self_attn.v_proj.weight"), det(kvd, cfg.hidden_size, 30 + i as u64));
+                tensors.insert(format!("{p}.self_attn.o_proj.weight"), det(cfg.hidden_size, qd, 40 + i as u64));
+                let qk_scale = Tensor::full(1.0f32 / (hd as f32).powf(0.25), (hd,), &Device::Cpu).unwrap();
+                tensors.insert(format!("{p}.self_attn.q_norm.weight"), qk_scale.clone());
+                tensors.insert(format!("{p}.self_attn.k_norm.weight"), qk_scale);
+                tensors.insert(format!("{p}.mlp.gate_proj.weight"), det(cfg.intermediate_size, cfg.hidden_size, 50 + i as u64));
+                tensors.insert(format!("{p}.mlp.up_proj.weight"), det(cfg.intermediate_size, cfg.hidden_size, 60 + i as u64));
+                tensors.insert(format!("{p}.mlp.down_proj.weight"), det(cfg.hidden_size, cfg.intermediate_size, 70 + i as u64));
+                tensors.insert(format!("{p}.input_layernorm.weight"), ones(cfg.hidden_size));
+                tensors.insert(format!("{p}.post_attention_layernorm.weight"), ones(cfg.hidden_size));
+                tensors.insert(format!("{p}.pre_feedforward_layernorm.weight"), ones(cfg.hidden_size));
+                tensors.insert(format!("{p}.post_feedforward_layernorm.weight"), ones(cfg.hidden_size));
+                tensors.insert(format!("{p}.ple_block.per_layer_input_gate.weight"), det(cfg.ple_dim, cfg.hidden_size, 80 + i as u64));
+                tensors.insert(format!("{p}.ple_block.per_layer_projection.weight"), det(cfg.hidden_size, cfg.ple_dim, 90 + i as u64));
+                tensors.insert(format!("{p}.ple_block.post_per_layer_input_norm.weight"), ones(cfg.hidden_size));
+                tensors.insert(format!("{p}.layer_scalar"), Tensor::ones((1,), DType::F32, &Device::Cpu).unwrap());
+            }
+            candle_core::safetensors::save(&tensors, path).unwrap();
+        };
+
+        let dir_direct = std::env::temp_dir().join(format!("lv-gemma-batch-packed-dir-{}", std::process::id()));
+        let dir_cached = std::env::temp_dir().join(format!("lv-gemma-batch-packed-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir_direct);
+        let _ = std::fs::remove_dir_all(&dir_cached);
+        let cfg = GemmaTextConfig {
+            hidden_size: 64,
+            intermediate_size: 128,
+            num_layers: 2,
+            num_heads: 2,
+            num_kv_heads: 1,
+            head_dim: 32,
+            global_head_dim: 64,
+            global_kv_heads: 1,
+            vocab_size: 128,
+            ple_dim: 64,
+            output_dim: OUTPUT_DIM,
+        };
+        write_full_rank(&dir_direct.join("model.safetensors"), &cfg);
+        std::fs::create_dir_all(&dir_cached).unwrap();
+        std::fs::copy(dir_direct.join("model.safetensors"), dir_cached.join("model.safetensors")).unwrap();
+
+        let mut vocab_entries = Vec::with_capacity(128);
+        vocab_entries.push("\"<unk>\":0".to_string());
+        for i in 1..128 {
+            let tok = match i {
+                1 => "eos".to_string(),
+                2 => "bos".to_string(),
+                3 => "alpha".to_string(),
+                4 => "beta".to_string(),
+                5 => "gamma".to_string(),
+                _ => format!("w{i}"),
+            };
+            vocab_entries.push(format!("\"{tok}\":{i}"));
+        }
+        let tok_json = format!(
+            "{{\"version\":\"1.0\",\"truncation\":null,\"padding\":null,\"added_tokens\":[],\"normalizer\":null,\"pre_tokenizer\":{{\"type\":\"Whitespace\"}},\"post_processor\":null,\"decoder\":null,\"model\":{{\"type\":\"WordLevel\",\"vocab\":{{{}}},\"unk_token\":\"<unk>\"}}}}",
+            vocab_entries.join(",")
+        );
+        std::fs::write(dir_direct.join("tokenizer.json"), &tok_json).unwrap();
+        std::fs::write(dir_cached.join("tokenizer.json"), &tok_json).unwrap();
+
+        let texts = [
+            "alpha",
+            "alpha beta gamma alpha beta gamma alpha",
+            "beta gamma",
+            "gamma alpha beta alpha",
+            "beta",
+            "alpha beta gamma w10 w11",
+        ];
+        let parts_storage: Vec<[GemmaPart<'_>; 1]> = texts.iter().map(|&t| [GemmaPart::Text(t)]).collect();
+        let refs: Vec<&[GemmaPart<'_>]> = parts_storage.iter().map(|a| a.as_slice()).collect();
+
+        // 1. Reference F32 (Kernel::Dequant, QuantRecipe::Off): B=1 vs batched [B, L, H]
+        let emb_f32 = GemmaEmbedder::load_with_config_on(&dir_direct, cfg, GemmaLoadOptions::default(), Device::Cpu).unwrap();
+        let single_f32: Vec<Vec<f32>> = texts.iter().map(|t| emb_f32.embed_text(t).unwrap()).collect();
+        let batch_f32 = emb_f32.embed_batch_parts(&refs, EmbedMode::CanonicalFull, None).unwrap();
+        assert_eq!(batch_f32.len(), texts.len());
+        for i in 0..texts.len() {
+            let c = cosine(&batch_f32[i], &single_f32[i]);
+            assert!(c >= 0.99999, "F32 batch[{i}] drifted from B=1: cos={c}");
+        }
+        let f32_bytes = match &emb_f32.backend {
+            EmbedderBackend::Model { slot_t, .. } => slot_t.lock().unwrap().as_ref().unwrap().layer_weight_bytes(),
+            _ => unreachable!(),
+        };
+
+        // 2. Direct Kernel::CpuPacked + Q8_0 (GemmaLoadOptions::cpu_packed()) without QCache
+        let emb_pq8 = GemmaEmbedder::load_with_config_on(&dir_direct, cfg, GemmaLoadOptions::cpu_packed(), Device::Cpu).unwrap();
+        let pq8_bytes = match &emb_pq8.backend {
+            EmbedderBackend::Model { slot_t, .. } => slot_t.lock().unwrap().as_ref().unwrap().layer_weight_bytes(),
+            _ => unreachable!(),
+        };
+        assert!(pq8_bytes < f32_bytes / 2, "pq8_bytes={pq8_bytes}, f32_bytes={f32_bytes}");
+        let single_pq8: Vec<Vec<f32>> = texts.iter().map(|t| emb_pq8.embed_text(t).unwrap()).collect();
+        let batch_pq8 = emb_pq8.embed_batch_parts(&refs, EmbedMode::CanonicalFull, None).unwrap();
+        for i in 0..texts.len() {
+            let c_vs_single = cosine(&batch_pq8[i], &single_pq8[i]);
+            assert!(c_vs_single >= 0.99999, "CpuPacked Q8 batch[{i}] vs B=1: cos={c_vs_single}");
+            let c_vs_f32 = cosine(&batch_pq8[i], &single_f32[i]);
+            assert!(c_vs_f32 >= 0.999, "CpuPacked Q8 batch[{i}] vs F32: cos={c_vs_f32}");
+        }
+
+        // 3. Cached QCache::Built -> QCache::Hit into Kernel::CpuPacked
+        let opts_dq8 = GemmaLoadOptions {
+            quant: GemmaLoadOptions::cpu_packed().quant,
+            kernel: Kernel::Dequant,
+            ..Default::default()
+        };
+        let emb_dq8 = GemmaEmbedder::load_with_config_on(&dir_cached, cfg, opts_dq8, Device::Cpu).unwrap();
+        let single_dq8: Vec<Vec<f32>> = texts.iter().map(|t| emb_dq8.embed_text(t).unwrap()).collect();
+        let emb_pq8_cached = GemmaEmbedder::load_with_config_on(&dir_cached, cfg, GemmaLoadOptions::cpu_packed(), Device::Cpu).unwrap();
+        assert_eq!(emb_pq8_cached.quant_cache(), GemmaQuantCache::Hit);
+        let batch_pq8_cached = emb_pq8_cached.embed_batch_parts(&refs, EmbedMode::CanonicalFull, None).unwrap();
+        for i in 0..texts.len() {
+            let c_vs_dq8 = cosine(&batch_pq8_cached[i], &single_dq8[i]);
+            assert!(c_vs_dq8 >= 0.99999, "Cached CpuPacked Q8 batch[{i}] vs Dequant Q8: cos={c_vs_dq8}");
+            assert!(cosine(&batch_pq8_cached[i], &single_f32[i]) >= 0.9995);
+        }
+
+        // 4. Kernel::CpuPacked + QuantRecipe::Off (PackedBF16W)
+        let opts_bf16 = GemmaLoadOptions {
+            kernel: Kernel::CpuPacked,
+            ..Default::default()
+        };
+        let emb_bf16 = GemmaEmbedder::load_with_config_on(&dir_direct, cfg, opts_bf16, Device::Cpu).unwrap();
+        let batch_bf16 = emb_bf16.embed_batch_parts(&refs, EmbedMode::CanonicalFull, None).unwrap();
+        for i in 0..texts.len() {
+            let c = cosine(&batch_bf16[i], &single_f32[i]);
+            assert!(c >= 0.9999, "CpuPacked BF16 batch[{i}] vs F32: cos={c}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir_direct);
+        let _ = std::fs::remove_dir_all(&dir_cached);
     }
 }
