@@ -139,17 +139,26 @@ impl EmbedAxisScorer {
         };
         let sigma = var.sqrt().max(1e-3);
 
+        let cohesion = |vecs: &[Vec<f32>]| -> f32 {
+            let refs: Vec<&[f32]> = vecs.iter().map(|v| v.as_slice()).collect();
+            lv_sds::bank_internal_cohesion(&refs)
+        };
+        let c_rb = cohesion(&set.rule_bias);
+        let c_rp = cohesion(&set.rule_prejudice);
+        let c_cb = cohesion(&set.counter_bias);
+        let c_cp = cohesion(&set.counter_prejudice);
+
         let max_or_zero = |xs: &[f32]| xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let compute_net = |pos: &[f32], neg: &[f32]| -> f32 {
+        let compute_net = |pos: &[f32], c_pos: f32, neg: &[f32], c_neg: f32| -> f32 {
             let p_max = if pos.is_empty() { mean } else { max_or_zero(pos) };
-            let s_pos = ((p_max - mean) / sigma) - Self::gumbel_expected_max(pos.len());
+            let s_pos = ((p_max - mean) / sigma) - lv_sds::gumbel_expected_max_keff(pos.len(), c_pos);
             let s_neg_raw = if neg.is_empty() { 0.0 } else { max_or_zero(neg).max(0.0) };
-            let s_neg = ((s_neg_raw - mean) / sigma).max(0.0);
+            let s_neg = (((s_neg_raw - mean) / sigma) - lv_sds::gumbel_expected_max_keff(neg.len(), c_neg)).max(0.0);
             s_pos - self.prej_weight * s_neg
         };
 
-        let s_rule = compute_net(&rule_pos_sims, &rule_neg_sims);
-        let s_counter = compute_net(&cnt_pos_sims, &cnt_neg_sims);
+        let s_rule = compute_net(&rule_pos_sims, c_rb, &rule_neg_sims, c_rp);
+        let s_counter = compute_net(&cnt_pos_sims, c_cb, &cnt_neg_sims, c_cp);
         let delta_s = s_rule - s_counter;
 
         // 3-zone decision rule (Step 0 zero-LLM vs Step 1 Nano08B tie-breaker):

@@ -110,10 +110,13 @@ pub enum RouterError {
 }
 
 /// Validates N2SF device-role clearance for `model`.
-/// `CounterKiosk` permits ONLY `Siglip2` and `Qwen35(Nano08B)`.
+/// `CounterKiosk` permits ONLY `Siglip2`, `Qwen35(Nano08B)`, and `StanzaNms`.
 pub fn ensure_role_allows_model(role: DeviceRole, model: ModelId) -> std::result::Result<(), VaultError> {
     if role == DeviceRole::CounterKiosk
-        && !matches!(model, ModelId::Siglip2 | ModelId::Qwen35(QwenTier::Nano08B))
+        && !matches!(
+            model,
+            ModelId::Siglip2 | ModelId::Qwen35(QwenTier::Nano08B) | ModelId::StanzaNms
+        )
     {
         return Err(VaultError::KioskForbidden);
     }
@@ -271,6 +274,7 @@ mod tests {
     #[test]
     fn counter_kiosk_only_permits_siglip2_and_nano08b() {
         assert_eq!(ensure_role_allows_model(DeviceRole::CounterKiosk, ModelId::Siglip2), Ok(()));
+        assert_eq!(ensure_role_allows_model(DeviceRole::CounterKiosk, ModelId::StanzaNms), Ok(()));
         assert_eq!(
             ensure_role_allows_model(DeviceRole::CounterKiosk, ModelId::Qwen35(QwenTier::Nano08B)),
             Ok(())

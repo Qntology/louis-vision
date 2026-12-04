@@ -112,6 +112,11 @@ pub fn gumbel_expected_z(k: usize) -> f32 {
     (2.0 * (k as f32).ln()).sqrt() * 0.65
 }
 
+/// Cohesion-adjusted visual Gumbel expected z-score using `lv_sds::gumbel_expected_max_keff`.
+pub fn gumbel_expected_z_with_cohesion(k: usize, bank_cohesion: f32) -> f32 {
+    lv_sds::gumbel_expected_max_keff(k, bank_cohesion) * 0.65
+}
+
 pub fn patches_in_bbox(
     bbox: (u32, u32, u32, u32),
     grid_rows: usize,
@@ -293,15 +298,19 @@ pub fn verify_claims_v2(
             }
         }
         let mut max_out = f32::MIN;
-        let mut n_out = 0usize;
+        let mut outside_vecs: Vec<&[f32]> = Vec::new();
         for (i, &s) in sims.iter().enumerate() {
             if !inside.contains(&i) {
-                n_out += 1;
+                outside_vecs.push(grid.patches[i].as_slice());
                 max_out = max_out.max(s);
             }
         }
-        let s_in = (max_in - mean) / std - gumbel_expected_z(inside.len());
-        let s_out = if n_out == 0 { f32::MIN } else { (max_out - mean) / std - gumbel_expected_z(n_out) };
+        let n_out = outside_vecs.len();
+        let inside_vecs: Vec<&[f32]> = inside.iter().map(|&i| grid.patches[i].as_slice()).collect();
+        let c_in = lv_sds::bank_internal_cohesion(&inside_vecs);
+        let c_out = lv_sds::bank_internal_cohesion(&outside_vecs);
+        let s_in = (max_in - mean) / std - gumbel_expected_z_with_cohesion(inside.len(), c_in);
+        let s_out = if n_out == 0 { f32::MIN } else { (max_out - mean) / std - gumbel_expected_z_with_cohesion(n_out, c_out) };
         let top_state = legibility.verdict.get(top_patch).copied().unwrap_or(PatchLegibility::Legible);
         let top_legible = top_state == PatchLegibility::Legible;
 

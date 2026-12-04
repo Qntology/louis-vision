@@ -35,6 +35,7 @@ pub enum ModelId {
     Siglip2,
     Gemma4,
     Qwen35(QwenTier),
+    StanzaNms,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

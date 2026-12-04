@@ -31,46 +31,46 @@ const NAMES: &[&str] = &["contractor", "supplier", "debtor_name", "insured", "wo
                          "hospital", "grant_title"];
 const DATE_FIELDS: &[&str] = &["week", "work_date", "period_month", "doc_date"];
 
-/// Document nouns per kind across the 12 query languages (lowercase; substring match, longest span wins).
+/// Document nouns per kind across the 15 query languages (lowercase; substring match, longest span wins).
 const NOUNS: &[(&str, &[&str])] = &[
     ("contract", &["계약서", "공사계약", "도급계약", "contract", "契約", "契約書", "請負契約", "合同", "vertrag", "contrat", "contrato",
-                   "contratto", "smlouv", "عقد"]),
+                   "contratto", "smlouv", "عقد", "合約", "合同書", "договор", "контракт", "договора", "контракта", "สัญญา", "สัญญาจ้าง"]),
     ("progress_claim", &["기성", "progress payment", "payment claim", "出来高", "出来高請求", "出来高請求書", "进度款", "abschlagsrechnung",
                          "acompte", "pago parcial", "pagamento sal", "pagamento parcial", "termijnfactuur", "termijnfacturen", "průběžn",
-                         "الدفعات المرحلية", "الدفعة المرحلية"]),
+                         "الدفعات المرحلية", "الدفعة المرحلية", "期款", "工程估驗", "估驗請款", "估驗請款單", "промежуточный платеж", "акт выполненных работ", "кс-2", "ใบขอเบิกงวดงาน", "งวดงาน"]),
     ("payment_cert", &["지급확인", "payment certificate", "支払確認", "付款确认", "zahlungsbestätigung", "certificat de paiement",
                        "certificado de pago", "certificato di pagamento", "certificado de pagamento", "betalingsbewijs", "potvrzení o platbě",
-                       "شهادة الدفع"]),
+                       "شهادة الدفع", "付款確認", "付款證明", "платежное поручение", "сертификат оплаты", "ใบสำคัญการจ่ายเงิน", "หนังสือรับรองการจ่ายเงิน"]),
     ("grant", &["협약서", "grant agreement", "委託契約", "资助协议", "fördervereinbarung", "convention de subvention",
                 "convenio de subvención", "convenzione di sovvenzione", "acordo de subvenção", "subsidieovereenkomst", "smlouva o dotaci",
-                "اتفاقية المنحة"]),
+                "اتفاقية المنحة", "補助合約", "資助協議", "договор гранта", "соглашение о субсидии", "สัญญาเงินอุดหนุน"]),
     ("expense", &["집행명세", "expenditure statement", "執行明細", "支出明细", "verwendungsnachweis", "états de dépenses", "état de dépenses",
                   "relaciones de gastos", "relación de gastos", "rendicont", "demonstrativos de despesas", "demonstrativo de despesas",
-                  "bestedingsoverzicht", "výkazy čerpání", "výkaz čerpání", "كشوف المصروفات", "كشف المصروفات"]),
+                  "bestedingsoverzicht", "výkazy čerpání", "výkaz čerpání", "كشوف المصروفات", "كشف المصروفات", "支出明細", "отчет о расходах", "ведомость расходов", "รายละเอียดค่าใช้จ่าย"]),
     ("insolvency", &["회생", "채권 신고", "채권신고", "insolvency", "proof of debt", "再生", "債権届出", "重整", "债权申报", "forderungsanmeldung",
                      "insolvenz", "déclaration de créance", "comunicación de créditos", "concurso", "insinuazione al passivo",
-                     "habilitação de crédito", "schuldvordering", "přihláš", "إثبات الدين"]),
+                     "habilitação de crédito", "schuldvordering", "přihláš", "إثبات الدين", "債權申報", "破產申報", "реестр требований кредиторов", "банкротство", "требование кредитора", "ยื่นขอรับชำระหนี้"]),
     ("purchase_order", &["발주", "purchase order", "注文", "発注", "采购订单", "bestellung", "bon de commande", "orden de compra",
-                         "ordine d'acquisto", "pedido de compra", "inkooporder", "objednávk", "objednávc", "أمر الشراء"]),
+                         "ordine d'acquisto", "pedido de compra", "inkooporder", "objednávk", "objednávc", "أمر الشراء", "採購訂單", "訂購單", "訂單", "заказ на закупку", "заказ", "ใบสั่งซื้อ"]),
     ("goods_receipt", &["입고", "검수서", "goods received", "goods receipt", "入庫", "検収", "入库", "验收", "wareneingang", "bon de réception",
-                        "albarán de recepción", "bolla di ricevimento", "guia de recebimento", "ontvangstbon", "příjemk", "إشعار الاستلام"]),
+                        "albarán de recepción", "bolla di ricevimento", "guia de recebimento", "ontvangstbon", "příjemk", "إشعار الاستلام", "入庫單", "驗收單", "акт приемки", "приходный ордер", "ใบรับสินค้า", "ใบตรวจรับ"]),
     ("invoice", &["계산서", "invoice", "請求書", "发票", "rechnung", "facture", "factura", "fattur", "fatura", "factuur", "factur", "faktur",
-                  "فاتورة", "فواتير"]),
+                  "فاتورة", "فواتير", "發票", "請款單", "счет-фактура", "счет на оплату", "счет", "ใบแจ้งหนี้", "ใบกำกับภาษี"]),
     ("medical_claim", &["보험금 청구", "실손", "medical claim", "medical expense", "保険金請求", "医療保険", "保险理赔", "理赔申请",
                         "kostenerstattung", "leistungsantrag", "remboursement", "reclamación médica", "reclamaciones médicas",
-                        "rimborso", "reembolso", "declaratie", "úhrad", "التعويض"]),
+                        "rimborso", "reembolso", "declaratie", "úhrad", "التعويض", "保險理賠", "醫療理賠", "медицинская выплата", "страховое возмещение", "การเรียกร้องค่าสินไหม", "ค่ารักษาพยาบาล"]),
     ("claim_assessment", &["심사 결과", "심사결과", "assessment", "査定", "核定", "bescheid", "décision", "resolución", "esito", "decisão",
-                           "beoordeling", "rozhodnutí", "قرار التقييم"]),
+                           "beoordeling", "rozhodnutí", "قرار التقييم", "審核結果", "核定通知", "акт оценки", "заключение о выплате", "ผลการประเมิน"]),
     ("analysis_certificate", &["시험성적서", "성적서", "certificate of analysis", "試験成績書", "成績書", "检验报告", "prüfzeugnis",
                                "certificat d'analyse", "certificado de análisis", "certificato di analisi", "certificado de análise",
-                               "analysecertificaat", "inspekční certifikát", "شهادة تحليل"]),
-    ("cbam_report", &["cbam"]),
+                               "analysecertificaat", "inspekční certifikát", "شهادة تحليل", "檢驗報告", "сертификат анализа", "протокол испытаний", "ใบรับรองผลการทดสอบ"]),
+    ("cbam_report", &["cbam", "углеродный отчет", "รายงานคาร์บอน"]),
     ("permit_to_work", &["작업허가", "허가서", "permit to work", "permits to work", "作業許可", "许可证", "arbeitserlaubnis",
                          "permis de travail", "permisos de trabajo", "permiso de trabajo", "permessi di lavoro", "permesso di lavoro",
                          "autorizações de trabalho", "autorização de trabalho", "werkvergunning", "povolení k práci", "تصاريح العمل",
-                         "تصريح العمل"]),
+                         "تصريح العمل", "施工許可", "作業許可證", "наряд-допуск", "разрешение на работу", "ใบอนุญาตทำงาน"]),
     ("timesheet", &["근로시간", "근무시간", "timesheet", "労働時間", "工时", "stundennachweis", "feuilles de temps", "hojas de horas",
-                    "fogli ore", "folhas de horas", "weekstaten", "urenstaat", "výkazy hodin", "výkaz hodin", "ساعات العمل"]),
+                    "fogli ore", "folhas de horas", "weekstaten", "urenstaat", "výkazy hodin", "výkaz hodin", "ساعات العمل", "工時表", "出勤紀錄", "табель учета рабочего времени", "табель", "ใบบันทึกเวลาทำงาน"]),
 ];
 
 const MONTH_WORDS: &[(&str, u32)] = &[
@@ -90,6 +90,12 @@ const MONTH_WORDS: &[(&str, u32)] = &[
     ("září", 9), ("říjnu", 10), ("listopadu", 11), ("prosinci", 12),
     ("يناير", 1), ("فبراير", 2), ("مارس", 3), ("أبريل", 4), ("مايو", 5), ("يونيو", 6), ("يوليو", 7), ("أغسطس", 8), ("سبتمبر", 9),
     ("أكتوبر", 10), ("نوفمبر", 11), ("ديسمبر", 12),
+    ("январь", 1), ("январе", 1), ("февраль", 2), ("феврале", 2), ("март", 3), ("марте", 3),
+    ("апрель", 4), ("апреле", 4), ("май", 5), ("мае", 5), ("июнь", 6), ("июне", 6),
+    ("июль", 7), ("июле", 7), ("август", 8), ("августе", 8), ("сентябрь", 9), ("сентябре", 9),
+    ("октябрь", 10), ("октябре", 10), ("ноябрь", 11), ("ноябре", 11), ("декабрь", 12), ("декабре", 12),
+    ("มกราคม", 1), ("กุมภาพันธ์", 2), ("มีนาคม", 3), ("เมษายน", 4), ("พฤษภาคม", 5), ("มิถุนายน", 6),
+    ("กรกฎาคม", 7), ("สิงหาคม", 8), ("กันยายน", 9), ("ตุลาคม", 10), ("พฤศจิกายน", 11), ("ธันวาคม", 12),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -135,15 +141,36 @@ pub fn read_query(query: &str) -> QueryPlan {
             }
         }
     }
-    let ids = query
-        .split(|c: char| c.is_whitespace() || ",;?()「」、。，？".contains(c))
-        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|t| t.len() >= 5 && t.chars().any(|c| c.is_ascii_digit()) && t.chars().any(|c| c.is_ascii_alphabetic()))
-        .map(str::to_string)
-        .collect();
+    // Non-ASCII-bounded ASCII identifier extraction (handles unspaced CJK/Thai adjacent tokens).
+    let mut ids: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in query.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            let trimmed = cur.trim_matches(|c| c == '-' || c == '_');
+            if trimmed.len() >= 5
+                && trimmed.chars().any(|c| c.is_ascii_digit())
+                && trimmed.chars().any(|c| c.is_ascii_alphabetic())
+            {
+                ids.push(trimmed.to_string());
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        let trimmed = cur.trim_matches(|c| c == '-' || c == '_');
+        if trimmed.len() >= 5
+            && trimmed.chars().any(|c| c.is_ascii_digit())
+            && trimmed.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            ids.push(trimmed.to_string());
+        }
+    }
     let mut month = None;
     for w in words(query) {
-        if let Some((_, m)) = MONTH_WORDS.iter().find(|(mw, _)| *mw == w) {
+        let trimmed = w.trim_start_matches("เดือน");
+        if let Some((_, m)) = MONTH_WORDS.iter().find(|(mw, _)| *mw == w || *mw == trimmed) {
             month = Some(*m);
         }
     }
@@ -272,5 +299,21 @@ mod tests {
         assert_eq!(read_query("9월 송도 현장의 주간 근로시간 기록표").month, Some(9));
         assert_eq!(read_query("fogli ore settimanali del cantiere X a settembre").month, Some(9));
         assert_eq!(read_query("契約 CT-26-031 の出来高請求書").kinds, vec!["contract", "progress_claim"]);
+
+        // 15-lang expansion: zh-tw, ru, th + unspaced non-ASCII bounded IDs.
+        let zhtw = read_query("訂單PO-26-991在9月的請款單");
+        assert_eq!(zhtw.ids, vec!["PO-26-991"]);
+        assert_eq!(zhtw.month, Some(9));
+        assert_eq!(zhtw.kinds, vec!["purchase_order", "invoice"]);
+
+        let ru = read_query("заказ PO-26-991 и счет-фактура в марте");
+        assert_eq!(ru.ids, vec!["PO-26-991"]);
+        assert_eq!(ru.month, Some(3));
+        assert_eq!(ru.kinds, vec!["purchase_order", "invoice"]);
+
+        let th = read_query("ใบแจ้งหนี้INV-789 เดือนมกราคม");
+        assert_eq!(th.ids, vec!["INV-789"]);
+        assert_eq!(th.month, Some(1));
+        assert_eq!(th.kinds, vec!["invoice"]);
     }
 }

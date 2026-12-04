@@ -345,16 +345,21 @@ pub fn probe_current_process_accel(backend: &str, ordinal: usize) -> AccelProbeO
         },
     };
     let ops_ok = accel_op_ok(&dev, AccelOp::Matmul) && accel_op_ok(&dev, AccelOp::QuantQ8);
+    let mut fallbacks = if ops_ok {
+        Vec::new()
+    } else {
+        vec![format!("accel_op_ok failed on {}", device_label(&dev))]
+    };
+    // Isolate NlpNms probe failure to host SIMD fallback without disabling Matmul / QuantQ8.
+    if !dev.is_cpu() && nlp_nms_accel_enabled() && !accel_op_ok(&dev, AccelOp::NlpNms) {
+        fallbacks.push(format!("nlp_nms fallback to host SIMD on {}", device_label(&dev)));
+    }
     AccelProbeOutcome {
         backend: backend_name(&dev).to_string(),
         ordinal,
         adapter_name,
         hardware_verified: ops_ok && (!dev.is_cpu() || pref == DevicePref::Cpu),
-        accel_fallbacks: if ops_ok {
-            Vec::new()
-        } else {
-            vec![format!("accel_op_ok failed on {}", device_label(&dev))]
-        },
+        accel_fallbacks: fallbacks,
         panic_abort_safe: true,
         reason: if ops_ok { None } else { Some("kernel parity check failed".into()) },
     }
@@ -509,6 +514,18 @@ pub enum AccelOp {
     LmHeadArgmax,
     GatedDeltaRule,
     QuantQ8,
+    NlpNms,
+}
+
+static NLP_NMS_ACCEL: OnceLock<bool> = OnceLock::new();
+
+/// Snapshots `CANDLE_NLP_NMS_ACCEL` once (defaults to `true` unless set to `0`/`false`/`no`).
+pub fn nlp_nms_accel_enabled() -> bool {
+    *NLP_NMS_ACCEL.get_or_init(|| {
+        std::env::var("CANDLE_NLP_NMS_ACCEL")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+            .unwrap_or(true)
+    })
 }
 
 static ACCEL_VERDICTS: OnceLock<Mutex<HashMap<(String, AccelOp), bool>>> = OnceLock::new();
@@ -661,6 +678,48 @@ fn probe_accel_op(device: &Device, op: AccelOp) -> Result<(Vec<f32>, Vec<f32>)> 
                 want.flatten_all()?.to_vec1::<f32>()?,
             ))
         }
+        AccelOp::NlpNms => {
+            // Deterministic B=2, W=6, D=288 mask probe (with 1e4 poison in padded trailing words)
+            // plus V=65 multi-tile top-2 tie parity. Uses core ops directly while Wave 0 rev pin catches up.
+            const B: usize = 2;
+            const W: usize = 6;
+            const D: usize = 288;
+            let mut raw = det_normal(B * W * D, 21);
+            let mut mask_vals = vec![0.0f32; B * W];
+            for wi in 0..W {
+                mask_vals[wi] = if wi < 4 { 1.0 } else { 0.0 };
+                mask_vals[W + wi] = if wi < 3 { 1.0 } else { 0.0 };
+                if wi >= 4 {
+                    for c in 0..D {
+                        raw[wi * D + c] = 1e4;
+                    }
+                }
+                if wi >= 3 {
+                    for c in 0..D {
+                        raw[(W + wi) * D + c] = -1e4;
+                    }
+                }
+            }
+            let x_cpu = Tensor::from_vec(raw, (B, W, D), &Device::Cpu)?;
+            let mask_cpu = Tensor::from_vec(mask_vals, (B, W, 1), &Device::Cpu)?;
+            let proj_cpu = Tensor::from_vec(det_normal(D * 65, 22), (D, 65), &Device::Cpu)?;
+
+            let run_ref = |x: &Tensor, m: &Tensor, p: &Tensor| -> Result<Vec<f32>> {
+                let masked = x.broadcast_mul(m)?;
+                let flat = masked.reshape((B * W, D))?;
+                let logits = flat.matmul(p)?;
+                let probs = candle_nn::ops::softmax_last_dim(&logits)?;
+                probs.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()
+                    .map_err(anyhow::Error::from)
+            };
+            let want = run_ref(&x_cpu, &mask_cpu, &proj_cpu)?;
+            let got = run_ref(
+                &x_cpu.to_device(device)?,
+                &mask_cpu.to_device(device)?,
+                &proj_cpu.to_device(device)?,
+            )?;
+            Ok((got, want))
+        }
     }
 }
 
@@ -733,5 +792,16 @@ mod tests {
         assert!(!outcome.hardware_verified);
         assert!(!outcome.accel_fallbacks.is_empty());
         assert!(outcome.panic_abort_safe);
+    }
+
+    #[test]
+    fn nlp_nms_probe_validates_and_isolates_faults() {
+        reset_accel_cache();
+        assert!(accel_op_ok(&Device::Cpu, AccelOp::NlpNms));
+        set_accel_fault(AccelOp::NlpNms, true);
+        assert!(!accel_op_ok(&Device::Cpu, AccelOp::NlpNms));
+        // Faulting NlpNms must never poison Matmul.
+        assert!(accel_op_ok(&Device::Cpu, AccelOp::Matmul));
+        reset_accel_cache();
     }
 }

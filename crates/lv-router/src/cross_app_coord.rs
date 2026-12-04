@@ -92,6 +92,21 @@ pub enum GpuLeaseState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum NmsExecutionTarget {
+    GpuResident,
+    HostMmapSimd,
+}
+
+/// Resolves whether NLP-NMS runs GPU-resident or drops to host mmap SIMD under `StagePinnedLock`.
+pub fn nms_target_for_lease(lease: GpuLeaseState) -> NmsExecutionTarget {
+    match lease {
+        GpuLeaseState::StagePinnedLock { .. } => NmsExecutionTarget::HostMmapSimd,
+        GpuLeaseState::LouisExclusive | GpuLeaseState::CoexistSim => NmsExecutionTarget::GpuResident,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AppSurfaceFocus {
     LouisDesktop,
     LouisDocsStudio,
@@ -249,6 +264,10 @@ impl CrossAppCoordinator {
     pub fn release_stage_pinned_lock(&mut self) {
         self.gpu_lease = GpuLeaseState::LouisExclusive;
         self.louis_disk_queue_only = false;
+    }
+
+    pub fn nms_target(&self) -> NmsExecutionTarget {
+        nms_target_for_lease(self.gpu_lease)
     }
 
     /// Handles `ESC` (canceled while `ime_composing == true`) vs `F12` Blackout kill-switch (always preempts).
@@ -446,6 +465,13 @@ mod tests {
         assert_eq!(
             validate_mobile_skin_endpoint(MobileSkinKind::CounterKiosk, "127.0.0.1", 8443),
             Err(VaultError::KioskForbidden)
+        );
+
+        assert_eq!(nms_target_for_lease(GpuLeaseState::LouisExclusive), NmsExecutionTarget::GpuResident);
+        assert_eq!(nms_target_for_lease(GpuLeaseState::CoexistSim), NmsExecutionTarget::GpuResident);
+        assert_eq!(
+            nms_target_for_lease(GpuLeaseState::StagePinnedLock { louis_cap_mb_x10: 6144 }),
+            NmsExecutionTarget::HostMmapSimd
         );
     }
 }
