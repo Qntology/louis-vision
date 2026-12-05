@@ -960,7 +960,7 @@ dependencies = [
 [[package]]
 name = "candle-core"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "ash",
  "byteorder",
@@ -1020,7 +1020,7 @@ dependencies = [
 [[package]]
 name = "candle-nn"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "candle-core",
  "candle-metal-kernels",
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "candle-rocm"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "candle-core",
 ]
@@ -3907,7 +3907,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 [[package]]
 name = "hip-runtime"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 dependencies = [
  "hip-sys",
 ]
@@ -3915,7 +3915,7 @@ dependencies = [
 [[package]]
 name = "hip-sys"
 version = "0.2.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
 
 [[package]]
 name = "hmac"
@@ -11554,4 +11554,4 @@ dependencies = [
 [[patch.unused]]
 name = "candle-flash-attn"
 version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=f73415d4d149d7949e8a6a94911af670e4e10f7f#f73415d4d149d7949e8a6a94911af670e4e10f7f"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=15275278fb45b73f38e32f9ea6c300cc45d64295#15275278fb45b73f38e32f9ea6c300cc45d64295"
