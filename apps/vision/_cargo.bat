@@ -7,11 +7,12 @@ rem  and VISION_SANDBOX_DEVICE (which device the app and the tests open; overrid
 rem =====================================================================
 chcp 65001 > nul
 setlocal EnableExtensions
+set "SCRIPT_DIR=%~dp0"
 set "BACKEND=%~1"
 set "ACTION=%~2"
 if "%BACKEND%"=="" goto :usage
 if "%ACTION%"=="" goto :usage
-if not exist "%~dp0_env_%BACKEND%.bat" goto :usage
+if not exist "%SCRIPT_DIR%_env_%BACKEND%.bat" goto :usage
 set "ARGS="
 shift
 shift
@@ -22,7 +23,7 @@ shift
 goto :collect
 :collected
 
-call "%~dp0_env_%BACKEND%.bat"
+call "%SCRIPT_DIR%_env_%BACKEND%.bat"
 if errorlevel 1 exit /b 1
 
 rem Feature flags: forward backend feature flags to vision-sandbox, sandbox-runtime, and vision-sandbox-app.
@@ -36,10 +37,10 @@ if /i not "%BACKEND%"=="cpu" (
     set "PKGFEAT=--features %BACKEND%"
 )
 set "RUST_BACKTRACE=1"
-cd /d "%~dp0"
+cd /d "%SCRIPT_DIR%"
 
 rem AI edits run the SolidCraft engine out of sight; its web package is not in git. Without it the runtime exports designs itself.
-if /i not "%ACTION%"=="check" if /i not "%ACTION%"=="test" if not exist "ui\vendor\solidcraft\index.html" call "%~dp0fetch_solidcraft.bat"
+if /i not "%ACTION%"=="check" if /i not "%ACTION%"=="test" if not exist "ui\vendor\solidcraft\index.html" call "%SCRIPT_DIR%fetch_solidcraft.bat"
 
 if /i "%ACTION%"=="dev" goto :dev
 if /i "%ACTION%"=="build" goto :build
@@ -49,13 +50,13 @@ if /i "%ACTION%"=="serve" goto :serve
 goto :usage
 
 :dev
-cd /d "%~dp0src-tauri"
+cd /d "%SCRIPT_DIR%src-tauri"
 echo [DEV] Tauri app, backend %BACKEND% (VISION_SANDBOX_DEVICE=%VISION_SANDBOX_DEVICE%)
-call %TAURI_CLI% dev -- %FEAT% %ARGS%
+call %TAURI_CLI% dev --no-watch -- %FEAT% %ARGS%
 goto :end
 
 :build
-cd /d "%~dp0src-tauri"
+cd /d "%SCRIPT_DIR%src-tauri"
 echo [BUILD] Tauri app bundle, backend %BACKEND%
 call %TAURI_CLI% build -- %FEAT% %ARGS%
 goto :end
@@ -76,7 +77,7 @@ if not "%ARGS%"=="" (
     cargo test %PKGFEAT% %ARGS%
     goto :end
 )
-call "%~dp0test_runner.bat"
+call "%SCRIPT_DIR%test_runner.bat"
 goto :end
 
 :usage
