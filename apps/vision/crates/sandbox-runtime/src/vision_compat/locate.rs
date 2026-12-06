@@ -481,7 +481,7 @@ impl SemanticLocator for Gemma2Locator {
                 tower.device().is_cpu(),
                 ph * pw,
             ) {
-                lv_spatial::perforate::perforated_gemma_heats(
+                lv_spatial::perforate::perforated_gemma_heats_with_bank(
                     &tower,
                     &self.head,
                     rgb,
@@ -492,6 +492,9 @@ impl SemanticLocator for Gemma2Locator {
                     &self.budget,
                     lv_cfg.logit_scale,
                     lv_cfg.logit_bias,
+                    &sizes,
+                    &cohesions,
+                    0.5,
                 )?
                 .0
             } else {
