@@ -36,7 +36,10 @@ use crate::quant::{
 };
 use crate::watch::EpochWatch;
 use premium_discount_distill::heads::GemmaDensePatchHead;
-use premium_discount_distill::mrl::{truncate_mrl_unit_64, unit_64_inplace, MRL_MIN_DIM};
+use premium_discount_distill::mrl::{
+    reject_f16_embedding_dtype, truncate_mrl_checked, truncate_mrl_unit_64, unit_64_inplace,
+    EmbedModelFamily, MRL_MIN_DIM,
+};
 use premium_discount_distill::role::{
     format_document, format_factcheck_claim, format_query, format_similarity, gm2p_cache_key,
     EmbedRoleId, CANON_DOCUMENT_PREFIX_NO_TITLE, CANON_FACTCHECK_PREFIX, CANON_QUERY_PREFIX,
@@ -2399,6 +2402,38 @@ pub fn select_perforated_document_text(text: &str, max_ratio: f32) -> String {
     premium_discount_relay::select_perforated_paragraphs(text, max_ratio).text
 }
 
+/// Revision-aware perforated document selector: pins paragraphs changed since `prev_text`
+/// plus caller-specified indices while pruning redundant boilerplate within `max_ratio`.
+pub fn select_perforated_document_text_with_revision(
+    text: &str,
+    prev_text: Option<&str>,
+    extra_pinned: &[usize],
+    max_ratio: f32,
+) -> String {
+    premium_discount_relay::select_perforated_paragraphs_with_revision(
+        text,
+        prev_text,
+        extra_pinned,
+        max_ratio,
+    )
+    .text
+}
+
+/// Guards compute dtype selection against `DType::F16` activation overflow (requires `BF16` or `F32`).
+pub fn validate_embedding_compute_dtype(dtype: DType) -> Result<()> {
+    match dtype {
+        DType::F16 => reject_f16_embedding_dtype("f16"),
+        DType::BF16 => reject_f16_embedding_dtype("bf16"),
+        DType::F32 => reject_f16_embedding_dtype("f32"),
+        other => reject_f16_embedding_dtype(&format!("{other:?}")),
+    }
+}
+
+/// Family-guarded MRL-256 projection: rejects truncating non-MRL `384d` models (e.g. MiniLM/E5-small).
+pub fn truncate_mrl_256_checked(vec: &[f32], family: EmbedModelFamily) -> Result<Vec<f32>> {
+    truncate_mrl_checked(vec, MRL_MIN_DIM, family)
+}
+
 pub fn check_total_tokens(total: usize) -> Result<usize> {
     if total > MAX_INPUT_TOKENS {
         bail!("input uses {total} tokens, limit is {MAX_INPUT_TOKENS}");
@@ -3338,6 +3373,22 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir_direct);
         let _ = std::fs::remove_dir_all(&dir_cached);
+    }
+
+    #[test]
+    fn guards_f16_dtype_non_mrl_384d_and_revision_perforation() {
+        assert!(validate_embedding_compute_dtype(DType::F16).is_err());
+        assert!(validate_embedding_compute_dtype(DType::BF16).is_ok());
+        assert!(validate_embedding_compute_dtype(DType::F32).is_ok());
+
+        let v384 = vec![1.0f32; 384];
+        assert!(truncate_mrl_256_checked(&v384, EmbedModelFamily::Fixed384NonMrl).is_err());
+        assert!(truncate_mrl_256_checked(&v384, EmbedModelFamily::MrlNative768).is_ok());
+
+        let prev = "제1조 목적\n일반 안내 사항 1\n일반 안내 사항 2\n일반 안내 사항 3\n부칙 100만원 지급";
+        let curr = "제1조 목적\n일반 안내 사항 1\n변경된 단가 250만원 적용\n일반 안내 사항 3\n부칙 100만원 지급";
+        let selected = select_perforated_document_text_with_revision(curr, Some(prev), &[], 0.4);
+        assert!(selected.contains("변경된 단가 250만원 적용"));
     }
 
     #[test]

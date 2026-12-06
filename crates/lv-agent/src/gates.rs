@@ -247,6 +247,33 @@ pub fn check_citizen_text(text: &str, extra_terms: &[String]) -> Result<(), (Age
     }
 }
 
+/// Gate 4 boundary verifier for N2SF tier transitions (`lv_domain::verify_n2sf_export_transition`).
+/// Rejects downgrades without declassification reference and optionally blocks when covert artifacts were stripped.
+pub fn verify_n2sf_export_transition(
+    source: lv_sds::N2sfGrade,
+    target: lv_sds::N2sfGrade,
+    declassification_ref: Option<&str>,
+    stripped_covert_artifacts: usize,
+    block_on_covert_artifacts: bool,
+) -> std::result::Result<(), (AgentVerdict, &'static str)> {
+    let covert = block_on_covert_artifacts && stripped_covert_artifacts > 0;
+    match lv_domain::verify_n2sf_export_transition(source, target, declassification_ref, covert) {
+        lv_domain::N2sfExportDecision::AllowSameOrUpwardTier
+        | lv_domain::N2sfExportDecision::AllowWithDeclassificationSignoff => Ok(()),
+        lv_domain::N2sfExportDecision::BlockCovertChannelRisk => {
+            Err((AgentVerdict::G4BlockInternalLeak, "N2SF export blocked: covert channel artifact detected"))
+        }
+        lv_domain::N2sfExportDecision::BlockMissingDeclassificationSignoff => Err((
+            AgentVerdict::G4BlockInternalLeak,
+            "N2SF export blocked: downward tier transition lacks declassification signoff",
+        )),
+        lv_domain::N2sfExportDecision::BlockNationalCoreTechExport => Err((
+            AgentVerdict::G4BlockInternalLeak,
+            "N2SF export blocked: national core tech export authorization required",
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StageStatus {
     Done,
@@ -265,4 +292,48 @@ pub struct StageRecord {
     pub ms: f64,
     pub status: StageStatus,
     pub summary: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bn196_gate4_verify_n2sf_export_transition() {
+        assert!(verify_n2sf_export_transition(
+            lv_sds::N2sfGrade::Open,
+            lv_sds::N2sfGrade::Sensitive,
+            None,
+            0,
+            true,
+        )
+        .is_ok());
+
+        let no_ref = verify_n2sf_export_transition(
+            lv_sds::N2sfGrade::Classified,
+            lv_sds::N2sfGrade::Open,
+            None,
+            0,
+            false,
+        );
+        assert!(matches!(no_ref, Err((AgentVerdict::G4BlockInternalLeak, _))));
+
+        assert!(verify_n2sf_export_transition(
+            lv_sds::N2sfGrade::Classified,
+            lv_sds::N2sfGrade::Open,
+            Some("DECLASS-2026-01"),
+            0,
+            true,
+        )
+        .is_ok());
+
+        let covert = verify_n2sf_export_transition(
+            lv_sds::N2sfGrade::Open,
+            lv_sds::N2sfGrade::Open,
+            None,
+            2,
+            true,
+        );
+        assert!(matches!(covert, Err((AgentVerdict::G4BlockInternalLeak, _))));
+    }
 }

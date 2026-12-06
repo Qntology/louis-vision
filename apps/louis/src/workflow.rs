@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use lv_agent::factcheck::draft_or_fallback;
+use lv_agent::factcheck::{draft_or_fallback, verify_fact_value_roundtrip};
 use lv_agent::gates::{check_citizen_text, judge_by_axes, AgentVerdict, Axis, AxisScorer, Decided};
 use lv_agent::policy::{AutomationPolicy, Disposition, OperatingMode, AUTO_CONFIDENCE_FLOOR, POST_AUDIT_MOD};
 use lv_doc::docs::parse_docs_bytes;
@@ -246,10 +246,22 @@ impl LouisApprovalFlow {
             &guard,
         )?;
 
-        // Round-trip parse verification via lv-doc::docs.
+        // Round-trip parse verification via lv-doc::docs (Reverse-CDR structural + FactValue parity).
         let parsed_hwpx = parse_docs_bytes("hwpx", &hwpx)?;
         let parsed_docx = parse_docs_bytes("docx", &docx)?;
         anyhow::ensure!(!parsed_hwpx.blocks.is_empty() && !parsed_docx.blocks.is_empty());
+
+        let mut expected_roundtrip = format!("{title}\n{checked_body}");
+        for row in table_rows {
+            if !row.is_empty() {
+                expected_roundtrip.push('\n');
+                expected_roundtrip.push_str(&row.join(" | "));
+            }
+        }
+        verify_fact_value_roundtrip(&expected_roundtrip, &parsed_hwpx.plain_text)
+            .map_err(|drift| anyhow::anyhow!("Reverse-CDR HWPX FactValue drift: {}", drift.join(", ")))?;
+        verify_fact_value_roundtrip(&expected_roundtrip, &parsed_docx.plain_text)
+            .map_err(|drift| anyhow::anyhow!("Reverse-CDR DOCX FactValue drift: {}", drift.join(", ")))?;
         Ok((hwpx, docx, fact_ok))
     }
 }

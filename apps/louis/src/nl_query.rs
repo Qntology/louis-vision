@@ -9,7 +9,7 @@
 //! When an identifier names a document of one of the target kinds and other kinds are also asked for, that kind only
 //! identifies the anchor (`claims under contract CT-1`) and is dropped from the targets.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A document as the relation step sees it: kind, canonical fields, and its keys (own number + link values).
 #[derive(Debug, Clone, Default)]
@@ -235,39 +235,83 @@ pub fn relation_rank(plan: &QueryPlan, query: &str, docs: &[DocFacts], base: &[S
     if targets.is_empty() {
         return base.iter().map(|d| (d.clone(), u8::MAX)).collect();
     }
+    let is_superseded_or_covert = |d: &DocFacts| {
+        d.fields.get("superseded_by").is_some_and(|v| !v.trim().is_empty())
+            || d.fields.get("is_covert").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    };
+    let mut deg_e: HashMap<String, usize> = HashMap::new();
+    for (i, kset) in doc_keys.iter().enumerate() {
+        if is_superseded_or_covert(&docs[i]) {
+            continue;
+        }
+        for k in kset {
+            *deg_e.entry(k.clone()).or_insert(0) += 1;
+        }
+    }
+    let key_weight = |k: &str| -> f64 {
+        let deg = *deg_e.get(k).unwrap_or(&1).max(&1) as f64;
+        1.0 / deg
+    };
     let named = |d: &DocFacts| {
         NAMES.iter().any(|f| d.fields.get(*f).is_some_and(|v| v.chars().count() >= 3 && lower.contains(&v.to_lowercase())))
     };
     let anchors: Vec<usize> = (0..docs.len())
-        .filter(|&i| doc_keys[i].iter().any(|k| ids.contains(k)) || named(&docs[i]))
+        .filter(|&i| !is_superseded_or_covert(&docs[i]) && (doc_keys[i].iter().any(|k| ids.contains(k)) || named(&docs[i])))
         .collect();
     let mut hop: BTreeMap<usize, u8> = anchors.iter().map(|&i| (i, 0u8)).collect();
+    let mut hop_weight: HashMap<usize, f64> = anchors
+        .iter()
+        .map(|&i| {
+            let w: f64 = doc_keys[i]
+                .iter()
+                .filter(|k| ids.contains(*k))
+                .map(|k| key_weight(k))
+                .sum();
+            (i, if w > 0.0 { w } else { 1.0 })
+        })
+        .collect();
     let mut frontier: BTreeSet<String> = anchors.iter().flat_map(|&i| doc_keys[i].iter().cloned()).collect();
     frontier.extend(ids.iter().cloned());
     for h in 1..=2u8 {
         let mut next = BTreeSet::new();
         for (i, k) in doc_keys.iter().enumerate() {
-            if hop.contains_key(&i) {
+            if hop.contains_key(&i) || is_superseded_or_covert(&docs[i]) {
                 continue;
             }
-            if k.iter().any(|x| frontier.contains(x)) {
+            let shared_w: f64 = k.iter().filter(|x| frontier.contains(*x)).map(|x| key_weight(x)).sum();
+            if shared_w > 0.0 {
                 hop.insert(i, h);
+                hop_weight.insert(i, shared_w);
                 next.extend(k.iter().cloned());
             }
         }
         frontier.extend(next);
     }
-    let mut linked: Vec<(u8, bool, usize, &str)> = hop
+    #[derive(Copy, Clone, PartialEq)]
+    struct DescWeight(f64);
+    impl Eq for DescWeight {}
+    impl Ord for DescWeight {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            other.0.total_cmp(&self.0)
+        }
+    }
+    impl PartialOrd for DescWeight {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    let mut linked: Vec<(u8, bool, DescWeight, usize, &str)> = hop
         .iter()
-        .filter(|(i, _)| targets.contains(&docs[**i].kind))
+        .filter(|(i, _)| !is_superseded_or_covert(&docs[**i]) && targets.contains(&docs[**i].kind))
         .map(|(i, h)| {
             let d = &docs[*i];
             let month_miss = plan.month.is_some() && month_of(d) != plan.month;
-            (*h, month_miss, pos.get(d.doc_id.as_str()).copied().unwrap_or(usize::MAX), d.doc_id.as_str())
+            let w = hop_weight.get(i).copied().unwrap_or(0.0);
+            (*h, month_miss, DescWeight(w), pos.get(d.doc_id.as_str()).copied().unwrap_or(usize::MAX), d.doc_id.as_str())
         })
         .collect();
     linked.sort();
-    let mut out: Vec<(String, u8)> = linked.iter().map(|(h, _, _, id)| (id.to_string(), *h)).collect();
+    let mut out: Vec<(String, u8)> = linked.iter().map(|(h, _, _, _, id)| (id.to_string(), *h)).collect();
     let seen: BTreeSet<String> = out.iter().map(|(d, _)| d.clone()).collect();
     out.extend(base.iter().filter(|d| !seen.contains(*d)).map(|d| (d.clone(), u8::MAX)));
     out
@@ -315,5 +359,27 @@ mod tests {
         assert_eq!(th.ids, vec!["INV-789"]);
         assert_eq!(th.month, Some(1));
         assert_eq!(th.kinds, vec!["invoice"]);
+    }
+
+    #[test]
+    fn hub_degree_normalization_ranks_specific_link_over_broad_hub_and_excludes_superseded() {
+        let docs = vec![
+            doc("anchor", "contract", &[("contract_no", "CT-26-001"), ("site_id", "HUB-SITE"), ("contractor", "Acme Build GmbH")]),
+            doc("broad_hub_claim", "progress_claim", &[("claim_no", "PC-1"), ("site_id", "HUB-SITE")]),
+            doc("hub_peer1", "permit_to_work", &[("permit_no", "PTW-1"), ("site_id", "HUB-SITE")]),
+            doc("hub_peer2", "permit_to_work", &[("permit_no", "PTW-2"), ("site_id", "HUB-SITE")]),
+            doc("specific_claim", "progress_claim", &[("claim_no", "PC-2"), ("contract_no", "CT-26-001")]),
+            doc("old_claim", "progress_claim", &[("claim_no", "PC-3"), ("contract_no", "CT-26-001"), ("superseded_by", "PC-2")]),
+        ];
+        // Deliberately rank broad_hub_claim first in base order.
+        let base: Vec<String> = ["broad_hub_claim", "old_claim", "specific_claim"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let q = "progress payment claims for Acme Build GmbH";
+        let ranked = relation_rank(&read_query(q), q, &docs, &base);
+        assert_eq!(ranked[0], ("specific_claim".to_string(), 1));
+        assert_eq!(ranked[1], ("broad_hub_claim".to_string(), 1));
+        assert_eq!(ranked.iter().find(|(id, _)| id == "old_claim").map(|(_, h)| *h), Some(u8::MAX));
     }
 }
