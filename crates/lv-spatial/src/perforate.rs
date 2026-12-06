@@ -429,19 +429,28 @@ fn score_dense_cells(
     locate: &LocateCfg,
     logit_scale: f32,
     logit_bias: f32,
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+    prejudice_weight: f32,
 ) -> Vec<(String, crate::locate::Heat, f32)> {
     if locate.scoring == LocateScoring::BankNeutral {
-        let sizes = vec![1usize; texts.labels.len()];
-        let cohesions = vec![0.0f32; texts.labels.len()];
-        label_heats_bank_neutral(dense, cols, rows, texts, &sizes, &cohesions, 0.5)
+        label_heats_bank_neutral(
+            dense,
+            cols,
+            rows,
+            texts,
+            bank_sizes,
+            bank_cohesions,
+            prejudice_weight,
+        )
     } else {
         label_heats(dense, cols, rows, texts, locate, logit_scale, logit_bias)
     }
 }
 
-/// Device-adaptive 16x16 minesweeper perforation over Gemma-2 `VisionTower` + `Masked Partial DWConv3x3` head.
+/// Device-adaptive minesweeper perforation with caller-supplied `BankNeutral` sizes, cohesions, and prejudice weight.
 #[allow(clippy::too_many_arguments)]
-pub fn perforated_gemma_heats(
+pub fn perforated_gemma_heats_with_bank(
     tower: &GemmaVisionTower,
     head: &GemmaDensePatchHead,
     rgb: &Rgb,
@@ -452,6 +461,9 @@ pub fn perforated_gemma_heats(
     guard: &ExpansionBudgetGuard,
     logit_scale: f32,
     logit_bias: f32,
+    bank_sizes: &[usize],
+    bank_cohesions: &[f32],
+    prejudice_weight: f32,
 ) -> Result<LabelHeatsOut> {
     let (ph, pw) = prep.grid;
     let rows = ph as u32;
@@ -501,7 +513,18 @@ pub fn perforated_gemma_heats(
 
     let mut dgrid = tower.encode_dense_grid_sparse(&pass, head)?;
     let mut dense = unpack_grid(&dgrid);
-    let mut heats_res = score_dense_cells(&dense, cols, rows, texts, locate, logit_scale, logit_bias);
+    let mut heats_res = score_dense_cells(
+        &dense,
+        cols,
+        rows,
+        texts,
+        locate,
+        logit_scale,
+        logit_bias,
+        bank_sizes,
+        bank_cohesions,
+        prejudice_weight,
+    );
 
     let max_open = ((total as f32) * guard.max_open_frac.clamp(0.1, 1.0)).ceil() as usize;
     if let Some(exp) = cfg.expand {
@@ -544,6 +567,9 @@ pub fn perforated_gemma_heats(
                         locate,
                         logit_scale,
                         logit_bias,
+                        bank_sizes,
+                        bank_cohesions,
+                        prejudice_weight,
                     );
                     return Ok((
                         full_heats,
@@ -569,7 +595,18 @@ pub fn perforated_gemma_heats(
             }
             dgrid = tower.encode_dense_grid_sparse(&pass, head)?;
             dense = unpack_grid(&dgrid);
-            heats_res = score_dense_cells(&dense, cols, rows, texts, locate, logit_scale, logit_bias);
+            heats_res = score_dense_cells(
+                &dense,
+                cols,
+                rows,
+                texts,
+                locate,
+                logit_scale,
+                logit_bias,
+                bank_sizes,
+                bank_cohesions,
+                prejudice_weight,
+            );
         }
     }
 
@@ -586,6 +623,40 @@ pub fn perforated_gemma_heats(
             rounds_run,
         },
     ))
+}
+
+/// Device-adaptive 16x16 minesweeper perforation over Gemma-2 `VisionTower` + `Masked Partial DWConv3x3` head.
+#[allow(clippy::too_many_arguments)]
+pub fn perforated_gemma_heats(
+    tower: &GemmaVisionTower,
+    head: &GemmaDensePatchHead,
+    rgb: &Rgb,
+    prep: &GemmaPreprocessed,
+    texts: &LabelTexts,
+    locate: &LocateCfg,
+    cfg: &PerforatedCfg,
+    guard: &ExpansionBudgetGuard,
+    logit_scale: f32,
+    logit_bias: f32,
+) -> Result<LabelHeatsOut> {
+    let n = texts.labels.len();
+    let sizes = vec![1usize; n];
+    let cohesions = vec![0.0f32; n];
+    perforated_gemma_heats_with_bank(
+        tower,
+        head,
+        rgb,
+        prep,
+        texts,
+        locate,
+        cfg,
+        guard,
+        logit_scale,
+        logit_bias,
+        &sizes,
+        &cohesions,
+        0.5,
+    )
 }
 
 #[cfg(test)]
@@ -650,5 +721,71 @@ mod tests {
         assert_eq!(heats.len(), 1);
         assert_eq!(rep.cells, 12);
         assert!(rep.tokens_run <= 12);
+    }
+
+    #[test]
+    fn perforated_gemma_heats_with_bank_applies_gumbel_cohesion_penalty() {
+        let tower = GemmaVisionTower::synthetic_for_tests(1, &Device::Cpu).unwrap();
+        let head = GemmaDensePatchHead::synthetic_for_tests(
+            DensePatchHeadConfig::default(),
+            88,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let px: Vec<u8> = (0..(64 * 48 * 3)).map(|i| ((i * 29) % 251) as u8).collect();
+        let rgb = Rgb::new(64, 48, px.clone());
+        let prep = preprocess_dense(&GemmaRgb::new(64, 48, px).unwrap(), 12).unwrap();
+        let mut v0 = vec![0.0f32; 768];
+        v0[0] = 1.0;
+        let texts = LabelTexts {
+            labels: vec![("item".into(), v0, None)],
+            background: Vec::new(),
+        };
+        let cfg = PerforatedCfg {
+            pattern: PerfPattern::Checker,
+            expand: None,
+        };
+        let locate_bn = LocateCfg {
+            scoring: LocateScoring::BankNeutral,
+            ..LocateCfg::default()
+        };
+        let (heats_k1, _) = perforated_gemma_heats_with_bank(
+            &tower,
+            &head,
+            &rgb,
+            &prep,
+            &texts,
+            &locate_bn,
+            &cfg,
+            &ExpansionBudgetGuard::default(),
+            10.0,
+            -1.0,
+            &[1],
+            &[0.0],
+            0.5,
+        )
+        .unwrap();
+        let (heats_k19, _) = perforated_gemma_heats_with_bank(
+            &tower,
+            &head,
+            &rgb,
+            &prep,
+            &texts,
+            &locate_bn,
+            &cfg,
+            &ExpansionBudgetGuard::default(),
+            10.0,
+            -1.0,
+            &[19],
+            &[0.35],
+            0.5,
+        )
+        .unwrap();
+        assert!(
+            heats_k1[0].2 > heats_k19[0].2 + 0.5,
+            "expected non-zero Gumbel cohesion penalty for k=19 vs k=1 (k1={}, k19={})",
+            heats_k1[0].2,
+            heats_k19[0].2
+        );
     }
 }

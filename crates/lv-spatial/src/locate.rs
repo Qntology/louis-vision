@@ -22,7 +22,7 @@ use premium_discount_sds::{bank_internal_cohesion, gumbel_expected_max_keff};
 
 use crate::frame::Rgb;
 use crate::perforate::{
-    perforated_gemma_heats, resolve_perforation, ExpansionBudgetGuard, PerforatedReport,
+    perforated_gemma_heats_with_bank, resolve_perforation, ExpansionBudgetGuard, PerforatedReport,
     PerforationPolicy,
 };
 
@@ -469,7 +469,7 @@ impl GemmaSpatialLocator {
         let perf_cfg = resolve_perforation(self.perforation, self.vision.device().is_cpu(), ph * pw);
 
         let (heats, report) = if let Some(pcfg) = perf_cfg {
-            let (h, rep) = perforated_gemma_heats(
+            let (h, rep) = perforated_gemma_heats_with_bank(
                 &self.vision,
                 &self.head,
                 rgb,
@@ -480,6 +480,9 @@ impl GemmaSpatialLocator {
                 &self.budget,
                 self.cfg.logit_scale,
                 self.cfg.logit_bias,
+                &sizes,
+                &cohesions,
+                self.prejudice_weight,
             )?;
             (h, Some(rep))
         } else {
