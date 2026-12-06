@@ -218,8 +218,9 @@ impl DocIr {
                     } else if t.unit_multiplier == 1 && prev_cols == Some(t.cols) && prev_scale > 1 {
                         t.unit_multiplier = prev_scale;
                         t.carried_scale_from_prev = true;
-                        if t.headers != prev_headers && !prev_headers.is_empty() && t.headers.len() == prev_headers.len() {
-                            // Continuation slice retains inherited column semantics if header row was omitted.
+                        if !prev_headers.is_empty() && t.cols == prev_headers.len() && t.headers != prev_headers {
+                            // Continuation slice inherits column headers and unit scale when header row was omitted.
+                            t.headers = prev_headers.clone();
                         }
                     }
                     prev_cols = Some(t.cols);
@@ -332,6 +333,7 @@ mod tests {
         assert_eq!(out.tables[0].unit_multiplier, 1_000);
         assert_eq!(out.tables[1].unit_multiplier, 1_000);
         assert!(out.tables[1].carried_scale_from_prev);
+        assert_eq!(out.tables[1].headers, out.tables[0].headers, "continuation slice must inherit headers");
         assert_eq!(out.tables[2].unit_multiplier, 1, "단위: 원 must reset and raw 1,000,000 must stay 1");
         assert_eq!(out.tables[3].unit_multiplier, 1, "heading boundary must stop carry");
     }

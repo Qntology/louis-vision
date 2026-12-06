@@ -60,10 +60,13 @@ pub fn parse_hwp5(bytes: &[u8]) -> Result<DocIr> {
         }
     }
 
-    let fallback = match (lines.is_empty(), media.is_empty()) {
-        (true, false) => VisionFallbackNeed::FullPage,
+    let visible_chars: usize = lines
+        .iter()
+        .map(|l| l.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    let fallback = match (visible_chars < 16, media.is_empty()) {
+        (true, _) => VisionFallbackNeed::FullPage,
         (false, false) => VisionFallbackNeed::EmbeddedOnly,
-        (true, true) => VisionFallbackNeed::FullPage,
         (false, true) => VisionFallbackNeed::None,
     };
     let mut ir = DocIr::new("hwp5", fallback);
@@ -143,10 +146,13 @@ pub fn parse_hwpx(bytes: &[u8]) -> Result<DocIr> {
     }
 
     let mut blocks = Vec::new();
+    let mut hidden_run_count = 0usize;
     for s in sections {
         let mut xml = String::new();
         arc.by_name(&s)?.read_to_string(&mut xml)?;
-        blocks.extend(parse_hwpx_section_xml(&xml)?);
+        let (sec_blocks, sec_hidden) = parse_hwpx_section_xml(&xml)?;
+        blocks.extend(sec_blocks);
+        hidden_run_count += sec_hidden;
     }
 
     let mut plain_lines = Vec::new();
@@ -163,7 +169,11 @@ pub fn parse_hwpx(bytes: &[u8]) -> Result<DocIr> {
         }
     }
 
-    let fallback = match (plain_lines.is_empty(), media.is_empty()) {
+    let visible_chars: usize = plain_lines
+        .iter()
+        .map(|l| l.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    let fallback = match (visible_chars < 16, media.is_empty()) {
         (true, _) => VisionFallbackNeed::FullPage,
         (false, false) => VisionFallbackNeed::EmbeddedOnly,
         (false, true) => VisionFallbackNeed::None,
@@ -172,10 +182,11 @@ pub fn parse_hwpx(bytes: &[u8]) -> Result<DocIr> {
     ir.blocks = blocks;
     ir.media = media;
     ir.plain_text = plain_lines.join("\n");
+    ir.hidden_run_count = hidden_run_count;
     Ok(ir.finalize())
 }
 
-fn parse_hwpx_section_xml(xml: &str) -> Result<Vec<DocBlock>> {
+fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut blocks = Vec::new();
@@ -194,6 +205,8 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<Vec<DocBlock>> {
 
     let mut in_t = false;
     let mut in_strike = false;
+    let mut run_hidden = false;
+    let mut hidden_run_count = 0usize;
     let mut run_vert: u8 = 0; // 0 = normal, 1 = superscript (^), 2 = subscript (_)
     let mut para_text = String::new();
     let mut para_struck: Vec<TrackChange> = Vec::new();
@@ -260,7 +273,27 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<Vec<DocBlock>> {
                     }
                     b"run" => {
                         in_strike = false;
+                        run_hidden = false;
+                        if let Some(v) = attr_str(&e, b"vanish").or_else(|| attr_str(&e, b"hidden")) {
+                            if v.trim() == "1" || v.trim().eq_ignore_ascii_case("true") {
+                                run_hidden = true;
+                            }
+                        }
                         run_vert = 0;
+                    }
+                    b"vanish" | b"hidden" => {
+                        let off = attr_str(&e, b"val")
+                            .is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("false"));
+                        if !off {
+                            run_hidden = true;
+                        }
+                    }
+                    b"sz" | b"szCs" | b"fontSz" | b"charPr" => {
+                        if let Some(sz) = attr_usize(&e, &[b"height", b"val"]) {
+                            if sz <= 100 {
+                                run_hidden = true;
+                            }
+                        }
                     }
                     b"strikeout" | b"strike" => in_strike = true,
                     b"supscript" => run_vert = 1,
@@ -281,6 +314,12 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<Vec<DocBlock>> {
             }
             Ok(Event::Text(e)) if in_t => {
                 let raw = String::from_utf8_lossy(e.as_ref());
+                if run_hidden {
+                    if !raw.trim().is_empty() {
+                        hidden_run_count += 1;
+                    }
+                    continue;
+                }
                 let s: Cow<'_, str> = match run_vert {
                     1 if !raw.trim().is_empty() => Cow::Owned(format!("^{}", raw.trim())),
                     2 if !raw.trim().is_empty() => Cow::Owned(format!("_{}", raw.trim())),
@@ -311,6 +350,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<Vec<DocBlock>> {
                 b"supscript" | b"subscript" | b"charPr" => run_vert = 0,
                 b"run" => {
                     in_strike = false;
+                    run_hidden = false;
                     run_vert = 0;
                 }
                 b"p" => {
@@ -384,7 +424,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<Vec<DocBlock>> {
         }
         buf.clear();
     }
-    Ok(blocks)
+    Ok((blocks, hidden_run_count))
 }
 
 #[cfg(test)]
@@ -417,5 +457,29 @@ mod tests {
         assert!(ir.plain_text.contains("10^4"));
         assert_eq!(ir.tables.len(), 1);
         assert_eq!(ir.tables[0].cells[0].col_span, 2);
+    }
+
+    #[test]
+    fn hwpx_excludes_vanished_and_tiny_font_runs_and_counts_hidden() {
+        let sec = r#"<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p>
+    <hp:run><hp:t>Visible Clause 100,000원</hp:t></hp:run>
+    <hp:run><hp:vanish/><hp:t>COVERT_HWPX_VANISH</hp:t></hp:run>
+    <hp:run><hp:sz height="50"/><hp:t>COVERT_05PT</hp:t></hp:run>
+  </hp:p>
+</hs:sec>"#;
+        let mut cur = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut cur);
+            zw.start_file("Contents/section0.xml", SimpleFileOptions::default()).unwrap();
+            zw.write_all(sec.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        let ir = parse_hwpx(&cur.into_inner()).unwrap();
+        assert_eq!(ir.hidden_run_count, 2);
+        assert!(ir.plain_text.contains("Visible Clause"));
+        assert!(!ir.plain_text.contains("COVERT_HWPX_VANISH"));
+        assert!(!ir.plain_text.contains("COVERT_05PT"));
     }
 }

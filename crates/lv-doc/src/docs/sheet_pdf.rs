@@ -218,35 +218,96 @@ pub fn parse_csv(bytes: &[u8]) -> Result<DocIr> {
     Ok(ir.finalize())
 }
 
+fn non_ws_chars(s: &str) -> usize {
+    s.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+fn contains_bytes_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn count_bytes_subslice(haystack: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return 0;
+    }
+    haystack.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+/// Inspects raw PDF stream bytes for embedded image XObjects, heavy vector draw ops,
+/// and 0pt/hidden (`0 Tf`, `3 Tr`) text runs (4-factor composite OCR gate).
+fn scan_pdf_stream_signals(bytes: &[u8]) -> (bool, usize, usize) {
+    let has_image_xobj = contains_bytes_ci(bytes, b"/Subtype /Image")
+        || contains_bytes_ci(bytes, b"/Subtype/Image");
+    let vector_ops = count_bytes_subslice(bytes, b" re\n")
+        + count_bytes_subslice(bytes, b" re\r")
+        + count_bytes_subslice(bytes, b" re ")
+        + count_bytes_subslice(bytes, b" l\n")
+        + count_bytes_subslice(bytes, b" l ");
+    let hidden_runs = count_bytes_subslice(bytes, b" 0 Tf")
+        + count_bytes_subslice(bytes, b" 0.0 Tf")
+        + count_bytes_subslice(bytes, b" 3 Tr");
+    (has_image_xobj, vector_ops, hidden_runs)
+}
+
 pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
     let extracted = pdf_extract::extract_text_from_mem(bytes).unwrap_or_default();
-    // D-09: Classify PDF OCR fallback per page instead of whole-file fallback.
+    let (has_image_xobj, vector_ops, hidden_runs) = scan_pdf_stream_signals(bytes);
+
+    // D-09: Classify PDF OCR fallback per page using Unicode non-whitespace char count (4-factor composite gate).
     let raw_pages: Vec<&str> = extracted.split('\x0c').collect();
     let mut page_fallbacks = Vec::with_capacity(raw_pages.len().max(1));
     let mut repaired = Vec::new();
+    let mut repaired_changed_lines = 0usize;
+    let mut total_non_empty_lines = 0usize;
+
     for page in &raw_pages {
-        let lines: Vec<String> = page
-            .lines()
-            .map(|l| repair_hangul_false_kerning(l.trim()))
-            .filter(|l| !l.is_empty())
-            .collect();
-        let chars_len: usize = lines.iter().map(String::len).sum();
-        page_fallbacks.push(if chars_len < 16 {
+        let mut page_non_ws = 0usize;
+        for raw_line in page.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let fixed = repair_hangul_false_kerning(trimmed);
+            total_non_empty_lines += 1;
+            if fixed != trimmed {
+                repaired_changed_lines += 1;
+            }
+            page_non_ws += non_ws_chars(&fixed);
+            repaired.push(fixed);
+        }
+        let page_fb = if page_non_ws < 16 {
             VisionFallbackNeed::FullPage
+        } else if (has_image_xobj || vector_ops >= 12) && page_non_ws < 64 {
+            VisionFallbackNeed::EmbeddedOnly
         } else {
             VisionFallbackNeed::None
-        });
-        repaired.extend(lines);
+        };
+        page_fallbacks.push(page_fb);
     }
-    let all_full = !page_fallbacks.is_empty() && page_fallbacks.iter().all(|&f| f == VisionFallbackNeed::FullPage);
-    let any_full = page_fallbacks.iter().any(|&f| f == VisionFallbackNeed::FullPage);
-    let fallback = if repaired.iter().map(String::len).sum::<usize>() < 16 || all_full {
+
+    let total_non_ws: usize = repaired.iter().map(|s| non_ws_chars(s)).sum();
+    let kerning_repair_heavy = total_non_empty_lines > 0
+        && repaired_changed_lines * 100 >= total_non_empty_lines * 40
+        && total_non_ws < 64;
+    let all_full = !page_fallbacks.is_empty()
+        && page_fallbacks.iter().all(|&f| f == VisionFallbackNeed::FullPage);
+    let any_fallback = page_fallbacks
+        .iter()
+        .any(|&f| f != VisionFallbackNeed::None);
+
+    let fallback = if total_non_ws < 16 || all_full {
         VisionFallbackNeed::FullPage
-    } else if any_full {
+    } else if any_fallback || has_image_xobj || vector_ops >= 12 || kerning_repair_heavy {
         VisionFallbackNeed::EmbeddedOnly
     } else {
         VisionFallbackNeed::None
     };
+
     let blocks = repaired
         .iter()
         .map(|text| DocBlock::Paragraph { text: text.clone(), track_changes: Vec::new() })
@@ -255,6 +316,7 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
     ir.blocks = blocks;
     ir.plain_text = repaired.join("\n");
     ir.page_fallbacks = page_fallbacks;
+    ir.hidden_run_count = hidden_runs;
     Ok(ir.finalize())
 }
 
@@ -279,5 +341,23 @@ mod tests {
         }
         let found = detect_xlsx_very_hidden_sheets(&cur.into_inner()).unwrap();
         assert_eq!(found, vec!["SecretRecipe".to_string()]);
+    }
+
+    #[test]
+    fn pdf_uses_non_ws_char_count_for_hangul_and_counts_hidden_ops() {
+        // 6 Hangul chars == 18 UTF-8 bytes (< 16 chars => must trigger FullPage, not None).
+        let hangul_page = "대한민국계약";
+        assert!(hangul_page.len() >= 18);
+        assert_eq!(non_ws_chars(hangul_page), 6);
+
+        let ir = parse_pdf(hangul_page.as_bytes()).unwrap();
+        assert_eq!(ir.fallback, VisionFallbackNeed::FullPage);
+
+        let fake_pdf = b"%PDF-1.4\nBT /F1 0 Tf (hidden) Tj 3 Tr /F2 0.0 Tf ET /Subtype /Image";
+        let (has_img, _vec_ops, hidden) = scan_pdf_stream_signals(fake_pdf);
+        assert!(has_img);
+        assert_eq!(hidden, 3);
+        let ir2 = parse_pdf(fake_pdf).unwrap();
+        assert_eq!(ir2.hidden_run_count, 3);
     }
 }

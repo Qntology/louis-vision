@@ -16,6 +16,7 @@ pub mod identify;
 pub mod registry;
 pub mod retail_srm;
 pub mod sec_eng_mro_hr;
+pub use sec_eng_mro_hr::{check_ip_patent_sec_transition, verify_n2sf_export_transition, N2sfExportDecision};
 pub mod trade_logistics;
 
 pub const ENGINE_ENV: &str = "LOUIS_ENGINE";

@@ -105,6 +105,26 @@ pub fn canonical_policy_key(raw: &str) -> std::result::Result<ModelPolicyVerdict
     Ok(ModelPolicyVerdict::Permitted { canonical: stem })
 }
 
+/// Identifies non-MRL 384D fixed-dimension small encoders where leading-256 truncation must be rejected.
+pub fn is_non_mrl_384d_model(raw: &str) -> bool {
+    let norm = raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .replace(' ', "-");
+    [
+        "all-minilm",
+        "minilm-l6",
+        "minilm-l12",
+        "bge-small",
+        "e5-small",
+        "multilingual-e5-small",
+        "paraphrase-multilingual-minilm",
+    ]
+    .iter()
+    .any(|pat| norm.contains(pat))
+}
+
 pub fn normalize_lang_tag(raw: &str) -> Option<String> {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -1028,6 +1048,9 @@ mod tests {
         assert_eq!(mapped.table_mode, "mapped");
         assert_eq!(mapped.resident_table_mb, 0.0);
         assert_eq!(normalize_lang_tag("zh_TW").as_deref(), Some("zh-tw"));
+        assert!(is_non_mrl_384d_model("sentence-transformers/all-MiniLM-L6-v2"));
+        assert!(is_non_mrl_384d_model("intfloat/multilingual-e5-small"));
+        assert!(!is_non_mrl_384d_model("google/embeddinggemma-2"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

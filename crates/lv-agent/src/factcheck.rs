@@ -230,6 +230,41 @@ pub fn draft_or_fallback(draft: &str, source: &str, template_fallback: &str) -> 
     }
 }
 
+/// Verifies Reverse-CDR structural parity between serialized source facts and parsed round-trip text:
+/// neither newly mutated/swapped values nor omitted numeric `FactValue`s / label bindings are allowed.
+pub fn verify_fact_value_roundtrip(source: &str, rebuilt: &str) -> std::result::Result<(), Vec<String>> {
+    let mut drift = unsupported_labeled_facts(rebuilt, source);
+
+    let rebuilt_vals: BTreeSet<FactValue> = mentions(rebuilt)
+        .into_iter()
+        .flat_map(|m| m.exact)
+        .collect();
+    for m in mentions(source) {
+        if !m.exact.iter().any(|v| rebuilt_vals.contains(v)) {
+            drift.push(format!("missing:{}", m.text));
+        }
+    }
+
+    let src_labels = labeled_facts(source);
+    if !src_labels.is_empty() {
+        let dst_labels = labeled_facts(rebuilt);
+        for (label, expected_vals) in src_labels {
+            let actual = dst_labels.get(&label);
+            for ev in expected_vals {
+                if !actual.is_some_and(|set| set.contains(&ev)) {
+                    drift.push(format!("missing_label:{label}:{ev:?}"));
+                }
+            }
+        }
+    }
+
+    if drift.is_empty() {
+        Ok(())
+    } else {
+        Err(drift)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +281,17 @@ mod tests {
         let big_src = "승인코드 9999999999999999999999999999999999999991";
         let big_bad = "승인코드 9999999999999999999999999999999999999992";
         assert!(!unsupported_numbers(big_bad, big_src).is_empty(), "distinct huge codes must not collide");
+    }
+
+    #[test]
+    fn reverse_cdr_fact_value_roundtrip_detects_missing_mutated_and_swapped_values() {
+        let src = "청구액: 100,000원\n인정액: 80,000원";
+        assert!(verify_fact_value_roundtrip(src, "인정액: 80,000원 | 청구액: 100,000원").is_ok());
+
+        let omitted = verify_fact_value_roundtrip(src, "청구액: 100,000원").unwrap_err();
+        assert!(omitted.iter().any(|e| e.starts_with("missing:") || e.starts_with("missing_label:")));
+
+        let swapped = verify_fact_value_roundtrip(src, "청구액: 80,000원\n인정액: 100,000원").unwrap_err();
+        assert!(!swapped.is_empty());
     }
 }

@@ -106,11 +106,47 @@ pub fn list_census(html: &str) -> HtmlListCensus {
     }
 }
 
+fn is_hidden_html_element(el: &scraper::node::Element) -> bool {
+    if el.attr("hidden").is_some()
+        || el
+            .attr("aria-hidden")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    {
+        return true;
+    }
+    if let Some(style) = el.attr("style") {
+        let compact: String = style
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if compact.contains("display:none")
+            || compact.contains("visibility:hidden")
+            || compact.contains("opacity:0;")
+            || compact.ends_with("opacity:0")
+            || compact.contains("font-size:0")
+            || compact.contains("font-size:1px")
+            || compact.contains("font-size:1pt")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_non_ws_text(node: ego_tree::NodeRef<'_, Node>) -> bool {
+    match node.value() {
+        Node::Text(t) => t.chars().any(|c| !c.is_whitespace()),
+        _ => node.children().any(has_non_ws_text),
+    }
+}
+
 fn collect_inline_text(
     node: ego_tree::NodeRef<'_, Node>,
     out: &mut String,
     struck: &mut Vec<TrackChange>,
     in_strike: bool,
+    hidden_runs: &mut usize,
 ) {
     match node.value() {
         Node::Text(t) => {
@@ -132,6 +168,12 @@ fn collect_inline_text(
             if matches!(tag.as_str(), "script" | "style" | "noscript" | "svg") {
                 return;
             }
+            if is_hidden_html_element(el) {
+                if has_non_ws_text(node) {
+                    *hidden_runs += 1;
+                }
+                return;
+            }
             if tag == "br" {
                 out.push(' ');
                 return;
@@ -139,7 +181,7 @@ fn collect_inline_text(
             if tag == "sup" {
                 let mut inner = String::new();
                 for ch in node.children() {
-                    collect_inline_text(ch, &mut inner, struck, in_strike);
+                    collect_inline_text(ch, &mut inner, struck, in_strike, hidden_runs);
                 }
                 let t = inner.trim();
                 if !t.is_empty() {
@@ -151,7 +193,7 @@ fn collect_inline_text(
             if tag == "sub" {
                 let mut inner = String::new();
                 for ch in node.children() {
-                    collect_inline_text(ch, &mut inner, struck, in_strike);
+                    collect_inline_text(ch, &mut inner, struck, in_strike, hidden_runs);
                 }
                 let t = inner.trim();
                 if !t.is_empty() {
@@ -162,12 +204,12 @@ fn collect_inline_text(
             }
             let next_strike = in_strike || matches!(tag.as_str(), "s" | "del" | "strike");
             for ch in node.children() {
-                collect_inline_text(ch, out, struck, next_strike);
+                collect_inline_text(ch, out, struck, next_strike, hidden_runs);
             }
         }
         _ => {
             for ch in node.children() {
-                collect_inline_text(ch, out, struck, in_strike);
+                collect_inline_text(ch, out, struck, in_strike, hidden_runs);
             }
         }
     }
@@ -258,6 +300,7 @@ pub fn parse_html_or_mhtml(bytes: &[u8], format_label: &str) -> Result<DocIr> {
 
     let mut blocks = Vec::new();
     let mut plain_lines = Vec::new();
+    let mut hidden_runs = 0usize;
 
     for sel_state in &census.selects {
         if !sel_state.selected.is_empty() {
@@ -296,7 +339,7 @@ pub fn parse_html_or_mhtml(bytes: &[u8], format_label: &str) -> Result<DocIr> {
                     let rspan = td.value().attr("rowspan").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
                     let mut cell_txt = String::new();
                     let mut local_struck = Vec::new();
-                    collect_inline_text(*td, &mut cell_txt, &mut local_struck, false);
+                    collect_inline_text(*td, &mut cell_txt, &mut local_struck, false, &mut hidden_runs);
                     for ch in local_struck {
                         cell_changes.push(CellTrackChange {
                             row: r_idx,
@@ -333,7 +376,7 @@ pub fn parse_html_or_mhtml(bytes: &[u8], format_label: &str) -> Result<DocIr> {
         } else {
             let mut txt = String::new();
             let mut changes = Vec::new();
-            collect_inline_text(*el, &mut txt, &mut changes, false);
+            collect_inline_text(*el, &mut txt, &mut changes, false, &mut hidden_runs);
             let txt = txt.trim().to_string();
             if txt.is_empty() && changes.is_empty() {
                 continue;
@@ -357,7 +400,11 @@ pub fn parse_html_or_mhtml(bytes: &[u8], format_label: &str) -> Result<DocIr> {
         }
     }
 
-    let fallback = match (plain_lines.is_empty(), media.is_empty()) {
+    let visible_chars: usize = plain_lines
+        .iter()
+        .map(|l| l.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    let fallback = match (visible_chars < 16, media.is_empty()) {
         (true, _) => VisionFallbackNeed::FullPage,
         (false, false) => VisionFallbackNeed::EmbeddedOnly,
         (false, true) => VisionFallbackNeed::None,
@@ -366,6 +413,7 @@ pub fn parse_html_or_mhtml(bytes: &[u8], format_label: &str) -> Result<DocIr> {
     ir.blocks = blocks;
     ir.media = media;
     ir.plain_text = plain_lines.join("\n");
+    ir.hidden_run_count = hidden_runs;
     Ok(ir.finalize())
 }
 
@@ -389,5 +437,16 @@ mod tests {
         assert!(ir.plain_text.contains("CO_2"));
         assert!(ir.plain_text.contains("10^3"));
         assert!(ir.track_changes.contains(&TrackChange::Struck("old 18,000".into())));
+    }
+
+    #[test]
+    fn html_drops_display_none_and_zero_font_and_counts_hidden_runs() {
+        let html = br#"<!DOCTYPE html><html><body>
+            <p>Normal visible text 1234567890123456 <span style="display: none">HIDDEN_CSS_TOKEN</span> <span style="font-size: 0pt">ZERO_FONT_TOKEN</span></p>
+        </body></html>"#;
+        let ir = parse_html_or_mhtml(html, "html").unwrap();
+        assert_eq!(ir.hidden_run_count, 2);
+        assert!(!ir.plain_text.contains("HIDDEN_CSS_TOKEN"));
+        assert!(!ir.plain_text.contains("ZERO_FONT_TOKEN"));
     }
 }

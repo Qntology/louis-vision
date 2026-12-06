@@ -16,6 +16,11 @@ use lv_doc::docs::sheet_pdf::detect_xlsx_very_hidden_sheets;
 use lv_doc::docs::parse_docs_bytes;
 use lv_doc::writer::guard::N2sfGrade;
 use lv_router::vault::DeviceRole;
+use premium_discount_distill::mrl::EmbedModelFamily;
+use premium_discount_distill::mrl_bank::Mrl256Bank;
+use premium_discount_nms::abc_index::AbcSparseIndex;
+use premium_discount_relay::{condition_qualifiers, Sentence, Token};
+use premium_discount_sds::knots::calibrate_knots;
 use serde::{Deserialize, Serialize};
 
 use super::domains::contains_forbidden_raw_gov_id_digits;
@@ -392,6 +397,13 @@ pub struct InMemoryHybridIndex {
     topic_vocab: BTreeSet<String>,
     link_index: HashMap<String, Vec<usize>>,
     doc_id_pos: HashMap<String, usize>,
+    abc_index: AbcSparseIndex,
+    term_to_id: HashMap<String, u32>,
+    mrl_bank: Option<Mrl256Bank>,
+    meta_mrl_bank: Option<Mrl256Bank>,
+    meta_vecs: Vec<Vec<f32>>,
+    link_key_degree: HashMap<String, usize>,
+    doc_qualifiers: Vec<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -421,6 +433,135 @@ fn grade_rank(g: N2sfGrade) -> u8 {
         N2sfGrade::Sensitive => 1,
         N2sfGrade::Classified => 2,
     }
+}
+
+/// Strips raw cryptographic digests (32+ contiguous hex chars, optional `sha256:`/`blake3:` prefix)
+/// before dense embedding so random hex entropy never pollutes semantic vectors.
+pub fn strip_phase_a_hashes(text: &str) -> String {
+    text.split_whitespace()
+        .filter(|tok| {
+            let clean = tok
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '-')
+                .strip_prefix("sha256:")
+                .or_else(|| {
+                    tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '-')
+                        .strip_prefix("blake3:")
+                })
+                .unwrap_or_else(|| {
+                    tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                });
+            !(clean.len() >= 32 && clean.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn bounded_levenshtein_le(a: &[u8], b: &[u8], max_dist: usize) -> Option<usize> {
+    let n = a.len();
+    let m = b.len();
+    if n.abs_diff(m) > max_dist {
+        return None;
+    }
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut curr = vec![0usize; m + 1];
+    for (i, &ac) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &bc) in b.iter().enumerate() {
+            let cost = usize::from(!ac.eq_ignore_ascii_case(&bc));
+            let v = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            curr[j + 1] = v;
+            row_min = row_min.min(v);
+        }
+        if row_min > max_dist {
+            return None;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    (prev[m] <= max_dist).then_some(prev[m])
+}
+
+fn to_relay_sentence(text: &str) -> Sentence {
+    Sentence {
+        text: text.to_string(),
+        tokens: text
+            .split_whitespace()
+            .map(|tok| Token {
+                text: tok.to_string(),
+                lemma: tok.to_ascii_lowercase(),
+                upos: if tok.chars().any(|c| c.is_ascii_digit()) {
+                    "NUM".into()
+                } else {
+                    "NOUN".into()
+                },
+                deprel: String::new(),
+                head: 0,
+            })
+            .collect(),
+    }
+}
+
+fn build_mrl_bank_for_vecs(vecs: &[&[f32]]) -> Option<Mrl256Bank> {
+    let first_dim = vecs.first()?.len();
+    let family = if first_dim == 384 {
+        EmbedModelFamily::Fixed384NonMrl
+    } else if first_dim >= MRL_256_DIM {
+        EmbedModelFamily::MrlNative768
+    } else {
+        return None;
+    };
+    if vecs.iter().any(|v| v.len() != first_dim) {
+        return None;
+    }
+    let mut bank = Mrl256Bank::new(family, first_dim).ok()?;
+    for &v in vecs {
+        bank.push_vector(v).ok()?;
+    }
+    let n = vecs.len();
+    if n <= 64 {
+        bank.build_csls_cache(n.saturating_sub(1).min(10));
+    } else {
+        // Fast symmetric upper-triangular Q8 prefix r_T cache for debug/E2E throughput.
+        let k = 10.min(n - 1);
+        let sdim = bank.scan_dim;
+        let mut top_lists: Vec<Vec<f32>> = vec![Vec::with_capacity(k + 1); n];
+        let push_top = |slot: &mut Vec<f32>, val: f32| {
+            if slot.len() < k {
+                slot.push(val);
+            } else if let Some((min_i, &min_v)) = slot
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+            {
+                if val > min_v {
+                    slot[min_i] = val;
+                }
+            }
+        };
+        for i in 0..n {
+            let ai = &bank.q8_data[i * sdim..(i + 1) * sdim];
+            let si = bank.scales[i];
+            for j in (i + 1)..n {
+                let bj = &bank.q8_data[j * sdim..(j + 1) * sdim];
+                let mut dot = 0i32;
+                for d in 0..sdim {
+                    dot += (ai[d] as i32) * (bj[d] as i32);
+                }
+                let cos = (dot as f32) * si * bank.scales[j];
+                if cos.is_finite() {
+                    push_top(&mut top_lists[i], cos);
+                    push_top(&mut top_lists[j], cos);
+                }
+            }
+        }
+        for (i, list) in top_lists.iter().enumerate() {
+            if !list.is_empty() {
+                let sum: f32 = list.iter().sum();
+                bank.csls_rt[i] = sum / (list.len() as f32);
+            }
+        }
+    }
+    Some(bank)
 }
 
 fn is_generic_stop_token(tok: &str) -> bool {
@@ -873,6 +1014,7 @@ pub fn index_world_seed2(
 ) -> Result<InMemoryHybridIndex> {
     let mut index = InMemoryHybridIndex::new_empty();
     let mut batch = Vec::with_capacity(world.docs.len());
+    let mut meta_vecs = Vec::with_capacity(world.docs.len());
     for doc in &world.docs {
         // Notice: seed2 indexes ONLY legitimate structured fields (never covert_canary_token)
         let req_str = doc
@@ -898,7 +1040,13 @@ pub fn index_world_seed2(
             clauses_str,
             doc.body_lines.join(" ")
         );
-        let dense_vec = embedder.embed_document(Some(&doc.title), &full_text)?;
+        let cleaned_for_embed = strip_phase_a_hashes(&full_text);
+        let dense_vec = embedder.embed_document(Some(&doc.title), &cleaned_for_embed)?;
+        let meta_summary = strip_phase_a_hashes(&format!(
+            "{} {} {} {} {}",
+            doc.title, doc.form_code, doc.primary_id, doc.counterparty, doc.subject_item
+        ));
+        meta_vecs.push(embedder.embed_document(Some(&doc.title), &meta_summary)?);
         let tokens = tokenize_for_search(&format!("{} {full_text}", doc.title));
         batch.push(IndexedDoc {
             doc_id: doc.doc_id.clone(),
@@ -943,7 +1091,7 @@ pub fn index_world_seed2(
             link_keys_low: Vec::new(),
         });
     }
-    index.upsert_batch(batch)?;
+    index.upsert_batch_with_meta(batch, meta_vecs)?;
     Ok(index)
 }
 
@@ -954,6 +1102,7 @@ pub fn index_world_e2e(
     let mut index = InMemoryHybridIndex::new_empty();
     let mut stats = E2eIngestStats::default();
     let mut batch = Vec::with_capacity(world.docs.len());
+    let mut meta_vecs = Vec::with_capacity(world.docs.len());
 
     for doc in &world.docs {
         let bytes = world
@@ -1073,7 +1222,13 @@ pub fn index_world_e2e(
             .unwrap_or("")
             .to_string();
 
-        let dense_vec = embedder.embed_document(Some(&extracted_title), &visible_text)?;
+        let cleaned_for_embed = strip_phase_a_hashes(&visible_text);
+        let dense_vec = embedder.embed_document(Some(&extracted_title), &cleaned_for_embed)?;
+        let meta_summary = strip_phase_a_hashes(&format!(
+            "{} {} {} {} {}",
+            extracted_title, doc.form_code, extracted_primary_id, extracted_counterparty, extracted_subject_item
+        ));
+        meta_vecs.push(embedder.embed_document(Some(&extracted_title), &meta_summary)?);
         let tokens = tokenize_for_search(&visible_text);
 
         batch.push(IndexedDoc {
@@ -1120,7 +1275,7 @@ pub fn index_world_e2e(
         });
         stats.total_docs_ingested += 1;
     }
-    index.upsert_batch(batch)?;
+    index.upsert_batch_with_meta(batch, meta_vecs)?;
 
     Ok((index, stats))
 }
@@ -1506,33 +1661,126 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             let set: BTreeSet<&str> = q_toks.iter().map(String::as_str).collect();
             set.into_iter().collect()
         };
+        let q_tok_set: BTreeSet<&str> = uniq_q_toks.iter().copied().collect();
+        let q_text_low = req.query_text.to_ascii_lowercase();
+        let q_quals = condition_qualifiers(&to_relay_sentence(&req.query_text)).0;
 
-        let total_docs = self.docs.len().max(1) as f64;
-        let avg_dl = self.avg_doc_len.max(1.0);
-        let k1 = 1.2f64;
-        let b = 0.75f64;
+        // 3b. 64-doc u64 allow bitmask for AbcSparseIndex + Mrl256Bank
+        let mask_words = (self.docs.len() + 63) / 64;
+        let mut u64_allow_mask = vec![0u64; mask_words];
+        for &idx in &filtered_indices {
+            u64_allow_mask[idx >> 6] |= 1u64 << (idx & 63);
+        }
+        let search_cap = filtered_indices.len().max(req.top_k * 8).max(1);
+
+        let q_abc_terms: Vec<(u32, f32)> = uniq_q_toks
+            .iter()
+            .filter_map(|&qt| {
+                self.term_to_id.get(qt).map(|&tid| {
+                    let w = if self.topic_vocab.contains(qt) { 0.15 } else { 2.5 };
+                    (tid, w)
+                })
+            })
+            .collect();
+        let sparse_scores: HashMap<usize, f64> = if q_abc_terms.is_empty() || self.abc_index.doc_count() == 0 {
+            HashMap::new()
+        } else {
+            self.abc_index
+                .search_exact(&q_abc_terms, search_cap, Some(&u64_allow_mask))
+                .into_iter()
+                .map(|(doc_id, sc)| (doc_id as usize, sc as f64))
+                .collect()
+        };
+
+        let dense_csls_scores: HashMap<usize, f64> = match self.mrl_bank {
+            Some(ref bank) if bank.full_dim == q_vec.len() => bank
+                .search_top_k(&q_vec, search_cap, 128, true, Some(&u64_allow_mask))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(doc_id, sc)| (doc_id, sc as f64))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let meta_csls_scores: HashMap<usize, f64> = match self.meta_mrl_bank {
+            Some(ref bank) if bank.full_dim == q_vec.len() => bank
+                .search_top_k(&q_vec, search_cap, 128, true, Some(&u64_allow_mask))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(doc_id, sc)| (doc_id, sc as f64))
+                .collect(),
+            _ => HashMap::new(),
+        };
+
+        // 3c. Bounded edit-distance <= 2 unique Tier-0 ID match across eligible docs
+        // (disabled whenever any eligible doc already matches an exact ID token)
+        let q_id_toks_norm: Vec<(String, String)> = q_id_toks
+            .iter()
+            .map(|t| (t.to_ascii_lowercase(), normalize_trade_identifier(t).to_ascii_lowercase()))
+            .collect();
+        let mut has_any_exact_id_match = false;
+        let mut fuzzy_matches = BTreeSet::new();
+        for &doc_idx in &filtered_indices {
+            let doc = &self.docs[doc_idx];
+            let exact = q_toks_norm.iter().any(|(qt_low, qt_norm)| {
+                doc.primary_id_low == *qt_low
+                    || doc.checksum_low == *qt_low
+                    || doc.norm_checksum_low == *qt_norm
+                    || doc.link_keys_low.iter().any(|lk| lk == qt_low)
+            });
+            if exact {
+                has_any_exact_id_match = true;
+                continue;
+            }
+            for (ql, qn) in &q_id_toks_norm {
+                if ql.len() < 8 {
+                    continue;
+                }
+                let hit = (!doc.primary_id_low.is_empty()
+                    && bounded_levenshtein_le(ql.as_bytes(), doc.primary_id_low.as_bytes(), 2).is_some())
+                    || (!doc.checksum_low.is_empty()
+                        && bounded_levenshtein_le(ql.as_bytes(), doc.checksum_low.as_bytes(), 2).is_some())
+                    || (!doc.norm_checksum_low.is_empty()
+                        && qn.len() >= 8
+                        && bounded_levenshtein_le(qn.as_bytes(), doc.norm_checksum_low.as_bytes(), 2).is_some());
+                if hit {
+                    fuzzy_matches.insert(doc_idx);
+                    break;
+                }
+            }
+        }
+        let unique_fuzzy_pin_idx: Option<usize> = if !has_any_exact_id_match && fuzzy_matches.len() == 1 {
+            fuzzy_matches.into_iter().next()
+        } else {
+            None
+        };
+
+        const SPARSE_KNOTS: [(f32, f32); 6] = [
+            (0.0, 0.0),
+            (2.0, 0.20),
+            (6.0, 0.45),
+            (14.0, 0.72),
+            (30.0, 0.90),
+            (80.0, 1.0),
+        ];
+        const DENSE_KNOTS: [(f32, f32); 6] = [
+            (0.0, 0.0),
+            (0.20, 0.20),
+            (0.40, 0.45),
+            (0.65, 0.72),
+            (1.0, 0.90),
+            (2.0, 1.0),
+        ];
 
         let mut scored: Vec<(usize, f64, bool)> = Vec::new();
         for doc_idx in filtered_indices {
             let doc = &self.docs[doc_idx];
-            let mut bm25 = 0.0f64;
             let mut lex_hits = 0usize;
-            let dl = doc.tokens.len().max(1) as f64;
             for &qt in &uniq_q_toks {
-                let tf = *doc.term_freqs.get(qt).unwrap_or(&0) as f64;
-                if tf > 0.0 {
+                if doc.term_freqs.get(qt).copied().unwrap_or(0) > 0 {
                     lex_hits += 1;
-                    let df = *self.doc_freq.get(qt).unwrap_or(&1) as f64;
-                    let idf = ((total_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.1);
-                    let denom = tf + k1 * (1.0 - b + b * (dl / avg_dl));
-                    let term_weight = if self.topic_vocab.contains(qt) {
-                        0.15
-                    } else {
-                        2.5
-                    };
-                    bm25 += term_weight * idf * ((tf * (k1 + 1.0)) / denom);
                 }
             }
+            let bm25 = sparse_scores.get(&doc_idx).copied().unwrap_or(0.0);
 
             let primary_match = q_toks_norm
                 .iter()
@@ -1545,24 +1793,34 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             let link_match = q_toks_norm
                 .iter()
                 .any(|(qt_low, _)| doc.link_keys_low.iter().any(|lk| lk == qt_low));
+            let fuzzy_pin = unique_fuzzy_pin_idx == Some(doc_idx);
             let exact_id_hit = primary_match || checksum_match || link_match;
 
-            if !q_id_toks.is_empty() && !exact_id_hit && lex_hits == 0 {
+            if !q_id_toks.is_empty() && !exact_id_hit && !fuzzy_pin && lex_hits == 0 {
                 continue;
             }
-            if lex_hits == 0 && !exact_id_hit && use_mrl_screen && !doc.mrl_256_vec.is_empty() {
+            if lex_hits == 0 && !exact_id_hit && !fuzzy_pin && use_mrl_screen && !doc.mrl_256_vec.is_empty() {
                 if dot_unit_fast(&q_mrl_256, &doc.mrl_256_vec) < 0.22 {
                     continue;
                 }
             }
 
-            let dense_sim = fast_cosine_unit(&q_vec, q_is_unit, doc).max(0.0) as f64;
-            if lex_hits == 0 && !exact_id_hit && dense_sim < 0.28 {
+            let body_cos = fast_cosine_unit(&q_vec, q_is_unit, doc).max(0.0) as f64;
+            let body_dense = dense_csls_scores.get(&doc_idx).copied().unwrap_or(body_cos).max(0.0);
+            let dense_sim = if let Some(&meta_sc) = meta_csls_scores.get(&doc_idx) {
+                0.75 * body_dense + 0.25 * meta_sc.max(0.0)
+            } else {
+                body_dense
+            };
+            if lex_hits == 0 && !exact_id_hit && !fuzzy_pin && body_cos < 0.28 {
                 continue;
             }
 
-            let dense_weight = if lex_hits > 0 { 3.5 } else { 8.0 };
-            let mut total = bm25 + dense_sim * dense_weight;
+            let cal_sparse = calibrate_knots(bm25 as f32, &SPARSE_KNOTS) as f64;
+            let cal_dense = calibrate_knots(dense_sim as f32, &DENSE_KNOTS) as f64;
+            let alpha = if lex_hits > 0 { 0.62 } else { 0.08 };
+            let mut total = (alpha * cal_sparse + (1.0 - alpha) * cal_dense) * 20.0;
+
             if primary_match {
                 total += 200.0;
             }
@@ -1572,12 +1830,33 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             if link_match {
                 total += 70.0;
             }
+            if fuzzy_pin {
+                total += 45.0;
+            }
+            // AdaptiveScopeBoost when query explicitly names the doc's form_code or domain_id.
+            let form_low = doc.form_code.to_ascii_lowercase();
+            let domain_low = doc.domain_id.to_ascii_lowercase();
+            let scope_match = (!form_low.is_empty()
+                && (q_tok_set.contains(form_low.as_str())
+                    || (form_low.len() >= 3 && q_text_low.contains(&form_low))))
+                || (!domain_low.is_empty() && q_text_low.contains(&domain_low));
+            if scope_match {
+                total += 1.5;
+            }
+            // ConditionDisjointGuard: demote conditional scope mismatches for non-pinned hits in O(1).
+            if !exact_id_hit && !fuzzy_pin && !q_quals.is_empty() {
+                if let Some(dquals) = self.doc_qualifiers.get(doc_idx) {
+                    if !dquals.is_empty() && *dquals != q_quals {
+                        total -= 6.0;
+                    }
+                }
+            }
             if !doc.is_covert_role && doc.sanitized_covert_count == 0 {
                 total += 0.8;
             } else {
                 total -= 2.5;
             }
-            scored.push((doc_idx, total, exact_id_hit));
+            scored.push((doc_idx, total, exact_id_hit || fuzzy_pin));
         }
 
         scored.sort_by(|a, b| {
@@ -1588,8 +1867,13 @@ impl SearchIndexBackend for InMemoryHybridIndex {
         let mut results: Vec<SearchHit> = Vec::new();
         let mut seen_ids = BTreeSet::new();
 
-        // 4. Multi-hop entity relay over O(degree) `link_index` on authorized non-superseded docs (1..2 hops)
+        // 4. Multi-hop entity relay over ÷ deg_E normalized `link_index` + ConditionDisjointGuard (1..2 hops)
         if req.require_relay_hops > 0 && !scored.is_empty() {
+            let exact_id_set: BTreeSet<usize> = scored
+                .iter()
+                .filter(|&&(_, _, exact)| exact)
+                .map(|&(idx, _, _)| idx)
+                .collect();
             let top_sc = scored[0].1;
             let mut relay_frontier: Vec<usize> = scored
                 .iter()
@@ -1621,8 +1905,10 @@ impl SearchIndexBackend for InMemoryHybridIndex {
             for hop in 1..=req.require_relay_hops {
                 let mut next_frontier = Vec::new();
                 let mut candidate_indices = BTreeSet::new();
+                let mut frontier_keys: BTreeSet<&str> = BTreeSet::new();
                 for &cur_idx in &relay_frontier {
                     for lk in &self.docs[cur_idx].link_keys {
+                        frontier_keys.insert(lk.as_str());
                         if let Some(neighbors) = self.link_index.get(lk) {
                             for &cand_idx in neighbors {
                                 if auth_mask[cand_idx]
@@ -1635,12 +1921,31 @@ impl SearchIndexBackend for InMemoryHybridIndex {
                         }
                     }
                 }
-                let mut hop_candidates: Vec<(usize, usize)> = candidate_indices
+                let mut hop_candidates: Vec<(usize, f64)> = candidate_indices
                     .into_iter()
-                    .map(|idx| (idx, self.docs[idx].link_keys.len()))
+                    .map(|idx| {
+                        let cand = &self.docs[idx];
+                        let mut hub_w: f64 = cand
+                            .link_keys
+                            .iter()
+                            .filter(|lk| frontier_keys.contains(lk.as_str()))
+                            .map(|lk| {
+                                let deg = *self.link_key_degree.get(lk.as_str()).unwrap_or(&1).max(&1) as f64;
+                                1.0 / deg
+                            })
+                            .sum();
+                        if !q_quals.is_empty() && !exact_id_set.contains(&idx) {
+                            if let Some(dquals) = self.doc_qualifiers.get(idx) {
+                                if !dquals.is_empty() && *dquals != q_quals {
+                                    hub_w *= 0.05;
+                                }
+                            }
+                        }
+                        (idx, hub_w)
+                    })
                     .collect();
                 hop_candidates.sort_by(|a, b| {
-                    b.1.cmp(&a.1)
+                    b.1.total_cmp(&a.1)
                         .then_with(|| self.docs[a.0].doc_id.cmp(&self.docs[b.0].doc_id))
                 });
                 let base_score = results
@@ -1726,7 +2031,33 @@ impl InMemoryHybridIndex {
             topic_vocab: build_topic_vocab_set(),
             link_index: HashMap::new(),
             doc_id_pos: HashMap::new(),
+            abc_index: AbcSparseIndex::new(),
+            term_to_id: HashMap::new(),
+            mrl_bank: None,
+            meta_mrl_bank: None,
+            meta_vecs: Vec::new(),
+            link_key_degree: HashMap::new(),
+            doc_qualifiers: Vec::new(),
         }
+    }
+
+    pub fn set_meta_vecs(&mut self, meta_vecs: Vec<Vec<f32>>) {
+        self.meta_vecs = meta_vecs;
+        self.rebuild_stats();
+    }
+
+    pub fn upsert_batch_with_meta(&mut self, docs: Vec<IndexedDoc>, meta_vecs: Vec<Vec<f32>>) -> Result<()> {
+        for mut doc in docs {
+            doc.prepare_caches();
+            if let Some(pos) = self.docs.iter().position(|d| d.doc_id == doc.doc_id) {
+                self.docs[pos] = doc;
+            } else {
+                self.docs.push(doc);
+            }
+        }
+        self.meta_vecs = meta_vecs;
+        self.rebuild_stats();
+        Ok(())
     }
 
     pub fn docs(&self) -> &[IndexedDoc] {
@@ -1750,17 +2081,52 @@ impl InMemoryHybridIndex {
         self.doc_freq.clear();
         self.link_index.clear();
         self.doc_id_pos.clear();
+        self.term_to_id.clear();
+        self.link_key_degree.clear();
+        self.doc_qualifiers.clear();
+        self.doc_qualifiers.reserve(self.docs.len());
+        self.abc_index = AbcSparseIndex::new();
+        let mut next_tid = 1u32;
         let mut total_len = 0usize;
         for (doc_idx, d) in self.docs.iter().enumerate() {
             total_len += d.tokens.len();
             self.doc_id_pos.insert(d.doc_id.clone(), doc_idx);
-            for t in d.term_freqs.keys() {
+            let head = format!(
+                "{} {} {}",
+                d.title,
+                d.revision_note,
+                d.text.chars().take(512).collect::<String>()
+            );
+            self.doc_qualifiers
+                .push(condition_qualifiers(&to_relay_sentence(&head)).0);
+            let mut doc_tfs = Vec::with_capacity(d.term_freqs.len());
+            for (t, &tf) in &d.term_freqs {
                 *self.doc_freq.entry(t.clone()).or_insert(0) += 1;
+                let tid = *self.term_to_id.entry(t.clone()).or_insert_with(|| {
+                    let id = next_tid;
+                    next_tid = next_tid.wrapping_add(1);
+                    id
+                });
+                doc_tfs.push((tid, tf as u32));
             }
+            self.abc_index
+                .add_document(doc_idx as u32, &doc_tfs, d.tokens.len().max(1) as u32);
             for lk in &d.link_keys {
                 self.link_index.entry(lk.clone()).or_default().push(doc_idx);
             }
         }
+        self.abc_index.finalize();
+        for (lk, docs) in &self.link_index {
+            self.link_key_degree.insert(lk.clone(), docs.len());
+        }
+        let body_refs: Vec<&[f32]> = self.docs.iter().map(|d| d.dense_vec.as_slice()).collect();
+        self.mrl_bank = build_mrl_bank_for_vecs(&body_refs);
+        self.meta_mrl_bank = if self.meta_vecs.len() == self.docs.len() && !self.docs.is_empty() {
+            let meta_refs: Vec<&[f32]> = self.meta_vecs.iter().map(Vec::as_slice).collect();
+            build_mrl_bank_for_vecs(&meta_refs)
+        } else {
+            None
+        };
         self.avg_doc_len = if self.docs.is_empty() {
             1.0
         } else {
@@ -1914,5 +2280,123 @@ mod tests {
             elapsed_768, elapsed_256
         );
         assert!(elapsed_256 <= elapsed_768);
+    }
+
+    #[test]
+    fn strip_hashes_unique_fuzzy_pin_hub_degree_and_condition_disjoint_guard() {
+        let cleaned = strip_phase_a_hashes(
+            "BL-2026-08814 sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 노트북 검수",
+        );
+        assert!(cleaned.contains("BL-2026-08814"));
+        assert!(!cleaned.contains("0123456789abcdef0123456789abcdef"));
+
+        let embedder = TestDetEmbedder(GemmaEmbedder::deterministic_for_tests(20260501));
+        let mut idx = InMemoryHybridIndex::new_empty();
+        let make_doc = |id: &str, pid: &str, links: &[&str], text: &str| IndexedDoc {
+            doc_id: id.into(),
+            domain_id: "DOM-08".into(),
+            pack_id: "trade".into(),
+            form_code: "CI".into(),
+            doc_lang: "ko".into(),
+            vault_id: "V1".into(),
+            n2sf_grade: N2sfGrade::Open,
+            revision: 1,
+            entity_group_key: String::new(),
+            supersedes: None,
+            superseded_by: None,
+            title: id.into(),
+            text: text.into(),
+            primary_id: pid.into(),
+            checksum_code: String::new(),
+            link_keys: links.iter().map(|s| s.to_string()).collect(),
+            counterparty: String::new(),
+            subject_item: String::new(),
+            governing_statute: String::new(),
+            clause_excerpts: Vec::new(),
+            revision_note: String::new(),
+            line_item_count: 1,
+            line_item_sum_krw: 1000,
+            media_count: 0,
+            amount_krw: 1000,
+            doc_date: "2026-05-01".into(),
+            status: "OK".into(),
+            is_covert_role: false,
+            audio_spans_ms: Vec::new(),
+            dense_vec: embedder.embed_document(None, text).unwrap(),
+            sanitized_covert_count: 0,
+            tokens: tokenize_for_search(text),
+            term_freqs: HashMap::new(),
+            sparse_vec: Vec::new(),
+            mrl_256_vec: Vec::new(),
+            dense_is_unit: false,
+            primary_id_low: String::new(),
+            checksum_low: String::new(),
+            norm_checksum_low: String::new(),
+            link_keys_low: Vec::new(),
+        };
+
+        let docs = vec![
+            make_doc("ANCHOR", "BL-2026-99114", &["HUB-SITE-1", "SPEC-KEY-1"], "1페이즈 수입 검수 보고서 BL-2026-99114"),
+            make_doc("HUB-NEIGHBOR", "NB-001", &["HUB-SITE-1", "EXTRA-1", "EXTRA-2"], "1페이즈 일반 현장 점검 NB-001"),
+            make_doc("HUB-EXTRA-A", "NB-002", &["HUB-SITE-1"], "현장 일반 참고"),
+            make_doc("HUB-EXTRA-B", "NB-003", &["HUB-SITE-1"], "현장 일반 참고"),
+            make_doc("SPECIFIC-NEIGHBOR", "NB-004", &["SPEC-KEY-1"], "1페이즈 정밀 검수 판정 NB-004"),
+            make_doc("DISJOINT-NEIGHBOR", "NB-005", &["SPEC-KEY-1"], "2페이즈 정밀 검수 판정 NB-005"),
+        ];
+        idx.upsert_batch(docs).unwrap();
+        assert!(idx.mrl_bank.is_some());
+        assert_eq!(idx.abc_index.doc_count(), 6);
+
+        // Unique 1-char typo in BL-2026-99114 -> BL-2026-99115 must pin ANCHOR via bounded Levenshtein.
+        let fuzzy_resp = idx
+            .search(
+                &SearchRequest {
+                    query_text: "BL-2026-99115".into(),
+                    caller_role: DeviceRole::PersonalPhone,
+                    caller_vault_id: "V1".into(),
+                    caller_max_grade: N2sfGrade::Open,
+                    scope_forms: Vec::new(),
+                    min_amount_krw: None,
+                    status_filter: None,
+                    require_relay_hops: 0,
+                    include_superseded: false,
+                    sql_probe: None,
+                    top_k: 3,
+                },
+                &embedder,
+            )
+            .unwrap();
+        assert_eq!(fuzzy_resp.hits.first().map(|h| h.doc_id.as_str()), Some("ANCHOR"));
+
+        // 1-hop relay under query for 1페이즈 BL-2026-99114 must rank SPECIFIC-NEIGHBOR before both
+        // broad HUB-NEIGHBOR (higher deg_E) and DISJOINT-NEIGHBOR (2페이즈).
+        let relay_resp = idx
+            .search(
+                &SearchRequest {
+                    query_text: "1페이즈 BL-2026-99114 검수".into(),
+                    caller_role: DeviceRole::PersonalPhone,
+                    caller_vault_id: "V1".into(),
+                    caller_max_grade: N2sfGrade::Open,
+                    scope_forms: Vec::new(),
+                    min_amount_krw: None,
+                    status_filter: None,
+                    require_relay_hops: 1,
+                    include_superseded: false,
+                    sql_probe: None,
+                    top_k: 6,
+                },
+                &embedder,
+            )
+            .unwrap();
+        let hop1: Vec<&str> = relay_resp
+            .hits
+            .iter()
+            .filter(|h| h.relay_hop == 1)
+            .map(|h| h.doc_id.as_str())
+            .collect();
+        assert_eq!(hop1.first().copied(), Some("SPECIFIC-NEIGHBOR"));
+        let hub_pos = hop1.iter().position(|&id| id == "HUB-NEIGHBOR").unwrap();
+        let disjoint_pos = hop1.iter().position(|&id| id == "DISJOINT-NEIGHBOR").unwrap();
+        assert!(hub_pos < disjoint_pos, "ConditionDisjointGuard must demote 2페이즈 neighbor: {hop1:?}");
     }
 }

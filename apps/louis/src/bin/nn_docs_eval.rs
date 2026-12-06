@@ -405,7 +405,7 @@ fn run_search(args: &Args) -> Result<()> {
             scope_forms: Vec::new(),
             min_amount_krw: None,
             status_filter: None,
-            require_relay_hops: 0,
+            require_relay_hops: if relation { 2 } else { 0 },
             include_superseded: true,
             sql_probe: None,
             top_k: TOP_K,
