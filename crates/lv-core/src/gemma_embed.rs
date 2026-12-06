@@ -1669,6 +1669,102 @@ impl GemmaEmbedder {
         }
     }
 
+    /// Drops `Slot T` (text backbone) while keeping `Slot V` (vision tower) and `Slot 0` (host mmap) intact.
+    pub fn unload_text_slot(&self) {
+        if let EmbedderBackend::Model {
+            slot_t,
+            device,
+            stats,
+            ..
+        } = &self.backend
+        {
+            if slot_t.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
+                stats.lock().unwrap_or_else(|p| p.into_inner()).evictions += 1;
+                trim_gpu_pool_scoped(device, PurgeScope::Phase);
+            }
+        }
+    }
+
+    pub fn has_vision_slot(&self) -> bool {
+        self.active_slots().1
+    }
+
+    pub fn has_text_slot(&self) -> bool {
+        self.active_slots().2
+    }
+
+    /// Loads or returns `Slot V` (`VisionTower`) without evicting or touching `Slot T`.
+    pub fn vision_tower_arc(&self) -> Result<Option<Arc<VisionTower>>> {
+        match &self.backend {
+            EmbedderBackend::Model {
+                slot_v,
+                weights,
+                vision_plan,
+                kernel,
+                device,
+                stats,
+                #[cfg(test)]
+                test_vision_layers,
+                ..
+            } => {
+                let mut guard = slot_v.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(v) = guard.as_ref() {
+                    return Ok(Some(Arc::clone(v)));
+                }
+                #[cfg(test)]
+                let tower = if let Some(layers) = test_vision_layers {
+                    Arc::new(VisionTower::synthetic_for_tests(*layers, device)?)
+                } else {
+                    Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?)
+                };
+                #[cfg(not(test))]
+                let tower = Arc::new(load_vision_tower(weights, device, vision_plan, *kernel)?);
+                stats.lock().unwrap_or_else(|p| p.into_inner()).vision_loads += 1;
+                *guard = Some(Arc::clone(&tower));
+                Ok(Some(tower))
+            }
+            EmbedderBackend::Deterministic768 { .. } => Ok(None),
+        }
+    }
+
+    /// Vision Fast-Path directly on `Slot V` without thrashing or reloading `Slot T`.
+    pub fn encode_vision_dense_fast(
+        &self,
+        image: &RgbImage,
+        max_patches: usize,
+        head: &GemmaDensePatchHead,
+        watch: Option<&EpochWatch<'_>>,
+    ) -> Result<GemmaDenseGrid> {
+        if let Some(tower) = self.vision_tower_arc()? {
+            return tower.encode_dense_grid(image, max_patches, head, watch);
+        }
+        let prep = crate::gemma_vision::preprocess_dense(image, max_patches)?;
+        let (ph, pw) = prep.grid;
+        let cells = ph * pw;
+        let seed = match &self.backend {
+            EmbedderBackend::Deterministic768 { seed } => *seed,
+            EmbedderBackend::Model { .. } => unreachable!(),
+        };
+        let mut h = vec![0.0f32; cells * OUTPUT_DIM];
+        for (pi, val) in h.iter_mut().enumerate() {
+            let mut z = seed ^ ((pi as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            z ^= z >> 30;
+            z = z.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z ^= z >> 27;
+            *val = (((z & 0xFFFF) as f32) / 32768.0 - 1.0) * 0.25;
+        }
+        let tap_t = Tensor::from_vec(h, (cells, OUTPUT_DIM), &Device::Cpu)?;
+        let out = head.forward_masked(&tap_t, prep.grid, &[])?;
+        Ok(GemmaDenseGrid {
+            grid: prep.grid,
+            open_cells: (0..cells).collect(),
+            patch_embeds: out.patch_embeds,
+            probe_weights: out.probe_weights,
+            pooled_768: out.pooled_768,
+            watchdog_triggered: out.watchdog_triggered,
+        })
+    }
+
     /// Returns `(audio_loaded, vision_loaded, text_loaded)` residency booleans.
     pub fn active_slots(&self) -> (bool, bool, bool) {
         match &self.backend {
@@ -3288,5 +3384,65 @@ mod tests {
         let a = vec![0.6f32, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0];
         let b = vec![0.6f32, -0.8, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert!((dot_unit_fast(&a, &b) - cosine(&a, &b)).abs() < 1e-6);
+
+        let head = GemmaDensePatchHead::synthetic_for_tests(
+            premium_discount_distill::heads::DensePatchHeadConfig::default(),
+            44,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let grid = det.encode_vision_dense_fast(&img, 12, &head, None).unwrap();
+        assert_eq!(grid.pooled_768.len(), OUTPUT_DIM);
+        assert!(!det.has_vision_slot());
+        assert!(!det.has_text_slot());
+    }
+
+    #[test]
+    fn unload_text_slot_keeps_vision_slot_and_fast_dense_works() {
+        let dir = std::env::temp_dir().join(format!("lv-gemma-unload-slot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = GemmaTextConfig {
+            hidden_size: 64,
+            intermediate_size: 128,
+            num_layers: 2,
+            num_heads: 2,
+            num_kv_heads: 1,
+            head_dim: 32,
+            global_head_dim: 64,
+            global_kv_heads: 1,
+            vocab_size: 128,
+            ple_dim: 64,
+            output_dim: OUTPUT_DIM,
+        };
+        write_synthetic_gemma_safetensors(&dir.join("model.safetensors"), &cfg);
+        let tok_json = "{\"version\":\"1.0\",\"truncation\":null,\"padding\":null,\"added_tokens\":[],\"normalizer\":null,\"pre_tokenizer\":{\"type\":\"Whitespace\"},\"post_processor\":null,\"decoder\":null,\"model\":{\"type\":\"WordLevel\",\"vocab\":{\"<unk>\":0,\"eos\":1,\"bos\":2,\"hello\":3},\"unk_token\":\"<unk>\"}}";
+        std::fs::write(dir.join("tokenizer.json"), tok_json).unwrap();
+        let opts = GemmaLoadOptions {
+            switching: SwitchingPolicy::StrictThreeWay,
+            ..Default::default()
+        };
+        let mut emb = GemmaEmbedder::load_with_config_on(&dir, cfg, opts, Device::Cpu).unwrap();
+        if let EmbedderBackend::Model { test_vision_layers, .. } = &mut emb.backend {
+            *test_vision_layers = Some(1);
+        }
+        assert!(emb.has_text_slot());
+        assert!(!emb.has_vision_slot());
+
+        let head = GemmaDensePatchHead::synthetic_for_tests(
+            premium_discount_distill::heads::DensePatchHeadConfig::default(),
+            45,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let img = RgbImage::new(64, 48, vec![90u8; 64 * 48 * 3]).unwrap();
+        let g = emb.encode_vision_dense_fast(&img, 12, &head, None).unwrap();
+        assert_eq!(g.pooled_768.len(), OUTPUT_DIM);
+        assert!(emb.has_vision_slot());
+
+        emb.unload_text_slot();
+        assert!(!emb.has_text_slot(), "Slot T should be unloaded");
+        assert!(emb.has_vision_slot(), "Slot V must stay resident");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

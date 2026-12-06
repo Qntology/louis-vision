@@ -5503,6 +5503,7 @@ dependencies = [
  "lv-core",
  "lv-kernels",
  "lv-sds",
+ "premium-discount-distill",
  "premium-discount-eval",
  "premium-discount-sds",
  "rayon",
@@ -6825,7 +6826,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "half",
  "rayon",
@@ -6834,7 +6835,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-distill"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6843,6 +6844,7 @@ dependencies = [
  "half",
  "premium-discount-cpu-kernels",
  "premium-discount-quant",
+ "premium-discount-sds",
  "serde",
  "serde_json",
  "zeroize",
@@ -6851,7 +6853,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "anyhow",
  "serde",
@@ -6861,7 +6863,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -6869,18 +6871,19 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "anyhow",
  "premium-discount-cpu-kernels",
  "premium-discount-sds",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "anyhow",
  "half",
@@ -6898,7 +6901,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "premium-discount-nms",
  "premium-discount-sds",
@@ -6908,7 +6911,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478#8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478"
+source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
 dependencies = [
  "anyhow",
  "serde",
@@ -7879,6 +7882,7 @@ dependencies = [
  "lv-sds",
  "lv-spatial",
  "premium-discount-cpu-kernels",
+ "premium-discount-distill",
  "premium-discount-eval",
  "premium-discount-quant",
  "premium-discount-sds",
@@ -9799,6 +9803,7 @@ dependencies = [
  "image",
  "lv-core",
  "lv-spatial",
+ "premium-discount-distill",
  "premium-discount-manifest",
  "reqwest 0.12.28",
  "sandbox-core",

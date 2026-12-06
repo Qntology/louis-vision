@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 use crate::sim::models_json;
-use crate::state::{bank_dir, model_dir, tips_dir, ttm_dir, ttm_download_dir, AppState};
+use crate::state::{bank_dir, dense_head_dir, gemma_dir, tips_dir, ttm_dir, ttm_download_dir, AppState};
 
 type App<'a> = State<'a, Arc<AppState>>;
 
@@ -33,24 +33,36 @@ pub struct ModelSpec {
     pub files: &'static [FileSpec],
 }
 
-pub const MODELS: [ModelSpec; 3] = [
+pub const MODELS: [ModelSpec; 4] = [
     ModelSpec {
-        id: "siglip2",
-        label: "SigLIP2 base (patch16, NaFlex)",
-        role_ko: "비전 인식 · 의미 위치 · 명령 임베딩",
-        repo: "google/siglip2-base-patch16-naflex",
-        revision: "b53b807d3a2d5e2b3911292f2d69e5341cdc064c",
+        id: "embeddinggemma2",
+        label: "EmbeddingGemma-2 (768d)",
+        role_ko: "멀티모달 비전 인코더 · 의미 위치 · 명령 임베딩",
+        repo: "google/embeddinggemma-2",
+        revision: "f9972ac22e696a105c482202646979e33e4b5a1e",
+        license: "Gemma",
+        files: &[
+            FileSpec { name: "config.json", bytes: 4_455, sha256: "b8f1e9931b57fbc054acdb445c41765d55b0074c58d145fa82839941ad1b5bb3" },
+            FileSpec { name: "tokenizer.json", bytes: 32_170_510, sha256: "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4" },
+            FileSpec { name: "model.safetensors", bytes: 1_488_915_288, sha256: "197a32965d4b1105faf060417baa899e193fb73cd401f42ec9295234d5553d79" },
+        ],
+    },
+    ModelSpec {
+        id: "gemma2_dense_head",
+        label: "GemmaDensePatchHead (VHA F32)",
+        role_ko: "조밀 패치 헤드 · Masked DWConv3x3 · 뱅크 중립 위치",
+        repo: "Qntology/embeddinggemma-2-distill-heads",
+        revision: "0549c8a3a0afea48bbccea8f25a434e674bd0132",
         license: "Apache-2.0",
         files: &[
-            FileSpec { name: "config.json", bytes: 329, sha256: "c0b8c2e7f0527b0bea1b1d9abe0381c0f294352df92439c54590b8420e539118" },
-            FileSpec { name: "tokenizer.json", bytes: 34_356_304, sha256: "58a1696e79c9d97937389ed116f552a15c84811d7b8023918b86f4bc5775b1b0" },
-            FileSpec { name: "model.safetensors", bytes: 1_500_985_224, sha256: "ac5f28bbdf92c0c1696ccbd3ce716426049cd67ad8045b66d0d938b0f9c8bbec" },
+            FileSpec { name: "config.json", bytes: 617, sha256: "81708095cf3efad8150c360f11d1f6f6cdc3779091bb48c7f13bc9da4673c3b7" },
+            FileSpec { name: "gemma_dense_patch_head.safetensors", bytes: 23_655_904, sha256: "0aca42d4652e566b115c0ce70b8ba4ace8f7819e1c7ea0063009d487e1a8f682" },
         ],
     },
     ModelSpec {
         id: "ttm",
         label: "Granite TTM-R3 (52-16)",
-        role_ko: "시계열 예측 (정밀도 게이트)",
+        role_ko: "시계열 관측 모니터 (observe-only)",
         repo: "ibm-granite/granite-timeseries-ttm-r3",
         revision: "7d99b7e35b3dc18f9db3b2b73cc9699dea6c9508",
         license: "Apache-2.0",
@@ -79,7 +91,8 @@ pub fn spec(id: &str) -> Option<&'static ModelSpec> {
 
 pub fn folder(id: &str) -> PathBuf {
     match id {
-        "siglip2" => model_dir().unwrap_or_default(),
+        "embeddinggemma2" => gemma_dir(),
+        "gemma2_dense_head" => dense_head_dir(),
         "ttm" => ttm_download_dir(),
         _ => tips_dir(),
     }
@@ -419,14 +432,14 @@ pub async fn models_delete(state: App<'_>, id: String) -> Result<Value, String> 
         shared.set_models_ready(false);
         shared.with_world(|rt| {
             match m.id {
-                "siglip2" => rt.use_oracle(),
+                "embeddinggemma2" | "gemma2_dense_head" | "siglip2" => rt.use_oracle(),
                 "ttm" => rt.attach_ttm(None),
                 "tips" => rt.use_depth_stand_in(),
                 _ => rt.use_region_tracker_clamped(),
             }
             Ok(())
         })?;
-        if m.id == "siglip2" {
+        if matches!(m.id, "embeddinggemma2" | "gemma2_dense_head" | "siglip2") {
             shared.drop_vision();
         }
         let dir = folder(m.id);
@@ -506,14 +519,21 @@ fn activate(state: &Arc<AppState>) -> Result<(), String> {
         f().map_err(|e| format!("{} 를 불러오지 못했습니다: {e:#}", spec(id).map_or(id, |m| m.label)))
     };
     let mut engine = None;
-    step("siglip2", &mut || {
-        engine = Some(state.vision_engine()?);
+    step("embeddinggemma2", &mut || {
+        engine = Some(state.gemma_engine()?);
         Ok(())
     })?;
     let engine = engine.expect("loaded above");
     let device = state.device().map_err(|e| format!("연산 장치를 열 수 없습니다: {e:#}"))?;
     let live = state.with_world(|rt| {
-        step("siglip2", &mut || rt.use_siglip(Arc::clone(&engine.model), Some(&bank_dir())))?;
+        step("gemma2_dense_head", &mut || {
+            rt.use_gemma2(
+                Arc::clone(&engine.embedder),
+                Arc::clone(&engine.head),
+                &engine.device_label,
+                Some(&bank_dir()),
+            )
+        })?;
         step("ttm", &mut || rt.load_ttm(&ttm_dir(), &device))?;
         // Two cameras: depth is SGBM on the stereo pair (CPU, no weights); TIPSv2 is not loaded at all.
         if stereo {
@@ -525,10 +545,16 @@ fn activate(state: &Arc<AppState>) -> Result<(), String> {
         let v = rt.api_models_status()?;
         let dev = |k: &str| v["devices"][k].as_str().unwrap_or("-").to_string();
         let depth = if stereo { "sgbm" } else { "tips" };
-        Ok([("siglip2", sandbox_runtime::ml_bridge::device_label(engine.model.device())), ("ttm", dev("ttm")), (depth, dev("depth")), ("track", dev("track"))]
-            .into_iter()
-            .map(|(k, d)| (k.to_string(), d))
-            .collect::<std::collections::BTreeMap<_, _>>())
+        Ok([
+            ("embeddinggemma2", engine.device_label.clone()),
+            ("gemma2_dense_head", engine.device_label.clone()),
+            ("ttm", dev("ttm")),
+            (depth, dev("depth")),
+            ("track", dev("track")),
+        ]
+        .into_iter()
+        .map(|(k, d)| (k.to_string(), d))
+        .collect::<std::collections::BTreeMap<_, _>>())
     })?;
     state.set_live_devices(live);
     state.set_models_ready(true);
@@ -549,9 +575,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_lists_three_pinned_models() {
-        assert_eq!(MODELS.len(), 3);
+    fn catalog_lists_four_pinned_models() {
+        assert_eq!(MODELS.len(), 4);
         assert!(!MODELS.iter().any(|m| m.id == "sam"));
+        assert!(MODELS.iter().any(|m| m.id == "embeddinggemma2"));
+        assert!(MODELS.iter().any(|m| m.id == "gemma2_dense_head"));
         for m in &MODELS {
             assert_eq!(m.revision.len(), 40, "{} must be pinned to a commit", m.id);
             for f in m.files {

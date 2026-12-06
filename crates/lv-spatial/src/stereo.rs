@@ -499,3 +499,107 @@ impl DepthModel for SgbmDepth {
         self.last.clone()
     }
 }
+
+/// Task-coupled stereo SGBM precision stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StereoTaskStage {
+    NavFastTick,
+    ApproachMid,
+    MetricGrasp,
+}
+
+impl SgbmCfg {
+    /// Returns task-coupled SGBM configuration tuned for the robot's current operating stage.
+    pub fn for_stage(stage: StereoTaskStage) -> Self {
+        match stage {
+            StereoTaskStage::NavFastTick => Self {
+                paths: 4,
+                per_l2: 4,
+                p2_edge: 8.0,
+                lr_max_diff: 1.0,
+                max_rel_sigma: 0.25,
+                subpixel: SubpixelFit::Equiangular,
+                ..Self::default()
+            },
+            StereoTaskStage::ApproachMid => Self {
+                paths: 8,
+                per_l2: 6,
+                p2_edge: 12.0,
+                lr_max_diff: 0.85,
+                max_rel_sigma: 0.20,
+                subpixel: SubpixelFit::Equiangular,
+                ..Self::default()
+            },
+            StereoTaskStage::MetricGrasp => Self {
+                paths: 8,
+                per_l2: 8,
+                p2_edge: 14.0,
+                lr_max_diff: 0.75,
+                max_rel_sigma: 0.15,
+                subpixel: SubpixelFit::Equiangular,
+                ..Self::default()
+            },
+        }
+    }
+}
+
+/// Direct uncompressed `Rgb` stereo SGBM wrapper with zero lossy WebP encoding.
+pub fn stereo_depth_rgb_direct(
+    left: &Rgb,
+    right: &Rgb,
+    rig: &StereoRig,
+    stage: StereoTaskStage,
+    pyramid: Option<&PyramidCfg>,
+) -> Result<StereoOut> {
+    let cfg = SgbmCfg::for_stage(stage);
+    sgbm(left, right, rig, &cfg, pyramid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_stage_sgbm_and_direct_rgb_depth_work() {
+        let nav = SgbmCfg::for_stage(StereoTaskStage::NavFastTick);
+        let mid = SgbmCfg::for_stage(StereoTaskStage::ApproachMid);
+        let grasp = SgbmCfg::for_stage(StereoTaskStage::MetricGrasp);
+        assert_eq!(nav.paths, 4);
+        assert_eq!(nav.per_l2, 4);
+        assert_eq!(mid.paths, 8);
+        assert_eq!(mid.per_l2, 6);
+        assert_eq!(grasp.paths, 8);
+        assert_eq!(grasp.per_l2, 8);
+        assert!(grasp.max_rel_sigma < nav.max_rel_sigma);
+
+        let w = 64u32;
+        let h = 48u32;
+        let mut px_l = vec![0u8; (w * h * 3) as usize];
+        let mut px_r = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (((x * 19 + y * 37) % 180) + 30) as u8;
+                let idx = ((y * w + x) * 3) as usize;
+                px_l[idx] = v;
+                px_l[idx + 1] = v;
+                px_l[idx + 2] = v;
+                let xr = x.saturating_sub(2);
+                let vr = (((xr * 19 + y * 37) % 180) + 30) as u8;
+                px_r[idx] = vr;
+                px_r[idx + 1] = vr;
+                px_r[idx + 2] = vr;
+            }
+        }
+        let rig = StereoRig { focal_px: 80.0, baseline_m: 0.12, subpixel_px: 0.1 };
+        let out = stereo_depth_rgb_direct(
+            &Rgb::new(w, h, px_l),
+            &Rgb::new(w, h, px_r),
+            &rig,
+            StereoTaskStage::MetricGrasp,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out.depth.kind, DepthKind::Metric);
+    }
+}

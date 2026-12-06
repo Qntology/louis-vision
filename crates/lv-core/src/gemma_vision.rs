@@ -34,6 +34,10 @@ pub const VIDEO_FPS: f64 = 1.0;
 pub const VIDEO_MAX_FRAMES: usize = 32;
 /// 소프트 토큰 차원 (embed_vision 출력, 텍스트 hidden size와 같다)
 pub const SOFT_TOKEN_DIM: usize = 512;
+/// Sim 모드 288×192 공배수 정규 격자 (16 및 48의 최소공배수, 12×18 = 216 조밀 패치)
+pub const SIM_DENSE_W: usize = 288;
+pub const SIM_DENSE_H: usize = 192;
+pub const SIM_DENSE_PATCHES: usize = (SIM_DENSE_W / PATCH_SIZE) * (SIM_DENSE_H / PATCH_SIZE);
 
 const HIDDEN: usize = 768;
 const HEADS: usize = 12;
@@ -322,6 +326,40 @@ pub fn preprocess_dense(image: &RgbImage, max_patches: usize) -> Result<Preproce
     })
 }
 
+/// Sim 모드 288×192 공배수 격자(`12×18 = 216` 패치) 전용 조밀 전처리.
+pub fn preprocess_dense_sim(image: &RgbImage) -> Result<Preprocessed> {
+    let owned;
+    let img = if (image.height, image.width) == (SIM_DENSE_H, SIM_DENSE_W) {
+        image
+    } else {
+        owned = resize_bicubic(image, SIM_DENSE_H, SIM_DENSE_W);
+        &owned
+    };
+    let (ph, pw) = (SIM_DENSE_H / PATCH_SIZE, SIM_DENSE_W / PATCH_SIZE);
+    let mut pixels = vec![0.0f32; ph * pw * PATCH_DIM];
+    premium_discount_cpu_kernels::patchify_norm_hwc_u8_f32(
+        &img.pixels,
+        SIM_DENSE_W,
+        SIM_DENSE_H,
+        PATCH_SIZE,
+        1,
+        [0.5; 3],
+        [0.5; 3],
+        &mut pixels,
+    );
+    let mut positions = Vec::with_capacity(ph * pw);
+    for py in 0..ph {
+        for px in 0..pw {
+            positions.push([px as u32, py as u32]);
+        }
+    }
+    Ok(Preprocessed {
+        pixels,
+        positions,
+        grid: (ph, pw),
+    })
+}
+
 /// 비디오에서 가져올 프레임 번호. 초당 1프레임을 목표로 하고 최대 32프레임까지 고르게 나눈다.
 /// 추정: transformers 5.17의 video processor에는 overflow 옵션이 없어서 규칙을 재구성했다.
 pub fn video_frame_indices(total_frames: usize, source_fps: f64) -> Vec<usize> {
@@ -548,6 +586,10 @@ impl VisionTower {
             embed_proj: linear(&vb.pp("embed_vision").pp("embedding_projection"), SOFT_TOKEN_DIM, HIDDEN)?,
             device: device.clone(),
         })
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 
     /// 테스트용 초경량 합성 `VisionTower` (`layers` 층, zero-checkpoint 단위 시험용).
@@ -787,6 +829,37 @@ impl VisionTower {
         watch: Option<&EpochWatch<'_>>,
     ) -> anyhow::Result<DenseSparsePass> {
         self.run_dense_sparse_internal(prep, Some(first), new_cells, watch)
+    }
+
+    /// 1차 `DenseSparsePass`와 확장 `ext`의 셀·탭·층별 `(K, V)` 캐시를 단일 패스로 병합한다.
+    pub fn merge_dense_sparse(
+        &self,
+        first: &DenseSparsePass,
+        ext: &DenseSparsePass,
+    ) -> anyhow::Result<DenseSparsePass> {
+        if first.grid != ext.grid {
+            anyhow::bail!("grid mismatch: {:?} vs {:?}", first.grid, ext.grid);
+        }
+        if first.kv.len() != ext.kv.len() {
+            anyhow::bail!("kv layer count mismatch: {} vs {}", first.kv.len(), ext.kv.len());
+        }
+        let mut cells = Vec::with_capacity(first.cells.len() + ext.cells.len());
+        cells.extend_from_slice(&first.cells);
+        cells.extend_from_slice(&ext.cells);
+        let h_tap = Tensor::cat(&[&first.h_tap, &ext.h_tap], 0)?;
+        let mut kv = Vec::with_capacity(first.kv.len());
+        for ((lk, lv), (rk, rv)) in first.kv.iter().zip(&ext.kv) {
+            kv.push((Tensor::cat(&[lk, rk], 0)?, Tensor::cat(&[lv, rv], 0)?));
+        }
+        let mut guard = PassGuard::new(cells.clone());
+        guard.mark_ready();
+        Ok(DenseSparsePass {
+            cells,
+            grid: first.grid,
+            h_tap,
+            kv,
+            guard,
+        })
     }
 
     fn run_dense_sparse_internal(
@@ -1646,6 +1719,38 @@ mod tests {
         grid.wipe();
         assert!(grid.pooled_768.iter().all(|&v| v == 0.0));
         assert!(grid.patch_embeds.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn sim_dense_alignment_and_merge_dense_sparse_preserve_continuity() {
+        let sim_img = formula(SIM_DENSE_W, SIM_DENSE_H);
+        let prep = preprocess_dense_sim(&sim_img).unwrap();
+        assert_eq!(prep.grid, (12, 18));
+        assert_eq!(prep.positions.len(), SIM_DENSE_PATCHES);
+        assert_eq!(SIM_DENSE_PATCHES, 216);
+
+        let tower = VisionTower::synthetic_for_tests(2, &Device::Cpu).unwrap();
+        let small = formula(64, 48);
+        let small_prep = preprocess_dense(&small, 12).unwrap();
+        let first = tower.forward_dense_sparse(&small_prep, &[0, 2, 4], None).unwrap();
+        let ext = tower.extend_dense_sparse(&small_prep, &first, &[1, 3], None).unwrap();
+        let merged = tower.merge_dense_sparse(&first, &ext).unwrap();
+        assert_eq!(merged.cells, vec![0, 2, 4, 1, 3]);
+        assert_eq!(merged.h_tap.dims(), &[5, HIDDEN]);
+        assert_eq!(merged.kv.len(), first.kv.len());
+        for (k, v) in &merged.kv {
+            assert_eq!(k.dim(0).unwrap(), 5);
+            assert_eq!(v.dim(0).unwrap(), 5);
+        }
+        let head = GemmaDensePatchHead::synthetic_for_tests(
+            premium_discount_distill::heads::DensePatchHeadConfig::default(),
+            43,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let grid = tower.encode_dense_grid_sparse(&merged, &head).unwrap();
+        assert_eq!(grid.open_cells, vec![0, 2, 4, 1, 3]);
+        assert_eq!(grid.patch_embeds.len(), 5 * 768);
     }
 }
 

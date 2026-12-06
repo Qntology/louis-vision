@@ -368,6 +368,190 @@ impl SemanticLocator for SiglipLocator {
     }
 }
 
+/// EmbeddingGemma-2 Slot-V + `GemmaDensePatchHead` semantic locator consuming uncompressed `Rgb` directly
+/// with cached `Role::Query` anchor embeddings so `Slot T` stays unloaded during vision ticks.
+pub struct Gemma2Locator {
+    pub embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+    pub head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+    pub device_label: String,
+    pub max_patches: usize,
+    pub perforation: lv_spatial::perforate::PerforationPolicy,
+    pub budget: lv_spatial::perforate::ExpansionBudgetGuard,
+    pub anchor_cache: HashMap<String, Vec<f32>>,
+    pub background: Vec<Vec<f32>>,
+}
+
+impl Gemma2Locator {
+    pub fn new(
+        embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+        head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+        device_label: impl Into<String>,
+    ) -> Self {
+        Self {
+            embedder,
+            head,
+            device_label: device_label.into(),
+            max_patches: lv_core::gemma_vision::SIM_DENSE_PATCHES,
+            perforation: lv_spatial::perforate::PerforationPolicy::Auto,
+            budget: lv_spatial::perforate::ExpansionBudgetGuard::default(),
+            anchor_cache: HashMap::new(),
+            background: Vec::new(),
+        }
+    }
+
+    pub fn warm_labels(&mut self, labels: &[LabelPrompt]) -> Result<()> {
+        let mut missing_queries = Vec::new();
+        let mut missing_ids = Vec::new();
+        for lp in labels {
+            if !self.anchor_cache.contains_key(&lp.id) {
+                let phrase = lp.prompts.first().cloned().unwrap_or_else(|| lp.id.clone());
+                missing_queries.push(lv_core::gemma_embed::with_prompt(
+                    lv_core::gemma_embed::Role::Query,
+                    &phrase,
+                ));
+                missing_ids.push(lp.id.clone());
+            }
+        }
+        if !missing_queries.is_empty() {
+            let parts: Vec<[lv_core::gemma_embed::GemmaPart<'_>; 1]> = missing_queries
+                .iter()
+                .map(|s| [lv_core::gemma_embed::GemmaPart::Text(s.as_str())])
+                .collect();
+            let refs: Vec<&[lv_core::gemma_embed::GemmaPart<'_>]> =
+                parts.iter().map(|p| p.as_slice()).collect();
+            let vecs = self.embedder.embed_batch_parts(
+                &refs,
+                lv_core::gemma_embed::EmbedMode::CanonicalFull,
+                None,
+            )?;
+            for (id, v) in missing_ids.into_iter().zip(vecs) {
+                self.anchor_cache.insert(id, v);
+            }
+            self.embedder.unload_text_slot();
+        }
+        Ok(())
+    }
+}
+
+impl SemanticLocator for Gemma2Locator {
+    fn mode(&self) -> &str {
+        "gemma2-dense-bank-neutral"
+    }
+
+    fn device(&self) -> String {
+        self.device_label.clone()
+    }
+
+    fn locate(&mut self, rgb: &Rgb, labels: &[LabelPrompt]) -> Result<Vec<SemanticPoint>> {
+        self.warm_labels(labels)?;
+        let gemma_rgb = lv_core::gemma_vision::RgbImage::new(
+            rgb.width as usize,
+            rgb.height as usize,
+            rgb.data.clone(),
+        )?;
+        let tower_opt = self.embedder.vision_tower_arc()?;
+        let (heats, _, _) = if let Some(tower) = tower_opt {
+            let prep = if self.max_patches == lv_core::gemma_vision::SIM_DENSE_PATCHES {
+                lv_core::gemma_vision::preprocess_dense_sim(&gemma_rgb)?
+            } else {
+                lv_core::gemma_vision::preprocess_dense(&gemma_rgb, self.max_patches)?
+            };
+            let (ph, pw) = prep.grid;
+            let mut label_entries = Vec::with_capacity(labels.len());
+            let mut sizes = Vec::with_capacity(labels.len());
+            let mut cohesions = Vec::with_capacity(labels.len());
+            for lp in labels {
+                let emb = self.anchor_cache[&lp.id].clone();
+                label_entries.push((lp.id.clone(), emb, None));
+                sizes.push(lp.prompts.len().max(1));
+                cohesions.push(0.0f32);
+            }
+            let lv_texts = LabelTexts {
+                labels: label_entries,
+                background: self.background.clone(),
+            };
+            let lv_cfg = lv_spatial::locate::LocateCfg {
+                scoring: lv_spatial::locate::LocateScoring::BankNeutral,
+                max_patches: self.max_patches,
+                double_center: true,
+                ..lv_spatial::locate::LocateCfg::default()
+            };
+            let h = if let Some(pcfg) = lv_spatial::perforate::resolve_perforation(
+                self.perforation,
+                tower.device().is_cpu(),
+                ph * pw,
+            ) {
+                lv_spatial::perforate::perforated_gemma_heats(
+                    &tower,
+                    &self.head,
+                    rgb,
+                    &prep,
+                    &lv_texts,
+                    &lv_cfg,
+                    &pcfg,
+                    &self.budget,
+                    lv_cfg.logit_scale,
+                    lv_cfg.logit_bias,
+                )?
+                .0
+            } else {
+                let tap = tower.forward_dense_tap(&prep, false, None)?;
+                let out = self.head.forward_masked(&tap.h_tap, prep.grid, &[])?;
+                let dim = out.pooled_768.len();
+                let dense: Vec<Vec<f32>> = (0..(ph * pw))
+                    .map(|c| out.patch_embeds[c * dim..(c + 1) * dim].to_vec())
+                    .collect();
+                lv_spatial::locate::label_heats_bank_neutral(
+                    &dense,
+                    pw as u32,
+                    ph as u32,
+                    &lv_texts,
+                    &sizes,
+                    &cohesions,
+                    0.5,
+                )
+            };
+            (h, pw, ph)
+        } else {
+            let dgrid = self.embedder.encode_vision_dense_fast(
+                &gemma_rgb,
+                self.max_patches,
+                &self.head,
+                None,
+            )?;
+            let (ph, pw) = dgrid.grid;
+            let dim = dgrid.pooled_768.len();
+            let dense: Vec<Vec<f32>> = (0..(ph * pw))
+                .map(|c| dgrid.patch_embeds[c * dim..(c + 1) * dim].to_vec())
+                .collect();
+            let mut label_entries = Vec::with_capacity(labels.len());
+            let mut sizes = Vec::with_capacity(labels.len());
+            let mut cohesions = Vec::with_capacity(labels.len());
+            for lp in labels {
+                let emb = self.anchor_cache[&lp.id].clone();
+                label_entries.push((lp.id.clone(), emb, None));
+                sizes.push(lp.prompts.len().max(1));
+                cohesions.push(0.0f32);
+            }
+            let lv_texts = LabelTexts {
+                labels: label_entries,
+                background: self.background.clone(),
+            };
+            let h = lv_spatial::locate::label_heats_bank_neutral(
+                &dense,
+                pw as u32,
+                ph as u32,
+                &lv_texts,
+                &sizes,
+                &cohesions,
+                0.5,
+            );
+            (h, pw, ph)
+        };
+        Ok(points_with_presence(rgb.width, rgb.height, heats))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

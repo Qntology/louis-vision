@@ -5,7 +5,7 @@ use sandbox_runtime::Runtime;
 use serde_json::{json, Value};
 use tauri::{Emitter, State};
 
-use crate::state::{bank_dir, default_store_dir, model_dir, tips_dir, ttm_dir, AppState};
+use crate::state::{bank_dir, default_store_dir, tips_dir, ttm_dir, AppState};
 
 type App<'a> = State<'a, Arc<AppState>>;
 
@@ -308,11 +308,15 @@ pub(crate) fn models_json(state: &AppState, rt: &Runtime) -> Result<Value, Strin
     }
     let mut v = rt.api_models_status()?;
     let (backend, ordinal) = state.selected();
-    let siglip = model_dir().map_err(|e| format!("{e:#}"))?;
+    let gemma = crate::state::gemma_dir();
+    let head = crate::state::dense_head_dir();
     let ttm = ttm_dir();
     v["device"] = json!({"backend": backend.name(), "ordinal": ordinal});
-    v["siglip_files"] = json!({"dir": siglip.display().to_string(), "present": siglip.join("config.json").is_file()});
+    v["gemma2_files"] = json!({"dir": gemma.display().to_string(), "present": gemma.join("model.safetensors").is_file()});
+    v["dense_head_files"] = json!({"dir": head.display().to_string(), "present": head.join("gemma_dense_patch_head.safetensors").is_file()});
+    v["siglip_files"] = json!({"dir": gemma.display().to_string(), "present": gemma.join("model.safetensors").is_file()});
     v["ttm_files"] = json!({"dir": ttm.display().to_string(), "present": ttm.join("config.json").is_file()});
+    v["ttm_observe_only"] = json!(rt.gates_cfg().ttm_observe_only);
     let tips = tips_dir();
     v["tips_files"] = json!({"dir": tips.display().to_string(), "present": tips.join("model.safetensors").is_file()});
     v["stereo_tier"] = json!(rt.stereo_tier_name());
@@ -334,9 +338,15 @@ pub async fn recognizer_use(state: App<'_>, mode: String) -> Result<Value, Strin
     tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
         match mode.as_str() {
             "embedding" => {
-                let engine = shared.vision_engine().map_err(|e| format!("SigLIP2 를 불러오지 못했습니다 ({}): {e:#}", model_dir().map(|p| p.display().to_string()).unwrap_or_default()))?;
+                let engine = shared.gemma_engine().map_err(|e| format!("EmbeddingGemma-2 를 불러오지 못했습니다 ({}): {e:#}", crate::state::gemma_dir().display()))?;
                 shared.with_world(|rt| {
-                    rt.use_siglip(Arc::clone(&engine.model), Some(&bank_dir())).map_err(|e| format!("{e:#}"))?;
+                    rt.use_gemma2(
+                        Arc::clone(&engine.embedder),
+                        Arc::clone(&engine.head),
+                        &engine.device_label,
+                        Some(&bank_dir()),
+                    )
+                    .map_err(|e| format!("{e:#}"))?;
                     models_json(&shared, rt)
                 })
             }

@@ -27,6 +27,9 @@ pub mod zkey;
 
 pub use depth::{DepthMetrics, DepthModel, DepthScene, SceneHeads};
 pub use frame::{AlphaMatte, DepthKind, DepthMap, Mask, NormalMap, Rgb, SegMap};
-pub use stereo::{sgbm, stereo_grid, stereo_sigma_z, SgbmCfg, SgbmDepth, StereoOut, StereoRig, StereoStats};
+pub use locate::{bank_cohesion, gumbel_keff_gate, label_heats_bank_neutral, GemmaSpatialLocator};
+pub use perforate::{is_glare_saturated_patch, perforated_gemma_heats, resolve_perforation, ExpansionBudgetGuard, PerforationPolicy};
+pub use pyramid::{foreground_depth_no_ground, snap_points_1hop_halo};
+pub use stereo::{sgbm, stereo_depth_rgb_direct, stereo_grid, stereo_sigma_z, SgbmCfg, SgbmDepth, StereoOut, StereoRig, StereoStats, StereoTaskStage};
 pub use track::{MaskTracker, PointPrompt, RegionCfg, RegionTracker, StereoSpatialPipeline, StereoSpatialTier, TrackedMask};
 pub use zkey::{PerformerTrack3D, SandboxBackground, SandboxKeyOut, SandboxZKeyTracker, ZKeyCfg};
