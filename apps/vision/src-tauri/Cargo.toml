@@ -21,6 +21,7 @@ sandbox-runtime = { path = "../crates/sandbox-runtime" }
 lv-core = { workspace = true }
 lv-spatial = { workspace = true }
 premium-discount-manifest = { workspace = true }
+premium-discount-distill = { workspace = true }
 candle-core = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

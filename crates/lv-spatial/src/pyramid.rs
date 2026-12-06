@@ -353,3 +353,171 @@ pub struct PyramidReport {
     pub blocked_cells: u32,
     pub snapped_points: usize,
 }
+
+/// Searches a 1-hop 3x3 cell halo (`[-1..=1] x [-1..=1]`) around each semantic peak and snaps onto
+/// the nearest foreground sub-cell when an adjacent depth discontinuity exceeds `cfg.edge_frac`.
+pub fn snap_points_1hop_halo(
+    points: &mut [SemanticPoint],
+    pyr: &Pyramid,
+    depth: &DepthMap,
+    view: Option<View<'_>>,
+    cfg: &SnapCfg,
+) -> usize {
+    if !cfg.enabled || pyr.subs < 2 {
+        return 0;
+    }
+    let mut moved = 0usize;
+    for pt in points.iter_mut() {
+        let (c0, r0) = pyr.cell_of(pt.px, pt.py);
+        let mut candidates = Vec::new();
+        for dr in -1i32..=1 {
+            for dc in -1i32..=1 {
+                let cc = c0 as i32 + dc;
+                let rr = r0 as i32 + dr;
+                if cc < 0 || rr < 0 || cc >= pyr.cols as i32 || rr >= pyr.rows as i32 {
+                    continue;
+                }
+                for sr in 0..L2_RATIO as u32 {
+                    for sc in 0..L2_RATIO as u32 {
+                        let rect = pyr.sub_rect(cc as u32, rr as u32, sc, sr);
+                        let cx = 0.5 * (rect[0] + rect[2]);
+                        let cy = 0.5 * (rect[1] + rect[3]);
+                        let d = depth.at_scaled(cx, cy, pyr.width, pyr.height);
+                        if d.is_finite() && d > 0.0 {
+                            let g = view.and_then(|v| {
+                                ground_depth(v.intr, v.pose, cx, cy, v.height, 1e6)
+                            });
+                            let above_ground = g.map_or(true, |gd| d < gd - cfg.ground_slack_m);
+                            candidates.push((cx, cy, d, above_ground));
+                        }
+                    }
+                }
+            }
+        }
+        if candidates.len() < 2 {
+            continue;
+        }
+        let d_cur = depth.at_scaled(pt.px, pt.py, pyr.width, pyr.height);
+        let d_min = candidates.iter().map(|x| x.2).fold(f32::INFINITY, f32::min);
+        let d_max = candidates.iter().map(|x| x.2).fold(0.0f32, f32::max);
+        if d_max <= 0.0 || (d_max - d_min) / d_max < cfg.edge_frac {
+            continue;
+        }
+        if let Some((nx, ny, _, _)) = candidates
+            .into_iter()
+            .filter(|(_, _, d, above)| {
+                *above && (!d_cur.is_finite() || *d < d_cur * (1.0 - cfg.edge_frac))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+        {
+            pt.px = nx;
+            pt.py = ny;
+            moved += 1;
+        }
+    }
+    moved
+}
+
+/// Computes median foreground depth within `bbox = [x0, y0, x1, y1]` while excluding floor/ground
+/// pixels within `ground_slack_m` of the analytical ground depth (`view`).
+pub fn foreground_depth_no_ground(
+    depth: &DepthMap,
+    bbox: [f32; 4],
+    pyr_w: u32,
+    pyr_h: u32,
+    view: Option<View<'_>>,
+    ground_slack_m: f32,
+) -> Option<f32> {
+    if depth.width == 0 || depth.height == 0 {
+        return None;
+    }
+    let x0 = bbox[0].clamp(0.0, pyr_w.max(1) as f32 - 1.0);
+    let y0 = bbox[1].clamp(0.0, pyr_h.max(1) as f32 - 1.0);
+    let x1 = bbox[2].clamp(x0 + 1.0, pyr_w.max(1) as f32);
+    let y1 = bbox[3].clamp(y0 + 1.0, pyr_h.max(1) as f32);
+
+    let step_x = ((x1 - x0) / 8.0).max(1.0);
+    let step_y = ((y1 - y0) / 8.0).max(1.0);
+    let mut fg = Vec::new();
+    let mut y = y0 + 0.5;
+    while y < y1 {
+        let mut x = x0 + 0.5;
+        while x < x1 {
+            let d = depth.at_scaled(x, y, pyr_w, pyr_h);
+            if d.is_finite() && d > 0.0 {
+                let is_ground = view
+                    .and_then(|v| ground_depth(v.intr, v.pose, x, y, v.height, 1e6))
+                    .is_some_and(|gd| (d - gd).abs() <= ground_slack_m || d >= gd - ground_slack_m);
+                if !is_ground {
+                    fg.push(d);
+                }
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if fg.is_empty() {
+        return None;
+    }
+    fg.sort_by(f32::total_cmp);
+    Some(fg[fg.len() / 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{DepthKind, DepthMap};
+    use crate::locate::Heat;
+
+    #[test]
+    fn one_hop_halo_snaps_across_cell_boundary_and_foreground_excludes_ground() {
+        let pyr = Pyramid {
+            width: 32,
+            height: 32,
+            cols: 4,
+            rows: 4,
+            subs: 2,
+        };
+        let mut data = vec![8.0f32; 32 * 32];
+        // Foreground object sits just across the eastern boundary of cell (1,1) into (2,1)
+        for y in 8..16 {
+            for x in 16..20 {
+                data[y * 32 + x] = 1.6;
+            }
+        }
+        let depth = DepthMap {
+            width: 32,
+            height: 32,
+            kind: DepthKind::Metric,
+            data,
+        };
+        let mut pts = vec![SemanticPoint {
+            label: "stone".into(),
+            px: 12.0,
+            py: 12.0,
+            score: 0.9,
+            presence: 0.9,
+            heat: Heat { cols: 4, rows: 4, values: vec![0.0; 16] },
+        }];
+        let moved_orig = snap_points(&mut pts.clone(), &pyr, &depth, None, &SnapCfg::default());
+        assert_eq!(moved_orig, 0, "same-cell snap should miss cross-boundary foreground");
+        let moved_halo = snap_points_1hop_halo(&mut pts, &pyr, &depth, None, &SnapCfg::default());
+        assert_eq!(moved_halo, 1);
+        assert!(pts[0].px >= 16.0);
+
+        let intr = Intrinsics { width: 32, height: 32, fov_deg: 60.0, pitch_deg: -15.0, roll_deg: 0.0 };
+        let pose = Pose::at_pos(0.0, 1.0, 0.0);
+        let view = View { intr: &intr, pose: &pose, height: None };
+        // Fill bottom rows near ground depth and upper rows at close 1.5m foreground
+        let mut d2 = vec![10.0f32; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                let g = ground_depth(&intr, &pose, x as f32 + 0.5, y as f32 + 0.5, None, 1e6).unwrap_or(5.0);
+                d2[y * 32 + x] = if y < 12 { 1.5 } else { g };
+            }
+        }
+        let dm2 = DepthMap { width: 32, height: 32, kind: DepthKind::Metric, data: d2 };
+        let fg_d = foreground_depth_no_ground(&dm2, [0.0, 0.0, 32.0, 32.0], 32, 32, Some(view), 0.25).unwrap();
+        assert!((fg_d - 1.5).abs() < 0.05);
+    }
+}

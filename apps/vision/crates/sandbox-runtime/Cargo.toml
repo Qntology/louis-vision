@@ -32,6 +32,7 @@ premium-discount-cpu-kernels = { workspace = true }
 premium-discount-eval = { workspace = true }
 premium-discount-quant = { workspace = true }
 premium-discount-sds = { workspace = true }
+premium-discount-distill = { workspace = true }
 
 [dev-dependencies]
 candle-nn = { workspace = true }

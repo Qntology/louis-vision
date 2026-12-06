@@ -1,13 +1,16 @@
 //! Perforated encoder passes (`Checker`, `Fovea`, `All`) with deterministic minesweeper opening
-//! around label peaks via `lv_core::siglip2::VisionTower::extend_sparse`.
+//! around label peaks via `lv_core::siglip2::VisionTower::extend_sparse` and
+//! device-adaptive 16x16 Gemma-2 `VisionTower::extend_dense_sparse` + `ExpansionBudgetGuard`.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use lv_core::gemma_vision::{Preprocessed as GemmaPreprocessed, VisionTower as GemmaVisionTower};
 use lv_core::siglip2::{PatchGrid, VisionTower};
+use premium_discount_distill::heads::GemmaDensePatchHead;
 
-use crate::frame::Mask;
-use crate::locate::{label_heats, LabelTexts, LocateCfg};
+use crate::frame::{Mask, Rgb};
+use crate::locate::{label_heats, label_heats_bank_neutral, LabelTexts, LocateCfg, LocateScoring};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -326,4 +329,326 @@ pub fn perforated_heats(
             rounds_run,
         },
     ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PerforationPolicy {
+    Off,
+    #[default]
+    Auto,
+    Force(PerforatedCfg),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExpansionBudgetGuard {
+    pub max_open_frac: f32,
+    pub max_rounds: u32,
+    pub glare_luma_min: u8,
+    pub glare_min_contrast: f32,
+}
+
+impl Default for ExpansionBudgetGuard {
+    fn default() -> Self {
+        Self {
+            max_open_frac: 0.65,
+            max_rounds: 2,
+            glare_luma_min: 250,
+            glare_min_contrast: 2.0,
+        }
+    }
+}
+
+/// Resolves whether a vision grid uses sparse perforation (`PerforationPolicy::Auto` runs dense on GPU/<=216 patches).
+pub fn resolve_perforation(
+    policy: PerforationPolicy,
+    is_cpu: bool,
+    n_patches: usize,
+) -> Option<PerforatedCfg> {
+    match policy {
+        PerforationPolicy::Off => None,
+        PerforationPolicy::Force(cfg) => Some(cfg),
+        PerforationPolicy::Auto => {
+            if !is_cpu && n_patches <= 216 {
+                None
+            } else if is_cpu && n_patches > 96 {
+                Some(PerforatedCfg::default())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Detects specular glare-saturated patches (high luma + near-zero local contrast) to exclude from sparse expansion.
+pub fn is_glare_saturated_patch(
+    rgb: &Rgb,
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+    guard: &ExpansionBudgetGuard,
+) -> bool {
+    if w == 0 || h == 0 || rgb.width == 0 || rgb.height == 0 {
+        return false;
+    }
+    let x1 = (x0 + w).min(rgb.width);
+    let y1 = (y0 + h).min(rgb.height);
+    let mut min_y = 255.0f32;
+    let mut max_y = 0.0f32;
+    let mut sum_y = 0.0f64;
+    let mut cnt = 0usize;
+    let sx = ((x1 - x0) / 4).max(1);
+    let sy = ((y1 - y0) / 4).max(1);
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let p = rgb.px(x, y);
+            let luma = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+            min_y = min_y.min(luma);
+            max_y = max_y.max(luma);
+            sum_y += luma as f64;
+            cnt += 1;
+            x += sx;
+        }
+        y += sy;
+    }
+    if cnt == 0 {
+        return false;
+    }
+    let mean_y = (sum_y / cnt as f64) as f32;
+    mean_y >= guard.glare_luma_min as f32 && (max_y - min_y) < guard.glare_min_contrast
+}
+
+fn score_dense_cells(
+    dense: &[Vec<f32>],
+    cols: u32,
+    rows: u32,
+    texts: &LabelTexts,
+    locate: &LocateCfg,
+    logit_scale: f32,
+    logit_bias: f32,
+) -> Vec<(String, crate::locate::Heat, f32)> {
+    if locate.scoring == LocateScoring::BankNeutral {
+        let sizes = vec![1usize; texts.labels.len()];
+        let cohesions = vec![0.0f32; texts.labels.len()];
+        label_heats_bank_neutral(dense, cols, rows, texts, &sizes, &cohesions, 0.5)
+    } else {
+        label_heats(dense, cols, rows, texts, locate, logit_scale, logit_bias)
+    }
+}
+
+/// Device-adaptive 16x16 minesweeper perforation over Gemma-2 `VisionTower` + `Masked Partial DWConv3x3` head.
+#[allow(clippy::too_many_arguments)]
+pub fn perforated_gemma_heats(
+    tower: &GemmaVisionTower,
+    head: &GemmaDensePatchHead,
+    rgb: &Rgb,
+    prep: &GemmaPreprocessed,
+    texts: &LabelTexts,
+    locate: &LocateCfg,
+    cfg: &PerforatedCfg,
+    guard: &ExpansionBudgetGuard,
+    logit_scale: f32,
+    logit_bias: f32,
+) -> Result<LabelHeatsOut> {
+    let (ph, pw) = prep.grid;
+    let rows = ph as u32;
+    let cols = pw as u32;
+    let total = ph * pw;
+    let cell_w = (rgb.width / cols.max(1)).max(1);
+    let cell_h = (rgb.height / rows.max(1)).max(1);
+
+    let glare_mask: Vec<bool> = (0..total)
+        .map(|idx| {
+            let r = (idx / pw) as u32;
+            let c = (idx % pw) as u32;
+            is_glare_saturated_patch(rgb, c * cell_w, r * cell_h, cell_w, cell_h, guard)
+        })
+        .collect();
+
+    let raw_first = first_cells(cols, rows, cfg.pattern);
+    let mut first: Vec<u32> = raw_first
+        .iter()
+        .copied()
+        .filter(|&c| !glare_mask[c as usize])
+        .collect();
+    if first.is_empty() {
+        first = raw_first;
+    }
+
+    let first_usize: Vec<usize> = first.iter().map(|&c| c as usize).collect();
+    let mut pass = tower.forward_dense_sparse(prep, &first_usize, None)?;
+    let mut open = vec![false; total];
+    for &c in &first_usize {
+        open[c] = true;
+    }
+    let mut tokens_run = first.len() as u32;
+    let mut opened = 0u32;
+    let mut rounds_run = 0u32;
+
+    let unpack_grid = |grid: &lv_core::gemma_vision::GemmaDenseGrid| -> Vec<Vec<f32>> {
+        let dim = grid.pooled_768.len();
+        let mut dense = vec![vec![0.0f32; dim]; total];
+        for (i, &cell) in grid.open_cells.iter().enumerate() {
+            if cell < total {
+                dense[cell] = grid.patch_embeds[i * dim..(i + 1) * dim].to_vec();
+            }
+        }
+        dense
+    };
+
+    let mut dgrid = tower.encode_dense_grid_sparse(&pass, head)?;
+    let mut dense = unpack_grid(&dgrid);
+    let mut heats_res = score_dense_cells(&dense, cols, rows, texts, locate, logit_scale, logit_bias);
+
+    let max_open = ((total as f32) * guard.max_open_frac.clamp(0.1, 1.0)).ceil() as usize;
+    if let Some(exp) = cfg.expand {
+        let rounds_cap = exp.rounds.min(guard.max_rounds);
+        for round in 0..rounds_cap {
+            let heat_vecs: Vec<Vec<f32>> = heats_res
+                .iter()
+                .map(|(_, h, _)| {
+                    h.values
+                        .iter()
+                        .zip(&open)
+                        .map(|(&v, &o)| if o { v } else { f32::NAN })
+                        .collect()
+                })
+                .collect();
+            let seed_cells = seeds(&heat_vecs, cols, rows, &exp);
+            let mut todo: Vec<u32> = cells_to_open(&heat_vecs, &open, &seed_cells, cols, rows, round, &exp)
+                .into_iter()
+                .filter(|&c| !glare_mask[c as usize])
+                .collect();
+            if todo.is_empty() {
+                break;
+            }
+            let current_open = pass.cells.len();
+            if current_open + todo.len() > max_open {
+                let avail = max_open.saturating_sub(current_open);
+                if avail == 0 {
+                    // Fallback to full dense pass once budget is exceeded.
+                    let tap = tower.forward_dense_tap(prep, false, None)?;
+                    let full_out = head.forward_masked(&tap.h_tap, prep.grid, &[])?;
+                    let full_dim = full_out.pooled_768.len();
+                    let full_dense: Vec<Vec<f32>> = (0..total)
+                        .map(|c| full_out.patch_embeds[c * full_dim..(c + 1) * full_dim].to_vec())
+                        .collect();
+                    let full_heats = score_dense_cells(
+                        &full_dense,
+                        cols,
+                        rows,
+                        texts,
+                        locate,
+                        logit_scale,
+                        logit_bias,
+                    );
+                    return Ok((
+                        full_heats,
+                        PerforatedReport {
+                            cells: total as u32,
+                            first: first.len() as u32,
+                            opened: (total - first.len()) as u32,
+                            tokens_run: total as u32,
+                            rounds_run: rounds_run + 1,
+                        },
+                    ));
+                }
+                todo.truncate(avail);
+            }
+            let todo_usize: Vec<usize> = todo.iter().map(|&c| c as usize).collect();
+            let ext = tower.extend_dense_sparse(prep, &pass, &todo_usize, None)?;
+            pass = tower.merge_dense_sparse(&pass, &ext)?;
+            tokens_run += todo.len() as u32;
+            opened += todo.len() as u32;
+            rounds_run += 1;
+            for c in todo_usize {
+                open[c] = true;
+            }
+            dgrid = tower.encode_dense_grid_sparse(&pass, head)?;
+            dense = unpack_grid(&dgrid);
+            heats_res = score_dense_cells(&dense, cols, rows, texts, locate, logit_scale, logit_bias);
+        }
+    }
+
+    for (_, h, _) in &mut heats_res {
+        fill_holes(&mut h.values, &open, cols, rows);
+    }
+    Ok((
+        heats_res,
+        PerforatedReport {
+            cells: total as u32,
+            first: first.len() as u32,
+            opened,
+            tokens_run,
+            rounds_run,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::Device;
+    use lv_core::gemma_vision::{preprocess_dense, RgbImage as GemmaRgb};
+    use premium_discount_distill::heads::DensePatchHeadConfig;
+
+    #[test]
+    fn glare_guard_and_perforation_policy_behave_as_designed() {
+        let guard = ExpansionBudgetGuard::default();
+        let glare = Rgb::new(16, 16, vec![254u8; 16 * 16 * 3]);
+        assert!(is_glare_saturated_patch(&glare, 0, 0, 16, 16, &guard));
+
+        let textured_px: Vec<u8> = (0..(16 * 16 * 3))
+            .map(|i| if (i / 3) % 2 == 0 { 20 } else { 200 })
+            .collect();
+        let textured = Rgb::new(16, 16, textured_px);
+        assert!(!is_glare_saturated_patch(&textured, 0, 0, 16, 16, &guard));
+
+        assert!(resolve_perforation(PerforationPolicy::Auto, false, 216).is_none());
+        assert!(resolve_perforation(PerforationPolicy::Auto, true, 216).is_some());
+        assert!(resolve_perforation(PerforationPolicy::Off, true, 216).is_none());
+    }
+
+    #[test]
+    fn perforated_gemma_heats_uses_masked_dwconv_and_budget_guard() {
+        let tower = GemmaVisionTower::synthetic_for_tests(1, &Device::Cpu).unwrap();
+        let head = GemmaDensePatchHead::synthetic_for_tests(
+            DensePatchHeadConfig::default(),
+            88,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let px: Vec<u8> = (0..(64 * 48 * 3)).map(|i| ((i * 29) % 251) as u8).collect();
+        let rgb = Rgb::new(64, 48, px.clone());
+        let prep = preprocess_dense(&GemmaRgb::new(64, 48, px).unwrap(), 12).unwrap();
+        let mut v0 = vec![0.0f32; 768];
+        v0[0] = 1.0;
+        let texts = LabelTexts {
+            labels: vec![("item".into(), v0, None)],
+            background: Vec::new(),
+        };
+        let cfg = PerforatedCfg {
+            pattern: PerfPattern::Checker,
+            expand: Some(ExpandCfg { seed_min: -1e6, grow_min: -1e6, radius: 1, seeds_per_label: 1, rounds: 1 }),
+        };
+        let (heats, rep) = perforated_gemma_heats(
+            &tower,
+            &head,
+            &rgb,
+            &prep,
+            &texts,
+            &LocateCfg { scoring: LocateScoring::Cosine, ..LocateCfg::default() },
+            &cfg,
+            &ExpansionBudgetGuard::default(),
+            10.0,
+            -1.0,
+        )
+        .unwrap();
+        assert_eq!(heats.len(), 1);
+        assert_eq!(rep.cells, 12);
+        assert!(rep.tokens_run <= 12);
+    }
 }

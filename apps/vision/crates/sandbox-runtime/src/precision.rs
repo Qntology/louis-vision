@@ -350,11 +350,24 @@ impl PrecisionGates {
     }
 
     pub fn vision_scope(&self, label: &str) -> Scope {
-        Scope::new(Track::Vision, label, &self.scope_mode)
+        if self.cfg.quant_scope_tag.is_empty() {
+            Scope::new(Track::Vision, label, &self.scope_mode)
+        } else {
+            let base = if self.scope_mode.is_empty() { "oracle" } else { &self.scope_mode };
+            Scope::new(Track::Vision, label, &format!("{base}@{}", self.cfg.quant_scope_tag))
+        }
     }
 
     pub fn forecast_scope(&self, label: &str, series: &str) -> Scope {
-        Scope::new(Track::Forecast, label, &format!("{series}@{}", self.recognizer_mode_tag()))
+        if self.cfg.quant_scope_tag.is_empty() {
+            Scope::new(Track::Forecast, label, &format!("{series}@{}", self.recognizer_mode_tag()))
+        } else {
+            Scope::new(
+                Track::Forecast,
+                label,
+                &format!("{series}@{}@{}", self.recognizer_mode_tag(), self.cfg.quant_scope_tag),
+            )
+        }
     }
 
     pub fn book_for(&self, label: &str, series: &str) -> Option<&ErrBook> {
@@ -803,7 +816,26 @@ impl PrecisionGates {
                     let y_adj = c.score as f64 - depth_adj;
 
                     let past = past_errors_for_series(sds, &c.label, "score", &mode, fp8, Some(&work_book), fb, tick);
-                    let f = with_extra(&self.ttm, |extra| forecast(&hist, FORECAST_H, extra, &past));
+                    let f = if self.cfg.ttm_observe_only {
+                        with_extra(&None, |extra| forecast(&hist, FORECAST_H, extra, &past))
+                    } else {
+                        with_extra(&self.ttm, |extra| forecast(&hist, FORECAST_H, extra, &past))
+                    };
+                    if self.cfg.ttm_observe_only {
+                        if let Some(fp) = fp8 {
+                            let obs_f = with_extra(&self.ttm, |extra| forecast(&hist, 1, extra, &past));
+                            for w in &obs_f.weights {
+                                if w.method == "ttm" {
+                                    let e_m = y_adj - w.point1;
+                                    let e2 = e_m * e_m;
+                                    sds.record_baseline(&fscope, &format!("score:res2:ttm@{fp}"), e2);
+                                    sds.record_baseline(&fscope, &format!("score:res:ttm@{fp}"), e_m);
+                                    let tscope = Scope::new(Track::Forecast, &c.label, &format!("ttm@{fp}"));
+                                    sds.record_baseline(&tscope, &format!("fusion_mse:ttm@{fp}"), e2);
+                                }
+                            }
+                        }
+                    }
 
                     let s_model = ((f.p90[0] - f.p10[0]) * 0.5 / 1.2816).max(1e-4);
                     let s0 = self.prior_s0(&c.label, "score", sds, fb, tick);
@@ -1480,5 +1512,22 @@ mod tests {
         assert_eq!(last.rescue, Some("level_shift"));
         assert_eq!(lm2.trace.iter().filter(|m| m.outcome != "held").count(), lm2.history.len());
         assert!(g2.ts_rev() > 0);
+    }
+
+    #[test]
+    fn ttm_observe_only_default_and_quant_scope_tag_isolate_sds() {
+        let cfg = GateCfg {
+            quant_scope_tag: "gemma2-f32-dense".into(),
+            ..GateCfg::default()
+        };
+        assert!(cfg.ttm_observe_only);
+        let mut g = PrecisionGates::new(cfg);
+        g.set_recognizer_mode("gemma2");
+        assert_eq!(g.vision_scope("tree").key_secondary(), "vision|tree|gemma2@gemma2-f32-dense");
+        assert_eq!(g.forecast_scope("tree", "score").key_secondary(), "forecast|tree|score@gemma2@gemma2-f32-dense");
+
+        let mut g_default = PrecisionGates::new(GateCfg::default());
+        g_default.set_recognizer_mode("gemma2");
+        assert_eq!(g_default.vision_scope("tree").key_secondary(), "vision|tree|gemma2");
     }
 }

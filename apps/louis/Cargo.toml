@@ -38,11 +38,11 @@ lv-domain  = { path = "../../crates/lv-domain" }
 lv-agent   = { path = "../../crates/lv-agent" }
 
 # Tier 0 universal evaluation, stats, course, overlay & entity-relay crates
-premium-discount-eval    = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478", features = ["hygiene"] }
-premium-discount-sds     = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478", features = ["audit"] }
-premium-discount-nav     = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-window  = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-relay   = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
+premium-discount-eval    = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f", features = ["hygiene"] }
+premium-discount-sds     = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f", features = ["audit"] }
+premium-discount-nav     = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-window  = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-relay   = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
 
 # Local runtime & LAN cryptography (0 WAN HTTP crates)
 anyhow      = "1"

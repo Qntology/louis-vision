@@ -38,12 +38,13 @@ lv-domain  = { path = "../../crates/lv-domain" }
 lv-planar  = { path = "../../crates/lv-planar", default-features = false, features = ["domain", "screen"] }
 
 # Tier 0 (Qntology/premium-discount) pinned to PD_LIB_PIN_REV
-premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-eval        = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-manifest    = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-nms         = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-quant       = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478" }
-premium-discount-sds         = { git = "https://github.com/Qntology/premium-discount", rev = "8043b4d9b1d18d9c2aa7f47fff4fe4b246a8c478", features = ["audit"] }
+premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-eval        = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-manifest    = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-nms         = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-quant       = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f" }
+premium-discount-sds         = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f", features = ["audit"] }
+premium-discount-distill     = { git = "https://github.com/Qntology/premium-discount", rev = "f64d33669389045bd8e453d8a7b440ac5faa610f", features = ["candle"] }
 
 # Shared runtime, image, tokenizer & compute crates (0 lancedb / 0 tauri / 0 WAN HTTP in workspace root)
 anyhow      = "1"
@@ -122,9 +123,9 @@ opt-level = 1
 [profile.dev.package.tokenizers]
 opt-level = 0
 [profile.dev.package.sandbox-world]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.sandbox-core]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.premium-discount-cpu-kernels]
 opt-level = 1
 [profile.dev.package.premium-discount-quant]
@@ -132,15 +133,15 @@ opt-level = 1
 [profile.dev.package.lv-kernels]
 opt-level = 1
 [profile.dev.package.lv-spatial]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.lv-planar]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.lv-doc]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.image]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.rayon]
-opt-level = 0
+opt-level = 2
 [profile.dev.package.gemm]
 opt-level = 1
 [profile.dev.package.gemm-common]

@@ -4,15 +4,53 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use sandbox_runtime::ml_bridge::{probe_backends, Anchors, Backend, BackendStatus, Dictionary, Selection, Siglip2};
+use sandbox_runtime::ml_bridge::{probe_backends, rank, Anchors, Backend, BackendStatus, Dictionary, Prediction, Selection, Siglip2};
 use sandbox_runtime::{Runtime, RuntimeConfig};
 use serde_json::{json, Value};
 
 pub const DICTIONARY_JSON: &str = include_str!("../../data/logistics_dictionary.json");
 pub const MODEL_FOLDER: &str = "siglip2-base-patch16-naflex";
+pub const GEMMA2_FOLDER: &str = "embeddinggemma-2";
+pub const DENSE_HEAD_FOLDER: &str = "embeddinggemma-2-distill-heads";
 pub const TTM_FOLDER: &str = "granite-timeseries-ttm-r3";
 pub const TTM_SUBFOLDER: &str = "52-16-dec-52-r3";
 pub const WORLD_LEXICON_JSON: &str = include_str!("../../data/world_lexicon.json");
+
+pub struct GemmaEngine {
+    pub embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+    pub head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+    pub anchors: Vec<Vec<f32>>,
+    pub dict: Dictionary,
+    pub backend: Backend,
+    pub ordinal: usize,
+    pub device_label: String,
+}
+
+pub fn classify_with_gemma(
+    engine: &GemmaEngine,
+    img: &image::DynamicImage,
+    top_k: usize,
+) -> Result<Vec<Prediction>> {
+    let rgb = img.to_rgb8();
+    let gimg = lv_core::gemma_vision::RgbImage::new(
+        rgb.width() as usize,
+        rgb.height() as usize,
+        rgb.into_raw(),
+    )?;
+    let grid = engine.embedder.encode_vision_dense_fast(
+        &gimg,
+        lv_core::gemma_vision::SIM_DENSE_PATCHES,
+        &engine.head,
+        None,
+    )?;
+    let v = &grid.pooled_768;
+    let scores: Vec<f32> = engine
+        .anchors
+        .iter()
+        .map(|a| a.iter().zip(v).map(|(x, y)| x * y).sum::<f32>())
+        .collect();
+    Ok(rank(&scores, &engine.dict, top_k))
+}
 
 pub struct VisionEngine {
     pub model: Arc<Siglip2>,
@@ -37,6 +75,7 @@ pub struct AppState {
     startup: Selection,
     probed: OnceLock<Vec<BackendStatus>>,
     vision: Mutex<Option<Arc<VisionEngine>>>,
+    gemma: Mutex<Option<Arc<GemmaEngine>>>,
     world: Mutex<Option<Runtime>>,
     pub read_cache: RwLock<ReadCache>,
     pub downloads: Arc<crate::models::Downloads>,
@@ -57,6 +96,7 @@ impl AppState {
             startup,
             probed: OnceLock::new(),
             vision: Mutex::new(None),
+            gemma: Mutex::new(None),
             world: Mutex::new(None),
             read_cache: RwLock::new(ReadCache::default()),
             downloads: Arc::default(),
@@ -174,6 +214,7 @@ impl AppState {
 
     pub fn drop_vision(&self) {
         *self.vision.lock().expect("vision lock") = None;
+        *self.gemma.lock().expect("gemma lock") = None;
     }
 
     pub fn with_world<T>(&self, f: impl FnOnce(&mut Runtime) -> Result<T, String>) -> Result<T, String> {
@@ -222,10 +263,68 @@ impl AppState {
         *self.device.lock().expect("device lock") = (backend, ordinal);
         if changed {
             *self.vision.lock().expect("vision lock") = None;
+            *self.gemma.lock().expect("gemma lock") = None;
             self.set_models_ready(false);
             self.set_live_devices(Default::default());
         }
         Ok(())
+    }
+
+    pub fn gemma_engine(&self) -> Result<Arc<GemmaEngine>> {
+        let (backend, ordinal) = self.selected();
+        let mut slot = self.gemma.lock().expect("gemma lock");
+        if let Some(engine) = slot.as_ref() {
+            if engine.backend == backend && engine.ordinal == ordinal {
+                return Ok(Arc::clone(engine));
+            }
+        }
+        let gdir = gemma_dir();
+        let hdir = dense_head_dir();
+        let device = backend.device(ordinal)?;
+        let device_label = sandbox_runtime::ml_bridge::device_label(&device);
+        let embedder = Arc::new(
+            lv_core::gemma_embed::GemmaEmbedder::load_with_on(
+                &gdir,
+                lv_core::gemma_embed::GemmaLoadOptions {
+                    switching: lv_core::gemma_embed::SwitchingPolicy::StrictThreeWay,
+                    ..Default::default()
+                },
+                device.clone(),
+            )
+            .with_context(|| format!("loading EmbeddingGemma-2 from {}", gdir.display()))?,
+        );
+        let head = Arc::new(
+            premium_discount_distill::heads::GemmaDensePatchHead::from_safetensors(
+                &hdir.join("gemma_dense_patch_head.safetensors"),
+                premium_discount_distill::heads::DensePatchHeadConfig::default(),
+                &device,
+            )
+            .with_context(|| format!("loading GemmaDensePatchHead from {}", hdir.display()))?,
+        );
+        let dict = Dictionary::from_json(DICTIONARY_JSON)?;
+        let prompts: Vec<String> = dict
+            .entries
+            .iter()
+            .map(|e| lv_core::gemma_embed::with_prompt(lv_core::gemma_embed::Role::Query, &dict.prompt(e)))
+            .collect();
+        let parts: Vec<[lv_core::gemma_embed::GemmaPart<'_>; 1]> = prompts
+            .iter()
+            .map(|s| [lv_core::gemma_embed::GemmaPart::Text(s.as_str())])
+            .collect();
+        let refs: Vec<&[lv_core::gemma_embed::GemmaPart<'_>]> = parts.iter().map(|p| p.as_slice()).collect();
+        let anchors = embedder.embed_batch_parts(&refs, lv_core::gemma_embed::EmbedMode::CanonicalFull, None)?;
+        embedder.unload_text_slot();
+        let engine = Arc::new(GemmaEngine {
+            embedder,
+            head,
+            anchors,
+            dict,
+            backend,
+            ordinal,
+            device_label,
+        });
+        *slot = Some(Arc::clone(&engine));
+        Ok(engine)
     }
 
     pub fn vision_engine(&self) -> Result<Arc<VisionEngine>> {
@@ -278,12 +377,28 @@ fn build_runtime() -> Result<Runtime, String> {
     }
 }
 
+pub fn gemma_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("EMBEDDINGGEMMA_DIR") {
+        return PathBuf::from(p);
+    }
+    if let Ok(p) = std::env::var("GEMMA2_DIR") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(GEMMA2_FOLDER)
+}
+
+pub fn dense_head_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("GEMMA2_DENSE_HEAD_DIR") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(DENSE_HEAD_FOLDER)
+}
+
 pub fn model_dir() -> Result<PathBuf> {
     if let Ok(p) = std::env::var("SIGLIP2_DIR") {
         return Ok(PathBuf::from(p));
     }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    Ok(root.join("models").join(MODEL_FOLDER))
+    Ok(gemma_dir())
 }
 
 pub fn ttm_dir() -> PathBuf {

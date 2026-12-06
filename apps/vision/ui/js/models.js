@@ -1,4 +1,4 @@
-// 필수 모델 관리: SigLIP2 · Granite TTM · TIPSv2 를 받고(진행률·속도·남은 시간), 지우고, 불러온다.
+// 필수 모델 관리: EmbeddingGemma-2 · Dense Patch Head · Granite TTM (관측 전용) · TIPSv2 를 받고, 지우고, 불러온다.
 // 세 모델이 모두 장치에 올라가기 전에는 월드가 돌지 않으므로(백엔드가 거부), 시작할 때 게이트 창을 띄우고 기다린다.
 import { call } from './api.js';
 import { bus, state } from './state.js';
@@ -28,7 +28,12 @@ function eta(s) {
   return m < 60 ? `${m}분 ${Math.round(s % 60)}초` : `${Math.floor(m / 60)}시간 ${m % 60}분`;
 }
 
-const LOADING = { siglip2: 'SigLIP2 를 불러오고 사전 문구를 임베딩하는 중', ttm: 'Granite TTM 을 불러오는 중', tips: 'TIPSv2 깊이 모델을 불러오는 중' };
+const LOADING = {
+  embeddinggemma2: 'EmbeddingGemma-2 를 불러오고 사전 문구를 임베딩하는 중',
+  gemma2_dense_head: 'GemmaDensePatchHead(VHA F32) 를 불러오는 중',
+  ttm: 'Granite TTM (관측 전용) 을 불러오는 중',
+  tips: 'TIPSv2 깊이 모델을 불러오는 중',
+};
 
 function downloading() {
   return !!cat?.download?.running;
@@ -100,7 +105,7 @@ function summaryLine() {
   if (cat.sensory_mode === 'degraded_or_blind_tactile') {
     return { pct: 100, text: '촉각·블라인드 모드 활성 (비전 모델 생략 가능 · 감속 + Pre-flex)' };
   }
-  if (cat.ready) return { pct: 100, text: `${cat.cameras === 2 ? '필요한 두 모델(카메라 2대: SGBM 가중치 0 B)이' : '세 모델 모두'} ${cat.device.backend.toUpperCase()} #${cat.device.ordinal} 에 올라가 있습니다.${hint}`, err: !!cat.gpu_hint };
+  if (cat.ready) return { pct: 100, text: `${cat.cameras === 2 ? '필요한 세 모델(카메라 2대: SGBM 가중치 0 B)이' : '네 모델 모두'} ${cat.device.backend.toUpperCase()} #${cat.device.ordinal} 에 올라가 있습니다.${hint}`, err: !!cat.gpu_hint };
   if (cat.all_present) return { pct: 100, text: '모든 파일을 받았습니다. 불러오기를 누르면 장치에 올립니다.' };
   return { pct: 0, text: `받아야 할 용량 ${size(missingBytes())} — 받기 전에는 시뮬레이터가 실행되지 않습니다.` };
 }
@@ -230,7 +235,7 @@ export function activate() {
         state.models = c.status;
         bus.emit('models', state.models);
       }
-      setStatus(`모델 준비 완료 — SigLIP2 · Granite TTM · TIPSv2 (${c.device.backend.toUpperCase()} #${c.device.ordinal})`);
+      setStatus(`모델 준비 완료 — EmbeddingGemma-2 · Dense Patch Head · Granite TTM (관측 전용) · TIPSv2 (${c.device.backend.toUpperCase()} #${c.device.ordinal})`);
       return true;
     })
     .catch(() => false)

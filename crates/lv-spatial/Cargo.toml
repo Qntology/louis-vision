@@ -34,3 +34,4 @@ lv-sds.workspace = true
 lv-core.workspace = true
 premium-discount-sds.workspace = true
 premium-discount-eval.workspace = true
+premium-discount-distill.workspace = true

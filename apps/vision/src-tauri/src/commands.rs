@@ -8,7 +8,7 @@ use sandbox_data::schema::{
     TABLE_SAMPLES, TABLE_TACTILE, TABLE_VISION,
 };
 use sandbox_data::{dictionary_batch, random_scene, simulate_scene, LanceStore};
-use sandbox_runtime::ml_bridge::classify::{classify, Prediction};
+use sandbox_runtime::ml_bridge::classify::Prediction;
 use sandbox_runtime::ml_bridge::{Backend, BackendStatus, DictEntry, Dictionary};
 use serde::Serialize;
 use tauri::State;
@@ -101,8 +101,8 @@ pub async fn classify_image(
             .decode(data)
             .map_err(err)?;
         let img = image::load_from_memory(&bytes).map_err(err)?;
-        let engine = shared.vision_engine().map_err(err)?;
-        classify(&engine.model, &engine.anchors, &engine.dict, &img, top_k.clamp(1, 28)).map_err(err)
+        let engine = shared.gemma_engine().map_err(err)?;
+        crate::state::classify_with_gemma(&engine, &img, top_k.clamp(1, 28)).map_err(err)
     })
     .await
     .map_err(err)?

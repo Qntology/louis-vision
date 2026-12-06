@@ -34,6 +34,14 @@ pub struct GateCfg {
     pub temporal_z: f64,
     pub adaptive: bool,
     pub adaptive_k: f64,
+    #[serde(default = "default_true")]
+    pub ttm_observe_only: bool,
+    #[serde(default)]
+    pub quant_scope_tag: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_temporal_z() -> f64 {
@@ -53,6 +61,8 @@ impl Default for GateCfg {
             temporal_z: default_temporal_z(),
             adaptive: true,
             adaptive_k: 2.0,
+            ttm_observe_only: true,
+            quant_scope_tag: String::new(),
         }
     }
 }

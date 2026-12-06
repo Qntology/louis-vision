@@ -184,6 +184,31 @@ impl EmbeddingPerception {
         EmbeddingPerception::new_with(lex, &phrases, model, Arc::new(move |c| m.pair_probability(c)), &device, cfg, prompting)
     }
 
+    pub fn gemma2_with(
+        embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+        head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+        device_label: &str,
+        lex: &Lexicon,
+        bank_dir: Option<&Path>,
+        mut cfg: EmbeddingCfg,
+        prompting: Option<&sandbox_search::VisionPrompting>,
+    ) -> Result<EmbeddingPerception> {
+        cfg.dense.enabled = true;
+        let bridge = Arc::new(Gemma2Bridge::new(Arc::clone(&embedder), head, device_label));
+        let phrases = BankedPhrases::new(Arc::clone(&bridge), bank_dir);
+        let rec = EmbeddingPerception::new_with(
+            lex,
+            &phrases,
+            bridge,
+            Arc::new(|c| c.clamp(0.0, 1.0)),
+            device_label,
+            cfg,
+            prompting,
+        )?;
+        embedder.unload_text_slot();
+        Ok(rec)
+    }
+
     pub fn cfg(&self) -> &EmbeddingCfg {
         &self.cfg
     }
@@ -940,5 +965,123 @@ mod tests {
         assert!((cosine(&v[0], &v[2]) - 1.0).abs() < 1e-6);
         b.embed_phrases(&texts).unwrap();
         assert_eq!(e.0.load(Ordering::SeqCst), 2, "the second call is served from the bank");
+    }
+}
+
+/// Bridge adapting `lv_core::gemma_embed::GemmaEmbedder` + `GemmaDensePatchHead` to `TextEmbedder` + `ImageEmbedder`.
+pub struct Gemma2Bridge {
+    pub embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+    pub head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+    pub device_label: String,
+    pub max_patches: usize,
+}
+
+impl Gemma2Bridge {
+    pub fn new(
+        embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+        head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+        device_label: impl Into<String>,
+    ) -> Self {
+        Self {
+            embedder,
+            head,
+            device_label: device_label.into(),
+            max_patches: lv_core::gemma_vision::SIM_DENSE_PATCHES,
+        }
+    }
+}
+
+impl TextEmbedder for Gemma2Bridge {
+    fn embedding_dim(&self) -> usize {
+        self.embedder.output_dim()
+    }
+
+    fn fingerprint(&self) -> u64 {
+        let mut h = crate::ml_bridge::FNV_OFFSET;
+        for b in self.embedder.space_tag().as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h ^ 0x4745_4D32
+    }
+
+    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let formatted: Vec<String> = texts
+            .iter()
+            .map(|t| lv_core::gemma_embed::with_prompt(lv_core::gemma_embed::Role::Query, t))
+            .collect();
+        let parts: Vec<[lv_core::gemma_embed::GemmaPart<'_>; 1]> = formatted
+            .iter()
+            .map(|s| [lv_core::gemma_embed::GemmaPart::Text(s.as_str())])
+            .collect();
+        let refs: Vec<&[lv_core::gemma_embed::GemmaPart<'_>]> = parts.iter().map(|p| p.as_slice()).collect();
+        self.embedder
+            .embed_batch_parts(&refs, lv_core::gemma_embed::EmbedMode::CanonicalFull, None)
+    }
+}
+
+impl ImageEmbedder for Gemma2Bridge {
+    fn embedding_dim(&self) -> usize {
+        self.embedder.output_dim()
+    }
+
+    fn embed_images_batch(&self, images: &[DynamicImage]) -> Result<Vec<Vec<f32>>> {
+        let mut out = Vec::with_capacity(images.len());
+        for img in images {
+            let rgb = img.to_rgb8();
+            let gimg = lv_core::gemma_vision::RgbImage::new(
+                rgb.width() as usize,
+                rgb.height() as usize,
+                rgb.into_raw(),
+            )?;
+            let grid = self.embedder.encode_vision_dense_fast(
+                &gimg,
+                self.max_patches,
+                &self.head,
+                None,
+            )?;
+            out.push(grid.pooled_768.clone());
+        }
+        Ok(out)
+    }
+
+    fn embed_dense_images(
+        &self,
+        images: &[DynamicImage],
+        _grid: DenseGrid,
+    ) -> Result<Option<Vec<crate::ml_bridge::DenseEmbedding>>> {
+        let mut out = Vec::with_capacity(images.len());
+        for img in images {
+            let rgb = img.to_rgb8();
+            let gimg = lv_core::gemma_vision::RgbImage::new(
+                rgb.width() as usize,
+                rgb.height() as usize,
+                rgb.into_raw(),
+            )?;
+            let dgrid = self.embedder.encode_vision_dense_fast(
+                &gimg,
+                self.max_patches,
+                &self.head,
+                None,
+            )?;
+            let (ph, pw) = dgrid.grid;
+            let cells = ph * pw;
+            let dim = dgrid.pooled_768.len().max(1);
+            let mut vectors = Vec::with_capacity(cells);
+            for i in 0..cells {
+                vectors.push(dgrid.patch_embeds[i * dim..(i + 1) * dim].to_vec());
+            }
+            out.push(crate::ml_bridge::DenseEmbedding {
+                grid_h: ph,
+                grid_w: pw,
+                vectors,
+                attention: dgrid.probe_weights.clone(),
+                pooled: dgrid.pooled_768.clone(),
+            });
+        }
+        Ok(Some(out))
     }
 }

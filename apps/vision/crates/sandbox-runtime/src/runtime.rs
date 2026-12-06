@@ -1085,6 +1085,63 @@ impl Runtime {
         Ok(())
     }
 
+    pub fn use_gemma2(
+        &mut self,
+        embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
+        head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
+        device_label: &str,
+        bank_dir: Option<&Path>,
+    ) -> Result<()> {
+        let t0 = Instant::now();
+        let bridge = Arc::new(crate::embedding::Gemma2Bridge::new(
+            Arc::clone(&embedder),
+            Arc::clone(&head),
+            device_label,
+        ));
+        let phrases = Arc::new(crate::embedding::BankedPhrases::new(bridge, bank_dir));
+        let locator = crate::vision_compat::Gemma2Locator::new(
+            Arc::clone(&embedder),
+            Arc::clone(&head),
+            device_label,
+        );
+        self.ml.locate = crate::ml::LocateEngine::Model(Box::new(locator));
+        self.ml.sync_pyramid();
+        let prompting = self.ml.fix.scan_prompting.then(|| self.ml.prompting.clone());
+        let rec = crate::embedding::EmbeddingPerception::gemma2_with(
+            Arc::clone(&embedder),
+            head,
+            device_label,
+            self.parser.lexicon(),
+            bank_dir,
+            Default::default(),
+            prompting.as_ref(),
+        )?;
+        self.attach_embedder(phrases)?;
+        self.cfg.gates.quant_scope_tag = "gemma2-f32-dense".into();
+        self.gates.set_cfg(self.cfg.gates.clone());
+        self.set_recognizer(Box::new(rec));
+        embedder.unload_text_slot();
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.log(
+            "embed",
+            Level::Info,
+            format!("EmbeddingGemma-2 인식기 준비 ({ms:.0} ms)"),
+            Some(json!({"ms": ms, "device": device_label, "quant_scope": "gemma2-f32-dense"})),
+        );
+        Ok(())
+    }
+
+    pub fn set_stereo_stage(&mut self, stage: lv_spatial::stereo::StereoTaskStage) {
+        let rig = crate::stereo::rig_for(&self.cam, self.world.body.head.sensor);
+        let cfg = lv_spatial::stereo::SgbmCfg::for_stage(stage);
+        self.ml.depth = crate::ml::DepthEngine::Model(Box::new(crate::vision_compat::SgbmDepth::new(rig, cfg)));
+        self.ml.sync_pyramid();
+    }
+
+    pub fn gates_cfg(&self) -> &GateCfg {
+        &self.cfg.gates
+    }
+
     pub fn attach_ttm(&mut self, ttm: Option<Arc<crate::ts::ttm::TtmForecaster>>) {
         let msg = match &ttm {
             Some(t) => format!("Granite TTM 연결: 문맥 {} · 예측 {} 스텝", t.context_length(), t.prediction_length()),
@@ -2051,5 +2108,26 @@ fn plan_brief(p: &ParsedCommand) -> String {
         ),
         Some(Plan::Stop) => "중지".to_string(),
         None => p.problem.as_ref().map(|x| format!("해석 불가({})", x.code)).unwrap_or_else(|| "해석 불가".into()),
+    }
+}
+
+#[cfg(test)]
+mod gemma2_runtime_tests {
+    use super::*;
+    use candle_core::Device;
+    use premium_discount_distill::heads::{DensePatchHeadConfig, GemmaDensePatchHead};
+
+    #[test]
+    fn use_gemma2_and_set_stereo_stage_wire_cleanly() {
+        let lex_json = include_str!("../../../data/world_lexicon.json");
+        let mut rt = Runtime::new(RuntimeConfig::default(), lex_json, None).unwrap();
+        let embedder = Arc::new(lv_core::gemma_embed::GemmaEmbedder::deterministic_for_tests(20260501));
+        let head = Arc::new(
+            GemmaDensePatchHead::synthetic_for_tests(DensePatchHeadConfig::default(), 55, &Device::Cpu).unwrap(),
+        );
+        rt.use_gemma2(embedder, head, "CPU (det)", None).unwrap();
+        assert_eq!(rt.gates_cfg().quant_scope_tag, "gemma2-f32-dense");
+        assert!(rt.gates_cfg().ttm_observe_only);
+        rt.set_stereo_stage(lv_spatial::stereo::StereoTaskStage::MetricGrasp);
     }
 }
