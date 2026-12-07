@@ -106,7 +106,7 @@ export async function stageCadPrompt(args = {}) {
   }
   if (!hasExplicit || args.split_led || /split|분할/.test(s)) {
     joint_names.push('split_led_left_prismatic', 'split_led_right_prismatic');
-    emissive_surfaces.push({ width_m: 3.0, height_m: 4.0, nits: 1400, color_rgb: [255, 120, 64], video_slot: 'led_split_01' });
+    emissive_surfaces.push({ width_m: 3.0, height_m: 4.0, nits: 1400, color_rgb: [255, 140, 88], video_slot: 'led_split_01' });
     hazard_obbs.push({ name: 'OBB-SplitLed-split_led', min_xyz: [-5.85, -2.5, 0.4], max_xyz: [5.85, -1.5, 4.4] });
   }
   if (!hasExplicit || args.runway || /runway|런웨이/.test(s)) {
@@ -132,8 +132,21 @@ export async function stageCadPrompt(args = {}) {
 
 export async function stageSliceProgram(args = {}) {
   const slice_idx = Number.isFinite(args.slice_idx) ? Math.max(0, Math.floor(args.slice_idx)) : 0;
-  const slice_unit_s = Number.isFinite(args.slice_unit_s) ? Number(args.slice_unit_s) : 10;
-  if (slice_unit_s < 1 || slice_unit_s > 60) throw `slice_unit_s must be in 1..=60 s, got ${slice_unit_s}`;
+  let slice_unit_s;
+  let t_start_s;
+  let t_end_s;
+  if (Number.isFinite(args.t_start_ms) && Number.isFinite(args.t_end_ms)) {
+    const dur_ms = Number(args.t_end_ms) - Number(args.t_start_ms);
+    if (dur_ms < 250 || dur_ms > 60000) throw `variable slice duration must be in 250..=60000 ms, got ${dur_ms}`;
+    t_start_s = Number(args.t_start_ms) / 1000;
+    t_end_s = Number(args.t_end_ms) / 1000;
+    slice_unit_s = dur_ms / 1000;
+  } else {
+    slice_unit_s = Number.isFinite(args.slice_unit_s) ? Number(args.slice_unit_s) : 10;
+    if (slice_unit_s < 0.25 || slice_unit_s > 60) throw `slice_unit_s must be in 0.25..=60 s, got ${slice_unit_s}`;
+    t_start_s = slice_idx * slice_unit_s;
+    t_end_s = t_start_s + slice_unit_s;
+  }
   const adopted_cam_id = String(args.adopted_cam_id || 'cam_foh_01');
   const pyro_universe = args.pyro_universe != null ? Number(args.pyro_universe) : 64;
   const pyro_non_dimmable = args.pyro_non_dimmable !== false;
@@ -154,8 +167,6 @@ export async function stageSliceProgram(args = {}) {
       normalized_joints[canon] = v;
     }
   }
-  const t_start_s = slice_idx * slice_unit_s;
-  const t_end_s = t_start_s + slice_unit_s;
   const freeze = !!args.freeze;
   const sneak_s = Number.isFinite(args.sneak_s) ? Math.max(0, Math.min(30, Number(args.sneak_s))) : 0;
   const group_master_mode = String(args.group_master_mode || 'scaling');
@@ -253,13 +264,25 @@ export async function stageRenderAbort(args = {}) {
   };
 }
 
+const PALETTE_DMX_RGB = [
+  [255, 252, 248],
+  [255, 178, 64],
+  [210, 230, 255],
+  [0, 225, 255],
+  [255, 42, 210],
+  [130, 255, 48],
+  [255, 58, 48],
+  [158, 92, 255],
+  [255, 212, 72],
+];
+
 const DMX_SCENARIO_PRESETS = [
-  { scenario: 'S1', slug: 'concert_opening', label_ko: 'S1 콘서트 오프닝', bpm: 120.0, dimmer: 55705, rgb: [255, 206, 108], laser: false, slot: 2 },
-  { scenario: 'S2', slug: 'club_laser', label_ko: 'S2 클럽 레이저', bpm: 128.0, dimmer: 58982, rgb: [110, 242, 255], laser: true, slot: 4 },
-  { scenario: 'S3', slug: 'broadcast_key', label_ko: 'S3 방송 키라이트', bpm: 96.0, dimmer: 51117, rgb: [214, 232, 255], laser: false, slot: 3 },
-  { scenario: 'S4', slug: 'idol_dance', label_ko: 'S4 아이돌 댄스', bpm: 132.0, dimmer: 60292, rgb: [255, 138, 238], laser: true, slot: 5 },
-  { scenario: 'S5', slug: 'drama_soft', label_ko: 'S5 드라마 소프트', bpm: 74.0, dimmer: 31456, rgb: [202, 168, 255], laser: false, slot: 8 },
-  { scenario: 'S6', slug: 'finale_full', label_ko: 'S6 피날레 풀', bpm: 136.0, dimmer: 65535, rgb: [255, 224, 118], laser: true, slot: 9 },
+  { scenario: 'S1', slug: 'concert_opening', label_ko: 'S1 콘서트 오프닝', bpm: 120.0, dimmer: 55705, rgb: [255, 178, 64], laser: false, slot: 2 },
+  { scenario: 'S2', slug: 'club_laser', label_ko: 'S2 클럽 레이저', bpm: 128.0, dimmer: 58982, rgb: [0, 225, 255], laser: true, slot: 4 },
+  { scenario: 'S3', slug: 'broadcast_key', label_ko: 'S3 방송 키라이트', bpm: 96.0, dimmer: 51117, rgb: [210, 230, 255], laser: false, slot: 3 },
+  { scenario: 'S4', slug: 'idol_dance', label_ko: 'S4 아이돌 댄스', bpm: 132.0, dimmer: 60292, rgb: [255, 42, 210], laser: true, slot: 5 },
+  { scenario: 'S5', slug: 'drama_soft', label_ko: 'S5 드라마 소프트', bpm: 74.0, dimmer: 31456, rgb: [158, 92, 255], laser: false, slot: 8 },
+  { scenario: 'S6', slug: 'finale_full', label_ko: 'S6 피날레 풀', bpm: 136.0, dimmer: 65535, rgb: [255, 212, 72], laser: true, slot: 9 },
 ];
 
 function computeDmxState(args = {}) {
@@ -274,10 +297,20 @@ function computeDmxState(args = {}) {
   if (!['scaling', 'exclusive', 'additive', 'inhibit'].includes(gm_mode)) {
     throw `invalid group_master_mode '${gm_mode}'`;
   }
-  const slot = Number.isFinite(args.palette_slot)
+  const hasExplicitSlot = Number.isFinite(args.palette_slot);
+  const slot = hasExplicitSlot
     ? Math.max(1, Math.min(9, Math.floor(args.palette_slot)))
     : picked.slot;
-  const eff_dimmer = blackout ? 0 : (clear_stage >= 3 ? 0 : picked.dimmer);
+  // v2.1 fix: clear_stage >= 3 (ClearAll) releases L4 back to L6 Cue Slice (NEVER zeroes dimmer!).
+  const eff_dimmer = blackout ? 0 : picked.dimmer;
+  const color_winner = blackout
+    ? 'L2Blackout'
+    : (clear_stage >= 3 || !hasExplicitSlot)
+      ? 'L6CueSlice'
+      : 'L4Inspector';
+  const eff_rgb = blackout
+    ? [0, 0, 0]
+    : (clear_stage >= 3 ? picked.rgb : (PALETTE_DMX_RGB[slot - 1] ?? picked.rgb));
   const winner_top = interlock_halt
     ? 'L1SafetyPark'
     : blackout
@@ -294,7 +327,7 @@ function computeDmxState(args = {}) {
     label_ko: picked.label_ko,
     bpm: picked.bpm,
     dimmer_16bit: eff_dimmer,
-    key_rgb: blackout ? [0, 0, 0] : picked.rgb,
+    key_rgb: eff_rgb,
     laser_armed: picked.laser && !blackout && !interlock_halt,
     palette_slot: slot,
     freeze,
@@ -307,9 +340,9 @@ function computeDmxState(args = {}) {
     pyro_non_dimmable: true,
     active_universes: [1, 2],
     dmx_attr_winners: {
-      dimmer: blackout ? 'L2Blackout' : freeze ? 'L4Inspector' : 'L6CueSlice',
-      pan_tilt: interlock_halt ? 'L1SafetyPark' : freeze ? 'L4Inspector' : 'L5PhaserRoboSpot',
-      color: blackout ? 'L2Blackout' : 'L4Inspector',
+      dimmer: blackout ? 'L2Blackout' : (freeze && clear_stage < 3) ? 'L4Inspector' : 'L6CueSlice',
+      pan_tilt: interlock_halt ? 'L1SafetyPark' : (freeze && clear_stage < 3) ? 'L4Inspector' : 'L5PhaserRoboSpot',
+      color: color_winner,
       laser_bam: blackout || interlock_halt ? winner_top : picked.laser ? 'L3LaserBam' : 'L6CueSlice',
       top: winner_top,
     },

@@ -79,6 +79,23 @@ impl SliceMaskSession {
         })
     }
 
+    /// Creates a variable-duration slice session from `[t_start_ms, t_end_ms]` (`>= 250 ms` min window) at `fps`.
+    pub fn from_time_window_ms(
+        slice_idx: u32,
+        t_start_ms: u32,
+        t_end_ms: u32,
+        fps: f32,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let dur_ms = t_end_ms.saturating_sub(t_start_ms);
+        ensure!(dur_ms >= 250, "variable slice window must be >= 250 ms (got {dur_ms} ms)");
+        let safe_fps = fps.clamp(1.0, 240.0);
+        let start_frame = ((t_start_ms as f32 * 0.001) * safe_fps).floor() as u32;
+        let end_frame = (((t_end_ms as f32 * 0.001) * safe_fps).ceil() as u32).max(start_frame);
+        Self::new(slice_idx, start_frame, end_frame, width, height)
+    }
+
     pub fn add_point(&mut self, frame: u32, object_id: u32, positive: bool, x: i32, y: i32) -> Result<()> {
         ensure!(
             (self.start_frame..=self.end_frame).contains(&frame),

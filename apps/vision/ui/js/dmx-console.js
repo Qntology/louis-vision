@@ -11,15 +11,15 @@ import {
 } from './show-clock.js';
 
 export const DMX_PALETTE_9 = Object.freeze([
-  { slot: 1, label: 'Pure', hex: '#F4F6FA', rgb: [244, 246, 250] },
-  { slot: 2, label: 'Warm', hex: '#FFD166', rgb: [255, 209, 102] },
-  { slot: 3, label: 'Cyan', hex: '#7CE8FF', rgb: [124, 232, 255] },
-  { slot: 4, label: 'Lime', hex: '#A8FF9E', rgb: [168, 255, 158] },
-  { slot: 5, label: 'Mag', hex: '#FF9CE3', rgb: [255, 156, 227] },
-  { slot: 6, label: 'Amber', hex: '#FFB36B', rgb: [255, 179, 107] },
-  { slot: 7, label: 'Viol', hex: '#C9B8FF', rgb: [201, 184, 255] },
-  { slot: 8, label: 'Sky', hex: '#93D5FF', rgb: [147, 213, 255] },
-  { slot: 9, label: 'Gold', hex: '#FFF3A1', rgb: [255, 243, 161] },
+  { slot: 1, label: 'Key White', hex: '#F5F8FF', rgb: [245, 248, 255], dmx_rgb: [255, 252, 248] },
+  { slot: 2, label: 'Warm Amber', hex: '#FFCE6C', rgb: [255, 206, 108], dmx_rgb: [255, 178, 64] },
+  { slot: 3, label: 'Daylight Ice', hex: '#D6E8FF', rgb: [214, 232, 255], dmx_rgb: [210, 230, 255] },
+  { slot: 4, label: 'Neon Cyan', hex: '#6EF2FF', rgb: [110, 242, 255], dmx_rgb: [0, 225, 255] },
+  { slot: 5, label: 'Stage Magenta', hex: '#FF8AEE', rgb: [255, 138, 238], dmx_rgb: [255, 42, 210] },
+  { slot: 6, label: 'Acid Lime', hex: '#B2FA78', rgb: [178, 250, 120], dmx_rgb: [130, 255, 48] },
+  { slot: 7, label: 'Coral Red', hex: '#FF948E', rgb: [255, 148, 142], dmx_rgb: [255, 58, 48] },
+  { slot: 8, label: 'Violet Beam', hex: '#CAA8FF', rgb: [202, 168, 255], dmx_rgb: [158, 92, 255] },
+  { slot: 9, label: 'Gold Strobe', hex: '#FFE076', rgb: [255, 224, 118], dmx_rgb: [255, 212, 72] },
 ]);
 
 function coalesce(fn) {
@@ -259,7 +259,12 @@ export async function triggerSneak(sec = 3.0) {
 export async function cycleClear() {
   bumpRev();
   dmx.clear_stage = (dmx.clear_stage + 1) % 4;
-  if (dmx.clear_stage === 3) dmx.dimmer_16bit = 0;
+  // v2.1 fix: ClearAll (clear_stage === 3) releases L4 overrides smoothly back to L6 Cue Slice
+  // instead of dropping stage dimmer to 0 (Blackout is reserved exclusively for Shift+Space Blackout).
+  if (dmx.clear_stage === 3) {
+    dmx.dmx_attr_winners.color = 'L6CueSlice';
+    dmx.dmx_attr_winners.dimmer = dmx.blackout ? 'L2Blackout' : 'L6CueSlice';
+  }
   renderDmxUi();
   await coalescedSyncState();
   return dmx.clear_stage;

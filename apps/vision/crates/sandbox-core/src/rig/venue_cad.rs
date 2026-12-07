@@ -164,6 +164,180 @@ pub fn resolve_stage_joint_alias(name: &str) -> &str {
     }
 }
 
+/// EN 17206 hoist velocity classification (m/s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoistClass {
+    Standard,
+    Dynamic,
+    HighSpeed,
+}
+
+impl HoistClass {
+    pub fn max_velocity_mps(self) -> f32 {
+        match self {
+            HoistClass::Standard => 0.467,
+            HoistClass::Dynamic => 1.500,
+            HoistClass::HighSpeed => 2.400,
+        }
+    }
+}
+
+/// Synchronized kinetic pod spec enforced by EN 17206 group skew guard (`<= 0.02 m`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KineticPodSpec {
+    pub pod_id: String,
+    pub group_id: String,
+    pub hoist_class: HoistClass,
+    pub elevation_m: f32,
+    pub target_elevation_m: f32,
+    pub velocity_mps: f32,
+}
+
+impl KineticPodSpec {
+    /// Checks max pairwise elevation skew in a hoist group; returns `Err` (triggering L1SafetyPark)
+    /// when any two pods diverge by more than `0.02 m`.
+    pub fn verify_group_sync(pods: &[Self]) -> Result<f32, String> {
+        if pods.len() <= 1 {
+            return Ok(0.0);
+        }
+        let mut mn = f32::INFINITY;
+        let mut mx = f32::NEG_INFINITY;
+        for p in pods {
+            if !p.elevation_m.is_finite() {
+                return Err(format!("pod '{}' non-finite elevation", p.pod_id));
+            }
+            mn = mn.min(p.elevation_m);
+            mx = mx.max(p.elevation_m);
+        }
+        let skew = (mx - mn).max(0.0);
+        if skew > 0.02 {
+            return Err(format!(
+                "EN 17206 kinetic pod group skew {skew:.4} m exceeds 0.020 m safety limit"
+            ));
+        }
+        Ok(skew)
+    }
+}
+
+/// GDTF 1.2 kinematic timing resolver (`RealFade` / `RealAcceleration` with deterministic fallback).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GdtfKinematicResolver {
+    pub real_fade_s: f32,
+    pub real_accel_s: f32,
+}
+
+impl GdtfKinematicResolver {
+    /// Resolve GDTF 1.2 timing attributes, falling back to physical fixture table values when zeroed.
+    pub fn resolve(gdtf_real_fade_s: f32, gdtf_real_accel_s: f32, fallback_pan_s: f32, fallback_accel_s: f32) -> Self {
+        let fade = if gdtf_real_fade_s.is_finite() && gdtf_real_fade_s > 0.0 {
+            gdtf_real_fade_s
+        } else {
+            fallback_pan_s.max(0.05)
+        };
+        let accel = if gdtf_real_accel_s.is_finite() && gdtf_real_accel_s > 0.0 {
+            gdtf_real_accel_s
+        } else {
+            fallback_accel_s.max(0.02)
+        };
+        Self {
+            real_fade_s: fade,
+            real_accel_s: accel,
+        }
+    }
+}
+
+/// Convert MVR 1.6 scene coordinates `(Z-up mm, -Y front)` into stage renderer space `(Y-up m, +Z front)`.
+#[inline]
+pub fn mvr_mm_to_stage_m(p_mm: [f64; 3]) -> [f32; 3] {
+    [
+        (p_mm[0] * 0.001) as f32,
+        (p_mm[2] * 0.001) as f32,
+        (-p_mm[1] * 0.001) as f32,
+    ]
+}
+
+/// Thermal & spark exclusion OBB protecting performers from Universe 64 pyrotechnic fixtures.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PyroThermalObb {
+    pub fixture_id: String,
+    pub universe: u16,
+    pub nozzle_xyz: [f32; 3],
+    pub plume_height_m: f32,
+    pub radius_m: f32,
+}
+
+impl PyroThermalObb {
+    pub fn to_hazard_obb(&self) -> VenueHazardObb {
+        VenueHazardObb {
+            name: format!("OBB-PyroThermal-{}", self.fixture_id),
+            min_xyz: [
+                self.nozzle_xyz[0] - self.radius_m,
+                self.nozzle_xyz[1] - self.radius_m,
+                self.nozzle_xyz[2],
+            ],
+            max_xyz: [
+                self.nozzle_xyz[0] + self.radius_m,
+                self.nozzle_xyz[1] + self.radius_m,
+                self.nozzle_xyz[2] + self.plume_height_m,
+            ],
+        }
+    }
+
+    pub fn contains_point(&self, pos_m: [f32; 3]) -> bool {
+        let obb = self.to_hazard_obb();
+        pos_m[0] >= obb.min_xyz[0]
+            && pos_m[0] <= obb.max_xyz[0]
+            && pos_m[1] >= obb.min_xyz[1]
+            && pos_m[1] <= obb.max_xyz[1]
+            && pos_m[2] >= obb.min_xyz[2]
+            && pos_m[2] <= obb.max_xyz[2]
+    }
+}
+
+/// Unified geometry + rigging graph merging `StageVenueSpec`, `stage_cad` props, kinetic pods,
+/// pyro exclusion OBBs, and actor OBBs for FK depth (`DecomposedZBg`) and `stage_cad_prompt`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneRigGraph {
+    pub venue: StageVenueSpec,
+    pub kinetic_pods: Vec<KineticPodSpec>,
+    pub pyro_obbs: Vec<PyroThermalObb>,
+    pub hazard_obbs: Vec<VenueHazardObb>,
+    pub mount_slots_xyz: Vec<[f32; 3]>,
+}
+
+impl SceneRigGraph {
+    pub fn from_venue(venue: &StageVenueSpec) -> Result<Self, String> {
+        let build = build_stage_venue_urdf(venue)?;
+        Ok(Self {
+            venue: venue.clone(),
+            kinetic_pods: Vec::new(),
+            pyro_obbs: Vec::new(),
+            hazard_obbs: vec![build.obb_lift_c],
+            mount_slots_xyz: build.mothergrid_hoists,
+        })
+    }
+
+    pub fn push_hazard_obbs(&mut self, obbs: impl IntoIterator<Item = VenueHazardObb>) {
+        self.hazard_obbs.extend(obbs);
+    }
+
+    pub fn check_safety(&self, actor_positions_m: &[[f32; 3]]) -> Result<(), String> {
+        KineticPodSpec::verify_group_sync(&self.kinetic_pods)?;
+        for pyro in &self.pyro_obbs {
+            for &pos in actor_positions_m {
+                if pyro.contains_point(pos) {
+                    return Err(format!(
+                        "actor position {pos:?} enters PyroThermalObb '{}' (L1SafetyPark)",
+                        pyro.fixture_id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

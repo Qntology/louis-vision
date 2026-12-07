@@ -27,7 +27,7 @@ impl Default for EmissiveSurfaceSpec {
             width_m: 6.0,
             height_m: 3.5,
             nits: 1200.0,
-            color_rgb: [32, 168, 255],
+            color_rgb: [64, 180, 255],
             video_slot: "led_main_01".into(),
         }
     }
@@ -107,7 +107,7 @@ impl Default for KineticSplitLed {
                 width_m: 3.0,
                 height_m: 4.0,
                 nits: 1400.0,
-                color_rgb: [255, 120, 64],
+                color_rgb: [255, 140, 88],
                 video_slot: "led_split_01".into(),
             },
         }

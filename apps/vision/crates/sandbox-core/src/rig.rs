@@ -20,6 +20,8 @@ use crate::parts::Segment;
 
 pub mod edit;
 pub mod haring_dancer;
+pub mod haring_dancer_sc;
+pub mod haring_mesh;
 pub mod stage_cad;
 pub mod urdf;
 pub mod venue_cad;
@@ -227,6 +229,31 @@ fn dress_link(b: &LinkBox, d: &Dims, p: &Palette, v: &mut Vec<VisualPart>) {
             v.push(f.cube([0.0; 3], b.half, c));
         }
     }
+}
+
+/// Dresses physics link boxes into smooth Keith Haring pop-art tubular capsules with
+/// zero visors and zero exposed gray joint spheres (`CLAUDE.md` Rule 6).
+pub fn dress_haring_pop_art(boxes: &[LinkBox], body_rgb: [u8; 3]) -> Vec<VisualPart> {
+    let mut v = Vec::with_capacity(boxes.len() * 2);
+    for b in boxes {
+        if b.name == "camera_head" || b.name == "camera_fork" {
+            continue;
+        }
+        let f = Frame::of(b);
+        let [hx, hy, hz] = b.half;
+        match b.name {
+            "head" => {
+                v.push(f.ball([0.0, 0.0, 0.02], hx.max(hy).max(hz), body_rgb));
+            }
+            "pelvis" | "trunk" => {
+                v.push(f.capsule([0.0, 0.0, -hz * 0.72], [0.0, 0.0, hz * 0.72], hx.max(hy) * 0.92, body_rgb));
+            }
+            _ => {
+                v.push(f.capsule([0.0, 0.0, -hz], [0.0, 0.0, hz], hx.max(0.045), body_rgb));
+            }
+        }
+    }
+    v
 }
 
 /// Dresses the physics boxes of a body.
@@ -628,12 +655,13 @@ pub struct RigSpec {
 pub enum RigForm {
     Humanoid,
     Forklift,
+    HaringPopArt,
 }
 
 impl RigForm {
     pub fn base(self) -> BaseKind {
         match self {
-            RigForm::Humanoid => BaseKind::HumanFoot,
+            RigForm::Humanoid | RigForm::HaringPopArt => BaseKind::HumanFoot,
             RigForm::Forklift => BaseKind::Wheel,
         }
     }
@@ -642,6 +670,7 @@ impl RigForm {
         match self {
             RigForm::Humanoid => "휴머노이드",
             RigForm::Forklift => "지게차",
+            RigForm::HaringPopArt => "키스 해링 팝아트",
         }
     }
 }
@@ -753,7 +782,9 @@ impl RigSpec {
         }
         let box_of = |n: &str| meshes.iter().find(|(m, _)| m == n).and_then(|(_, t)| bounds_of(t));
         let has = |n: &str| u.links.iter().any(|l| l.name == n);
-        let form = if has("thigh_r") || has("thigh_l") {
+        let form = if (has("thigh_r") || has("thigh_l")) && !has("camera_head") && u.name.to_ascii_lowercase().contains("haring") {
+            RigForm::HaringPopArt
+        } else if has("thigh_r") || has("thigh_l") {
             RigForm::Humanoid
         } else if has("carriage") || has("tine_r") || has("tine_l") {
             RigForm::Forklift
@@ -763,7 +794,7 @@ impl RigSpec {
         let mut masses = RigMasses::default();
         let mut limits = RigLimits::default();
         let dims = match form {
-            RigForm::Humanoid => {
+            RigForm::Humanoid | RigForm::HaringPopArt => {
                 let need = |j: &str| at(j).ok_or_else(|| format!("관절 {j}가 없습니다"));
                 let (hip, knee, ankle) = (need("hip_pitch_r")?, need("knee_r")?, need("ankle_r")?);
                 let (waist, neck) = (need("waist_pitch")?, need("neck")?);
@@ -930,7 +961,7 @@ fn attach(rig: &RigSpec, body: &Body) -> Vec<RigVisual> {
             RigForm::Forklift if link == "mast" => STEEL,
             RigForm::Forklift => TRUCK_YELLOW,
             RigForm::Humanoid if link.contains("hand") || link.starts_with("foot") => JOINT,
-            RigForm::Humanoid => SHELL,
+            RigForm::Humanoid | RigForm::HaringPopArt => SHELL,
         })
     };
     let mut out = Vec::new();
@@ -943,7 +974,7 @@ fn attach(rig: &RigSpec, body: &Body) -> Vec<RigVisual> {
                 out.push(RigVisual { link: link.clone(), mesh: add_mesh(mesh), offset, half, color: color_of(link), on_carriage });
             }
         }
-        RigForm::Humanoid => {
+        RigForm::Humanoid | RigForm::HaringPopArt => {
             // The design stands with its arms straight down.
             let rest = KinPose { elbow_deg: [0.0, 0.0], ..KinPose::stand(body, 0.0) };
             let boxes = kin::solve(body, &rest, &KinLoads::default()).boxes;

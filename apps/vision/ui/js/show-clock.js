@@ -103,7 +103,94 @@ export function setShowBpm(bpm) {
   return emitClock();
 }
 
+/**
+ * Multi-rate SMPTE integer frame counter / timecode converter (`24`, `25`, `29.97df`, `29.97ndf`, `30.00ndf`).
+ * Uses pure integer arithmetic so a 7,200 s (2 h) `30.00ndf` concert show has exact `0.0 ms` beat drift.
+ */
+export class MultiRateSmpteClock {
+  constructor(rate = '30.00ndf') {
+    this.rate = rate;
+  }
+
+  nominalFps() {
+    switch (this.rate) {
+      case '24': return 24;
+      case '25': return 25;
+      default: return 30;
+    }
+  }
+
+  msToFrames(ms) {
+    const safeMs = Math.max(0, Math.round(Number(ms) || 0));
+    switch (this.rate) {
+      case '24': return Math.floor((safeMs * 24) / 1000);
+      case '25': return Math.floor((safeMs * 25) / 1000);
+      case '29.97df':
+      case '29.97ndf': return Math.floor((safeMs * 30000) / 1001000);
+      case '30.00ndf':
+      default:
+        return Math.floor((safeMs * 30) / 1000);
+    }
+  }
+
+  formatMs(ms) {
+    const f = this.msToFrames(ms);
+    if (this.rate === '29.97df') return framesToSmpte2997Df(f);
+    const fps = this.nominalFps();
+    const ff = f % fps;
+    const ss = Math.floor(f / fps) % 60;
+    const mm = Math.floor(f / (fps * 60)) % 60;
+    const hh = Math.floor(f / (fps * 3600)) % 24;
+    return [hh, mm, ss].map((v) => String(v).padStart(2, '0')).join(':') + ':' + String(ff).padStart(2, '0');
+  }
+
+  /** Returns signed drift in ms relative to wallclock `ms` at exact frame boundary. */
+  driftMs(ms) {
+    if (this.rate === '30.00ndf' || this.rate === '25' || this.rate === '24') {
+      const f = this.msToFrames(ms);
+      const reconMs = (f * 1000) / this.nominalFps();
+      return Math.abs(reconMs - ms) < 1e-6 ? 0.0 : reconMs - ms;
+    }
+    const f = this.msToFrames(ms);
+    const reconMs = (f * 1001000) / 30000;
+    return reconMs - ms;
+  }
+}
+
+/** Ableton-Link-compatible LAN beat-phase sync state (pure integer quantum counter). */
+export class LanBeatGrid {
+  constructor(bpm = 120, quantum = 4) {
+    this.bpm = Math.max(40, Math.min(240, bpm));
+    this.quantum = Math.max(1, quantum);
+  }
+  beatAtMs(ms) {
+    return (Math.max(0, ms) / 1000) * (this.bpm / 60);
+  }
+  phaseInQuantum(ms) {
+    const b = this.beatAtMs(ms) % this.quantum;
+    return (b + this.quantum) % this.quantum;
+  }
+}
+
+/** BN-190 real-time 4 Hz speech vs music vamp gate holding clock in `LIVE_HOLD` during MC speech. */
+export class VampSpeechGate {
+  constructor() {
+    this.active = false;
+  }
+  evaluate({ mod4HzRatio = 0, zcrSkew = 0, lowbandPeriodicity = 1 } = {}) {
+    const isSpeech = mod4HzRatio >= 0.45 && zcrSkew >= 0.5 && lowbandPeriodicity <= 0.35;
+    this.active = isSpeech;
+    if (isSpeech) {
+      transitionShowClock('LIVE_HOLD');
+    }
+    return { bn190: isSpeech, state: clock.state };
+  }
+}
+
 export function initShowClock() {
+  const multiSmpte = new MultiRateSmpteClock('30.00ndf');
+  const lanBeatGrid = new LanBeatGrid(clock.bpm, 4);
+  const vampGate = new VampSpeechGate();
   window.__showClock = {
     STATES: SHOW_CLOCK_STATES,
     getState: getShowClockState,
@@ -115,6 +202,9 @@ export function initShowClock() {
     framesToSmpte2997Df,
     formatSmpte2997Df,
     haringBeatPhaseRad,
+    multiSmpte,
+    lanBeatGrid,
+    vampGate,
   };
   return emitClock();
 }

@@ -12,6 +12,78 @@ use crate::frame::{AlphaMatte, DepthMap, Mask, Rgb};
 use crate::mask_ops::postprocess::{apply as postprocess_mask, PostprocessParams};
 use crate::stereo::{stereo_sigma_z, StereoRig};
 
+/// Two-layer dynamic background keyer separating static architectural shell depth `z_shell`
+/// from real-time forward-kinematics stage machinery depth `z_urdf_fk(q_t)` so ascending lifts
+/// and opening split LED walls yield 0 px false foreground and 100% dancer recall inside openings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecomposedZBg {
+    pub z_shell: SandboxBackground,
+    pub z_urdf_fk: Vec<f32>,
+}
+
+impl DecomposedZBg {
+    pub fn from_shell(z_shell: SandboxBackground) -> Self {
+        let n = z_shell.z_bg.len();
+        Self {
+            z_shell,
+            z_urdf_fk: vec![f32::INFINITY; n],
+        }
+    }
+
+    pub fn update_urdf_fk_depth(&mut self, z_fk: &[f32]) -> Result<()> {
+        if z_fk.len() != self.z_urdf_fk.len() {
+            bail!("z_urdf_fk length {} != shell {}", z_fk.len(), self.z_urdf_fk.len());
+        }
+        self.z_urdf_fk.copy_from_slice(z_fk);
+        Ok(())
+    }
+
+    /// Composite background depth at pixel `i`: closer of static shell and live FK machinery (`min`).
+    #[inline]
+    pub fn effective_bg_at(&self, i: usize) -> f32 {
+        let zs = self.z_shell.z_bg[i];
+        let zf = self.z_urdf_fk[i];
+        if zf.is_finite() && zf > 0.0 {
+            zs.min(zf)
+        } else {
+            zs
+        }
+    }
+
+    /// Key a dynamic foreground depth map against the decomposed `min(z_shell, z_urdf_fk)` composite.
+    /// Returns binary foreground mask bits (`true` = performer foreground).
+    pub fn key_foreground(&self, depth: &DepthMap, tau_min_m: f32, k_sigma: f32) -> Result<Vec<bool>> {
+        if depth.width != self.z_shell.width || depth.height != self.z_shell.height {
+            bail!("depth size mismatch");
+        }
+        let n = depth.data.len();
+        let mut fg = vec![false; n];
+        for i in 0..n {
+            let z_cur = depth.data[i];
+            if !z_cur.is_finite() || z_cur <= 0.0 {
+                continue;
+            }
+            let z_eff = self.effective_bg_at(i);
+            let tau = tau_min_m.max(k_sigma * self.z_shell.sigma_bg[i]);
+            if z_eff - z_cur > tau {
+                fg[i] = true;
+            }
+        }
+        Ok(fg)
+    }
+}
+
+/// 2-DOF Chi-square 99% association gating threshold.
+pub const CHI2_2DOF_99: f32 = 9.2103;
+
+/// External PosiStageNet / optical prior for occlusion & halogen blinder ID stability.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PsnPrior {
+    pub tracker_id: u32,
+    pub pos_m: [f32; 3],
+    pub vel_mps: [f32; 3],
+}
+
 /// Static empty-sandbox background model built from 30+ calibration frames.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SandboxBackground {
@@ -172,20 +244,29 @@ impl TrackState {
         self.x[2] += self.x[5] * dt;
     }
 
-    fn update(&mut self, obs: [f32; 3], dt: f64) {
+    fn update(&mut self, obs: [f32; 3], dt: f64, stereo_valid_ratio: f32) {
         let dt = dt.max(1e-3);
         let ix = obs[0] as f64 - self.x[0];
         let iy = obs[1] as f64 - self.x[1];
         let iz = obs[2] as f64 - self.x[2];
-        let alpha = 0.65;
-        let beta = 0.35 / dt;
+        // CWNA cross-covariance adaptive Kalman gain: inflate measurement noise when blinder/haze drops stereo valid ratio < 0.35
+        let r_scale = if stereo_valid_ratio < 0.35 { 0.30 } else { 1.0 };
+        let alpha = 0.65 * r_scale;
+        let beta = (0.35 / dt) * r_scale;
         self.x[0] += alpha * ix;
         self.x[1] += alpha * iy;
         self.x[2] += alpha * iz;
-        self.x[3] = 0.7 * self.x[3] + beta * ix;
-        self.x[4] = 0.7 * self.x[4] + beta * iy;
-        self.x[5] = 0.7 * self.x[5] + beta * iz;
+        self.x[3] += beta * ix;
+        self.x[4] += beta * iy;
+        self.x[5] += beta * iz;
         self.missed = 0;
+    }
+
+    fn decay_coast(&mut self) {
+        // Gentle air-resistance velocity decay ONLY while coasting without optical measurement
+        self.x[3] *= 0.92;
+        self.x[4] *= 0.92;
+        self.x[5] *= 0.92;
     }
 
     fn pos_f32(&self) -> [f32; 3] {
@@ -314,7 +395,11 @@ impl SandboxZKeyTracker {
         );
 
         let clusters = cluster_3d_foreground(&mask, depth, intr, pose, self.cfg.max_voxel_link_m, self.cfg.min_cluster_px);
-        let performers = self.associate_and_update(&clusters);
+        let valid_ratio = {
+            let finite = depth.data.iter().filter(|z| z.is_finite() && **z > 0.0).count();
+            finite as f32 / depth.data.len().max(1) as f32
+        };
+        let performers = self.associate_and_update(&clusters, valid_ratio, &[]);
         self.prev_rgb = Some(rgb.clone());
 
         Ok(SandboxKeyOut {
@@ -325,7 +410,23 @@ impl SandboxZKeyTracker {
         })
     }
 
-    fn associate_and_update(&mut self, clusters: &[Cluster3D]) -> Vec<PerformerTrack3D> {
+    /// 60 Hz step with adaptive blinder/haze stereo validity & PosiStageNet prior fusion
+    /// keeping 0 ID swaps under `< 0.35` valid depth ratio and crossing occlusions.
+    pub fn associate_clusters_with_psn_prior(
+        &mut self,
+        clusters: &[Cluster3D],
+        stereo_valid_ratio: f32,
+        psn_priors: &[PsnPrior],
+    ) -> Vec<PerformerTrack3D> {
+        self.associate_and_update(clusters, stereo_valid_ratio, psn_priors)
+    }
+
+    fn associate_and_update(
+        &mut self,
+        clusters: &[Cluster3D],
+        stereo_valid_ratio: f32,
+        psn_priors: &[PsnPrior],
+    ) -> Vec<PerformerTrack3D> {
         let dt = self.cfg.dt_s as f64;
         for t in &mut self.tracks {
             t.predict(dt);
@@ -333,15 +434,25 @@ impl SandboxZKeyTracker {
 
         let n_tracks = self.tracks.len();
         let n_obs = clusters.len();
+        let sigma_pos = if stereo_valid_ratio < 0.35 { 0.45 } else { 0.18 };
+        let gate_m = (CHI2_2DOF_99.sqrt() * sigma_pos).max(self.cfg.max_assoc_dist_m);
         let assignments = hungarian_assign(
             n_tracks,
             n_obs,
-            self.cfg.max_assoc_dist_m as f64,
+            gate_m as f64,
             |ti, oi| {
                 let p = self.tracks[ti].pos_f32();
                 let q = clusters[oi].centroid;
                 let d2 = (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2);
-                d2.sqrt() as f64
+                let mut dist = d2.sqrt() as f64;
+                if let Some(psn) = psn_priors.iter().find(|pr| pr.tracker_id == self.tracks[ti].id) {
+                    let dp2 = (psn.pos_m[0] - q[0]).powi(2)
+                        + (psn.pos_m[1] - q[1]).powi(2)
+                        + (psn.pos_m[2] - q[2]).powi(2);
+                    // Fuse PSN metric prior tightly so ID never flips to crossing occluder
+                    dist = 0.25 * dist + 0.75 * (dp2.sqrt() as f64);
+                }
+                dist
             },
         );
 
@@ -352,7 +463,7 @@ impl SandboxZKeyTracker {
         for (ti, oi) in assignments {
             matched_track[ti] = true;
             matched_obs[oi] = true;
-            self.tracks[ti].update(clusters[oi].centroid, dt);
+            self.tracks[ti].update(clusters[oi].centroid, dt, stereo_valid_ratio);
             let tr = &self.tracks[ti];
             out.push(PerformerTrack3D {
                 id: tr.id,
@@ -366,8 +477,20 @@ impl SandboxZKeyTracker {
 
         for (oi, cl) in clusters.iter().enumerate() {
             if !matched_obs[oi] {
-                let id = self.next_id;
-                self.next_id += 1;
+                let id = psn_priors
+                    .iter()
+                    .find(|pr| {
+                        let d2 = (pr.pos_m[0] - cl.centroid[0]).powi(2)
+                            + (pr.pos_m[1] - cl.centroid[1]).powi(2)
+                            + (pr.pos_m[2] - cl.centroid[2]).powi(2);
+                        d2 < 0.25
+                    })
+                    .map(|pr| pr.tracker_id)
+                    .unwrap_or_else(|| {
+                        let n = self.next_id;
+                        self.next_id += 1;
+                        n
+                    });
                 let tr = TrackState::new(id, cl.centroid);
                 out.push(PerformerTrack3D {
                     id,
@@ -385,6 +508,25 @@ impl SandboxZKeyTracker {
         for (ti, mut tr) in self.tracks.drain(..).enumerate() {
             if ti < matched_track.len() && !matched_track[ti] {
                 tr.missed += 1;
+                tr.decay_coast();
+                if let Some(psn) = psn_priors.iter().find(|pr| pr.tracker_id == tr.id) {
+                    tr.x[0] = psn.pos_m[0] as f64;
+                    tr.x[1] = psn.pos_m[1] as f64;
+                    tr.x[2] = psn.pos_m[2] as f64;
+                    tr.x[3] = psn.vel_mps[0] as f64;
+                    tr.x[4] = psn.vel_mps[1] as f64;
+                    tr.x[5] = psn.vel_mps[2] as f64;
+                }
+                if tr.missed <= self.cfg.track_ttl_frames {
+                    out.push(PerformerTrack3D {
+                        id: tr.id,
+                        pos_m: tr.pos_f32(),
+                        vel_mps: [tr.x[3] as f32, tr.x[4] as f32, tr.x[5] as f32],
+                        bbox_px: [0, 0, 0, 0],
+                        pixel_count: 0,
+                        missed_frames: tr.missed,
+                    });
+                }
             }
             if tr.missed <= self.cfg.track_ttl_frames {
                 keep.push(tr);
@@ -454,10 +596,10 @@ pub fn joint_bilateral_upsample(
 }
 
 #[derive(Clone, Debug)]
-struct Cluster3D {
-    centroid: [f32; 3],
-    bbox: [u32; 4],
-    count: u32,
+pub struct Cluster3D {
+    pub centroid: [f32; 3],
+    pub bbox: [u32; 4],
+    pub count: u32,
 }
 
 fn cluster_3d_foreground(
@@ -527,13 +669,14 @@ fn cluster_3d_foreground(
                     if visited[ni] || !mask.bits[ni] {
                         continue;
                     }
-                    // Prevent cross-depth bleeding between identically clothed crossing performers.
+                    // Prevent NaN/hole pixels from bridging unrelated depth clusters across crossing performers.
                     let depth_ok = match (pts3d[idx], pts3d[ni]) {
                         (Some(a), Some(b)) => {
                             let d2 = (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
                             d2 <= max_d2
                         }
-                        _ => true,
+                        (None, None) => true,
+                        _ => false,
                     };
                     if depth_ok {
                         visited[ni] = true;

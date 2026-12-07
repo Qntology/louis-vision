@@ -1,0 +1,208 @@
+//! Canonical Avatar IR bridging VRM 1.0 skeletons, SolidCraft `.urdf` joint/socket frames,
+//! and `louis-vision` XR Stage `DecomposedZBg` + Hazard OBB safety interlocks.
+
+use serde::{Deserialize, Serialize};
+
+use lv_sds::avatar_schema::{AvatarTrack, ExpressionTier};
+
+use crate::mesh::MeshData;
+
+/// Axis-aligned / oriented safety bounding box relative to a body link (metres, Y-up).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HazardObbSpec {
+    pub name: String,
+    pub link_name: String,
+    pub center_m: [f32; 3],
+    pub half_extents_m: [f32; 3],
+    pub axis_euler_rad: [f32; 3],
+}
+
+/// Exported attachment socket frame (`export_frame: true` in SolidCraft `.urdf` / glTF node).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SocketFrameSpec {
+    pub socket_name: String,
+    pub parent_link: String,
+    pub local_offset_m: [f32; 3],
+    pub local_quat_xyzw: [f32; 4],
+}
+
+/// Rigid link description with mass and inertia diagonal for URDF physics / FK depth synthesis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UrdfLinkSpec {
+    pub name: String,
+    pub mass_kg: f32,
+    pub inertia_diag: [f32; 3],
+    pub bbox_min_m: [f32; 3],
+    pub bbox_max_m: [f32; 3],
+}
+
+/// Articulated joint specification matching VRM 1.0 humanoid bones and SolidCraft `joint.create`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UrdfJointSpec {
+    pub name: String,
+    pub joint_type: String,
+    pub parent_link: String,
+    pub child_link: String,
+    pub origin_xyz_m: [f32; 3],
+    pub axis: [f32; 3],
+    pub lower_rad: f32,
+    pub upper_rad: f32,
+}
+
+/// Single canonical representation consumed by XR Stage (`DecomposedZBg` + Hazard OBB),
+/// `raon-zena` overlay renderers, and `lv-avatar-wgpu` snapshot auditing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalAvatarIr {
+    pub actor_id: String,
+    pub track: AvatarTrack,
+    pub expression_tier: ExpressionTier,
+    pub grounded_y_m: f32,
+    pub bounds_min_m: [f32; 3],
+    pub bounds_max_m: [f32; 3],
+    pub links: Vec<UrdfLinkSpec>,
+    pub joints: Vec<UrdfJointSpec>,
+    pub sockets: Vec<SocketFrameSpec>,
+    pub hazard_obbs: Vec<HazardObbSpec>,
+}
+
+/// Derive a [`CanonicalAvatarIr`] directly from a unified [`MeshData`].
+pub fn ir_from_mesh(
+    actor_id: impl Into<String>,
+    mesh: &MeshData,
+    track: AvatarTrack,
+    expression_tier: ExpressionTier,
+) -> CanonicalAvatarIr {
+    let (bounds_min_m, bounds_max_m) = mesh.bounds();
+    let cx = 0.5 * (bounds_min_m[0] + bounds_max_m[0]);
+    let cy = 0.5 * (bounds_min_m[1] + bounds_max_m[1]);
+    let cz = 0.5 * (bounds_min_m[2] + bounds_max_m[2]);
+    let hx = 0.5 * (bounds_max_m[0] - bounds_min_m[0]).max(0.05);
+    let hy = 0.5 * (bounds_max_m[1] - bounds_min_m[1]).max(0.05);
+    let hz = 0.5 * (bounds_max_m[2] - bounds_min_m[2]).max(0.05);
+
+    let mut links = Vec::new();
+    let mut joints = Vec::new();
+    let mut sockets = Vec::new();
+
+    if let Some(skel) = &mesh.skeleton {
+        for node in &skel.nodes {
+            links.push(UrdfLinkSpec {
+                name: node.name.clone(),
+                mass_kg: 1.5,
+                inertia_diag: [0.02, 0.02, 0.02],
+                bbox_min_m: [-0.08, -0.08, -0.08],
+                bbox_max_m: [0.08, 0.08, 0.08],
+            });
+            if let Some(p_idx) = node.parent {
+                if let Some(parent) = skel.nodes.get(p_idx) {
+                    joints.push(UrdfJointSpec {
+                        name: format!("joint_{}_{}", parent.name, node.name),
+                        joint_type: "revolute".to_string(),
+                        parent_link: parent.name.clone(),
+                        child_link: node.name.clone(),
+                        origin_xyz_m: node.translation,
+                        axis: [0.0, 1.0, 0.0],
+                        lower_rad: -1.5708,
+                        upper_rad: 1.5708,
+                    });
+                }
+            }
+            if node.name.eq_ignore_ascii_case("head") {
+                sockets.push(SocketFrameSpec {
+                    socket_name: "socket_head_top".to_string(),
+                    parent_link: node.name.clone(),
+                    local_offset_m: [0.0, 0.42, 0.0],
+                    local_quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+                });
+                sockets.push(SocketFrameSpec {
+                    socket_name: "socket_eyes_front".to_string(),
+                    parent_link: node.name.clone(),
+                    local_offset_m: [0.0, 0.0, 0.45],
+                    local_quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+                });
+            }
+        }
+    }
+
+    if links.is_empty() {
+        links.push(UrdfLinkSpec {
+            name: "base_link".to_string(),
+            mass_kg: 8.0,
+            inertia_diag: [0.2, 0.2, 0.2],
+            bbox_min_m: bounds_min_m,
+            bbox_max_m: bounds_max_m,
+        });
+        sockets.push(SocketFrameSpec {
+            socket_name: "socket_head_top".to_string(),
+            parent_link: "base_link".to_string(),
+            local_offset_m: [cx, bounds_max_m[1], cz],
+            local_quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+        });
+    }
+
+    let root_link = links[0].name.clone();
+    let hazard_obbs = vec![HazardObbSpec {
+        name: "actor_clearance_obb".to_string(),
+        link_name: root_link,
+        center_m: [cx, cy, cz],
+        half_extents_m: [hx + 0.05, hy, hz + 0.05],
+        axis_euler_rad: [0.0, 0.0, 0.0],
+    }];
+
+    CanonicalAvatarIr {
+        actor_id: actor_id.into(),
+        track,
+        expression_tier,
+        grounded_y_m: bounds_min_m[1],
+        bounds_min_m,
+        bounds_max_m,
+        links,
+        joints,
+        sockets,
+        hazard_obbs,
+    }
+}
+
+/// Emit valid URDF XML representing the articulated skeleton and exported sockets (`fixed` frames).
+pub fn export_canonical_ir_urdf_xml(ir: &CanonicalAvatarIr) -> String {
+    let mut xml = String::new();
+    xml.push_str("<?xml version=\"1.0\"?>\n");
+    xml.push_str(&format!("<robot name=\"{}\">\n", ir.actor_id));
+    for link in &ir.links {
+        xml.push_str(&format!(
+            "  <link name=\"{}\">\n    <inertial>\n      <mass value=\"{:.4}\"/>\n      <inertia ixx=\"{:.4}\" iyy=\"{:.4}\" izz=\"{:.4}\" ixy=\"0\" ixz=\"0\" iyz=\"0\"/>\n    </inertial>\n  </link>\n",
+            link.name, link.mass_kg, link.inertia_diag[0], link.inertia_diag[1], link.inertia_diag[2]
+        ));
+    }
+    for sock in &ir.sockets {
+        xml.push_str(&format!(
+            "  <link name=\"{}\"/>\n  <joint name=\"fixed_{}\" type=\"fixed\">\n    <parent link=\"{}\"/>\n    <child link=\"{}\"/>\n    <origin xyz=\"{:.4} {:.4} {:.4}\" rpy=\"0 0 0\"/>\n  </joint>\n",
+            sock.socket_name,
+            sock.socket_name,
+            sock.parent_link,
+            sock.socket_name,
+            sock.local_offset_m[0],
+            sock.local_offset_m[1],
+            sock.local_offset_m[2]
+        ));
+    }
+    for j in &ir.joints {
+        xml.push_str(&format!(
+            "  <joint name=\"{}\" type=\"{}\">\n    <parent link=\"{}\"/>\n    <child link=\"{}\"/>\n    <origin xyz=\"{:.4} {:.4} {:.4}\" rpy=\"0 0 0\"/>\n    <axis xyz=\"{:.4} {:.4} {:.4}\"/>\n    <limit lower=\"{:.4}\" upper=\"{:.4}\" effort=\"40\" velocity=\"6\"/>\n  </joint>\n",
+            j.name,
+            j.joint_type,
+            j.parent_link,
+            j.child_link,
+            j.origin_xyz_m[0],
+            j.origin_xyz_m[1],
+            j.origin_xyz_m[2],
+            j.axis[0],
+            j.axis[1],
+            j.axis[2],
+            j.lower_rad,
+            j.upper_rad
+        ));
+    }
+    xml.push_str("</robot>\n");
+    xml
+}

@@ -188,6 +188,54 @@ pub enum MibState {
     Armed,
     Prepositioned,
     BlockedByActiveDimmer,
+    BlockedByThermalGlow,
+    PausedMultiStep,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MibMultiStep {
+    #[default]
+    Running,
+    Paused,
+}
+
+/// Thermal residual-glow and asymmetric-gobo/framing guard for moving-head Move-In-Black (MIB).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MibThermalConfig {
+    pub tungsten_emulation: bool,
+    pub mib_delay_ms: u32,
+    pub ms_since_zero: u32,
+    pub asymmetric_framing_active: bool,
+    pub nip_max_rem_ms: u32,
+    pub multistep: MibMultiStep,
+}
+
+impl Default for MibThermalConfig {
+    fn default() -> Self {
+        Self {
+            tungsten_emulation: false,
+            mib_delay_ms: 200,
+            ms_since_zero: 250,
+            asymmetric_framing_active: false,
+            nip_max_rem_ms: 0,
+            multistep: MibMultiStep::Running,
+        }
+    }
+}
+
+impl MibThermalConfig {
+    /// Tungsten filament decay model: `+100 ms -> ~48.32%`, `+200 ms -> ~23.35%`.
+    pub fn residual_flux_ratio(&self) -> f32 {
+        if !self.tungsten_emulation {
+            return 0.0;
+        }
+        (-(self.ms_since_zero as f32) / 137.48).exp()
+    }
+
+    pub fn is_thermally_blocked(&self) -> bool {
+        self.tungsten_emulation && self.ms_since_zero < self.mib_delay_ms
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +282,8 @@ pub struct IpcbMergeConfig {
     pub phaser_robospot: Option<DmxMaskedOverride>,
     pub cue_slice: DmxChannelState,
     pub mib_target_pan_tilt: Option<(u16, u16)>,
+    #[serde(default)]
+    pub mib_thermal: MibThermalConfig,
 }
 
 impl Default for IpcbMergeConfig {
@@ -252,6 +302,7 @@ impl Default for IpcbMergeConfig {
             phaser_robospot: None,
             cue_slice: DmxChannelState::default(),
             mib_target_pan_tilt: None,
+            mib_thermal: MibThermalConfig::default(),
         }
     }
 }
@@ -353,7 +404,7 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
                 st.color_rgb = ph.values.color_rgb;
                 winners.color = DmxLayer::L5PhaserRoboSpot;
             }
-            if ph.mask.contains(DmxAttrMask::EFFECT) {
+            if ph.mask.contains(DmxAttrMask::BEAM_GOBO) || ph.mask.contains(DmxAttrMask::EFFECT) {
                 st.velocity_mps = ph.values.velocity_mps;
                 st.laser_power_pct = ph.values.laser_power_pct;
                 winners.effect = DmxLayer::L5PhaserRoboSpot;
@@ -361,12 +412,18 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
         }
     }
 
-    // L4 Inspector / Programmer (3-stage Clear & Sneak fade-back)
-    let programmer_active = !matches!(cfg.clear_stage, ClearStage::AllProgrammer);
-    if programmer_active {
+    // L4 Inspector / Programmer (3-stage Clear & non-blackout Sneak release back to L5/L6)
+    let sneak_raw = cfg.sneak_fade_progress.clamp(0.0, 1.0);
+    let clear_all_instant = matches!(cfg.clear_stage, ClearStage::AllProgrammer)
+        && (sneak_raw == 0.0 || sneak_raw >= 1.0);
+    if !clear_all_instant {
         if let Some(insp) = &cfg.inspector_override {
             if insp.active {
-                let sneak = if cfg.freeze_active { 0.0 } else { cfg.sneak_fade_progress.clamp(0.0, 1.0) };
+                let sneak = if cfg.freeze_active && !matches!(cfg.clear_stage, ClearStage::AllProgrammer) {
+                    0.0
+                } else {
+                    sneak_raw
+                };
                 if insp.mask.contains(DmxAttrMask::DIMMER) && !matches!(cfg.clear_stage, ClearStage::ActiveProgrammer) {
                     st.dimmer_16bit = lerp_u16(insp.values.dimmer_16bit, st.dimmer_16bit, sneak);
                     if sneak < 1.0 {
@@ -390,7 +447,7 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
                         winners.color = DmxLayer::L4Inspector;
                     }
                 }
-                if insp.mask.contains(DmxAttrMask::EFFECT) {
+                if insp.mask.contains(DmxAttrMask::BEAM_GOBO) || insp.mask.contains(DmxAttrMask::EFFECT) {
                     st.velocity_mps = insp.values.velocity_mps * (1.0 - sneak) + st.velocity_mps * sneak;
                     st.laser_power_pct = insp.values.laser_power_pct * (1.0 - sneak) + st.laser_power_pct * sneak;
                     if sneak < 1.0 {
@@ -420,20 +477,6 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
         };
     }
 
-    // Move-In-Black (MIB): only preposition pan/tilt silently when dimmer == 0
-    let mib_state = if !cfg.mib_armed {
-        MibState::Idle
-    } else if st.dimmer_16bit > 0 {
-        MibState::BlockedByActiveDimmer
-    } else if let Some((pan, tilt)) = cfg.mib_target_pan_tilt {
-        st.pan_16bit = pan;
-        st.tilt_16bit = tilt;
-        winners.pan_tilt = DmxLayer::L6CueSlice;
-        MibState::Prepositioned
-    } else {
-        MibState::Armed
-    };
-
     // L3: Laser BAM 0% blanking
     st.laser_power_pct = st.laser_power_pct.clamp(0.0, 100.0);
     let mut laser_bam_clamped = false;
@@ -453,7 +496,12 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
         }
         st.laser_power_pct = 0.0;
         winners.laser_bam = DmxLayer::L2Blackout;
-        winners.source_label = "L2:Blackout".into();
+        if patch.is_pyro {
+            st.dimmer_16bit = 0;
+            winners.source_label = "L2:Blackout:U64Zeroed".into();
+        } else {
+            winners.source_label = "L2:Blackout".into();
+        }
     }
 
     // L1: Safety Park / Interlock Halt
@@ -465,9 +513,31 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
         if patch.is_pyro {
             st.dimmer_16bit = 0;
             winners.dimmer = DmxLayer::L1SafetyPark;
+            winners.source_label = "L1:SafetyPark:U64Zeroed".into();
+        } else {
+            winners.source_label = "L1:SafetyPark".into();
         }
-        winners.source_label = "L1:SafetyPark".into();
     }
+
+    // Move-In-Black (MIB): evaluated strictly AFTER L1/L2 with thermal glow delay & MultiStep pause
+    let mib_state = if !cfg.mib_armed || cfg.safety_park_active || cfg.interlock_halt {
+        MibState::Idle
+    } else if st.dimmer_16bit > 0 {
+        MibState::BlockedByActiveDimmer
+    } else if cfg.mib_thermal.is_thermally_blocked() {
+        st.velocity_mps = 0.0;
+        MibState::BlockedByThermalGlow
+    } else if matches!(cfg.mib_thermal.multistep, MibMultiStep::Paused) {
+        st.velocity_mps = 0.0;
+        MibState::PausedMultiStep
+    } else if let Some((pan, tilt)) = cfg.mib_target_pan_tilt {
+        st.pan_16bit = pan;
+        st.tilt_16bit = tilt;
+        winners.pan_tilt = DmxLayer::L6CueSlice;
+        MibState::Prepositioned
+    } else {
+        MibState::Armed
+    };
 
     Ok(IpcbMergedOutput {
         fixture_id: patch.fixture_id.clone(),
@@ -479,6 +549,199 @@ pub fn merge_dmx_ipcb(patch: &DmxFixturePatch, cfg: &IpcbMergeConfig) -> Result<
         non_dimmable_enforced: patch.non_dimmable,
         laser_bam_clamped,
     })
+}
+
+/// Mechanical slew margin (+6.5 deg) + camera OBB + FB4 watchdog timeout laser frustum blanking guard.
+pub fn dynamic_frustum_hit_with_slew(
+    emitter_pos: [f32; 3],
+    beam_dir: [f32; 3],
+    half_angle_rad: f32,
+    audience_obb_min: [f32; 3],
+    audience_obb_max: [f32; 3],
+    camera_obb: Option<([f32; 3], [f32; 3])>,
+    fb4_watchdog_timeout: bool,
+) -> bool {
+    if fb4_watchdog_timeout {
+        return true;
+    }
+    let guarded_half = half_angle_rad + 6.5_f32.to_radians();
+    if dynamic_frustum_hit(emitter_pos, beam_dir, guarded_half, audience_obb_min, audience_obb_max) {
+        return true;
+    }
+    if let Some((cmin, cmax)) = camera_obb {
+        if dynamic_frustum_hit(emitter_pos, beam_dir, guarded_half, cmin, cmax) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Shortest-Equivalent-Angle Pan/Tilt solver (`Pan ± 180 deg, -Tilt`).
+/// Automatically disables head flip whenever asymmetric gobo or 4-blade framing shutters are active.
+pub fn solve_shortest_equiv_pan_tilt_16bit(
+    cur_pan_deg: f32,
+    cur_tilt_deg: f32,
+    target_pan_deg: f32,
+    target_tilt_deg: f32,
+    asymmetric_framing_active: bool,
+) -> (u16, u16, bool) {
+    let direct_pan = target_pan_deg.clamp(-270.0, 270.0);
+    let direct_tilt = target_tilt_deg.clamp(-135.0, 135.0);
+    let direct_cost = (direct_pan - cur_pan_deg).abs() + (direct_tilt - cur_tilt_deg).abs();
+
+    let (chosen_pan, chosen_tilt, flipped) = if asymmetric_framing_active {
+        (direct_pan, direct_tilt, false)
+    } else {
+        let mut best = (direct_pan, direct_tilt, false, direct_cost);
+        for shift in [-180.0f32, 180.0f32] {
+            let fp = direct_pan + shift;
+            let ft = -direct_tilt;
+            if (-270.0..=270.0).contains(&fp) && (-135.0..=135.0).contains(&ft) {
+                let cost = (fp - cur_pan_deg).abs() + (ft - cur_tilt_deg).abs();
+                if cost + 1e-3 < best.3 {
+                    best = (fp, ft, true, cost);
+                }
+            }
+        }
+        (best.0, best.1, best.2)
+    };
+
+    let pan_u16 = (((chosen_pan + 270.0) / 540.0).clamp(0.0, 1.0) * 65_535.0).round() as u16;
+    let tilt_u16 = (((chosen_tilt + 135.0) / 270.0).clamp(0.0, 1.0) * 65_535.0).round() as u16;
+    (pan_u16, tilt_u16, flipped)
+}
+
+/// L2.5 Broadcast Harding 3-Axis Optical Photosensitivity Limiter (ITU-R BT.1702 / Ofcom):
+/// 1) General luminance flash rate (`<= 3.0 Hz`),
+/// 2) Saturated red (`R/(R+G+B) >= 0.80`) + CIE 1976 `Δu'v' >= 0.200` (catches isoluminant red/cyan flashes!),
+/// 3) High-contrast spatial stripe pattern limit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Harding3AxisLimiter {
+    pub prev_rgb: [u8; 3],
+    pub max_flash_hz: f32,
+    pub max_delta_uv_red: f32,
+    pub max_stripe_pairs: u32,
+}
+
+impl Default for Harding3AxisLimiter {
+    fn default() -> Self {
+        Self {
+            prev_rgb: [0, 0, 0],
+            max_flash_hz: 3.0,
+            max_delta_uv_red: 0.175,
+            max_stripe_pairs: 5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HardingLimitOutput {
+    pub clamped_rgb: [u8; 3],
+    pub effective_hz: f32,
+    pub red_violation_caught: bool,
+    pub luma_violation_caught: bool,
+    pub stripe_violation_caught: bool,
+    pub input_delta_uv: f32,
+    pub output_delta_uv: f32,
+}
+
+fn srgb_u8_to_lin(v: u8) -> f32 {
+    let x = v as f32 / 255.0;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn rgb_to_cie1976_uv(rgb: [u8; 3]) -> (f32, f32) {
+    let r = srgb_u8_to_lin(rgb[0]);
+    let g = srgb_u8_to_lin(rgb[1]);
+    let b = srgb_u8_to_lin(rgb[2]);
+    let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
+    let denom = x + 15.0 * y + 3.0 * z;
+    if denom <= 1e-6 {
+        (0.1978, 0.4683)
+    } else {
+        ((4.0 * x) / denom, (9.0 * y) / denom)
+    }
+}
+
+pub fn cie1976_delta_uv(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (ua, va) = rgb_to_cie1976_uv(a);
+    let (ub, vb) = rgb_to_cie1976_uv(b);
+    (ua - ub).hypot(va - vb)
+}
+
+pub fn saturated_red_ratio(rgb: [u8; 3]) -> f32 {
+    let sum = rgb[0] as f32 + rgb[1] as f32 + rgb[2] as f32;
+    if sum <= 1e-3 {
+        0.0
+    } else {
+        rgb[0] as f32 / sum
+    }
+}
+
+impl Harding3AxisLimiter {
+    pub fn filter_transition(
+        &mut self,
+        target_rgb: [u8; 3],
+        flash_hz: f32,
+        screen_area_ratio: f32,
+        stripe_pairs: u32,
+    ) -> HardingLimitOutput {
+        let in_duv = cie1976_delta_uv(self.prev_rgb, target_rgb);
+        let red_hot = saturated_red_ratio(target_rgb) >= 0.80 || saturated_red_ratio(self.prev_rgb) >= 0.80;
+        let area_hazardous = screen_area_ratio >= 0.25;
+        let red_violation = area_hazardous && red_hot && in_duv >= 0.200 && flash_hz > self.max_flash_hz;
+
+        let luma_a = 0.2126 * srgb_u8_to_lin(self.prev_rgb[0])
+            + 0.7152 * srgb_u8_to_lin(self.prev_rgb[1])
+            + 0.0722 * srgb_u8_to_lin(self.prev_rgb[2]);
+        let luma_b = 0.2126 * srgb_u8_to_lin(target_rgb[0])
+            + 0.7152 * srgb_u8_to_lin(target_rgb[1])
+            + 0.0722 * srgb_u8_to_lin(target_rgb[2]);
+        let luma_violation = area_hazardous && (luma_b - luma_a).abs() >= 0.10 && flash_hz > self.max_flash_hz;
+        let stripe_violation = area_hazardous && stripe_pairs > self.max_stripe_pairs;
+
+        let mut clamped = target_rgb;
+        let mut eff_hz = flash_hz;
+        if red_violation {
+            eff_hz = flash_hz.min(self.max_flash_hz);
+            let mut lo = 0.0f32;
+            let mut hi = 1.0f32;
+            for _ in 0..14 {
+                let mid = 0.5 * (lo + hi);
+                let cand = [
+                    lerp_u8(self.prev_rgb[0], target_rgb[0], mid),
+                    lerp_u8(self.prev_rgb[1], target_rgb[1], mid),
+                    lerp_u8(self.prev_rgb[2], target_rgb[2], mid),
+                ];
+                if cie1976_delta_uv(self.prev_rgb, cand) <= self.max_delta_uv_red {
+                    lo = mid;
+                    clamped = cand;
+                } else {
+                    hi = mid;
+                }
+            }
+        } else if luma_violation {
+            eff_hz = flash_hz.min(self.max_flash_hz);
+        }
+
+        let out_duv = cie1976_delta_uv(self.prev_rgb, clamped);
+        self.prev_rgb = clamped;
+        HardingLimitOutput {
+            clamped_rgb: clamped,
+            effective_hz: eff_hz,
+            red_violation_caught: red_violation,
+            luma_violation_caught: luma_violation,
+            stripe_violation_caught: stripe_violation,
+            input_delta_uv: in_duv,
+            output_delta_uv: out_duv,
+        }
+    }
 }
 
 #[cfg(test)]

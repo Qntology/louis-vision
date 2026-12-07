@@ -1,7 +1,7 @@
 //! `Gate UI-HARING` pixel & 8-connected CCL visual invariant verifier across 0/45/90/Top views:
 //! - >= 99.5% 2px-eroded flat interior color purity (zero robot joint spheres/visors/shading),
 //! - 0 px `#000000` outline leakage between body silhouette and background,
-//! - >= 4 non-touching floating motion tick components (`cnt >= 8`) in 0/45/Top views.
+//! - >= 4 non-touching floating motion tick components (`cnt >= 8`) across ALL 0/45/90/Top views.
 
 use std::collections::VecDeque;
 
@@ -143,10 +143,10 @@ pub fn verify_haring_screenshot_invariants(
         interior_ink_components == 0,
         "[Gate UI-HARING] interior black visor/joint ink components ({interior_ink_components})"
     );
-    if expect_dancing_ticks && angle_deg != 90 {
+    if expect_dancing_ticks {
         ensure!(
             floating_ticks >= 4,
-            "[Gate UI-HARING] floating motion ticks {floating_ticks} < 4"
+            "[Gate UI-HARING] floating motion ticks {floating_ticks} < 4 at angle {angle_deg}"
         );
     }
 
@@ -175,15 +175,24 @@ mod tests {
                 .unwrap_or_else(|e| panic!("angle {angle} failed: {e}"));
             assert!(rep.body_color_purity_ratio >= 0.995);
             assert_eq!(rep.outline_gap_pixels, 0);
-            if angle != 90 {
-                assert!(rep.floating_tick_components >= 4);
-            }
+            assert!(rep.floating_tick_components >= 4, "angle {angle} ticks={}", rep.floating_tick_components);
         }
 
-        // Counterexample 1a: black interior visor/joint blotch inside body
+        // Counterexample 1a: black interior visor/joint blotch strictly inside body interior
         let mut dirty_visor = render_haring_orthographic_rgb(&rig, 256, 256, 0, bg);
-        for y in 70..86 {
-            for x in 120..136 {
+        let (ix, iy) = (12..244usize)
+            .flat_map(|y| (12..244usize).map(move |x| (x, y)))
+            .find(|&(cx, cy)| {
+                (-6isize..=6).all(|dy| {
+                    (-6isize..=6).all(|dx| {
+                        let o = (((cy as isize + dy) as usize) * 256 + ((cx as isize + dx) as usize)) * 3;
+                        dirty_visor[o..o + 3] == body
+                    })
+                })
+            })
+            .expect("must find 13x13 pure body interior patch for counterexample 1a");
+        for y in (iy - 3)..=(iy + 3) {
+            for x in (ix - 3)..=(ix + 3) {
                 let o = (y * 256 + x) * 3;
                 dirty_visor[o..o + 3].copy_from_slice(&[2, 2, 2]);
             }
@@ -192,12 +201,17 @@ mod tests {
 
         // Counterexample 1b: shaded gray joint sphere blotch pollutes interior purity (< 0.995)
         let mut shaded_joint = render_haring_orthographic_rgb(&rig, 256, 256, 0, bg);
-        for y in 70..86 {
-            for x in 120..136 {
+        let mut painted = 0usize;
+        for y in 40..220 {
+            for x in 40..220 {
                 let o = (y * 256 + x) * 3;
-                shaded_joint[o..o + 3].copy_from_slice(&[120, 120, 120]);
+                if shaded_joint[o..o + 3] == body && (x + y) % 5 == 0 {
+                    shaded_joint[o..o + 3].copy_from_slice(&[120, 120, 120]);
+                    painted += 1;
+                }
             }
         }
+        assert!(painted >= 40);
         assert!(verify_haring_screenshot_invariants(&shaded_joint, 256, 256, 0, body, bg, true).is_err());
 
         // Counterexample 2: 2px outline breach exposes body directly to bg

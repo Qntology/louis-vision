@@ -1,6 +1,7 @@
 // vision-sandbox v1.8 — Spatial Deck 카드 렌더러 & 인라인 [▾] 드로어 (actor / cam / light / set).
 // ByteLruCache 재사용(tl-lanes.js), Zero external deps.
 import { call } from './api.js';
+import { bus } from './state.js';
 import { el } from './util.js';
 import { ByteLruCache } from './tl-lanes.js';
 
@@ -25,18 +26,58 @@ function drawCardThumb(canvas, card, slice) {
   ctx.fillRect(0, 0, w, h);
 
   if (card.kind === 'actor') {
-    const rgb = Array.isArray(card.body_rgb) ? card.body_rgb : [255, 196, 0];
+    const rgb = Array.isArray(card.body_rgb) ? card.body_rgb : [21, 167, 255];
+    const cx = w * 0.5;
+    const cy = h * 0.44;
+    const limbs = [
+      [[cx, cy - 11], [cx, cy + 5]],
+      [[cx, cy - 8], [cx - 12, cy - 15], [cx - 21, cy - 7]],
+      [[cx, cy - 8], [cx + 12, cy - 13], [cx + 22, cy - 19]],
+      [[cx, cy + 5], [cx - 8, cy + 16], [cx - 14, cy + 24], [cx - 18, cy + 25]],
+      [[cx, cy + 5], [cx + 9, cy + 14], [cx + 15, cy + 23], [cx + 19, cy + 23]],
+    ];
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 8;
+    ctx.fillStyle = '#000000';
+    ctx.lineWidth = 7.5;
+    for (const seg of limbs) {
+      ctx.beginPath();
+      ctx.moveTo(seg[0][0], seg[0][1]);
+      for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i][0], seg[i][1]);
+      ctx.stroke();
+    }
     ctx.beginPath();
-    ctx.moveTo(w * 0.5, 16);
-    ctx.lineTo(w * 0.5, 44);
-    ctx.moveTo(w * 0.5 - 24, 24);
-    ctx.lineTo(w * 0.5 + 24, 24);
-    ctx.stroke();
-    ctx.strokeStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-    ctx.lineWidth = 4;
-    ctx.stroke();
+    ctx.ellipse(cx, cy - 17, 5.4, 6.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const fillCss = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    ctx.strokeStyle = fillCss;
+    ctx.fillStyle = fillCss;
+    ctx.lineWidth = 4.2;
+    for (const seg of limbs) {
+      ctx.beginPath();
+      ctx.moveTo(seg[0][0], seg[0][1]);
+      for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i][0], seg[i][1]);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - 17, 3.8, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 1.6;
+    for (const [x1, y1, x2, y2] of [
+      [cx - 26, cy - 13, cx - 33, cy - 17],
+      [cx + 26, cy - 23, cx + 33, cy - 27],
+      [cx - 22, cy + 18, cx - 29, cy + 22],
+      [cx + 23, cy + 17, cx + 30, cy + 21],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
     ctx.fillStyle = '#f8fafc';
     ctx.font = '10px monospace';
     ctx.fillText(`${card.bpm ?? 124} BPM · ${card.motif ?? 'groove_wave'}`, 8, h - 7);
@@ -116,6 +157,7 @@ function buildActorDrawer(card, slice, onMutate) {
         card.rev = (card.rev ?? 0) + 1;
         out.textContent = r.summary_ko;
         onMutate();
+        bus.emit('haring-actor-updated', { ...card });
       },
     },
   });
@@ -169,6 +211,7 @@ function buildCamDrawer(card, slice, onMutate) {
         card.rev = (card.rev ?? 0) + 1;
         out.textContent = r.summary_ko;
         onMutate();
+        bus.emit('haring-actor-updated', { ...card });
       },
     },
   });
@@ -193,6 +236,7 @@ function buildCamDrawer(card, slice, onMutate) {
         card.rev = (card.rev ?? 0) + 1;
         out.textContent = r.summary_ko;
         onMutate();
+        bus.emit('haring-actor-updated', { ...card });
       },
     },
   });

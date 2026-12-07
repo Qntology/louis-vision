@@ -9,6 +9,7 @@ use anyhow::{ensure, Result};
 use lv_sds::blockies_haring::derive_blockies_haring_spec;
 use sandbox_core::rig::haring_dancer::{
     build_haring_dancer_rig, render_haring_orthographic_rgb, HaringDancerRig,
+    HARING_SKETCHFAB_5_PALETTE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,13 +73,24 @@ pub fn build_rig_from_jelly_actor(spec: &JellyActorSpec, beat_env: f32) -> Harin
     build_haring_dancer_rig(&spec.actor_id, &spec.wallet_0x, body_rgb, beat_env)
 }
 
-/// Verifies Rule 6 invariants on the orthographic render of `rig`:
-/// `>= 99.5%` interior purity, `0 px` `#000000` outline leakage, and `>= 4` air-gapped floating ticks.
-pub fn audit_haring_rig_invariants(rig: &HaringDancerRig) -> Result<HaringRigAudit> {
+/// Builds a `HaringDancerRig` using one of the 5 Sketchfab reference colors (`Crimson`, `Pink`,
+/// `Mint`, `Blue`, `Orange`) while preserving deterministic wallet provenance.
+pub fn build_sketchfab_slot_rig(
+    spec: &JellyActorSpec,
+    slot_idx: usize,
+    beat_env: f32,
+) -> HaringDancerRig {
+    let body_rgb = HARING_SKETCHFAB_5_PALETTE[slot_idx % HARING_SKETCHFAB_5_PALETTE.len()];
+    build_haring_dancer_rig(&spec.actor_id, &spec.wallet_0x, body_rgb, beat_env)
+}
+
+/// Verifies Rule 6 invariants on a specific orthographic angle (`0`, `45`, `90`, `180`, etc.)
+/// of `rig`: `>= 99.5%` interior purity, `0 px` `#000000` outline leakage, and `>= 4` floating ticks.
+pub fn audit_haring_rig_at_angle(rig: &HaringDancerRig, angle_deg: u16) -> Result<HaringRigAudit> {
     let w = 192usize;
     let h = 192usize;
     let bg = [242u8, 244, 247];
-    let rgb = render_haring_orthographic_rgb(rig, w, h, 0, bg);
+    let rgb = render_haring_orthographic_rgb(rig, w, h, angle_deg, bg);
 
     let mut body_px = 0usize;
     let mut pure_body_px = 0usize;
@@ -97,7 +109,6 @@ pub fn audit_haring_rig_invariants(rig: &HaringDancerRig) -> Result<HaringRigAud
                 if p == rig.body_rgb {
                     pure_body_px += 1;
                 }
-                // Check 4-neighbors: body interior must NEVER directly touch bg without #000000 outline
                 for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
                     if px_at(nx, ny) == bg {
                         leak_px += 1;
@@ -122,7 +133,7 @@ pub fn audit_haring_rig_invariants(rig: &HaringDancerRig) -> Result<HaringRigAud
 
     ensure!(
         passed,
-        "Rule 6 Haring invariant failed for {}: purity={purity_pct:.2}% leak_px={leak_px} ticks={}",
+        "Rule 6 Haring invariant failed for {} at {angle_deg}deg: purity={purity_pct:.2}% leak_px={leak_px} ticks={}",
         rig.actor_id,
         rig.motion_ticks.len()
     );
@@ -134,6 +145,20 @@ pub fn audit_haring_rig_invariants(rig: &HaringDancerRig) -> Result<HaringRigAud
         floating_tick_count: rig.motion_ticks.len(),
         passed,
     })
+}
+
+/// Verifies Rule 6 invariants on the 0° orthographic render of `rig`.
+pub fn audit_haring_rig_invariants(rig: &HaringDancerRig) -> Result<HaringRigAudit> {
+    audit_haring_rig_at_angle(rig, 0)
+}
+
+/// Audits `rig` across all 4 canonical views (`0`, `45`, `90`, `180`) + 12 OpenXR azimuths.
+pub fn audit_haring_rig_360(rig: &HaringDancerRig) -> Result<Vec<HaringRigAudit>> {
+    let mut reports = Vec::with_capacity(14);
+    for angle in [0u16, 30, 45, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330] {
+        reports.push(audit_haring_rig_at_angle(rig, angle)?);
+    }
+    Ok(reports)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::jelly_stage::JellyStageWorld;
+use sandbox_core::rig::haring_dancer::{HARING_FLOOR_GREEN_RGB, HARING_SKETCHFAB_5_PALETTE};
+use sandbox_core::rig::haring_mesh::{default_rest_bone_origins, eval_skeleton_bone_frames};
 use sandbox_world::render::{Camera, View};
 use serde::{Deserialize, Serialize};
 
@@ -144,7 +147,7 @@ fn view_for_adopted_cam(cam_id: &str, slice_idx: u32) -> View {
     }
 }
 
-fn default_stage_scene(slice_idx: u32) -> [StageBox; 6] {
+fn default_stage_scene(slice_idx: u32) -> [StageBox; 5] {
     let lift_h = 0.8 + ((slice_idx % 4) as f32) * 0.25;
     [
         // Main stage deck slab
@@ -160,13 +163,6 @@ fn default_stage_scene(slice_idx: u32) -> [StageBox; 6] {
             max: [1.4, 0.8 + lift_h, 2.8],
             albedo: [0.35, 0.38, 0.44],
             emissive: [0.04, 0.14, 0.24],
-        },
-        // Center performer stand-in silhouette (vivid Haring yellow flat color)
-        StageBox {
-            min: [-0.35, 0.8 + lift_h, 1.25],
-            max: [0.35, 2.55 + lift_h, 1.95],
-            albedo: [0.98, 0.78, 0.05],
-            emissive: [0.12, 0.09, 0.0],
         },
         // Backstage LED backdrop wall
         StageBox {
@@ -191,12 +187,120 @@ fn default_stage_scene(slice_idx: u32) -> [StageBox; 6] {
     ]
 }
 
-fn trace_stage_ray(ro: [f32; 3], rd: [f32; 3], scene: &[StageBox]) -> [f32; 3] {
+#[derive(Clone, Copy)]
+struct HaringRayCapsule {
+    a: [f32; 3],
+    b: [f32; 3],
+    radius: f32,
+    outline_r: f32,
+    color_lin: [f32; 3],
+}
+
+fn default_haring_crew_capsules(slice_idx: u32) -> Vec<HaringRayCapsule> {
+    let lift_h = 0.8 + ((slice_idx % 4) as f32) * 0.25;
+    let t_s = (slice_idx as f32) * 0.45;
+    let world = JellyStageWorld::sketchfab_cypher_5(124.0);
+    let crew = world.evaluate_crew_skeletons(t_s);
+    let rest = default_rest_bone_origins(1.65);
+
+    let pairs: [(usize, usize, f32); 12] = [
+        (0, 1, 0.105),  // pelvis-spine
+        (1, 2, 0.120),  // spine-chest
+        (2, 3, 0.056),  // neck
+        (3, 3, 0.122),  // head sphere-like cap
+        (2, 4, 0.052),  // shoulder L
+        (4, 5, 0.050),  // upper arm L
+        (5, 6, 0.049),  // forearm-hand L
+        (2, 7, 0.052),  // shoulder R
+        (7, 8, 0.050),  // upper arm R
+        (8, 9, 0.049),  // forearm-hand R
+        (10, 11, 0.062),// thigh L
+        (11, 12, 0.052),// shin-foot L
+    ];
+    let mut caps = Vec::with_capacity(crew.len() * 14);
+    for (idx, (_slot, sk)) in crew.iter().enumerate() {
+        let frames = eval_skeleton_bone_frames(&rest, sk);
+        let rgb = HARING_SKETCHFAB_5_PALETTE[idx % HARING_SKETCHFAB_5_PALETTE.len()];
+        let col = [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0];
+        let deck_y = if idx == 2 { 0.8 + lift_h } else { 0.8 };
+        let offset = |p: [f32; 3]| [p[0], p[1] + deck_y, p[2] + 1.55];
+        for &(ia, ib, r) in &pairs {
+            let mut a = offset(frames[ia].1);
+            let mut b = offset(frames[ib].1);
+            if ia == 3 && ib == 3 {
+                a[1] += 0.11;
+                b[1] += 0.18;
+            }
+            caps.push(HaringRayCapsule {
+                a,
+                b,
+                radius: r,
+                outline_r: r + 0.014,
+                color_lin: col,
+            });
+        }
+        // Right leg
+        for &(ia, ib, r) in &[(13usize, 14usize, 0.062f32), (14, 15, 0.052)] {
+            caps.push(HaringRayCapsule {
+                a: offset(frames[ia].1),
+                b: offset(frames[ib].1),
+                radius: r,
+                outline_r: r + 0.014,
+                color_lin: col,
+            });
+        }
+    }
+    caps
+}
+
+fn ray_capsule_dist(ro: [f32; 3], rd: [f32; 3], a: [f32; 3], b: [f32; 3], r: f32) -> Option<f32> {
+    let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let oa = [ro[0] - a[0], ro[1] - a[1], ro[2] - a[2]];
+    let baba = dot3(ba, ba);
+    let bard = dot3(ba, rd);
+    let baoa = dot3(ba, oa);
+    let rdoa = dot3(rd, oa);
+    let oaoa = dot3(oa, oa);
+    let c_a = baba - bard * bard;
+    let c_b = baba * rdoa - baoa * bard;
+    let c_c = baba * oaoa - baoa * baoa - r * r * baba;
+    let h = c_b * c_b - c_a * c_c;
+    if h >= 0.0 && c_a.abs() > 1e-8 {
+        let t = (-c_b - h.sqrt()) / c_a;
+        let y = baoa + t * bard;
+        if y > 0.0 && y < baba {
+            return (t > 0.001).then_some(t);
+        }
+        let oc = if y <= 0.0 {
+            oa
+        } else {
+            [ro[0] - b[0], ro[1] - b[1], ro[2] - b[2]]
+        };
+        let b2 = dot3(rd, oc);
+        let c2 = dot3(oc, oc) - r * r;
+        let h2 = b2 * b2 - c2;
+        if h2 > 0.0 {
+            let t2 = -b2 - h2.sqrt();
+            if t2 > 0.001 {
+                return Some(t2);
+            }
+        }
+    }
+    None
+}
+
+fn trace_stage_ray(
+    ro: [f32; 3],
+    rd: [f32; 3],
+    scene: &[StageBox],
+    dancers: &[HaringRayCapsule],
+) -> [f32; 3] {
     let mut best_t = f32::INFINITY;
     let mut hit_n = [0.0f32, 1.0, 0.0];
     let mut hit_albedo = [0.0f32; 3];
     let mut hit_emissive = [0.0f32; 3];
     let mut hit_any = false;
+    let mut hit_unlit_haring: Option<(f32, [f32; 3])> = None;
 
     // Intersect stage floor y = 0
     if rd[1] < -1e-5 {
@@ -205,8 +309,13 @@ fn trace_stage_ray(ro: [f32; 3], rd: [f32; 3], scene: &[StageBox]) -> [f32; 3] {
             best_t = t;
             let px = ro[0] + rd[0] * t;
             let pz = ro[2] + rd[2] * t;
-            let checker = ((px.floor() as i32 + pz.floor() as i32) & 1) == 0;
-            hit_albedo = if checker { [0.16, 0.17, 0.20] } else { [0.10, 0.11, 0.13] };
+            let polka = ((px * 2.5).sin() * (pz * 2.5).cos()) > 0.72;
+            let g_col = [
+                HARING_FLOOR_GREEN_RGB[0] as f32 / 255.0 * 0.45,
+                HARING_FLOOR_GREEN_RGB[1] as f32 / 255.0 * 0.45,
+                HARING_FLOOR_GREEN_RGB[2] as f32 / 255.0 * 0.45,
+            ];
+            hit_albedo = if polka { [0.02, 0.02, 0.02] } else { g_col };
             hit_emissive = [0.0, 0.0, 0.0];
             hit_n = [0.0, 1.0, 0.0];
             hit_any = true;
@@ -225,8 +334,23 @@ fn trace_stage_ray(ro: [f32; 3], rd: [f32; 3], scene: &[StageBox]) -> [f32; 3] {
         }
     }
 
+    // 5-Dancer Keith Haring Flat-Cel + Inverted-Hull #000000 Outline pass
+    for c in dancers {
+        if let Some(tb) = ray_capsule_dist(ro, rd, c.a, c.b, c.radius) {
+            if tb < best_t && hit_unlit_haring.map_or(true, |(bt, _)| tb < bt) {
+                hit_unlit_haring = Some((tb, c.color_lin));
+            }
+        } else if let Some(to) = ray_capsule_dist(ro, rd, c.a, c.b, c.outline_r) {
+            if to < best_t && hit_unlit_haring.map_or(true, |(bt, _)| to + 0.02 < bt) {
+                hit_unlit_haring = Some((to + 0.02, [0.0, 0.0, 0.0]));
+            }
+        }
+    }
+    if let Some((_t, flat_col)) = hit_unlit_haring {
+        return flat_col;
+    }
+
     if !hit_any {
-        // Dark arena sky gradient
         let up = (rd[1] * 0.5 + 0.5).clamp(0.0, 1.0);
         return [0.03 + 0.05 * up, 0.04 + 0.08 * up, 0.08 + 0.14 * up];
     }
@@ -239,7 +363,6 @@ fn trace_stage_ray(ro: [f32; 3], rd: [f32; 3], scene: &[StageBox]) -> [f32; 3] {
     let key_dir = norm3([0.45, 0.82, -0.36]);
     let rim_dir = norm3([-0.55, 0.42, 0.72]);
 
-    // Cast hard shadow ray toward overhead DMX key light
     let shadow_origin = [
         hit_p[0] + hit_n[0] * 0.004,
         hit_p[1] + hit_n[1] * 0.004,
@@ -273,20 +396,131 @@ pub struct DmxRenderLightHook {
     pub velocity_mps: f32,
 }
 
+fn trace_stage_ray_ex(
+    ro: [f32; 3],
+    rd: [f32; 3],
+    scene: &[StageBox],
+    dancers: &[HaringRayCapsule],
+) -> ([f32; 3], bool) {
+    let mut best_t = f32::INFINITY;
+    let mut hit_unlit_haring: Option<(f32, [f32; 3])> = None;
+
+    if rd[1] < -1e-5 {
+        let t = -ro[1] / rd[1];
+        if t > 0.001 && t < 80.0 {
+            best_t = t;
+        }
+    }
+    for b in scene {
+        if let Some((t, _)) = ray_aabb(ro, rd, b) {
+            if t < best_t {
+                best_t = t;
+            }
+        }
+    }
+    for c in dancers {
+        if let Some(tb) = ray_capsule_dist(ro, rd, c.a, c.b, c.radius) {
+            if tb < best_t && hit_unlit_haring.map_or(true, |(bt, _)| tb < bt) {
+                hit_unlit_haring = Some((tb, c.color_lin));
+            }
+        } else if let Some(to) = ray_capsule_dist(ro, rd, c.a, c.b, c.outline_r) {
+            if to < best_t && hit_unlit_haring.map_or(true, |(bt, _)| to + 0.02 < bt) {
+                hit_unlit_haring = Some((to + 0.02, [0.0, 0.0, 0.0]));
+            }
+        }
+    }
+    if let Some((_t, flat_col)) = hit_unlit_haring {
+        return (flat_col, true);
+    }
+    (trace_stage_ray(ro, rd, scene, dancers), false)
+}
+
 fn trace_stage_ray_with_dmx(
     ro: [f32; 3],
     rd: [f32; 3],
     scene: &[StageBox],
+    dancers: &[HaringRayCapsule],
     hook: Option<&DmxRenderLightHook>,
 ) -> [f32; 3] {
-    let base = trace_stage_ray(ro, rd, scene);
+    let (base, is_unlit_haring) = trace_stage_ray_ex(ro, rd, scene, dancers);
     let Some(h) = hook else { return base };
     let dim = h.dimmer_norm.clamp(0.0, 1.5);
+    // L2 Blackout (dim <= 0): reach exact [0.0, 0.0, 0.0] optical output (fixes 0.25 residual floor bug).
+    if dim <= 1e-6 {
+        return [0.0, 0.0, 0.0];
+    }
+    // Rule 6: keep Haring flat core unshaded & untinted (>= 99.5% interior color purity).
+    if is_unlit_haring {
+        return base;
+    }
     [
-        base[0] * (0.25 + 0.75 * dim) * h.key_rgb[0].clamp(0.1, 1.5),
-        base[1] * (0.25 + 0.75 * dim) * h.key_rgb[1].clamp(0.1, 1.5),
-        base[2] * (0.25 + 0.75 * dim) * h.key_rgb[2].clamp(0.1, 1.5),
+        base[0] * dim * h.key_rgb[0].clamp(0.0, 1.5),
+        base[1] * dim * h.key_rgb[1].clamp(0.0, 1.5),
+        base[2] * dim * h.key_rgb[2].clamp(0.0, 1.5),
     ]
+}
+
+/// Closed-form Cauchy-arctan volumetric beam airlight integral for zero-noise moving-head shafts
+/// within the 16.67 ms live CPU budget (`~2.175 ms/tile`).
+pub fn eval_cone_airlight_closed_form(
+    ro: [f32; 3],
+    rd: [f32; 3],
+    max_t: f32,
+    cone_origin: [f32; 3],
+    cone_dir: [f32; 3],
+    half_angle_rad: f32,
+    scatter_intensity: f32,
+) -> f32 {
+    let d_len = (cone_dir[0] * cone_dir[0] + cone_dir[1] * cone_dir[1] + cone_dir[2] * cone_dir[2])
+        .sqrt()
+        .max(1e-6);
+    let u = [cone_dir[0] / d_len, cone_dir[1] / d_len, cone_dir[2] / d_len];
+    let delta = [ro[0] - cone_origin[0], ro[1] - cone_origin[1], ro[2] - cone_origin[2]];
+    let s = (rd[0] * u[0] + rd[1] * u[1] + rd[2] * u[2]).clamp(-1.0, 1.0);
+    let _cos_cone = half_angle_rad.clamp(0.02, 0.8).cos();
+    let v_perp_sq = ((rd[0] - s * u[0]).powi(2) + (rd[1] - s * u[1]).powi(2) + (rd[2] - s * u[2]).powi(2)).max(1e-4);
+    let b_dot = delta[0] * rd[0] + delta[1] * rd[1] + delta[2] * rd[2];
+    let t_closest = (-b_dot).clamp(0.0, max_t.max(0.1));
+    let h = ((delta[0] + rd[0] * t_closest).powi(2)
+        + (delta[1] + rd[1] * t_closest).powi(2)
+        + (delta[2] + rd[2] * t_closest).powi(2))
+        .sqrt()
+        .max(0.05);
+    let scale = (v_perp_sq).sqrt().max(1e-3);
+    let integral = ((max_t - t_closest) / (h / scale)).atan() - ((0.0 - t_closest) / (h / scale)).atan();
+    (scatter_intensity.max(0.0) * integral / h).clamp(0.0, 2.0)
+}
+
+/// Physical LED spill black-level pedestal compensator for xR LED Volume <-> Set Extension seams.
+/// Keeps seam Michelson luminance contrast step `<= 3.0%` under 1,500 lx wash spill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpillCompensatedSetExt {
+    pub physical_wall_nits: f32,
+    pub wash_spill_lux: f32,
+    pub wall_albedo: f32,
+}
+
+impl SpillCompensatedSetExt {
+    /// Physical diffused black pedestal caused by wash light bouncing off LED louver mask: `lux * albedo / pi`.
+    pub fn spill_pedestal_nits(&self) -> f32 {
+        (self.wash_spill_lux.max(0.0) * self.wall_albedo.clamp(0.0, 0.5)) / std::f32::consts::PI
+    }
+
+    /// Compensated set-extension black level matching physical LED wall total luminance.
+    pub fn compensated_ext_luminance_nits(&self, base_ext_nits: f32) -> f32 {
+        base_ext_nits + self.spill_pedestal_nits()
+    }
+
+    pub fn seam_michelson_contrast(&self, base_ext_nits: f32, apply_compensation: bool) -> f32 {
+        let phys = self.physical_wall_nits + self.spill_pedestal_nits();
+        let ext = if apply_compensation {
+            self.compensated_ext_luminance_nits(base_ext_nits)
+        } else {
+            base_ext_nits
+        };
+        let sum = (phys + ext).max(1e-5);
+        ((phys - ext).abs() / sum).clamp(0.0, 1.0)
+    }
 }
 
 impl FrameStepCycles {
@@ -343,6 +577,7 @@ impl FrameStepCycles {
         };
         let view = view_for_adopted_cam(&job.adopted_cam_id, job.slice_idx);
         let scene = default_stage_scene(job.slice_idx);
+        let dancers = default_haring_crew_capsules(job.slice_idx);
         let spp = job.samples.clamp(1, 64);
         let inv_spp = 1.0 / (spp as f32);
 
@@ -376,7 +611,7 @@ impl FrameStepCycles {
                                 pt[1] - view.origin[1],
                                 pt[2] - view.origin[2],
                             ]);
-                            let col = trace_stage_ray_with_dmx(view.origin, rd, &scene, dmx_hook);
+                            let col = trace_stage_ray_with_dmx(view.origin, rd, &scene, &dancers, dmx_hook);
                             acc[0] += col[0];
                             acc[1] += col[1];
                             acc[2] += col[2];

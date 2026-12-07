@@ -288,11 +288,12 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
       const dockVisible = !document.getElementById('dmx-console-dock').hidden;
       const forbiddenInStage = /\\bSAM\\b|MobileSAM|4종/.test(document.body.innerHTML);
 
-      // ShowClock invariants + 29.97df + independent replay timebase
+      // ShowClock invariants + 29.97df + 30.00ndf 2h zero-drift + independent replay timebase
       const clkStates = window.__showClock.STATES.slice();
       const df1799 = window.__showClock.framesToSmpte2997Df(1799);
       const df1800 = window.__showClock.framesToSmpte2997Df(1800);
       const df17982 = window.__showClock.framesToSmpte2997Df(17982);
+      const ndf2hDriftMs = window.__showClock.multiSmpte.driftMs(7200 * 1000);
       const beatPi = window.__showClock.haringBeatPhaseRad(250, 120);
       window.__showClock.transition('LIVE_HOLD');
       window.__showClock.transition('LIVE_RUN');
@@ -345,7 +346,7 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
       await new Promise((r) => setTimeout(r, 50));
 
       return {
-        dockVisible, forbiddenInStage, clkStates, df1799, df1800, df17982, beatPi,
+        dockVisible, forbiddenInStage, clkStates, df1799, df1800, df17982, ndf2hDriftMs, beatPi,
         clkAfterScrub, s4Bpm, gmOptions, dmxState, paletteCount,
         xyW: xyRect.width, xyH: xyRect.height, scanCanvasCount, tombstoneDim,
         replayOpen, clkAfterDropupScrub, replayClosed,
@@ -359,6 +360,7 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
     assert.equal(trackB.df1799, '00:00:59;29');
     assert.equal(trackB.df1800, '00:01:00;02');
     assert.equal(trackB.df17982, '00:10:00;00');
+    assert.equal(trackB.ndf2hDriftMs, 0.0);
     assert.ok(Math.abs(trackB.beatPi - Math.PI) < 1e-6, `unexpected Haring phase: ${trackB.beatPi}`);
     assert.equal(trackB.clkAfterScrub.live_t_ms, 2000);
     assert.equal(trackB.clkAfterScrub.replay_t_ms, 5500);
@@ -367,7 +369,8 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
     assert.equal(trackB.dmxState.freeze, true);
     assert.equal(trackB.dmxState.sneak_s, 3);
     assert.equal(trackB.dmxState.clear_stage, 3);
-    assert.equal(trackB.dmxState.dimmer_16bit, 0);
+    assert.equal(trackB.dmxState.dimmer_16bit, 60292);
+    assert.equal(trackB.dmxState.dmx_attr_winners.color, 'L6CueSlice');
     assert.equal(trackB.dmxState.group_master_mode, 'exclusive');
     assert.equal(trackB.dmxState.palette_slot, 7);
     assert.equal(trackB.paletteCount, 9);

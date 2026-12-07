@@ -25,6 +25,7 @@ pub const CITIZEN_FORBIDDEN_TERMS: &[&str] = &[
 ];
 
 pub mod audit_chain;
+pub mod avatar_schema;
 pub mod blockies_haring;
 pub mod seed_tree;
 pub use audit_chain::{
