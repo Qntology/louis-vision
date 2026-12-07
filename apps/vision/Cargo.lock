@@ -3445,6 +3445,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "gltf"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
+dependencies = [
+ "byteorder",
+ "gltf-json",
+ "lazy_static",
+ "serde_json",
+]
+
+[[package]]
+name = "gltf-derive"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51"
+dependencies = [
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gltf-json"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14"
+dependencies = [
+ "gltf-derive",
+ "serde",
+ "serde_derive",
+ "serde_json",
+]
+
+[[package]]
 name = "gobject-sys"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4047,6 +4083,12 @@ checksum = "f4200d433cbd5178df7797c9c2e75b348b728e39631cf14520d1e2fc424201f4"
 dependencies = [
  "cfb",
 ]
+
+[[package]]
+name = "inflections"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "inout"
@@ -5338,6 +5380,19 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "lv-avatar"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gltf",
+ "image",
+ "lv-sds",
+ "premium-discount-sds",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "lv-core"
@@ -6826,7 +6881,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "half",
  "rayon",
@@ -6835,7 +6890,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-distill"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -6853,7 +6908,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "anyhow",
  "serde",
@@ -6863,7 +6918,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -6871,7 +6926,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "anyhow",
  "premium-discount-cpu-kernels",
@@ -6883,7 +6938,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "anyhow",
  "half",
@@ -6901,7 +6956,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "premium-discount-nms",
  "premium-discount-sds",
@@ -6911,7 +6966,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=f64d33669389045bd8e453d8a7b440ac5faa610f#f64d33669389045bd8e453d8a7b440ac5faa610f"
+source = "git+https://github.com/Qntology/premium-discount?rev=1e177dc465b217acc9e186d901e3fef2942358d0#1e177dc465b217acc9e186d901e3fef2942358d0"
 dependencies = [
  "anyhow",
  "serde",
@@ -7028,7 +7083,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6e4d69d0fa3e7f6f9cf6b53a0e83e4fc99ba3586f65ce166cff30bd13bb4ad2"
 dependencies = [
  "heck 0.5.0",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "log",
  "multimap",
  "petgraph",
@@ -7047,7 +7102,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -7874,6 +7929,7 @@ dependencies = [
  "candle-nn",
  "half",
  "image",
+ "lv-avatar",
  "lv-core",
  "lv-doc",
  "lv-domain",
@@ -9526,7 +9582,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.5",
+ "rand 0.10.4",
 ]
 
 [[package]]
@@ -9772,6 +9828,7 @@ dependencies = [
  "anyhow",
  "candle-core",
  "image",
+ "lv-avatar",
  "lv-core",
  "lv-doc",
  "lv-domain",

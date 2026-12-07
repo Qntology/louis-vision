@@ -139,3 +139,87 @@ export function headlessCad(design, id) {
   queue = job;
   return job;
 }
+
+/**
+ * 해링 댄서 19-DOF 튜블러 브렙(Zero Visor / Zero Joint Sphere / Unlit Flat PBR=null) 조립.
+ * SolidCraft 커널 제약 7규칙(Sweep G1 완만 곡률, fillet<=2mm, appearance pbr:null 등) 준수.
+ */
+export async function buildHaringDancerCad(api, opts = {}) {
+  const name = opts.name || 'haring_dancer_01';
+  const color = opts.colorHex || '#15A7FF';
+  await api.execute('file.new', { name });
+  await api.request('ui.home', { open: false }).catch(() => {});
+
+  const parts = [
+    { name: 'pelvis_hip', kind: 'sphere', radiusMm: 105, center: [0, 825, 0], parent: 'root', grounded: true },
+    { name: 'torso_chest', kind: 'sweep', radiusMm: 122, path: [[0, 830, 0], [0, 1020, 10], [0, 1255, 0]], filletMm: 1.8, parent: 'pelvis_hip' },
+    { name: 'head_oval', kind: 'sphere', radiusMm: 136, center: [0, 1490, 8], parent: 'torso_chest' },
+    { name: 'arm_l', kind: 'sweep', radiusMm: 52, path: [[155, 1305, 0], [275, 1155, 22], [380, 960, 52]], filletMm: 1.6, parent: 'torso_chest' },
+    { name: 'arm_r', kind: 'sweep', radiusMm: 52, path: [[-155, 1305, 0], [-275, 1155, 22], [-380, 960, 52]], filletMm: 1.6, parent: 'torso_chest' },
+    { name: 'leg_l', kind: 'sweep', radiusMm: 62, path: [[100, 820, 0], [112, 440, 22], [120, 82, -5], [120, 28, 175]], filletMm: 1.6, parent: 'pelvis_hip' },
+    { name: 'leg_r', kind: 'sweep', radiusMm: 62, path: [[-100, 820, 0], [-112, 440, 22], [-120, 82, -5], [-120, 28, 175]], filletMm: 1.6, parent: 'pelvis_hip' },
+  ];
+
+  const occ = {};
+  const matName = `haring_unlit_${name}`;
+  await api.execute('material.create', { name: matName, density_g_cm3: 1.05, color }).catch(() => {});
+
+  for (const p of parts) {
+    const r = await api.execute('component.create', { name: p.name, parent: 'root', grounded: !!p.grounded, activate: true });
+    occ[p.name] = r.occurrence;
+    const body = `${name}_${p.name}_body`;
+    if (p.kind === 'sphere') {
+      await api.execute('solid.sphere', { radius: p.radiusMm, center: p.center, body_name: body });
+    } else if (p.kind === 'cylinder') {
+      await api.execute('solid.cylinder', { radius: p.radiusMm, height: p.heightMm || 200, base: p.base || [0, 0, 0], axis: [0, 1, 0], body_name: body });
+    } else {
+      await api.execute('solid.sweep', { radius: p.radiusMm, path: p.path, body_name: body }).catch(async () => {
+        const a = p.path[0];
+        const b = p.path[p.path.length - 1];
+        const h = Math.max(20, Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+        await api.execute('solid.cylinder', { radius: p.radiusMm, height: h, base: a, axis: [0, 1, 0], body_name: body });
+      });
+      await api.execute('solid.fillet', { bodies: [body], radius: Math.min(2.0, p.filletMm || 1.5) }).catch(() => {});
+    }
+    await api.execute('material.assign', { bodies: [body], material: matName }).catch(() => {});
+    await api.execute('appearance.assign', { bodies: [body], color, pbr: null, unlit: true }).catch(() => {});
+    if (!p.grounded && occ[p.parent]) {
+      await api.execute('joint.create', {
+        type: 'ball',
+        a: { occurrence: occ[p.parent], point: p.path ? p.path[0] : p.center, z: [0, 1, 0] },
+        b: { occurrence: occ[p.name], point: p.path ? p.path[0] : p.center, z: [0, 1, 0] },
+        name: `j_${p.name}`,
+      }).catch(() => {});
+    }
+  }
+  return { name, parts: parts.length, color, unlit: true };
+}
+
+export function headlessHaringCad(opts = {}) {
+  const run = async () => {
+    try {
+      const api = await cad();
+      if (!api) return null;
+      await buildHaringDancerCad(api, opts);
+      const id = opts.name || 'haring_dancer_01';
+      const since = Date.now() - 1500;
+      const out = await api.execute('file.export', { path: `/opfs/${id}.urdf`, effort: 800, velocity: 12 });
+      const root = await navigator.storage.getDirectory();
+      const meshes = {};
+      let urdf = '';
+      for (const path of out.files) {
+        const file = path.split('/').pop();
+        const f = await readFresh(root, file, since);
+        if (file.endsWith('.urdf')) urdf = await f.text();
+        else meshes[file] = toBase64(await f.arrayBuffer());
+      }
+      return { urdf, meshes };
+    } catch (e) {
+      console.warn('헤드리스 해링 CAD 실패, 런타임 URDF 로 넘어갑니다:', e);
+      return null;
+    }
+  };
+  const job = queue.then(run, run);
+  queue = job;
+  return job;
+}

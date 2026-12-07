@@ -43,6 +43,7 @@ function stepLoop(ts) {
   playheadS += dt;
   if (playheadS >= totalS) playheadS = 0;
   setPlayheadS(playheadS);
+  setReplayMs(playheadS * 1000);
   syncBar();
   rafId = requestAnimationFrame(stepLoop);
 }

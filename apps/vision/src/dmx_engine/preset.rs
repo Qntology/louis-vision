@@ -135,6 +135,51 @@ pub fn scenario_preset(id: StageScenarioId) -> &'static StageScenarioPreset {
         .unwrap_or(&STAGE_SCENARIOS[0])
 }
 
+/// Causal phrase recipe branching from a scenario (3-theses / 6-axioms non-overlapping phrase arcs).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhraseRecipe {
+    pub phrase_idx: u32,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub thesis: &'static str,
+    pub phaser_depth: f32,
+    pub palette_slot: u8,
+    pub robospot_follow: bool,
+}
+
+pub fn scenario_phrase_recipes(id: StageScenarioId) -> Vec<PhraseRecipe> {
+    let preset = scenario_preset(id);
+    vec![
+        PhraseRecipe {
+            phrase_idx: 0,
+            start_ms: 0,
+            end_ms: 8_000,
+            thesis: "build",
+            phaser_depth: 0.35,
+            palette_slot: preset.palette_slot,
+            robospot_follow: preset.robospot_locked,
+        },
+        PhraseRecipe {
+            phrase_idx: 1,
+            start_ms: 8_000,
+            end_ms: 16_000,
+            thesis: "drop",
+            phaser_depth: 0.85,
+            palette_slot: ((preset.palette_slot % 9) + 1),
+            robospot_follow: true,
+        },
+        PhraseRecipe {
+            phrase_idx: 2,
+            start_ms: 16_000,
+            end_ms: 24_000,
+            thesis: "release",
+            phaser_depth: 0.25,
+            palette_slot: preset.palette_slot,
+            robospot_follow: preset.robospot_locked,
+        },
+    ]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DualSpacePaletteSlot {
     pub slot: u8,
@@ -187,6 +232,17 @@ mod tests {
     fn all_six_scenarios_and_nine_palette_slots_meet_wcag_aaa() {
         assert_eq!(STAGE_SCENARIOS.len(), 6);
         assert_eq!(DUAL_SPACE_PALETTE_9.len(), 9);
+        for s in STAGE_SCENARIOS {
+            let ratio = wcag_contrast_ratio(s.key_rgb, CONSOLE_BG_RGB);
+            assert!(
+                ratio >= 7.96,
+                "scenario {} ({}) contrast {ratio:.2} < 7.96",
+                s.id.code(),
+                s.label_ko
+            );
+        }
+        // KineticSplitLed v2.1 fixed UI accent (#FF8C58 -> [255, 140, 88]) meets WCAG AAA >= 7.96:1
+        assert!(wcag_contrast_ratio([255, 140, 88], CONSOLE_BG_RGB) >= 7.96);
         for slot in DUAL_SPACE_PALETTE_9 {
             let ratio = wcag_contrast_ratio(slot.ui_fg_rgb, CONSOLE_BG_RGB);
             assert!(

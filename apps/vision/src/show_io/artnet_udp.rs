@@ -29,11 +29,23 @@ pub fn encode_artdmx_packet(packed: &PackedUniverse, seq: u8) -> Result<[u8; ART
     pkt[10..12].copy_from_slice(&14u16.to_be_bytes()); // ProtVer 14 BE
     pkt[12] = seq.max(1);
     pkt[13] = 0; // Physical port 0
-    pkt[14..16].copy_from_slice(&packed.universe.to_le_bytes()); // SubUni / Net
+    // Art-Net 4 wire Port-Address is 0-indexed (Universe 1 -> 0x0000, Universe 2 -> 0x0001)
+    let wire_port_addr = packed.universe.saturating_sub(1);
+    pkt[14..16].copy_from_slice(&wire_port_addr.to_le_bytes()); // SubUni / Net
     pkt[16..18].copy_from_slice(&(DMX_FRAME_SLOTS as u16).to_be_bytes()); // Length 512 BE
     pkt[18..530].copy_from_slice(&packed.slots);
 
     Ok(pkt)
+}
+
+/// Encodes a 14-byte Art-Net 4 `ArtSync` packet (`OpSync = 0x5200` LE, `ProtVer = 14` BE)
+/// so multi-universe gateways latch all DMX frames synchronously without visual tearing.
+pub fn encode_artsync_packet() -> [u8; 14] {
+    let mut pkt = [0u8; 14];
+    pkt[0..8].copy_from_slice(b"Art-Net\0");
+    pkt[8..10].copy_from_slice(&0x5200u16.to_le_bytes());
+    pkt[10..12].copy_from_slice(&14u16.to_be_bytes());
+    pkt
 }
 
 pub struct ArtnetUdpSender {
@@ -62,6 +74,11 @@ impl ArtnetUdpSender {
     pub fn send_universe(&mut self, packed: &PackedUniverse) -> Result<usize> {
         let pkt = encode_artdmx_packet(packed, self.seq)?;
         self.seq = if self.seq == u8::MAX { 1 } else { self.seq + 1 };
+        Ok(self.socket.send_to(&pkt, self.target)?)
+    }
+
+    pub fn send_sync(&mut self) -> Result<usize> {
+        let pkt = encode_artsync_packet();
         Ok(self.socket.send_to(&pkt, self.target)?)
     }
 }
@@ -94,7 +111,7 @@ mod tests {
         assert_eq!(&buf[0..8], b"Art-Net\0");
         assert_eq!(u16::from_le_bytes([buf[8], buf[9]]), 0x5000);
         assert_eq!(u16::from_be_bytes([buf[10], buf[11]]), 14);
-        assert_eq!(u16::from_le_bytes([buf[14], buf[15]]), 2);
+        assert_eq!(u16::from_le_bytes([buf[14], buf[15]]), 1);
         assert_eq!(buf[18], 0xAA);
         assert_eq!(buf[24], 255);
     }

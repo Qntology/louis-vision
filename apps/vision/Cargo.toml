@@ -36,6 +36,7 @@ lv-router  = { path = "../../crates/lv-router", default-features = false, featur
 lv-doc     = { path = "../../crates/lv-doc", default-features = false }
 lv-domain  = { path = "../../crates/lv-domain" }
 lv-planar  = { path = "../../crates/lv-planar", default-features = false, features = ["domain", "screen"] }
+lv-avatar  = { path = "../../crates/lv-avatar" }
 
 # Tier 0 (Qntology/premium-discount) pinned to PD_LIB_PIN_REV
 premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "1e177dc465b217acc9e186d901e3fef2942358d0" }
@@ -54,6 +55,7 @@ serde_json  = { version = "1", features = ["float_roundtrip"] }
 sha2        = "0.10"
 zeroize     = "1"
 image       = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+gltf        = { version = "1", default-features = false, features = ["utils", "names", "extras"] }
 tokenizers  = { version = "0.22", default-features = false, features = ["onig"] }
 tokio       = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs"] }
 futures     = "0.3"
@@ -85,6 +87,7 @@ lv-sds     = { workspace = true }
 lv-core    = { workspace = true }
 lv-spatial = { workspace = true }
 lv-router  = { workspace = true }
+lv-avatar  = { workspace = true }
 lv-planar  = { workspace = true, optional = true }
 
 # Tier 0 universal evaluation & hash-chained audit ledger

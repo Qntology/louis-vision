@@ -16,6 +16,7 @@ import {
   stepLiveMs,
   transitionShowClock,
 } from './show-clock.js';
+import { HaringStage3D } from './haring-stage-3d.js';
 
 let zbgFrames = 0;
 let zkeyLocked = false;
@@ -24,6 +25,14 @@ let stageCueManual = false;
 let cueIndex = 0;
 let haringPhase = 0.35;
 let haringRaf = null;
+let stage3d = null;
+let preview3d = null;
+let stageBackdrop = 'haring-pop';
+let manualAnimTimeSec = null;
+let animClockStartMs = null;
+let customColors = [null, null, null, null, null];
+let customMotifs = [null, null, null, null, null];
+let paletteMode = 'sketchfab';
 const CUE_LABELS = [
   'CUE-02 메인 조명 전환 (delta=0.006 m)',
   'CUE-03 해링 트러스 리프트 상승 (delta=0.008 m)',
@@ -32,14 +41,114 @@ const CUE_LABELS = [
 const HARING_SPEC = deriveBlockiesHaringSpec('0xAbCDef012345678901234567890123456789AbCd');
 const interlocks = { metricZone: true, rigSync: true, temporal: true };
 
+function syncCanvasResolution(canvas, maxW = 1600, maxH = 960) {
+  if (!canvas || canvas.hidden) return;
+  const r = canvas.getBoundingClientRect();
+  if (r.width >= 320 && r.height >= 200) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const tw = Math.min(maxW, Math.max(640, Math.round(r.width * dpr)));
+    const th = Math.min(maxH, Math.max(360, Math.round(r.height * dpr)));
+    if (Math.abs(canvas.width - tw) > 4 || Math.abs(canvas.height - th) > 4) {
+      canvas.width = tw;
+      canvas.height = th;
+    }
+  }
+}
+
+function ensureStageRenderers() {
+  const xrCanvas = $('stage-xr-canvas');
+  if (xrCanvas && !stage3d) {
+    try {
+      stage3d = new HaringStage3D(xrCanvas, { singleMode: false });
+    } catch {
+      stage3d = null;
+    }
+  }
+  const previewCanvas = $('stage-haring-canvas');
+  if (previewCanvas && !preview3d) {
+    try {
+      preview3d = new HaringStage3D(previewCanvas, { singleMode: true });
+    } catch {
+      preview3d = null;
+    }
+  }
+}
+
+function hslToRgbTriad(hDeg, sPct, lPct) {
+  const s = Math.max(0, Math.min(1, sPct / 100));
+  const l = Math.max(0, Math.min(1, lPct / 100));
+  const k = (n) => (n + hDeg / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+  return [f(0), f(8), f(4)];
+}
+
+function syncRendererProps(renderer, dmxState, isBlackout, isFrozen) {
+  if (!renderer) return;
+  renderer.backdropMode = isBlackout ? 'blackout' : stageBackdrop;
+  renderer.blackout = isBlackout;
+  renderer.frozen = isFrozen;
+  renderer.paletteMode = paletteMode;
+  if (paletteMode === 'blockies') {
+    const { h_deg, s_pct, l_pct } = HARING_SPEC.haring_body_hsl;
+    renderer.customColors = customColors.map((c, idx) =>
+      c || hslToRgbTriad((h_deg + idx * 54) % 360, Math.max(78, s_pct), Math.max(50, Math.min(62, l_pct))));
+  } else {
+    renderer.customColors = customColors;
+  }
+  renderer.customMotifs = customMotifs;
+  if (Array.isArray(dmxState?.key_rgb) && dmxState.key_rgb.length >= 3) {
+    renderer.dmxRgb = [
+      dmxState.key_rgb[0] / 255,
+      dmxState.key_rgb[1] / 255,
+      dmxState.key_rgb[2] / 255,
+    ];
+  }
+}
+
+function updateHaringAuditBadge() {
+  const badge = $('haring-audit-badge');
+  if (!badge) return;
+  const tel = stage3d?.getTelemetry?.() ?? preview3d?.getTelemetry?.();
+  if (!tel) return;
+  const tag = tel.backend === 'webgl2' ? 'WebGL2' : '2D-SW';
+  badge.textContent = `${tag} · ${tel.crewCount}인 ${tel.meshVerticesTotal}V · #000000 · ${tel.ticksPerDancer} ticks (${stageBackdrop})`;
+}
+
 function renderHaringDancerFrame(phase = haringPhase) {
-  const canvas = $('stage-haring-canvas');
+  ensureStageRenderers();
+  const dmxState = window.__dmxConsole?.getState?.();
+  const clk = getShowClockState();
+  const bpm = Math.max(40, Math.min(220, Number(dmxState?.bpm) || clk.bpm || 124));
+  const isBlackout = blackoutActive || Boolean(dmxState?.blackout);
+  const allClear = interlocks.metricZone && interlocks.rigSync && interlocks.temporal;
+  const isFrozen = Boolean(dmxState?.freeze) || !allClear;
+  const beatsPerSec = bpm / 60;
+  const tSec = manualAnimTimeSec !== null
+    ? manualAnimTimeSec
+    : (typeof phase === 'number' ? phase / (Math.PI * 2 * beatsPerSec) : 0.42);
+
+  const xrCanvas = $('stage-xr-canvas');
+  if (stage3d && xrCanvas && !xrCanvas.hidden) {
+    syncCanvasResolution(xrCanvas);
+    syncRendererProps(stage3d, dmxState, isBlackout, isFrozen);
+    stage3d.render(tSec, bpm);
+  }
+  const previewCanvas = $('stage-haring-canvas');
+  if (preview3d && previewCanvas) {
+    syncRendererProps(preview3d, dmxState, isBlackout, isFrozen);
+    preview3d.render(tSec, bpm);
+    updateHaringAuditBadge();
+    return;
+  }
+
+  const canvas = previewCanvas;
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const w = canvas.width;
   const h = canvas.height;
-  ctx.fillStyle = blackoutActive ? '#050608' : '#182032';
+  ctx.fillStyle = isBlackout ? '#050608' : '#182032';
   ctx.fillRect(0, 0, w, h);
 
   // Subtle stage floor perspective lines
@@ -95,7 +204,7 @@ function renderHaringDancerFrame(phase = haringPhase) {
 
   // Pass 2: Solid vivid Haring interior (zero internal outline leakage -> >= 99.5% purity)
   const { h_deg, s_pct, l_pct } = HARING_SPEC.haring_body_hsl;
-  const bodyCss = blackoutActive ? '#222834' : `hsl(${h_deg}, ${Math.max(72, s_pct)}%, ${Math.max(48, Math.min(64, l_pct))}%)`;
+  const bodyCss = isBlackout ? '#222834' : `hsl(${h_deg}, ${Math.max(72, s_pct)}%, ${Math.max(48, Math.min(64, l_pct))}%)`;
   ctx.strokeStyle = bodyCss;
   ctx.fillStyle = bodyCss;
   ctx.lineWidth = 15;
@@ -118,7 +227,7 @@ function renderHaringDancerFrame(phase = haringPhase) {
     [joints.lFoot[0] - 18, joints.lFoot[1] + 4, joints.lFoot[0] - 30, joints.lFoot[1] + 10],
     [joints.rFoot[0] + 18, joints.rFoot[1] + 2, joints.rFoot[0] + 30, joints.rFoot[1] + 8],
   ];
-  ctx.strokeStyle = blackoutActive ? '#475569' : '#f8fafc';
+  ctx.strokeStyle = isBlackout ? '#475569' : '#f8fafc';
   ctx.lineWidth = 2.6;
   for (const [x1, y1, x2, y2] of ticks) {
     ctx.beginPath();
@@ -133,16 +242,29 @@ function stopHaringAnim() {
     cancelAnimationFrame(haringRaf);
     haringRaf = null;
   }
+  animClockStartMs = null;
 }
 
 function startHaringAnim() {
   if (haringRaf !== null || blackoutActive) return;
-  const loop = () => {
+  animClockStartMs = performance.now();
+  const loop = (now) => {
     if (state.visionMode !== 'stage' || blackoutActive) {
       haringRaf = null;
       return;
     }
-    haringPhase += 0.08;
+    const dmxState = window.__dmxConsole?.getState?.();
+    const clk = getShowClockState();
+    const bpm = Math.max(40, Math.min(220, Number(dmxState?.bpm) || clk.bpm || 124));
+    const allClear = interlocks.metricZone && interlocks.rigSync && interlocks.temporal;
+    const isFrozen = Boolean(dmxState?.freeze) || !allClear;
+    if (manualAnimTimeSec === null && !isFrozen) {
+      const dtSec = Math.min(0.05, Math.max(0.0, (now - (animClockStartMs ?? now)) / 1000));
+      animClockStartMs = now;
+      haringPhase += dtSec * ((Math.PI * 2 * bpm) / 60);
+    } else {
+      animClockStartMs = now;
+    }
     renderHaringDancerFrame(haringPhase);
     haringRaf = requestAnimationFrame(loop);
   };
@@ -264,6 +386,7 @@ export async function switchVisionMode(mode) {
   if ($('stage-haring-panel')) $('stage-haring-panel').hidden = !isStage;
   if ($('frame-budget-pill')) $('frame-budget-pill').hidden = !isStage;
   if ($('dmx-console-dock')) $('dmx-console-dock').hidden = !isStage;
+  if ($('stage-xr-canvas')) $('stage-xr-canvas').hidden = !isStage;
   if (!isStage && $('cue-replay-dropup')) $('cue-replay-dropup').hidden = true;
 
   state.visionMode = isStage ? 'stage' : 'sim';
@@ -271,11 +394,14 @@ export async function switchVisionMode(mode) {
   if (isStage) {
     renderHaringDancerFrame(haringPhase);
     startHaringAnim();
+    window.dispatchEvent(new Event('resize'));
     try {
       await call('peer_request_stage_live', { hostAckLouisMb: 0.0 }, { quiet: true });
     } catch {
       /* mock or standalone fallback */
     }
+  } else {
+    stopHaringAnim();
   }
   const dt = Math.max(0.1, performance.now() - t0);
   if ($('frame-budget-pill')) {
@@ -395,15 +521,61 @@ export function initStageMode() {
     }
   }, true);
 
+  const setStageCamera = (preset) => {
+    ensureStageRenderers();
+    stage3d?.setCameraPreset?.(preset);
+    preview3d?.setCameraPreset?.(preset);
+    if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+  };
+
+  const setStageBackdrop = (mode) => {
+    stageBackdrop = mode === 'xr-dark' ? 'xr-dark' : 'haring-pop';
+    const bBtn = $('btn-haring-backdrop');
+    if (bBtn) bBtn.textContent = stageBackdrop === 'xr-dark' ? 'XR Dark' : 'Pop-Art';
+    if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+  };
+
+  for (const btn of document.querySelectorAll('[data-haring-cam]')) {
+    btn.addEventListener('click', () => setStageCamera(btn.dataset.haringCam || 'front'));
+  }
+  $('btn-haring-backdrop')?.addEventListener('click', () => {
+    setStageBackdrop(stageBackdrop === 'haring-pop' ? 'xr-dark' : 'haring-pop');
+  });
+
+  bus.on('haring-actor-updated', (card) => {
+    const idStr = String(card?.actor_id || '').toUpperCase();
+    let idx = 3;
+    if (idStr.includes('RED') || idStr.endsWith('1')) idx = 0;
+    else if (idStr.includes('PINK') || idStr.endsWith('2')) idx = 1;
+    else if (idStr.includes('MINT') || idStr.endsWith('3')) idx = 2;
+    else if (idStr.includes('BLUE') || idStr.endsWith('4')) idx = 3;
+    else if (idStr.includes('ORANGE') || idStr.endsWith('5')) idx = 4;
+    if (Array.isArray(card?.body_rgb) && card.body_rgb.length >= 3) customColors[idx] = [...card.body_rgb];
+    if (card?.motif) customMotifs[idx] = card.motif;
+    if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+  });
+
   window.__visionStage = {
     switchVisionMode,
     triggerEmergencyBlackout,
     renderHaringDancerFrame,
+    setStageCamera,
+    setStageBackdrop,
+    setAnimationTimeSec: (tSec) => {
+      manualAnimTimeSec = typeof tSec === 'number' && Number.isFinite(tSec) ? tSec : null;
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setPaletteMode: (mode) => {
+      paletteMode = mode === 'blockies' ? 'blockies' : 'sketchfab';
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    getStageTelemetry: () => stage3d?.getTelemetry?.() ?? preview3d?.getTelemetry?.() ?? null,
     getState: () => ({
       mode: state.visionMode,
       zbgFrames,
       zkeyLocked,
       blackoutActive,
+      stageBackdrop,
       interlocks: { ...interlocks },
     }),
     setInterlockViolation: (key, val) => {

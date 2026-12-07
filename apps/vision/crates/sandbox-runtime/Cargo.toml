@@ -25,6 +25,7 @@ lv-kernels = { workspace = true }
 lv-sds = { workspace = true }
 lv-core = { workspace = true }
 lv-spatial = { workspace = true }
+lv-avatar = { workspace = true }
 lv-planar = { workspace = true, optional = true }
 lv-domain = { workspace = true, optional = true }
 lv-doc = { workspace = true, default-features = false, optional = true }

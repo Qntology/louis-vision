@@ -1,0 +1,16 @@
+[package]
+name = "lv-avatar"
+description = "Tier 1 zero-network unified avatar math, glTF/VRM 1.0/URDF compiler, SolidCraft v0.57 parametric spec, ChibiKit atlas, Zena robot forge, and Keith Haring Rule 6 stage dancer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lv-sds = { workspace = true }
+premium-discount-sds = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+image = { workspace = true }
+gltf = { workspace = true }

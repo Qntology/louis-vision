@@ -19,8 +19,13 @@ use crate::dmx_engine::{
     DmxMaskedOverride, GroupMasterMode, IpcbMergeConfig, IpcbMergedOutput,
 };
 use crate::interlock::InterlockDecision;
+use crate::jelly_stage::{JellyStageWorld, NedoStageSolver, NedoStepReport};
 use crate::sandbox_stereo::{SandboxFrameOut, StereoSandboxLive};
+use crate::show_io::openxr_bridge::{XrSandboxAnchorFrame, XrSandboxAnchorPose};
 use lv_spatial::frame::{DepthMap, Rgb};
+use sandbox_core::rig::haring_dancer::HARING_SKETCHFAB_5_PALETTE;
+use sandbox_core::rig::haring_dancer_sc::HaringParametricSpec;
+use sandbox_core::rig::haring_mesh::{build_haring_tubular_mesh, eval_skeleton_bone_frames, HaringLod};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -46,6 +51,71 @@ pub fn solve_robospot_ik_16bit(fixture_pos_m: [f32; 3], performer_pos_m: [f32; 3
     let pan_u16 = (((pan_deg + 270.0) / 540.0).clamp(0.0, 1.0) * 65_535.0).round() as u16;
     let tilt_u16 = (((tilt_deg + 135.0) / 270.0).clamp(0.0, 1.0) * 65_535.0).round() as u16;
     (pan_u16, tilt_u16)
+}
+
+/// XR SDI/NDI genlock frame delay ring matching video capture pipeline latency (`video_rx_delay_frames = 3`).
+#[derive(Clone, Debug)]
+pub struct XrFrameDelayRing {
+    pub video_rx_delay_frames: usize,
+    ring: Vec<([u8; 3], u64)>,
+}
+
+impl XrFrameDelayRing {
+    pub fn new(video_rx_delay_frames: usize) -> Self {
+        Self {
+            video_rx_delay_frames: video_rx_delay_frames.max(1),
+            ring: Vec::new(),
+        }
+    }
+
+    pub fn push_and_pop_delayed(&mut self, rgb: [u8; 3], ts_us: u64) -> ([u8; 3], u64) {
+        self.ring.push((rgb, ts_us));
+        if self.ring.len() > self.video_rx_delay_frames {
+            self.ring.remove(0)
+        } else {
+            self.ring[0]
+        }
+    }
+}
+
+/// DMX feed-forward linear velocity extrapolator (`tau_ms = 16.67` or `28.0`) keeping RoboSpot
+/// performer tracking steady-state error under `20.0 mm`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DmxFeedforwardTracker {
+    pub tau_ms: f32,
+}
+
+impl DmxFeedforwardTracker {
+    pub const STANDARD_ONE_FRAME: Self = Self { tau_ms: 16.67 };
+    pub const GATEWAY_LATENCY: Self = Self { tau_ms: 28.0 };
+
+    pub fn extrapolate(&self, pos_m: [f32; 3], vel_mps: [f32; 3]) -> [f32; 3] {
+        let tau_s = self.tau_ms * 0.001;
+        [
+            pos_m[0] + vel_mps[0] * tau_s,
+            pos_m[1] + vel_mps[1] * tau_s,
+            pos_m[2] + vel_mps[2] * tau_s,
+        ]
+    }
+}
+
+/// Privacy epoch counter triggering instant zeroization of backstage & stage textures on `privacy_epoch` advance.
+#[derive(Debug, Default)]
+pub struct BroadcastPrivacyEpoch {
+    epoch: std::sync::atomic::AtomicU64,
+}
+
+impl BroadcastPrivacyEpoch {
+    pub fn current(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    pub fn trigger_zeroize(&self, frame_rgba: &mut [u8]) -> u64 {
+        for b in frame_rgba.iter_mut() {
+            *b = 0;
+        }
+        self.epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
 }
 
 /// Double-buffered lock-free front-index DMX output bus for 60 Hz frame rendering & UDP senders.
@@ -187,10 +257,22 @@ pub fn measure_frame_budget(elapsed: Duration) -> FrameBudgetReport {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct XrStageCrewFrame {
+    pub xr_frame: XrSandboxAnchorFrame,
+    pub nedo_report: NedoStepReport,
+    pub budget: FrameBudgetReport,
+    pub body_palette_rgb: [[u8; 3]; 5],
+    pub blackout_active: bool,
+    pub blackout_transition_us: u64,
+    pub nedo_pinned_bytes: usize,
+}
+
 pub struct SandboxLiveEngine {
     shared_residency: SharedResidency,
     router: ResidencyRouter,
     pub sandbox: StereoSandboxLive,
+    pub nedo_solver: NedoStageSolver,
     pub ticks_executed: u64,
     pub over_budget_ticks: u64,
 }
@@ -198,17 +280,91 @@ pub struct SandboxLiveEngine {
 impl SandboxLiveEngine {
     pub fn new(vram_budget_bytes: u64, sandbox: StereoSandboxLive) -> Result<Self> {
         let shared_residency = Residency::shared(Device::Cpu, vram_budget_bytes, ResidencyMode::Pinned);
+        let cage = build_haring_tubular_mesh(&HaringParametricSpec::default(), HaringLod::PhysicsCage);
+        let nedo_solver = NedoStageSolver::new(cage, 5);
+        let nedo_bytes = nedo_solver.nedo_pinned_bytes() as u64;
         {
             let mut guard = shared_residency.lock().expect("residency mutex poisoned");
-            guard.pin(ModelId::Siglip2, Arc::new(Loaded::empty(Group::Vision, 512)));
+            guard.pin(ModelId::Siglip2, Arc::new(Loaded::empty(Group::Vision, 512 + nedo_bytes)));
         }
         let router = ResidencyRouter::new(Arc::clone(&shared_residency));
         Ok(Self {
             shared_residency,
             router,
             sandbox,
+            nedo_solver,
             ticks_executed: 0,
             over_budget_ticks: 0,
+        })
+    }
+
+    /// Evaluates one 60 FPS XR Stage frame for the 5-dancer Keith Haring cypher:
+    /// Pinned residency (`0` evictions) -> `evaluate_crew_skeletons` -> `NeDO + Planar-DAT` ->
+    /// `OpenXR STAGE` anchor frame + instant `<= 16.6 ms` P0 Blackout (`#222834`).
+    pub fn tick_haring_xr_stage(
+        &mut self,
+        world: &JellyStageWorld,
+        t_s: f32,
+        l1_safety_park: bool,
+        blackout_active: bool,
+    ) -> Result<XrStageCrewFrame> {
+        let t0 = Instant::now();
+        self.acquire_pinned_vision()?;
+        let crew = world.evaluate_crew_skeletons(t_s);
+        let poses: Vec<_> = crew.iter().map(|(_, p)| p.clone()).collect();
+        let nedo_report = self.nedo_solver.step_crew_frame(&poses, 1.0 / 60.0, l1_safety_park);
+
+        let anchors: Vec<XrSandboxAnchorPose> = crew
+            .iter()
+            .enumerate()
+            .map(|(i, (slot, sk))| {
+                let bone_frames = eval_skeleton_bone_frames(&self.nedo_solver.cage_template.rest_bone_origins, sk);
+                let pelvis_pos = bone_frames[0].1;
+                let (q, _) = bone_frames[0];
+                let vel = if l1_safety_park {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    self.nedo_solver
+                        .dancer_cages
+                        .get(i)
+                        .and_then(|c| c.velocities.first().copied())
+                        .unwrap_or([0.0, 0.0, 0.0])
+                };
+                XrSandboxAnchorPose {
+                    track_id: (slot.slot_index + 1) as u32,
+                    position_m: pelvis_pos,
+                    velocity_mps: vel,
+                    orientation_xyzw: q,
+                }
+            })
+            .collect();
+
+        let t_bo0 = Instant::now();
+        let body_palette_rgb = if blackout_active {
+            [[34, 40, 52]; 5] // #222834 P0 Blackout uniform palette
+        } else {
+            HARING_SKETCHFAB_5_PALETTE
+        };
+        let blackout_transition_us = if blackout_active {
+            t_bo0.elapsed().as_micros().max(1) as u64
+        } else {
+            0
+        };
+
+        let budget = self.record_budget(t0.elapsed());
+        Ok(XrStageCrewFrame {
+            xr_frame: XrSandboxAnchorFrame {
+                reference_space: "STAGE".into(),
+                frame_index: self.ticks_executed,
+                anchors,
+                planar_callouts: Vec::new(),
+            },
+            nedo_report,
+            budget,
+            body_palette_rgb,
+            blackout_active,
+            blackout_transition_us,
+            nedo_pinned_bytes: self.nedo_solver.nedo_pinned_bytes(),
         })
     }
 

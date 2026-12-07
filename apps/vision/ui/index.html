@@ -23,6 +23,7 @@
     <div class="viewport-canvas-wrap" id="world-wrap">
       <div class="frame-box" id="frame-box">
         <canvas id="world-canvas" width="480" height="320" aria-label="월드 프레임"></canvas>
+        <canvas id="stage-xr-canvas" class="stage-xr-canvas" width="1280" height="720" aria-label="XR Stage 3D 키스 해링 5인 군무" hidden></canvas>
         <canvas class="joint-layer" id="joint-layer" width="480" height="320" aria-hidden="true" hidden></canvas>
         <div class="det-layer" id="det-layer" aria-hidden="true"></div>
       </div>
@@ -267,6 +268,13 @@
         <span class="bh-title">💃 HaringDancerRig (`Gate UI-HARING`)</span>
       </div>
       <canvas id="stage-haring-canvas" width="320" height="210" aria-label="해링 무대 3D 리그 정사영"></canvas>
+      <div class="stage-haring-controls" id="stage-haring-controls">
+        <button type="button" class="btn btn-xs" data-haring-cam="front">0°</button>
+        <button type="button" class="btn btn-xs" data-haring-cam="45">45°</button>
+        <button type="button" class="btn btn-xs" data-haring-cam="90">90°</button>
+        <button type="button" class="btn btn-xs" data-haring-cam="top">Top</button>
+        <button type="button" class="btn btn-xs" id="btn-haring-backdrop">Pop-Art</button>
+      </div>
       <div class="pv-kv" style="margin-top:6px;">
         <span class="k">Wallet Seed</span><span class="v" id="haring-seed-label">0xAbCD...AbCd</span>
         <span class="k">Outline · Status</span><span class="v" id="haring-audit-badge">preview · #000000 · 6 ticks (MCP 감사 대기)</span>
@@ -565,7 +573,7 @@
             <span class="dmx-num" id="dmx-rgb-readout">RGB 255, 206, 108</span>
           </div>
         </div>
-        <canvas id="dmx-meter-canvas" width="96" height="40" aria-hidden="true" data-transient-scan="true"></canvas>
+        <canvas id="dmx-meter-canvas" width="96" height="40" aria-hidden="true" data-transient-scan="true" data-source-kind="event"></canvas>
       </div>
       <div class="dmx-row dmx-tombstone-row" id="dmx-tombstone-row">
         <span class="badge dmx-num" id="dmx-tombstone-dim">Dim: L6CueSlice</span>

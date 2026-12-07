@@ -7,7 +7,10 @@ pub mod gpu_share;
 pub mod ndi_stream;
 pub mod openxr_bridge;
 pub mod osc_udp;
+pub mod psn_udp;
 pub mod sacn_udp;
+
+use std::collections::BTreeMap;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,7 +26,14 @@ pub use gpu_share::{build_zero_copy_descriptor, GpuShareBackend, ZeroCopyTexture
 pub use ndi_stream::{pack_ndi_video_alpha, NdiVideoAlphaFrame};
 pub use openxr_bridge::{map_to_openxr_sandbox_space, XrSandboxAnchorFrame, XrSandboxAnchorPose};
 pub use osc_udp::{decode_osc_message, encode_osc_message, OscArg, OscUdpBridge, DEFAULT_OSC_ADDR};
-pub use sacn_udp::{encode_sacn_packet, SacnUdpSender, SACN_PACKET_LEN, SACN_PORT};
+pub use psn_udp::{
+    decode_psn_data_packet, encode_psn_data_packet, PsnTrackerSample, PsnUdpSender,
+    PSN_MULTICAST_IPV4, PSN_PORT,
+};
+pub use sacn_udp::{
+    encode_sacn_packet, encode_sacn_pap_packet, encode_sacn_sync_packet, DmxPulseStretcher,
+    SacnUdpSender, SACN_PACKET_LEN, SACN_PORT,
+};
 
 /// Bounded 60 Hz DMX sender thread publishing `DmxOutputBus` frames to sACN and/or Art-Net.
 pub struct ShowDmxSenderThread {
@@ -44,20 +54,33 @@ impl ShowDmxSenderThread {
             while !stop.load(Ordering::Acquire) {
                 let snap = bus.read_snapshot();
                 if !snap.is_empty() {
-                    let mut entries = Vec::new();
+                    let mut by_univ: BTreeMap<u16, Vec<(DmxFixturePatch, crate::dmx_engine::DmxChannelState)>> =
+                        BTreeMap::new();
                     for (idx, out) in snap.iter().enumerate() {
                         if let Some(p) = patches.get(idx) {
                             if (1..=63).contains(&p.universe) && !p.is_pyro {
-                                entries.push((p.clone(), out.state));
+                                by_univ.entry(p.universe).or_default().push((p.clone(), out.state));
                             }
                         }
                     }
-                    if let Ok(packed) = pack_universe_16bit(1, &entries) {
+                    let mut sent_any = false;
+                    for (univ, entries) in by_univ {
+                        if let Ok(packed) = pack_universe_16bit(univ, &entries) {
+                            if let Some(s) = sacn.as_mut() {
+                                let _ = s.send_universe(&packed);
+                            }
+                            if let Some(a) = artnet.as_mut() {
+                                let _ = a.send_universe(&packed);
+                            }
+                            sent_any = true;
+                        }
+                    }
+                    if sent_any {
                         if let Some(s) = sacn.as_mut() {
-                            let _ = s.send_universe(&packed);
+                            let _ = s.send_sync(1);
                         }
                         if let Some(a) = artnet.as_mut() {
-                            let _ = a.send_universe(&packed);
+                            let _ = a.send_sync();
                         }
                     }
                 }

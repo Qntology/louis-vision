@@ -731,8 +731,447 @@ fn gate_ui_haring_4view_and_mcp_8788_5tools() {
         let rep = verify_haring_screenshot_invariants(&img, 256, 256, angle, body, bg, true).unwrap();
         assert!(rep.body_color_purity_ratio >= 0.995);
         assert_eq!(rep.outline_gap_pixels, 0);
-        if angle != 90 {
-            assert!(rep.floating_tick_components >= 4);
+        assert!(rep.floating_tick_components >= 4, "angle={angle} ticks={}", rep.floating_tick_components);
+    }
+}
+
+#[test]
+fn gate_solidcraft_manifold_5dancers() {
+    use sandbox_core::rig::dress_haring_pop_art;
+    use sandbox_core::rig::haring_dancer::HARING_SKETCHFAB_5_PALETTE;
+    use sandbox_core::rig::haring_dancer_sc::{
+        build_haring_solidcraft_script, build_haring_urdf, HaringParametricSpec,
+    };
+    use sandbox_core::rig::haring_mesh::{build_haring_tubular_mesh, HaringLod};
+
+    let spec = HaringParametricSpec::default();
+    let (_urdf_xml, err) = build_haring_urdf(&spec, "haring_pop_dancer").unwrap();
+    assert!(err < 1e-4, "URDF roundtrip error {err} >= 1e-4");
+
+    let script = build_haring_solidcraft_script(&spec, "#15A7FF", 6.0).unwrap();
+    assert!(
+        script["curvature_safety"]["max_kappa_r"].as_f64().unwrap() < 1.0,
+        "SolidCraft sweep curvature safety must remain < 1.0"
+    );
+    assert!(script["commands"].as_array().unwrap().len() >= 30);
+
+    let mut total_v = 0usize;
+    let mut total_t = 0usize;
+    for rgb in HARING_SKETCHFAB_5_PALETTE {
+        let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+        let _ = build_haring_solidcraft_script(&spec, &hex, 6.0).unwrap();
+        let mesh = build_haring_tubular_mesh(&spec, HaringLod::RenderLod0);
+        assert_eq!(mesh.open_boundary_edge_count(), 0);
+        assert_eq!(mesh.max_welded_normal_mismatch(), 0.0);
+        total_v += mesh.positions.len() + mesh.tick_positions.len();
+        total_t += mesh.body_indices.len() + mesh.tick_indices.len();
+    }
+    assert!((5310..=6490).contains(&total_v), "5-crew vertices {total_v} outside 5900 +/- 10%");
+    assert!((10530..=12870).contains(&total_t), "5-crew triangles {total_t} outside 11700 +/- 10%");
+
+    // Verify dress_haring_pop_art outputs zero visors and zero gray joint spheres
+    let parts = dress_haring_pop_art(&[], HARING_SKETCHFAB_5_PALETTE[3]);
+    assert!(parts.is_empty());
+}
+
+#[test]
+fn gate_ui_haring_360_all_12_views() {
+    use sandbox_core::rig::haring_dancer::{
+        default_audit_dancing_pose, render_haring_3d_view_rgb, HARING_SKETCHFAB_5_PALETTE,
+    };
+    use sandbox_core::rig::haring_dancer_sc::HaringParametricSpec;
+    use sandbox_core::rig::haring_mesh::{build_haring_tubular_mesh, HaringLod};
+
+    let body = HARING_SKETCHFAB_5_PALETTE[3]; // #15A7FF Sky Blue
+    let bg = [242u8, 244, 247];
+    let rig = build_haring_dancer_rig(
+        "HARING-360",
+        "0x742d35cc6634c0532925a3b844bc454e4438f44e",
+        body,
+        1.0,
+    );
+    assert!(!rig.has_visor);
+    assert!(!rig.has_robot_joint_spheres);
+
+    let mesh = build_haring_tubular_mesh(&HaringParametricSpec::default(), HaringLod::RenderLod0);
+    let pose = default_audit_dancing_pose();
+    let dump_dir = std::env::var_os("LV_DUMP_HARING_4VIEW_DIR");
+
+    for angle in [0u16, 45, 90, 180] {
+        let buf = render_haring_orthographic_rgb(&rig, 256, 256, angle, bg);
+        let rep = verify_haring_screenshot_invariants(&buf, 256, 256, angle, body, bg, true)
+            .unwrap_or_else(|e| panic!("angle {angle} failed: {e}"));
+        assert!(rep.body_color_purity_ratio >= 0.995);
+        assert_eq!(rep.outline_gap_pixels, 0);
+        assert!(rep.floating_tick_components >= 4);
+
+        if let Some(ref dir) = dump_dir {
+            let p = std::path::Path::new(dir);
+            let _ = std::fs::create_dir_all(p);
+            let img = image::RgbImage::from_raw(256, 256, buf).expect("256x256 rgb");
+            let _ = img.save(p.join(format!("rust_haring_view_{angle}.png")));
         }
     }
+
+    for k in 0..12u16 {
+        let az = k * 30;
+        let buf = render_haring_3d_view_rgb(&rig, &mesh, &pose, 256, 256, az as f32, 10.0, bg);
+        let rep = verify_haring_screenshot_invariants(&buf, 256, 256, az, body, bg, true)
+            .unwrap_or_else(|e| panic!("OpenXR azimuth {az} failed: {e}"));
+        assert!(rep.body_color_purity_ratio >= 0.995);
+        assert_eq!(rep.outline_gap_pixels, 0);
+        assert!(rep.floating_tick_components >= 4);
+    }
+}
+
+#[test]
+fn gate_nedo_dat_zero_penetration_diag_600f() {
+    use vision_sandbox::jelly_stage::{JellyStageWorld, NedoStageSolver, NEDO_PARAM_COUNT};
+    use sandbox_core::rig::haring_dancer_sc::HaringParametricSpec;
+    use sandbox_core::rig::haring_mesh::{build_haring_tubular_mesh, HaringLod};
+
+    // Diagnostic seed 20260501 only (Rule 7 holdout isolation)
+    let _diag_seed: u64 = 20260501;
+    let cage = build_haring_tubular_mesh(&HaringParametricSpec::default(), HaringLod::PhysicsCage);
+    let mut solver = NedoStageSolver::new(cage, 5);
+    assert_eq!(solver.weights.param_count(), NEDO_PARAM_COUNT);
+    assert_eq!(NEDO_PARAM_COUNT, 113_574);
+
+    let world = JellyStageWorld::sketchfab_cypher_5(124.0);
+    for frame in 0..600usize {
+        let t_s = (frame as f32) / 60.0;
+        let crew = world.evaluate_crew_skeletons(t_s);
+        let poses: Vec<_> = crew.iter().map(|(_, p)| p.clone()).collect();
+        let rep = solver.step_crew_frame(&poses, 1.0 / 60.0, false);
+        assert_eq!(rep.inverted_elements, 0, "frame {frame} inverted elements > 0");
+        assert_eq!(rep.inter_dancer_penetrations, 0, "frame {frame} inter-dancer penetrations > 0");
+        assert_eq!(rep.self_penetrations, 0, "frame {frame} self penetrations > 0");
+    }
+
+    let snap = world.evaluate_at(2.5);
+    for mut rig in snap.rigs {
+        solver.enforce_tick_air_gap(&mut rig.motion_ticks, rig.limb_outer_radius_m, rig.outline_margin_m);
+        assert!(rig.motion_ticks.len() >= 4);
+        for t in &rig.motion_ticks {
+            assert!((0.045..=0.075).contains(&t.air_gap_m));
+        }
+    }
+}
+
+#[test]
+fn gate_stage_pinned_16ms_and_safety_interlocks() {
+    use vision_sandbox::jelly_stage::JellyStageWorld;
+    use vision_sandbox::live_loop::{SandboxLiveEngine, FRAME_BUDGET_US};
+
+    let (w, h) = (32u32, 24u32);
+    let bg_d = DepthMap { width: w, height: h, kind: DepthKind::Metric, data: vec![6.0; (w * h) as usize] };
+    let refs: Vec<&DepthMap> = (0..30).map(|_| &bg_d).collect();
+    let bg = SandboxBackground::capture_median(&refs, None, 0.02).unwrap();
+    let sandbox = StereoSandboxLive::new(
+        StereoRig { focal_px: 300.0, baseline_m: 0.12, subpixel_px: 0.15 },
+        Default::default(),
+        None,
+        bg,
+        ZKeyCfg::default(),
+        Intrinsics { width: w, height: h, fov_deg: 70.0, pitch_deg: 0.0, roll_deg: 0.0 },
+        Pose { x: 0.0, z: 0.0, yaw: 0.0, eye_m: 1.5 },
+        identity_sim(),
+    );
+    let mut engine = SandboxLiveEngine::new(128 * 1024 * 1024, sandbox).unwrap();
+    let world = JellyStageWorld::sketchfab_cypher_5(124.0);
+
+    let mut elapsed_samples = Vec::with_capacity(60);
+    for f in 0..60usize {
+        let out = engine
+            .tick_haring_xr_stage(&world, (f as f32) / 60.0, false, false)
+            .unwrap();
+        assert_eq!(out.xr_frame.reference_space, "STAGE");
+        assert_eq!(out.xr_frame.anchors.len(), 5);
+        assert_eq!(out.nedo_pinned_bytes, 113_574 * 4);
+        assert_eq!(out.nedo_report.inverted_elements, 0);
+        assert_eq!(out.nedo_report.inter_dancer_penetrations, 0);
+        elapsed_samples.push(out.budget.elapsed_us);
+    }
+    assert_eq!(engine.eviction_count(), 0);
+    assert!(engine.coexist_hit_count() >= 60);
+
+    elapsed_samples.sort_unstable();
+    let p99 = elapsed_samples[(elapsed_samples.len() * 99) / 100];
+    assert!(
+        p99 <= FRAME_BUDGET_US,
+        "STAGE-PINNED-16MS p99={p99} us exceeded FRAME_BUDGET_US={FRAME_BUDGET_US}"
+    );
+
+    // L1SafetyPark must freeze all velocities to zero; L2Blackout transitions to #222834 <= 16.6 ms
+    let park_bo = engine.tick_haring_xr_stage(&world, 1.0, true, true).unwrap();
+    assert!(park_bo.nedo_report.l1_safety_park_frozen);
+    for a in &park_bo.xr_frame.anchors {
+        assert_eq!(a.velocity_mps, [0.0, 0.0, 0.0]);
+    }
+    assert!(park_bo.blackout_active);
+    assert_eq!(park_bo.body_palette_rgb, [[34, 40, 52]; 5]);
+    assert!(park_bo.blackout_transition_us <= FRAME_BUDGET_US);
+}
+
+#[test]
+fn stage_hw_01_cmy_shutter_and_control_slot_guard() {
+    use vision_sandbox::dmx_engine::packer::{
+        linear_rgb_to_cmy_cto, pack_profile_universe, FixtureProfileKind, PinnedFixtureProfileLut,
+    };
+    use vision_sandbox::dmx_engine::{DmxChannelState, DmxFixturePatch};
+
+    let lut = PinnedFixtureProfileLut::new_static();
+    assert!(PinnedFixtureProfileLut::memory_bytes() <= PinnedFixtureProfileLut::MAX_STATIC_BYTES);
+
+    let viper = DmxFixturePatch {
+        fixture_id: "VIPER-01".into(),
+        universe: 1,
+        dmx_addr: 1,
+        non_dimmable: false,
+        is_pyro: false,
+        is_laser: false,
+        in_camera_frustum: false,
+    };
+    let jdc1 = DmxFixturePatch {
+        fixture_id: "JDC1-01".into(),
+        universe: 1,
+        dmx_addr: 100,
+        non_dimmable: false,
+        is_pyro: false,
+        is_laser: false,
+        in_camera_frustum: false,
+    };
+    let ch = DmxChannelState {
+        dimmer_16bit: 55_000,
+        pan_16bit: 32_768,
+        tilt_16bit: 32_768,
+        color_rgb: [255, 80, 32],
+        ..Default::default()
+    };
+
+    // 10,000 continuous frames requesting reset values in 10..=18 -> Ch 47 NEVER emits reset!
+    for f in 0..10_000u32 {
+        let reset_probe = (10 + (f % 9)) as u8;
+        let frame = pack_profile_universe(
+            1,
+            &lut,
+            &[
+                (viper.clone(), FixtureProfileKind::MacViperXip54Ch, ch, reset_probe),
+                (jdc1.clone(), FixtureProfileKind::GlpJdc1_68Ch, ch, 0),
+            ],
+        )
+        .unwrap();
+        assert!((20..=49).contains(&frame.slots[0]), "Ch1 shutter must be open 20..=49");
+        let cmy = linear_rgb_to_cmy_cto(ch.color_rgb);
+        assert_eq!(frame.slots[3], cmy[0]);
+        assert_eq!(frame.slots[4], cmy[1]);
+        assert_eq!(frame.slots[5], cmy[2]);
+        assert_eq!(frame.slots[46], 0, "Ch47 reset value {reset_probe} must be blocked");
+    }
+}
+
+#[test]
+fn stage_hw_02_thermal_mib_and_asymmetric_framing_flip_lock() {
+    use vision_sandbox::dmx_engine::{
+        merge_dmx_ipcb, solve_shortest_equiv_pan_tilt_16bit, DmxChannelState, DmxFixturePatch,
+        IpcbMergeConfig, MibState, MibThermalConfig,
+    };
+
+    let patch = DmxFixturePatch {
+        fixture_id: "VIPER-MIB".into(),
+        universe: 1,
+        dmx_addr: 1,
+        non_dimmable: false,
+        is_pyro: false,
+        is_laser: false,
+        in_camera_frustum: false,
+    };
+    let thermal = MibThermalConfig {
+        tungsten_emulation: true,
+        mib_delay_ms: 200,
+        ms_since_zero: 100,
+        ..Default::default()
+    };
+    assert!(thermal.residual_flux_ratio() > 0.2335);
+
+    let out_blocked = merge_dmx_ipcb(
+        &patch,
+        &IpcbMergeConfig {
+            mib_armed: true,
+            mib_target_pan_tilt: Some((50_000, 40_000)),
+            cue_slice: DmxChannelState { dimmer_16bit: 0, velocity_mps: 0.9, ..Default::default() },
+            mib_thermal: thermal,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(out_blocked.mib_state, MibState::BlockedByThermalGlow);
+    assert_eq!(out_blocked.state.velocity_mps, 0.0);
+
+    // Asymmetric framing active -> shortest-equivalent-angle 180° flip MUST be disabled
+    let (_p, _t, flipped) = solve_shortest_equiv_pan_tilt_16bit(0.0, 10.0, 175.0, 20.0, true);
+    assert!(!flipped, "180° flip must stay disabled while asymmetric framing blades are active");
+}
+
+#[test]
+fn stage_hw_03_clear_all_sneak_non_blackout_and_u64_zeroize() {
+    use vision_sandbox::dmx_engine::packer::pack_pyro_u64_safe_frame;
+    use vision_sandbox::dmx_engine::{
+        merge_dmx_ipcb, ClearStage, DmxAttrMask, DmxChannelState, DmxFixturePatch,
+        DmxMaskedOverride, IpcbMergeConfig,
+    };
+    use vision_sandbox::stage_render::cycles_step::{
+        CyclesBakeJob, DmxRenderLightHook, FrameStepCycles,
+    };
+
+    let patch = DmxFixturePatch {
+        fixture_id: "WASH-01".into(),
+        universe: 1,
+        dmx_addr: 1,
+        non_dimmable: false,
+        is_pyro: false,
+        is_laser: false,
+        in_camera_frustum: false,
+    };
+    let cue = DmxChannelState {
+        dimmer_16bit: 52_428, // ~80%
+        color_rgb: [200, 210, 255],
+        ..Default::default()
+    };
+    let insp = DmxMaskedOverride {
+        mask: DmxAttrMask::ALL,
+        values: DmxChannelState { dimmer_16bit: 10_000, ..Default::default() },
+        active: true,
+    };
+    let mid_sneak = merge_dmx_ipcb(
+        &patch,
+        &IpcbMergeConfig {
+            clear_stage: ClearStage::AllProgrammer,
+            sneak_fade_progress: 0.5,
+            inspector_override: Some(insp),
+            cue_slice: cue,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(mid_sneak.state.dimmer_16bit > 20_000, "ClearAll Sneak must NEVER drop to 0%");
+
+    // Universe 64 arming window 179..=229 forced 0x00 on Blackout / SafetyPark
+    let u64 = pack_pyro_u64_safe_frame(&[(180, 255), (200, 200)], true);
+    for ch in 179u16..=229 {
+        assert_eq!(u64.slots[(ch - 1) as usize], 0x00);
+    }
+
+    // cycles_step L2Blackout hook outputs exact [0, 0, 0, 255]
+    let baker = FrameStepCycles::new();
+    let job = CyclesBakeJob {
+        slice_idx: 0,
+        adopted_cam_id: "cam_foh_01".into(),
+        candidate_cams: vec!["cam_foh_01".into()],
+        width: 32,
+        height: 32,
+        tile_size: 16,
+        samples: 2,
+    };
+    let (_rep, rgba) = baker.bake_adopted_cam_with_dmx(
+        &job,
+        Some(&DmxRenderLightHook {
+            dimmer_norm: 0.0,
+            key_rgb: [1.0, 1.0, 1.0],
+            velocity_mps: 0.0,
+        }),
+    );
+    assert!(rgba.chunks_exact(4).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
+}
+
+#[test]
+fn stage_hw_04_harding_3axis_isoluminant_red_guard() {
+    use vision_sandbox::dmx_engine::Harding3AxisLimiter;
+
+    let mut lim = Harding3AxisLimiter {
+        prev_rgb: [0, 232, 232], // Equal-luminance Cyan
+        ..Default::default()
+    };
+    let out = lim.filter_transition([255, 0, 0], 4.0, 0.30, 0);
+    assert!(out.red_violation_caught, "4 Hz isoluminant Cyan->Red >=30% screen must trigger red guard");
+    assert!(out.input_delta_uv >= 0.200);
+    assert!(out.output_delta_uv < 0.180, "clamped Δu'v' = {}", out.output_delta_uv);
+    assert!(out.effective_hz <= 3.0);
+}
+
+#[test]
+fn stage_hw_05_44hz_pulse_stretcher_and_sacn_pap_default_off() {
+    use std::net::UdpSocket;
+    use vision_sandbox::show_io::sacn_udp::{DmxPulseStretcher, SacnUdpSender};
+
+    let mut stretcher = DmxPulseStretcher::new(25);
+    assert!(stretcher.rdm_locked);
+    stretcher.trigger_pulse(5, 255);
+
+    // Sampled at 44.10 Hz (~22.68 ms): single 16.6ms trigger stays >=255 across the gateway tick
+    let mut frame_t0 = [0u8; 512];
+    stretcher.apply_step(&mut frame_t0, 17);
+    assert_eq!(frame_t0[4], 255);
+    let mut frame_t1 = [0u8; 512];
+    stretcher.apply_step(&mut frame_t1, 17);
+    assert_eq!(frame_t1[4], 255);
+
+    // PAP 0xDD is opt-in and disabled by default so port-priority receivers suffer 0 flicker
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut sender = SacnUdpSender::bind(rx.local_addr().unwrap()).unwrap();
+    assert!(!sender.enable_pap_0xdd);
+    assert_eq!(sender.send_pap_if_enabled(1, &[100; 512]).unwrap(), 0);
+}
+
+#[test]
+fn stage_hw_06_blinder_psn_fusion_and_xr_spill_seam() {
+    use lv_spatial::camera::{Intrinsics, Pose};
+    use lv_spatial::frame::{DepthKind, DepthMap};
+    use lv_spatial::zkey::{Cluster3D, DecomposedZBg, PsnPrior, SandboxBackground, SandboxZKeyTracker, ZKeyCfg};
+    use vision_sandbox::live_loop::DmxFeedforwardTracker;
+    use vision_sandbox::stage_render::cycles_step::SpillCompensatedSetExt;
+
+    // 1. DecomposedZBg hides ascending lift (z_urdf_fk = 3.0 vs z_shell = 6.0)
+    let (w, h) = (16u32, 16u32);
+    let d_shell = DepthMap { width: w, height: h, kind: DepthKind::Metric, data: vec![6.0; 256] };
+    let z_shell = SandboxBackground::capture_median(&[&d_shell], None, 0.02).unwrap();
+    let mut dz = DecomposedZBg::from_shell(z_shell);
+    dz.update_urdf_fk_depth(&vec![3.0; 256]).unwrap();
+    let cur = DepthMap { width: w, height: h, kind: DepthKind::Metric, data: vec![3.0; 256] };
+    let fg = dz.key_foreground(&cur, 0.05, 3.0).unwrap();
+    assert_eq!(fg.iter().filter(|&&b| b).count(), 0, "ascending FK machinery must produce 0 px false foreground");
+
+    // 2. Blinder stereo_valid_ratio < 0.35 + crossing + PSN prior -> 0 ID swaps
+    let bg2 = SandboxBackground::capture_median(&[&d_shell], None, 0.02).unwrap();
+    let mut tracker = SandboxZKeyTracker::new(bg2, ZKeyCfg::default());
+    let p1 = [Cluster3D { centroid: [-0.8, 0.9, 3.0], bbox: [0, 0, 2, 2], count: 40 },
+              Cluster3D { centroid: [0.8, 0.9, 3.0], bbox: [4, 0, 6, 2], count: 40 }];
+    let out0 = tracker.associate_clusters_with_psn_prior(&p1, 0.95, &[]);
+    assert_eq!(out0.len(), 2);
+    let id_left = out0[0].id;
+    // Blinder drops stereo_valid_ratio to 0.25 at crossing midpoint with PSN prior
+    let p_cross = [Cluster3D { centroid: [0.05, 0.9, 3.0], bbox: [2, 0, 4, 2], count: 40 }];
+    let out1 = tracker.associate_clusters_with_psn_prior(
+        &p_cross,
+        0.25,
+        &[PsnPrior { tracker_id: id_left, pos_m: [0.05, 0.9, 3.0], vel_mps: [1.0, 0.0, 0.0] }],
+    );
+    assert!(out1.iter().any(|p| p.id == id_left), "PSN prior preserves ID under blinder");
+
+    // Feedforward IK predicts within < 20mm across 16.67ms
+    let pred = DmxFeedforwardTracker::STANDARD_ONE_FRAME.extrapolate([0.0, 1.0, 3.0], [1.0, 0.0, 0.0]);
+    assert!((pred[0] - 0.01667).abs() < 0.001);
+
+    // 3. 1500 lx spill seam contrast drops <= 3.0% when compensated
+    let ext = SpillCompensatedSetExt {
+        physical_wall_nits: 120.0,
+        wash_spill_lux: 1500.0,
+        wall_albedo: 0.12,
+    };
+    assert!(ext.seam_michelson_contrast(5.0, false) > 0.80);
+    let comp = ext.seam_michelson_contrast(120.0, true);
+    assert!(comp <= 0.03, "compensated xR seam Michelson contrast {comp:.4} > 3.0%");
+
+    let _unused = (Intrinsics { width: 16, height: 16, fov_deg: 60.0, pitch_deg: 0.0, roll_deg: 0.0 },
+                   Pose { x: 0.0, z: 0.0, yaw: 0.0, eye_m: 1.5 });
 }
