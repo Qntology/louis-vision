@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use lv_avatar::solidcraft_spec::{
     clamp_ghost_proxy_overlap_mm, ghost_proxy_script, validate_solidcraft_7rules,
 };
+use lv_sds::avatar_schema::{
+    MotionProvenanceZone, ProvenanceLicensePolicy,
+};
 use lv_spatial::frame::Rgb;
 use lv_spatial::motion_iou::motion_metrics;
 use lv_spatial::zkey::{bake_rgbad_with_jfa, RgbadFrame};
@@ -28,6 +31,223 @@ pub const VACE_OVERLAP_FRAMES: u32 = 5;
 pub const VACE_STRIDE_FRAMES: u32 = 76;
 pub const VACE_DEFAULT_SCALE: f32 = 0.80;
 pub const STAND_IN_ATTEN_SCALE: f32 = 0.50;
+
+// RX 6600 8 GB Local Vulkan Single-Backbone invariants
+pub const RX6600_STACK_TOTAL_GB: f32 = 5.216;
+pub const RX6600_IDLE_VRAM_MB: f32 = 0.0;
+pub const RGBAD_CACHE_QUOTA_MIB: f32 = 1_536.0;
+pub const MIN_DISK_FREE_GIB_PREFLIGHT: f32 = 2.5;
+pub const DEFAULT_DGL_SCRIPT_NAME: &str = "louis_vace_1_3b.dgl";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoHardwareProfile {
+    #[default]
+    Local8GbVulkanSingleBackbone,
+    Workstation24GbTwoTier,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rx6600RenderTier {
+    pub tier_id: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub steps: u32,
+    pub cfg: f32,
+    pub lora_weight: f32,
+    pub easycache: bool,
+    pub vae_mode: &'static str,
+    pub peak_vram_gib: f32,
+    pub eta_s_low: u32,
+    pub eta_s_high: u32,
+}
+
+impl Rx6600RenderTier {
+    pub const SUB_PREVIEW: Self = Self {
+        tier_id: "sub_preview",
+        width: 416,
+        height: 240,
+        frames: 33,
+        steps: 4,
+        cfg: 1.0,
+        lora_weight: 1.0,
+        easycache: false,
+        vae_mode: "taew2_1",
+        peak_vram_gib: 2.24,
+        eta_s_low: 27,
+        eta_s_high: 45,
+    };
+
+    pub const MAIN_STANDARD: Self = Self {
+        tier_id: "main_standard",
+        width: 832,
+        height: 480,
+        frames: 81,
+        steps: 8,
+        cfg: 1.0,
+        lora_weight: 0.9,
+        easycache: false,
+        vae_mode: "wan_2.1_vae_temporal_tiling",
+        peak_vram_gib: 4.85,
+        eta_s_low: 220,
+        eta_s_high: 1540,
+    };
+
+    pub const MAIN_PRECISION: Self = Self {
+        tier_id: "main_precision",
+        width: 832,
+        height: 480,
+        frames: 81,
+        steps: 16,
+        cfg: 5.0,
+        lora_weight: 0.0,
+        easycache: true,
+        vae_mode: "wan_2.1_vae_temporal_tiling",
+        peak_vram_gib: 4.85,
+        eta_s_low: 1200,
+        eta_s_high: 2610,
+    };
+}
+
+/// Generates hardened `sd-cli.exe` Vulkan + DGL command arguments preventing the 5 AMD RDNA2 failures:
+/// `--diffusion-fa`, `--lora-apply-mode auto`, `--conv-direct auto,vae=on`, CPU mmap TE, and `-M dgl`.
+pub fn build_rx6600_dgl_cli_args(script_path: &str, tier: &str, seed: u64) -> Vec<String> {
+    let mut args = vec![
+        "-M".to_string(),
+        "dgl".to_string(),
+        "--script".to_string(),
+        script_path.to_string(),
+        "--run-once".to_string(),
+        "on".to_string(),
+        "--diffusion-fa".to_string(),
+        "--lora-apply-mode".to_string(),
+        "auto".to_string(),
+        "--conv-direct".to_string(),
+        "auto,vae=on".to_string(),
+        "--backend".to_string(),
+        "diffusion=vulkan0,te=cpu".to_string(),
+        "--params-backend".to_string(),
+        "diffusion=vulkan0,te=cpu".to_string(),
+        "--mmap".to_string(),
+        "--seed".to_string(),
+        seed.to_string(),
+    ];
+    if tier == "main_precision" {
+        args.push("--cache-mode".to_string());
+        args.push("easycache".to_string());
+    }
+    args
+}
+
+/// Validates GGUF binary header magic bytes (`b"GGUF"`).
+pub fn verify_gguf_magic(header: &[u8]) -> bool {
+    header.len() >= 8 && &header[..4] == b"GGUF"
+}
+
+/// Lossless LZ4-style run-length + literal block encoder (`magic = b"LZ4B"`) tuned for zero-heavy
+/// 6-byte RGBAD foreground buffers under Rule 6 pure solids.
+pub fn compress_rgbad_lz4_block(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + raw.len() / 2);
+    out.extend_from_slice(b"LZ4B");
+    out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+    let mut i = 0usize;
+    while i < raw.len() {
+        let b = raw[i];
+        let mut run = 1usize;
+        while i + run < raw.len() && raw[i + run] == b && run < 127 {
+            run += 1;
+        }
+        if run >= 3 {
+            out.push(0x80 | (run as u8));
+            out.push(b);
+            i += run;
+        } else {
+            let lit_start = i;
+            let mut lit_len = 0usize;
+            while i + lit_len < raw.len() && lit_len < 127 {
+                let c = raw[i + lit_len];
+                let mut r = 1usize;
+                while i + lit_len + r < raw.len() && raw[i + lit_len + r] == c && r < 3 {
+                    r += 1;
+                }
+                if r >= 3 {
+                    break;
+                }
+                lit_len += 1;
+            }
+            if lit_len == 0 {
+                lit_len = 1;
+            }
+            out.push(lit_len as u8);
+            out.extend_from_slice(&raw[lit_start..lit_start + lit_len]);
+            i += lit_len;
+        }
+    }
+    out
+}
+
+/// Exact inverse decoder for [`compress_rgbad_lz4_block`].
+pub fn decompress_rgbad_lz4_block(enc: &[u8]) -> Result<Vec<u8>, String> {
+    if enc.len() < 8 || &enc[..4] != b"LZ4B" {
+        return Err("invalid LZ4B header".into());
+    }
+    let expected = u32::from_le_bytes([enc[4], enc[5], enc[6], enc[7]]) as usize;
+    let mut out = Vec::with_capacity(expected);
+    let mut i = 8usize;
+    while i < enc.len() {
+        let tag = enc[i];
+        i += 1;
+        if (tag & 0x80) != 0 {
+            let run = (tag & 0x7F) as usize;
+            let val = *enc.get(i).ok_or_else(|| "truncated LZ4B RLE byte".to_string())?;
+            i += 1;
+            out.resize(out.len() + run, val);
+        } else {
+            let lit = tag as usize;
+            let slice = enc
+                .get(i..i + lit)
+                .ok_or_else(|| "truncated LZ4B literal run".to_string())?;
+            out.extend_from_slice(slice);
+            i += lit;
+        }
+    }
+    if out.len() != expected {
+        return Err(format!("LZ4B length mismatch: {} != {expected}", out.len()));
+    }
+    Ok(out)
+}
+
+/// 1.50 GiB LRU quota tracker for compressed 5-channel RGBAD slices.
+#[derive(Debug, Clone)]
+pub struct RgbadLruQuota {
+    pub quota_bytes: usize,
+    entries: Vec<(String, usize)>,
+}
+
+impl RgbadLruQuota {
+    pub fn new(quota_bytes: usize) -> Self {
+        Self {
+            quota_bytes: quota_bytes.max(1024),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.entries.iter().map(|(_, s)| *s).sum()
+    }
+
+    pub fn insert(&mut self, key: String, size_bytes: usize) -> Vec<String> {
+        self.entries.retain(|(k, _)| k != &key);
+        self.entries.push((key, size_bytes));
+        let mut evicted = Vec::new();
+        while self.total_bytes() > self.quota_bytes && self.entries.len() > 1 {
+            let (old_k, _) = self.entries.remove(0);
+            evicted.push(old_k);
+        }
+        evicted
+    }
+}
 
 const LIGHTING_BAKE_KEYWORDS: [&str; 12] = [
     "spotlight",
@@ -252,20 +472,93 @@ pub fn preflight_video_prompt(
     }
 }
 
-/// Scans sidecar checkpoint/preprocessor manifest for non-commercial `antelopev2`, unsafe `.ckpt` pickles,
-/// and mismatched open-weight backbones (`TI2V-5B`, `Wan-Alpha v2.0`, `LayerFlow`, `MAGREF`).
-pub fn audit_sidecar_checkpoints(
+/// Extended Zero-GPU preflight enforcing 2-Zone Motion Provenance quarantine and free disk space (`>= 2.5 GiB`).
+pub fn preflight_video_prompt_extended(
+    prompt: &str,
+    lease: &str,
+    quarantine_clean: bool,
+    overlaps_venue_hazard: bool,
+    motion_source: Option<&str>,
+    free_disk_gib: Option<f32>,
+) -> PreflightVerdict {
+    if let Some(src) = motion_source {
+        let prov = ProvenanceLicensePolicy::classify_motion_provenance(src, src, "");
+        match prov.zone {
+            MotionProvenanceZone::LocalStageEndUseOnly => {
+                return PreflightVerdict {
+                    verdict: "blocked_zone_b_motion".into(),
+                    allow_gpu_wake: false,
+                    gpu_calls: 0,
+                    stripped_lighting_terms: Vec::new(),
+                    clean_albedo_prompt: prompt.trim().into(),
+                    suggested_dmx_scenario: "S1".into(),
+                    banner_ko: format!(
+                        "Zone B 로컬 전용 모션('{src}')은 Stage Live 전용이며 :8789 VACE/합성 파이프라인 진입이 0-GPU 차단됩니다"
+                    ),
+                };
+            }
+            MotionProvenanceZone::QuarantinedBlocked => {
+                return PreflightVerdict {
+                    verdict: "blocked_tier_x_motion".into(),
+                    allow_gpu_wake: false,
+                    gpu_calls: 0,
+                    stripped_lighting_terms: Vec::new(),
+                    clean_albedo_prompt: prompt.trim().into(),
+                    suggested_dmx_scenario: "S1".into(),
+                    banner_ko: format!(
+                        "Tier X 격리 모션('{src}')은 비상업·재배포 금지 데이터셋으로 0-GPU 차단됩니다"
+                    ),
+                };
+            }
+            MotionProvenanceZone::CoreBundleClean => {}
+        }
+    }
+    if let Some(free) = free_disk_gib {
+        if free.is_finite() && free < MIN_DISK_FREE_GIB_PREFLIGHT {
+            return PreflightVerdict {
+                verdict: "blocked_disk_low".into(),
+                allow_gpu_wake: false,
+                gpu_calls: 0,
+                stripped_lighting_terms: Vec::new(),
+                clean_albedo_prompt: prompt.trim().into(),
+                suggested_dmx_scenario: "S1".into(),
+                banner_ko: format!(
+                    "C: 여유 공간 {free:.2} GiB < {MIN_DISK_FREE_GIB_PREFLIGHT:.1} GiB — LRU 캐시 정리 전 0-GPU 베이크 대기"
+                ),
+            };
+        }
+    }
+    preflight_video_prompt(prompt, lease, quarantine_clean, overlaps_venue_hazard)
+}
+
+/// Scans sidecar checkpoint/preprocessor manifest for non-commercial weights (`antelopev2`, `CausVid` CC-BY-NC-4.0,
+/// `$10M` ARR-capped `LTX-Video`/`LTX-2`, `AnimateDiff-Lightning`, `SANA-Video`), unsafe `.ckpt`/`.pt`/`.pkl` pickles
+/// (including `lightvaew2_1.pth`), and mismatched open-weight backbones (`TI2V-5B`, `Wan-Alpha v2.0`, `LayerFlow`, `MAGREF`,
+/// non-VACE `t2v_1.3b`). Approves Apache-2.0 GGUF + MIT YuNet/BiRefNet_lite.
+pub fn audit_sidecar_checkpoints_with_profile(
     files: &[String],
     purge_antelopev2: bool,
     check_safetensors: bool,
+    profile: VideoHardwareProfile,
 ) -> Value {
-    let default_clean_files = vec![
-        "yunet_n_2023mar.onnx (MIT)".to_string(),
-        "Stand-In_wan2.2_T2V_A14B_high.safetensors".to_string(),
-        "Stand-In_wan2.2_T2V_A14B_low.safetensors".to_string(),
-        "Wan2.2-VACE-Fun-A14B-w8a16-fp8.safetensors".to_string(),
-        "Wan2.1-VACE-1.3B-4Step-LightVAE.safetensors".to_string(),
-    ];
+    let default_clean_files: Vec<String> = match profile {
+        VideoHardwareProfile::Local8GbVulkanSingleBackbone => vec![
+            "face_detection_yunet_2026may.onnx (MIT)".to_string(),
+            "birefnet_lite_fp16.onnx (MIT)".to_string(),
+            "Wan2.1-VACE-1.3B-Q5_K_M.gguf (Apache-2.0)".to_string(),
+            "umt5-xxl-encoder-Q3_K_M.gguf (Apache-2.0)".to_string(),
+            "wan_2.1_vae.safetensors (Apache-2.0)".to_string(),
+            "taew2_1.safetensors (Apache-2.0)".to_string(),
+            "Wan2_1_self_forcing_dmd_1_3B_lora_rank_32_fp16.safetensors (Apache-2.0)".to_string(),
+        ],
+        VideoHardwareProfile::Workstation24GbTwoTier => vec![
+            "yunet_n_2023mar.onnx (MIT)".to_string(),
+            "Stand-In_wan2.2_T2V_A14B_high.safetensors".to_string(),
+            "Stand-In_wan2.2_T2V_A14B_low.safetensors".to_string(),
+            "Wan2.2-VACE-Fun-A14B-w8a16-fp8.safetensors".to_string(),
+            "Wan2.1-VACE-1.3B-4Step-LightVAE.safetensors".to_string(),
+        ],
+    };
     let scanned = if files.is_empty() {
         &default_clean_files
     } else {
@@ -278,18 +571,38 @@ pub fn audit_sidecar_checkpoints(
 
     for raw in scanned {
         let f = raw.to_lowercase();
+        let file_stem_only = f.split(' ').next().unwrap_or(&f);
         if f.contains("antelopev2") {
             if purge_antelopev2 {
-                // Purged in-flight into YuNet(MIT)
                 continue;
             }
             antelopev2_found = true;
             blocked_reasons.push(format!("{raw}: 비상업 학술 전용 antelopev2 격리 필요 -> YuNet(MIT) 대체"));
         }
-        if f.ends_with(".ckpt") || f.ends_with(".pkl") || f.contains("pickle") {
-            if check_safetensors && !purge_antelopev2 {
+        if f.contains("causvid") {
+            blocked_reasons.push(format!("{raw}: 비상업(CC-BY-NC-4.0) CausVid 차단 -> Self-Forcing DMD / LightX2V Apache-2.0 LoRA 대체"));
+        }
+        if f.contains("ltx-video") || f.contains("ltx_video") || f.contains("ltx-2") || f.contains("ltx2") {
+            blocked_reasons.push(format!("{raw}: 매출 상한($10M ARR) LTX OpenRAIL++-M 차단"));
+        }
+        if f.contains("animatediff-lightning") || f.contains("animatediff_lightning") {
+            blocked_reasons.push(format!("{raw}: AnimateDiff-Lightning creativeml-openrail-m 차단"));
+        }
+        if f.contains("sana-video") || f.contains("sana_video") {
+            blocked_reasons.push(format!("{raw}: SANA-Video 96ch VACE 비호환 및 혼합 라이선스 차단"));
+        }
+        if (f.contains("t2v_1.3b") || f.contains("t2v-1.3b")) && !f.contains("vace") && !f.contains("lora") {
+            blocked_reasons.push(format!("{raw}: VACE 레이어 누락 일반 t2v_1.3b 오적재 차단"));
+        }
+        if file_stem_only.ends_with(".ckpt")
+            || file_stem_only.ends_with(".pkl")
+            || file_stem_only.ends_with(".pt")
+            || file_stem_only.ends_with(".pth")
+            || f.contains("pickle")
+        {
+            if check_safetensors && (!purge_antelopev2 || file_stem_only.ends_with(".pt") || file_stem_only.ends_with(".pth")) {
                 pickle_count += 1;
-                blocked_reasons.push(format!("{raw}: Pickle(.ckpt) 역직렬화 차단 -> .safetensors 변환 필요"));
+                blocked_reasons.push(format!("{raw}: Pickle(.ckpt/.pt/.pth) 역직렬화 차단 -> .safetensors 변환 필요"));
             } else if !purge_antelopev2 {
                 pickle_count += 1;
             }
@@ -306,22 +619,50 @@ pub fn audit_sidecar_checkpoints(
     }
 
     let license_clean = blocked_reasons.is_empty() && !antelopev2_found && pickle_count == 0;
+    let is_rx6600 = profile == VideoHardwareProfile::Local8GbVulkanSingleBackbone;
     json!({
         "ok": true,
         "license_clean": license_clean,
+        "hardware_profile": profile,
         "face_detector": "yunet_mit",
+        "yunet_model": if is_rx6600 { "face_detection_yunet_2026may.onnx" } else { "yunet_n_2023mar.onnx" },
+        "matting_model": if is_rx6600 { "birefnet_lite_fp16.onnx" } else { "birefnet_fp16" },
         "yunet_score_threshold": 0.6,
         "yunet_nms_threshold": 0.3,
         "pickle_count": pickle_count,
         "antelopev2_found": antelopev2_found,
-        "sub_engine": "Wan2.1-VACE-1.3B-4Step+LightVAE",
-        "main_engine": "Wan2.2-VACE-Fun-A14B (W8A16 FP8 + Layer0/39 BF16)",
-        "sub_resident_mb": SUB_RESIDENT_MB,
+        "sub_engine": if is_rx6600 {
+            "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-Q5_K_M + taew2_1 (416x240 4-Step)"
+        } else {
+            "Wan2.1-VACE-1.3B-4Step+LightVAE"
+        },
+        "main_engine": if is_rx6600 {
+            "sd-cli.exe Vulkan DGL Wan2.1-VACE-1.3B-Q5_K_M (832x480 8/16-Step temporal_tiling)"
+        } else {
+            "Wan2.2-VACE-Fun-A14B (W8A16 FP8 + Layer0/39 BF16)"
+        },
+        "sub_resident_mb": if is_rx6600 { RX6600_IDLE_VRAM_MB as u32 } else { SUB_RESIDENT_MB },
+        "rx6600_stack_total_gb": RX6600_STACK_TOTAL_GB,
+        "dgl_script": DEFAULT_DGL_SCRIPT_NAME,
+        "rgbad_cache_quota_mib": RGBAD_CACHE_QUOTA_MIB,
         "sidecar_port": SIDECAR_DEFAULT_PORT,
         "router_port": 8787,
         "lease": "coexist_sim",
         "blocked_reasons": blocked_reasons,
     })
+}
+
+pub fn audit_sidecar_checkpoints(
+    files: &[String],
+    purge_antelopev2: bool,
+    check_safetensors: bool,
+) -> Value {
+    audit_sidecar_checkpoints_with_profile(
+        files,
+        purge_antelopev2,
+        check_safetensors,
+        VideoHardwareProfile::Workstation24GbTwoTier,
+    )
 }
 
 /// Executes deterministic 2-Tier Stage Eviction handshake (`CoexistSim` -> `StagePinnedLock`),
@@ -412,6 +753,7 @@ pub fn execute_rgbad_main_bake(
     let rgbad: RgbadFrame = bake_rgbad_with_jfa(&rgba, &z_proxy, w, h, 8, radius)
         .expect("fixed 64x64 rgbad JFA bake must succeed");
     let compact = rgbad.to_compact_6b_bytes();
+    let compressed = compress_rgbad_lz4_block(&compact);
     let digest = format!("{:x}", Sha256::digest(&compact));
 
     let ref_t0 = Rgb::new(w, h, ref_t0_rgb);
@@ -465,6 +807,9 @@ pub fn execute_rgbad_main_bake(
         "jfa_radius_px": radius,
         "sha256_digest": digest,
         "compact_bytes": compact.len(),
+        "compressed_bytes": compressed.len(),
+        "compression_ratio": ((compact.len() as f64 / compressed.len().max(1) as f64) * 100.0).round() / 100.0,
+        "cache_quota_mib": RGBAD_CACHE_QUOTA_MIB,
         "ring_1280x720_3f_mib": RING_COMPACT_1280X720_MB,
         "orphaned_rgba_remaining": rgbad.orphaned_rgba_count(8),
         "phantom_proxy_remaining": rgbad.phantom_proxy_count(8),
@@ -642,5 +987,63 @@ mod tests {
         let bo = execute_blackout_albedo_audit(0, true);
         assert_eq!(bo["nonzero_rgb_pixels"], 0);
         assert_eq!(bo["verdict"], "PASS");
+    }
+
+    #[test]
+    fn rx6600_dgl_quarantine_motion_zone_b_and_lz4_lru_enforced() {
+        // RX 6600 profile approves Apache-2.0 GGUF + MIT ONNX cleanly at 0.0 MB idle VRAM
+        let rx_clean = audit_sidecar_checkpoints_with_profile(
+            &[],
+            true,
+            true,
+            VideoHardwareProfile::Local8GbVulkanSingleBackbone,
+        );
+        assert_eq!(rx_clean["license_clean"], true);
+        assert_eq!(rx_clean["sub_resident_mb"], 0);
+        assert_eq!(rx_clean["yunet_model"], "face_detection_yunet_2026may.onnx");
+
+        // CausVid (CC-BY-NC-4.0), LTX ($10M ARR), AnimateDiff-Lightning, Sana-Video, lightvaew2_1.pth blocked
+        let rx_dirty = audit_sidecar_checkpoints_with_profile(
+            &[
+                "Wan21_CausVid_bidirect2_T2V_1_3B_lora_rank32.safetensors".into(),
+                "LTX-Video-2B-0.9.7-distilled.gguf".into(),
+                "AnimateDiff-Lightning-4step.safetensors".into(),
+                "lightvaew2_1.pth".into(),
+                "wan2.1_t2v_1.3b-q4_k_m.gguf".into(),
+            ],
+            true,
+            true,
+            VideoHardwareProfile::Local8GbVulkanSingleBackbone,
+        );
+        assert_eq!(rx_dirty["license_clean"], false);
+        assert_eq!(rx_dirty["blocked_reasons"].as_array().unwrap().len(), 5);
+
+        // Mandatory Vulkan DGL CLI args
+        let args = build_rx6600_dgl_cli_args("apps/vision/sidecar/louis_vace_1_3b.dgl", "main_precision", 7);
+        assert!(args.windows(2).any(|w| w == ["-M", "dgl"]));
+        assert!(args.contains(&"--diffusion-fa".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--lora-apply-mode", "auto"]));
+        assert!(args.windows(2).any(|w| w == ["--conv-direct", "auto,vae=on"]));
+        assert!(args.windows(2).any(|w| w == ["--cache-mode", "easycache"]));
+
+        // Zone B & Tier X motion blocked at 0-GPU gate + disk preflight
+        let zb = preflight_video_prompt_extended("dancer", "coexist_sim", true, false, Some("mixamo_hiphop"), Some(8.0));
+        assert_eq!(zb.verdict, "blocked_zone_b_motion");
+        assert_eq!(zb.gpu_calls, 0);
+        let low_disk = preflight_video_prompt_extended("dancer", "coexist_sim", true, false, Some("quaternius_ual"), Some(1.9));
+        assert_eq!(low_disk.verdict, "blocked_disk_low");
+
+        // LZ4B roundtrip & 1.50 GiB LRU quota eviction
+        let mut raw = vec![0u8; 4096];
+        raw[500..524].copy_from_slice(&[228, 35, 34, 255].repeat(6));
+        let enc = compress_rgbad_lz4_block(&raw);
+        assert!(enc.len() < raw.len() / 4);
+        assert_eq!(decompress_rgbad_lz4_block(&enc).unwrap(), raw);
+
+        let mut lru = RgbadLruQuota::new(1024);
+        lru.insert("s0".into(), 600);
+        let evicted = lru.insert("s1".into(), 600);
+        assert_eq!(evicted, vec!["s0".to_string()]);
+        assert!(verify_gguf_magic(b"GGUF\x03\0\0\0"));
     }
 }

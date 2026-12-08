@@ -19,11 +19,13 @@ pub mod puppet;
 pub mod solidcraft_spec;
 pub mod urdf_bridge;
 pub mod vrm;
+pub mod vrma;
 
 pub use lv_sds::avatar_schema::{
     AssetAction, AvatarComponentProvenance, AvatarPart, AvatarTrack, BodyMotion, CharacterEmote,
     EmoteForm, EmotionState, ExpressionTier, FinishDetail, GazeTarget, Gen3dEngine,
-    ProvenanceLicensePolicy, SpringPreset, ZenaAssetArgs, ZenaAvatarArgs, MAX_SPEECH_CHARS,
+    MotionClipProvenance, MotionProvenanceZone, ProvenanceLicensePolicy, SpringPreset, ZenaAssetArgs,
+    ZenaAvatarArgs, MAX_SPEECH_CHARS,
 };
 pub use mesh::{AlphaMode, Material, MeshData, MorphTarget, Primitive, SkelNode, Skeleton, Texture};
 pub use puppet::{

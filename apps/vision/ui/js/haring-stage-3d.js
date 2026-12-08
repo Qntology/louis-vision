@@ -437,6 +437,16 @@ export function buildHaringTubularAsset() {
   };
 }
 
+function quatAxisAngle(axis, angleRad) {
+  const l = Math.max(1e-8, Math.hypot(axis[0], axis[1], axis[2]));
+  const s = Math.sin(0.5 * angleRad);
+  const c = Math.cos(0.5 * angleRad);
+  return [(axis[0] / l) * s, (axis[1] / l) * s, (axis[2] / l) * s, c];
+}
+function quatNorm(q) {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  return l > 1e-8 ? [q[0] / l, q[1] / l, q[2] / l, q[3] / l] : [0, 0, 0, 1];
+}
 function quatFromPyr([pitch, yaw, roll]) {
   const sy = Math.sin(0.5 * yaw), cy = Math.cos(0.5 * yaw);
   const sp = Math.sin(0.5 * pitch), cp = Math.cos(0.5 * pitch);
@@ -462,8 +472,28 @@ function quatRot(q, v) {
   return add3(add3(v, scale3(t, q[3])), cross3(qv, t));
 }
 
+const BONE_PARENTS = [
+  -1, 0, 1, 2, 3, 4,
+  3, 6, 7, 8,
+  3, 10, 11, 12,
+  0, 14, 15, 16,
+  0, 18, 19, 20,
+];
+
 export function evalBoneFrames(pose) {
   const frames = new Array(BONE_COUNT);
+  if (Array.isArray(pose.localQuats) && pose.localQuats.length === BONE_COUNT) {
+    const rootQ = quatNorm(pose.localQuats[0]);
+    const rootO = add3(REST_BONES[BONE_HIPS], pose.rootPos);
+    frames[BONE_HIPS] = [rootQ, rootO];
+    for (let i = 1; i < BONE_COUNT; i++) {
+      const pIdx = BONE_PARENTS[i];
+      const [pq, po] = frames[pIdx];
+      const off = sub3(REST_BONES[i], REST_BONES[pIdx]);
+      frames[i] = [quatNorm(quatMul(pq, quatNorm(pose.localQuats[i]))), add3(po, quatRot(pq, off))];
+    }
+    return frames;
+  }
   const rootQ = quatFromPyr(pose.rootRot);
   const rootO = add3(REST_BONES[BONE_HIPS], pose.rootPos);
   frames[BONE_HIPS] = [rootQ, rootO];
@@ -514,14 +544,16 @@ export function computePoseDualQuats(pose) {
   return { frames, dqReal, dqDual };
 }
 
-export function skinMeshDqs(asset, pose) {
+export function skinMeshDqs(asset, pose, skipNormals = false) {
   const { frames, dqReal, dqDual } = computePoseDualQuats(pose);
   const sy = Math.max(0.95, Math.min(1.05, pose.squashY || 1.0));
   const sxz = Math.sqrt(1.0 / sy);
   const pivot = frames[0][1];
   const n = asset.vertexCount;
-  const outPos = new Array(n);
-  for (let idx = 0; idx < n; idx++) {
+  const outPos = skipNormals ? null : new Array(n);
+  let minY = Infinity;
+  const stepStride = skipNormals ? 3 : 1;
+  for (let idx = 0; idx < n; idx += stepStride) {
     const p = asset.positions[idx];
     const jb = asset.joints[idx];
     const wb = asset.weights[idx];
@@ -546,40 +578,48 @@ export function skinMeshDqs(asset, pose) {
       const rel = sub3(wp, pivot);
       wp = [pivot[0] + rel[0] * sxz, pivot[1] + rel[1] * sy, pivot[2] + rel[2] * sxz];
     }
-    outPos[idx] = wp;
+    if (wp[1] < minY) minY = wp[1];
+    if (outPos) outPos[idx] = wp;
   }
   const targetFloor = Math.max(0.0, pose.aerialYM || 0.0);
-  let minY = Infinity;
-  for (let i = 0; i < n; i++) if (outPos[i][1] < minY) minY = outPos[i][1];
   const lift = isFinite(minY) ? targetFloor - minY : 0.0;
   if (Math.abs(lift) > 1e-6) {
-    for (let i = 0; i < n; i++) outPos[i][1] += lift;
+    if (outPos) {
+      for (let i = 0; i < n; i++) outPos[i][1] += lift;
+    }
     for (let i = 0; i < BONE_COUNT; i++) frames[i][1][1] += lift;
   }
-  const outNorm = weldSmoothNormals(outPos, asset.indices);
-  return { positions: outPos, smoothNormals: outNorm, boneFrames: frames, floorLift: lift };
+  const outNorm = outPos ? weldSmoothNormals(outPos, asset.indices) : null;
+  return { positions: outPos, smoothNormals: outNorm, boneFrames: frames, dqReal, dqDual, floorLift: lift };
 }
 
 const smoothstep = (e0, e1, x) => {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
+const lerp = (a, b, t) => a + (b - a) * t;
+const DEG2RAD = Math.PI / 180;
 
 function popHoldSnap(beatPhase) {
   const f = ((beatPhase % 1) + 1) % 1;
-  if (f < 0.25) return smoothstep(0.0, 0.25, f);
-  if (f < 0.55) return 1.0;
-  if (f < 0.80) return 1.0 - smoothstep(0.55, 0.80, f);
+  if (f < 0.20) return smoothstep(0.0, 0.20, f);
+  if (f < 0.58) return 1.0;
+  if (f < 0.80) return 1.0 - smoothstep(0.58, 0.80, f);
   return 0.0;
 }
 
-function solveTwoBoneLegIk(hipPos, ankleTarget, l1 = 0.250, l2 = 0.249) {
+function solveTwoBoneLegIk(hipPos, ankleTarget, l1 = 0.2500, l2 = 0.2493) {
   const dx = ankleTarget[0] - hipPos[0];
-  const dy = hipPos[1] - ankleTarget[1];
+  const dy = hipPos[1] - Math.max(0.076, ankleTarget[1]);
   const dz = ankleTarget[2] - hipPos[2];
-  const maxReach = (l1 + l2) * 0.996;
+  const rTotal = l1 + l2;
+  const kSoft = 0.97;
+  const dSoft = kSoft * rTotal;
   const minReach = Math.abs(l1 - l2) + 0.04;
-  const d = Math.max(minReach, Math.min(maxReach, Math.hypot(dx, dy, dz)));
+  const rawD = Math.hypot(dx, dy, dz);
+  const d = rawD <= dSoft
+    ? Math.max(minReach, rawD)
+    : Math.max(minReach, Math.min(rTotal * 0.999, dSoft + ((1 - kSoft) * rTotal) * Math.tanh((rawD - dSoft) / Math.max(1e-4, (1 - kSoft) * rTotal))));
   const cosK = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - d * d) / (2 * l1 * l2)));
   const kn = Math.max(0, Math.PI - Math.acos(cosK));
   const cosA = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)));
@@ -588,174 +628,238 @@ function solveTwoBoneLegIk(hipPos, ankleTarget, l1 = 0.250, l2 = 0.249) {
   return [-(alpha + chordPitch), kn];
 }
 
+function composeArmQuat(side, dropDeg, fwdDeg, twistDeg, elbowDeg, forearmTwistDeg, wristTiltDeg) {
+  const qTwist = quatAxisAngle([1, 0, 0], -twistDeg * DEG2RAD);
+  const qDrop = quatAxisAngle([0, 0, 1], -side * dropDeg * DEG2RAD);
+  const qFwd = quatAxisAngle([0, 1, 0], -side * fwdDeg * DEG2RAD);
+  const qUp = quatNorm(quatMul(qFwd, quatMul(qDrop, qTwist)));
+  const qEl = quatNorm(quatMul(
+    quatAxisAngle([0, 1, 0], -side * elbowDeg * DEG2RAD),
+    quatAxisAngle([1, 0, 0], side * forearmTwistDeg * DEG2RAD),
+  ));
+  const qHand = quatAxisAngle([0, 1, 0], side * wristTiltDeg * DEG2RAD);
+  return [qUp, qEl, qHand];
+}
+
+function composeLegQuats(side, hipPitch, kneeBend, anklePitch, hipYawDeg, hipOutDeg, toesPitch) {
+  const qThigh = quatNorm(quatMul(
+    quatAxisAngle([0, 1, 0], side * hipYawDeg * DEG2RAD),
+    quatMul(
+      quatAxisAngle([0, 0, 1], side * hipOutDeg * DEG2RAD),
+      quatAxisAngle([1, 0, 0], hipPitch),
+    ),
+  ));
+  return [
+    qThigh,
+    quatAxisAngle([1, 0, 0], Math.max(0, kneeBend)),
+    quatAxisAngle([1, 0, 0], anklePitch),
+    quatAxisAngle([1, 0, 0], toesPitch),
+  ];
+}
+
 export function evaluateRoutinePose(slot, tSec, bpm = 124, motifOverride = null) {
   const safeBpm = Math.max(40, Math.min(220, Number(bpm) || 124));
   const beats = Math.max(0, tSec) * (safeBpm / 60);
-  const w = beats * TAU + slot.phaseOffset;
+  const phaseBeats = beats + slot.phaseOffset / TAU;
+  const w = phaseBeats * TAU;
   const s1 = Math.sin(w), c1 = Math.cos(w);
   const s2 = Math.sin(w * 2), c2 = Math.cos(w * 2);
-  const hs = Math.sin(w * 0.5);
+  const hs = Math.sin(w * 0.5), hc = Math.cos(w * 0.5);
   const lag1 = Math.sin(w - 0.35);
   const lag2 = Math.sin(w - 0.70);
-  const snap = popHoldSnap(beats + slot.phaseOffset / TAU);
+  const snap = popHoldSnap(phaseBeats);
+  const snapAlt = popHoldSnap(phaseBeats + 0.5);
+  const bar8 = ((phaseBeats % 8) + 8) % 8;
 
+  const q = new Array(BONE_COUNT);
+  for (let i = 0; i < BONE_COUNT; i++) q[i] = [0, 0, 0, 1];
   let [x, z] = slot.xz;
   let y = 0;
   let yaw = slot.yaw;
-  const pose = {
-    rootPos: [x, 0, z],
-    rootRot: [0, yaw, 0],
-    spine: [0, 0, 0],
-    chest: [0, 0, 0],
-    upperChest: [0, 0, 0],
-    neck: [0, 0, 0],
-    head: [0, 0, 0],
-    clavL: [0, 0, 0], shL: [0, 0, 0], elL: 0.4, wrL: 0,
-    clavR: [0, 0, 0], shR: [0, 0, 0], elR: 0.4, wrR: 0,
-    hipL: [0, 0, 0], knL: 0.1, anL: 0, toeL: 0,
-    hipR: [0, 0, 0], knR: 0.1, anR: 0, toeR: 0,
-    squashY: 1.0,
-    aerialYM: 0.0,
-    beatEnv: Math.max(0.25, 0.55 + 0.45 * c2),
-  };
+  let rootPitch = 0.04;
+  let rootRoll = 0.0;
+  let squashY = 1.0;
+  let aerialYM = 0.0;
 
-  const L1 = 0.250, L2 = 0.249, ANKLE_Y = 0.076;
+  const L1 = 0.2500, L2 = 0.2493, ANKLE_Y = 0.0760;
 
   switch (slot.routine) {
     case 'crimson_funk_twist': {
-      y = -(0.075 + 0.045 * snap);
-      pose.rootRot = [0.16 + 0.04 * c2, yaw + 0.22 * s1, 0.07 * c1];
-      pose.spine = [0.10, 0.22 * s1, -0.08 * c1];
-      pose.chest = [-0.04, 0.16 * lag1, 0.07 * lag1];
-      pose.upperChest = [-0.04, -0.18 * lag2, 0.06 * s1];
-      pose.neck = [-0.05, -0.10 * lag2, 0.05 * c1];
-      pose.head = [-0.08 + 0.08 * snap, -0.14 * lag2, 0.09 * c1];
-      pose.clavL = [0, 0, 0.10 * snap];
-      pose.shL = [0.18 * c1, -0.35 - 0.25 * s1, -0.62 + 0.38 * snap];
-      pose.elL = 1.05 + 0.40 * snap;
-      pose.clavR = [0, 0, 0.10 * (1 - snap)];
-      pose.shR = [-0.18 * c1, 0.35 + 0.25 * s1, 0.62 - 0.38 * (1 - snap)];
-      pose.elR = 1.05 + 0.40 * (1 - snap);
+      const sideSwap = smoothstep(-0.35, 0.35, hs);
+      const bounce = 0.5 + 0.5 * c2;
+      y = -(0.060 + 0.045 * bounce);
+      rootPitch = 0.12 + 0.04 * bounce;
+      yaw += 0.30 * (sideSwap - 0.5);
+      rootRoll = 0.11 * (sideSwap - 0.5);
+      q[BONE_SPINE] = quatFromPyr([0.08, 0.28 * (sideSwap - 0.5), -0.08 * c1]);
+      q[BONE_CHEST] = quatFromPyr([-0.04, -0.22 * lag1, 0.07 * lag1]);
+      q[BONE_UPPER_CHEST] = quatFromPyr([-0.04, -0.18 * (sideSwap - 0.5), 0.06 * c1]);
+      q[BONE_NECK] = quatFromPyr([-0.05, -0.10 * hs, 0.05 * s1]);
+      q[BONE_HEAD] = quatFromPyr([-0.06 + 0.14 * bounce, -0.18 * (sideSwap - 0.5), 0.10 * c1]);
+      q[BONE_SH_L] = quatFromPyr([0, 0, 0.04 * sideSwap]);
+      q[BONE_SH_R] = quatFromPyr([0, 0, -0.04 * (1 - sideSwap)]);
+
+      [q[BONE_UP_ARM_L], q[BONE_FORE_ARM_L], q[BONE_HAND_L]] = composeArmQuat(
+        1, lerp(64, 34, sideSwap), lerp(36, 18, sideSwap), lerp(44, 94, sideSwap), lerp(104, 96, sideSwap), 20 * s1, 14 * sideSwap,
+      );
+      [q[BONE_UP_ARM_R], q[BONE_FORE_ARM_R], q[BONE_HAND_R]] = composeArmQuat(
+        -1, lerp(64, 34, 1 - sideSwap), lerp(36, 18, 1 - sideSwap), lerp(44, 94, 1 - sideSwap), lerp(104, 96, 1 - sideSwap), -20 * s1, 14 * (1 - sideSwap),
+      );
+
       const hy = Math.max(0.32, 0.575 + y);
-      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114, ANKLE_Y, 0.015], L1, L2);
-      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.114, ANKLE_Y, -0.010], L1, L2);
-      pose.hipL = [hpl, 0.06, 0.14]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.5;
-      pose.hipR = [hpr, -0.06, -0.14]; pose.knR = knr; pose.anR = -(hpr + knr) * 0.5;
-      pose.squashY = 1.0 - 0.025 * snap;
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.135, ANKLE_Y, 0.04 * (sideSwap - 0.5)], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.135, ANKLE_Y, -0.04 * (sideSwap - 0.5)], L1, L2);
+      [q[BONE_THIGH_L], q[BONE_SHANK_L], q[BONE_FOOT_L], q[BONE_TOES_L]] = composeLegQuats(1, hpl, knl, -(hpl + knl) * 0.5, 16, 13, 0);
+      [q[BONE_THIGH_R], q[BONE_SHANK_R], q[BONE_FOOT_R], q[BONE_TOES_R]] = composeLegQuats(-1, hpr, knr, -(hpr + knr) * 0.5, 16, 13, 0);
+      squashY = 1.0 - 0.025 * bounce;
       break;
     }
     case 'pink_hiphop_bounce': {
-      const stepL = Math.max(0, s1);
-      const stepR = Math.max(0, -s1);
-      y = 0.018 * snap - 0.032;
-      pose.aerialYM = 0.018 * Math.max(0, Math.abs(s2) * 0.65);
-      x += 0.06 * c1;
-      pose.rootRot = [0.05, yaw + 0.14 * s1, 0.08 * s1];
-      pose.spine = [0.06, -0.10 * s1, -0.09 * lag1];
-      pose.chest = [0.04, 0.12 * lag1, 0.07 * c1];
-      pose.upperChest = [0.04, 0.10 * lag2, 0.05 * snap];
-      pose.neck = [0.06 * snap, 0.06 * lag1, 0.06 * lag2];
-      pose.head = [0.10 * snap, 0.08 * c1, 0.09 * lag2];
-      pose.clavL = [0, 0, 0.14 * Math.max(0, c2)];
-      pose.shL = [0.10, -0.45 - 0.25 * s2, -0.35 + 0.28 * c2];
-      pose.elL = 1.25 + 0.30 * s1;
-      pose.clavR = [0, 0, 0.14 * Math.max(0, -c2)];
-      pose.shR = [-0.10, 0.45 + 0.25 * s2, 0.35 - 0.28 * c2];
-      pose.elR = 1.25 - 0.30 * s1;
+      const stepL = smoothstep(0.15, 0.85, Math.max(0, hs));
+      const stepR = smoothstep(0.15, 0.85, Math.max(0, -hs));
+      const bounce = 0.5 + 0.5 * c1;
+      y = -0.050 + 0.032 * bounce;
+      aerialYM = 0.024 * Math.max(0, s2);
+      x += 0.08 * hc;
+      rootPitch = 0.06 + 0.05 * c2;
+      yaw += 0.24 * hs;
+      rootRoll = 0.08 * hs;
+      q[BONE_SPINE] = quatFromPyr([0.07, -0.18 * hs, -0.09 * hs]);
+      q[BONE_CHEST] = quatFromPyr([0.04, 0.20 * lag1, 0.07 * hc]);
+      q[BONE_UPPER_CHEST] = quatFromPyr([0.04, 0.12 * hs, 0.05 * snap]);
+      q[BONE_NECK] = quatFromPyr([0.08 * bounce, 0.06 * lag1, 0.05 * hc]);
+      q[BONE_HEAD] = quatFromPyr([0.14 * bounce - 0.05, 0.12 * hs, 0.08 * c1]);
+
+      [q[BONE_UP_ARM_L], q[BONE_FORE_ARM_L], q[BONE_HAND_L]] = composeArmQuat(
+        1, lerp(56, 34, stepR), lerp(40, 26, stepR), lerp(42, 84, stepR), lerp(102, 90, stepR), 22 * hs, 16 * stepR,
+      );
+      [q[BONE_UP_ARM_R], q[BONE_FORE_ARM_R], q[BONE_HAND_R]] = composeArmQuat(
+        -1, lerp(56, 34, stepL), lerp(40, 26, stepL), lerp(42, 84, stepL), lerp(102, 90, stepL), -22 * hs, 16 * stepL,
+      );
+
       const hy = Math.max(0.32, 0.575 + y);
-      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114, ANKLE_Y + 0.09 * stepL, 0.06 * stepL], L1, L2);
-      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.114, ANKLE_Y + 0.09 * stepR, 0.06 * stepR], L1, L2);
-      pose.hipL = [hpl, 0.05, 0.16]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.45; pose.toeL = 0.28 * stepL;
-      pose.hipR = [hpr, -0.05, -0.16]; pose.knR = knr; pose.anR = -(hpr + knr) * 0.45; pose.toeR = 0.28 * stepR;
-      pose.squashY = 1.0 + 0.025 * (snap - 0.5);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.130, ANKLE_Y + 0.16 * stepL, 0.09 * stepL], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.130, ANKLE_Y + 0.16 * stepR, 0.09 * stepR], L1, L2);
+      [q[BONE_THIGH_L], q[BONE_SHANK_L], q[BONE_FOOT_L], q[BONE_TOES_L]] = composeLegQuats(1, hpl - 0.22 * stepL, knl + 0.34 * stepL, -(hpl + knl) * 0.45, 10, 12, 0.30 * stepL);
+      [q[BONE_THIGH_R], q[BONE_SHANK_R], q[BONE_FOOT_R], q[BONE_TOES_R]] = composeLegQuats(-1, hpr - 0.22 * stepR, knr + 0.34 * stepR, -(hpr + knr) * 0.45, 10, 12, 0.30 * stepR);
+      squashY = 1.0 + 0.025 * (snap - 0.5);
       break;
     }
     case 'mint_breakdance_floor': {
-      const pn = (beats * 0.125) % 1;
-      const down = smoothstep(0.22, 0.40, pn) * (1 - smoothstep(0.72, 0.88, pn));
-      y = -0.30 * down - 0.025 * (1 - down) + snap * 0.032 * (1 - 0.6 * down);
-      z += 0.14 * down;
-      pose.rootRot = [1.05 * down + 0.06 * (1 - down), yaw + 0.20 * hs, 0.06 * s1];
-      pose.spine = [0.10 * (1 - down) - 0.16 * down, 0.14 * s1, 0.06 * lag1];
-      pose.chest = [-0.08 * down, -0.12 * lag1, -0.05 * s1];
-      pose.upperChest = [-0.06 * down, 0.10 * snap, 0];
-      pose.neck = [-0.28 * down, 0.10 * lag2, 0];
-      pose.head = [-0.45 * down + 0.10 * s2, 0.12 * c1, 0.08 * s1];
-      pose.shL = [0.15 * (1 - down), (-0.42 + 0.20 * s1) * (1 - down) - 1.22 * down, (-0.85 + 0.22 * snap) * (1 - down) + 0.25 * down];
-      pose.elL = 0.85 * (1 - down) + 0.22 * down;
-      pose.shR = [-0.15 * (1 - down), (0.42 - 0.20 * s1) * (1 - down) + 1.22 * down, (0.85 - 0.22 * snap) * (1 - down) - 0.25 * down];
-      pose.elR = 0.85 * (1 - down) + 0.22 * down;
+      const down = smoothstep(2.4, 3.6, bar8) * (1 - smoothstep(5.8, 6.8, bar8));
+      const cross = smoothstep(-0.3, 0.6, hs);
+      y = lerp(-0.045 + 0.025 * c2, -0.30, down);
+      z += 0.10 * down;
+      rootPitch = lerp(0.08, 0.80, down);
+      rootRoll = lerp(0.08 * hc, 0.48, down);
+      yaw += lerp(0.28 * hc, 0.38, down);
+      q[BONE_SPINE] = quatFromPyr([lerp(0.08, -0.14, down), lerp(0.22 * hs, -0.22, down), lerp(-0.07 * hc, -0.18, down)]);
+      q[BONE_CHEST] = quatFromPyr([lerp(0.04, -0.12, down), -0.15 * lag1, 0.08 * down]);
+      q[BONE_UPPER_CHEST] = quatFromPyr([-0.06 * down, 0.16 * hc, 0]);
+      q[BONE_NECK] = quatFromPyr([-0.28 * down, 0.12 * s1, -0.08 * down]);
+      q[BONE_HEAD] = quatFromPyr([-0.42 * down + 0.08 * s2, 0.14 * c1, -0.14 * down]);
+
+      [q[BONE_UP_ARM_L], q[BONE_FORE_ARM_L], q[BONE_HAND_L]] = composeArmQuat(
+        1, lerp(48 - 16 * cross, 36, down), lerp(36, 56, down), lerp(62, 5, down), lerp(94, 26, down), 14 * hc, 10 * cross,
+      );
+      [q[BONE_UP_ARM_R], q[BONE_FORE_ARM_R], q[BONE_HAND_R]] = composeArmQuat(
+        -1, lerp(56 - 18 * (1 - cross), 30, down), lerp(36, 26, down), lerp(48, 88, down), lerp(94, 108, down), -20 * down, 16 * down,
+      );
+
       const hy = Math.max(0.24, 0.575 + y);
-      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114, ANKLE_Y, 0.02], L1, L2);
-      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.114, ANKLE_Y, 0.02], L1, L2);
-      pose.hipL = [hpl * (1 - down) - 1.38 * down, 0.05, 0.16];
-      pose.knL = knl * (1 - down) + 1.50 * down;
-      pose.anL = -(hpl + knl) * 0.4 * (1 - down) + 0.25 * down;
-      pose.hipR = [hpr * (1 - down) - 1.26 * down, -0.05, -0.16];
-      pose.knR = knr * (1 - down) + 1.38 * down;
-      pose.anR = -(hpr + knr) * 0.4 * (1 - down) + 0.25 * down;
-      pose.squashY = 1.0 - 0.020 * snap;
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114 - 0.09 * cross, ANKLE_Y + 0.05 * cross, 0.09 * cross], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.130, ANKLE_Y, 0], L1, L2);
+      [q[BONE_THIGH_L], q[BONE_SHANK_L], q[BONE_FOOT_L], q[BONE_TOES_L]] = composeLegQuats(
+        1, lerp(hpl, -1.35, down), lerp(knl, 1.55, down), lerp(-(hpl + knl) * 0.45, 0.25, down), lerp(14, 8, down), lerp(13, 18, down), 0,
+      );
+      [q[BONE_THIGH_R], q[BONE_SHANK_R], q[BONE_FOOT_R], q[BONE_TOES_R]] = composeLegQuats(
+        -1, lerp(hpr, -0.52, down), lerp(knr, 0.68, down), lerp(-(hpr + knr) * 0.45, 0.18, down), lerp(12, -28, down), lerp(13, 32, down), 0,
+      );
+      squashY = 1.0 - 0.022 * snap;
       break;
     }
     case 'blue_poplock_groove': {
-      y = -0.040 - 0.025 * snap;
-      x += 0.08 * s1;
-      const asym = 0.5 + 0.5 * Math.max(-1, Math.min(1, s1 + 0.35 * (snap - 0.5)));
-      pose.rootRot = [0.05, yaw + 0.20 * s1, 0.05 * c1];
-      pose.spine = [0.06, 0.20 * s1, -0.07 * lag1];
-      pose.chest = [0.05, 0.20 * lag1, 0.06 * s1];
-      pose.upperChest = [0.04, 0.16 * snap, 0.05 * c1];
-      pose.neck = [0.06 * snap, -0.10 * lag2, 0.04 * c1];
-      pose.head = [0.08 * s2, -0.16 * lag2, 0.06 * c1];
-      pose.clavL = [0, 0, 0.16 * asym];
-      pose.clavR = [0, 0, 0.16 * (1 - asym)];
-      pose.shL = [0.08, -0.68 - 0.42 * asym, -0.52 + 0.55 * asym];
-      pose.elL = 0.45 + 1.05 * (1 - asym);
-      pose.shR = [-0.08, 0.62 + 0.38 * (1 - asym), 0.52 - 0.45 * (1 - asym)];
-      pose.elR = 1.45 - 0.85 * (1 - asym);
+      const popSide = popHoldSnap(phaseBeats * 0.5);
+      const doubleHit = smoothstep(3.6, 4.4, bar8) * (1 - smoothstep(6.2, 7.0, bar8));
+      y = -0.048 - 0.025 * (1 - Math.abs(2 * popSide - 1));
+      x += 0.08 * hc;
+      rootPitch = 0.04;
+      yaw += 0.26 * (popSide - 0.5);
+      rootRoll = 0.06 * (popSide - 0.5);
+      q[BONE_SPINE] = quatFromPyr([0.04, 0.22 * (popSide - 0.5), -0.07 * hs]);
+      q[BONE_CHEST] = quatFromPyr([0.03, 0.18 * (popSide - 0.5), 0.05 * hs]);
+      q[BONE_UPPER_CHEST] = quatFromPyr([0.03, 0.14 * hs, 0.04 * c1]);
+      q[BONE_NECK] = quatFromPyr([0.05 * snap, -0.10 * hs, 0.04 * c1]);
+      q[BONE_HEAD] = quatFromPyr([0.06 * s2, -0.24 * (popSide - 0.5), 0.08 * c1]);
+      q[BONE_SH_L] = quatFromPyr([0, 0, 0.04 * popSide]);
+      q[BONE_SH_R] = quatFromPyr([0, 0, -0.04 * (1 - popSide)]);
+
+      const lUp = Math.max(popSide * (1 - doubleHit), 0.85 * doubleHit);
+      const rUp = Math.max((1 - popSide) * (1 - doubleHit), 0.15 * doubleHit);
+      [q[BONE_UP_ARM_L], q[BONE_FORE_ARM_L], q[BONE_HAND_L]] = composeArmQuat(
+        1, lerp(60, 34, lUp), lerp(46, 18, lUp), lerp(24, 96, lUp), lerp(96, 96, lUp), 24 * hc, 18 * popSide,
+      );
+      [q[BONE_UP_ARM_R], q[BONE_FORE_ARM_R], q[BONE_HAND_R]] = composeArmQuat(
+        -1, lerp(60, 34, rUp), lerp(46, 18, rUp), lerp(24, 96, rUp), lerp(96, 96, rUp), -24 * hc, 18 * (1 - popSide),
+      );
+
       const hy = Math.max(0.32, 0.575 + y);
-      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.135, ANKLE_Y, 0.02 * asym], L1, L2);
-      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.135, ANKLE_Y, 0.02 * (1 - asym)], L1, L2);
-      pose.hipL = [hpl, 0.06, 0.22]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.5;
-      pose.hipR = [hpr, -0.06, -0.22]; pose.knR = knr; pose.anR = -(hpr + knr) * 0.5;
-      pose.squashY = 1.0 - 0.022 * snap;
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.145, ANKLE_Y, 0.03 * popSide], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.145, ANKLE_Y, 0.03 * (1 - popSide)], L1, L2);
+      [q[BONE_THIGH_L], q[BONE_SHANK_L], q[BONE_FOOT_L], q[BONE_TOES_L]] = composeLegQuats(1, hpl, knl, -(hpl + knl) * 0.5, 18, 15, 0);
+      [q[BONE_THIGH_R], q[BONE_SHANK_R], q[BONE_FOOT_R], q[BONE_TOES_R]] = composeLegQuats(-1, hpr, knr, -(hpr + knr) * 0.5, 18, 15, 0);
+      squashY = 1.0 - 0.022 * snap;
       break;
     }
     default: {
-      const kick = Math.pow(Math.max(0, hs), 2);
-      y = -0.055 * (1 - kick) - 0.015 * kick;
-      x -= 0.08 * hs;
-      yaw += 0.22 * hs;
-      pose.rootRot = [0.07, yaw, -0.10 * hs];
-      pose.spine = [0.04, -0.18 * s1, 0.12 * hs];
-      pose.chest = [-0.04, 0.20 * lag1, -0.07 * hs];
-      pose.upperChest = [-0.03, 0.16 * lag2, -0.05 * c1];
-      pose.neck = [0.04 * snap, 0.10 * lag1, -0.05 * c1];
-      pose.head = [0.06 * s2, 0.14 * lag2, -0.08 * c1];
-      pose.shL = [0.10, -0.25 + 0.35 * s1, 0.35 + 0.22 * c1];
-      pose.elL = 0.42 + 0.25 * snap;
-      pose.shR = [-0.10, 0.35 - 0.35 * s1, -0.32 - 0.25 * s1];
-      pose.elR = 0.55 + 0.40 * kick;
+      const kick = smoothstep(3.6, 4.8, bar8) * (1 - smoothstep(5.4, 6.6, bar8));
+      const lunge = smoothstep(0.4, 1.6, bar8) * (1 - smoothstep(2.4, 3.4, bar8));
+      y = -0.072 * lunge - 0.024 * (1 - lunge);
+      x += 0.11 * lunge - 0.05 * hs;
+      yaw += 0.28 * hc;
+      rootPitch = 0.08 - 0.14 * kick;
+      rootRoll = -0.12 * lunge + 0.10 * kick;
+      q[BONE_SPINE] = quatFromPyr([0.06 - 0.10 * kick, -0.22 * hc, 0.12 * lunge]);
+      q[BONE_CHEST] = quatFromPyr([-0.04, 0.24 * lag1, -0.08 * hs]);
+      q[BONE_UPPER_CHEST] = quatFromPyr([-0.03, 0.18 * lag2, -0.05 * c1]);
+      q[BONE_NECK] = quatFromPyr([0.04 * snap, 0.10 * lag1, -0.05 * c1]);
+      q[BONE_HEAD] = quatFromPyr([0.05 * s2, 0.18 * lag2, -0.08 * c1]);
+
+      [q[BONE_UP_ARM_L], q[BONE_FORE_ARM_L], q[BONE_HAND_L]] = composeArmQuat(
+        1, lerp(58, 34, kick), lerp(28, 22, kick), lerp(56, 90, kick), lerp(96, 88, lunge), 18 * hc, 14 * hs,
+      );
+      [q[BONE_UP_ARM_R], q[BONE_FORE_ARM_R], q[BONE_HAND_R]] = composeArmQuat(
+        -1, lerp(54, 34, lunge), lerp(34, 42, lunge), lerp(54, 80, Math.max(lunge, kick)), lerp(90, 80, lunge), -20 * hs, 16 * kick,
+      );
+
       const hy = Math.max(0.32, 0.575 + y);
-      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.125, ANKLE_Y, 0], L1, L2);
-      pose.hipL = [hpl, 0.06, 0.20]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.5;
-      pose.hipR = [hpl - 0.95 * kick, -0.08, -0.20]; pose.knR = 0.38 + 0.95 * kick; pose.anR = 0.18 * kick;
-      pose.squashY = 1.0 + 0.024 * (snap - 0.5);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.135 + 0.08 * lunge, ANKLE_Y, 0], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.135 - 0.06 * lunge, ANKLE_Y, -0.06 * lunge], L1, L2);
+      [q[BONE_THIGH_L], q[BONE_SHANK_L], q[BONE_FOOT_L], q[BONE_TOES_L]] = composeLegQuats(1, hpl, knl, -(hpl + knl) * 0.5, 18 * hc, 13 + 12 * lunge, 0);
+      [q[BONE_THIGH_R], q[BONE_SHANK_R], q[BONE_FOOT_R], q[BONE_TOES_R]] = composeLegQuats(
+        -1, lerp(hpr, hpr - 1.08, kick), lerp(knr, 0.52, kick), lerp(-(hpr + knr) * 0.5, 0.24, kick), -18 * hc + 16 * kick, 13 + 22 * kick + 14 * lunge, 0.30 * kick,
+      );
+      squashY = 1.0 + 0.024 * (snap - 0.5);
       break;
     }
   }
 
   if (motifOverride === 'elastic_hop') {
     const hop = Math.abs(Math.sin(beats * Math.PI));
-    pose.aerialYM = 0.14 * hop;
+    aerialYM = 0.14 * hop;
     y += 0.14 * hop;
-    pose.squashY = Math.max(0.95, Math.min(1.05, 0.975 + 0.05 * hop));
+    squashY = Math.max(0.95, Math.min(1.05, 0.975 + 0.05 * hop));
   } else if (motifOverride === 'bboy_freeze') {
-    pose.rootRot[2] += 0.24;
-    pose.elL = Math.max(pose.elL, 0.85);
+    rootRoll += 0.22;
   }
-  pose.rootPos = [x, y, z];
-  return pose;
+  q[BONE_HIPS] = quatFromPyr([rootPitch, yaw, rootRoll]);
+  return {
+    rootPos: [x, y, z],
+    localQuats: q,
+    squashY,
+    aerialYM,
+    beatEnv: Math.max(0.25, 0.55 + 0.45 * c2),
+  };
 }
 
 // Pairwise Planar-DAT collision separation across the 5 V2 dancers (minD widened from 0.62 to 0.72 m)
@@ -1047,49 +1151,104 @@ function invertMat4(m) {
   return inv;
 }
 
+function distSqSeg3Point(p, a, b) {
+  const ab = sub3(b, a);
+  const len2 = dot3(ab, ab);
+  const t = len2 <= 1e-8 ? 0 : Math.max(0, Math.min(1, dot3(sub3(p, a), ab) / len2));
+  const d = sub3(p, add3(a, scale3(ab, t)));
+  return Math.hypot(d[0], d[1], d[2]);
+}
+
+function sdfBody6Capsules(p, caps, viewFwd) {
+  let best = Infinity;
+  for (let i = 0; i < 6; i++) {
+    const [a, b, r] = caps[i];
+    // 3D SDF distance
+    const d3 = distSqSeg3Point(p, a, b) - r;
+    // Also check view-orthogonal 2D silhouette distance so a tick NEVER sits in front of/behind the body!
+    const pa = sub3(p, a);
+    const ab = sub3(b, a);
+    const pa2 = sub3(pa, scale3(viewFwd, dot3(pa, viewFwd)));
+    const ab2 = sub3(ab, scale3(viewFwd, dot3(ab, viewFwd)));
+    const len2 = dot3(ab2, ab2);
+    const t2 = len2 <= 1e-8 ? 0 : Math.max(0, Math.min(1, dot3(pa2, ab2) / len2));
+    const diff2 = sub3(pa2, scale3(ab2, t2));
+    const d2 = Math.hypot(diff2[0], diff2[1], diff2[2]) - r;
+    const d = Math.min(d3, d2);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 function buildFloatingTickGeometry(boneFrames, camEye, camFwd, beatEnv) {
-  const anchors = [
-    boneFrames[BONE_HAND_L][1],
-    boneFrames[BONE_HAND_R][1],
-    boneFrames[BONE_FOOT_L][1],
-    boneFrames[BONE_FOOT_R][1],
-    boneFrames[BONE_FORE_ARM_L][1],
-    boneFrames[BONE_FORE_ARM_R][1],
+  const viewFwd = norm3(camFwd);
+  const upRef = Math.abs(viewFwd[1]) < 0.92 ? [0, 1, 0] : [1, 0, 0];
+  const right = norm3(cross3(upRef, viewFwd));
+  const up = norm3(cross3(viewFwd, right));
+  const center = boneFrames[BONE_CHEST][1];
+  const targetGap = Math.max(0.048, Math.min(0.070, 0.048 + 0.018 * Math.max(0, Math.min(1, beatEnv))));
+  const halfLen = 0.058 + 0.014 * Math.max(0, Math.min(1, beatEnv));
+  const minSepSq = 0.082 * 0.082;
+  const outlineM = 0.0165;
+  const headTop = add3(boneFrames[BONE_HEAD][1], quatRot(boneFrames[BONE_HEAD][0], [0, 0.175, 0]));
+  const caps = [
+    [boneFrames[BONE_HIPS][1], boneFrames[BONE_UPPER_CHEST][1], 0.145 + outlineM],
+    [boneFrames[BONE_NECK][1], headTop, 0.145 + outlineM],
+    [boneFrames[BONE_UP_ARM_L][1], boneFrames[BONE_HAND_L][1], 0.088 + outlineM],
+    [boneFrames[BONE_UP_ARM_R][1], boneFrames[BONE_HAND_R][1], 0.088 + outlineM],
+    [boneFrames[BONE_THIGH_L][1], boneFrames[BONE_FOOT_L][1], 0.088 + outlineM],
+    [boneFrames[BONE_THIGH_R][1], boneFrames[BONE_FOOT_R][1], 0.088 + outlineM],
   ];
-  const bodyCenter = boneFrames[BONE_SPINE][1];
+
+  const rays = [];
+  for (const ai of [BONE_HAND_L, BONE_HAND_R, BONE_FORE_ARM_L, BONE_FORE_ARM_R, BONE_FOOT_L, BONE_FOOT_R]) {
+    const a = boneFrames[ai][1];
+    const raw = sub3(a, center);
+    const proj = sub3(raw, scale3(viewFwd, dot3(raw, viewFwd)));
+    if (Math.hypot(proj[0], proj[1], proj[2]) > 0.08) rays.push([a, norm3(proj)]);
+  }
+  for (let k = 0; k < 24; k++) {
+    const ang = (k * TAU) / 24 + 0.13;
+    rays.push([center, norm3(add3(scale3(right, Math.cos(ang)), scale3(up, Math.sin(ang))))]);
+  }
+
+  const chosenCenters = [];
   const tickPos = [];
   const tickTris = [];
-  const gapDist = 0.058 + 0.012 * Math.sin(beatEnv * Math.PI) + 0.1045; // V2 limb_outer_r(0.088) + outline(0.0165) + air_gap(0.058)
-  const halfLen = 0.072 + 0.018 * beatEnv;
   const r = 0.012;
   const segs = 8;
-  const viewFwd = norm3(camFwd);
 
-  for (let sIdx = 0; sIdx < anchors.length; sIdx++) {
-    const a = anchors[sIdx];
-    let dir = sub3(a, bodyCenter);
-    // Project strictly into view-orthogonal plane so ticks stay air-gapped outside silhouette at ALL angles
-    dir = sub3(dir, scale3(viewFwd, dot3(dir, viewFwd)));
-    const dLen = Math.hypot(dir[0], dir[1], dir[2]);
-    if (dLen < 0.08) {
-      const ang = (sIdx * TAU) / 6 + 0.4;
-      const right = norm3(cross3([0, 1, 0], viewFwd));
-      const up = norm3(cross3(viewFwd, right));
-      dir = add3(scale3(right, Math.cos(ang)), scale3(up, Math.sin(ang)));
-    } else {
-      dir = scale3(dir, 1.0 / dLen);
-    }
+  for (const [origin, dir] of rays) {
+    if (chosenCenters.length >= 6) break;
     const tang = norm3(cross3(viewFwd, dir));
-    const lat = (sIdx % 2 === 0 ? 0.025 : -0.025);
-    const center = add3(a, add3(scale3(dir, gapDist), scale3(tang, lat)));
-    if (center[1] < 0.06) center[1] = 0.06;
+    let placed = null;
+    for (let step = 0; step < 18; step++) {
+      const dist = 0.10 + step * 0.036;
+      const cand = add3(origin, scale3(dir, dist));
+      if (cand[1] < 0.07) continue;
+      const p0 = sub3(cand, scale3(tang, halfLen));
+      const p1 = add3(cand, scale3(tang, halfLen));
+      if (p0[1] < 0.04 || p1[1] < 0.04) continue;
+      const dMin = Math.min(
+        sdfBody6Capsules(cand, caps, viewFwd),
+        sdfBody6Capsules(p0, caps, viewFwd),
+        sdfBody6Capsules(p1, caps, viewFwd),
+      );
+      if (dMin < targetGap) continue;
+      const farOk = chosenCenters.every((c) => {
+        const dx = c[0] - cand[0], dy = c[1] - cand[1], dz = c[2] - cand[2];
+        return dx * dx + dy * dy + dz * dz >= minSepSq;
+      });
+      if (!farOk) continue;
+      placed = [cand, p0, p1];
+      break;
+    }
+    if (!placed) continue;
+    const [cand, p0, p1] = placed;
+    chosenCenters.push(cand);
+
     const bow = scale3(dir, 0.016);
-    const pts = catmullRomSample([
-      sub3(center, scale3(tang, halfLen)),
-      add3(center, bow),
-      add3(center, scale3(tang, halfLen)),
-    ], 4);
-    const baseV = tickPos.length;
+    const pts = catmullRomSample([p0, add3(cand, bow), p1], 4);
     const tAxis = norm3(sub3(pts[3], pts[0]));
     const uAx = norm3(dir);
     const vAx = norm3(cross3(tAxis, uAx));
@@ -1100,8 +1259,7 @@ function buildFloatingTickGeometry(boneFrames, camEye, camFwd, beatEnv) {
       const ringScale = (i === 0 || i === 3) ? 0.72 : 1.0;
       for (let k = 0; k < segs; k++) {
         const ph = (TAU * k) / segs;
-        const off = add3(scale3(uAx, r * ringScale * Math.cos(ph)), scale3(vAx, r * ringScale * Math.sin(ph)));
-        tickPos.push(add3(pts[i], off));
+        tickPos.push(add3(pts[i], add3(scale3(uAx, r * ringScale * Math.cos(ph)), scale3(vAx, r * ringScale * Math.sin(ph)))));
       }
     }
     const pole1Idx = tickPos.length;
@@ -1123,7 +1281,6 @@ function buildFloatingTickGeometry(boneFrames, camEye, camFwd, beatEnv) {
       const kn = (k + 1) % segs;
       tickTris.push([pole1Idx, lastR + k, lastR + kn]);
     }
-    void baseV;
   }
   return { tickPos, tickTris };
 }
@@ -1132,6 +1289,7 @@ export class HaringStage3D {
   constructor(canvas, { singleMode = false } = {}) {
     this.canvas = canvas;
     this.singleMode = singleMode;
+    this.focusDancer = null;
     this.asset = buildHaringTubularAsset();
     this.backdropMode = 'haring-pop'; // 'haring-pop' | 'xr-dark' | 'blackout'
     this.paletteMode = 'sketchfab';   // 'sketchfab' | 'blockies'
@@ -1302,14 +1460,38 @@ export class HaringStage3D {
     }, { passive: false });
   }
 
+  setFocusDancer(idxOrNull) {
+    if (idxOrNull === null || idxOrNull === undefined) {
+      this.focusDancer = null;
+      this.setCameraPreset(this.camPreset || 'front');
+    } else {
+      this.focusDancer = Math.max(0, Math.min(4, Math.floor(Number(idxOrNull))));
+      this.distance = 2.40;
+      this.target = [0, 0.66, 0];
+    }
+  }
+
+  setCameraOrbit(azDeg, elDeg = 14, dist = null) {
+    this.camPreset = 'custom';
+    this.azimuth = Number(azDeg) * DEG2RAD;
+    this.elevation = Math.max(0.05, Math.min(1.48, Number(elDeg) * DEG2RAD));
+    if (dist !== null && Number.isFinite(Number(dist))) {
+      this.distance = Number(dist);
+    } else if (this.focusDancer !== null) {
+      this.distance = 2.40;
+      this.target = [0, 0.66, 0];
+    }
+  }
+
   setCameraPreset(preset) {
     this.camPreset = preset;
-    if (this.singleMode) {
-      if (preset === '45' || preset === 'orbit45') { this.azimuth = 0.785; this.elevation = 0.16; this.distance = 2.45; }
-      else if (preset === '90' || preset === 'side90') { this.azimuth = 1.571; this.elevation = 0.14; this.distance = 2.45; }
-      else if (preset === '180' || preset === 'top') { this.azimuth = 0.25; this.elevation = 1.25; this.distance = 2.65; }
-      else { this.azimuth = 0.0; this.elevation = 0.14; this.distance = 2.45; }
-      this.target = [0, 0.86, 0];
+    if (this.singleMode || this.focusDancer !== null) {
+      if (preset === '45' || preset === 'orbit45') { this.azimuth = 0.785; this.elevation = 0.16; this.distance = 2.40; }
+      else if (preset === '90' || preset === 'side90') { this.azimuth = 1.571; this.elevation = 0.14; this.distance = 2.40; }
+      else if (preset === '180' || preset === 'back180') { this.azimuth = Math.PI; this.elevation = 0.16; this.distance = 2.40; }
+      else if (preset === 'top') { this.azimuth = 0.20; this.elevation = 1.32; this.distance = 2.60; }
+      else { this.azimuth = 0.0; this.elevation = 0.14; this.distance = 2.40; }
+      this.target = [0, this.focusDancer !== null ? 0.66 : 0.86, 0];
       return;
     }
     switch (preset) {
@@ -1330,7 +1512,7 @@ export class HaringStage3D {
   }
 
   getTelemetry() {
-    const count = this.singleMode ? 1 : 5;
+    const count = (this.singleMode || this.focusDancer !== null) ? 1 : 5;
     return {
       backend: this.mode,
       crewCount: count,
@@ -1369,17 +1551,25 @@ export class HaringStage3D {
   render(tSec, bpm = 124) {
     const w = this.canvas.width;
     const h = this.canvas.height;
-    const slots = this.singleMode ? [HARING_CYPHER_SLOTS[3]] : HARING_CYPHER_SLOTS;
-    const poses = slots.map((s, idx) => {
-      const m = this.customMotifs?.[idx] || null;
-      const sl = this.singleMode ? { ...s, xz: [0, 0], yaw: 0 } : s;
+    let slots = HARING_CYPHER_SLOTS;
+    if (this.focusDancer !== null) {
+      slots = [HARING_CYPHER_SLOTS[this.focusDancer]];
+    } else if (this.singleMode) {
+      slots = [HARING_CYPHER_SLOTS[3]];
+    }
+    const poses = slots.map((s) => {
+      const slotIdx = HARING_CYPHER_SLOTS.indexOf(s);
+      const m = this.customMotifs?.[slotIdx] || null;
+      const isolated = this.singleMode || this.focusDancer !== null;
+      const sl = isolated ? { ...s, xz: [0, 0], yaw: 0 } : s;
       return evaluateRoutinePose(sl, tSec, bpm, m);
     });
-    if (!this.singleMode) resolvePairwiseDat(poses);
+    if (!this.singleMode && this.focusDancer === null) resolvePairwiseDat(poses);
 
-    const colors = slots.map((s, idx) => {
+    const colors = slots.map((s) => {
       if (this.blackout) return HARING_BLACKOUT_BODY_RGB;
-      if (this.customColors?.[idx]) return this.customColors[idx];
+      const slotIdx = HARING_CYPHER_SLOTS.indexOf(s);
+      if (this.customColors?.[slotIdx]) return this.customColors[slotIdx];
       return s.rgb;
     });
 
@@ -1429,8 +1619,7 @@ export class HaringStage3D {
 
     for (let d = 0; d < poses.length; d++) {
       const actorId = d + 1;
-      const { dqReal, dqDual } = computePoseDualQuats(poses[d]);
-      const { boneFrames, floorLift } = skinMeshDqs(this.asset, poses[d]);
+      const { boneFrames, dqReal, dqDual, floorLift } = skinMeshDqs(this.asset, poses[d], true);
       for (let b = 0; b < BONE_COUNT; b++) {
         realUniform.set(dqReal[b], b * 4);
         dualUniform.set(dqDual[b], b * 4);

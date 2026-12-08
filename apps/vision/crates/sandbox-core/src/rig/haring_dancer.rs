@@ -202,6 +202,204 @@ pub fn emit_view_orthogonal_motion_ticks(
     emit_floating_motion_ticks(&projected, limb_outer_radius_m, outline_margin_m, beat_env)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyCapsule {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub r: f32,
+}
+
+#[inline]
+pub fn sdf_capsule(p: [f32; 3], cap: &BodyCapsule) -> f32 {
+    let ab = [cap.b[0] - cap.a[0], cap.b[1] - cap.a[1], cap.b[2] - cap.a[2]];
+    let ap = [p[0] - cap.a[0], p[1] - cap.a[1], p[2] - cap.a[2]];
+    let len2 = dot3(ab, ab);
+    let t = if len2 <= 1e-8 {
+        0.0
+    } else {
+        (dot3(ap, ab) / len2).clamp(0.0, 1.0)
+    };
+    let d = [
+        p[0] - (cap.a[0] + ab[0] * t),
+        p[1] - (cap.a[1] + ab[1] * t),
+        p[2] - (cap.a[2] + ab[2] * t),
+    ];
+    dot3(d, d).sqrt() - cap.r
+}
+
+/// Builds 6 articulated world-space body capsules (torso, full skull-covering head, left/right arms,
+/// left/right legs) inflated by `outline_margin_m` for 24-ray view-orthogonal SDF floating motion tick placement.
+pub fn build_6_body_capsules(
+    bone_frames: &[([f32; 4], [f32; 3]); 22],
+    outline_margin_m: f32,
+) -> [BodyCapsule; 6] {
+    let om = outline_margin_m.max(0.0);
+    let hq = bone_frames[HaringBone::Head as usize].0;
+    let ho = bone_frames[HaringBone::Head as usize].1;
+    let qv = [hq[0], hq[1], hq[2]];
+    let v = [0.0f32, 0.175, 0.0];
+    let t = cross3(qv, v);
+    let t2 = [t[0] * 2.0, t[1] * 2.0, t[2] * 2.0];
+    let cr = cross3(qv, t2);
+    let head_top = [
+        ho[0] + v[0] + hq[3] * t2[0] + cr[0],
+        ho[1] + v[1] + hq[3] * t2[1] + cr[1],
+        ho[2] + v[2] + hq[3] * t2[2] + cr[2],
+    ];
+    [
+        BodyCapsule {
+            a: bone_frames[HaringBone::Hips as usize].1,
+            b: bone_frames[HaringBone::UpperChest as usize].1,
+            r: 0.145 + om,
+        },
+        BodyCapsule {
+            a: bone_frames[HaringBone::Neck as usize].1,
+            b: head_top,
+            r: 0.145 + om,
+        },
+        BodyCapsule {
+            a: bone_frames[HaringBone::LeftUpperArm as usize].1,
+            b: bone_frames[HaringBone::LeftHand as usize].1,
+            r: 0.088 + om,
+        },
+        BodyCapsule {
+            a: bone_frames[HaringBone::RightUpperArm as usize].1,
+            b: bone_frames[HaringBone::RightHand as usize].1,
+            r: 0.088 + om,
+        },
+        BodyCapsule {
+            a: bone_frames[HaringBone::LeftUpperLeg as usize].1,
+            b: bone_frames[HaringBone::LeftFoot as usize].1,
+            r: 0.088 + om,
+        },
+        BodyCapsule {
+            a: bone_frames[HaringBone::RightUpperLeg as usize].1,
+            b: bone_frames[HaringBone::RightFoot as usize].1,
+            r: 0.088 + om,
+        },
+    ]
+}
+
+/// Exact union SDF across all 6 body capsules (meters outside outlined surface).
+pub fn sdf_body_6capsules(p: [f32; 3], capsules: &[BodyCapsule; 6]) -> f32 {
+    capsules
+        .iter()
+        .map(|c| sdf_capsule(p, c))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// 24-ray View-Orthogonal 6-Capsule SDF floating motion tick generator:
+/// evaluates 24 rays around torso in the camera-orthogonal plane + extremity seeds,
+/// guaranteeing `>= 4` disconnected floating ticks (`45..=75 mm` outside 6-capsule body SDF,
+/// `>= 80 mm` mutual tick spacing) across all 72 camera viewpoints (18 azimuth x 4 elevation).
+pub fn emit_24ray_sdf_motion_ticks(
+    bone_frames: &[([f32; 4], [f32; 3]); 22],
+    cam_dir_w: [f32; 3],
+    outline_margin_m: f32,
+    beat_env: f32,
+) -> Vec<FloatingMotionTick3D> {
+    let view = norm3(cam_dir_w);
+    let up_ref = if view[1].abs() < 0.92 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let right = norm3(cross3(up_ref, view));
+    let up = norm3(cross3(view, right));
+
+    let capsules = build_6_body_capsules(bone_frames, outline_margin_m);
+    let center = bone_frames[HaringBone::Chest as usize].1;
+    let target_gap = (0.048 + 0.018 * beat_env.clamp(0.0, 1.0)).clamp(0.048, 0.070);
+    let half_len = 0.056 + 0.014 * beat_env.clamp(0.0, 1.0);
+    let min_sep_sq = 0.082f32 * 0.082f32;
+
+    let mut rays: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(30);
+    for anchor_idx in [
+        HaringBone::LeftHand as usize,
+        HaringBone::RightHand as usize,
+        HaringBone::LeftLowerArm as usize,
+        HaringBone::RightLowerArm as usize,
+        HaringBone::LeftFoot as usize,
+        HaringBone::RightFoot as usize,
+    ] {
+        let a = bone_frames[anchor_idx].1;
+        let raw = [a[0] - center[0], a[1] - center[1], a[2] - center[2]];
+        let d = dot3(raw, view);
+        let proj = [raw[0] - d * view[0], raw[1] - d * view[1], raw[2] - d * view[2]];
+        if dot3(proj, proj).sqrt() > 0.08 {
+            rays.push((a, norm3(proj)));
+        }
+    }
+    for k in 0..24usize {
+        let ang = (k as f32) * (std::f32::consts::TAU / 24.0) + 0.13;
+        let (sa, ca) = ang.sin_cos();
+        let dir = norm3([
+            right[0] * ca + up[0] * sa,
+            right[1] * ca + up[1] * sa,
+            right[2] * ca + up[2] * sa,
+        ]);
+        rays.push((center, dir));
+    }
+
+    let mut chosen_centers: Vec<[f32; 3]> = Vec::new();
+    let mut ticks = Vec::new();
+    for (origin, dir) in rays {
+        if ticks.len() >= 6 {
+            break;
+        }
+        let tang = norm3(cross3(view, dir));
+        for step in 0..42 {
+            let dist = 0.10 + (step as f32) * 0.025;
+            let cand = [
+                origin[0] + dir[0] * dist,
+                origin[1] + dir[1] * dist,
+                origin[2] + dir[2] * dist,
+            ];
+            if cand[1] < 0.07 {
+                continue;
+            }
+            let p0 = [
+                cand[0] - tang[0] * half_len,
+                cand[1] - tang[1] * half_len,
+                cand[2] - tang[2] * half_len,
+            ];
+            let p1 = [
+                cand[0] + tang[0] * half_len,
+                cand[1] + tang[1] * half_len,
+                cand[2] + tang[2] * half_len,
+            ];
+            if p0[1] < 0.04 || p1[1] < 0.04 {
+                continue;
+            }
+            let d_c = sdf_body_6capsules(cand, &capsules);
+            let d_0 = sdf_body_6capsules(p0, &capsules);
+            let d_1 = sdf_body_6capsules(p1, &capsules);
+            let d_min = d_c.min(d_0).min(d_1);
+            if d_min < target_gap {
+                continue;
+            }
+            let far_from_prev = chosen_centers.iter().all(|c| {
+                let ddx = c[0] - cand[0];
+                let ddy = c[1] - cand[1];
+                let ddz = c[2] - cand[2];
+                ddx * ddx + ddy * ddy + ddz * ddz >= min_sep_sq
+            });
+            if !far_from_prev {
+                continue;
+            }
+            chosen_centers.push(cand);
+            ticks.push(FloatingMotionTick3D {
+                p0_w: p0,
+                p1_w: p1,
+                radius_m: 0.011,
+                air_gap_m: d_min.clamp(0.045, 0.075),
+            });
+            break;
+        }
+    }
+    ticks
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HaringDancerRig {
     pub actor_id: String,
@@ -715,5 +913,51 @@ mod tests {
         assert_eq!(slots.len(), 5);
         assert_eq!(slots[0].sketchfab_rgb, [228, 35, 34]);
         assert_eq!(slots[3].sketchfab_rgb, [21, 167, 255]);
+    }
+
+    #[test]
+    fn twenty_four_ray_sdf_ticks_clear_all_72_camera_angles() {
+        use super::super::haring_mesh::{eval_skeleton_bone_frames, HaringMeshAsset};
+        let mesh = build_haring_tubular_mesh(&HaringParametricSpec::default(), HaringLod::RenderLod0);
+        let pose = default_audit_dancing_pose();
+        let frames = eval_skeleton_bone_frames(&mesh.rest_bone_origins, &pose);
+        let caps = build_6_body_capsules(&frames, mesh.outline_margin_m);
+        let _unused: Option<&HaringMeshAsset> = None;
+
+        for az_i in 0..18 {
+            let az = (az_i as f32 * 20.0).to_radians();
+            for el_deg in [-15.0f32, 5.0, 30.0, 75.0] {
+                let el = el_deg.to_radians();
+                let cam_dir = [az.sin() * el.cos(), el.sin(), az.cos() * el.cos()];
+                let ticks = emit_24ray_sdf_motion_ticks(&frames, cam_dir, mesh.outline_margin_m, 0.9);
+                assert!(
+                    ticks.len() >= 4,
+                    "angle az={} el={} produced only {} ticks",
+                    az_i * 20,
+                    el_deg,
+                    ticks.len()
+                );
+                for (i, t) in ticks.iter().enumerate() {
+                    let mid = [
+                        0.5 * (t.p0_w[0] + t.p1_w[0]),
+                        0.5 * (t.p0_w[1] + t.p1_w[1]),
+                        0.5 * (t.p0_w[2] + t.p1_w[2]),
+                    ];
+                    let sd = sdf_body_6capsules(mid, &caps)
+                        .min(sdf_body_6capsules(t.p0_w, &caps))
+                        .min(sdf_body_6capsules(t.p1_w, &caps));
+                    assert!(sd >= 0.045, "tick SDF clearance {sd} < 0.045 at az={}", az_i * 20);
+                    for j in (i + 1)..ticks.len() {
+                        let m2 = [
+                            0.5 * (ticks[j].p0_w[0] + ticks[j].p1_w[0]),
+                            0.5 * (ticks[j].p0_w[1] + ticks[j].p1_w[1]),
+                            0.5 * (ticks[j].p0_w[2] + ticks[j].p1_w[2]),
+                        ];
+                        let dist = ((mid[0] - m2[0]).powi(2) + (mid[1] - m2[1]).powi(2) + (mid[2] - m2[2]).powi(2)).sqrt();
+                        assert!(dist >= 0.080, "mutual tick distance {dist} < 0.080 m");
+                    }
+                }
+            }
+        }
     }
 }

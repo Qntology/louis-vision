@@ -488,6 +488,143 @@ impl ProvenanceLicensePolicy {
         }
         Ok(())
     }
+
+    /// Classifies a motion clip into the 2-Zone quarantine architecture:
+    /// - Tier X (`QuarantinedBlocked`): SMPL/SMPL-X, AIST++, FineDance, PopDanceSet, Motorica, Bandai, LAFAN1, SFU, AI4Animation (rejected everywhere)
+    /// - Zone B (`LocalStageEndUseOnly`): Mixamo, VRoid 7-VRMA loaded only from local appdata (Stage Live ONLY, never `:8789` VACE / AI distill)
+    /// - Zone A (`CoreBundleClean`): Quaternius UAL 1/2, Mesh2Motion, MakeHuman, CMU Mocap, 100STYLE pure BVH, built-in procedural BPM
+    pub fn classify_motion_provenance(
+        clip_id: &str,
+        source_dataset: &str,
+        license_spdx: &str,
+    ) -> MotionClipProvenance {
+        let combined = format!(
+            "{} {} {}",
+            clip_id.to_ascii_lowercase(),
+            source_dataset.to_ascii_lowercase(),
+            license_spdx.to_ascii_lowercase()
+        );
+        const TIER_X_TOKENS: [&str; 14] = [
+            "smpl",
+            "smpl-x",
+            "smplx",
+            "aist++",
+            "aistpp",
+            "finedance",
+            "popdanceset",
+            "motorica",
+            "bandai",
+            "lafan1",
+            "sfu_mocap",
+            "sfu-mocap",
+            "ai4animation",
+            "bvh-to-smpl",
+        ];
+        let is_tier_x = TIER_X_TOKENS.iter().any(|tok| combined.contains(tok))
+            || combined.contains("cc-by-nc")
+            || combined.contains("noncommercial");
+        if is_tier_x {
+            return MotionClipProvenance {
+                clip_id: clip_id.to_string(),
+                source_dataset: source_dataset.to_string(),
+                license_spdx: license_spdx.to_string(),
+                zone: MotionProvenanceZone::QuarantinedBlocked,
+                requires_credit_overlay: false,
+                local_only_path: None,
+            };
+        }
+        const ZONE_B_TOKENS: [&str; 4] = ["mixamo", "vroid", "vrma_0", "adobe-mixamo"];
+        if ZONE_B_TOKENS.iter().any(|tok| combined.contains(tok)) {
+            let needs_credit = combined.contains("vroid");
+            return MotionClipProvenance {
+                clip_id: clip_id.to_string(),
+                source_dataset: source_dataset.to_string(),
+                license_spdx: license_spdx.to_string(),
+                zone: MotionProvenanceZone::LocalStageEndUseOnly,
+                requires_credit_overlay: needs_credit,
+                local_only_path: Some(format!("%LOCALAPPDATA%/louis-vision/local-motions/{clip_id}")),
+            };
+        }
+        const ZONE_A_TOKENS: [&str; 11] = [
+            "quaternius",
+            "ual",
+            "mesh2motion",
+            "makehuman",
+            "cmu",
+            "100style",
+            "procedural",
+            "louis_core",
+            "cc0",
+            "apache-2.0",
+            "mit",
+        ];
+        if ZONE_A_TOKENS.iter().any(|tok| combined.contains(tok)) {
+            return MotionClipProvenance {
+                clip_id: clip_id.to_string(),
+                source_dataset: source_dataset.to_string(),
+                license_spdx: license_spdx.to_string(),
+                zone: MotionProvenanceZone::CoreBundleClean,
+                requires_credit_overlay: false,
+                local_only_path: None,
+            };
+        }
+        MotionClipProvenance {
+            clip_id: clip_id.to_string(),
+            source_dataset: source_dataset.to_string(),
+            license_spdx: license_spdx.to_string(),
+            zone: MotionProvenanceZone::QuarantinedBlocked,
+            requires_credit_overlay: false,
+            local_only_path: None,
+        }
+    }
+
+    /// Permits Zone A (`CoreBundleClean`) and local Zone B (`LocalStageEndUseOnly`) in real-time 60 fps Stage Live;
+    /// blocks Tier X everywhere.
+    pub fn validate_motion_for_stage_live(prov: &MotionClipProvenance) -> Result<(), String> {
+        match prov.zone {
+            MotionProvenanceZone::CoreBundleClean | MotionProvenanceZone::LocalStageEndUseOnly => Ok(()),
+            MotionProvenanceZone::QuarantinedBlocked => Err(format!(
+                "motion clip '{}' ({}) blocked in Stage Live: Tier X quarantined license/dataset",
+                prov.clip_id, prov.source_dataset
+            )),
+        }
+    }
+
+    /// Strictly permits ONLY Zone A (`CoreBundleClean`) for `:8789` VACE / synthetic training / AI distill;
+    /// blocks both Zone B (`Mixamo`/`VRoid`) and Tier X (`SMPL-X`/`AIST++`).
+    pub fn validate_motion_for_ai_pipeline(prov: &MotionClipProvenance) -> Result<(), String> {
+        match prov.zone {
+            MotionProvenanceZone::CoreBundleClean => Ok(()),
+            MotionProvenanceZone::LocalStageEndUseOnly => Err(format!(
+                "motion clip '{}' ({}) blocked at 0-GPU gate: Zone B LocalStageEndUseOnly cannot enter :8789 VACE or AI distill",
+                prov.clip_id, prov.source_dataset
+            )),
+            MotionProvenanceZone::QuarantinedBlocked => Err(format!(
+                "motion clip '{}' ({}) blocked at 0-GPU gate: Tier X quarantined dataset/license",
+                prov.clip_id, prov.source_dataset
+            )),
+        }
+    }
+}
+
+/// 2-Zone motion provenance isolation (`CoreBundleClean` vs `LocalStageEndUseOnly` vs `QuarantinedBlocked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionProvenanceZone {
+    CoreBundleClean,
+    LocalStageEndUseOnly,
+    QuarantinedBlocked,
+}
+
+/// Provenance classification record for skeletal motion assets (`.vrma` / `.bvh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MotionClipProvenance {
+    pub clip_id: String,
+    pub source_dataset: String,
+    pub license_spdx: String,
+    pub zone: MotionProvenanceZone,
+    pub requires_credit_overlay: bool,
+    pub local_only_path: Option<String>,
 }
 
 #[cfg(test)]
@@ -540,5 +677,34 @@ mod tests {
             region_restricted: false,
         };
         assert!(ProvenanceLicensePolicy::validate_component(&good).is_ok());
+    }
+
+    #[test]
+    fn two_zone_motion_provenance_isolates_stage_live_vs_ai_and_tier_x() {
+        let zone_a = ProvenanceLicensePolicy::classify_motion_provenance(
+            "ual2_dance",
+            "quaternius_ual",
+            "CC0-1.0",
+        );
+        assert_eq!(zone_a.zone, MotionProvenanceZone::CoreBundleClean);
+        assert!(ProvenanceLicensePolicy::validate_motion_for_stage_live(&zone_a).is_ok());
+        assert!(ProvenanceLicensePolicy::validate_motion_for_ai_pipeline(&zone_a).is_ok());
+
+        let zone_b_vroid = ProvenanceLicensePolicy::classify_motion_provenance(
+            "vrma_04_wave",
+            "vroid_official_sample",
+            "End-Use-Only",
+        );
+        assert_eq!(zone_b_vroid.zone, MotionProvenanceZone::LocalStageEndUseOnly);
+        assert!(zone_b_vroid.requires_credit_overlay);
+        assert!(ProvenanceLicensePolicy::validate_motion_for_stage_live(&zone_b_vroid).is_ok());
+        assert!(ProvenanceLicensePolicy::validate_motion_for_ai_pipeline(&zone_b_vroid).is_err());
+
+        for bad_src in ["aist++_dance", "smpl-x_neutral", "finedance", "ai4animation", "motorica"] {
+            let tier_x = ProvenanceLicensePolicy::classify_motion_provenance("bad_clip", bad_src, "CC-BY-NC-4.0");
+            assert_eq!(tier_x.zone, MotionProvenanceZone::QuarantinedBlocked);
+            assert!(ProvenanceLicensePolicy::validate_motion_for_stage_live(&tier_x).is_err());
+            assert!(ProvenanceLicensePolicy::validate_motion_for_ai_pipeline(&tier_x).is_err());
+        }
     }
 }

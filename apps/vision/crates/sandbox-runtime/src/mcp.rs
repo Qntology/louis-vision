@@ -1380,8 +1380,14 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(Ok(crate::xr_video_gen::audit_sidecar_checkpoints(
-                &files, purge, check_st,
+            let profile = match args.get("hardware_profile").and_then(Value::as_str) {
+                Some("local_8gb_vulkan_single_backbone") => {
+                    crate::xr_video_gen::VideoHardwareProfile::Local8GbVulkanSingleBackbone
+                }
+                _ => crate::xr_video_gen::VideoHardwareProfile::Workstation24GbTwoTier,
+            };
+            Some(Ok(crate::xr_video_gen::audit_sidecar_checkpoints_with_profile(
+                &files, purge, check_st, profile,
             )))
         }
         "peer_evict_sidecar_zero" => {
@@ -1417,6 +1423,11 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .get("overlaps_venue_hazard")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let motion_source = args.get("motion_source").and_then(Value::as_str);
+            let free_disk_gib = args
+                .get("free_disk_gib")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
             let stand_in_on = args
                 .get("stand_in_enabled")
                 .and_then(Value::as_bool)
@@ -1438,22 +1449,34 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .filter(|v: &Vec<u64>| !v.is_empty())
                 .unwrap_or_else(|| vec![101, 202, 303]);
             let plan = crate::xr_video_gen::plan_vace_chunks(slice_unit_s, fps);
-            let preflight = crate::xr_video_gen::preflight_video_prompt(
+            let preflight = crate::xr_video_gen::preflight_video_prompt_extended(
                 prompt,
                 lease,
                 quarantine_clean,
                 overlaps_hazard,
+                motion_source,
+                free_disk_gib,
             );
+            let tier = args
+                .get("tier")
+                .and_then(Value::as_str)
+                .unwrap_or("sub_preview");
+            let (w, h) = if tier == "sub_preview" {
+                (416u32, 240u32)
+            } else {
+                (832u32, 480u32)
+            };
             let preview_uris: Vec<String> = seeds
                 .iter()
-                .map(|s| format!("memory://vace_sub_832x480/slice_{slice_idx}/seed_{s}_4step.mp4"))
+                .map(|s| format!("memory://vace_{w}x{h}/slice_{slice_idx}/seed_{s}_{tier}.mp4"))
                 .collect();
             Some(Ok(json!({
                 "ok": true,
                 "slice_idx": slice_idx,
-                "width": 832,
-                "height": 480,
-                "sub_engine": "Wan2.1-VACE-1.3B-4Step+LightVAE",
+                "tier": tier,
+                "width": w,
+                "height": h,
+                "sub_engine": "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-Q5_K_M + taew2_1",
                 "vace_scale": (vace_scale * 100.0).round() / 100.0,
                 "stand_in_scale": (stand_in_scale * 100.0).round() / 100.0,
                 "plan": plan,

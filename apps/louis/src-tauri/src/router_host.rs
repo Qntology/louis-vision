@@ -92,6 +92,16 @@ pub enum LoopbackWireMsg {
         surface: ActiveSurfaceOwner,
         lease: GpuLeaseTier,
     },
+    RequestVideoBakeYield {
+        stage: lv_router::VideoBakeYield,
+        requester_pid: u32,
+    },
+    AckVideoBakeYield {
+        stage: lv_router::VideoBakeYield,
+        available_vram_mib: u32,
+        louis_resident_mb: f32,
+        vision_tower_loaded: bool,
+    },
 }
 
 /// Rejects any non-loopback address for inter-app control plane (`127.0.0.1:8787` / `:8788`).
@@ -327,6 +337,14 @@ pub struct HostRouterState {
     pub privacy_epoch: u64,
     pub privacy_locked: bool,
     pub ingest_disk_queue_only: bool,
+    #[serde(default)]
+    pub video_bake_yield: lv_router::VideoBakeYield,
+    #[serde(default = "default_true_flag")]
+    pub vision_tower_loaded: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
 }
 
 impl Default for HostRouterState {
@@ -341,6 +359,8 @@ impl Default for HostRouterState {
             privacy_epoch: 0,
             privacy_locked: false,
             ingest_disk_queue_only: false,
+            video_bake_yield: lv_router::VideoBakeYield::None,
+            vision_tower_loaded: true,
         }
     }
 }
@@ -393,6 +413,50 @@ impl HostRouterState {
                     epoch: self.privacy_epoch,
                     locked: self.privacy_locked,
                     reason,
+                }
+            }
+            LoopbackWireMsg::RequestVideoBakeYield { stage, .. } => {
+                if self.gpu_lease == GpuLeaseTier::StagePinnedLock {
+                    self.video_bake_yield = lv_router::VideoBakeYield::None;
+                    return LoopbackWireMsg::AckVideoBakeYield {
+                        stage: self.video_bake_yield,
+                        available_vram_mib: 0,
+                        louis_resident_mb: self.louis_resident_mb,
+                        vision_tower_loaded: false,
+                    };
+                }
+                if self.gpu_lease == GpuLeaseTier::LouisExclusive
+                    && stage != lv_router::VideoBakeYield::None
+                {
+                    self.gpu_lease = GpuLeaseTier::CoexistSim;
+                }
+                self.video_bake_yield = stage;
+                let avail = match stage {
+                    lv_router::VideoBakeYield::None => {
+                        self.vision_tower_loaded = true;
+                        self.louis_resident_mb = lv_router::LOUIS_BASE2B_MB;
+                        self.ingest_disk_queue_only = false;
+                        lv_router::RX6600_PREVIEW_YIELD_FREE_MIB
+                            .saturating_sub(lv_router::VISION_TOWER_IDLE_MB as u32)
+                    }
+                    lv_router::VideoBakeYield::PreviewSub => {
+                        self.vision_tower_loaded = false;
+                        self.louis_resident_mb = lv_router::LOUIS_BASE2B_MB;
+                        self.ingest_disk_queue_only = false;
+                        lv_router::RX6600_PREVIEW_YIELD_FREE_MIB
+                    }
+                    lv_router::VideoBakeYield::MasterMain => {
+                        self.vision_tower_loaded = false;
+                        self.louis_resident_mb = 0.0;
+                        self.ingest_disk_queue_only = true;
+                        lv_router::RX6600_MASTER_YIELD_FREE_MIB
+                    }
+                };
+                LoopbackWireMsg::AckVideoBakeYield {
+                    stage: self.video_bake_yield,
+                    available_vram_mib: avail,
+                    louis_resident_mb: self.louis_resident_mb,
+                    vision_tower_loaded: self.vision_tower_loaded,
                 }
             }
             other => other,
@@ -489,5 +553,40 @@ mod tests {
         let g = router.lock().unwrap();
         assert_eq!(g.active_star_count(), 1);
         assert!(g.ingest_disk_queue_only);
+    }
+
+    #[test]
+    fn rx6600_router_bake_yield_wire_roundtrip() {
+        let mut st = HostRouterState::default();
+        st.apply_wire(LoopbackWireMsg::RequestGpuLease {
+            target: GpuLeaseTier::CoexistSim,
+            requester_pid: 101,
+        });
+        let sub_ack = st.apply_wire(LoopbackWireMsg::RequestVideoBakeYield {
+            stage: lv_router::VideoBakeYield::PreviewSub,
+            requester_pid: 102,
+        });
+        assert!(matches!(
+            sub_ack,
+            LoopbackWireMsg::AckVideoBakeYield {
+                stage: lv_router::VideoBakeYield::PreviewSub,
+                available_vram_mib: 5826,
+                vision_tower_loaded: false,
+                ..
+            }
+        ));
+        let main_ack = st.apply_wire(LoopbackWireMsg::RequestVideoBakeYield {
+            stage: lv_router::VideoBakeYield::MasterMain,
+            requester_pid: 102,
+        });
+        assert!(matches!(
+            main_ack,
+            LoopbackWireMsg::AckVideoBakeYield {
+                stage: lv_router::VideoBakeYield::MasterMain,
+                available_vram_mib: 6976,
+                louis_resident_mb,
+                vision_tower_loaded: false,
+            } if louis_resident_mb == 0.0
+        ));
     }
 }

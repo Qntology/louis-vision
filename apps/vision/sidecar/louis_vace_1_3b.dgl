@@ -1,0 +1,85 @@
+// louis_vace_1_3b.dgl — Diffusion Graph Language (DGL) script for stable-diffusion.cpp
+// Executes single-backbone Wan2.1-VACE-1.3B GGUF (Vulkan0) + CPU mmap UMT5-XXL + runtime Rank-32 distill LoRA.
+// Bypasses `--control-video` All-Ones mask limitation (Issue #2399) by injecting `.npy` spatiotemporal ROI mask M
+// directly into the 96-channel VACE context (16 inactive + 16 reactive + 64 unpacked 8x8 mask) + R2V ref slot 0.
+
+param backbone_path   : string = "Wan2.1-VACE-1.3B-Q5_K_M.gguf";
+param te_path         : string = "umt5-xxl-encoder-Q3_K_M.gguf";
+param vae_path        : string = "wan_2.1_vae.safetensors";
+param tae_path        : string = "taew2_1.safetensors";
+param lora_path       : string = "Wan2_1_self_forcing_dmd_1_3B_lora_rank_32_fp16.safetensors";
+param lora_weight     : float  = 1.0;
+
+param prompt          : string = "keith haring flat unlit albedo dancer";
+param neg_prompt      : string = "photorealistic shadows, specular rim light, spotlight glow, blur";
+param mask_npy        : string = "vace_mask.npy";
+param ref_white_rgb   : string = "r2v_yunet_white_pad.png";
+param inactive_rgb    : string = "vace_inactive.mp4";
+param reactive_rgb    : string = "vace_reactive_proxy.mp4";
+param width           : int    = 416;
+param height          : int    = 240;
+param num_frames      : int    = 33;
+param steps           : int    = 4;
+param cfg_scale       : float  = 1.0;
+param seed            : int    = 101;
+param use_tae_preview : bool   = true;
+
+// 1. CPU mmap text encoding (0 MB RX 6600 VRAM)
+let te = load_te(te_path, backend = "cpu", mmap = true);
+let cond = encode_text(te, prompt);
+let uncond = encode_text(te, neg_prompt);
+unload(te);
+
+// 2. Encode 16ch inactive, 16ch reactive SolidCraft proxy, and #FFFFFF-padded R2V character sheet
+let vae = load_vae(
+  vae_path,
+  temporal_tiling = true,
+  tile_size_w = 32,
+  tile_size_h = 32,
+  conv_direct_mode = "on"
+);
+let ref_lat      = vae_encode(vae, load_image(ref_white_rgb, width, height));
+let inactive_lat = vae_encode_video(vae, inactive_rgb, width, height, num_frames);
+let reactive_lat = vae_encode_video(vae, reactive_rgb, width, height, num_frames);
+
+// 3. Load explicit spatiotemporal ROI mask M (Issue #2399 workaround) and build 96-channel VACE context
+let mask_raw    = tensor::load(mask_npy);
+let mask_64ch   = unpack_mask_8x8_to_64ch(mask_raw);
+let vace_body   = tensor::concat([inactive_lat, reactive_lat, mask_64ch], axis = 3);
+let ref_zero_16 = tensor::zeros_like(ref_lat);
+let ref_zero_64 = tensor::zeros([ref_lat[0], ref_lat[1], 1, 64]);
+let vace_ref0   = tensor::concat([ref_lat, ref_zero_16, ref_zero_64], axis = 3);
+let vace_96ch   = tensor::concat([vace_ref0, vace_body], axis = 2);
+
+// 4. Load single quantized DiT backbone with mandatory Vulkan FlashAttention & runtime LoRA switch
+let dit = load_dit(
+  backbone_path,
+  flash_attn_mode = "on",
+  backend = "vulkan0"
+);
+if (lora_weight > 0.0) {
+  apply_lora(dit, load_lora(lora_path), weight = lora_weight, mode = "auto");
+}
+
+// 5. Sample latent trajectory & trim prepended R2V reference frame at temporal index 0
+let latent_full = sample_flow_vace(
+  dit,
+  vace_context = vace_96ch,
+  cond = cond,
+  uncond = uncond,
+  width = width,
+  height = height,
+  frames = num_frames + 1,
+  steps = steps,
+  cfg = cfg_scale,
+  seed = seed
+);
+let latent = latent_full[:, :, 1:];
+
+// 6. Decode via taew2_1 (Tier-Sub 4-step preview) or tiled 16ch Wan2.1 VAE (Tier-Main)
+if (use_tae_preview) {
+  let tae = load_vae(tae_path);
+  decode_video(tae, latent);
+} else {
+  decode_video(vae, latent);
+}

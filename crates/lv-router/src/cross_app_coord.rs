@@ -16,6 +16,23 @@ pub const SPECULATIVE_TTL_MS: u64 = 45_000;
 pub const STAGE_PINNED_LOUIS_CAP_MB: f32 = 32.0;
 pub const REPRIME_CLEAN_HOLD_MS: u64 = 3_000;
 pub const REPRIME_REQUIRED_TICKS: u32 = 3;
+pub const RX6600_VRAM_MIB: u32 = 8_192;
+pub const VISION_TOWER_IDLE_MB: f32 = 1_438.0;
+pub const LOUIS_BASE2B_MB: f32 = 1_150.0;
+pub const RX6600_PREVIEW_YIELD_FREE_MIB: u32 = 5_826;
+pub const RX6600_MASTER_YIELD_FREE_MIB: u32 = 6_976;
+
+/// 2-stage temporary VRAM yield inside `CoexistSim` for 8 GB RX 6600 discrete GPUs:
+/// - `PreviewSub`: unloads idle Vision tower (`1,438 MB`) while keeping Louis `Base2B` (`1,150 MB`) -> `5,826 MiB` free for Sub 4-Step preview
+/// - `MasterMain`: also temporarily yields Louis `Base2B` -> `6,976 MiB` free for 81f VAE temporal tiling
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoBakeYield {
+    #[default]
+    None,
+    PreviewSub,
+    MasterMain,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -250,6 +267,20 @@ pub struct CrossAppCoordinator {
     pub blackout_active: bool,
     #[serde(default)]
     pub sidecar: SidecarVramReport,
+    #[serde(default)]
+    pub video_bake_yield: VideoBakeYield,
+    #[serde(default = "default_rx6600_vram_mib")]
+    pub gpu_total_vram_mib: u32,
+    #[serde(default = "default_true")]
+    pub vision_tower_loaded: bool,
+}
+
+fn default_rx6600_vram_mib() -> u32 {
+    RX6600_VRAM_MIB
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for CrossAppCoordinator {
@@ -267,6 +298,9 @@ impl Default for CrossAppCoordinator {
             ime_composing: false,
             blackout_active: false,
             sidecar: SidecarVramReport::default(),
+            video_bake_yield: VideoBakeYield::None,
+            gpu_total_vram_mib: RX6600_VRAM_MIB,
+            vision_tower_loaded: true,
         }
     }
 }
@@ -312,6 +346,59 @@ impl CrossAppCoordinator {
     pub fn release_stage_pinned_lock(&mut self) {
         self.gpu_lease = GpuLeaseState::LouisExclusive;
         self.louis_disk_queue_only = false;
+        self.video_bake_yield = VideoBakeYield::None;
+    }
+
+    /// 2-stage sub-lease inside `CoexistSim` for 8 GB discrete GPUs (e.g., RX 6600).
+    /// Returns estimated free VRAM in MiB for the video worker (`0` if `StagePinnedLock` rejects yield).
+    pub fn set_video_bake_yield(&mut self, yield_stage: VideoBakeYield) -> u32 {
+        if matches!(self.gpu_lease, GpuLeaseState::StagePinnedLock { .. }) {
+            self.video_bake_yield = VideoBakeYield::None;
+            return 0;
+        }
+        if self.gpu_lease == GpuLeaseState::LouisExclusive && yield_stage != VideoBakeYield::None {
+            self.enter_coexist_sim();
+        }
+        self.video_bake_yield = yield_stage;
+        let is_8gb = self.gpu_total_vram_mib <= RX6600_VRAM_MIB;
+        match yield_stage {
+            VideoBakeYield::None => {
+                self.vision_tower_loaded = true;
+                self.louis_resident_vram_mb = LOUIS_BASE2B_MB;
+                self.louis_disk_queue_only = false;
+                if is_8gb {
+                    RX6600_PREVIEW_YIELD_FREE_MIB.saturating_sub(VISION_TOWER_IDLE_MB as u32)
+                } else {
+                    16_384
+                }
+            }
+            VideoBakeYield::PreviewSub => {
+                self.vision_tower_loaded = false;
+                self.louis_resident_vram_mb = LOUIS_BASE2B_MB;
+                self.louis_disk_queue_only = false;
+                if is_8gb {
+                    RX6600_PREVIEW_YIELD_FREE_MIB
+                } else {
+                    18_432
+                }
+            }
+            VideoBakeYield::MasterMain => {
+                self.vision_tower_loaded = false;
+                self.louis_resident_vram_mb = 0.0;
+                self.louis_disk_queue_only = true;
+                if is_8gb {
+                    RX6600_MASTER_YIELD_FREE_MIB
+                } else {
+                    20_480
+                }
+            }
+        }
+    }
+
+    /// Suppresses 45s speculative warmup during `StagePinnedLock` or active `VideoBakeYield`.
+    pub fn allow_speculative_warmup(&self) -> bool {
+        !matches!(self.gpu_lease, GpuLeaseState::StagePinnedLock { .. })
+            && self.video_bake_yield == VideoBakeYield::None
     }
 
     pub fn nms_target(&self) -> NmsExecutionTarget {
@@ -601,5 +688,32 @@ mod tests {
         assert_eq!(coord.sidecar.phase, SidecarLeasePhase::PrivacyZeroized);
         assert!(buf2d.iter().all(|&b| b == 0) && buf3d.iter().all(|&b| b == 0));
         assert!(latent.0.iter().all(|f| f.iter().all(|&b| b == 0)));
+    }
+
+    #[test]
+    fn rx6600_video_bake_yield_two_stage_and_speculative_suppression() {
+        let mut coord = CrossAppCoordinator::default();
+        coord.enter_coexist_sim();
+        assert!(coord.allow_speculative_warmup());
+
+        let free_sub = coord.set_video_bake_yield(VideoBakeYield::PreviewSub);
+        assert_eq!(free_sub, RX6600_PREVIEW_YIELD_FREE_MIB);
+        assert!(!coord.vision_tower_loaded);
+        assert!((coord.louis_resident_vram_mb - LOUIS_BASE2B_MB).abs() < 1e-4);
+        assert!(!coord.allow_speculative_warmup());
+
+        let free_main = coord.set_video_bake_yield(VideoBakeYield::MasterMain);
+        assert_eq!(free_main, RX6600_MASTER_YIELD_FREE_MIB);
+        assert_eq!(coord.louis_resident_vram_mb, 0.0);
+        assert!(coord.louis_disk_queue_only);
+
+        coord.set_video_bake_yield(VideoBakeYield::None);
+        assert!(coord.vision_tower_loaded);
+        assert!(!coord.louis_disk_queue_only);
+        assert!(coord.allow_speculative_warmup());
+
+        coord.acquire_stage_pinned_lock();
+        assert_eq!(coord.set_video_bake_yield(VideoBakeYield::MasterMain), 0);
+        assert!(!coord.allow_speculative_warmup());
     }
 }
