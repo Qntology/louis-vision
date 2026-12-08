@@ -5,8 +5,8 @@ pub mod residency_router;
 pub mod vault;
 
 pub use cross_app_coord::{
-    CrossAppCoordinator, CrossAppPrivacySync, GpuLeaseState, MobileSkinKind, DESKTOP_ANCHOR_LOCK,
-    STAGE_PINNED_LOUIS_CAP_MB,
+    CrossAppCoordinator, CrossAppPrivacySync, GpuLeaseState, MobileSkinKind, SidecarLeasePhase,
+    SidecarVramReport, DESKTOP_ANCHOR_LOCK, STAGE_PINNED_LOUIS_CAP_MB,
 };
 
 pub use residency_router::{

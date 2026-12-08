@@ -377,6 +377,12 @@ pub fn tools() -> Value {
         json!({"name": "stage_show_compile", "description": "twin_seed 기반 결정론적 쇼 컴파일(타임코드·패치·PhraseRecipe·U64 인터록)을 수행합니다.", "inputSchema": {"type": "object", "properties": {"scenario": {"type": "string"}, "twin_seed": {"type": "integer"}}}}),
         json!({"name": "avatar_cad_compile", "description": "SolidCraft v0.57 헤드리스 구조화 스크립트와 lv-avatar CanonicalAvatarIr·URDF·head 로컬 모프 접합을 컴파일합니다.", "inputSchema": {"type": "object", "properties": {"actor_id": {"type": "string"}, "articulated": {"type": "boolean"}, "graft_zena_face": {"type": "boolean"}}}}),
         json!({"name": "avatar_snapshot_audit", "description": "lv-avatar Y=0 접지, 스킨 웨이트 NaN/유한성, 한글 비젬 립싱크 및 시선 추적을 결정론적으로 감사합니다.", "inputSchema": {"type": "object", "properties": {"actor_id": {"type": "string"}, "speech_text": {"type": "string"}}}}),
+        json!({"name": "video_sidecar_audit", "description": "2-Tier XR 비디오 사이드카(:8789)의 YuNet(MIT) 전처리기, antelopev2 제거 및 .safetensors 상업 무결성 검역을 수행합니다.", "inputSchema": {"type": "object", "properties": {"check_safetensors": {"type": "boolean"}, "purge_antelopev2": {"type": "boolean"}, "files": {"type": "array", "items": {"type": "string"}}}}}),
+        json!({"name": "peer_evict_sidecar_zero", "description": "XR Stage Live 진입 전 사이드카 GPU VRAM을 0.0 MB로 언로드하고 DiskQueueOnly + StagePinnedLock(<=32.0 MB) 리스로 전환합니다.", "inputSchema": {"type": "object", "properties": {"abort_policy": {"type": "string"}, "target_lease": {"type": "string"}}}}),
+        json!({"name": "stage_vace_preview_sub", "description": "0-GPU 사전 차단, VACE 4k+1(81f stride 76) 청킹 및 Stand-In(0.50)/VACE(0.80) 감쇠로 Tier-Sub 4-Step 프리뷰를 실행합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "slice_unit_s": {"type": "integer"}, "fps": {"type": "integer"}, "prompt": {"type": "string"}, "vace_scale": {"type": "number"}, "stand_in_scale": {"type": "number"}, "seeds": {"type": "array", "items": {"type": "integer"}}}}}),
+        json!({"name": "stage_rgbad_bake_main", "description": "알파 게이트 2D JFA(16/32/64/128px)로 5채널 RGBAD 슬라이스를 SHA-256 핀 베이크하고 motion_iou 및 Rule 6 스냅핑을 감사합니 다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "selected_seed": {"type": "integer"}, "jfa_radius_px": {"type": "integer"}, "haring_rule6_snap": {"type": "boolean"}}}}),
+        json!({"name": "stage_obb_layer_update", "description": "VenueHazardObb(2단계 잠금), VirtualInteractionObb(L1 면제), GhostProxy(15-25mm 오버랩·커널 7규칙) 3계층 공간 볼륨을 커밋합니다.", "inputSchema": {"type": "object", "properties": {"layer": {"type": "string"}, "overlap_mm": {"type": "number"}, "req_depth_ack": {"type": "integer"}, "shrink_or_delete": {"type": "boolean"}}}}),
+        json!({"name": "stage_blackout_albedo_audit", "description": "L2Blackout 시뮬레이션(dimmer=0) 하에서 무음영 알베도 x IPCB 곱셈의 비영 픽셀 0개 및 U64 파이로 격리를 검증합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "simulate_l2_blackout": {"type": "boolean"}}}}),
     ]);
     Value::Array(base)
 }
@@ -1355,6 +1361,155 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 })))
             }
         }
+        "video_sidecar_audit" => {
+            let check_st = args
+                .get("check_safetensors")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let purge = args
+                .get("purge_antelopev2")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let files: Vec<String> = args
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Ok(crate::xr_video_gen::audit_sidecar_checkpoints(
+                &files, purge, check_st,
+            )))
+        }
+        "peer_evict_sidecar_zero" => {
+            let policy = args
+                .get("abort_policy")
+                .and_then(Value::as_str)
+                .unwrap_or("checkpoint_chunk");
+            let lease = args
+                .get("target_lease")
+                .and_then(Value::as_str)
+                .unwrap_or("stage_pinned_lock");
+            Some(Ok(crate::xr_video_gen::evict_sidecar_for_stage_pinned_lock(
+                policy, lease,
+            )))
+        }
+        "stage_vace_preview_sub" => {
+            let slice_idx = args.get("slice_idx").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let slice_unit_s = args.get("slice_unit_s").and_then(Value::as_u64).unwrap_or(10) as u32;
+            let fps = args.get("fps").and_then(Value::as_u64).unwrap_or(24) as u32;
+            let prompt = args
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("haring pop dancer groove wave");
+            let lease = args
+                .get("lease")
+                .and_then(Value::as_str)
+                .unwrap_or("coexist_sim");
+            let quarantine_clean = args
+                .get("quarantine_clean")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let overlaps_hazard = args
+                .get("overlaps_venue_hazard")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let stand_in_on = args
+                .get("stand_in_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vace_on = args
+                .get("vace_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let (vace_scale, stand_in_scale) = crate::xr_video_gen::resolve_stand_in_vace_scales(
+                stand_in_on,
+                vace_on,
+                args.get("vace_scale").and_then(Value::as_f64).map(|v| v as f32),
+                args.get("stand_in_scale").and_then(Value::as_f64).map(|v| v as f32),
+            );
+            let seeds: Vec<u64> = args
+                .get("seeds")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                .filter(|v: &Vec<u64>| !v.is_empty())
+                .unwrap_or_else(|| vec![101, 202, 303]);
+            let plan = crate::xr_video_gen::plan_vace_chunks(slice_unit_s, fps);
+            let preflight = crate::xr_video_gen::preflight_video_prompt(
+                prompt,
+                lease,
+                quarantine_clean,
+                overlaps_hazard,
+            );
+            let preview_uris: Vec<String> = seeds
+                .iter()
+                .map(|s| format!("memory://vace_sub_832x480/slice_{slice_idx}/seed_{s}_4step.mp4"))
+                .collect();
+            Some(Ok(json!({
+                "ok": true,
+                "slice_idx": slice_idx,
+                "width": 832,
+                "height": 480,
+                "sub_engine": "Wan2.1-VACE-1.3B-4Step+LightVAE",
+                "vace_scale": (vace_scale * 100.0).round() / 100.0,
+                "stand_in_scale": (stand_in_scale * 100.0).round() / 100.0,
+                "plan": plan,
+                "preflight": preflight,
+                "preview_uris": preview_uris,
+            })))
+        }
+        "stage_rgbad_bake_main" => {
+            let slice_idx = args.get("slice_idx").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let selected_seed = args.get("selected_seed").and_then(Value::as_u64).unwrap_or(101);
+            let jfa_radius_px = args.get("jfa_radius_px").and_then(Value::as_u64).unwrap_or(32) as u32;
+            let snap = args
+                .get("haring_rule6_snap")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some(Ok(crate::xr_video_gen::execute_rgbad_main_bake(
+                slice_idx,
+                selected_seed,
+                jfa_radius_px,
+                snap,
+            )))
+        }
+        "stage_obb_layer_update" => {
+            let layer = args
+                .get("layer")
+                .and_then(Value::as_str)
+                .unwrap_or("virtual_interaction");
+            let overlap_mm = args
+                .get("overlap_mm")
+                .and_then(Value::as_f64)
+                .unwrap_or(20.0) as f32;
+            let req_depth_ack = args
+                .get("req_depth_ack")
+                .and_then(Value::as_u64)
+                .unwrap_or(2) as u32;
+            let shrink = args
+                .get("shrink_or_delete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(crate::xr_video_gen::execute_obb_layer_update(
+                layer,
+                overlap_mm,
+                req_depth_ack,
+                shrink,
+            ))
+        }
+        "stage_blackout_albedo_audit" => {
+            let slice_idx = args.get("slice_idx").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let simulate = args
+                .get("simulate_l2_blackout")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some(Ok(crate::xr_video_gen::execute_blackout_albedo_audit(
+                slice_idx, simulate,
+            )))
+        }
         _ => None,
     }
 }
@@ -1610,5 +1765,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(abort["within_frame_budget"], true);
+
+        for new_tool in [
+            "video_sidecar_audit",
+            "peer_evict_sidecar_zero",
+            "stage_vace_preview_sub",
+            "stage_rgbad_bake_main",
+            "stage_obb_layer_update",
+            "stage_blackout_albedo_audit",
+        ] {
+            assert!(arr.iter().any(|t| t["name"] == new_tool), "missing MCP tool {new_tool}");
+            let r = dispatch_stage_synth_tool(new_tool, &json!({})).unwrap().unwrap();
+            assert_eq!(r["ok"], true, "tool {new_tool} empty roundtrip failed: {r}");
+        }
     }
 }

@@ -14,11 +14,17 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 78] = [
+pub const COMMANDS: [&str; 84] = [
     "act_status",
     "sensory_mode_set",
     "stage_dmx_state",
     "stage_scenario_switch",
+    "video_sidecar_audit",
+    "peer_evict_sidecar_zero",
+    "stage_vace_preview_sub",
+    "stage_rgbad_bake_main",
+    "stage_obb_layer_update",
+    "stage_blackout_albedo_audit",
     "units_list",
     "unit_frame",
     "unit_apply",
@@ -2194,6 +2200,12 @@ mod tests {
             "stage_dmx_state",
             "stage_scenario_switch",
             "sensory_mode_set",
+            "video_sidecar_audit",
+            "peer_evict_sidecar_zero",
+            "stage_vace_preview_sub",
+            "stage_rgbad_bake_main",
+            "stage_obb_layer_update",
+            "stage_blackout_albedo_audit",
         ];
         let serve_rs = include_str!("../examples/serve.rs");
         let api_js = include_str!("../../../ui/js/api.js");

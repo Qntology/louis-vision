@@ -10,7 +10,7 @@ let rafId = null;
 let lastTs = 0;
 let playheadS = 0;
 let totalS = 20;
-let exportMode = 'rgb';
+let exportMode = 'rgb_ipcb';
 
 function syncBar() {
   const bar = $('master-theater-bar');
@@ -92,8 +92,9 @@ export function initMasterPlayer() {
     syncBar();
   });
   $('theater-export-mode')?.addEventListener('change', (e) => {
-    exportMode = e.target.value || 'rgb';
+    exportMode = e.target.value || 'rgb_ipcb';
     syncBar();
+    bus.emit('theater-export-mode', { mode: exportMode });
   });
 
   bus.on('deck-playhead', (d) => {

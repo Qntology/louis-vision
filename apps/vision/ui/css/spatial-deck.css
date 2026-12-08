@@ -6,7 +6,7 @@
   left: 50%;
   bottom: 92px;
   transform: translateX(-50%);
-  z-index: 14;
+  z-index: 30;
   width: min(720px, calc(100% - 32px));
   max-height: min(48vh, 430px);
   display: flex;
@@ -403,6 +403,31 @@ body.wireless-cam-lock .wireless-cam-unlock-bar {
   pointer-events: auto;
 }
 
+.deck-budget-pill {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--lv-xr-jfa-fg);
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: rgba(19, 22, 30, 0.85);
+}
+.deck-vace-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(15, 18, 24, 0.88);
+  border: 1px solid var(--border-light);
+  font-size: 0.64rem;
+  color: var(--lv-xr-muted-fg);
+}
+.deck-vace-bar .xr-metric {
+  font-family: var(--font-mono);
+  color: var(--lv-xr-jfa-fg);
+}
 /* ── Desktop wide (>= 1600px) & Standard (1280x720) ── */
 @media (min-width: 1600px) {
   .dmx-console-dock {

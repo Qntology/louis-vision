@@ -1175,3 +1175,128 @@ fn stage_hw_06_blinder_psn_fusion_and_xr_spill_seam() {
     let _unused = (Intrinsics { width: 16, height: 16, fov_deg: 60.0, pitch_deg: 0.0, roll_deg: 0.0 },
                    Pose { x: 0.0, z: 0.0, yaw: 0.0, eye_m: 1.5 });
 }
+
+#[test]
+fn gate_xr_video_gen_ui29_to_ui34_all_hard_gates() {
+    use lv_avatar::solidcraft_spec::{clamp_ghost_proxy_overlap_mm, ghost_proxy_script, validate_solidcraft_7rules};
+    use lv_avatar::urdf_bridge::ir_from_mesh;
+    use lv_router::cross_app_coord::{CrossAppCoordinator, SidecarLeasePhase};
+    use lv_sds::avatar_schema::{AvatarTrack, ExpressionTier};
+    use lv_spatial::frame::{DepthKind, DepthMap};
+    use lv_spatial::zkey::{bake_rgbad_with_jfa, DecomposedZBg, SandboxBackground, ZKeyLayer3};
+    use sandbox_runtime::xr_video_gen::{
+        audit_sidecar_checkpoints, evict_sidecar_for_stage_pinned_lock, execute_blackout_albedo_audit,
+        execute_obb_layer_update, execute_rgbad_main_bake, plan_vace_chunks, preflight_video_prompt,
+    };
+    use vision_sandbox::dmx_engine::preset::{wcag_contrast_ratio, CONSOLE_BG_RGB, GLASS_SURFACE_RGB, XR_VIDEO_UI_TOKENS_10};
+    use vision_sandbox::dmx_engine::{DmxChannelState, DmxLayer, DmxMergedOutput};
+    use vision_sandbox::interlock::{
+        evaluate_virtual_interactions, CueTriggerSource, InterlockDecision, InterlockInputs,
+        SandboxHazardObb, SandboxInterlock, VirtualInteractionObb,
+    };
+    use vision_sandbox::stage_render::{
+        audit_blackout_albedo_zero_glow, composite_rgbad_albedo_with_ipcb, DmxRenderLightHook,
+    };
+
+    // UI-29: GATE_COMMERCIAL_OR_PICKLE_CONTAMINATION + 10 WCAG AAA tokens on #0F1218 & #13161E
+    for (name, rgb) in XR_VIDEO_UI_TOKENS_10 {
+        let cr0 = wcag_contrast_ratio(rgb, CONSOLE_BG_RGB);
+        let cr1 = wcag_contrast_ratio(rgb, GLASS_SURFACE_RGB);
+        assert!(cr0 >= 7.96 && cr1 >= 7.96, "{name}: {cr0:.2}/{cr1:.2} < 7.96");
+    }
+    let dirty = audit_sidecar_checkpoints(
+        &["checkpoints/antelopev2/glintr100.onnx".into(), "Stand-In_wan2.2.ckpt".into()],
+        false,
+        true,
+    );
+    assert_eq!(dirty["license_clean"], false);
+    let clean = audit_sidecar_checkpoints(&[], true, true);
+    assert_eq!(clean["license_clean"], true);
+    assert_eq!(clean["face_detector"], "yunet_mit");
+
+    // UI-30: GATE_STAGE_LEASE_VRAM_RESIDUAL + BroadcastPrivacyEpoch zeroization
+    let mut coord = CrossAppCoordinator::default();
+    coord.enter_coexist_sim();
+    assert!(coord.complete_stage_pinned_lock_with_sidecar(1.0, 0.0, 15.82).is_err());
+    assert!(coord.complete_stage_pinned_lock_with_sidecar(0.0, 0.0, 15.82).is_ok());
+    assert_eq!(coord.sidecar.phase, SidecarLeasePhase::StagePinnedLock);
+    let ev = evict_sidecar_for_stage_pinned_lock("checkpoint_chunk", "stage_pinned_lock");
+    assert_eq!(ev["sidecar_vram_mb"], 0.0);
+
+    // UI-31: GATE_VIRTUAL_OBB_FALSE_HALT + SolidCraft 7-rule Ghost Proxy (15-25 mm)
+    let hmesh = lv_avatar::forge::build_haring_avatar_mesh(&lv_avatar::forge::HaringAvatarConfig::default());
+    let ir = ir_from_mesh("haring_v2_test", &hmesh, AvatarTrack::HaringStage, ExpressionTier::UvDecal);
+    assert!(ir.venue_hazard_obbs.is_empty());
+    assert_eq!(ir.virtual_interaction_obbs.len(), 1);
+    assert!(ir.virtual_interaction_obbs[0].exempt_from_l1_halt);
+
+    let mut il = SandboxInterlock::new_memory(
+        vec![SandboxHazardObb { name: "OBB-Lift".into(), min_xyz: [-1.0, 0.0, 4.0], max_xyz: [1.0, 2.0, 5.0] }],
+        16,
+    );
+    let vzone = vec![VirtualInteractionObb {
+        name: "virt_actor".into(),
+        role: "grasp_ik".into(),
+        min_xyz: [-0.4, 0.0, 1.0],
+        max_xyz: [0.4, 1.8, 2.0],
+    }];
+    let inp = InterlockInputs {
+        active_view_valid_ratios: vec![0.95, 0.96],
+        metric_points_m: vec![[0.0, 1.0, 1.5]],
+        fusion_residual_m: Some(0.008),
+        residual_history_m: vec![0.008; 10],
+        residual_sds_sd_m: Some(0.002),
+        glare_hole_ratio: 0.0,
+    };
+    assert_eq!(evaluate_virtual_interactions(&vzone, &inp.metric_points_m).len(), 1);
+    assert!(matches!(il.dispatch_cue(CueTriggerSource::AutoTimecode, "dance", &inp).unwrap().decision, InterlockDecision::Clear { .. }));
+
+    assert_eq!(clamp_ghost_proxy_overlap_mm(99.0), 25.0);
+    let sc = ghost_proxy_script(20.0, 0.25, "p.glb", "p.urdf");
+    validate_solidcraft_7rules(&sc).expect("7-rule ghost proxy");
+    assert!(execute_obb_layer_update("venue_hazard", 20.0, 1, true).is_err());
+
+    // UI-32: GATE_VACE_FRAME_OR_PROMPT_LEAK
+    let plan = plan_vace_chunks(30, 24);
+    assert!(plan.chunks.iter().all(|c| c.num_frames % 4 == 1));
+    let pf = preflight_video_prompt("neon glow rim light dancer", "coexist_sim", true, false);
+    assert_eq!(pf.gpu_calls, 0);
+    assert!(!pf.allow_gpu_wake);
+
+    // UI-33: GATE_BLACKOUT_ALBEDO_GLOW
+    let bo = execute_blackout_albedo_audit(0, true);
+    assert_eq!(bo["nonzero_rgb_pixels"], 0);
+    let rgbad = lv_spatial::RgbadFrame {
+        width: 8,
+        height: 8,
+        rgba: [255u8, 180, 0, 255].repeat(64),
+        depth_m: vec![3.0; 64],
+        jfa_extrapolated: vec![false; 64],
+    };
+    let dark_hook = DmxRenderLightHook::from_ipcb(&DmxMergedOutput {
+        fixture_id: "w1".into(),
+        universe: 1,
+        winning_layer: DmxLayer::L2Blackout,
+        state: DmxChannelState::default(),
+        non_dimmable_enforced: false,
+        laser_bam_clamped: false,
+    });
+    let comp = composite_rgbad_albedo_with_ipcb(&rgbad, &dark_hook);
+    assert_eq!(audit_blackout_albedo_zero_glow(&comp), 0);
+
+    // UI-34: GATE_RGBAD_JFA_SILHOUETTE_CLIP + 3-Layer Z-Key + Rule 6 Snap
+    let bake = execute_rgbad_main_bake(0, 101, 64, true);
+    assert_eq!(bake["orphaned_rgba_remaining"], 0);
+    assert_eq!(bake["phantom_proxy_remaining"], 0);
+    assert!(bake["rule6_purity_ratio"].as_f64().unwrap() >= 0.995);
+    assert_eq!(bake["rule6_outline_gap_px"], 0);
+    let mut z_proxy = vec![f32::INFINITY; 64];
+    for i in 18..44 { z_proxy[i] = 3.0; }
+    let jfa = bake_rgbad_with_jfa(&[255u8, 196, 0, 255].repeat(64), &z_proxy, 8, 8, 8, 32).unwrap();
+    assert_eq!(jfa.orphaned_rgba_count(8), 0);
+    let dz = DecomposedZBg::from_shell(SandboxBackground {
+        width: 8, height: 8, z_bg: vec![6.0; 64], sigma_bg: vec![0.02; 64], rgb_bg: None, frame_count: 30,
+    });
+    let live = DepthMap { width: 8, height: 8, kind: DepthKind::Metric, data: vec![6.0; 64] };
+    assert!(dz.classify_3layer(&live, &jfa, 0.1, 3.0, 8).unwrap().contains(&ZKeyLayer3::MidVirtualChar));
+}

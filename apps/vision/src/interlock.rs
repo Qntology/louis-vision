@@ -19,6 +19,7 @@ use crate::live_loop::MAX_FUSION_RESIDUAL_M;
 pub const MIN_STEREO_VALID_RATIO: f32 = 0.85;
 pub const INTERLOCK_HALT_OSC: &str = "/louis/interlock/halt";
 
+/// Physical venue safety bounding box (`L1SafetyPark` halt on intrusion).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SandboxHazardObb {
     pub name: String,
@@ -38,6 +39,38 @@ impl SandboxHazardObb {
             && p[2] >= self.min_xyz[2]
             && p[2] <= self.max_xyz[2]
     }
+}
+
+/// Virtual character interaction zone (actor occlusion mask, grasp IK, VACE ROI).
+/// Isolated from `SandboxHazardObb` so live actor entry NEVER trips `L1SafetyPark`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VirtualInteractionObb {
+    pub name: String,
+    pub role: String,
+    pub min_xyz: [f32; 3],
+    pub max_xyz: [f32; 3],
+}
+
+impl VirtualInteractionObb {
+    pub fn contains(&self, p: [f32; 3]) -> bool {
+        p[0].is_finite()
+            && p[1].is_finite()
+            && p[2].is_finite()
+            && p[0] >= self.min_xyz[0]
+            && p[0] <= self.max_xyz[0]
+            && p[1] >= self.min_xyz[1]
+            && p[1] <= self.max_xyz[1]
+            && p[2] >= self.min_xyz[2]
+            && p[2] <= self.max_xyz[2]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualInteractionContact {
+    pub zone_name: String,
+    pub role: String,
+    pub point_count: usize,
+    pub state_label: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,4 +542,53 @@ mod tests {
         assert!(!d_halt.allowed);
         assert!(matches!(d_halt.decision, InterlockDecision::Halt { .. }));
     }
+
+    #[test]
+    fn virtual_interaction_obb_never_triggers_l1_safety_park_halt() {
+        let hazards = vec![SandboxHazardObb {
+            name: "OBB-Lift-C".to_string(),
+            min_xyz: [-1.0, 0.0, 4.0],
+            max_xyz: [1.0, 2.0, 5.0],
+        }];
+        let virtual_zones = vec![VirtualInteractionObb {
+            name: "virtual_dancer_grasp".to_string(),
+            role: "grasp_ik".to_string(),
+            min_xyz: [-0.4, 0.0, 1.2],
+            max_xyz: [0.4, 1.8, 2.0],
+        }];
+        let mut il = SandboxInterlock::new_memory(hazards, 16);
+        let mut inp = steady_inputs();
+        // Live actor enters VirtualInteractionObb at [0.0, 1.0, 1.5]
+        inp.metric_points_m = vec![[0.0, 1.0, 1.5]];
+        let contacts = evaluate_virtual_interactions(&virtual_zones, &inp.metric_points_m);
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].state_label, "ACTOR_IN_VIRTUAL_OBB");
+        assert!(
+            matches!(il.evaluate(&inp), InterlockDecision::Clear { .. }),
+            "virtual character entry must not halt L1SafetyPark"
+        );
+    }
+}
+
+/// Evaluates non-halting live-actor contacts inside `VirtualInteractionObb` zones.
+pub fn evaluate_virtual_interactions(
+    zones: &[VirtualInteractionObb],
+    points_m: &[[f32; 3]],
+) -> Vec<VirtualInteractionContact> {
+    zones
+        .iter()
+        .filter_map(|z| {
+            let count = points_m.iter().filter(|&&p| z.contains(p)).count();
+            if count > 0 {
+                Some(VirtualInteractionContact {
+                    zone_name: z.name.clone(),
+                    role: z.role.clone(),
+                    point_count: count,
+                    state_label: "ACTOR_IN_VIRTUAL_OBB".to_string(),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }

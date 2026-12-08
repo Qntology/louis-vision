@@ -33,7 +33,7 @@ pub use puppet::{
 };
 pub use urdf_bridge::{
     export_canonical_ir_urdf_xml, ir_from_mesh, CanonicalAvatarIr, HazardObbSpec, SocketFrameSpec,
-    UrdfJointSpec, UrdfLinkSpec,
+    UrdfJointSpec, UrdfLinkSpec, VenueHazardObbSpec, VirtualInteractionObbSpec, VirtualObbRole,
 };
 pub use vrm::{VrmExpression, VrmInfo, VrmVersion};
 
@@ -70,13 +70,28 @@ mod integration_tests {
         let sk = haring.skeleton.as_ref().expect("22-bone VRM 1.0 skeleton");
         assert_eq!(sk.nodes.len(), forge::haring::HARING_V2_BONE_COUNT);
         assert_eq!(sk.joints.len(), forge::haring::HARING_V2_BONE_COUNT);
-        let ir = ir_from_mesh(
+        let mut ir = ir_from_mesh(
             "haring_v2",
             &haring,
             AvatarTrack::HaringStage,
             ExpressionTier::UvDecal,
         );
         assert!(ir.grounded_y_m.abs() < 1e-4);
+        assert!(
+            ir.hazard_obbs.is_empty() && ir.venue_hazard_obbs.is_empty(),
+            "virtual avatar must not auto-register physical L1 hazard OBBs"
+        );
+        assert_eq!(ir.virtual_interaction_obbs.len(), 1);
+        assert!(ir.virtual_interaction_obbs[0].exempt_from_l1_halt);
+        ir.push_venue_hazard_obb(HazardObbSpec {
+            name: "OBB-Lift-C".into(),
+            link_name: "stage_lift".into(),
+            center_m: [0.0, 0.5, -1.2],
+            half_extents_m: [0.6, 0.5, 0.6],
+            axis_euler_rad: [0.0, 0.0, 0.0],
+        });
+        assert_eq!(ir.venue_hazard_obbs.len(), 1);
+        assert_eq!(ir.hazard_obbs.len(), 1);
 
         let kit = chibi::ChibiKit::builtin();
         let atlas = kit.compose_uv_decal_atlas_4x4();

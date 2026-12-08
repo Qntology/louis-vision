@@ -42,6 +42,7 @@ import { initSpatialDeck } from './spatial-deck.js';
 import { initMasterPlayer } from './master-player.js';
 import { initShowClock } from './show-clock.js';
 import { initDmxConsole } from './dmx-console.js';
+import { initXrVideoGen } from './xr-video-gen.js';
 
 const recentErrors = new Map();
 
@@ -113,6 +114,7 @@ async function main() {
   initSpatialDeck();
   initMasterPlayer();
   initDmxConsole();
+  initXrVideoGen();
   // 필수 모델(SigLIP2 · Granite TTM · TIPSv2)이 장치에 올라가기 전에는 월드를 만들지 않는다.
   await initModels().catch(() => {});
   await modelsReady();

@@ -68,6 +68,7 @@ pub fn run() {
             router_peer::peer_state,
             router_peer::peer_request_stage_live,
             router_peer::peer_apply_privacy_epoch,
+            router_peer::peer_evict_sidecar_zero,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Vision Sandbox logistics robot simulator")

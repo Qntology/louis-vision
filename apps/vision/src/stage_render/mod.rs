@@ -3,7 +3,10 @@
 pub mod cycles_step;
 pub mod ring_buffer;
 
-pub use cycles_step::{CyclesBakeJob, CyclesBakeReport, FrameStepCycles};
+pub use cycles_step::{
+    audit_blackout_albedo_zero_glow, composite_rgbad_albedo_with_ipcb, CyclesBakeJob,
+    CyclesBakeReport, DmxRenderLightHook, FrameStepCycles,
+};
 pub use ring_buffer::{CamFrameEntry, MultiCamRingBuffer};
 
 pub struct StageRenderCoordinator {
@@ -80,5 +83,48 @@ mod tests {
         let (rep_aborted, _) = coord.cycles.bake_adopted_cam(&job);
         assert!(rep_aborted.aborted);
         assert_eq!(rep_aborted.tiles_completed, 0);
+    }
+
+    #[test]
+    fn ipcb_rgbad_composite_guarantees_zero_glow_pixels_under_l2_blackout() {
+        use crate::dmx_engine::{DmxChannelState, DmxLayer, DmxMergedOutput};
+        let n = 16 * 16;
+        let mut rgba = vec![0u8; n * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[240, 210, 60, 255]);
+        }
+        let rgbad = lv_spatial::RgbadFrame {
+            width: 16,
+            height: 16,
+            rgba,
+            depth_m: vec![3.0; n],
+            jfa_extrapolated: vec![false; n],
+        };
+        let cue = DmxMergedOutput {
+            fixture_id: "wash-1".into(),
+            universe: 1,
+            winning_layer: DmxLayer::L6CueSlice,
+            state: DmxChannelState {
+                dimmer_16bit: 65_535,
+                color_rgb: [255, 255, 255],
+                ..Default::default()
+            },
+            non_dimmable_enforced: false,
+            laser_bam_clamped: false,
+        };
+        let lit = composite_rgbad_albedo_with_ipcb(&rgbad, &DmxRenderLightHook::from_ipcb(&cue));
+        assert!(audit_blackout_albedo_zero_glow(&lit) > 0);
+
+        let blackout = DmxMergedOutput {
+            winning_layer: DmxLayer::L2Blackout,
+            state: DmxChannelState {
+                dimmer_16bit: 0,
+                color_rgb: [0, 0, 0],
+                ..Default::default()
+            },
+            ..cue
+        };
+        let dark = composite_rgbad_albedo_with_ipcb(&rgbad, &DmxRenderLightHook::from_ipcb(&blackout));
+        assert_eq!(audit_blackout_albedo_zero_glow(&dark), 0);
     }
 }
