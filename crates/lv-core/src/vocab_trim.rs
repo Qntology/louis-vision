@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub use premium_discount_quant::trim::{
     kind_of, kinds as token_kinds, select_compact_track_m, select_from, tok_fingerprint, Kind,
-    Langs, TrimRule, ALIGN, CJK_COMMON,
+    Langs, NetGainGate, TrimRule, ALIGN, CJK_COMMON,
 };
 
 use crate::device::RuntimeBackendKind;
@@ -101,6 +101,9 @@ pub fn canonical_policy_key(raw: &str) -> std::result::Result<ModelPolicyVerdict
             canonical: stem,
             reason: "Forbidden: replaced zero-dependency by EmbedAxisScorer + Gemma4",
         });
+    }
+    if norm == "qwen4-exp" || norm.starts_with("qwen4-exp-") || norm.starts_with("qwen4_exp") {
+        return Ok(ModelPolicyVerdict::Permitted { canonical: stem });
     }
     Ok(ModelPolicyVerdict::Permitted { canonical: stem })
 }
@@ -217,9 +220,10 @@ impl DocLangScope {
                     if present != Langs::present("") {
                         // D-10: Character-count dominant script classification (prevents a single
                         // stray Hangul char in a Japanese/Chinese crop from misclassifying as "ko").
-                        let (mut n_hangul, mut n_kana, mut n_cjk, mut n_arabic, mut n_latin, mut n_other) =
-                            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+                        let (mut n_hangul, mut n_kana, mut n_cjk, mut n_arabic, mut n_latin, mut n_ext_latin, mut n_other) =
+                            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
                         for ch in crop_text.chars() {
+                            let u = ch as u32;
                             if ('\u{AC00}'..='\u{D7A3}').contains(&ch) || ('\u{1100}'..='\u{11FF}').contains(&ch) || ('\u{3130}'..='\u{318F}').contains(&ch) {
                                 n_hangul += 1;
                             } else if ('\u{3040}'..='\u{30FF}').contains(&ch) {
@@ -228,33 +232,43 @@ impl DocLangScope {
                                 n_cjk += 1;
                             } else if ('\u{0600}'..='\u{06FF}').contains(&ch) {
                                 n_arabic += 1;
+                            } else if (0x00C0..=0x024F).contains(&u)
+                                || (0x1E00..=0x1EFF).contains(&u)
+                                || (0x0300..=0x036F).contains(&u)
+                            {
+                                n_ext_latin += 1;
                             } else if ch.is_ascii_alphabetic() {
                                 n_latin += 1;
                             } else if ch.is_alphabetic() {
                                 n_other += 1;
                             }
                         }
+                        let total_latin = n_latin + n_ext_latin;
                         let ja_score = if n_kana > 0 { n_kana + n_cjk } else { 0 };
-                        let resolved = if n_hangul > 0 && n_hangul >= ja_score && n_hangul >= n_cjk && n_hangul >= n_arabic && n_hangul >= n_latin {
+                        let resolved = if n_hangul > 0 && n_hangul >= ja_score && n_hangul >= n_cjk && n_hangul >= n_arabic && n_hangul >= total_latin {
                             "ko"
-                        } else if ja_score > 0 && ja_score >= n_hangul && ja_score >= n_arabic && ja_score >= n_latin {
+                        } else if ja_score > 0 && ja_score >= n_hangul && ja_score >= n_arabic && ja_score >= total_latin {
                             "ja"
-                        } else if n_arabic > 0 && n_arabic >= n_cjk && n_arabic >= n_latin {
+                        } else if n_arabic > 0 && n_arabic >= n_cjk && n_arabic >= total_latin {
                             "ar"
-                        } else if n_cjk > 0 && n_cjk >= n_latin {
+                        } else if n_cjk > 0 && n_cjk >= total_latin {
                             if crop_text.contains('體') || crop_text.contains('萬') || crop_text.contains('灣') {
                                 "zh-tw"
                             } else {
                                 "zh"
                             }
-                        } else if n_other > n_latin {
+                        } else if n_other > total_latin {
                             "other"
                         } else {
                             "en"
                         };
                         top.doc_lang = resolved.to_string();
                         top.ui_lang = resolved.to_string();
-                        top.langs = present.union(Langs::of_doc_lang(resolved));
+                        let mut merged = present.union(Langs::of_doc_lang(resolved));
+                        if n_ext_latin > 0 {
+                            merged.latin = true;
+                        }
+                        top.langs = merged;
                         top.pending = false;
                     }
                 } else {
@@ -267,6 +281,10 @@ impl DocLangScope {
     /// Returns `[doc_lang, ui_lang, resolved_scope_lang]` — guaranteed non-empty.
     pub fn labels(&self) -> [String; 3] {
         Self::current_labels()
+    }
+
+    pub fn langs(&self) -> Langs {
+        Self::current_langs()
     }
 
     pub fn current_labels() -> [String; 3] {
@@ -403,12 +421,45 @@ pub fn cached_or_insert_trim_plan(
     (false, built)
 }
 
+/// Filters caller-supplied domain seed phrases so pure English trim passes do not absorb
+/// non-ASCII domain vocabulary (`6,050`-entry domain corpus guard ported in domain-neutral form).
+pub fn filter_domain_corpus_for_langs<'a>(texts: &[&'a str], langs: Langs) -> Vec<&'a str> {
+    let any_non_ascii =
+        langs.hangul || langs.kana || langs.cjk || langs.hanja || langs.arabic || langs.latin || langs.other;
+    if !any_non_ascii {
+        return texts
+            .iter()
+            .copied()
+            .filter(|s| s.chars().all(|c| c.is_ascii()))
+            .collect();
+    }
+    texts
+        .iter()
+        .copied()
+        .filter(|s| {
+            let p = Langs::present(s);
+            (!p.hangul || langs.hangul)
+                && (!p.kana || langs.kana)
+                && (!p.hanja || langs.cjk || langs.hanja)
+                && (!p.arabic || langs.arabic)
+                && (!p.latin || langs.latin)
+                && (!p.other || langs.other)
+        })
+        .collect()
+}
+
 /// Computes active vocabulary target `K` per Qwen3.5 tier & language scope.
 pub fn tier_target_k(tier: QwenTier, langs: Langs) -> usize {
     match tier {
         QwenTier::Nano08B => NANO_CORE_K,
         QwenTier::Base2B => {
-            if langs.other && (langs.cjk || langs.kana) {
+            let non_ascii_scripts = usize::from(langs.hangul)
+                + usize::from(langs.kana)
+                + usize::from(langs.cjk || langs.hanja)
+                + usize::from(langs.arabic)
+                + usize::from(langs.latin)
+                + usize::from(langs.other);
+            if langs.other || non_ascii_scripts >= 2 {
                 BASE_MIXED_SLICE_K
             } else if langs.cjk || langs.kana {
                 BASE_CJK_SLICE_K
@@ -961,6 +1012,7 @@ mod tests {
         assert!(canonical_policy_key("google/embeddinggemma-2").is_ok());
         assert!(canonical_policy_key("google/siglip2-so400m").is_ok());
         assert!(canonical_policy_key("Qwen3.5-4B-lc-trim-all12-k65536-v1").is_ok());
+        assert!(canonical_policy_key("qwen4-exp-ple-v1").is_ok());
 
         assert!(matches!(canonical_policy_key("granite-4.0-h-350m"), Err(ModelPolicyError::Retired { .. })));
         assert!(matches!(canonical_policy_key("embeddinggemma-300m"), Err(ModelPolicyError::Forbidden { .. })));
@@ -1053,5 +1105,34 @@ mod tests {
         assert!(!is_non_mrl_384d_model("google/embeddinggemma-2"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixed_script_and_extended_latin_reserve_mixed_slice_and_english_guard() {
+        let ru = Langs::of_doc_lang("ru");
+        assert_eq!(tier_target_k(QwenTier::Base2B, ru), BASE_MIXED_SLICE_K);
+
+        let ko_ja = Langs::of_doc_lang("ko").union(Langs::of_doc_lang("ja"));
+        assert_eq!(tier_target_k(QwenTier::Base2B, ko_ja), BASE_MIXED_SLICE_K);
+
+        let ko_fr = Langs::of_doc_lang("ko").union(Langs::of_doc_lang("fr"));
+        assert_eq!(tier_target_k(QwenTier::Base2B, ko_fr), BASE_MIXED_SLICE_K);
+
+        for tag in ["vi", "id", "tr", "pl"] {
+            let l = Langs::of_doc_lang(tag);
+            assert!(l.latin && l.other, "{tag} must activate latin+other");
+            assert_eq!(tier_target_k(QwenTier::Base2B, l), BASE_MIXED_SLICE_K);
+        }
+
+        // Extended-Latin crop with mostly ASCII must still set langs.latin == true
+        let img = DocLangScope::image();
+        img.observe_read("Order invoice in Łódź total amount 1200 EUR");
+        assert!(img.langs().latin);
+        drop(img);
+
+        let corpus = ["order total", "청구 합계", "résumé"];
+        let en_only = Langs::of_doc_lang("en");
+        assert_eq!(filter_domain_corpus_for_langs(&corpus, en_only), vec!["order total"]);
+        assert_eq!(filter_domain_corpus_for_langs(&corpus, Langs::of_doc_lang("ko")), vec!["order total", "청구 합계"]);
     }
 }

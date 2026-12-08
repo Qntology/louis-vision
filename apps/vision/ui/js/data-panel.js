@@ -12,7 +12,7 @@ const TABLE_NAMES = {
   point_cloud: 'point_cloud',
   vision: 'vision (RGB·깊이·마스크)',
   tactile: 'tactile (촉각)',
-  embeddings: 'embeddings (SigLIP2)',
+  embeddings: 'embeddings (EmbeddingGemma-2 768d)',
 };
 
 export async function refreshDataset() {

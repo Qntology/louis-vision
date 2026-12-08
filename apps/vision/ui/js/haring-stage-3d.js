@@ -23,41 +23,53 @@ export const HARING_CYPHER_SLOTS = Object.freeze([
   { id: 'HARING-ORANGE-05', routine: 'orange_sweeping_lunge', rgb: HARING_SKETCHFAB_5_PALETTE[4], xz: [1.60, -0.08], yaw: -0.45, phaseOffset: Math.PI * 1.6 },
 ]);
 
-const BONE_PELVIS = 0;
+const BONE_HIPS = 0;
 const BONE_SPINE = 1;
 const BONE_CHEST = 2;
-const BONE_HEAD = 3;
-const BONE_UP_ARM_L = 4;
-const BONE_FORE_ARM_L = 5;
-const BONE_HAND_L = 6;
-const BONE_UP_ARM_R = 7;
-const BONE_FORE_ARM_R = 8;
-const BONE_HAND_R = 9;
-const BONE_THIGH_L = 10;
-const BONE_SHANK_L = 11;
-const BONE_FOOT_L = 12;
-const BONE_THIGH_R = 13;
-const BONE_SHANK_R = 14;
-const BONE_FOOT_R = 15;
-const BONE_COUNT = 16;
+const BONE_UPPER_CHEST = 3;
+const BONE_NECK = 4;
+const BONE_HEAD = 5;
+const BONE_SH_L = 6;
+const BONE_UP_ARM_L = 7;
+const BONE_FORE_ARM_L = 8;
+const BONE_HAND_L = 9;
+const BONE_SH_R = 10;
+const BONE_UP_ARM_R = 11;
+const BONE_FORE_ARM_R = 12;
+const BONE_HAND_R = 13;
+const BONE_THIGH_L = 14;
+const BONE_SHANK_L = 15;
+const BONE_FOOT_L = 16;
+const BONE_TOES_L = 17;
+const BONE_THIGH_R = 18;
+const BONE_SHANK_R = 19;
+const BONE_FOOT_R = 20;
+const BONE_TOES_R = 21;
+const BONE_COUNT = 22;
 
 const REST_BONES = [
-  [0.0, 0.825, 0.0],
-  [0.0, 0.960, 0.0],
-  [0.0, 1.180, 0.0],
-  [0.0, 1.385, 0.0],
-  [0.155, 1.305, 0.0],
-  [0.275, 1.155, 0.02],
-  [0.380, 0.960, 0.05],
-  [-0.155, 1.305, 0.0],
-  [-0.275, 1.155, 0.02],
-  [-0.380, 0.960, 0.05],
-  [0.100, 0.820, 0.0],
-  [0.112, 0.440, 0.02],
-  [0.120, 0.082, -0.005],
-  [-0.100, 0.820, 0.0],
-  [-0.112, 0.440, 0.02],
-  [-0.120, 0.082, -0.005],
+  [0.0, 0.580, 0.0],     // 0 Hips
+  [0.0, 0.685, 0.004],   // 1 Spine
+  [0.0, 0.800, 0.006],   // 2 Chest
+  [0.0, 0.910, 0.004],   // 3 UpperChest
+  [0.0, 1.005, 0.002],   // 4 Neck
+  [0.0, 1.065, 0.004],   // 5 Head
+  [0.088, 0.945, 0.0],   // 6 LeftShoulder
+  [0.165, 0.955, 0.0],   // 7 LeftUpperArm
+  [0.318, 0.955, 0.0],   // 8 LeftLowerArm
+  [0.478, 0.955, 0.0],   // 9 LeftHand
+  [-0.088, 0.945, 0.0],  // 10 RightShoulder
+  [-0.165, 0.955, 0.0],  // 11 RightUpperArm
+  [-0.318, 0.955, 0.0],  // 12 RightLowerArm
+  [-0.478, 0.955, 0.0],  // 13 RightHand
+  [0.112, 0.575, 0.0],   // 14 LeftUpperLeg
+  [0.114, 0.325, 0.006], // 15 LeftLowerLeg
+  [0.114, 0.076, -0.004],// 16 LeftFoot
+  [0.114, 0.046, 0.088], // 17 LeftToes
+  [-0.112, 0.575, 0.0],  // 18 RightUpperLeg
+  [-0.114, 0.325, 0.006],// 19 RightLowerLeg
+  [-0.114, 0.076, -0.004],// 20 RightFoot
+  [-0.114, 0.046, 0.088],// 21 RightToes
 ];
 
 const TAU = Math.PI * 2;
@@ -100,18 +112,61 @@ function catmullRomSample(ctrl, outLen) {
   return res;
 }
 
-function lerpRadii(ctrlR, outLen) {
-  const segs = ctrlR.length - 1;
+function hermite1D(ys, outLen) {
+  const n = ys.length;
+  if (n <= 1 || outLen <= 1) return new Array(Math.max(1, outLen)).fill(ys[0] || 0.05);
+  const segs = n - 1;
+  const d = new Array(segs);
+  for (let i = 0; i < segs; i++) d[i] = ys[i + 1] - ys[i];
+  const m = new Array(n).fill(0);
+  m[0] = d[0];
+  m[segs] = d[segs - 1];
+  for (let i = 1; i < segs; i++) {
+    if (d[i - 1] * d[i] > 0) m[i] = 2.0 / (1.0 / d[i - 1] + 1.0 / d[i]);
+  }
+  for (let i = 0; i < segs; i++) {
+    if (Math.abs(d[i]) < 1e-8) {
+      m[i] = 0; m[i + 1] = 0;
+    } else {
+      const a = m[i] / d[i];
+      const b = m[i + 1] / d[i];
+      const sq = a * a + b * b;
+      if (sq > 9.0) {
+        const tau = 3.0 / Math.sqrt(sq);
+        m[i] = tau * a * d[i];
+        m[i + 1] = tau * b * d[i];
+      }
+    }
+  }
   const res = [];
   for (let step = 0; step < outLen; step++) {
     const u = (step / (outLen - 1)) * segs;
     const idx = Math.min(segs - 1, Math.floor(u));
     const t = u - idx;
-    const [a0, b0] = ctrlR[idx];
-    const [a1, b1] = ctrlR[Math.min(segs, idx + 1)];
-    res.push([a0 + (a1 - a0) * t, b0 + (b1 - b0) * t]);
+    const t2 = t * t, t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
+    res.push(Math.max(0.004, h00 * ys[idx] + h10 * m[idx] + h01 * ys[idx + 1] + h11 * m[idx + 1]));
   }
   return res;
+}
+
+function hermiteRadiiWithDomes(ctrlR, outLen, domeStart = false, domeEnd = false) {
+  const ru = hermite1D(ctrlR.map((r) => r[0]), outLen);
+  const rv = hermite1D(ctrlR.map((r) => r[1]), outLen);
+  const out = ru.map((u, i) => [u, rv[i]]);
+  if (outLen >= 10) {
+    const domeScales = [0.25, 0.50, 0.75].map((u) => Math.max(0.28, Math.sin(u * Math.PI * 0.5)));
+    if (domeStart) {
+      for (let k = 0; k < 3; k++) { out[k][0] *= domeScales[k]; out[k][1] *= domeScales[k]; }
+    }
+    if (domeEnd) {
+      for (let k = 0; k < 3; k++) { const ri = outLen - 1 - k; out[ri][0] *= domeScales[k]; out[ri][1] *= domeScales[k]; }
+    }
+  }
+  return out;
 }
 
 function buildStations(pts, radii, fixedU = null) {
@@ -176,7 +231,7 @@ function appendClosedTube(stations, s, chainBones, posOut, trisOut, jointsOut, w
       const cp = Math.cos(phi);
       const sp = Math.sin(phi);
       const p = add3(st.center, add3(scale3(st.u, st.ru * cp), scale3(st.v, st.rv * sp)));
-      if (p[1] < 0.001 && st.center[1] < 0.055) p[1] = 0.0;
+      if (p[1] < 0.001 && st.center[1] < 0.070) p[1] = 0.0;
       const [jb, wb] = assignSkin(p);
       posOut.push(p);
       jointsOut.push(jb);
@@ -262,88 +317,123 @@ export function buildHaringTubularAsset() {
   const joints = [];
   const weights = [];
 
-  // 1. Head + Distinct Slender Neck (14 radial, 13 rings => 184 V, 364 T)
+  // 1. V2 Sculpted Head (0.300 m) + Thick Continuous Neck (0.086 m) (20 radial, 17 rings => 342 V, 680 T)
   const headPts = catmullRomSample([
-    [0, 1.345, -0.004], [0, 1.395, -0.002], [0, 1.430, 0.002],
-    [0, 1.475, 0.005], [0, 1.545, 0.006], [0, 1.612, 0.004], [0, 1.662, 0],
-  ], 13);
-  const headRad = lerpRadii([
-    [0.056, 0.050], [0.044, 0.044], [0.054, 0.052],
-    [0.104, 0.100], [0.118, 0.114], [0.098, 0.094], [0.050, 0.048],
-  ], 13);
+    [0, 0.960, 0], [0, 1.005, 0.002], [0, 1.055, 0.004],
+    [0, 1.125, 0.006], [0, 1.195, 0.006], [0, 1.258, 0.003], [0, 1.298, 0],
+  ], 17);
+  const headRad = hermiteRadiiWithDomes([
+    [0.089, 0.086], [0.086, 0.086], [0.096, 0.093],
+    [0.132, 0.128], [0.140, 0.136], [0.123, 0.120], [0.078, 0.076],
+  ], 17, false, true);
   appendClosedTube(
     buildStations(headPts, headRad, [1, 0, 0]),
-    14,
-    [[BONE_CHEST, REST_BONES[2], REST_BONES[3]], [BONE_HEAD, REST_BONES[3], [0, 1.67, 0]]],
+    20,
+    [
+      [BONE_UPPER_CHEST, REST_BONES[BONE_UPPER_CHEST], REST_BONES[BONE_NECK]],
+      [BONE_NECK, REST_BONES[BONE_NECK], REST_BONES[BONE_HEAD]],
+      [BONE_HEAD, REST_BONES[BONE_HEAD], [0, 1.320, 0]],
+    ],
     pos, tris, joints, weights,
   );
 
-  // 2. Tapered Athletic Torso (16 radial, 13 rings => 210 V, 416 T)
+  // 2. Smooth Continuous Bean Torso (20 radial, 17 rings => 342 V, 680 T)
   const torsoPts = catmullRomSample([
-    [0, 0.780, 0], [0, 0.845, -0.005], [0, 0.960, 0.006],
-    [0, 1.080, 0.004], [0, 1.215, -0.004], [0, 1.315, -0.006], [0, 1.365, -0.004],
-  ], 13);
-  const torsoRad = lerpRadii([
-    [0.082, 0.064], [0.124, 0.084], [0.102, 0.072],
-    [0.094, 0.070], [0.132, 0.088], [0.156, 0.084], [0.072, 0.054],
-  ], 13);
+    [0, 0.520, 0], [0, 0.580, 0], [0, 0.685, 0.005],
+    [0, 0.800, 0.006], [0, 0.910, 0.004], [0, 0.975, 0.002], [0, 1.020, 0],
+  ], 17);
+  const torsoRad = hermiteRadiiWithDomes([
+    [0.118, 0.098], [0.146, 0.122], [0.132, 0.112],
+    [0.140, 0.118], [0.156, 0.126], [0.142, 0.110], [0.096, 0.088],
+  ], 17, true, false);
   appendClosedTube(
     buildStations(torsoPts, torsoRad, [1, 0, 0]),
-    16,
-    [[BONE_PELVIS, [0, 0.76, 0], REST_BONES[1]], [BONE_SPINE, REST_BONES[1], REST_BONES[2]], [BONE_CHEST, REST_BONES[2], REST_BONES[3]]],
+    20,
+    [
+      [BONE_HIPS, [0, 0.520, 0], REST_BONES[BONE_SPINE]],
+      [BONE_SPINE, REST_BONES[BONE_SPINE], REST_BONES[BONE_CHEST]],
+      [BONE_CHEST, REST_BONES[BONE_CHEST], REST_BONES[BONE_UPPER_CHEST]],
+      [BONE_UPPER_CHEST, REST_BONES[BONE_UPPER_CHEST], REST_BONES[BONE_NECK]],
+    ],
     pos, tris, joints, weights,
   );
 
-  // 3. Arms + Rounded Mitten Hands (10 radial, 15 rings each => 152 V, 300 T each)
-  for (const [side, ub, fb, hb] of [[1, BONE_UP_ARM_L, BONE_FORE_ARM_L, BONE_HAND_L], [-1, BONE_UP_ARM_R, BONE_FORE_ARM_R, BONE_HAND_R]]) {
-    const endPt = [side * 0.398, 0.875, 0.062];
+  // 3. V2 Horizontal T-Pose Arms + Mitten Hands (18 radial, 19 rings each => 344 V, 684 T each)
+  for (const [side, shB, ub, fb, hb] of [
+    [1, BONE_SH_L, BONE_UP_ARM_L, BONE_FORE_ARM_L, BONE_HAND_L],
+    [-1, BONE_SH_R, BONE_UP_ARM_R, BONE_FORE_ARM_R, BONE_HAND_R],
+  ]) {
+    const endPt = [side * 0.528, 0.955, 0];
     const armPts = catmullRomSample([
-      [side * 0.128, 1.300, 0], [side * 0.195, 1.255, 0.005], [side * 0.275, 1.155, 0.020],
-      [side * 0.340, 1.045, 0.042], [side * 0.382, 0.945, 0.055], endPt,
-    ], 15);
-    const armRad = lerpRadii([
-      [0.043, 0.043], [0.046, 0.046], [0.043, 0.043],
-      [0.040, 0.040], [0.046, 0.039], [0.043, 0.034],
-    ], 15);
+      [side * 0.092, 0.945, 0], [side * 0.165, 0.955, 0], [side * 0.250, 0.955, 0],
+      [side * 0.340, 0.955, 0], [side * 0.445, 0.955, 0], endPt,
+    ], 19);
+    const armRad = hermiteRadiiWithDomes([
+      [0.079, 0.079], [0.077, 0.077], [0.075, 0.075],
+      [0.074, 0.074], [0.080, 0.074], [0.074, 0.067],
+    ], 19, false, true);
     appendClosedTube(
-      buildStations(armPts, armRad),
-      10,
-      [[BONE_CHEST, REST_BONES[2], REST_BONES[ub]], [ub, REST_BONES[ub], REST_BONES[fb]], [fb, REST_BONES[fb], REST_BONES[hb]], [hb, REST_BONES[hb], endPt]],
+      buildStations(armPts, armRad, [0, 1, 0]),
+      18,
+      [
+        [shB, REST_BONES[BONE_UPPER_CHEST], REST_BONES[ub]],
+        [ub, REST_BONES[ub], REST_BONES[fb]],
+        [fb, REST_BONES[fb], REST_BONES[hb]],
+        [hb, REST_BONES[hb], [side * 0.562, 0.955, 0]],
+      ],
       pos, tris, joints, weights,
     );
   }
 
-  // 4. Legs + Forward-Pointing L-Shaped Rounded Feet (10 radial, 19 rings each => 192 V, 380 T each)
-  for (const [side, tb, sb, ftb] of [[1, BONE_THIGH_L, BONE_SHANK_L, BONE_FOOT_L], [-1, BONE_THIGH_R, BONE_SHANK_R, BONE_FOOT_R]]) {
+  // 4. V2 Thick Legs + Grounded PillFeet (18 radial, 22 rings each => 398 V, 792 T each)
+  for (const [side, tb, sb, ftb, tob] of [
+    [1, BONE_THIGH_L, BONE_SHANK_L, BONE_FOOT_L, BONE_TOES_L],
+    [-1, BONE_THIGH_R, BONE_SHANK_R, BONE_FOOT_R, BONE_TOES_R],
+  ]) {
     const legPts = catmullRomSample([
-      [side * 0.098, 0.835, 0], [side * 0.105, 0.640, 0.015], [side * 0.112, 0.440, 0.022],
-      [side * 0.117, 0.240, 0.005], [side * 0.120, 0.088, -0.005], [side * 0.120, 0.042, 0.018],
-      [side * 0.122, 0.038, 0.085], [side * 0.124, 0.036, 0.155], [side * 0.124, 0.032, 0.202],
-    ], 19);
-    const legRad = lerpRadii([
-      [0.062, 0.062], [0.058, 0.058], [0.050, 0.050],
-      [0.046, 0.046], [0.043, 0.045], [0.046, 0.040],
-      [0.049, 0.038], [0.050, 0.035], [0.035, 0.026],
-    ], 19);
+      [side * 0.112, 0.595, 0], [side * 0.113, 0.450, 0.004], [side * 0.114, 0.325, 0.006],
+      [side * 0.114, 0.200, 0.002], [side * 0.114, 0.076, -0.004], [side * 0.114, 0.056, -0.018],
+      [side * 0.114, 0.056, 0.045], [side * 0.114, 0.054, 0.105], [side * 0.114, 0.052, 0.125],
+    ], 22);
+    const legRad = hermiteRadiiWithDomes([
+      [0.089, 0.089], [0.086, 0.086], [0.076, 0.076],
+      [0.069, 0.069], [0.064, 0.064], [0.054, 0.056],
+      [0.054, 0.056], [0.053, 0.054], [0.042, 0.042],
+    ], 22, false, true);
     appendClosedTube(
       buildStations(legPts, legRad, [1, 0, 0]),
-      10,
-      [[BONE_PELVIS, REST_BONES[0], REST_BONES[tb]], [tb, REST_BONES[tb], REST_BONES[sb]], [sb, REST_BONES[sb], REST_BONES[ftb]], [ftb, REST_BONES[ftb], [side * 0.124, 0.035, 0.215]]],
+      18,
+      [
+        [BONE_HIPS, REST_BONES[BONE_HIPS], REST_BONES[tb]],
+        [tb, REST_BONES[tb], REST_BONES[sb]],
+        [sb, REST_BONES[sb], REST_BONES[ftb]],
+        [ftb, REST_BONES[ftb], REST_BONES[tob]],
+        [tob, REST_BONES[tob], [side * 0.114, 0.050, 0.135]],
+      ],
       pos, tris, joints, weights,
     );
   }
+
+  const outlineScales = pos.map((p) => {
+    const ax = Math.abs(p[0]);
+    const innerArm = ax > 0.135 && ax < 0.420 && p[1] > 0.84 && (p[1] < 0.935 || p[2] > 0.032);
+    const backKnee = ax > 0.04 && Math.abs(p[1] - 0.325) < 0.068 && p[2] < -0.025;
+    return innerArm || backKnee ? 0.35 : 1.0;
+  });
 
   return {
     positions: pos,
     smoothNormals: weldSmoothNormals(pos, tris),
+    outlineScales,
     indices: tris,
     joints,
     weights,
     vertexCount: pos.length,
     triCount: tris.length,
-    // 6 low-poly ticks per dancer = +120 V / +216 T => 1,202 V / 2,356 T (5 dancers = 6,010 V / 11,780 T)
-    tickVertexCount: 120,
-    tickTriCount: 216,
+    // RenderHigh: 2,168 body V / 4,312 body T + 6 smooth ticks (8 rad, 4 rings => 204 V / 384 T)
+    // Total = 2,372 V / 4,696 T per dancer (5 dancers = 11,860 V / 23,480 T)
+    tickVertexCount: 204,
+    tickTriCount: 384,
   };
 }
 
@@ -375,32 +465,42 @@ function quatRot(q, v) {
 export function evalBoneFrames(pose) {
   const frames = new Array(BONE_COUNT);
   const rootQ = quatFromPyr(pose.rootRot);
-  const rootO = add3(REST_BONES[0], pose.rootPos);
-  frames[0] = [rootQ, rootO];
+  const rootO = add3(REST_BONES[BONE_HIPS], pose.rootPos);
+  frames[BONE_HIPS] = [rootQ, rootO];
   const step = (pIdx, idx, pyr) => {
     const [pq, po] = frames[pIdx];
     const off = sub3(REST_BONES[idx], REST_BONES[pIdx]);
     frames[idx] = [quatMul(pq, quatFromPyr(pyr)), add3(po, quatRot(pq, off))];
   };
-  step(0, 1, pose.spine);
-  step(1, 2, pose.chest);
-  step(2, 3, pose.head);
-  step(2, 4, pose.shL);
-  step(4, 5, [-pose.elL, 0, 0]);
-  step(5, 6, [pose.wrL || 0, 0, 0]);
-  step(2, 7, pose.shR);
-  step(7, 8, [-pose.elR, 0, 0]);
-  step(8, 9, [pose.wrR || 0, 0, 0]);
-  step(0, 10, pose.hipL);
-  step(10, 11, [pose.knL, 0, 0]);
-  step(11, 12, [pose.anL || 0, 0, 0]);
-  step(0, 13, pose.hipR);
-  step(13, 14, [pose.knR, 0, 0]);
-  step(14, 15, [pose.anR || 0, 0, 0]);
+  step(BONE_HIPS, BONE_SPINE, pose.spine);
+  step(BONE_SPINE, BONE_CHEST, pose.chest);
+  step(BONE_CHEST, BONE_UPPER_CHEST, pose.upperChest || [0, 0, 0]);
+  step(BONE_UPPER_CHEST, BONE_NECK, pose.neck || [0, 0, 0]);
+  step(BONE_NECK, BONE_HEAD, pose.head);
+
+  step(BONE_UPPER_CHEST, BONE_SH_L, pose.clavL || [0, 0, 0]);
+  step(BONE_SH_L, BONE_UP_ARM_L, pose.shL);
+  step(BONE_UP_ARM_L, BONE_FORE_ARM_L, [0, -pose.elL, 0]);
+  step(BONE_FORE_ARM_L, BONE_HAND_L, [0, pose.wrL || 0, 0]);
+
+  step(BONE_UPPER_CHEST, BONE_SH_R, pose.clavR || [0, 0, 0]);
+  step(BONE_SH_R, BONE_UP_ARM_R, pose.shR);
+  step(BONE_UP_ARM_R, BONE_FORE_ARM_R, [0, pose.elR, 0]);
+  step(BONE_FORE_ARM_R, BONE_HAND_R, [0, -(pose.wrR || 0), 0]);
+
+  step(BONE_HIPS, BONE_THIGH_L, pose.hipL);
+  step(BONE_THIGH_L, BONE_SHANK_L, [pose.knL, 0, 0]);
+  step(BONE_SHANK_L, BONE_FOOT_L, [pose.anL || 0, 0, 0]);
+  step(BONE_FOOT_L, BONE_TOES_L, [pose.toeL || 0, 0, 0]);
+
+  step(BONE_HIPS, BONE_THIGH_R, pose.hipR);
+  step(BONE_THIGH_R, BONE_SHANK_R, [pose.knR, 0, 0]);
+  step(BONE_SHANK_R, BONE_FOOT_R, [pose.anR || 0, 0, 0]);
+  step(BONE_FOOT_R, BONE_TOES_R, [pose.toeR || 0, 0, 0]);
   return frames;
 }
 
-export function skinMeshDqs(asset, pose) {
+export function computePoseDualQuats(pose) {
   const frames = evalBoneFrames(pose);
   const dqReal = new Array(BONE_COUNT);
   const dqDual = new Array(BONE_COUNT);
@@ -411,7 +511,12 @@ export function skinMeshDqs(asset, pose) {
     dqReal[i] = q;
     dqDual[i] = [0.5 * d[0], 0.5 * d[1], 0.5 * d[2], 0.5 * d[3]];
   }
-  const sy = Math.max(0.75, Math.min(1.35, pose.squashY || 1.0));
+  return { frames, dqReal, dqDual };
+}
+
+export function skinMeshDqs(asset, pose) {
+  const { frames, dqReal, dqDual } = computePoseDualQuats(pose);
+  const sy = Math.max(0.95, Math.min(1.05, pose.squashY || 1.0));
   const sxz = Math.sqrt(1.0 / sy);
   const pivot = frames[0][1];
   const n = asset.vertexCount;
@@ -443,22 +548,45 @@ export function skinMeshDqs(asset, pose) {
     }
     outPos[idx] = wp;
   }
-  // Ensure soles do not sink beneath floor y = 0
+  const targetFloor = Math.max(0.0, pose.aerialYM || 0.0);
   let minY = Infinity;
   for (let i = 0; i < n; i++) if (outPos[i][1] < minY) minY = outPos[i][1];
-  if (minY < 0.0) {
-    const lift = -minY;
+  const lift = isFinite(minY) ? targetFloor - minY : 0.0;
+  if (Math.abs(lift) > 1e-6) {
     for (let i = 0; i < n; i++) outPos[i][1] += lift;
     for (let i = 0; i < BONE_COUNT; i++) frames[i][1][1] += lift;
   }
   const outNorm = weldSmoothNormals(outPos, asset.indices);
-  return { positions: outPos, smoothNormals: outNorm, boneFrames: frames };
+  return { positions: outPos, smoothNormals: outNorm, boneFrames: frames, floorLift: lift };
 }
 
 const smoothstep = (e0, e1, x) => {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
+
+function popHoldSnap(beatPhase) {
+  const f = ((beatPhase % 1) + 1) % 1;
+  if (f < 0.25) return smoothstep(0.0, 0.25, f);
+  if (f < 0.55) return 1.0;
+  if (f < 0.80) return 1.0 - smoothstep(0.55, 0.80, f);
+  return 0.0;
+}
+
+function solveTwoBoneLegIk(hipPos, ankleTarget, l1 = 0.250, l2 = 0.249) {
+  const dx = ankleTarget[0] - hipPos[0];
+  const dy = hipPos[1] - ankleTarget[1];
+  const dz = ankleTarget[2] - hipPos[2];
+  const maxReach = (l1 + l2) * 0.996;
+  const minReach = Math.abs(l1 - l2) + 0.04;
+  const d = Math.max(minReach, Math.min(maxReach, Math.hypot(dx, dy, dz)));
+  const cosK = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - d * d) / (2 * l1 * l2)));
+  const kn = Math.max(0, Math.PI - Math.acos(cosK));
+  const cosA = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)));
+  const alpha = Math.acos(cosA);
+  const chordPitch = Math.atan2(dz, Math.max(1e-4, dy));
+  return [-(alpha + chordPitch), kn];
+}
 
 export function evaluateRoutinePose(slot, tSec, bpm = 124, motifOverride = null) {
   const safeBpm = Math.max(40, Math.min(220, Number(bpm) || 124));
@@ -467,6 +595,9 @@ export function evaluateRoutinePose(slot, tSec, bpm = 124, motifOverride = null)
   const s1 = Math.sin(w), c1 = Math.cos(w);
   const s2 = Math.sin(w * 2), c2 = Math.cos(w * 2);
   const hs = Math.sin(w * 0.5);
+  const lag1 = Math.sin(w - 0.35);
+  const lag2 = Math.sin(w - 0.70);
+  const snap = popHoldSnap(beats + slot.phaseOffset / TAU);
 
   let [x, z] = slot.xz;
   let y = 0;
@@ -476,130 +607,149 @@ export function evaluateRoutinePose(slot, tSec, bpm = 124, motifOverride = null)
     rootRot: [0, yaw, 0],
     spine: [0, 0, 0],
     chest: [0, 0, 0],
+    upperChest: [0, 0, 0],
+    neck: [0, 0, 0],
     head: [0, 0, 0],
-    shL: [0, 0, 0], elL: 0.4, wrL: 0,
-    shR: [0, 0, 0], elR: 0.4, wrR: 0,
-    hipL: [0, 0, 0], knL: 0.1, anL: 0,
-    hipR: [0, 0, 0], knR: 0.1, anR: 0,
+    clavL: [0, 0, 0], shL: [0, 0, 0], elL: 0.4, wrL: 0,
+    clavR: [0, 0, 0], shR: [0, 0, 0], elR: 0.4, wrR: 0,
+    hipL: [0, 0, 0], knL: 0.1, anL: 0, toeL: 0,
+    hipR: [0, 0, 0], knR: 0.1, anR: 0, toeR: 0,
     squashY: 1.0,
+    aerialYM: 0.0,
     beatEnv: Math.max(0.25, 0.55 + 0.45 * c2),
   };
 
+  const L1 = 0.250, L2 = 0.249, ANKLE_Y = 0.076;
+
   switch (slot.routine) {
     case 'crimson_funk_twist': {
-      y = -(0.16 + 0.06 * Math.abs(s2));
-      pose.rootRot = [0.24 + 0.06 * c2, yaw + 0.24 * s1, 0.10 * c1];
-      pose.spine = [0.18, 0.30 * s1, -0.14 * c1];
-      pose.chest = [-0.10, -0.24 * s1, 0.12 * s1];
-      pose.head = [-0.16 + 0.10 * s2, -0.20 * s1, 0.14 * c1];
-      pose.shL = [-0.95 + 0.45 * s1, 0.22 * c1, 0.55 + 0.25 * c1];
-      pose.elL = 1.45 + 0.30 * s2;
-      pose.shR = [-0.85 - 0.45 * s1, -0.22 * c1, -0.58 - 0.25 * c1];
-      pose.elR = 1.50 - 0.30 * s2;
-      pose.hipL = [-0.66 - 0.15 * s2, 0.08, 0.18];
-      pose.knL = 1.02 + 0.22 * s2;
-      pose.anL = -0.34;
-      pose.hipR = [-0.60 - 0.15 * s2, -0.08, -0.18];
-      pose.knR = 0.96 + 0.22 * s2;
-      pose.anR = -0.34;
-      pose.squashY = 0.94 + 0.07 * c2;
+      y = -(0.075 + 0.045 * snap);
+      pose.rootRot = [0.16 + 0.04 * c2, yaw + 0.22 * s1, 0.07 * c1];
+      pose.spine = [0.10, 0.22 * s1, -0.08 * c1];
+      pose.chest = [-0.04, 0.16 * lag1, 0.07 * lag1];
+      pose.upperChest = [-0.04, -0.18 * lag2, 0.06 * s1];
+      pose.neck = [-0.05, -0.10 * lag2, 0.05 * c1];
+      pose.head = [-0.08 + 0.08 * snap, -0.14 * lag2, 0.09 * c1];
+      pose.clavL = [0, 0, 0.10 * snap];
+      pose.shL = [0.18 * c1, -0.35 - 0.25 * s1, -0.62 + 0.38 * snap];
+      pose.elL = 1.05 + 0.40 * snap;
+      pose.clavR = [0, 0, 0.10 * (1 - snap)];
+      pose.shR = [-0.18 * c1, 0.35 + 0.25 * s1, 0.62 - 0.38 * (1 - snap)];
+      pose.elR = 1.05 + 0.40 * (1 - snap);
+      const hy = Math.max(0.32, 0.575 + y);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114, ANKLE_Y, 0.015], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.114, ANKLE_Y, -0.010], L1, L2);
+      pose.hipL = [hpl, 0.06, 0.14]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.5;
+      pose.hipR = [hpr, -0.06, -0.14]; pose.knR = knr; pose.anR = -(hpr + knr) * 0.5;
+      pose.squashY = 1.0 - 0.025 * snap;
       break;
     }
     case 'pink_hiphop_bounce': {
       const stepL = Math.max(0, s1);
       const stepR = Math.max(0, -s1);
-      y = 0.06 * Math.abs(s2) - 0.04;
-      x += 0.07 * c1;
-      pose.rootRot = [0.06, yaw + 0.16 * s1, 0.10 * s1];
-      pose.spine = [0.08, -0.14 * s1, -0.12 * s1];
-      pose.chest = [0.04, 0.16 * s1, 0.10 * c1];
-      pose.head = [0.14 * s2, 0.10 * c1, 0.14 * s1];
-      pose.shL = [-0.65 + 0.35 * c2, 0.15, 0.85 + 0.22 * s2];
-      pose.elL = 1.48 + 0.25 * s1;
-      pose.shR = [-0.65 + 0.35 * c2, -0.15, -0.85 - 0.22 * s2];
-      pose.elR = 1.48 - 0.25 * s1;
-      pose.hipL = [-0.25 - 0.65 * stepL, 0.06, 0.18];
-      pose.knL = 0.38 + 0.85 * stepL;
-      pose.anL = -0.12;
-      pose.hipR = [-0.25 - 0.65 * stepR, -0.06, -0.18];
-      pose.knR = 0.38 + 0.85 * stepR;
-      pose.anR = -0.12;
-      pose.squashY = 1.0 + 0.10 * s2;
+      y = 0.018 * snap - 0.032;
+      pose.aerialYM = 0.018 * Math.max(0, Math.abs(s2) * 0.65);
+      x += 0.06 * c1;
+      pose.rootRot = [0.05, yaw + 0.14 * s1, 0.08 * s1];
+      pose.spine = [0.06, -0.10 * s1, -0.09 * lag1];
+      pose.chest = [0.04, 0.12 * lag1, 0.07 * c1];
+      pose.upperChest = [0.04, 0.10 * lag2, 0.05 * snap];
+      pose.neck = [0.06 * snap, 0.06 * lag1, 0.06 * lag2];
+      pose.head = [0.10 * snap, 0.08 * c1, 0.09 * lag2];
+      pose.clavL = [0, 0, 0.14 * Math.max(0, c2)];
+      pose.shL = [0.10, -0.45 - 0.25 * s2, -0.35 + 0.28 * c2];
+      pose.elL = 1.25 + 0.30 * s1;
+      pose.clavR = [0, 0, 0.14 * Math.max(0, -c2)];
+      pose.shR = [-0.10, 0.45 + 0.25 * s2, 0.35 - 0.28 * c2];
+      pose.elR = 1.25 - 0.30 * s1;
+      const hy = Math.max(0.32, 0.575 + y);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114, ANKLE_Y + 0.09 * stepL, 0.06 * stepL], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.114, ANKLE_Y + 0.09 * stepR, 0.06 * stepR], L1, L2);
+      pose.hipL = [hpl, 0.05, 0.16]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.45; pose.toeL = 0.28 * stepL;
+      pose.hipR = [hpr, -0.05, -0.16]; pose.knR = knr; pose.anR = -(hpr + knr) * 0.45; pose.toeR = 0.28 * stepR;
+      pose.squashY = 1.0 + 0.025 * (snap - 0.5);
       break;
     }
     case 'mint_breakdance_floor': {
-      const pn = ((beats + 2.5) * 0.125) % 1;
-      const down = smoothstep(0.08, 0.28, pn) * (1 - smoothstep(0.76, 0.92, pn));
-      y = -0.46 * down + s2 * 0.04 * (1 - 0.6 * down);
-      z += 0.16 * down;
-      pose.rootRot = [1.14 * down + 0.08 * (1 - down), yaw + 0.25 * hs, 0.08 * s1];
-      pose.spine = [0.12 * (1 - down) - 0.20 * down, 0.18 * s1, 0.08 * c1];
-      pose.chest = [-0.10 * down, -0.16 * s1, -0.06 * s1];
-      pose.head = [-0.74 * down + 0.12 * s2, 0.18 * c1, 0.10 * s1];
-      pose.shL = [(-0.45 + 0.25 * s1) * (1 - down) + (-1.26 + 0.16 * s1) * down, 0.12, 0.42 * (1 - down) + 0.24 * down];
-      pose.elL = 0.85 * (1 - down) + 0.24 * down;
-      pose.shR = [(-0.45 - 0.25 * s1) * (1 - down) + (-1.26 - 0.16 * s1) * down, -0.12, -0.42 * (1 - down) - 0.24 * down];
-      pose.elR = 0.85 * (1 - down) + 0.24 * down;
-      pose.hipL = [-0.32 * (1 - down) - 1.44 * down, 0.08, 0.20];
-      pose.knL = 0.45 * (1 - down) + 1.56 * down;
-      pose.anL = -0.20 * (1 - down) + 0.25 * down;
-      pose.hipR = [-0.32 * (1 - down) - 1.28 * down, -0.08, -0.20];
-      pose.knR = 0.45 * (1 - down) + 1.38 * down;
-      pose.anR = -0.20 * (1 - down) + 0.25 * down;
-      pose.squashY = 1.0 + 0.07 * c2;
+      const pn = (beats * 0.125) % 1;
+      const down = smoothstep(0.22, 0.40, pn) * (1 - smoothstep(0.72, 0.88, pn));
+      y = -0.30 * down - 0.025 * (1 - down) + snap * 0.032 * (1 - 0.6 * down);
+      z += 0.14 * down;
+      pose.rootRot = [1.05 * down + 0.06 * (1 - down), yaw + 0.20 * hs, 0.06 * s1];
+      pose.spine = [0.10 * (1 - down) - 0.16 * down, 0.14 * s1, 0.06 * lag1];
+      pose.chest = [-0.08 * down, -0.12 * lag1, -0.05 * s1];
+      pose.upperChest = [-0.06 * down, 0.10 * snap, 0];
+      pose.neck = [-0.28 * down, 0.10 * lag2, 0];
+      pose.head = [-0.45 * down + 0.10 * s2, 0.12 * c1, 0.08 * s1];
+      pose.shL = [0.15 * (1 - down), (-0.42 + 0.20 * s1) * (1 - down) - 1.22 * down, (-0.85 + 0.22 * snap) * (1 - down) + 0.25 * down];
+      pose.elL = 0.85 * (1 - down) + 0.22 * down;
+      pose.shR = [-0.15 * (1 - down), (0.42 - 0.20 * s1) * (1 - down) + 1.22 * down, (0.85 - 0.22 * snap) * (1 - down) - 0.25 * down];
+      pose.elR = 0.85 * (1 - down) + 0.22 * down;
+      const hy = Math.max(0.24, 0.575 + y);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.114, ANKLE_Y, 0.02], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.114, ANKLE_Y, 0.02], L1, L2);
+      pose.hipL = [hpl * (1 - down) - 1.38 * down, 0.05, 0.16];
+      pose.knL = knl * (1 - down) + 1.50 * down;
+      pose.anL = -(hpl + knl) * 0.4 * (1 - down) + 0.25 * down;
+      pose.hipR = [hpr * (1 - down) - 1.26 * down, -0.05, -0.16];
+      pose.knR = knr * (1 - down) + 1.38 * down;
+      pose.anR = -(hpr + knr) * 0.4 * (1 - down) + 0.25 * down;
+      pose.squashY = 1.0 - 0.020 * snap;
       break;
     }
     case 'blue_poplock_groove': {
-      y = -0.05 - 0.03 * Math.abs(s2);
+      y = -0.040 - 0.025 * snap;
       x += 0.08 * s1;
-      const asym = 0.5 + 0.5 * s1;
-      pose.rootRot = [0.06, yaw + 0.22 * s1, 0.05 * c1];
-      pose.spine = [0.06, 0.22 * s1, -0.08 * s1];
-      pose.chest = [0.05, 0.22 * c1, 0.06 * s1];
-      pose.head = [0.12 * s2, -0.22 * s1, 0.08 * c1];
-      // Crisp asymmetric pop-lock: one arm reaching across/out, other sharply elbow-bent
-      pose.shL = [-0.88 - 0.42 * asym, 0.25, 0.45 + 0.55 * asym];
-      pose.elL = 0.48 + 0.95 * (1 - asym);
-      pose.shR = [-0.62 - 0.35 * (1 - asym), -0.35, -0.42 - 0.45 * (1 - asym)];
-      pose.elR = 1.45 - 0.72 * (1 - asym);
-      pose.hipL = [-0.24 + 0.14 * s1, 0.06, 0.26];
-      pose.knL = 0.34 + 0.22 * Math.max(0, -s1);
-      pose.anL = -0.14;
-      pose.hipR = [-0.24 - 0.14 * s1, -0.06, -0.26];
-      pose.knR = 0.34 + 0.22 * Math.max(0, s1);
-      pose.anR = -0.14;
-      pose.squashY = 1.0 + 0.08 * s2;
+      const asym = 0.5 + 0.5 * Math.max(-1, Math.min(1, s1 + 0.35 * (snap - 0.5)));
+      pose.rootRot = [0.05, yaw + 0.20 * s1, 0.05 * c1];
+      pose.spine = [0.06, 0.20 * s1, -0.07 * lag1];
+      pose.chest = [0.05, 0.20 * lag1, 0.06 * s1];
+      pose.upperChest = [0.04, 0.16 * snap, 0.05 * c1];
+      pose.neck = [0.06 * snap, -0.10 * lag2, 0.04 * c1];
+      pose.head = [0.08 * s2, -0.16 * lag2, 0.06 * c1];
+      pose.clavL = [0, 0, 0.16 * asym];
+      pose.clavR = [0, 0, 0.16 * (1 - asym)];
+      pose.shL = [0.08, -0.68 - 0.42 * asym, -0.52 + 0.55 * asym];
+      pose.elL = 0.45 + 1.05 * (1 - asym);
+      pose.shR = [-0.08, 0.62 + 0.38 * (1 - asym), 0.52 - 0.45 * (1 - asym)];
+      pose.elR = 1.45 - 0.85 * (1 - asym);
+      const hy = Math.max(0.32, 0.575 + y);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.135, ANKLE_Y, 0.02 * asym], L1, L2);
+      const [hpr, knr] = solveTwoBoneLegIk([-0.112, hy, 0], [-0.135, ANKLE_Y, 0.02 * (1 - asym)], L1, L2);
+      pose.hipL = [hpl, 0.06, 0.22]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.5;
+      pose.hipR = [hpr, -0.06, -0.22]; pose.knR = knr; pose.anR = -(hpr + knr) * 0.5;
+      pose.squashY = 1.0 - 0.022 * snap;
       break;
     }
     default: {
-      // orange_sweeping_lunge
       const kick = Math.pow(Math.max(0, hs), 2);
-      y = -0.08 * (1 - kick) + 0.03 * kick;
-      x -= 0.09 * hs;
+      y = -0.055 * (1 - kick) - 0.015 * kick;
+      x -= 0.08 * hs;
       yaw += 0.22 * hs;
-      pose.rootRot = [0.08, yaw, -0.12 * hs];
-      pose.spine = [0.04, -0.20 * s1, 0.14 * hs];
-      pose.chest = [-0.04, 0.24 * s1, -0.08 * hs];
-      pose.head = [0.08 * s2, 0.15 * s1, -0.10 * c1];
-      pose.shL = [-0.45 + 0.35 * s1, 0.22 * c1, 0.98 + 0.20 * c1];
-      pose.elL = 0.75 + 0.35 * Math.abs(s2);
-      pose.shR = [-0.62 - 0.35 * s1, -0.22 * c1, -0.88 - 0.20 * s1];
-      pose.elR = 0.92 + 0.45 * kick;
-      pose.hipL = [-0.28 + 0.20 * hs, 0.06, 0.24];
-      pose.knL = 0.42;
-      pose.anL = -0.12;
-      pose.hipR = [-0.28 - 1.08 * kick, -0.08, -0.24];
-      pose.knR = 0.40 + 1.05 * kick;
-      pose.anR = 0.18 * kick;
-      pose.squashY = 1.0 + 0.10 * c2;
+      pose.rootRot = [0.07, yaw, -0.10 * hs];
+      pose.spine = [0.04, -0.18 * s1, 0.12 * hs];
+      pose.chest = [-0.04, 0.20 * lag1, -0.07 * hs];
+      pose.upperChest = [-0.03, 0.16 * lag2, -0.05 * c1];
+      pose.neck = [0.04 * snap, 0.10 * lag1, -0.05 * c1];
+      pose.head = [0.06 * s2, 0.14 * lag2, -0.08 * c1];
+      pose.shL = [0.10, -0.25 + 0.35 * s1, 0.35 + 0.22 * c1];
+      pose.elL = 0.42 + 0.25 * snap;
+      pose.shR = [-0.10, 0.35 - 0.35 * s1, -0.32 - 0.25 * s1];
+      pose.elR = 0.55 + 0.40 * kick;
+      const hy = Math.max(0.32, 0.575 + y);
+      const [hpl, knl] = solveTwoBoneLegIk([0.112, hy, 0], [0.125, ANKLE_Y, 0], L1, L2);
+      pose.hipL = [hpl, 0.06, 0.20]; pose.knL = knl; pose.anL = -(hpl + knl) * 0.5;
+      pose.hipR = [hpl - 0.95 * kick, -0.08, -0.20]; pose.knR = 0.38 + 0.95 * kick; pose.anR = 0.18 * kick;
+      pose.squashY = 1.0 + 0.024 * (snap - 0.5);
       break;
     }
   }
 
   if (motifOverride === 'elastic_hop') {
     const hop = Math.abs(Math.sin(beats * Math.PI));
-    y += 0.22 * hop;
-    pose.squashY = Math.max(0.75, Math.min(1.35, 0.88 + 0.28 * hop));
+    pose.aerialYM = 0.14 * hop;
+    y += 0.14 * hop;
+    pose.squashY = Math.max(0.95, Math.min(1.05, 0.975 + 0.05 * hop));
   } else if (motifOverride === 'bboy_freeze') {
     pose.rootRot[2] += 0.24;
     pose.elL = Math.max(pose.elL, 0.85);
@@ -608,9 +758,9 @@ export function evaluateRoutinePose(slot, tSec, bpm = 124, motifOverride = null)
   return pose;
 }
 
-// Pairwise Planar-DAT collision separation across the 5 dancers
+// Pairwise Planar-DAT collision separation across the 5 V2 dancers (minD widened from 0.62 to 0.72 m)
 function resolvePairwiseDat(poses) {
-  const minD = 0.62;
+  const minD = 0.72;
   for (let i = 0; i < poses.length; i++) {
     for (let j = i + 1; j < poses.length; j++) {
       const dx = poses[j].rootPos[0] - poses[i].rootPos[0];
@@ -784,17 +934,70 @@ const VS_HARING = `#version 300 es
 precision highp float;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_smooth_n;
+layout(location = 2) in vec4 a_joints;
+layout(location = 3) in vec4 a_weights;
+layout(location = 4) in float a_outline_scale;
 uniform mat4 u_vp;
 uniform vec2 u_viewport;
 uniform float u_outline_m;
 uniform float u_min_px;
+uniform vec4 u_boneDqReal[22];
+uniform vec4 u_boneDqDual[22];
+uniform float u_squash_y;
+uniform vec3 u_pivot;
+uniform float u_floor_lift;
+
+vec3 quatRot(vec4 q, vec3 v) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+vec4 quatMul(vec4 a, vec4 b) {
+  return vec4(
+    a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+  );
+}
+
 void main() {
-  vec4 clipBase = u_vp * vec4(a_pos, 1.0);
+  int j0 = int(a_joints.x + 0.5);
+  int j1 = int(a_joints.y + 0.5);
+  int j2 = int(a_joints.z + 0.5);
+  int j3 = int(a_joints.w + 0.5);
+  vec4 r0 = u_boneDqReal[j0];
+  vec4 r1 = u_boneDqReal[j1];
+  vec4 r2 = u_boneDqReal[j2];
+  vec4 r3 = u_boneDqReal[j3];
+  float w0 = a_weights.x;
+  float w1 = dot(r0, r1) < 0.0 ? -a_weights.y : a_weights.y;
+  float w2 = dot(r0, r2) < 0.0 ? -a_weights.z : a_weights.z;
+  float w3 = dot(r0, r3) < 0.0 ? -a_weights.w : a_weights.w;
+  vec4 br = r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3;
+  vec4 bd = u_boneDqDual[j0] * w0 + u_boneDqDual[j1] * w1 + u_boneDqDual[j2] * w2 + u_boneDqDual[j3] * w3;
+  float len = max(length(br), 1e-8);
+  vec4 r = br / len;
+  vec4 d = bd / len;
+  vec4 tq = quatMul(d, vec4(-r.xyz, r.w));
+  vec3 wp = quatRot(r, a_pos) + 2.0 * tq.xyz;
+  vec3 wn = normalize(quatRot(r, a_smooth_n));
+  if (abs(u_squash_y - 1.0) > 1e-4) {
+    float sy = clamp(u_squash_y, 0.95, 1.05);
+    float sxz = sqrt(1.0 / sy);
+    vec3 rel = wp - u_pivot;
+    wp = vec3(u_pivot.x + rel.x * sxz, u_pivot.y + rel.y * sy, u_pivot.z + rel.z * sxz);
+    wn = normalize(vec3(wn.x / sxz, wn.y / sy, wn.z / sxz));
+  }
+  wp.y += u_floor_lift;
+
+  vec4 clipBase = u_vp * vec4(wp, 1.0);
   if (u_outline_m <= 0.0) {
     gl_Position = clipBase;
     return;
   }
-  vec4 clipExt = u_vp * vec4(a_pos + a_smooth_n * u_outline_m, 1.0);
+  float outM = u_outline_m * a_outline_scale;
+  vec4 clipExt = u_vp * vec4(wp + wn * outM, 1.0);
   vec2 ndcBase = clipBase.xy / max(clipBase.w, 1e-4);
   vec2 ndcExt = clipExt.xy / max(clipExt.w, 1e-4);
   vec2 pxDelta = (ndcExt - ndcBase) * (u_viewport * 0.5);
@@ -803,11 +1006,11 @@ void main() {
   if (pxLen > 1e-4) {
     ndcDir = (ndcExt - ndcBase) / length(ndcExt - ndcBase);
   } else {
-    vec2 clipDir = (u_vp * vec4(a_smooth_n, 0.0)).xy;
+    vec2 clipDir = (u_vp * vec4(wn, 0.0)).xy;
     if (length(clipDir) > 1e-5) ndcDir = normalize(clipDir);
   }
-  vec2 minNdc = ndcDir * (u_min_px * 2.0 / u_viewport);
-  vec2 finalNdc = pxLen < u_min_px ? (ndcBase + minNdc) : ndcExt;
+  vec2 minNdc = ndcDir * (u_min_px * a_outline_scale * 2.0 / u_viewport);
+  vec2 finalNdc = pxLen < (u_min_px * a_outline_scale) ? (ndcBase + minNdc) : ndcExt;
   gl_Position = vec4(finalNdc * clipExt.w, clipExt.z + 0.00015 * clipExt.w, clipExt.w);
 }`;
 
@@ -856,10 +1059,10 @@ function buildFloatingTickGeometry(boneFrames, camEye, camFwd, beatEnv) {
   const bodyCenter = boneFrames[BONE_SPINE][1];
   const tickPos = [];
   const tickTris = [];
-  const gapDist = 0.056 + 0.012 * Math.sin(beatEnv * Math.PI) + 0.088; // limb radius + outline + 0.055 m air gap
-  const halfLen = 0.068 + 0.018 * beatEnv;
-  const r = 0.011;
-  const segs = 6;
+  const gapDist = 0.058 + 0.012 * Math.sin(beatEnv * Math.PI) + 0.1045; // V2 limb_outer_r(0.088) + outline(0.0165) + air_gap(0.058)
+  const halfLen = 0.072 + 0.018 * beatEnv;
+  const r = 0.012;
+  const segs = 8;
   const viewFwd = norm3(camFwd);
 
   for (let sIdx = 0; sIdx < anchors.length; sIdx++) {
@@ -881,30 +1084,46 @@ function buildFloatingTickGeometry(boneFrames, camEye, camFwd, beatEnv) {
     const center = add3(a, add3(scale3(dir, gapDist), scale3(tang, lat)));
     if (center[1] < 0.06) center[1] = 0.06;
     const bow = scale3(dir, 0.016);
-    const pts = [
+    const pts = catmullRomSample([
       sub3(center, scale3(tang, halfLen)),
       add3(center, bow),
       add3(center, scale3(tang, halfLen)),
-    ];
+    ], 4);
     const baseV = tickPos.length;
-    const tAxis = norm3(sub3(pts[2], pts[0]));
+    const tAxis = norm3(sub3(pts[3], pts[0]));
     const uAx = norm3(dir);
     const vAx = norm3(cross3(tAxis, uAx));
-    for (let i = 0; i < 3; i++) {
+    const pole0Idx = tickPos.length;
+    tickPos.push(sub3(pts[0], scale3(tAxis, r * 0.6)));
+    const ringBase = tickPos.length;
+    for (let i = 0; i < 4; i++) {
+      const ringScale = (i === 0 || i === 3) ? 0.72 : 1.0;
       for (let k = 0; k < segs; k++) {
         const ph = (TAU * k) / segs;
-        const off = add3(scale3(uAx, r * Math.cos(ph)), scale3(vAx, r * Math.sin(ph)));
+        const off = add3(scale3(uAx, r * ringScale * Math.cos(ph)), scale3(vAx, r * ringScale * Math.sin(ph)));
         tickPos.push(add3(pts[i], off));
       }
     }
-    for (let i = 0; i < 2; i++) {
-      const r0 = baseV + i * segs;
-      const r1 = baseV + (i + 1) * segs;
+    const pole1Idx = tickPos.length;
+    tickPos.push(add3(pts[3], scale3(tAxis, r * 0.6)));
+    for (let k = 0; k < segs; k++) {
+      const kn = (k + 1) % segs;
+      tickTris.push([pole0Idx, ringBase + kn, ringBase + k]);
+    }
+    for (let i = 0; i < 3; i++) {
+      const r0 = ringBase + i * segs;
+      const r1 = ringBase + (i + 1) * segs;
       for (let k = 0; k < segs; k++) {
         const kn = (k + 1) % segs;
         tickTris.push([r0 + k, r0 + kn, r1 + kn], [r0 + k, r1 + kn, r1 + k]);
       }
     }
+    const lastR = ringBase + 3 * segs;
+    for (let k = 0; k < segs; k++) {
+      const kn = (k + 1) % segs;
+      tickTris.push([pole1Idx, lastR + k, lastR + kn]);
+    }
+    void baseV;
   }
   return { tickPos, tickTris };
 }
@@ -959,8 +1178,58 @@ export class HaringStage3D {
       gl.bindVertexArray(this.vaoMesh);
       this.vboPos = gl.createBuffer();
       this.vboNrm = gl.createBuffer();
+      this.vboJoints = gl.createBuffer();
+      this.vboWeights = gl.createBuffer();
+      this.vboOutlineScale = gl.createBuffer();
       this.iboBody = gl.createBuffer();
       this.iboHull = gl.createBuffer();
+
+      const nV = this.asset.vertexCount;
+      const restPosFlat = new Float32Array(nV * 3);
+      const restNrmFlat = new Float32Array(nV * 3);
+      const jointsFlat = new Float32Array(nV * 4);
+      const weightsFlat = new Float32Array(nV * 4);
+      const scaleFlat = new Float32Array(this.asset.outlineScales);
+      for (let i = 0; i < nV; i++) {
+        restPosFlat[i * 3] = this.asset.positions[i][0];
+        restPosFlat[i * 3 + 1] = this.asset.positions[i][1];
+        restPosFlat[i * 3 + 2] = this.asset.positions[i][2];
+        restNrmFlat[i * 3] = this.asset.smoothNormals[i][0];
+        restNrmFlat[i * 3 + 1] = this.asset.smoothNormals[i][1];
+        restNrmFlat[i * 3 + 2] = this.asset.smoothNormals[i][2];
+        jointsFlat[i * 4] = this.asset.joints[i][0];
+        jointsFlat[i * 4 + 1] = this.asset.joints[i][1];
+        jointsFlat[i * 4 + 2] = this.asset.joints[i][2];
+        jointsFlat[i * 4 + 3] = this.asset.joints[i][3];
+        weightsFlat[i * 4] = this.asset.weights[i][0];
+        weightsFlat[i * 4 + 1] = this.asset.weights[i][1];
+        weightsFlat[i * 4 + 2] = this.asset.weights[i][2];
+        weightsFlat[i * 4 + 3] = this.asset.weights[i][3];
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboPos);
+      gl.bufferData(gl.ARRAY_BUFFER, restPosFlat, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboNrm);
+      gl.bufferData(gl.ARRAY_BUFFER, restNrmFlat, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboJoints);
+      gl.bufferData(gl.ARRAY_BUFFER, jointsFlat, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboWeights);
+      gl.bufferData(gl.ARRAY_BUFFER, weightsFlat, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboOutlineScale);
+      gl.bufferData(gl.ARRAY_BUFFER, scaleFlat, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 0, 0);
 
       const flatIdx = new Uint16Array(this.asset.indices.length * 3);
       const hullIdx = new Uint16Array(this.asset.indices.length * 3);
@@ -988,6 +1257,11 @@ export class HaringStage3D {
       this.uOutlineM = gl.getUniformLocation(this.progMesh, 'u_outline_m');
       this.uMinPx = gl.getUniformLocation(this.progMesh, 'u_min_px');
       this.uColor = gl.getUniformLocation(this.progMesh, 'u_color');
+      this.uBoneDqReal = gl.getUniformLocation(this.progMesh, 'u_boneDqReal');
+      this.uBoneDqDual = gl.getUniformLocation(this.progMesh, 'u_boneDqDual');
+      this.uSquashY = gl.getUniformLocation(this.progMesh, 'u_squash_y');
+      this.uPivot = gl.getUniformLocation(this.progMesh, 'u_pivot');
+      this.uFloorLift = gl.getUniformLocation(this.progMesh, 'u_floor_lift');
       gl.bindVertexArray(null);
     } else {
       this.ctx2d = this.canvas.getContext('2d');
@@ -1069,8 +1343,12 @@ export class HaringStage3D {
       paletteMode: this.paletteMode,
       purityPct: 100.0,
       outlineGapPx: 0,
+      boneCount: BONE_COUNT,
+      statureM: 1.320,
+      skinning: this.mode === 'webgl2' ? 'gpu-dqs-22' : 'cpu-dqs-22',
       ticksPerDancer: 6,
-      airGapM: 0.055,
+      airGapM: 0.058,
+      outlineMarginM: 0.0165,
     };
   }
 
@@ -1142,29 +1420,28 @@ export class HaringStage3D {
     gl.uniformMatrix4fv(this.uVp, false, vp);
     gl.uniform2f(this.uViewport, w, h);
 
-    const nV = this.asset.vertexCount;
     const nI = this.asset.triCount * 3;
-    const posBuf = new Float32Array(nV * 3);
-    const nrmBuf = new Float32Array(nV * 3);
+    const realUniform = new Float32Array(BONE_COUNT * 4);
+    const dualUniform = new Float32Array(BONE_COUNT * 4);
+    const idRealUniform = new Float32Array(BONE_COUNT * 4);
+    const idDualUniform = new Float32Array(BONE_COUNT * 4);
+    idRealUniform[3] = 1.0;
 
     for (let d = 0; d < poses.length; d++) {
       const actorId = d + 1;
-      const { positions, smoothNormals, boneFrames } = skinMeshDqs(this.asset, poses[d]);
-      for (let i = 0; i < nV; i++) {
-        posBuf[i * 3] = positions[i][0]; posBuf[i * 3 + 1] = positions[i][1]; posBuf[i * 3 + 2] = positions[i][2];
-        nrmBuf[i * 3] = smoothNormals[i][0]; nrmBuf[i * 3 + 1] = smoothNormals[i][1]; nrmBuf[i * 3 + 2] = smoothNormals[i][2];
+      const { dqReal, dqDual } = computePoseDualQuats(poses[d]);
+      const { boneFrames, floorLift } = skinMeshDqs(this.asset, poses[d]);
+      for (let b = 0; b < BONE_COUNT; b++) {
+        realUniform.set(dqReal[b], b * 4);
+        dualUniform.set(dqDual[b], b * 4);
       }
 
       gl.bindVertexArray(this.vaoMesh);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboPos);
-      gl.bufferData(gl.ARRAY_BUFFER, posBuf, gl.DYNAMIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboNrm);
-      gl.bufferData(gl.ARRAY_BUFFER, nrmBuf, gl.DYNAMIC_DRAW);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform4fv(this.uBoneDqReal, realUniform);
+      gl.uniform4fv(this.uBoneDqDual, dualUniform);
+      gl.uniform1f(this.uSquashY, poses[d].squashY || 1.0);
+      gl.uniform3fv(this.uPivot, boneFrames[0][1]);
+      gl.uniform1f(this.uFloorLift, floorLift);
 
       // Pass 1: Pure Flat Unlit Body Fill + Stencil Write (actorId)
       gl.cullFace(gl.BACK);
@@ -1178,18 +1455,18 @@ export class HaringStage3D {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.iboBody);
       gl.drawElements(gl.TRIANGLES, nI, gl.UNSIGNED_SHORT, 0);
 
-      // Pass 2: Stencil-Masked Inverted Hull (#000000 ink outline; iboHull already reverses winding so cull BACK)
+      // Pass 2: Stencil-Masked Inverted Hull (#000000 ink outline; inner-crease 0.35x via a_outline_scale)
       gl.cullFace(gl.BACK);
       gl.stencilMask(0x00);
       gl.stencilFunc(gl.NOTEQUAL, actorId, 0xFF);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-      gl.uniform1f(this.uOutlineM, 0.015);
+      gl.uniform1f(this.uOutlineM, 0.0165);
       gl.uniform1f(this.uMinPx, this.singleMode ? 3.2 : 2.7);
       gl.uniform3f(this.uColor, 0.0, 0.0, 0.0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.iboHull);
       gl.drawElements(gl.TRIANGLES, nI, gl.UNSIGNED_SHORT, 0);
 
-      // Pass 3: Air-gapped 3D floating motion ticks
+      // Pass 3: Air-gapped 3D floating motion ticks (world space via identity DQ slot 0)
       const { tickPos, tickTris } = buildFloatingTickGeometry(boneFrames, eye, fwd, poses[d].beatEnv);
       const tPosFlat = new Float32Array(tickPos.length * 3);
       for (let i = 0; i < tickPos.length; i++) {
@@ -1205,9 +1482,20 @@ export class HaringStage3D {
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.disableVertexAttribArray(1);
+      gl.disableVertexAttribArray(2);
+      gl.disableVertexAttribArray(3);
+      gl.disableVertexAttribArray(4);
+      gl.vertexAttrib3f(1, 0, 1, 0);
+      gl.vertexAttrib4f(2, 0, 0, 0, 0);
+      gl.vertexAttrib4f(3, 1, 0, 0, 0);
+      gl.vertexAttrib1f(4, 1.0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.iboTick);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tIdxFlat, gl.DYNAMIC_DRAW);
 
+      gl.uniform4fv(this.uBoneDqReal, idRealUniform);
+      gl.uniform4fv(this.uBoneDqDual, idDualUniform);
+      gl.uniform1f(this.uSquashY, 1.0);
+      gl.uniform1f(this.uFloorLift, 0.0);
       gl.disable(gl.CULL_FACE);
       gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
       gl.uniform1f(this.uOutlineM, 0.0);
@@ -1265,15 +1553,15 @@ export class HaringStage3D {
       const frames = evalBoneFrames(poses[idx]);
       const p2 = frames.map(([, o]) => proj(o));
       const headTop = proj(add3(frames[BONE_HEAD][1], [0, 0.16, 0]));
-      const lToe = proj(add3(frames[BONE_FOOT_L][1], [0, -0.04, 0.16]));
-      const rToe = proj(add3(frames[BONE_FOOT_R][1], [0, -0.04, 0.16]));
-      const pxScale = Math.max(12, p2[0][3] * 0.11);
+      const lToe = frames[BONE_TOES_L] ? proj(frames[BONE_TOES_L][1]) : proj(add3(frames[BONE_FOOT_L][1], [0, -0.03, 0.09]));
+      const rToe = frames[BONE_TOES_R] ? proj(frames[BONE_TOES_R][1]) : proj(add3(frames[BONE_FOOT_R][1], [0, -0.03, 0.09]));
+      const pxScale = Math.max(14, p2[0][3] * 0.14);
       const chains = [
-        [p2[BONE_PELVIS], p2[BONE_SPINE], p2[BONE_CHEST], p2[BONE_HEAD]],
-        [p2[BONE_CHEST], p2[BONE_UP_ARM_L], p2[BONE_FORE_ARM_L], p2[BONE_HAND_L]],
-        [p2[BONE_CHEST], p2[BONE_UP_ARM_R], p2[BONE_FORE_ARM_R], p2[BONE_HAND_R]],
-        [p2[BONE_PELVIS], p2[BONE_THIGH_L], p2[BONE_SHANK_L], p2[BONE_FOOT_L], lToe],
-        [p2[BONE_PELVIS], p2[BONE_THIGH_R], p2[BONE_SHANK_R], p2[BONE_FOOT_R], rToe],
+        [p2[BONE_HIPS], p2[BONE_SPINE], p2[BONE_CHEST], p2[BONE_UPPER_CHEST], p2[BONE_NECK], p2[BONE_HEAD]],
+        [p2[BONE_UPPER_CHEST], p2[BONE_SH_L], p2[BONE_UP_ARM_L], p2[BONE_FORE_ARM_L], p2[BONE_HAND_L]],
+        [p2[BONE_UPPER_CHEST], p2[BONE_SH_R], p2[BONE_UP_ARM_R], p2[BONE_FORE_ARM_R], p2[BONE_HAND_R]],
+        [p2[BONE_HIPS], p2[BONE_THIGH_L], p2[BONE_SHANK_L], p2[BONE_FOOT_L], lToe],
+        [p2[BONE_HIPS], p2[BONE_THIGH_R], p2[BONE_SHANK_R], p2[BONE_FOOT_R], rToe],
       ];
 
       ctx.lineCap = 'round';

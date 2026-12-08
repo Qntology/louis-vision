@@ -6,6 +6,7 @@ pub mod factcheck;
 pub mod gates;
 pub mod interlock;
 pub mod policy;
+pub mod sql_guard;
 pub mod staged;
 
 pub use embed_scorer::{
@@ -13,9 +14,9 @@ pub use embed_scorer::{
     TieBreakEvidencePrompt, TieBreakPick, TieBreakSelector,
 };
 pub use gates::{
-    check_citizen_text, check_manual_amount, judge_by_axes, officer_approve, select_form,
-    select_form_for_verdict, AgentVerdict, Axis, Decided, FormChoice, Judgement, Justification,
-    OfficerOutcome, OutputForm, StageRecord, StageStatus,
+    check_citizen_text, check_manual_amount, drop_verdict_words, judge_by_axes, officer_approve,
+    select_form, select_form_for_verdict, AgentVerdict, Axis, Decided, FormChoice, Judgement,
+    Justification, OfficerOutcome, OutputForm, StageRecord, StageStatus,
 };
 pub use interlock::{
     evaluate_interlock, record_interlock, AuditChain, InterlockCheck, InterlockError,

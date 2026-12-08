@@ -14,7 +14,11 @@ use lv_domain::registry::DomainPackRegistry;
 use lv_domain::{evaluate_pack, DocsDomainPack, EngineMode, PackCheckInput, PackCheckResult};
 use premium_discount_eval::gate_ab::{compare_gate_arms, ArmRunSummary, DetectionCounters, GateAbVerdict};
 use premium_discount_eval::rule::{judge, Rule};
-use premium_discount_relay::{claim, condition_disjoint, relay_keys, Sentence, Token};
+use premium_discount_nms::embed::HashedNgramEmbedder;
+use premium_discount_relay::{
+    claim, compare, condition_disjoint, relay_keys, ChangeKind, KeyClusters, Record, Relation,
+    RelayConfig, Sentence, Token,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{RetentionClass, SealedAuditPayload, WormAuditLogger};
@@ -221,6 +225,68 @@ impl LouisApprovalFlow {
         Ok((cls, facts, disp, disjoint_from_prev))
     }
 
+    pub fn detect_revision_polarity_flip(prev: &str, curr: &str) -> bool {
+        let build_sentence = |raw: &str| {
+            let parts: Vec<&str> = raw.split_whitespace().collect();
+            let total = parts.len();
+            let tokens: Vec<Token> = parts
+                .into_iter()
+                .enumerate()
+                .map(|(idx, tok)| Token {
+                    text: tok.to_string(),
+                    lemma: tok.to_ascii_lowercase(),
+                    upos: if tok.chars().any(|c| c.is_ascii_digit()) {
+                        "NUM".into()
+                    } else {
+                        "NOUN".into()
+                    },
+                    deprel: if idx + 1 == total {
+                        "root".into()
+                    } else {
+                        "obj".into()
+                    },
+                    head: if idx + 1 == total { 0 } else { total },
+                })
+                .collect();
+            Sentence {
+                text: raw.to_string(),
+                tokens,
+            }
+        };
+        let old_s = build_sentence(prev);
+        let new_s = build_sentence(curr);
+        let old_claim = claim(&old_s);
+        let new_claim = claim(&new_s);
+        if old_claim.negated != new_claim.negated
+            && !condition_disjoint(&old_claim, &new_claim)
+            && !old_claim.core.is_empty()
+            && old_claim.core.intersection(&new_claim.core).next().is_some()
+        {
+            return true;
+        }
+        let old_rec = Record {
+            sentences: vec![old_s],
+            at_ms: 1_000,
+        };
+        let new_rec = Record {
+            sentences: vec![new_s],
+            at_ms: 2_000,
+        };
+        let embedder = HashedNgramEmbedder::default();
+        let (rel, _) = compare(
+            &old_rec,
+            &new_rec,
+            &KeyClusters::default(),
+            &embedder,
+            &RelayConfig::default(),
+        );
+        matches!(
+            rel,
+            Relation::Supersedes { ref changes, .. }
+                if changes.iter().any(|c| c.kind == ChangeKind::PolarityFlip)
+        )
+    }
+
     pub fn emit_guarded_deliverables(
         title: &str,
         draft_body: &str,
@@ -409,6 +475,10 @@ mod tests {
         assert_eq!(cls.pack_code, "DOM-11");
         assert_eq!(facts.amount_krw, Some(15_000_000));
         assert!(disjoint, "phase 1 vs phase 2 must trigger ConditionDisjointGuard");
+        assert!(LouisApprovalFlow::detect_revision_polarity_flip(
+            "물새 난무는 점프로 회피 가능",
+            "물새 난무는 점프로 회피 불가"
+        ));
         assert!(matches!(disp, Disposition::PendingOfficer { .. }));
         assert_eq!(audit.len(), 1);
     }

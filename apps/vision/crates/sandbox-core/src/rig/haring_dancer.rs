@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::haring_dancer_sc::HaringParametricSpec;
 use super::haring_mesh::{
-    build_haring_tubular_mesh, build_inverted_hull, eval_skeleton_bone_frames,
-    HaringLod, HaringMeshAsset, HaringSkeletonPose,
+    build_haring_tubular_mesh, build_inverted_hull_scaled, HaringBone, HaringLod,
+    HaringMeshAsset, HaringSkeletonPose,
 };
 
 /// Verified Sketchfab reference 5-dancer palette (`Crimson Red`, `Hot Pink`, `Mint Green`,
@@ -219,26 +219,31 @@ pub struct HaringDancerRig {
 /// open asymmetric Sketchfab arm/leg silhouette so all 4/12 views are clear without limb occlusion.
 pub fn default_audit_dancing_pose() -> HaringSkeletonPose {
     HaringSkeletonPose {
-        root_pos_m: [0.0, 0.02, 0.0],
+        root_pos_m: [0.0, 0.0, 0.0],
         root_rot_pyr: [0.04, 0.0, 0.04],
-        spine_pyr: [0.08, 0.0, -0.06],
-        chest_pyr: [-0.05, 0.06, 0.06],
-        head_pyr: [-0.06, -0.08, 0.06],
-        // Left arm raised up & forward-out; Right arm swung forward-up & out for clear 0/45/90/Top reading
-        shoulder_l_pyr: [-0.95, 0.15, 0.95],
+        spine_pyr: [0.06, 0.0, -0.05],
+        chest_pyr: [-0.04, 0.05, 0.05],
+        upper_chest_pyr: [-0.03, 0.04, 0.04],
+        neck_pyr: [-0.03, -0.04, 0.03],
+        head_pyr: [-0.04, -0.06, 0.05],
+        clavicle_l_pyr: [0.0, 0.0, 0.14],
+        shoulder_l_pyr: [0.12, -0.35, 0.42],
         elbow_l_bend: 0.72,
         wrist_l_bend: 0.12,
-        shoulder_r_pyr: [0.55, -0.20, -0.88],
+        clavicle_r_pyr: [0.0, 0.0, 0.08],
+        shoulder_r_pyr: [-0.10, 0.25, 0.58],
         elbow_r_bend: 0.85,
         wrist_r_bend: -0.10,
-        // Wide athletic stride (forward/back + outward) so 90° side profile clearly separates both legs & L-feet
-        hip_l_pyr: [-0.46, 0.06, 0.22],
-        knee_l_bend: 0.56,
+        hip_l_pyr: [-0.42, 0.06, 0.18],
+        knee_l_bend: 0.54,
         ankle_l_bend: -0.12,
-        hip_r_pyr: [0.38, -0.06, -0.20],
-        knee_r_bend: 0.42,
-        ankle_r_bend: 0.15,
-        squash_y: 1.04,
+        toes_l_bend: 0.0,
+        hip_r_pyr: [0.34, -0.06, -0.16],
+        knee_r_bend: 0.38,
+        ankle_r_bend: 0.14,
+        toes_r_bend: 0.0,
+        squash_y: 1.02,
+        aerial_y_m: 0.0,
     }
 }
 
@@ -249,13 +254,13 @@ pub fn build_haring_dancer_rig(
     beat_env: f32,
 ) -> HaringDancerRig {
     let anchors = [
-        ([-0.46, 1.56, 0.18], [-0.72, 0.58, 0.38], 2.8),
-        ([0.46, 1.48, -0.18], [0.72, 0.52, -0.45], 2.8),
-        ([-0.30, 0.26, 0.28], [-0.62, -0.42, 0.66], 2.4),
-        ([0.30, 0.26, -0.26], [0.62, -0.42, -0.66], 2.4),
+        ([-0.48, 1.18, 0.14], [-0.72, 0.58, 0.38], 2.8),
+        ([0.48, 1.12, -0.14], [0.72, 0.52, -0.45], 2.8),
+        ([-0.26, 0.20, 0.22], [-0.62, -0.42, 0.66], 2.4),
+        ([0.26, 0.20, -0.22], [0.62, -0.42, -0.66], 2.4),
     ];
-    let limb_outer_radius_m = 0.075;
-    let outline_margin_m = 0.014;
+    let limb_outer_radius_m = 0.088;
+    let outline_margin_m = 0.0165;
     let motion_ticks =
         emit_floating_motion_ticks(&anchors, limb_outer_radius_m, outline_margin_m, beat_env);
     HaringDancerRig {
@@ -352,11 +357,16 @@ pub fn render_haring_3d_view_rgb(
     let w = width.max(128);
     let h = height.max(128);
 
-    let (skinned_pos, skinned_nrm) = mesh.skin_mesh_dqs(pose);
-    let (hull_pos, hull_tris) =
-        build_inverted_hull(&skinned_pos, &skinned_nrm, &mesh.body_indices, rig.outline_margin_m);
+    let (skinned_pos, skinned_nrm, bone_frames) = mesh.skin_mesh_dqs_with_frames(pose);
+    let (hull_pos, hull_tris) = build_inverted_hull_scaled(
+        &skinned_pos,
+        &skinned_nrm,
+        &mesh.outline_scales,
+        &mesh.body_indices,
+        rig.outline_margin_m,
+    );
 
-    // Camera basis in Y-up world: cam looks from cam_dir toward target [0, 0.85, 0]
+    // Camera basis in Y-up world: cam looks from cam_dir toward V2 center [0, 0.66, 0]
     let az = azimuth_deg.to_radians();
     let el = elevation_deg.to_radians();
     let (saz, caz) = az.sin_cos();
@@ -372,8 +382,8 @@ pub fn render_haring_3d_view_rgb(
     let right = norm3(right_raw);
     let up = norm3(cross3(cam_from, right));
 
-    let center_w = [pose.root_pos_m[0], pose.root_pos_m[1] + 0.85, pose.root_pos_m[2]];
-    let scale_px = (w.min(h) as f32) * 0.42;
+    let center_w = [pose.root_pos_m[0], pose.root_pos_m[1] + 0.66, pose.root_pos_m[2]];
+    let scale_px = (w.min(h) as f32) * 0.50;
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.52;
 
@@ -517,23 +527,22 @@ pub fn render_haring_3d_view_rgb(
 
     // Pass 3: View-orthogonal curved 3D air-gapped floating motion ticks (>= 4 at ALL angles including 90°).
     if !rig.motion_ticks.is_empty() {
-        let bone_frames = eval_skeleton_bone_frames(&mesh.rest_bone_origins, pose);
         // 6 limb extremity anchors plus 6 silhouette-perimeter fallback rays so any 360-deg azimuth
         // yields >= 5 strictly separated ticks outside body outline and away from each other.
-        let torso_c = bone_frames[1].1;
+        let torso_c = bone_frames[HaringBone::Chest as usize].1;
         let torso_2d = project(torso_c);
         let right_ang = right;
         let up_ang = up;
         let mut candidate_pts: Vec<[f32; 3]> = vec![
-            bone_frames[6].1,  // HandL
-            bone_frames[9].1,  // HandR
-            bone_frames[12].1, // FootL
-            bone_frames[15].1, // FootR
-            bone_frames[5].1,  // ForearmL
-            bone_frames[8].1,  // ForearmR
-            bone_frames[3].1,  // Head
-            bone_frames[11].1, // ShankL
-            bone_frames[14].1, // ShankR
+            bone_frames[HaringBone::LeftHand as usize].1,
+            bone_frames[HaringBone::RightHand as usize].1,
+            bone_frames[HaringBone::LeftFoot as usize].1,
+            bone_frames[HaringBone::RightFoot as usize].1,
+            bone_frames[HaringBone::LeftLowerArm as usize].1,
+            bone_frames[HaringBone::RightLowerArm as usize].1,
+            bone_frames[HaringBone::Head as usize].1,
+            bone_frames[HaringBone::LeftLowerLeg as usize].1,
+            bone_frames[HaringBone::RightLowerLeg as usize].1,
         ];
         for k in 0..8usize {
             let ang = (k as f32) * (std::f32::consts::TAU / 8.0) + 0.35;

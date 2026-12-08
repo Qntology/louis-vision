@@ -18,6 +18,13 @@ pub mod retail_srm;
 pub mod sec_eng_mro_hr;
 pub use sec_eng_mro_hr::{check_ip_patent_sec_transition, verify_n2sf_export_transition, N2sfExportDecision};
 pub mod trade_logistics;
+mod trade_helpers;
+pub(crate) use trade_helpers::{hash, json_order, logic};
+pub mod logistics_domain;
+pub mod lot_materializer;
+pub mod trade_code;
+pub mod trade_scope;
+pub mod trade_supersede;
 
 pub const ENGINE_ENV: &str = "LOUIS_ENGINE";
 

@@ -9,9 +9,11 @@ use lv_screen::{
     redact_rgb_for_naflex, EpochWatch, EventDiffState, LogLumSensor, Preprocess, PurgableSensor,
     REPRIME_THRESHOLD_MILLI,
 };
+use premium_discount_identity::detect_seed_phrase_span;
 use premium_discount_nav::{
-    evaluate_privacy, PrivacyPhase, PrivacyProbeInput, PrivacyShield, PrivacyStateMachine, Rect,
-    Region, ResumeStepOutcome, SurfaceSignature, ZeroPixelProbe,
+    evaluate_privacy, is_course_superseded_preserving_traits, listening_adjusted_ms,
+    scrub_workspace_identity, PrivacyPhase, PrivacyProbeInput, PrivacyShield, PrivacyStateMachine,
+    PublicCourse, Rect, Region, ResumeStepOutcome, SurfaceSignature, ZeroPixelProbe,
 };
 use premium_discount_window::{
     assess_surfaces, ex_style, LayerFlags, PxRect, VisibleWindowEntry, HOVER_ALPHA,
@@ -123,7 +125,9 @@ impl OverlayController {
             os_overlay_payment_detected: os_verdict.overlay_payment(),
             os_notification_zones: &toast_zones,
             vision_privacy_hit,
-            seed_phrase_detected: false,
+            seed_phrase_detected: windows
+                .iter()
+                .any(|w| detect_seed_phrase_span(&w.info.title).is_some()),
             auth_or_payment_context,
         });
 
@@ -190,6 +194,24 @@ impl OverlayController {
 
     pub fn reprime_sentinel() -> u32 {
         REPRIME_THRESHOLD_MILLI
+    }
+
+    pub fn scrub_window_title_for_log(title: &str) -> String {
+        scrub_workspace_identity(title)
+    }
+
+    pub fn preserve_glove_course_traits(
+        old: &PublicCourse,
+        new: &PublicCourse,
+        duel_wins: u32,
+        duel_losses: u32,
+        old_recent_friction_worse: bool,
+    ) -> bool {
+        is_course_superseded_preserving_traits(old, new, duel_wins, duel_losses, old_recent_friction_worse)
+    }
+
+    pub fn adjust_step_ms_for_tts(raw_ms: u64, spoken_chars: usize) -> u64 {
+        listening_adjusted_ms(raw_ms, spoken_chars)
     }
 }
 
@@ -262,5 +284,60 @@ mod tests {
         assert!(resumed.outcome.trigger_sensor_reprime);
         assert_eq!(resumed.threshold_milli, REPRIME_THRESHOLD_MILLI);
         assert_eq!(resumed.event_count, 0, "reprime frame emits zero spurious events");
+
+        // Seed phrase span in visible window triggers immediate FullLockdown & wipes frame.
+        let mut rgb_seed = vec![150u8; 64 * 64 * 3];
+        let seed_win = sample_window(
+            21,
+            "notepad.exe",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            0,
+        );
+        let t_seed = ctrl.step_frame(
+            t_cur + 50,
+            "notepad.exe",
+            surface_normal,
+            &[seed_win],
+            &[],
+            false,
+            false,
+            &mut rgb_seed,
+            &bgra,
+            false,
+        );
+        assert!(!t_seed.capture_allowed);
+        assert!(matches!(t_seed.shield, PrivacyShield::FullLockdown(_)));
+        assert!(rgb_seed.iter().all(|&b| b == 0));
+
+        // Workspace identity scrub, TTS reading exemption, and no-fine-gesture trait preservation.
+        let scrubbed = OverlayController::scrub_window_title_for_log("C:\\work\\doc.rs [feat/aop] v1.2.3 14:30");
+        assert!(scrubbed.contains("<PATH>") && scrubbed.contains("<BRANCH>") && scrubbed.contains("<VER>"));
+        assert_eq!(OverlayController::adjust_step_ms_for_tts(10_000, 30), 6_400);
+
+        let glove_course = PublicCourse {
+            course: "glove".into(),
+            steps: Vec::new(),
+            runs: 5,
+            premium: 5,
+            discount: 0,
+            record: vec![5_000],
+            average: vec![5_000],
+            checkpoints: Vec::new(),
+            verdict: None,
+            interaction_traits: premium_discount_nav::TRAIT_NO_FINE_GESTURE,
+        };
+        let mouse_only = PublicCourse {
+            course: "mouse".into(),
+            steps: Vec::new(),
+            runs: 10,
+            premium: 10,
+            discount: 0,
+            record: vec![1_000],
+            average: vec![1_000],
+            checkpoints: Vec::new(),
+            verdict: None,
+            interaction_traits: 0,
+        };
+        assert!(!OverlayController::preserve_glove_course_traits(&glove_course, &mouse_only, 10, 0, true));
     }
 }

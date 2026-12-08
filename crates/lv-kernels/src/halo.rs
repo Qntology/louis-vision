@@ -35,16 +35,15 @@ pub fn halo_1hop_mask(active: &[bool], hm: usize, wm: usize) -> Vec<bool> {
     keep
 }
 
-/// Computes `HaloPlan` over flattened patch tensor slice `patches`
-/// (`(hm * merge_size) * (wm * merge_size) * patch_len` floats).
-/// Returns `None` if the grid is too small (`<= 32` groups), completely blank, or too dense (`>= 85%` kept).
-pub fn plan_1hop_halo_indices(
+/// Returns `None` if the grid is too small (`<= 32` groups), completely blank, or too dense (`>= max_keep_pct` kept).
+pub fn plan_1hop_halo_indices_with_cap(
     patches: &[f32],
     grid_h: usize,
     grid_w: usize,
     merge_size: usize,
     patch_len: usize,
     ink_delta_thresh: f32,
+    max_keep_pct: usize,
 ) -> Option<HaloPlan> {
     let m = merge_size.max(1);
     let (hm, wm) = (grid_h / m, grid_w / m);
@@ -74,12 +73,16 @@ pub fn plan_1hop_halo_indices(
         active[g] = (mx - mn) > ink_delta_thresh;
     }
 
+    if active.iter().all(|&a| !a) {
+        return None;
+    }
+
     let mut keep = halo_1hop_mask(&active, hm, wm);
     let rep_blank = keep.iter().position(|&k| !k)?;
     keep[rep_blank] = true;
 
     let kept_count = keep.iter().filter(|&&k| k).count();
-    if kept_count * 100 >= total_groups * 85 {
+    if kept_count * 100 >= total_groups * max_keep_pct.clamp(1, 100) {
         return None;
     }
 
@@ -101,6 +104,19 @@ pub fn plan_1hop_halo_indices(
         rep_blank_group: rep_blank as u32,
         total_groups,
     })
+}
+
+/// Computes `HaloPlan` over flattened patch tensor slice `patches`
+/// (`(hm * merge_size) * (wm * merge_size) * patch_len` floats), bypassing when `>= 92%` kept or all blank.
+pub fn plan_1hop_halo_indices(
+    patches: &[f32],
+    grid_h: usize,
+    grid_w: usize,
+    merge_size: usize,
+    patch_len: usize,
+    ink_delta_thresh: f32,
+) -> Option<HaloPlan> {
+    plan_1hop_halo_indices_with_cap(patches, grid_h, grid_w, merge_size, patch_len, ink_delta_thresh, 92)
 }
 
 #[cfg(test)]
@@ -127,5 +143,9 @@ mod tests {
                 assert!(plan.kept_group_indices.contains(&g), "missing neighbor ({dr},{dc})");
             }
         }
+
+        // All-blank grid returns None instead of forcing 1 representative group
+        let blank = vec![0.5f32; hm * wm * group_elems];
+        assert!(plan_1hop_halo_indices(&blank, hm * merge, wm * merge, merge, plen, 0.05).is_none());
     }
 }

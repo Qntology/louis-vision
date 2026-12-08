@@ -29,7 +29,9 @@ pub mod avatar_schema;
 pub mod blockies_haring;
 pub mod seed_tree;
 pub use audit_chain::{
-    AuditChain, AuditEntry, ReflectionFlushGuard, ReflectionLogWriter, ReflectionSyncPolicy,
+    force_rotate_files, AuditChain, AuditEntry, BackgroundReflectionWriter, ReflectionFlushGuard,
+    ReflectionLogWriter, ReflectionSyncPolicy, REFLECTION_MAX_LOG_BYTES,
+    REFLECTION_MAX_ROTATED_FILES,
 };
 
 #[derive(

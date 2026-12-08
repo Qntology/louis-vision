@@ -58,8 +58,20 @@ impl PhraseCache {
         Sha256::digest(phrase.as_bytes()).into()
     }
 
+    pub fn precision_scoped_key(phrase: &str, precision_suffix: &str) -> String {
+        if precision_suffix.is_empty() {
+            phrase.to_string()
+        } else {
+            format!("{phrase}{precision_suffix}")
+        }
+    }
+
     pub fn get(&self, phrase: &str) -> Option<Vec<f32>> {
         self.entries.get(&Self::key(phrase)).map(|v| v.iter().map(|h| h.to_f32()).collect())
+    }
+
+    pub fn get_with_precision(&self, phrase: &str, precision_suffix: &str) -> Option<Vec<f32>> {
+        self.get(&Self::precision_scoped_key(phrase, precision_suffix))
     }
 
     pub fn insert(&mut self, phrase: &str, emb: &[f32]) {
@@ -69,6 +81,10 @@ impl PhraseCache {
         let encoded: Vec<f16> = emb.iter().map(|&x| f16::from_f32(x)).collect();
         self.entries.insert(Self::key(phrase), encoded);
         self.dirty = true;
+    }
+
+    pub fn insert_with_precision(&mut self, phrase: &str, precision_suffix: &str, emb: &[f32]) {
+        self.insert(&Self::precision_scoped_key(phrase, precision_suffix), emb);
     }
 
     pub fn flush(&mut self) -> std::io::Result<()> {
@@ -95,5 +111,23 @@ impl PhraseCache {
         std::fs::rename(&tmp, &self.path)?;
         self.dirty = false;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precision_suffix_isolates_phrase_entries() {
+        let dir = std::env::temp_dir().join(format!("lv-phrase-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut pc = PhraseCache::open(dir.join("p.sgl2"), 4);
+        pc.insert_with_precision("invoice", "|q=q8_0", &[1.0, 0.0, 0.0, 0.0]);
+        pc.insert_with_precision("invoice", "|q=q4km", &[0.0, 1.0, 0.0, 0.0]);
+        assert!(pc.get("invoice").is_none());
+        assert_eq!(pc.get_with_precision("invoice", "|q=q8_0").unwrap()[0], 1.0);
+        assert_eq!(pc.get_with_precision("invoice", "|q=q4km").unwrap()[1], 1.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

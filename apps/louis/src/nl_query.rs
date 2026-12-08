@@ -10,6 +10,8 @@
 //! identifies the anchor (`claims under contract CT-1`) and is dropped from the targets.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use premium_discount_nms::fusion::{fuse_available_tracks, RankedTrack};
+use premium_discount_nms::scope::AdaptiveScopeBoost;
 
 /// A document as the relation step sees it: kind, canonical fields, and its keys (own number + link values).
 #[derive(Debug, Clone, Default)]
@@ -317,6 +319,166 @@ pub fn relation_rank(plan: &QueryPlan, query: &str, docs: &[DocFacts], base: &[S
     out
 }
 
+/// Deterministic Map-phase digest across ALL matched/stored documents (zero LLM calls).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct QueryDigest {
+    pub total_docs: usize,
+    pub by_kind: BTreeMap<String, usize>,
+    pub by_month: BTreeMap<String, usize>,
+    pub numeric_sums: BTreeMap<String, f64>,
+    pub top_values: BTreeMap<String, Vec<(String, usize)>>,
+}
+
+fn parse_numeric_fact(raw: &str) -> Option<f64> {
+    let mut buf = String::with_capacity(raw.len());
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_digit() {
+            buf.push(ch);
+            saw_digit = true;
+        } else if ch == '.' && !saw_dot && saw_digit {
+            buf.push('.');
+            saw_dot = true;
+        } else if ch == ',' {
+            continue;
+        } else if saw_digit {
+            break;
+        }
+    }
+    if saw_digit {
+        buf.parse::<f64>().ok().filter(|v| v.is_finite())
+    } else {
+        None
+    }
+}
+
+/// Maps all `docs` into exact counts, monthly buckets, numeric sums, and top categorical values
+/// without truncating the corpus to top-3 or invoking an LLM.
+pub fn aggregate_docs_map(docs: &[DocFacts]) -> QueryDigest {
+    let mut digest = QueryDigest {
+        total_docs: docs.len(),
+        ..Default::default()
+    };
+    let mut cat_counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+
+    for d in docs {
+        let kind_key = if d.kind.trim().is_empty() {
+            "unknown".to_string()
+        } else {
+            d.kind.trim().to_string()
+        };
+        *digest.by_kind.entry(kind_key).or_insert(0) += 1;
+
+        for df in DATE_FIELDS {
+            if let Some(raw_date) = d.fields.get(*df) {
+                let ym: String = raw_date.trim().chars().take(7).collect();
+                if !ym.is_empty() {
+                    *digest.by_month.entry(ym).or_insert(0) += 1;
+                    break;
+                }
+            }
+        }
+
+        for (k, v) in &d.fields {
+            if NAMES.contains(&k.as_str()) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    *cat_counts
+                        .entry(k.clone())
+                        .or_default()
+                        .entry(trimmed.to_string())
+                        .or_insert(0) += 1;
+                }
+            }
+            if matches!(
+                k.as_str(),
+                "amount" | "amt_krw" | "total" | "total_amount" | "claim_amount" | "paid_amount" | "qty" | "weight_kg"
+            ) {
+                if let Some(num) = parse_numeric_fact(v) {
+                    *digest.numeric_sums.entry(k.clone()).or_insert(0.0) += num;
+                }
+            }
+        }
+    }
+
+    for (field, counts) in cat_counts {
+        let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        ranked.truncate(5);
+        digest.top_values.insert(field, ranked);
+    }
+
+    digest
+}
+
+/// Formats the single LLM Reduce prompt using UTF-8 char-safe truncation (never byte-slices mid-codepoint).
+pub fn format_reduce_prompt(
+    query: &str,
+    digest: &QueryDigest,
+    top_docs: &[DocFacts],
+    max_chars: usize,
+) -> String {
+    let mut out = String::new();
+    out.push_str("질의: ");
+    out.push_str(query.trim());
+    out.push_str(&format!("\n전체 집계(Map): 총 {}건", digest.total_docs));
+    if !digest.by_kind.is_empty() {
+        let kinds: Vec<String> = digest.by_kind.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        out.push_str(&format!("\n유형별: {}", kinds.join(", ")));
+    }
+    if !digest.by_month.is_empty() {
+        let months: Vec<String> = digest.by_month.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        out.push_str(&format!("\n월별: {}", months.join(", ")));
+    }
+    if !digest.numeric_sums.is_empty() {
+        let sums: Vec<String> = digest
+            .numeric_sums
+            .iter()
+            .map(|(k, v)| format!("{k}={v:.0}"))
+            .collect();
+        out.push_str(&format!("\n수치 합계: {}", sums.join(", ")));
+    }
+    if !top_docs.is_empty() {
+        out.push_str("\n대표 문서:");
+        for d in top_docs.iter().take(5) {
+            let fields_str: Vec<String> = d.fields.iter().map(|(k, v)| format!("{k}:{v}")).collect();
+            out.push_str(&format!("\n- [{}] {} ({})", d.kind, d.doc_id, fields_str.join(", ")));
+        }
+    }
+    if out.chars().count() <= max_chars {
+        out
+    } else {
+        out.chars().take(max_chars).collect()
+    }
+}
+
+/// Combines raw-score-proportional `AdaptiveScopeBoost` with single-stage reciprocal rank fusion (`fuse_available_tracks`).
+pub fn score_with_adaptive_scope_rrf(
+    in_scope_scores: &[(String, f32)],
+    global_ranked: &[String],
+    boost: AdaptiveScopeBoost,
+    rrf_k: f32,
+) -> Vec<(String, f32)> {
+    let mut scoped: Vec<(String, f32)> = in_scope_scores
+        .iter()
+        .map(|(id, raw)| (id.clone(), raw + boost.boost(*raw)))
+        .collect();
+    scoped.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let scoped_ids: Vec<String> = scoped.into_iter().map(|(id, _)| id).collect();
+    let tracks = [
+        RankedTrack {
+            weight: 0.65,
+            ranked: if scoped_ids.is_empty() { None } else { Some(&scoped_ids) },
+        },
+        RankedTrack {
+            weight: 0.35,
+            ranked: if global_ranked.is_empty() { None } else { Some(global_ranked) },
+        },
+    ];
+    fuse_available_tracks(&tracks, rrf_k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +543,39 @@ mod tests {
         assert_eq!(ranked[0], ("specific_claim".to_string(), 1));
         assert_eq!(ranked[1], ("broad_hub_claim".to_string(), 1));
         assert_eq!(ranked.iter().find(|(id, _)| id == "old_claim").map(|(_, h)| *h), Some(u8::MAX));
+    }
+
+    #[test]
+    fn map_reduce_digest_char_safe_truncation_and_adaptive_scope_rrf() {
+        let docs = vec![
+            doc(
+                "pc-1",
+                "progress_claim",
+                &[("period_month", "2026-09"), ("amount", "1,250,000원"), ("contractor", "한국건설")],
+            ),
+            doc(
+                "pc-2",
+                "progress_claim",
+                &[("period_month", "2026-09"), ("amount", "750,000원"), ("contractor", "한국건설")],
+            ),
+            doc("inv-1", "invoice", &[("doc_date", "2026-10-03"), ("amount", "500,000")]),
+        ];
+        let digest = aggregate_docs_map(&docs);
+        assert_eq!(digest.total_docs, 3);
+        assert_eq!(digest.by_kind.get("progress_claim").copied(), Some(2));
+        assert_eq!(digest.by_month.get("2026-09").copied(), Some(2));
+        assert!((digest.numeric_sums["amount"] - 2_500_000.0).abs() < 1e-6);
+
+        // Truncation inside multi-byte Hangul strings must never panic and stays <= limit chars.
+        let truncated = format_reduce_prompt("9월 한국건설 기성 합계 알려줘", &digest, &docs, 42);
+        assert!(truncated.chars().count() <= 42);
+
+        let fused = score_with_adaptive_scope_rrf(
+            &[("weak".into(), 0.43), ("strong".into(), 0.62)],
+            &["global_top".into(), "strong".into(), "weak".into()],
+            AdaptiveScopeBoost::CHECKPOINT_L1,
+            60.0,
+        );
+        assert_eq!(fused[0].0, "strong");
     }
 }

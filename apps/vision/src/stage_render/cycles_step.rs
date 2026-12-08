@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use crate::jelly_stage::JellyStageWorld;
 use sandbox_core::rig::haring_dancer::{HARING_FLOOR_GREEN_RGB, HARING_SKETCHFAB_5_PALETTE};
-use sandbox_core::rig::haring_mesh::{default_rest_bone_origins, eval_skeleton_bone_frames};
+use sandbox_core::rig::haring_mesh::{default_rest_bone_origins, eval_skeleton_bone_frames, HaringBone};
 use sandbox_world::render::{Camera, View};
 use serde::{Deserialize, Serialize};
 
@@ -201,23 +201,27 @@ fn default_haring_crew_capsules(slice_idx: u32) -> Vec<HaringRayCapsule> {
     let t_s = (slice_idx as f32) * 0.45;
     let world = JellyStageWorld::sketchfab_cypher_5(124.0);
     let crew = world.evaluate_crew_skeletons(t_s);
-    let rest = default_rest_bone_origins(1.65);
+    let rest = default_rest_bone_origins(1.320);
 
-    let pairs: [(usize, usize, f32); 12] = [
-        (0, 1, 0.105),  // pelvis-spine
-        (1, 2, 0.120),  // spine-chest
-        (2, 3, 0.056),  // neck
-        (3, 3, 0.122),  // head sphere-like cap
-        (2, 4, 0.052),  // shoulder L
-        (4, 5, 0.050),  // upper arm L
-        (5, 6, 0.049),  // forearm-hand L
-        (2, 7, 0.052),  // shoulder R
-        (7, 8, 0.050),  // upper arm R
-        (8, 9, 0.049),  // forearm-hand R
-        (10, 11, 0.062),// thigh L
-        (11, 12, 0.052),// shin-foot L
+    let pairs: [(usize, usize, f32); 16] = [
+        (HaringBone::Hips as usize, HaringBone::Spine as usize, 0.146),
+        (HaringBone::Spine as usize, HaringBone::Chest as usize, 0.140),
+        (HaringBone::Chest as usize, HaringBone::UpperChest as usize, 0.156),
+        (HaringBone::UpperChest as usize, HaringBone::Neck as usize, 0.086),
+        (HaringBone::Neck as usize, HaringBone::Head as usize, 0.118),
+        (HaringBone::Head as usize, HaringBone::Head as usize, 0.140),
+        (HaringBone::UpperChest as usize, HaringBone::LeftShoulder as usize, 0.075),
+        (HaringBone::LeftShoulder as usize, HaringBone::LeftUpperArm as usize, 0.075),
+        (HaringBone::LeftUpperArm as usize, HaringBone::LeftLowerArm as usize, 0.075),
+        (HaringBone::LeftLowerArm as usize, HaringBone::LeftHand as usize, 0.082),
+        (HaringBone::UpperChest as usize, HaringBone::RightShoulder as usize, 0.075),
+        (HaringBone::RightShoulder as usize, HaringBone::RightUpperArm as usize, 0.075),
+        (HaringBone::RightUpperArm as usize, HaringBone::RightLowerArm as usize, 0.075),
+        (HaringBone::RightLowerArm as usize, HaringBone::RightHand as usize, 0.082),
+        (HaringBone::LeftUpperLeg as usize, HaringBone::LeftLowerLeg as usize, 0.086),
+        (HaringBone::LeftLowerLeg as usize, HaringBone::LeftFoot as usize, 0.076),
     ];
-    let mut caps = Vec::with_capacity(crew.len() * 14);
+    let mut caps = Vec::with_capacity(crew.len() * 19);
     for (idx, (_slot, sk)) in crew.iter().enumerate() {
         let frames = eval_skeleton_bone_frames(&rest, sk);
         let rgb = HARING_SKETCHFAB_5_PALETTE[idx % HARING_SKETCHFAB_5_PALETTE.len()];
@@ -227,25 +231,30 @@ fn default_haring_crew_capsules(slice_idx: u32) -> Vec<HaringRayCapsule> {
         for &(ia, ib, r) in &pairs {
             let mut a = offset(frames[ia].1);
             let mut b = offset(frames[ib].1);
-            if ia == 3 && ib == 3 {
-                a[1] += 0.11;
-                b[1] += 0.18;
+            if ia == HaringBone::Head as usize && ib == HaringBone::Head as usize {
+                a[1] += 0.08;
+                b[1] += 0.16;
             }
             caps.push(HaringRayCapsule {
                 a,
                 b,
                 radius: r,
-                outline_r: r + 0.014,
+                outline_r: r + 0.0165,
                 color_lin: col,
             });
         }
-        // Right leg
-        for &(ia, ib, r) in &[(13usize, 14usize, 0.062f32), (14, 15, 0.052)] {
+        // Right leg + feet
+        for &(ia, ib, r) in &[
+            (HaringBone::LeftFoot as usize, HaringBone::LeftToes as usize, 0.056f32),
+            (HaringBone::RightUpperLeg as usize, HaringBone::RightLowerLeg as usize, 0.086f32),
+            (HaringBone::RightLowerLeg as usize, HaringBone::RightFoot as usize, 0.076f32),
+            (HaringBone::RightFoot as usize, HaringBone::RightToes as usize, 0.056f32),
+        ] {
             caps.push(HaringRayCapsule {
                 a: offset(frames[ia].1),
                 b: offset(frames[ib].1),
                 radius: r,
-                outline_r: r + 0.014,
+                outline_r: r + 0.0165,
                 color_lin: col,
             });
         }

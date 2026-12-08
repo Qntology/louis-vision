@@ -24,6 +24,16 @@ pub enum QwenPrecision {
     Q8_0,
 }
 
+impl QwenPrecision {
+    /// Precision suffix isolating SDS baselines and caches across quantization modes (`Q8_0` vs `Q4Km`).
+    pub const fn quant_fingerprint_suffix(self) -> &'static str {
+        match self {
+            Self::Q8_0 => "|q=q8_0",
+            Self::Q4Km => "|q=q4km",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Qwen35Config {
     pub tier: QwenTier,
@@ -100,7 +110,7 @@ pub fn select_heavy4b_precision(
     free_vram_bytes: u64,
     has_runtime_q8_0: bool,
 ) -> QwenPrecision {
-    if !has_runtime_q8_0 {
+    if !has_runtime_q8_0 || summary.is_software_adapter {
         return QwenPrecision::Q4Km;
     }
     let total = summary.total_vram_bytes.unwrap_or(0);
@@ -371,6 +381,16 @@ mod tests {
             select_heavy4b_precision(&discrete_8gb, 5120 << 20, false),
             QwenPrecision::Q4Km
         );
+        let sw_adapter = RuntimeDeviceSummary {
+            is_software_adapter: true,
+            ..discrete_8gb
+        };
+        assert_eq!(
+            select_heavy4b_precision(&sw_adapter, 5120 << 20, true),
+            QwenPrecision::Q4Km
+        );
+        assert_eq!(QwenPrecision::Q8_0.quant_fingerprint_suffix(), "|q=q8_0");
+        assert_eq!(QwenPrecision::Q4Km.quant_fingerprint_suffix(), "|q=q4km");
     }
 
     #[test]

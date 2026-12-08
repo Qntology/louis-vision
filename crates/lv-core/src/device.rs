@@ -144,6 +144,37 @@ pub fn probe_runtime_device_summary() -> &'static RuntimeDeviceSummary {
     })
 }
 
+pub const DEVICE_CACHE_SLOTS: usize = 8;
+
+static DEVICE_CACHE: OnceLock<Mutex<[Option<(RuntimeBackendKind, usize, Device)>; DEVICE_CACHE_SLOTS]>> =
+    OnceLock::new();
+
+fn device_cache() -> &'static Mutex<[Option<(RuntimeBackendKind, usize, Device)>; DEVICE_CACHE_SLOTS]> {
+    DEVICE_CACHE.get_or_init(|| Mutex::new(std::array::from_fn(|_| None)))
+}
+
+fn cached_device_or_init<F>(kind: RuntimeBackendKind, ordinal: usize, init: F) -> Result<Device>
+where
+    F: FnOnce() -> Result<Device>,
+{
+    {
+        let g = device_cache().lock().unwrap_or_else(|e| e.into_inner());
+        for slot in g.iter().flatten() {
+            if slot.0 == kind && slot.1 == ordinal {
+                return Ok(slot.2.clone());
+            }
+        }
+    }
+    let dev = init()?;
+    let mut g = device_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let idx = g
+        .iter()
+        .position(|s| s.is_none())
+        .unwrap_or((ordinal + kind as usize) % DEVICE_CACHE_SLOTS);
+    g[idx] = Some((kind, ordinal, dev.clone()));
+    Ok(dev)
+}
+
 pub fn select_device() -> Result<Device> {
     select_device_with(DevicePref::from_env()?)
 }
@@ -154,11 +185,13 @@ pub fn select_device_with(pref: DevicePref) -> Result<Device> {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(0);
     match pref {
-        DevicePref::Cpu => Ok(Device::Cpu),
+        DevicePref::Cpu => cached_device_or_init(RuntimeBackendKind::Cpu, 0, || Ok(Device::Cpu)),
         DevicePref::Cuda => {
             #[cfg(feature = "cuda")]
             {
-                return Ok(Device::new_cuda(ordinal)?);
+                return cached_device_or_init(RuntimeBackendKind::Cuda, ordinal, || {
+                    Ok(Device::new_cuda(ordinal)?)
+                });
             }
             #[cfg(not(feature = "cuda"))]
             {
@@ -169,7 +202,9 @@ pub fn select_device_with(pref: DevicePref) -> Result<Device> {
         DevicePref::Rocm => {
             #[cfg(feature = "rocm")]
             {
-                let dev = Device::new_rocm(ordinal)?;
+                let dev = cached_device_or_init(RuntimeBackendKind::Rocm, ordinal, || {
+                    Ok(Device::new_rocm(ordinal)?)
+                })?;
                 mark_rocm_used();
                 return Ok(dev);
             }
@@ -182,7 +217,9 @@ pub fn select_device_with(pref: DevicePref) -> Result<Device> {
         DevicePref::Vulkan => {
             #[cfg(feature = "vulkan")]
             {
-                return Ok(Device::new_vulkan(ordinal)?);
+                return cached_device_or_init(RuntimeBackendKind::Vulkan, ordinal, || {
+                    Ok(Device::new_vulkan(ordinal)?)
+                });
             }
             #[cfg(not(feature = "vulkan"))]
             {
@@ -193,7 +230,9 @@ pub fn select_device_with(pref: DevicePref) -> Result<Device> {
         DevicePref::Metal => {
             #[cfg(feature = "metal")]
             {
-                return Ok(Device::new_metal(ordinal)?);
+                return cached_device_or_init(RuntimeBackendKind::Metal, ordinal, || {
+                    Ok(Device::new_metal(ordinal)?)
+                });
             }
             #[cfg(not(feature = "metal"))]
             {
@@ -203,23 +242,31 @@ pub fn select_device_with(pref: DevicePref) -> Result<Device> {
         }
         DevicePref::Auto => {
             #[cfg(feature = "cuda")]
-            if let Ok(d) = Device::new_cuda(ordinal) {
+            if let Ok(d) = cached_device_or_init(RuntimeBackendKind::Cuda, ordinal, || {
+                Ok(Device::new_cuda(ordinal)?)
+            }) {
                 return Ok(d);
             }
             #[cfg(feature = "rocm")]
-            if let Ok(d) = Device::new_rocm(ordinal) {
+            if let Ok(d) = cached_device_or_init(RuntimeBackendKind::Rocm, ordinal, || {
+                Ok(Device::new_rocm(ordinal)?)
+            }) {
                 mark_rocm_used();
                 return Ok(d);
             }
             #[cfg(feature = "vulkan")]
-            if let Ok(d) = Device::new_vulkan(ordinal) {
+            if let Ok(d) = cached_device_or_init(RuntimeBackendKind::Vulkan, ordinal, || {
+                Ok(Device::new_vulkan(ordinal)?)
+            }) {
                 return Ok(d);
             }
             #[cfg(feature = "metal")]
-            if let Ok(d) = Device::new_metal(ordinal) {
+            if let Ok(d) = cached_device_or_init(RuntimeBackendKind::Metal, ordinal, || {
+                Ok(Device::new_metal(ordinal)?)
+            }) {
                 return Ok(d);
             }
-            Ok(Device::Cpu)
+            cached_device_or_init(RuntimeBackendKind::Cpu, 0, || Ok(Device::Cpu))
         }
     }
 }
@@ -802,6 +849,7 @@ mod tests {
         assert!(!accel_op_ok(&Device::Cpu, AccelOp::NlpNms));
         // Faulting NlpNms must never poison Matmul.
         assert!(accel_op_ok(&Device::Cpu, AccelOp::Matmul));
+        assert!(select_device_with(DevicePref::Cpu).unwrap().is_cpu());
         reset_accel_cache();
     }
 }
