@@ -274,6 +274,39 @@ pub fn verify_n2sf_export_transition(
     }
 }
 
+/// Strips unrated promotional / verdict words when `!verdict_judged_premium` so unjudged items
+/// render facts only without premature "추천" / "최적" / "recommended" framing.
+pub fn drop_verdict_words(text: &str, verdict_judged_premium: bool) -> String {
+    if verdict_judged_premium {
+        return text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let mut s = text.to_string();
+    for pat in [
+        "비추천",
+        "추천됨",
+        "추천",
+        "최적",
+        "프리미엄",
+        "not recommended",
+        "recommended",
+        "best choice",
+        "optimal",
+    ] {
+        // Case-insensitive ASCII or exact Korean replacement
+        loop {
+            let idx = if pat.is_ascii() {
+                let lower_s = s.to_ascii_lowercase();
+                lower_s.find(pat)
+            } else {
+                s.find(pat)
+            };
+            let Some(pos) = idx else { break };
+            s.replace_range(pos..pos + pat.len(), " ");
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StageStatus {
     Done,
@@ -335,5 +368,9 @@ mod tests {
             true,
         );
         assert!(matches!(covert, Err((AgentVerdict::G4BlockInternalLeak, _))));
+
+        assert_eq!(drop_verdict_words("코스 A 추천 최적", false), "코스 A");
+        assert_eq!(drop_verdict_words("Best choice Recommended route", false), "route");
+        assert_eq!(drop_verdict_words("코스 A 추천", true), "코스 A 추천");
     }
 }

@@ -202,6 +202,59 @@ pub fn merge(mut hits: Vec<GlobalHit>) -> Vec<GlobalHit> {
     kept
 }
 
+/// Prunes completely blank A0 tiles while protecting all 1-hop Chebyshev-1 neighboring tiles.
+/// Returns all indices unchanged when `tiles.len() <= 16` or survival `>= 92%` (or all blank).
+pub fn prune_blank_tiles_by_luma(
+    tiles: &[Tile],
+    luma: &[u8],
+    page_w: u32,
+    spread_thresh: u8,
+) -> Vec<usize> {
+    if tiles.is_empty() || page_w == 0 {
+        return Vec::new();
+    }
+    let cols = tiles.iter().map(|t| t.col as usize + 1).max().unwrap_or(1);
+    let rows = tiles.iter().map(|t| t.row as usize + 1).max().unwrap_or(1);
+    let mut active = vec![false; tiles.len()];
+    for (i, t) in tiles.iter().enumerate() {
+        let mut mn = u8::MAX;
+        let mut mx = u8::MIN;
+        for y in t.y0..t.y1 {
+            let row_off = (y as usize) * (page_w as usize);
+            for x in t.x0..t.x1 {
+                if let Some(&v) = luma.get(row_off + x as usize) {
+                    mn = mn.min(v);
+                    mx = mx.max(v);
+                }
+            }
+        }
+        active[i] = mx.saturating_sub(mn) > spread_thresh;
+    }
+    if active.iter().all(|&a| !a) {
+        return (0..tiles.len()).collect();
+    }
+    let mut keep = vec![false; tiles.len()];
+    for (i, t) in tiles.iter().enumerate() {
+        if !active[i] {
+            continue;
+        }
+        for (j, cand) in tiles.iter().enumerate() {
+            if cand.row.abs_diff(t.row) <= 1 && cand.col.abs_diff(t.col) <= 1 {
+                keep[j] = true;
+            }
+        }
+    }
+    let _ = (rows, cols);
+    let kept_cnt = keep.iter().filter(|&&k| k).count();
+    if tiles.len() <= 32 && kept_cnt * 100 >= tiles.len() * 92 {
+        return (0..tiles.len()).collect();
+    }
+    keep.into_iter()
+        .enumerate()
+        .filter_map(|(i, k)| k.then_some(i))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +277,15 @@ mod tests {
         let b = GlobalHit { code: "10LAB20AA102".into(), bbox: [0.705, 0.301, 0.75, 0.33], tile: "B4".into(), corrected: false };
         let far = GlobalHit { code: "10LAB20AA102".into(), bbox: [0.10, 0.80, 0.15, 0.83], tile: "D1".into(), corrected: false };
         assert_eq!(merge(vec![b, a, far]).len(), 2);
+
+        // Sparse ink in B2 protects neighbors in A0 tiles
+        let pw = 160u32;
+        let ph = 160u32;
+        let grid = tiles((pw, ph), 6, 6, 0.0);
+        let mut img = vec![250u8; (pw * ph) as usize];
+        let b2 = grid.iter().find(|t| t.row == 2 && t.col == 2).unwrap();
+        img[(b2.y0 as usize + 2) * pw as usize + b2.x0 as usize + 2] = 40;
+        let kept = prune_blank_tiles_by_luma(&grid, &img, pw, 8);
+        assert_eq!(kept.len(), 9, "3x3 1-hop neighborhood around (2,2)");
     }
 }

@@ -12,6 +12,7 @@ pub enum CovertArtifactKind {
     CommentOrAltText,
     MixedScriptHomoglyph,
     ExternalBeaconUrl,
+    SeedPhraseSecret,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +149,15 @@ fn sanitize_string(
             kinds.push(CovertArtifactKind::ExternalBeaconUrl);
         }
     }
-    s3
+    let mut s4 = s3;
+    let seed_hits = premium_discount_identity::redact_seed_phrases(&mut s4, "[SEED_REDACTED]");
+    if seed_hits > 0 {
+        *total += seed_hits;
+        if !kinds.contains(&CovertArtifactKind::SeedPhraseSecret) {
+            kinds.push(CovertArtifactKind::SeedPhraseSecret);
+        }
+    }
+    s4
 }
 
 /// Strips covert instruction channels across parsed `DocIr` and external `raw_covert_spans`.
@@ -219,5 +228,12 @@ mod tests {
         assert!(!out.doc.plain_text.contains('\u{E0001}'));
         assert!(!out.doc.plain_text.contains("https://"));
         assert!(out.doc.plain_text.contains("ACCT-01"));
+
+        let mut seed_doc = DocIr::new("txt", VisionFallbackNeed::None);
+        seed_doc.plain_text = "note: abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".into();
+        let seed_out = sanitize_doc_ir(seed_doc, Vec::new());
+        assert!(seed_out.kinds.contains(&CovertArtifactKind::SeedPhraseSecret));
+        assert!(seed_out.doc.plain_text.contains("[SEED_REDACTED]"));
+        assert!(!seed_out.doc.plain_text.contains("abandon abandon abandon"));
     }
 }

@@ -16,7 +16,7 @@ use lv_domain::formats::{
 };
 use lv_router::residency_router::{CacheAccessMode, ResidencyRouter, RouterError};
 use lv_router::vault::DeviceRole;
-use premium_discount_relay::{relay_keys, Sentence, Token};
+use premium_discount_relay::{relay_keys, select_perforated_paragraphs, Sentence, Token};
 use sha2::{Digest, Sha256};
 
 use crate::sql_guard::{execute_guarded_sql, SqlExecutionResult, SqlGuardError, SqlRowMap};
@@ -165,9 +165,10 @@ impl StagedLouisPipeline {
                 let plain = sanitized.doc.plain_text.clone();
                 let cls = classify_domain_2depth(&plain, Some(k));
                 let facts = extract_domain_facts(&cls.pack_code, &plain);
+                let focus_text = perforate_procedure_text(&plain);
                 let sentence = Sentence {
-                    text: plain.clone(),
-                    tokens: plain
+                    text: focus_text.clone(),
+                    tokens: focus_text
                         .split_whitespace()
                         .map(|tok| Token {
                             text: tok.to_string(),
@@ -328,6 +329,14 @@ impl StagedLouisPipeline {
     }
 }
 
+pub fn perforate_procedure_text(plain: &str) -> String {
+    if plain.split_whitespace().count() > 512 {
+        select_perforated_paragraphs(plain, 0.65).text
+    } else {
+        plain.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +399,23 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn long_procedure_over_512_tokens_perforates_while_preserving_negations_and_shortcuts() {
+        let mut paras = vec!["AOP-103 LOTO Pump Isolation Standard Procedure".to_string()];
+        for i in 1..=25 {
+            paras.push(format!(
+                "Section {i}: Routine visual inspection of cooling manifold header line during standard shift checks without special tools or warnings repeated across twenty words for padding one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen."
+            ));
+        }
+        paras[8] = "Warning: Valve V-104 must not be opened during pressure test and Ctrl+Shift+B aborts sequence at row 3.".to_string();
+        let long_doc = paras.join("\n\n");
+        assert!(long_doc.split_whitespace().count() > 512);
+        let perforated = perforate_procedure_text(&long_doc);
+        assert!(perforated.contains("AOP-103 LOTO"));
+        assert!(perforated.contains("must not be opened"));
+        assert!(perforated.contains("Ctrl+Shift+B"));
+        assert!(perforated.len() < long_doc.len());
     }
 }

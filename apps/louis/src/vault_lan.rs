@@ -26,9 +26,19 @@ pub fn ensure_local_lan_addr(addr: SocketAddr) -> Result<SocketAddr> {
     Ok(addr)
 }
 
+/// Monotonic host-stamped delta record for air-gapped LAN mobile <-> desktop sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncEntry {
+    pub synced_at: u64,
+    pub doc_id: String,
+    pub sealed_blob: Vec<u8>,
+}
+
 pub struct LouisVaultSession {
     controller: VaultController,
     audit: AuditLog,
+    entries: Vec<SyncEntry>,
+    last_synced_at: u64,
 }
 
 impl LouisVaultSession {
@@ -46,6 +56,8 @@ impl LouisVaultSession {
         Ok(Self {
             controller: VaultController::new(role),
             audit,
+            entries: Vec::new(),
+            last_synced_at: 0,
         })
     }
 
@@ -139,6 +151,46 @@ impl LouisVaultSession {
         self.controller.open_bytes(aad, sealed)
     }
 
+    /// Appends an encrypted LAN sync delta stamped with monotonic host `synced_at` sequence.
+    pub fn record_delta(
+        &mut self,
+        doc_id: impl Into<String>,
+        plaintext: &[u8],
+        now_ms: u64,
+    ) -> std::result::Result<u64, VaultError> {
+        if self.controller.role() == DeviceRole::CounterKiosk {
+            return Err(VaultError::KioskForbidden);
+        }
+        let doc_id = doc_id.into();
+        let sealed_blob = self.controller.seal_bytes(doc_id.as_bytes(), plaintext)?;
+        let synced_at = now_ms.max(self.last_synced_at.saturating_add(1));
+        self.last_synced_at = synced_at;
+        self.entries.push(SyncEntry {
+            synced_at,
+            doc_id,
+            sealed_blob,
+        });
+        Ok(synced_at)
+    }
+
+    /// Returns all delta entries strictly newer than `cursor_synced_at` ordered monotonically.
+    pub fn list_since(&self, cursor_synced_at: u64) -> std::result::Result<Vec<SyncEntry>, VaultError> {
+        if self.controller.role() == DeviceRole::CounterKiosk {
+            return Err(VaultError::KioskForbidden);
+        }
+        if self.controller.state() != VaultState::Unlocked {
+            return Err(VaultError::Sealed);
+        }
+        let mut out: Vec<SyncEntry> = self
+            .entries
+            .iter()
+            .filter(|e| e.synced_at > cursor_synced_at)
+            .cloned()
+            .collect();
+        out.sort_by_key(|e| e.synced_at);
+        Ok(out)
+    }
+
     pub fn disconnect_grace_blur(&mut self) {
         self.controller.begin_grace_blur();
         self.audit.log("vault", Level::Warn, "peer disconnected -> GraceBlurred", None);
@@ -200,5 +252,28 @@ mod tests {
         assert_eq!(backup_key.open(b"a", &sealed2).unwrap(), b"ok");
         assert!(session.verify_audit_on_disk().unwrap().is_some_and(|n| n >= 3));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn monotonic_synced_at_cursor_prevents_clock_skew_delta_loss() {
+        let mut kiosk = LouisVaultSession::new(DeviceRole::CounterKiosk, None).unwrap();
+        assert_eq!(kiosk.record_delta("k1", b"x", 100), Err(VaultError::KioskForbidden));
+        assert_eq!(kiosk.list_since(0), Err(VaultError::KioskForbidden));
+
+        let mut session = LouisVaultSession::new(DeviceRole::PersonalPhone, None).unwrap();
+        assert_eq!(session.list_since(0), Err(VaultError::Sealed));
+        session.unlock(DeviceRole::PersonalPhone, ProtectedKey::generate()).unwrap();
+
+        let t1 = session.record_delta("desk-1", b"alpha", 1_000).unwrap();
+        // Skewed mobile clock reports an older client timestamp (500 < 1_000); host cursor must still advance!
+        let t2 = session.record_delta("mob-late", b"beta", 500).unwrap();
+        assert!(t2 > t1);
+        let since_t1 = session.list_since(t1).unwrap();
+        assert_eq!(since_t1.len(), 1);
+        assert_eq!(since_t1[0].doc_id, "mob-late");
+        assert_eq!(
+            session.open_record(b"mob-late", &since_t1[0].sealed_blob).unwrap(),
+            b"beta"
+        );
     }
 }

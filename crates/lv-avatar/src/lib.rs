@@ -64,8 +64,19 @@ mod integration_tests {
     fn haring_avatar_and_uv_decal_atlas_compiles() {
         let haring = forge::build_haring_avatar_mesh(&forge::HaringAvatarConfig::default());
         mesh::validate_skin_weights_finite(&haring).expect("finite haring mesh");
-        let (mn, _) = haring.bounds();
+        let (mn, mx) = haring.bounds();
         assert!(mn[1].abs() < 1e-4, "haring feet not grounded: {}", mn[1]);
+        assert!(mx[1] > 1.25 && mx[1] < 1.40, "expected V2 1.320m stature crown height, got {}", mx[1]);
+        let sk = haring.skeleton.as_ref().expect("22-bone VRM 1.0 skeleton");
+        assert_eq!(sk.nodes.len(), forge::haring::HARING_V2_BONE_COUNT);
+        assert_eq!(sk.joints.len(), forge::haring::HARING_V2_BONE_COUNT);
+        let ir = ir_from_mesh(
+            "haring_v2",
+            &haring,
+            AvatarTrack::HaringStage,
+            ExpressionTier::UvDecal,
+        );
+        assert!(ir.grounded_y_m.abs() < 1e-4);
 
         let kit = chibi::ChibiKit::builtin();
         let atlas = kit.compose_uv_decal_atlas_4x4();

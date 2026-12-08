@@ -35,6 +35,7 @@ lv-kernels.workspace = true
 lv-sds.workspace = true
 lv-core.workspace = true
 premium-discount-sds.workspace = true
+premium-discount-identity.workspace = true
 premium-discount-nms.workspace = true
 premium-discount-eval.workspace = true
 premium-discount-quant.workspace = true

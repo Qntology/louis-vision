@@ -249,6 +249,12 @@ impl CrossAppCoordinator {
         }
     }
 
+    /// Transitions to `CoexistSim` when coexisting with a 3D simulation or desktop game.
+    pub fn enter_coexist_sim(&mut self) {
+        self.gpu_lease = GpuLeaseState::CoexistSim;
+        self.louis_disk_queue_only = false;
+    }
+
     /// Transitions to `StagePinnedLock`: drops Louis VRAM `<= 32.0 MB` and enables `DiskQueueOnly`.
     pub fn acquire_stage_pinned_lock(&mut self) {
         self.gpu_lease = GpuLeaseState::StagePinnedLock {

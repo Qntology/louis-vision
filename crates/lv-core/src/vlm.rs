@@ -1,21 +1,146 @@
 //! Two-phase VLM OcrEngine (encode all crops -> drop vision -> decode on CPU/GPU)
 //! and 1-Hop Halo pruning over merged vision patch groups (`lv-kernels::halo`).
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{bail, Result};
-use candle_core::{Device, Tensor};
+use candle_core::{DType, Device, Tensor};
 
 use crate::residency::{Group, Loaded, ModelId, Phase, SharedResidency};
 
 pub const MAX_BATCH_PATCHES: usize = 4096;
+pub const DEFAULT_SPREAD_THRESH: f32 = 0.03;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+static PRUNE_MODE_OVERRIDE: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PruneMode {
     Off,
     Halo1HopScatter,
     Halo1HopDrop,
+}
+
+impl PruneMode {
+    pub fn tag(self) -> u8 {
+        match self {
+            PruneMode::Off => 0,
+            PruneMode::Halo1HopScatter => 1,
+            PruneMode::Halo1HopDrop => 2,
+        }
+    }
+}
+
+pub fn set_vision_prune_override(mode: Option<PruneMode>) {
+    let code = match mode {
+        None => 0,
+        Some(PruneMode::Off) => 1,
+        Some(PruneMode::Halo1HopScatter) => 2,
+        Some(PruneMode::Halo1HopDrop) => 3,
+    };
+    PRUNE_MODE_OVERRIDE.store(code, Ordering::Relaxed);
+}
+
+pub fn vision_prune_mode() -> PruneMode {
+    match PRUNE_MODE_OVERRIDE.load(Ordering::Relaxed) {
+        1 => return PruneMode::Off,
+        2 => return PruneMode::Halo1HopScatter,
+        3 => return PruneMode::Halo1HopDrop,
+        _ => {}
+    }
+    static MODE: std::sync::OnceLock<PruneMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let v = std::env::var("LV_VISION_PRUNE")
+            .or_else(|_| std::env::var("LOGIS_VISION_PRUNE"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        match v.as_str() {
+            "0" | "off" | "false" | "no" => PruneMode::Off,
+            "scatter" => PruneMode::Halo1HopScatter,
+            _ => PruneMode::Halo1HopDrop,
+        }
+    })
+}
+
+pub struct PrunedVisionPatches {
+    pub kept_pixels: Tensor,
+    pub kept_rotary_idx: Tensor,
+    pub merge_keep_indices: Tensor,
+    pub scatter_gather_idx: Tensor,
+    pub orig_merge_groups: usize,
+    pub kept_merge_groups: usize,
+    pub rep_blank_pos: Option<usize>,
+}
+
+/// Prunes blank `merge_size x merge_size` groups with 1-Hop Halo protection while preserving 3D RoPE indices.
+/// Bypasses (`Ok(None)`) when `total_groups <= 32`, all groups are blank, or `>= 92%` survive.
+pub fn prune_blank_merge_groups_1hop(
+    pixel_values: &Tensor,
+    grid_thw: (u32, u32, u32),
+    merge_size: usize,
+    spread_thresh: f32,
+) -> candle_core::Result<Option<PrunedVisionPatches>> {
+    let (t, h, w) = (grid_thw.0 as usize, grid_thw.1 as usize, grid_thw.2 as usize);
+    if t != 1 || merge_size == 0 || !h.is_multiple_of(merge_size) || !w.is_multiple_of(merge_size) {
+        return Ok(None);
+    }
+    let merge_sq = merge_size * merge_size;
+    let total_patches = (h / merge_size) * (w / merge_size) * merge_sq;
+    match pixel_values.dims() {
+        [n, c] if *n == total_patches => {
+            let flat = pixel_values
+                .to_device(&Device::Cpu)?
+                .to_dtype(DType::F32)?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
+            let Some(plan) = lv_kernels::halo::plan_1hop_halo_indices_with_cap(
+                &flat,
+                h,
+                w,
+                merge_size,
+                *c,
+                spread_thresh,
+                92,
+            ) else {
+                return Ok(None);
+            };
+            let rep_blank_pos = plan
+                .kept_group_indices
+                .binary_search(&plan.rep_blank_group)
+                .ok();
+            let pos = rep_blank_pos.unwrap_or(0) as u32;
+            let mut gather_idx = vec![pos; plan.total_groups];
+            for (kpos, &orig_g) in plan.kept_group_indices.iter().enumerate() {
+                gather_idx[orig_g as usize] = kpos as u32;
+            }
+            let dev = pixel_values.device();
+            let kept_n = plan.kept_group_indices.len();
+            let patch_n = plan.kept_patch_indices.len();
+            let kept_rotary_idx = Tensor::from_vec(plan.kept_patch_indices, (patch_n,), dev)?;
+            let kept_pixels = pixel_values.index_select(&kept_rotary_idx, 0)?.contiguous()?;
+            let merge_keep_indices = Tensor::from_vec(plan.kept_group_indices, (kept_n,), dev)?;
+            let scatter_gather_idx = Tensor::from_vec(gather_idx, (plan.total_groups,), dev)?;
+            Ok(Some(PrunedVisionPatches {
+                kept_pixels,
+                kept_rotary_idx,
+                merge_keep_indices,
+                scatter_gather_idx,
+                orig_merge_groups: plan.total_groups,
+                kept_merge_groups: kept_n,
+                rep_blank_pos,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub fn scatter_pruned_merge_groups(
+    kept_merged: &Tensor,
+    plan: &PrunedVisionPatches,
+) -> candle_core::Result<Tensor> {
+    kept_merged.index_select(&plan.scatter_gather_idx, 0)?.contiguous()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,5 +336,21 @@ mod tests {
             .unwrap();
         let full = scatter_groups(&kept, &plan, &Device::Cpu).unwrap();
         assert_eq!(full.dims(), &[100, 1]);
+
+        // Tensor + 3D RoPE index preservation API
+        let pix = Tensor::from_vec(patches, (hm * wm * merge * merge, plen), &Device::Cpu).unwrap();
+        let tplan = prune_blank_merge_groups_1hop(&pix, (1, 20, 20), 2, DEFAULT_SPREAD_THRESH)
+            .unwrap()
+            .expect("sparse tensor patches pruned with 1-hop halo");
+        assert_eq!(tplan.kept_merge_groups, 10);
+        assert_eq!(tplan.kept_rotary_idx.dims(), &[40]);
+        let fake_merged = Tensor::arange(0u32, tplan.kept_merge_groups as u32, &Device::Cpu)
+            .unwrap()
+            .to_dtype(DType::F32)
+            .unwrap()
+            .reshape((tplan.kept_merge_groups, 1))
+            .unwrap();
+        let restored = scatter_pruned_merge_groups(&fake_merged, &tplan).unwrap();
+        assert_eq!(restored.dims(), &[100, 1]);
     }
 }

@@ -1,5 +1,6 @@
 // apps/louis/ui/js/field-lens.js — Field-3D viewfinder canvas renderer, CounterKiosk lock, 350ms pass freeze & LOTO req_depth.
 import { invokeDual } from '../../../shared-ui/js/bridge-client.js';
+import { computeReadingExemptMs } from '../../../shared-ui/js/window-geom.js';
 
 const GUIDE_TEXT = {
   LowEffectiveDpi: 'VLM 호출 0회: 해상도 부족 (1.55 < 5.5 px/mm) - 표면 정면으로 2.38m 접근하세요',
@@ -112,15 +113,16 @@ function updateRepositionBanner(reason) {
   banner.textContent = GUIDE_TEXT[reason] || GUIDE_TEXT.LowEffectiveDpi;
   banner.className = reason === 'Pass' ? 'lv-banner ok' : 'lv-banner warn';
   clearTimeout(freezeTimer);
+  const exemptMs = computeReadingExemptMs((banner.textContent || '').length);
   if (reason === 'Pass' && freezeEl) {
-    freezeEl.textContent = '350ms 안정도 측정 중...';
+    freezeEl.textContent = `350ms 안정도 측정 중 (안내 ${exemptMs}ms 면제)...`;
     freezeTimer = setTimeout(() => {
       frozen = true;
       freezeEl.textContent = 'AUTO-FREEZE LOCKED (350ms stable pass)';
     }, 350);
   } else if (freezeEl) {
     frozen = false;
-    freezeEl.textContent = '접근 대기 (ApproachForRead)';
+    freezeEl.textContent = `접근 대기 (ApproachForRead · 청취 면제 ${exemptMs}ms)`;
   }
 }
 

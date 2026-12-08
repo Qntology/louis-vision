@@ -1321,18 +1321,39 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
         "avatar_snapshot_audit" => {
             let actor_id = args.get("actor_id").and_then(Value::as_str).unwrap_or("zena_robot_01");
             let speech = args.get("speech_text").and_then(Value::as_str).unwrap_or("안녕하세요 제나입니다");
-            let robot = lv_avatar::forge::robot_zena_articulated();
-            let weights_ok = lv_avatar::mesh::validate_skin_weights_finite(&robot).is_ok();
-            let (mn, _) = robot.bounds();
-            let timeline = lv_avatar::viseme_timeline(speech, 1200);
-            Some(Ok(json!({
-                "ok": true,
-                "actor_id": actor_id,
-                "grounded_y_m": mn[1],
-                "skin_weights_finite": weights_ok,
-                "viseme_steps": timeline.len(),
-                "audit_passed": weights_ok && mn[1].abs() < 1e-4
-            })))
+            if actor_id.starts_with("haring") {
+                let haring = lv_avatar::forge::build_haring_avatar_mesh(
+                    &lv_avatar::forge::HaringAvatarConfig::default(),
+                );
+                let weights_ok = lv_avatar::mesh::validate_skin_weights_finite(&haring).is_ok();
+                let (mn, mx) = haring.bounds();
+                let bone_count = haring.skeleton.as_ref().map(|s| s.nodes.len()).unwrap_or(0);
+                let timeline = lv_avatar::viseme_timeline(speech, 1200);
+                Some(Ok(json!({
+                    "ok": true,
+                    "actor_id": actor_id,
+                    "track": "HARING_STAGE_V2",
+                    "bone_count": bone_count,
+                    "grounded_y_m": mn[1],
+                    "crown_y_m": mx[1],
+                    "skin_weights_finite": weights_ok,
+                    "viseme_steps": timeline.len(),
+                    "audit_passed": weights_ok && mn[1].abs() < 1e-4 && bone_count == 22 && (mx[1] - 1.320).abs() < 0.08
+                })))
+            } else {
+                let robot = lv_avatar::forge::robot_zena_articulated();
+                let weights_ok = lv_avatar::mesh::validate_skin_weights_finite(&robot).is_ok();
+                let (mn, _) = robot.bounds();
+                let timeline = lv_avatar::viseme_timeline(speech, 1200);
+                Some(Ok(json!({
+                    "ok": true,
+                    "actor_id": actor_id,
+                    "grounded_y_m": mn[1],
+                    "skin_weights_finite": weights_ok,
+                    "viseme_steps": timeline.len(),
+                    "audit_passed": weights_ok && mn[1].abs() < 1e-4
+                })))
+            }
         }
         _ => None,
     }

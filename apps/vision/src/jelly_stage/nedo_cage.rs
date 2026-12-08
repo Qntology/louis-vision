@@ -12,7 +12,9 @@
 use std::time::Instant;
 
 use sandbox_core::rig::haring_dancer::FloatingMotionTick3D;
-use sandbox_core::rig::haring_mesh::{eval_skeleton_bone_frames, HaringMeshAsset, HaringSkeletonPose};
+use sandbox_core::rig::haring_mesh::{
+    eval_skeleton_bone_frames, HaringBone, HaringMeshAsset, HaringSkeletonPose, HARING_BONE_COUNT,
+};
 use serde::{Deserialize, Serialize};
 
 pub const NEDO_LATENT_DIM: usize = 96;
@@ -294,7 +296,7 @@ struct DancerCollisionSphere {
 pub struct DancerCageState {
     pub positions: Vec<[f32; 3]>,
     pub velocities: Vec<[f32; 3]>,
-    pub rest_bone_origins: [[f32; 3]; 16],
+    pub rest_bone_origins: [[f32; 3]; HARING_BONE_COUNT],
     pub ik_retreat_offset: [f32; 3],
 }
 
@@ -479,7 +481,15 @@ impl NedoStageSolver {
                     if d2 == d {
                         continue;
                     }
-                    for &b2 in &[0usize, 2, 3, 6, 9, 12, 15] {
+                    for &b2 in &[
+                        HaringBone::Hips as usize,
+                        HaringBone::Chest as usize,
+                        HaringBone::Head as usize,
+                        HaringBone::LeftHand as usize,
+                        HaringBone::RightHand as usize,
+                        HaringBone::LeftFoot as usize,
+                        HaringBone::RightFoot as usize,
+                    ] {
                         let o = bone_world[d2][b2].1;
                         let dx = bp[0] - o[0];
                         let dy = bp[1] - o[1];
@@ -563,13 +573,13 @@ impl NedoStageSolver {
         let mut dat_truncations = 0usize;
         let mut inter_spheres: Vec<DancerCollisionSphere> = Vec::with_capacity(n_dancers * 6);
         let key_bones = [
-            (0usize, 0.145f32), // Pelvis
-            (2, 0.155),         // Chest
-            (3, 0.125),         // Head
-            (6, 0.065),         // HandL
-            (9, 0.065),         // HandR
-            (12, 0.080),        // FootL
-            (15, 0.080),        // FootR
+            (HaringBone::Hips as usize, 0.156f32),
+            (HaringBone::Chest as usize, 0.156),
+            (HaringBone::Head as usize, 0.140),
+            (HaringBone::LeftHand as usize, 0.082),
+            (HaringBone::RightHand as usize, 0.082),
+            (HaringBone::LeftFoot as usize, 0.086),
+            (HaringBone::RightFoot as usize, 0.086),
         ];
         for d in 0..n_dancers {
             for &(bi, rad) in &key_bones {

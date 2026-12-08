@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 
 use super::urdf;
 
-/// Parametric dimensions (metres, Y-up glTF/OpenXR convention) matched to the 1.65 m humanoid
-/// standard and the Sketchfab Keith Haring 5-dancer reference anatomy.
+/// Parametric dimensions (metres, Y-up glTF/OpenXR convention) matching Haring V2
+/// compact 1.320 m (4.40-head) pop-art tubular anatomy (`CLAUDE.md` Rule 6).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HaringParametricSpec {
     pub stature_m: f32,
@@ -31,20 +31,20 @@ pub struct HaringParametricSpec {
 impl Default for HaringParametricSpec {
     fn default() -> Self {
         Self {
-            stature_m: 1.65,
-            head_rx_m: 0.115,
-            head_ry_m: 0.132,
-            head_rz_m: 0.112,
-            neck_r_m: 0.055,
-            arm_radius_m: 0.049,
-            hand_radius_m: 0.053,
-            thigh_radius_m: 0.066,
-            ankle_radius_m: 0.048,
-            foot_len_m: 0.225,
-            foot_width_m: 0.104,
-            foot_height_m: 0.082,
-            outline_margin_m: 0.014,
-            air_gap_m: 0.055,
+            stature_m: 1.320,
+            head_rx_m: 0.140,
+            head_ry_m: 0.150,
+            head_rz_m: 0.136,
+            neck_r_m: 0.086,
+            arm_radius_m: 0.075,
+            hand_radius_m: 0.082,
+            thigh_radius_m: 0.086,
+            ankle_radius_m: 0.068,
+            foot_len_m: 0.195,
+            foot_width_m: 0.108,
+            foot_height_m: 0.112,
+            outline_margin_m: 0.0165,
+            air_gap_m: 0.058,
             tick_radius_m: 0.012,
         }
     }
@@ -111,7 +111,7 @@ pub fn build_haring_solidcraft_script(
     if !chord_mm.is_finite() || chord_mm <= 0.1 {
         return Err("chord_mm must be finite and > 0.1 mm".into());
     }
-    let scale = spec.stature_m / 1.65;
+    let scale = spec.stature_m / 1.320;
     let mm = |m: f32| (m * scale * 1000.0 * 100.0).round() / 100.0;
 
     let arm_r = mm(spec.arm_radius_m);
@@ -124,26 +124,26 @@ pub fn build_haring_solidcraft_script(
     let tick_d_mm = mm(spec.tick_radius_m * 2.0);
     let gap_mm = mm(spec.air_gap_m);
 
-    // Gentle rest-pose curves (strictly kappa_max * R <= 0.08 << 1.0).
+    // Gentle T-pose curves (strictly kappa_max * R <= 0.10 << 1.0).
     let arm_l_pts = [
-        [-mm(0.145), 0.0, mm(1.30)],
-        [-mm(0.285), mm(0.025), mm(1.16)],
-        [-mm(0.390), mm(0.055), mm(0.95)],
+        [-mm(0.165), 0.0, mm(0.955)],
+        [-mm(0.318), mm(0.012), mm(0.955)],
+        [-mm(0.478), 0.0, mm(0.955)],
     ];
     let arm_r_pts = [
-        [mm(0.145), 0.0, mm(1.30)],
-        [mm(0.285), mm(0.025), mm(1.16)],
-        [mm(0.390), mm(0.055), mm(0.95)],
+        [mm(0.165), 0.0, mm(0.955)],
+        [mm(0.318), mm(0.012), mm(0.955)],
+        [mm(0.478), 0.0, mm(0.955)],
     ];
     let leg_l_pts = [
-        [-mm(0.100), 0.0, mm(0.82)],
-        [-mm(0.112), mm(0.015), mm(0.45)],
-        [-mm(0.120), 0.0, mm(0.085)],
+        [-mm(0.112), 0.0, mm(0.575)],
+        [-mm(0.114), mm(0.012), mm(0.325)],
+        [-mm(0.114), 0.0, mm(0.076)],
     ];
     let leg_r_pts = [
-        [mm(0.100), 0.0, mm(0.82)],
-        [mm(0.112), mm(0.015), mm(0.45)],
-        [mm(0.120), 0.0, mm(0.085)],
+        [mm(0.112), 0.0, mm(0.575)],
+        [mm(0.114), mm(0.012), mm(0.325)],
+        [mm(0.114), 0.0, mm(0.076)],
     ];
     let arm_kr = verify_sweep_curvature_safety(&arm_l_pts, arm_r)?;
     let leg_kr = verify_sweep_curvature_safety(&leg_l_pts, leg_r)?;
@@ -155,26 +155,26 @@ pub fn build_haring_solidcraft_script(
         json!({"command": "parameters.add", "params": {"name": "tick_air_gap", "expression": format!("{gap_mm} mm")}}),
         // Capsule head (cylinder + top/bottom spheres) avoids non-uniform scale & collinear revolve
         json!({"command": "solid.cylinder", "params": {
-            "base": [0, 0, mm(1.495)], "axis": [0, 0, 1], "radius": head_r, "height": mm(0.04),
+            "base": [0, 0, mm(1.160)], "axis": [0, 0, 1], "radius": head_r, "height": mm(0.04),
             "operation": "new_body", "body_name": "HaringBody"
         }}),
         json!({"command": "solid.sphere", "params": {
-            "center": [0, 0, mm(1.535)], "radius": head_r, "operation": "join", "targets": ["HaringBody"]
+            "center": [0, 0, mm(1.200)], "radius": head_r, "operation": "join", "targets": ["HaringBody"]
         }}),
         json!({"command": "solid.sphere", "params": {
-            "center": [0, 0, mm(1.495)], "radius": head_r, "operation": "join", "targets": ["HaringBody"]
+            "center": [0, 0, mm(1.150)], "radius": head_r, "operation": "join", "targets": ["HaringBody"]
         }}),
-        // Neck + torso axis-aligned circular loft (5 stations, pelvis -> waist -> chest -> neck)
-        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, 0, mm(0.81)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS0"}}),
-        json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(0.105)}}),
+        // Thick V2 neck + torso axis-aligned circular loft (pelvis -> waist -> chest -> neck)
+        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, 0, mm(0.570)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS0"}}),
+        json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(0.146)}}),
         json!({"command": "sketch.finish", "params": {}}),
-        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, mm(-0.008), mm(1.07)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS1"}}),
-        json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(0.088)}}),
+        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, mm(-0.004), mm(0.750)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS1"}}),
+        json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(0.132)}}),
         json!({"command": "sketch.finish", "params": {}}),
-        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, mm(-0.004), mm(1.30)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS2"}}),
-        json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(0.118)}}),
+        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, mm(-0.004), mm(0.920)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS2"}}),
+        json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(0.156)}}),
         json!({"command": "sketch.finish", "params": {}}),
-        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, 0, mm(1.44)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS3"}}),
+        json!({"command": "sketch.create", "params": {"plane": {"origin": [0, 0, mm(1.030)], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "TorsoS3"}}),
         json!({"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": mm(spec.neck_r_m)}}),
         json!({"command": "sketch.finish", "params": {}}),
         json!({"command": "solid.loft", "params": {
@@ -182,7 +182,7 @@ pub fn build_haring_solidcraft_script(
             "operation": "join", "targets": ["HaringBody"]
         }}),
         json!({"command": "solid.sphere", "params": {
-            "center": [0, 0, mm(0.81)], "radius": mm(0.105), "operation": "join", "targets": ["HaringBody"]
+            "center": [0, 0, mm(0.580)], "radius": mm(0.146), "operation": "join", "targets": ["HaringBody"]
         }}),
     ];
 
@@ -307,17 +307,17 @@ pub fn build_haring_solidcraft_script(
 /// waist, neck, shoulders, hips; zero visor or gray joint spheres) and validates `urdf::parse`
 /// roundtrip error `< 1e-4 m`.
 pub fn build_haring_urdf(spec: &HaringParametricSpec, name: &str) -> Result<(String, f32), String> {
-    let s = spec.stature_m / 1.65;
-    let hip_z = 0.825 * s;
-    let waist_z = 0.960 * s;
-    let shoulder_z = 1.305 * s;
-    let neck_z = 1.385 * s;
-    let hip_y = 0.100 * s;
+    let s = spec.stature_m / 1.320;
+    let hip_z = 0.580 * s;
+    let waist_z = 0.685 * s;
+    let shoulder_z = 0.955 * s;
+    let neck_z = 1.005 * s;
+    let hip_y = 0.112 * s;
     let sh_y = 0.165 * s;
-    let upper_arm = 0.255 * s;
-    let forearm = 0.245 * s;
-    let thigh = 0.385 * s;
-    let shank = 0.355 * s;
+    let upper_arm = 0.153 * s;
+    let forearm = 0.160 * s;
+    let thigh = 0.250 * s;
+    let shank = 0.249 * s;
     let ankle_z = hip_z - thigh - shank;
 
     let xml = format!(

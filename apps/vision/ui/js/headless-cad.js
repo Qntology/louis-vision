@@ -151,13 +151,13 @@ export async function buildHaringDancerCad(api, opts = {}) {
   await api.request('ui.home', { open: false }).catch(() => {});
 
   const parts = [
-    { name: 'pelvis_hip', kind: 'sphere', radiusMm: 105, center: [0, 825, 0], parent: 'root', grounded: true },
-    { name: 'torso_chest', kind: 'sweep', radiusMm: 122, path: [[0, 830, 0], [0, 1020, 10], [0, 1255, 0]], filletMm: 1.8, parent: 'pelvis_hip' },
-    { name: 'head_oval', kind: 'sphere', radiusMm: 136, center: [0, 1490, 8], parent: 'torso_chest' },
-    { name: 'arm_l', kind: 'sweep', radiusMm: 52, path: [[155, 1305, 0], [275, 1155, 22], [380, 960, 52]], filletMm: 1.6, parent: 'torso_chest' },
-    { name: 'arm_r', kind: 'sweep', radiusMm: 52, path: [[-155, 1305, 0], [-275, 1155, 22], [-380, 960, 52]], filletMm: 1.6, parent: 'torso_chest' },
-    { name: 'leg_l', kind: 'sweep', radiusMm: 62, path: [[100, 820, 0], [112, 440, 22], [120, 82, -5], [120, 28, 175]], filletMm: 1.6, parent: 'pelvis_hip' },
-    { name: 'leg_r', kind: 'sweep', radiusMm: 62, path: [[-100, 820, 0], [-112, 440, 22], [-120, 82, -5], [-120, 28, 175]], filletMm: 1.6, parent: 'pelvis_hip' },
+    { name: 'pelvis_hip', kind: 'sphere', radiusMm: 146, center: [0, 580, 0], parent: 'root', grounded: true },
+    { name: 'torso_chest', kind: 'sweep', radiusMm: 156, path: [[0, 580, 0], [0, 800, 6], [0, 995, 2]], filletMm: 1.8, parent: 'pelvis_hip' },
+    { name: 'head_oval', kind: 'sphere', radiusMm: 140, center: [0, 1170, 5], parent: 'torso_chest' },
+    { name: 'arm_l', kind: 'sweep', radiusMm: 75, path: [[165, 955, 0], [318, 955, 0], [478, 955, 0]], filletMm: 1.6, parent: 'torso_chest' },
+    { name: 'arm_r', kind: 'sweep', radiusMm: 75, path: [[-165, 955, 0], [-318, 955, 0], [-478, 955, 0]], filletMm: 1.6, parent: 'torso_chest' },
+    { name: 'leg_l', kind: 'sweep', radiusMm: 86, path: [[112, 575, 0], [114, 325, 6], [114, 76, -4], [114, 54, 105]], filletMm: 1.6, parent: 'pelvis_hip' },
+    { name: 'leg_r', kind: 'sweep', radiusMm: 86, path: [[-112, 575, 0], [-114, 325, 6], [-114, 76, -4], [-114, 54, 105]], filletMm: 1.6, parent: 'pelvis_hip' },
   ];
 
   const occ = {};

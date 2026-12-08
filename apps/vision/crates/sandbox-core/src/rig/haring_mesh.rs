@@ -1,9 +1,9 @@
 //! Watertight closed-manifold tubular 3D Keith Haring dancer mesh builder, position-welded
-//! smooth normals, 16-bone Dual Quaternion Skinning (DQS), smooth-normal Inverted Hull, and
-//! coarse-cage barycentric binding for `NeDO + DAT`.
+//! smooth normals, 22-bone Dual Quaternion Skinning (DQS), smooth-normal Inverted Hull with
+//! inner-crease attenuation, and coarse-cage barycentric binding for `NeDO + DAT`.
 
 use std::collections::HashMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,8 @@ use super::haring_dancer_sc::HaringParametricSpec;
 pub enum HaringLod {
     /// ~1,202 V / ~2,356 T per dancer (5 dancers = ~6,010 V / ~11,780 T matching Sketchfab 5.9k / 11.7k).
     RenderLod0,
+    /// High-curvature V2 rig: 2,372 V / 4,696 T per dancer (5 dancers = 11,860 V / 23,480 T, 20/18 radial + 4-ring domes).
+    RenderHigh,
     /// ~320 V / ~616 T per dancer (5 dancers = 1,600 V / 3,080 T coarse cage for NeDO + DAT).
     PhysicsCage,
 }
@@ -20,27 +22,33 @@ pub enum HaringLod {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum HaringBone {
-    Pelvis = 0,
+    Hips = 0,
     Spine = 1,
     Chest = 2,
-    Head = 3,
-    UpperArmL = 4,
-    ForearmL = 5,
-    HandL = 6,
-    UpperArmR = 7,
-    ForearmR = 8,
-    HandR = 9,
-    ThighL = 10,
-    ShankL = 11,
-    FootL = 12,
-    ThighR = 13,
-    ShankR = 14,
-    FootR = 15,
+    UpperChest = 3,
+    Neck = 4,
+    Head = 5,
+    LeftShoulder = 6,
+    LeftUpperArm = 7,
+    LeftLowerArm = 8,
+    LeftHand = 9,
+    RightShoulder = 10,
+    RightUpperArm = 11,
+    RightLowerArm = 12,
+    RightHand = 13,
+    LeftUpperLeg = 14,
+    LeftLowerLeg = 15,
+    LeftFoot = 16,
+    LeftToes = 17,
+    RightUpperLeg = 18,
+    RightLowerLeg = 19,
+    RightFoot = 20,
+    RightToes = 21,
 }
 
-pub const HARING_BONE_COUNT: usize = 16;
+pub const HARING_BONE_COUNT: usize = 22;
 
-/// 19-DOF articulated dance pose in world/stage space (metres, Y-up, +Z forward, +X left).
+/// Articulated V2 22-bone dance pose in world/stage space (metres, Y-up, +Z forward, +X left).
 /// Angles are `[pitch_rad, yaw_rad, roll_rad]` in each joint's local anatomical frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HaringSkeletonPose {
@@ -48,21 +56,36 @@ pub struct HaringSkeletonPose {
     pub root_rot_pyr: [f32; 3],
     pub spine_pyr: [f32; 3],
     pub chest_pyr: [f32; 3],
+    #[serde(default)]
+    pub upper_chest_pyr: [f32; 3],
+    #[serde(default)]
+    pub neck_pyr: [f32; 3],
     pub head_pyr: [f32; 3],
+    #[serde(default)]
+    pub clavicle_l_pyr: [f32; 3],
     pub shoulder_l_pyr: [f32; 3],
     pub elbow_l_bend: f32,
     pub wrist_l_bend: f32,
+    #[serde(default)]
+    pub clavicle_r_pyr: [f32; 3],
     pub shoulder_r_pyr: [f32; 3],
     pub elbow_r_bend: f32,
     pub wrist_r_bend: f32,
     pub hip_l_pyr: [f32; 3],
     pub knee_l_bend: f32,
     pub ankle_l_bend: f32,
+    #[serde(default)]
+    pub toes_l_bend: f32,
     pub hip_r_pyr: [f32; 3],
     pub knee_r_bend: f32,
     pub ankle_r_bend: f32,
+    #[serde(default)]
+    pub toes_r_bend: f32,
     /// Volume-preserving vertical squash-and-stretch factor (`det(S) = 1.0`).
     pub squash_y: f32,
+    /// Intentional aerial clearance above `y = 0` for hop peaks (default `0.0` grounded).
+    #[serde(default)]
+    pub aerial_y_m: f32,
 }
 
 impl Default for HaringSkeletonPose {
@@ -72,20 +95,27 @@ impl Default for HaringSkeletonPose {
             root_rot_pyr: [0.0, 0.0, 0.0],
             spine_pyr: [0.0, 0.0, 0.0],
             chest_pyr: [0.0, 0.0, 0.0],
+            upper_chest_pyr: [0.0, 0.0, 0.0],
+            neck_pyr: [0.0, 0.0, 0.0],
             head_pyr: [0.0, 0.0, 0.0],
+            clavicle_l_pyr: [0.0, 0.0, 0.0],
             shoulder_l_pyr: [0.0, 0.0, 0.0],
             elbow_l_bend: 0.0,
             wrist_l_bend: 0.0,
+            clavicle_r_pyr: [0.0, 0.0, 0.0],
             shoulder_r_pyr: [0.0, 0.0, 0.0],
             elbow_r_bend: 0.0,
             wrist_r_bend: 0.0,
             hip_l_pyr: [0.0, 0.0, 0.0],
             knee_l_bend: 0.0,
             ankle_l_bend: 0.0,
+            toes_l_bend: 0.0,
             hip_r_pyr: [0.0, 0.0, 0.0],
             knee_r_bend: 0.0,
             ankle_r_bend: 0.0,
+            toes_r_bend: 0.0,
             squash_y: 1.0,
+            aerial_y_m: 0.0,
         }
     }
 }
@@ -95,6 +125,7 @@ pub struct HaringMeshAsset {
     pub lod: HaringLod,
     pub positions: Vec<[f32; 3]>,
     pub smooth_normals: Vec<[f32; 3]>,
+    pub outline_scales: Vec<f32>,
     pub body_indices: Vec<[u32; 3]>,
     pub tick_positions: Vec<[f32; 3]>,
     pub tick_indices: Vec<[u32; 3]>,
@@ -250,7 +281,7 @@ fn append_closed_tube(
                 add3(scale3(u, st.ru * cp), scale3(v, st.rv * sp)),
             );
             // Keep planted soles flat on the stage floor without going below y = 0.
-            if p[1] < 0.001 && st.center[1] < 0.055 {
+            if p[1] < 0.001 && st.center[1] < 0.070 {
                 p[1] = 0.0;
             }
             let (jb, wb) = assign_skin(p);
@@ -393,40 +424,114 @@ fn catmull_rom_sample(ctrl: &[[f32; 3]], out_len: usize) -> Vec<[f32; 3]> {
     res
 }
 
-fn lerp_radii(ctrl_r: &[(f32, f32)], out_len: usize) -> Vec<(f32, f32)> {
-    let segs = ctrl_r.len() - 1;
+fn hermite_1d(ys: &[f32], out_len: usize) -> Vec<f32> {
+    let n = ys.len();
+    if n <= 1 || out_len <= 1 {
+        return vec![ys.first().copied().unwrap_or(0.05); out_len.max(1)];
+    }
+    let segs = n - 1;
+    let mut d = vec![0.0f32; segs];
+    for i in 0..segs {
+        d[i] = ys[i + 1] - ys[i];
+    }
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[segs] = d[segs - 1];
+    for i in 1..segs {
+        if d[i - 1] * d[i] > 0.0 {
+            m[i] = 2.0 / (1.0 / d[i - 1] + 1.0 / d[i]);
+        }
+    }
+    for i in 0..segs {
+        if d[i].abs() < 1e-8 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let a = m[i] / d[i];
+            let b = m[i + 1] / d[i];
+            let sq = a * a + b * b;
+            if sq > 9.0 {
+                let tau = 3.0 / sq.sqrt();
+                m[i] = tau * a * d[i];
+                m[i + 1] = tau * b * d[i];
+            }
+        }
+    }
     (0..out_len)
         .map(|step| {
             let u = (step as f32 / (out_len - 1) as f32) * (segs as f32);
             let idx = (u.floor() as usize).min(segs - 1);
             let t = u - idx as f32;
-            let (a0, b0) = ctrl_r[idx];
-            let (a1, b1) = ctrl_r[(idx + 1).min(segs)];
-            (a0 + (a1 - a0) * t, b0 + (b1 - b0) * t)
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            let h10 = t3 - 2.0 * t2 + t;
+            let h01 = -2.0 * t3 + 3.0 * t2;
+            let h11 = t3 - t2;
+            (h00 * ys[idx] + h10 * m[idx] + h01 * ys[idx + 1] + h11 * m[idx + 1]).max(0.004)
         })
         .collect()
 }
 
+/// Fritsch-Carlson monotonic cubic Hermite (`C1`) radius profile with smooth cosine dome cap taper
+/// (`u = 0.25, 0.50, 0.75, 1.0`) when `dome_cap_start` / `dome_cap_end` are enabled.
+fn hermite_radii_with_domes(
+    ctrl_r: &[(f32, f32)],
+    out_len: usize,
+    dome_cap_start: bool,
+    dome_cap_end: bool,
+) -> Vec<(f32, f32)> {
+    let us: Vec<f32> = ctrl_r.iter().map(|r| r.0).collect();
+    let vs: Vec<f32> = ctrl_r.iter().map(|r| r.1).collect();
+    let ru = hermite_1d(&us, out_len);
+    let rv = hermite_1d(&vs, out_len);
+    let mut out: Vec<(f32, f32)> = ru.into_iter().zip(rv).collect();
+    if out_len >= 10 {
+        let dome_scales = [0.25f32, 0.50, 0.75].map(|u| (u * FRAC_PI_2).sin().max(0.28));
+        if dome_cap_start {
+            for k in 0..3 {
+                out[k].0 *= dome_scales[k];
+                out[k].1 *= dome_scales[k];
+            }
+        }
+        if dome_cap_end {
+            for k in 0..3 {
+                let ri = out_len - 1 - k;
+                out[ri].0 *= dome_scales[k];
+                out[ri].1 *= dome_scales[k];
+            }
+        }
+    }
+    out
+}
+
+/// 22-bone Mixamo/VRM 1.0 horizontal T-pose rest origins (`1.320 m` V2 pop-art balanced proportion).
 pub fn default_rest_bone_origins(stature_m: f32) -> [[f32; 3]; HARING_BONE_COUNT] {
-    let s = stature_m / 1.65;
+    let s = stature_m / 1.320;
     let m = |v: [f32; 3]| [v[0] * s, v[1] * s, v[2] * s];
     [
-        m([0.0, 0.825, 0.0]),    // 0 Pelvis
-        m([0.0, 0.960, 0.0]),    // 1 Spine
-        m([0.0, 1.180, 0.0]),    // 2 Chest
-        m([0.0, 1.385, 0.0]),    // 3 Head
-        m([0.155, 1.305, 0.0]),  // 4 UpperArmL
-        m([0.275, 1.155, 0.02]), // 5 ForearmL
-        m([0.380, 0.960, 0.05]), // 6 HandL
-        m([-0.155, 1.305, 0.0]), // 7 UpperArmR
-        m([-0.275, 1.155, 0.02]),// 8 ForearmR
-        m([-0.380, 0.960, 0.05]),// 9 HandR
-        m([0.100, 0.820, 0.0]),  // 10 ThighL
-        m([0.112, 0.440, 0.02]), // 11 ShankL
-        m([0.120, 0.082, -0.005]),// 12 FootL
-        m([-0.100, 0.820, 0.0]), // 13 ThighR
-        m([-0.112, 0.440, 0.02]),// 14 ShankR
-        m([-0.120, 0.082, -0.005]),// 15 FootR
+        m([0.0, 0.580, 0.0]),     // 0 Hips
+        m([0.0, 0.685, 0.004]),   // 1 Spine
+        m([0.0, 0.800, 0.006]),   // 2 Chest
+        m([0.0, 0.910, 0.004]),   // 3 UpperChest
+        m([0.0, 1.005, 0.002]),   // 4 Neck
+        m([0.0, 1.065, 0.004]),   // 5 Head
+        m([0.088, 0.945, 0.0]),   // 6 LeftShoulder
+        m([0.165, 0.955, 0.0]),   // 7 LeftUpperArm
+        m([0.318, 0.955, 0.0]),   // 8 LeftLowerArm
+        m([0.478, 0.955, 0.0]),   // 9 LeftHand
+        m([-0.088, 0.945, 0.0]),  // 10 RightShoulder
+        m([-0.165, 0.955, 0.0]),  // 11 RightUpperArm
+        m([-0.318, 0.955, 0.0]),  // 12 RightLowerArm
+        m([-0.478, 0.955, 0.0]),  // 13 RightHand
+        m([0.112, 0.575, 0.0]),   // 14 LeftUpperLeg
+        m([0.114, 0.325, 0.006]), // 15 LeftLowerLeg
+        m([0.114, 0.076, -0.004]),// 16 LeftFoot
+        m([0.114, 0.046, 0.088]), // 17 LeftToes
+        m([-0.112, 0.575, 0.0]),  // 18 RightUpperLeg
+        m([-0.114, 0.325, 0.006]),// 19 RightLowerLeg
+        m([-0.114, 0.076, -0.004]),// 20 RightFoot
+        m([-0.114, 0.046, 0.088]),// 21 RightToes
     ]
 }
 
@@ -461,15 +566,19 @@ pub fn weld_smooth_normals(positions: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<[f3
         .collect()
 }
 
-/// Builds a pure-Rust watertight closed-manifold tubular Keith Haring dancer asset matching
-/// the Sketchfab 5-dancer proportions (`~1,202 V / ~2,356 T` per dancer at `RenderLod0`,
-/// `320 V / 616 T` per dancer at `PhysicsCage`).
+/// Builds a pure-Rust watertight closed-manifold V2 Keith Haring dancer asset (`1.320 m`,
+/// 4.40-head proportion, 22-bone horizontal T-pose, Fritsch-Carlson Hermite radii, `PillFoot`
+/// `min_y == 0.0`):
+/// - `RenderLod0`: `1,202 V / 2,356 T` per dancer (`6,010 V / 11,780 T` for 5 crew),
+/// - `RenderHigh`: `2,372 V / 4,696 T` per dancer (`11,860 V / 23,480 T` for 5 crew),
+/// - `PhysicsCage`: `320 V / 616 T` per dancer for `NeDO + DAT`.
 pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) -> HaringMeshAsset {
-    let s = spec.stature_m / 1.65;
+    let s = spec.stature_m / 1.320;
     let bones = default_rest_bone_origins(spec.stature_m);
 
     let (head_s, head_r, torso_s, torso_r, arm_s, arm_r, leg_s, leg_r) = match lod {
         HaringLod::RenderLod0 => (14usize, 13usize, 16usize, 13usize, 10usize, 15usize, 10usize, 19usize),
+        HaringLod::RenderHigh => (20usize, 17usize, 20usize, 17usize, 18usize, 19usize, 18usize, 22usize),
         HaringLod::PhysicsCage => (8usize, 6usize, 8usize, 7usize, 6usize, 8usize, 6usize, 9usize),
     };
 
@@ -478,35 +587,36 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
     let mut joints = Vec::new();
     let mut weights = Vec::new();
 
-    // 1. Sculpted Head + Slender Neck continuous closed manifold
+    // 1. V2 Sculpted Head (0.300 m) + Thick Continuous Neck (0.086 m) -> 1.320 m crown
     let head_ctrl = [
-        [0.0, 1.335 * s, -0.004 * s],
-        [0.0, 1.385 * s, -0.002 * s],
-        [0.0, 1.418 * s, 0.0],
-        [0.0, 1.460 * s, 0.004 * s],
-        [0.0, 1.530 * s, 0.006 * s],
-        [0.0, 1.600 * s, 0.004 * s],
-        [0.0, 1.648 * s, 0.0],
+        [0.0, 0.960 * s, 0.0],
+        [0.0, 1.005 * s, 0.002 * s],
+        [0.0, 1.055 * s, 0.004 * s],
+        [0.0, 1.125 * s, 0.006 * s],
+        [0.0, 1.195 * s, 0.006 * s],
+        [0.0, 1.258 * s, 0.003 * s],
+        [0.0, 1.298 * s, 0.0],
     ];
     let head_radii_ctrl = [
-        (0.064 * s, 0.058 * s),
+        (spec.neck_r_m * 1.04 * s, spec.neck_r_m * 1.00 * s),
         (spec.neck_r_m * s, spec.neck_r_m * s),
-        (0.062 * s, 0.060 * s),
-        (spec.head_rx_m * 0.88 * s, spec.head_rz_m * 0.88 * s),
+        (spec.neck_r_m * 1.12 * s, spec.neck_r_m * 1.08 * s),
+        (spec.head_rx_m * 0.94 * s, spec.head_rz_m * 0.94 * s),
         (spec.head_rx_m * s, spec.head_rz_m * s),
-        (spec.head_rx_m * 0.86 * s, spec.head_rz_m * 0.86 * s),
-        (spec.head_rx_m * 0.48 * s, spec.head_rz_m * 0.48 * s),
+        (spec.head_rx_m * 0.88 * s, spec.head_rz_m * 0.88 * s),
+        (spec.head_rx_m * 0.56 * s, spec.head_rz_m * 0.56 * s),
     ];
     let head_pts = catmull_rom_sample(&head_ctrl, head_r);
-    let head_rad = lerp_radii(&head_radii_ctrl, head_r);
+    let head_rad = hermite_radii_with_domes(&head_radii_ctrl, head_r, false, lod != HaringLod::PhysicsCage);
     let head_st = build_parallel_transport_stations(&head_pts, &head_rad, Some([1.0, 0.0, 0.0]));
     let tri0 = body_indices.len();
     append_closed_tube(
         &head_st,
         head_s,
         &[
-            (HaringBone::Chest as usize, bones[2], bones[3]),
-            (HaringBone::Head as usize, bones[3], [0.0, 1.66 * s, 0.0]),
+            (HaringBone::UpperChest as usize, bones[HaringBone::UpperChest as usize], bones[HaringBone::Neck as usize]),
+            (HaringBone::Neck as usize, bones[HaringBone::Neck as usize], bones[HaringBone::Head as usize]),
+            (HaringBone::Head as usize, bones[HaringBone::Head as usize], [0.0, 1.320 * s, 0.0]),
         ],
         &mut positions,
         &mut body_indices,
@@ -515,36 +625,37 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
     );
     ensure_outward_component_winding(&positions, &mut body_indices, tri0);
 
-    // 2. Sculpted Athletic Torso (Pelvis -> Slim Waist -> Broad Chest -> Shoulders)
+    // 2. Smooth Continuous Bean Torso (Hips 0.146 m -> Waist -> Broad Chest 0.156 m -> Neck base)
     let torso_ctrl = [
-        [0.0, 0.775 * s, 0.0],
-        [0.0, 0.840 * s, -0.005 * s],
-        [0.0, 0.960 * s, 0.006 * s],
-        [0.0, 1.075 * s, 0.004 * s],
-        [0.0, 1.215 * s, -0.004 * s],
-        [0.0, 1.325 * s, -0.006 * s],
-        [0.0, 1.385 * s, -0.004 * s],
+        [0.0, 0.520 * s, 0.0],
+        [0.0, 0.580 * s, 0.0],
+        [0.0, 0.685 * s, 0.005 * s],
+        [0.0, 0.800 * s, 0.006 * s],
+        [0.0, 0.910 * s, 0.004 * s],
+        [0.0, 0.975 * s, 0.002 * s],
+        [0.0, 1.020 * s, 0.0],
     ];
     let torso_radii_ctrl = [
-        (0.088 * s, 0.068 * s),
-        (0.132 * s, 0.090 * s),
-        (0.114 * s, 0.080 * s),
-        (0.106 * s, 0.078 * s),
-        (0.142 * s, 0.094 * s),
-        (0.168 * s, 0.090 * s),
-        (0.092 * s, 0.066 * s),
+        (0.118 * s, 0.098 * s),
+        (0.146 * s, 0.122 * s),
+        (0.132 * s, 0.112 * s),
+        (0.140 * s, 0.118 * s),
+        (0.156 * s, 0.126 * s),
+        (0.142 * s, 0.110 * s),
+        (0.096 * s, 0.088 * s),
     ];
     let torso_pts = catmull_rom_sample(&torso_ctrl, torso_r);
-    let torso_rad = lerp_radii(&torso_radii_ctrl, torso_r);
+    let torso_rad = hermite_radii_with_domes(&torso_radii_ctrl, torso_r, lod != HaringLod::PhysicsCage, false);
     let torso_st = build_parallel_transport_stations(&torso_pts, &torso_rad, Some([1.0, 0.0, 0.0]));
     let tri0 = body_indices.len();
     append_closed_tube(
         &torso_st,
         torso_s,
         &[
-            (HaringBone::Pelvis as usize, [0.0, 0.76 * s, 0.0], bones[1]),
-            (HaringBone::Spine as usize, bones[1], bones[2]),
-            (HaringBone::Chest as usize, bones[2], bones[3]),
+            (HaringBone::Hips as usize, [0.0, 0.520 * s, 0.0], bones[HaringBone::Spine as usize]),
+            (HaringBone::Spine as usize, bones[HaringBone::Spine as usize], bones[HaringBone::Chest as usize]),
+            (HaringBone::Chest as usize, bones[HaringBone::Chest as usize], bones[HaringBone::UpperChest as usize]),
+            (HaringBone::UpperChest as usize, bones[HaringBone::UpperChest as usize], bones[HaringBone::Neck as usize]),
         ],
         &mut positions,
         &mut body_indices,
@@ -553,41 +664,53 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
     );
     ensure_outward_component_winding(&positions, &mut body_indices, tri0);
 
-    // 3. Left & Right Seamless Rubber-Hose Arms + Mitten Hands
-    for (side, up_b, fo_b, ha_b) in [
-        (1.0f32, HaringBone::UpperArmL as usize, HaringBone::ForearmL as usize, HaringBone::HandL as usize),
-        (-1.0f32, HaringBone::UpperArmR as usize, HaringBone::ForearmR as usize, HaringBone::HandR as usize),
+    // 3. Left & Right V2 Horizontal T-Pose Thick Arms (R=0.075 m) + Mitten Hemisphere Hands (R=0.082 m)
+    for (side, sh_b, up_b, fo_b, ha_b) in [
+        (
+            1.0f32,
+            HaringBone::LeftShoulder as usize,
+            HaringBone::LeftUpperArm as usize,
+            HaringBone::LeftLowerArm as usize,
+            HaringBone::LeftHand as usize,
+        ),
+        (
+            -1.0f32,
+            HaringBone::RightShoulder as usize,
+            HaringBone::RightUpperArm as usize,
+            HaringBone::RightLowerArm as usize,
+            HaringBone::RightHand as usize,
+        ),
     ] {
         let arm_ctrl = [
-            [side * 0.130 * s, 1.300 * s, 0.0],
-            [side * 0.195 * s, 1.255 * s, 0.005 * s],
-            [side * 0.275 * s, 1.155 * s, 0.020 * s],
-            [side * 0.340 * s, 1.045 * s, 0.042 * s],
-            [side * 0.382 * s, 0.945 * s, 0.055 * s],
-            [side * 0.398 * s, 0.875 * s, 0.062 * s],
+            [side * 0.092 * s, 0.945 * s, 0.0],
+            [side * 0.165 * s, 0.955 * s, 0.0],
+            [side * 0.250 * s, 0.955 * s, 0.0],
+            [side * 0.340 * s, 0.955 * s, 0.0],
+            [side * 0.445 * s, 0.955 * s, 0.0],
+            [side * 0.528 * s, 0.955 * s, 0.0],
         ];
         let ar = spec.arm_radius_m * s;
         let hr = spec.hand_radius_m * s;
         let arm_rad_ctrl = [
-            (ar * 0.96, ar * 0.96),
-            (ar * 1.04, ar * 1.04),
-            (ar * 0.95, ar * 0.95),
-            (ar * 0.90, ar * 0.90),
-            (hr * 0.96, hr * 0.82),
-            (hr * 0.88, hr * 0.72),
+            (ar * 1.05, ar * 1.05),
+            (ar * 1.02, ar * 1.02),
+            (ar, ar),
+            (ar * 0.98, ar * 0.98),
+            (hr * 0.98, hr * 0.90),
+            (hr * 0.90, hr * 0.82),
         ];
         let arm_pts = catmull_rom_sample(&arm_ctrl, arm_r);
-        let arm_rad = lerp_radii(&arm_rad_ctrl, arm_r);
-        let arm_st = build_parallel_transport_stations(&arm_pts, &arm_rad, None);
+        let arm_rad = hermite_radii_with_domes(&arm_rad_ctrl, arm_r, false, lod != HaringLod::PhysicsCage);
+        let arm_st = build_parallel_transport_stations(&arm_pts, &arm_rad, Some([0.0, 1.0, 0.0]));
         let tri0 = body_indices.len();
         append_closed_tube(
             &arm_st,
             arm_s,
             &[
-                (HaringBone::Chest as usize, bones[2], bones[up_b]),
+                (sh_b, bones[HaringBone::UpperChest as usize], bones[up_b]),
                 (up_b, bones[up_b], bones[fo_b]),
                 (fo_b, bones[fo_b], bones[ha_b]),
-                (ha_b, bones[ha_b], arm_ctrl[5]),
+                (ha_b, bones[ha_b], [side * 0.562 * s, 0.955 * s, 0.0]),
             ],
             &mut positions,
             &mut body_indices,
@@ -597,49 +720,62 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
         ensure_outward_component_winding(&positions, &mut body_indices, tri0);
     }
 
-    // 4. Left & Right Seamless Legs + Forward-Pointing L-Shaped Rounded Haring Feet
-    for (side, th_b, sh_b, ft_b) in [
-        (1.0f32, HaringBone::ThighL as usize, HaringBone::ShankL as usize, HaringBone::FootL as usize),
-        (-1.0f32, HaringBone::ThighR as usize, HaringBone::ShankR as usize, HaringBone::FootR as usize),
+    // 4. Left & Right V2 Thick Legs (R=0.086 m) + Grounded PillFoot (center.y == ry => exact min_y == 0.0)
+    for (side, th_b, sh_b, ft_b, to_b) in [
+        (
+            1.0f32,
+            HaringBone::LeftUpperLeg as usize,
+            HaringBone::LeftLowerLeg as usize,
+            HaringBone::LeftFoot as usize,
+            HaringBone::LeftToes as usize,
+        ),
+        (
+            -1.0f32,
+            HaringBone::RightUpperLeg as usize,
+            HaringBone::RightLowerLeg as usize,
+            HaringBone::RightFoot as usize,
+            HaringBone::RightToes as usize,
+        ),
     ] {
         let leg_ctrl = [
-            [side * 0.098 * s, 0.835 * s, 0.0],
-            [side * 0.105 * s, 0.640 * s, 0.015 * s],
-            [side * 0.112 * s, 0.440 * s, 0.022 * s],
-            [side * 0.117 * s, 0.240 * s, 0.005 * s],
-            [side * 0.120 * s, 0.088 * s, -0.005 * s],
-            [side * 0.120 * s, 0.044 * s, 0.018 * s],
-            [side * 0.122 * s, 0.041 * s, 0.085 * s],
-            [side * 0.124 * s, 0.039 * s, 0.155 * s],
-            [side * 0.124 * s, 0.035 * s, 0.205 * s],
+            [side * 0.112 * s, 0.595 * s, 0.0],
+            [side * 0.113 * s, 0.450 * s, 0.004 * s],
+            [side * 0.114 * s, 0.325 * s, 0.006 * s],
+            [side * 0.114 * s, 0.200 * s, 0.002 * s],
+            [side * 0.114 * s, 0.076 * s, -0.004 * s],
+            [side * 0.114 * s, 0.056 * s, -0.018 * s],
+            [side * 0.114 * s, 0.056 * s, 0.045 * s],
+            [side * 0.114 * s, 0.054 * s, 0.105 * s],
+            [side * 0.114 * s, 0.052 * s, 0.125 * s],
         ];
         let tr = spec.thigh_radius_m * s;
         let ar = spec.ankle_radius_m * s;
         let fw = spec.foot_width_m * 0.5 * s;
-        let fh = spec.foot_height_m * 0.5 * s;
+        let fh = 0.056 * s;
         let leg_rad_ctrl = [
-            (tr * 1.02, tr * 1.02),
-            (tr * 0.96, tr * 0.96),
-            (ar * 1.14, ar * 1.14),
-            (ar * 1.05, ar * 1.05),
-            (ar * 0.98, ar * 1.02),
-            (fw * 0.96, fh * 1.06),
+            (tr * 1.04, tr * 1.04),
+            (tr, tr),
+            (ar * 1.12, ar * 1.12),
+            (ar * 1.02, ar * 1.02),
+            (ar * 0.94, ar * 0.94),
             (fw, fh),
-            (fw * 1.02, fh * 0.92),
-            (fw * 0.72, fh * 0.68),
+            (fw, fh),
+            (fw * 0.98, 0.054 * s),
+            (fw * 0.78, 0.042 * s),
         ];
         let leg_pts = catmull_rom_sample(&leg_ctrl, leg_r);
-        let leg_rad = lerp_radii(&leg_rad_ctrl, leg_r);
+        let leg_rad = hermite_radii_with_domes(&leg_rad_ctrl, leg_r, false, lod != HaringLod::PhysicsCage);
         let leg_st = build_parallel_transport_stations(&leg_pts, &leg_rad, Some([1.0, 0.0, 0.0]));
         let tri0 = body_indices.len();
         append_closed_tube(
             &leg_st,
             leg_s,
             &[
-                (HaringBone::Pelvis as usize, bones[0], bones[th_b]),
+                (HaringBone::Hips as usize, bones[HaringBone::Hips as usize], bones[th_b]),
                 (th_b, bones[th_b], bones[sh_b]),
                 (sh_b, bones[sh_b], bones[ft_b]),
-                (ft_b, bones[ft_b], [side * 0.124 * s, 0.035 * s, 0.215 * s]),
+                (ft_b, bones[ft_b], bones[to_b]),
+                (to_b, bones[to_b], [side * 0.114 * s, 0.050 * s, 0.135 * s]),
             ],
             &mut positions,
             &mut body_indices,
@@ -649,27 +785,35 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
         ensure_outward_component_winding(&positions, &mut body_indices, tri0);
     }
 
-    // 5. Optional 6 low-poly air-gapped floating motion ticks for RenderLod0
+    // 5. Optional 6 air-gapped floating motion ticks:
+    // - RenderLod0: (6 radial, 3 rings) => +120 V / +216 T => 1,202 V / 2,356 T (5 dancers = 6,010 V / 11,780 T)
+    // - RenderHigh: (8 radial, 4 rings) => +204 V / +384 T => 2,372 V / 4,696 T (5 dancers = 11,860 V / 23,480 T)
     let mut tick_positions = Vec::new();
     let mut tick_indices = Vec::new();
-    if lod == HaringLod::RenderLod0 {
+    if lod != HaringLod::PhysicsCage {
         let mut dummy_j = Vec::new();
         let mut dummy_w = Vec::new();
         let tick_r = spec.tick_radius_m * s;
+        let (tick_s, tick_r_cnt) = match lod {
+            HaringLod::RenderHigh => (8usize, 4usize),
+            _ => (6usize, 3usize),
+        };
         let tick_defs = [
-            [[0.495 * s, 0.99 * s, 0.055 * s], [0.525 * s, 0.93 * s, 0.055 * s], [0.495 * s, 0.87 * s, 0.055 * s]],
-            [[0.455 * s, 1.05 * s, 0.055 * s], [0.485 * s, 1.00 * s, 0.055 * s], [0.460 * s, 0.94 * s, 0.055 * s]],
-            [[-0.495 * s, 0.99 * s, 0.055 * s], [-0.525 * s, 0.93 * s, 0.055 * s], [-0.495 * s, 0.87 * s, 0.055 * s]],
-            [[-0.455 * s, 1.05 * s, 0.055 * s], [-0.485 * s, 1.00 * s, 0.055 * s], [-0.460 * s, 0.94 * s, 0.055 * s]],
-            [[0.235 * s, 0.22 * s, 0.02 * s], [0.260 * s, 0.15 * s, 0.02 * s], [0.235 * s, 0.08 * s, 0.02 * s]],
-            [[-0.235 * s, 0.22 * s, 0.02 * s], [-0.260 * s, 0.15 * s, 0.02 * s], [-0.235 * s, 0.08 * s, 0.02 * s]],
+            [[0.585 * s, 0.99 * s, 0.04 * s], [0.615 * s, 0.955 * s, 0.04 * s], [0.585 * s, 0.92 * s, 0.04 * s]],
+            [[0.545 * s, 1.05 * s, 0.04 * s], [0.575 * s, 1.01 * s, 0.04 * s], [0.550 * s, 0.97 * s, 0.04 * s]],
+            [[-0.585 * s, 0.99 * s, 0.04 * s], [-0.615 * s, 0.955 * s, 0.04 * s], [-0.585 * s, 0.92 * s, 0.04 * s]],
+            [[-0.545 * s, 1.05 * s, 0.04 * s], [-0.575 * s, 1.01 * s, 0.04 * s], [-0.550 * s, 0.97 * s, 0.04 * s]],
+            [[0.250 * s, 0.22 * s, 0.02 * s], [0.280 * s, 0.16 * s, 0.02 * s], [0.250 * s, 0.10 * s, 0.02 * s]],
+            [[-0.250 * s, 0.22 * s, 0.02 * s], [-0.280 * s, 0.16 * s, 0.02 * s], [-0.250 * s, 0.10 * s, 0.02 * s]],
         ];
         for tpts in tick_defs {
-            let st = build_parallel_transport_stations(&tpts, &[(tick_r, tick_r); 3], None);
+            let sampled = catmull_rom_sample(&tpts, tick_r_cnt);
+            let rads = vec![(tick_r, tick_r); tick_r_cnt];
+            let st = build_parallel_transport_stations(&sampled, &rads, None);
             let t0 = tick_indices.len();
             append_closed_tube(
                 &st,
-                6,
+                tick_s,
                 &[(0, bones[0], bones[0])],
                 &mut tick_positions,
                 &mut tick_indices,
@@ -680,11 +824,29 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
         }
     }
 
+    // Inner-crease outline attenuation (0.35 in inner elbow/knee/armpit folds, 1.0 on outer silhouette)
+    let outline_scales: Vec<f32> = positions
+        .iter()
+        .map(|&p| {
+            let ax = p[0].abs();
+            let in_armpit_or_inner_elbow =
+                ax > 0.135 * s && ax < 0.420 * s && p[1] > 0.84 * s && (p[1] < 0.935 * s || p[2] > 0.032 * s);
+            let in_back_knee_fold =
+                ax > 0.04 * s && (p[1] - 0.325 * s).abs() < 0.068 * s && p[2] < -0.025 * s;
+            if in_armpit_or_inner_elbow || in_back_knee_fold {
+                0.35
+            } else {
+                1.0
+            }
+        })
+        .collect();
+
     let smooth_normals = weld_smooth_normals(&positions, &body_indices);
     HaringMeshAsset {
         lod,
         positions,
         smooth_normals,
+        outline_scales,
         body_indices,
         tick_positions,
         tick_indices,
@@ -693,6 +855,28 @@ pub fn build_haring_tubular_mesh(spec: &HaringParametricSpec, lod: HaringLod) ->
         rest_bone_origins: bones,
         outline_margin_m: spec.outline_margin_m,
     }
+}
+
+/// Builds a smooth-normal Inverted Hull shell (`p' = p + outline_margin_m * outline_scale * n_smooth`)
+/// with flipped winding `(i0, i2, i1)` so inner-fold creases attenuate to `0.35x` while preserving outer `0 px` seal.
+pub fn build_inverted_hull_scaled(
+    positions: &[[f32; 3]],
+    smooth_normals: &[[f32; 3]],
+    outline_scales: &[f32],
+    indices: &[[u32; 3]],
+    outline_margin_m: f32,
+) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+    let hull_pos = positions
+        .iter()
+        .zip(smooth_normals.iter())
+        .enumerate()
+        .map(|(i, (p, n))| {
+            let sc = outline_scales.get(i).copied().unwrap_or(1.0);
+            add3(*p, scale3(*n, outline_margin_m * sc))
+        })
+        .collect();
+    let hull_tris = indices.iter().map(|t| [t[0], t[2], t[1]]).collect();
+    (hull_pos, hull_tris)
 }
 
 /// Builds a smooth-normal Inverted Hull shell (`p' = p + outline_margin_m * n_smooth`) with
@@ -774,7 +958,7 @@ impl DualQuat {
     }
 }
 
-/// Evaluates world `(rotation_quat, world_joint_origin)` for all 16 Haring bones via FK.
+/// Evaluates world `(rotation_quat, world_joint_origin)` for all 22 Mixamo/VRM-1.0 Haring V2 bones via FK.
 pub fn eval_skeleton_bone_frames(
     rest: &[[f32; 3]; HARING_BONE_COUNT],
     pose: &HaringSkeletonPose,
@@ -790,32 +974,38 @@ pub fn eval_skeleton_bone_frames(
     };
 
     let root_q = quat_from_pyr(pose.root_rot_pyr);
-    let root_o = add3(rest[0], pose.root_pos_m);
-    frames[0] = (root_q, root_o);
+    let root_o = add3(rest[HaringBone::Hips as usize], pose.root_pos_m);
+    frames[HaringBone::Hips as usize] = (root_q, root_o);
 
-    step(0, 1, pose.spine_pyr, &mut frames);
-    step(1, 2, pose.chest_pyr, &mut frames);
-    step(2, 3, pose.head_pyr, &mut frames);
+    step(HaringBone::Hips as usize, HaringBone::Spine as usize, pose.spine_pyr, &mut frames);
+    step(HaringBone::Spine as usize, HaringBone::Chest as usize, pose.chest_pyr, &mut frames);
+    step(HaringBone::Chest as usize, HaringBone::UpperChest as usize, pose.upper_chest_pyr, &mut frames);
+    step(HaringBone::UpperChest as usize, HaringBone::Neck as usize, pose.neck_pyr, &mut frames);
+    step(HaringBone::Neck as usize, HaringBone::Head as usize, pose.head_pyr, &mut frames);
 
-    // Left arm (positive bend lifts forearm forward/inward smoothly)
-    step(2, 4, pose.shoulder_l_pyr, &mut frames);
-    step(4, 5, [-pose.elbow_l_bend, 0.0, 0.0], &mut frames);
-    step(5, 6, [pose.wrist_l_bend, 0.0, 0.0], &mut frames);
+    // Left arm in horizontal +X T-pose: Y-yaw swings forearm forward (+Z), Z-roll lowers/raises arm
+    step(HaringBone::UpperChest as usize, HaringBone::LeftShoulder as usize, pose.clavicle_l_pyr, &mut frames);
+    step(HaringBone::LeftShoulder as usize, HaringBone::LeftUpperArm as usize, pose.shoulder_l_pyr, &mut frames);
+    step(HaringBone::LeftUpperArm as usize, HaringBone::LeftLowerArm as usize, [0.0, -pose.elbow_l_bend, 0.0], &mut frames);
+    step(HaringBone::LeftLowerArm as usize, HaringBone::LeftHand as usize, [0.0, pose.wrist_l_bend, 0.0], &mut frames);
 
-    // Right arm
-    step(2, 7, pose.shoulder_r_pyr, &mut frames);
-    step(7, 8, [-pose.elbow_r_bend, 0.0, 0.0], &mut frames);
-    step(8, 9, [pose.wrist_r_bend, 0.0, 0.0], &mut frames);
+    // Right arm in horizontal -X T-pose: +Y yaw swings forearm forward (+Z)
+    step(HaringBone::UpperChest as usize, HaringBone::RightShoulder as usize, pose.clavicle_r_pyr, &mut frames);
+    step(HaringBone::RightShoulder as usize, HaringBone::RightUpperArm as usize, pose.shoulder_r_pyr, &mut frames);
+    step(HaringBone::RightUpperArm as usize, HaringBone::RightLowerArm as usize, [0.0, pose.elbow_r_bend, 0.0], &mut frames);
+    step(HaringBone::RightLowerArm as usize, HaringBone::RightHand as usize, [0.0, -pose.wrist_r_bend, 0.0], &mut frames);
 
-    // Left leg (+X bends knee backward in our convention: pitch > 0 bends shin back)
-    step(0, 10, pose.hip_l_pyr, &mut frames);
-    step(10, 11, [pose.knee_l_bend, 0.0, 0.0], &mut frames);
-    step(11, 12, [pose.ankle_l_bend, 0.0, 0.0], &mut frames);
+    // Left leg (+X knee bend swings shin backward) + toes rocker
+    step(HaringBone::Hips as usize, HaringBone::LeftUpperLeg as usize, pose.hip_l_pyr, &mut frames);
+    step(HaringBone::LeftUpperLeg as usize, HaringBone::LeftLowerLeg as usize, [pose.knee_l_bend, 0.0, 0.0], &mut frames);
+    step(HaringBone::LeftLowerLeg as usize, HaringBone::LeftFoot as usize, [pose.ankle_l_bend, 0.0, 0.0], &mut frames);
+    step(HaringBone::LeftFoot as usize, HaringBone::LeftToes as usize, [pose.toes_l_bend, 0.0, 0.0], &mut frames);
 
-    // Right leg
-    step(0, 13, pose.hip_r_pyr, &mut frames);
-    step(13, 14, [pose.knee_r_bend, 0.0, 0.0], &mut frames);
-    step(14, 15, [pose.ankle_r_bend, 0.0, 0.0], &mut frames);
+    // Right leg + toes rocker
+    step(HaringBone::Hips as usize, HaringBone::RightUpperLeg as usize, pose.hip_r_pyr, &mut frames);
+    step(HaringBone::RightUpperLeg as usize, HaringBone::RightLowerLeg as usize, [pose.knee_r_bend, 0.0, 0.0], &mut frames);
+    step(HaringBone::RightLowerLeg as usize, HaringBone::RightFoot as usize, [pose.ankle_r_bend, 0.0, 0.0], &mut frames);
+    step(HaringBone::RightFoot as usize, HaringBone::RightToes as usize, [pose.toes_r_bend, 0.0, 0.0], &mut frames);
 
     frames
 }
@@ -856,10 +1046,13 @@ impl HaringMeshAsset {
         max_err
     }
 
-    /// Evaluates Dual Quaternion Skinning + volume-preserving `det(S) == 1.0` squash-and-stretch,
-    /// returning `(deformed_positions, recomputed_smooth_normals)`.
-    pub fn skin_mesh_dqs(&self, pose: &HaringSkeletonPose) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
-        let frames = eval_skeleton_bone_frames(&self.rest_bone_origins, pose);
+    /// Evaluates Dual Quaternion Skinning + volume-preserving `det(S) == 1.0` squash-and-stretch
+    /// + dynamic floor clamp (`min_y == aerial_y_m`), returning `(positions, smooth_normals, bone_frames)`.
+    pub fn skin_mesh_dqs_with_frames(
+        &self,
+        pose: &HaringSkeletonPose,
+    ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, [([f32; 4], [f32; 3]); HARING_BONE_COUNT]) {
+        let mut frames = eval_skeleton_bone_frames(&self.rest_bone_origins, pose);
         let mut dqs = [DualQuat {
             real: [0.0, 0.0, 0.0, 1.0],
             dual: [0.0; 4],
@@ -918,8 +1111,29 @@ impl HaringMeshAsset {
             }
             out_pos.push(wp);
         }
+        // Dynamic floor grounding clamp: Rule 6 min_y == 0.0 (or aerial_y_m during hops)
+        let target_floor = pose.aerial_y_m.max(0.0);
+        let min_y = out_pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        if min_y.is_finite() {
+            let lift = target_floor - min_y;
+            if lift.abs() > 1e-6 {
+                for p in &mut out_pos {
+                    p[1] += lift;
+                }
+                for f in &mut frames {
+                    f.1[1] += lift;
+                }
+            }
+        }
         let out_norm = weld_smooth_normals(&out_pos, &self.body_indices);
-        (out_pos, out_norm)
+        (out_pos, out_norm, frames)
+    }
+
+    /// Evaluates Dual Quaternion Skinning + volume-preserving `det(S) == 1.0` squash-and-stretch,
+    /// returning `(deformed_positions, recomputed_smooth_normals)`.
+    pub fn skin_mesh_dqs(&self, pose: &HaringSkeletonPose) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        let (pos, nrm, _) = self.skin_mesh_dqs_with_frames(pose);
+        (pos, nrm)
     }
 }
 
@@ -1091,5 +1305,53 @@ mod tests {
         let (cage_pos, _) = cage.skin_mesh_dqs(&pose);
         let (deformed_render, _) = bind.deform_render_from_cage(&cage, &cage_pos, &lod0);
         assert_eq!(deformed_render.len(), lod0.positions.len());
+    }
+
+    #[test]
+    fn render_high_v2_hits_2372v_compact_stature_grounded_and_dqs_volume() {
+        let spec = HaringParametricSpec::default();
+        let high = build_haring_tubular_mesh(&spec, HaringLod::RenderHigh);
+        assert_eq!(high.open_boundary_edge_count(), 0);
+        assert_eq!(high.max_welded_normal_mismatch(), 0.0);
+        assert_eq!(high.rest_bone_origins.len(), 22);
+
+        let per_v = high.positions.len() + high.tick_positions.len();
+        let per_t = high.body_indices.len() + high.tick_indices.len();
+        assert_eq!(per_v, 2372);
+        assert_eq!(per_t, 4696);
+        assert_eq!(per_v * 5, 11860);
+        assert_eq!(per_t * 5, 23480);
+
+        let min_y = high.positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let max_y = high.positions.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(min_y.abs() < 1e-4, "rest pose min_y {min_y} != 0");
+        assert!((max_y - 1.320).abs() < 0.015, "expected V2 1.320m crown, got {max_y}");
+        assert!(high.outline_scales.iter().any(|&sc| (sc - 0.35).abs() < 1e-5));
+
+        // 1.80 rad extreme elbow bend preserves full V2 DQS tube cross-section
+        let bent_pose = HaringSkeletonPose {
+            elbow_l_bend: 1.80,
+            ..Default::default()
+        };
+        let (bent_pos, _) = high.skin_mesh_dqs(&bent_pose);
+        let elbow_o = eval_skeleton_bone_frames(&high.rest_bone_origins, &bent_pose)
+            [HaringBone::LeftLowerArm as usize]
+            .1;
+        let max_elbow_r = bent_pos
+            .iter()
+            .filter(|p| {
+                let d = sub3(**p, elbow_o);
+                dot3(d, d) < (spec.arm_radius_m * 1.4).powi(2)
+            })
+            .map(|p| {
+                let d = sub3(*p, elbow_o);
+                dot3(d, d).sqrt()
+            })
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_elbow_r >= spec.arm_radius_m * 0.90,
+            "DQS collapsed elbow radius: {max_elbow_r} < {}",
+            spec.arm_radius_m * 0.90
+        );
     }
 }

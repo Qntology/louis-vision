@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use lv_sds::avatar_schema::CharacterEmote;
 
 use crate::mesh::MeshData;
@@ -346,6 +347,65 @@ pub fn apose_to_tpose_angles_deg() -> (f32, f32) {
     (45.0, 6.0)
 }
 
+/// Offline `.vrma` / glTF animation retargeting configuration matching V2 `1.320 m` proportions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VrmaRetargetConfig {
+    pub hips_position_scale: f32,
+    pub upper_arm_abduction_offset_deg: f32,
+}
+
+impl Default for VrmaRetargetConfig {
+    fn default() -> Self {
+        Self {
+            hips_position_scale: 0.5812,
+            upper_arm_abduction_offset_deg: 8.0,
+        }
+    }
+}
+
+/// Retargets unit quaternions (`[x, y, z, w]`) from source `.vrma` rest/pose frames onto target V2 rest
+/// via world-delta composition (`q_delta = q_pose * conj(q_src_rest)` -> `normalize(q_delta * q_tgt_rest)`),
+/// scaling root hips translation by `hips_position_scale` and offsetting upper-arm abduction cleanly.
+pub fn retarget_vrma_pose_world_delta(
+    src_rest: &[[f32; 4]],
+    src_pose: &[[f32; 4]],
+    tgt_rest: &[[f32; 4]],
+    cfg: &VrmaRetargetConfig,
+    hips_delta_m: [f32; 3],
+) -> (Vec<[f32; 4]>, [f32; 3]) {
+    let n = src_rest.len().min(src_pose.len()).min(tgt_rest.len());
+    let mut out = Vec::with_capacity(tgt_rest.len());
+    let abd_rad = cfg.upper_arm_abduction_offset_deg.to_radians();
+    for i in 0..tgt_rest.len() {
+        let mut q = if i < n {
+            let sr = crate::math::quat_normalize(src_rest[i]);
+            let sr_conj = [-sr[0], -sr[1], -sr[2], sr[3]];
+            let sp = crate::math::quat_normalize(src_pose[i]);
+            let delta = crate::math::quat_mul(sp, sr_conj);
+            crate::math::quat_normalize(crate::math::quat_mul(delta, tgt_rest[i]))
+        } else {
+            crate::math::quat_normalize(tgt_rest[i])
+        };
+        if i == 7 || i == 11 {
+            let sign = if i == 7 { -1.0 } else { 1.0 };
+            let off = crate::math::quat_axis_angle([0.0, 0.0, 1.0], sign * abd_rad);
+            q = crate::math::quat_normalize(crate::math::quat_mul(q, off));
+        }
+        out.push(q);
+    }
+    let s = cfg.hips_position_scale;
+    (out, [hips_delta_m[0] * s, hips_delta_m[1] * s, hips_delta_m[2] * s])
+}
+
+/// Deterministic offline SHA-256 cache key for a compiled `.vrma` retarget buffer.
+pub fn vrma_retarget_cache_key(clip_bytes: &[u8], cfg: &VrmaRetargetConfig) -> String {
+    let mut h = Sha256::new();
+    h.update(clip_bytes);
+    h.update(cfg.hips_position_scale.to_le_bytes());
+    h.update(cfg.upper_arm_abduction_offset_deg.to_le_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +496,21 @@ mod tests {
         let glb = write_glb(&crate::forge::part_mesh(lv_sds::avatar_schema::AvatarPart::Glasses));
         assert_eq!(VrmInfo::from_glb(&glb).unwrap(), None);
         assert!(VrmInfo::from_glb(b"garbage").is_err());
+    }
+
+    #[test]
+    fn vrma_world_delta_retarget_scales_hips_and_applies_abduction_offset() {
+        let cfg = VrmaRetargetConfig::default();
+        assert!((cfg.hips_position_scale - 0.5812).abs() < 1e-6);
+        let id = [0.0f32, 0.0, 0.0, 1.0];
+        let mut rest = vec![id; 22];
+        let pose = vec![id; 22];
+        let (retargeted, hips) = retarget_vrma_pose_world_delta(&rest, &pose, &rest, &cfg, [0.0, 1.0, 0.0]);
+        assert_eq!(retargeted.len(), 22);
+        assert!((hips[1] - 0.5812).abs() < 1e-5);
+        assert!(retargeted[7][2].abs() > 0.05 && retargeted[11][2].abs() > 0.05);
+        let k1 = vrma_retarget_cache_key(b"clip-a", &cfg);
+        assert_eq!(k1.len(), 64);
+        let _ = &mut rest;
     }
 }
