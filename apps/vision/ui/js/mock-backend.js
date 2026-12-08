@@ -191,6 +191,12 @@ const handlers = {
   stage_render_abort: deck.stageRenderAbort,
   stage_dmx_state: deck.stageDmxState,
   stage_scenario_switch: deck.stageScenarioSwitch,
+  video_sidecar_audit: deck.videoSidecarAudit,
+  peer_evict_sidecar_zero: deck.peerEvictSidecarZero,
+  stage_vace_preview_sub: deck.stageVacePreviewSub,
+  stage_rgbad_bake_main: deck.stageRgbadBakeMain,
+  stage_obb_layer_update: deck.stageObbLayerUpdate,
+  stage_blackout_albedo_audit: deck.stageBlackoutAlbedoAudit,
   sensory_mode_set: async ({ mode = 'full_multimodal' } = {}) => ({
     ok: true,
     sensory_mode: mode,

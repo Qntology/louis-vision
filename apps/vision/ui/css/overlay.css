@@ -2,9 +2,9 @@
    Drop-up 두 장, 기록·분석 모달. 층 순서: 캔버스 < CCTV(5) < 보조(6) < 코너·HUD(8) < 허브(9) < 팝오버(20) < 모달(100). */
 
 /* ── 좌상단 · 우상단 ───────────────────────────────────────────── */
-.corner-tl { position: absolute; left: 12px; top: 10px; z-index: 8; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+.corner-tl { position: absolute; left: 12px; top: 10px; z-index: 8; max-width: calc(100vw - 390px); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
 .corner-tl > *, .corner-row > * { pointer-events: auto; }
-.corner-row { display: flex; align-items: center; gap: 10px; }
+.corner-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .brand-mark { font-size: 0.82rem; font-weight: 700; letter-spacing: 0.02em; color: var(--text-bright); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75); white-space: nowrap; }
 .corner-tr { position: absolute; right: 12px; top: 10px; z-index: 8; }
 .ov-pill {
@@ -36,8 +36,8 @@ button.ov-pill:hover, .ov-pill[aria-expanded="true"] { background: var(--glass-s
 .ov-close:hover { background: var(--bg-hover); color: var(--text-bright); }
 .step-sum + .ov-close { margin-left: 0; }
 
-/* 월드 팝오버 */
-.world-popover { position: absolute; left: 12px; top: 124px; z-index: 20; width: min(460px, calc(100% - 24px)); max-height: calc(100% - 136px); }
+/* 월드 · 공간볼륨 팝오버 (stage-haring-panel보다 항상 위) */
+.world-popover { position: absolute; left: 12px; top: 132px; z-index: 45; width: min(460px, calc(100% - 24px)); max-height: calc(100% - 144px); }
 .world-info { margin-top: 8px; }
 .btn-row.btn-row-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ov-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -297,4 +297,53 @@ body[data-blackout="true"] #world-wrap { filter: brightness(0); }
     transform: translateX(-50%);
     width: min(640px, calc(100vw - 24px));
   }
+}
+
+/* ── XR 2-Tier Video Gen: Quarantine, Linear Drain Bar & 3-Layer OBB Popover ── */
+.vram-drain-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 180px;
+  height: 22px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-light);
+  background: rgba(15, 18, 24, 0.86);
+  color: var(--lv-xr-busy-fg);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+}
+.vram-drain-track {
+  position: relative;
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.vram-drain-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--lv-xr-ok-fg);
+  transition: width 0.18s linear;
+}
+.xr-guard-banner {
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: rgba(19, 22, 30, 0.92);
+  color: var(--lv-xr-warn-fg);
+  font-size: 0.66rem;
+  line-height: 1.35;
+}
+.obb-layer-tag-hazard { color: var(--lv-obb-hazard-fg); border-left: 3px solid var(--lv-obb-hazard-fg); padding-left: 6px; }
+.obb-layer-tag-virtual { color: var(--lv-obb-virtual-fg); border-left: 3px dashed var(--lv-obb-virtual-fg); padding-left: 6px; }
+.obb-layer-tag-proxy { color: var(--lv-obb-proxy-fg); border-left: 3px dotted var(--lv-obb-proxy-fg); padding-left: 6px; }
+.xr-audit-badge {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--lv-xr-ok-fg);
 }

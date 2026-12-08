@@ -145,7 +145,16 @@ export function initCommandBar() {
   $('command-bar').addEventListener('submit', (e) => {
     e.preventDefault();
     if (state.selectedUnit != null) submitFrom(rig, (text) => submitRigPrompt(state.selectedUnit, text));
-    else if (state.deckFocus != null) submitFrom(input, (text) => submitDeckCardPrompt(state.deckFocus, text));
+    else if (state.deckFocus != null) submitFrom(input, async (text) => {
+      if (window.__lvXrVideoGen) {
+        const pv = await window.__lvXrVideoGen.runVaceSubPreview(text);
+        if (pv?.preflight && !pv.preflight.allow_gpu_wake) {
+          cmdToast('err', `0-GPU 사전 차단 (${pv.preflight.verdict}) — 무음영 알베도 치환됨`);
+          return { ok: false, preflight: pv.preflight };
+        }
+      }
+      return submitDeckCardPrompt(state.deckFocus, text);
+    });
     else submitFrom(input, submitCommand);
   });
   // 게임처럼 Enter 나 / 로 입력줄에 바로 포커스

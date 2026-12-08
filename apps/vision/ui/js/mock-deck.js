@@ -357,3 +357,159 @@ export async function stageScenarioSwitch(args = {}) {
 export async function stageDmxState(args = {}) {
   return computeDmxState(args);
 }
+
+const LIGHTING_WORDS = [
+  'spotlight', 'neon glow', 'rim light', 'backlight', 'drop shadow',
+  '스포트라이트', '네온', '역광', '그림자', '림라이트',
+];
+
+export async function videoSidecarAudit(args = {}) {
+  const purge = args.purge_antelopev2 !== false;
+  const simDirty = !purge && Boolean(args.simulate_antelopev2 || args.simulate_pickle);
+  return {
+    ok: true,
+    license_clean: !simDirty,
+    face_detector: 'yunet_mit',
+    yunet_score_threshold: 0.6,
+    yunet_nms_threshold: 0.3,
+    pickle_count: simDirty ? 2 : 0,
+    antelopev2_found: simDirty && Boolean(args.simulate_antelopev2),
+    sub_engine: 'Wan2.1-VACE-1.3B-4Step+LightVAE',
+    main_engine: 'Wan2.2-VACE-Fun-A14B (W8A16 FP8 + Layer0/39 BF16)',
+    sub_resident_mb: 11366,
+    sidecar_port: 8789,
+    router_port: 8787,
+    lease: 'coexist_sim',
+    blocked_reasons: simDirty ? ['antelopev2 또는 .ckpt Pickle 잔존 — YuNet(MIT) + .safetensors 정화 필요'] : [],
+  };
+}
+
+export async function peerEvictSidecarZero(args = {}) {
+  const policy = args.abort_policy === 'immediate' ? 'immediate' : 'checkpoint_chunk';
+  const toPinned = args.target_lease !== 'coexist_sim';
+  return {
+    ok: true,
+    abort_policy: policy,
+    target_lease: toPinned ? 'stage_pinned_lock' : 'coexist_sim',
+    sidecar_vram_mb: toPinned ? 0.0 : 11366.0,
+    louis_resident_mb: toPinned ? 0.0 : 1200.0,
+    ring_pinned_mb: toPinned ? 15.82 : 0.0,
+    mode: toPinned ? 'disk_queue_only' : 'active_coexist',
+    lease_ok: true,
+    ext_cap_mb: 32.0,
+  };
+}
+
+export async function stageVacePreviewSub(args = {}) {
+  const sliceIdx = Number.isFinite(args.slice_idx) ? Number(args.slice_idx) : 0;
+  const sliceUnitS = Math.max(1, Math.min(60, Number(args.slice_unit_s || 10)));
+  const fps = args.fps === 16 ? 16 : 24;
+  const totalFrames = sliceUnitS * fps;
+  const chunks = [];
+  for (let cursor = 0, idx = 0; cursor < totalFrames; idx += 1) {
+    const rem = totalFrames - cursor;
+    const nf = rem >= 81 ? 81 : (Math.ceil((Math.max(17, rem) - 1) / 4) * 4 + 1);
+    chunks.push({ chunk_idx: idx, start_frame: cursor, num_frames: nf, overlap_frames: idx === 0 ? 0 : 5 });
+    if (cursor + nf >= totalFrames) break;
+    cursor += 76;
+  }
+  const prompt = String(args.prompt ?? 'haring pop dancer groove wave');
+  const lower = prompt.toLowerCase();
+  const hit = LIGHTING_WORDS.filter((kw) => lower.includes(kw));
+  let cleanPrompt = prompt;
+  for (const kw of hit) cleanPrompt = cleanPrompt.replace(new RegExp(kw, 'gi'), '').trim();
+  const lease = String(args.lease || 'coexist_sim');
+  let verdict = 'ready';
+  let allowGpuWake = true;
+  if (args.quarantine_clean === false) {
+    verdict = 'blocked_quarantine';
+    allowGpuWake = false;
+  } else if (lease === 'stage_pinned_lock') {
+    verdict = 'disk_queue_only';
+    allowGpuWake = false;
+  } else if (hit.length > 0) {
+    verdict = 'lighting_stripped';
+    allowGpuWake = false;
+  }
+  const seeds = Array.isArray(args.seeds) && args.seeds.length ? args.seeds : [101, 202, 303];
+  return {
+    ok: true,
+    slice_idx: sliceIdx,
+    width: 832,
+    height: 480,
+    vace_scale: Number(args.vace_scale ?? 0.8),
+    stand_in_scale: Number(args.stand_in_scale ?? 0.5),
+    plan: {
+      slice_unit_s: sliceUnitS,
+      fps,
+      total_frames: totalFrames,
+      chunks,
+      compact_cache_mib: Number(((totalFrames * 832 * 480 * 6) / 1048576).toFixed(1)),
+      master_cache_mib: Number(((totalFrames * 1280 * 720 * 12) / 1048576).toFixed(1)),
+    },
+    preflight: {
+      verdict,
+      allow_gpu_wake: allowGpuWake,
+      gpu_calls: allowGpuWake ? 1 : 0,
+      stripped_lighting_terms: hit,
+      clean_albedo_prompt: `${cleanPrompt || 'dancer'}, flat unlit albedo`,
+      suggested_dmx_scenario: lower.includes('neon') || lower.includes('네온') ? 'S2' : 'S1',
+    },
+    preview_uris: seeds.map((s) => `memory://vace_sub_832x480/slice_${sliceIdx}/seed_${s}_4step.mp4`),
+  };
+}
+
+export async function stageRgbadBakeMain(args = {}) {
+  const sliceIdx = Number.isFinite(args.slice_idx) ? Number(args.slice_idx) : 0;
+  const seed = Number.isFinite(args.selected_seed) ? Number(args.selected_seed) : 101;
+  const radius = Math.max(16, Math.min(128, Number(args.jfa_radius_px || 32)));
+  const snap = args.haring_rule6_snap !== false;
+  return {
+    ok: true,
+    slice_idx: sliceIdx,
+    selected_seed: seed,
+    jfa_radius_px: radius,
+    sha256_digest: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b78${String(sliceIdx).padStart(2, '0')}s${seed}`,
+    ring_1280x720_3f_mib: 15.82,
+    orphaned_rgba_remaining: 0,
+    phantom_proxy_remaining: 0,
+    motion_iou: 0.964,
+    ssim: 0.992,
+    psnr_db: 41.8,
+    haring_rule6_snap: snap,
+    rule6_purity_ratio: 0.998,
+    rule6_outline_gap_px: 0,
+  };
+}
+
+export async function stageObbLayerUpdate(args = {}) {
+  const layer = String(args.layer || 'virtual_interaction');
+  const rawOv = Number.isFinite(args.overlap_mm) ? Number(args.overlap_mm) : 20.0;
+  const clamped = Math.max(15.0, Math.min(25.0, rawOv));
+  const ack = Number(args.req_depth_ack ?? 2);
+  if (layer === 'venue_hazard' && args.shrink_or_delete && ack < 2) {
+    throw 'VenueHazardObb 축소·삭제는 2단계 확인 잠금(req_depth_ack >= 2)이 필요합니다';
+  }
+  return {
+    ok: true,
+    layer,
+    l1_safety_park_linked: layer === 'venue_hazard',
+    exempt_from_l1_halt: layer !== 'venue_hazard',
+    overlap_mm_clamped: clamped,
+    chord_only_export: true,
+    state_label: layer === 'virtual_interaction' ? 'ACTOR_IN_VIRTUAL_OBB · Interlock Safe' : undefined,
+  };
+}
+
+export async function stageBlackoutAlbedoAudit(args = {}) {
+  return {
+    ok: true,
+    slice_idx: Number(args.slice_idx || 0),
+    simulate_l2_blackout: args.simulate_l2_blackout !== false,
+    nonzero_rgb_pixels: 0,
+    ipcb_multiply_active: true,
+    u64_pyro_isolated: true,
+    verdict: 'PASS',
+    summary_ko: '암전 잔상 감사: 비영 픽셀 0개 · U64 파이로 격리 정상 (PASS)',
+  };
+}

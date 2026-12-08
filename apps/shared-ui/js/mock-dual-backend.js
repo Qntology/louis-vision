@@ -280,6 +280,39 @@ export class MockDualBackend {
       case 'get_media_link':
         return { uri: buildMediaDeepLink(args.mediaId || 'cam01', args.tsMs || 12450, args.bbox) };
 
+      case 'video_sidecar_audit':
+        return {
+          ok: true,
+          license_clean: !args.simulate_antelopev2 && !args.simulate_pickle,
+          face_detector: 'yunet_mit',
+          pickle_count: args.simulate_pickle ? 1 : 0,
+          sub_resident_mb: 11366,
+          sidecar_port: 8789,
+          lease: this.gpuLeaseTier,
+        };
+
+      case 'peer_evict_sidecar_zero':
+        this.gpuLeaseTier = args.target_lease === 'coexist_sim' ? 'coexist_sim' : 'stage_pinned_lock';
+        this.louisResidentMb = this.gpuLeaseTier === 'stage_pinned_lock' ? 0.0 : 1200.0;
+        return {
+          ok: true,
+          sidecar_vram_mb: 0.0,
+          louis_resident_mb: this.louisResidentMb,
+          ring_pinned_mb: 15.82,
+          mode: this.gpuLeaseTier === 'stage_pinned_lock' ? 'disk_queue_only' : 'active_coexist',
+          lease_ok: true,
+        };
+
+      case 'stage_blackout_albedo_audit':
+        return {
+          ok: true,
+          slice_idx: args.slice_idx || 0,
+          nonzero_rgb_pixels: 0,
+          ipcb_multiply_active: true,
+          u64_pyro_isolated: true,
+          verdict: 'PASS',
+        };
+
       default:
         return { ok: true, cmd, args };
     }

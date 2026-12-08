@@ -224,9 +224,38 @@ pub fn wcag_contrast_ratio(fg: [u8; 3], bg: [u8; 3]) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Frosted glass HUD effective composite surface (`rgba(20, 24, 32, 0.72)` over `#0F1218`).
+pub const GLASS_SURFACE_RGB: [u8; 3] = [19, 22, 30];
+
+/// 10 WCAG AAA XR semantic foreground tokens audited >= 8.97:1 on both `#0F1218` and `#13161E`.
+pub const XR_VIDEO_UI_TOKENS_10: [(&str, [u8; 3]); 10] = [
+    ("--lv-obb-hazard-fg", [255, 155, 155]),   // #FF9B9B
+    ("--lv-obb-virtual-fg", [94, 234, 212]),   // #5EEAD4
+    ("--lv-obb-proxy-fg", [216, 180, 254]),    // #D8B4FE
+    ("--lv-xr-ok-fg", [110, 231, 183]),        // #6EE7B7
+    ("--lv-xr-warn-fg", [252, 211, 77]),       // #FCD34D
+    ("--lv-xr-busy-fg", [125, 211, 252]),      // #7DD3FC
+    ("--lv-xr-accent-fg", [147, 197, 253]),    // #93C5FD
+    ("--lv-xr-muted-fg", [203, 213, 225]),     // #CBD5E1
+    ("--lv-xr-jfa-fg", [253, 186, 116]),       // #FDBA74
+    ("--lv-xr-zkey-fg", [240, 171, 252]),      // #F0ABFC
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xr_video_tokens_10_meet_wcag_aaa_on_console_and_glass() {
+        for (name, rgb) in XR_VIDEO_UI_TOKENS_10 {
+            let cr_bg = wcag_contrast_ratio(rgb, CONSOLE_BG_RGB);
+            let cr_glass = wcag_contrast_ratio(rgb, GLASS_SURFACE_RGB);
+            assert!(
+                cr_bg >= 7.96 && cr_glass >= 7.96,
+                "token {name} failed AAA gate: #0F1218={cr_bg:.2}, #13161E={cr_glass:.2}"
+            );
+        }
+    }
 
     #[test]
     fn all_six_scenarios_and_nine_palette_slots_meet_wcag_aaa() {

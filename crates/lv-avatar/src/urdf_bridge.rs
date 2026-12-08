@@ -7,7 +7,7 @@ use lv_sds::avatar_schema::{AvatarTrack, ExpressionTier};
 
 use crate::mesh::MeshData;
 
-/// Axis-aligned / oriented safety bounding box relative to a body link (metres, Y-up).
+/// Axis-aligned / oriented physical safety bounding box (lift, moving-head, U64 pyro).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HazardObbSpec {
     pub name: String,
@@ -15,6 +15,31 @@ pub struct HazardObbSpec {
     pub center_m: [f32; 3],
     pub half_extents_m: [f32; 3],
     pub axis_euler_rad: [f32; 3],
+}
+
+pub type VenueHazardObbSpec = HazardObbSpec;
+
+/// Functional role for a virtual character interaction zone (exempt from `L1SafetyPark` halt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualObbRole {
+    ActorOcclusionMask,
+    GraspIk,
+    VaceRoi,
+}
+
+/// Virtual character interaction OBB (`actor_occlusion_mask`, `grasp_ik`, `vace_roi`).
+/// Type-separated from physical [`HazardObbSpec`] so live performers can touch or occlude
+/// virtual characters without triggering physical machinery `L1SafetyPark`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VirtualInteractionObbSpec {
+    pub name: String,
+    pub link_name: String,
+    pub role: VirtualObbRole,
+    pub center_m: [f32; 3],
+    pub half_extents_m: [f32; 3],
+    pub axis_euler_rad: [f32; 3],
+    pub exempt_from_l1_halt: bool,
 }
 
 /// Exported attachment socket frame (`export_frame: true` in SolidCraft `.urdf` / glTF node).
@@ -62,7 +87,28 @@ pub struct CanonicalAvatarIr {
     pub links: Vec<UrdfLinkSpec>,
     pub joints: Vec<UrdfJointSpec>,
     pub sockets: Vec<SocketFrameSpec>,
+    /// Physical venue hazard OBBs (`L1SafetyPark` Halt on intrusion).
     pub hazard_obbs: Vec<HazardObbSpec>,
+    /// Explicit physical machinery / U64 pyro OBB list (mirrors `hazard_obbs` for XR HUD layer).
+    #[serde(default)]
+    pub venue_hazard_obbs: Vec<HazardObbSpec>,
+    /// Virtual character VACE ROI / grasp IK / actor occlusion OBBs (exempt from `L1SafetyPark`).
+    #[serde(default)]
+    pub virtual_interaction_obbs: Vec<VirtualInteractionObbSpec>,
+}
+
+impl CanonicalAvatarIr {
+    /// Registers a physical stage hazard OBB that triggers `L1SafetyPark` when entered.
+    pub fn push_venue_hazard_obb(&mut self, obb: HazardObbSpec) {
+        self.hazard_obbs.push(obb.clone());
+        self.venue_hazard_obbs.push(obb);
+    }
+
+    /// Registers a virtual character interaction zone that never triggers `L1SafetyPark`.
+    pub fn push_virtual_interaction_obb(&mut self, mut obb: VirtualInteractionObbSpec) {
+        obb.exempt_from_l1_halt = true;
+        self.virtual_interaction_obbs.push(obb);
+    }
 }
 
 /// Derive a [`CanonicalAvatarIr`] directly from a unified [`MeshData`].
@@ -141,12 +187,16 @@ pub fn ir_from_mesh(
     }
 
     let root_link = links[0].name.clone();
-    let hazard_obbs = vec![HazardObbSpec {
-        name: "actor_clearance_obb".to_string(),
+    // Virtual avatar contact / occlusion / VACE tracking zones belong strictly to
+    // `virtual_interaction_obbs` (L1SafetyPark-exempt) so live performer contact never halts stage lifts.
+    let virtual_interaction_obbs = vec![VirtualInteractionObbSpec {
+        name: "actor_virtual_interaction_obb".to_string(),
         link_name: root_link,
+        role: VirtualObbRole::ActorOcclusionMask,
         center_m: [cx, cy, cz],
         half_extents_m: [hx + 0.05, hy, hz + 0.05],
         axis_euler_rad: [0.0, 0.0, 0.0],
+        exempt_from_l1_halt: true,
     }];
 
     CanonicalAvatarIr {
@@ -159,7 +209,9 @@ pub fn ir_from_mesh(
         links,
         joints,
         sockets,
-        hazard_obbs,
+        hazard_obbs: Vec::new(),
+        venue_hazard_obbs: Vec::new(),
+        virtual_interaction_obbs,
     }
 }
 

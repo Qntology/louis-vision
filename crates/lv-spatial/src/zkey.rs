@@ -71,6 +71,280 @@ impl DecomposedZBg {
         }
         Ok(fg)
     }
+
+    /// 3-Layer XR Z-Keying classification separating foreground live actors, mid-ground
+    /// generative virtual characters (`RgbadFrame`), empty decomposed stage (`min(z_shell, z_urdf_fk)`),
+    /// and sub-3 cm depth contention zones (`<= 0.03 m`).
+    pub fn classify_3layer(
+        &self,
+        live_depth: &DepthMap,
+        virtual_rgbad: &RgbadFrame,
+        tau_min_m: f32,
+        k_sigma: f32,
+        alpha_thresh: u8,
+    ) -> Result<Vec<ZKeyLayer3>> {
+        if live_depth.width != self.z_shell.width
+            || live_depth.height != self.z_shell.height
+            || virtual_rgbad.width != self.z_shell.width
+            || virtual_rgbad.height != self.z_shell.height
+        {
+            bail!("classify_3layer dimension mismatch");
+        }
+        let n = live_depth.data.len();
+        let mut out = vec![ZKeyLayer3::EmptyStageBg; n];
+        const CONFLICT_BAND_M: f32 = 0.03;
+
+        for i in 0..n {
+            let z_eff = self.effective_bg_at(i);
+            let tau = tau_min_m.max(k_sigma * self.z_shell.sigma_bg[i]);
+            let z_live = live_depth.data[i];
+            let has_live = z_live.is_finite() && z_live > 0.0 && (z_eff - z_live > tau);
+
+            let alpha = virtual_rgbad.rgba[i * 4 + 3];
+            let z_virt = virtual_rgbad.depth_m[i];
+            let has_virt = alpha > alpha_thresh && z_virt.is_finite() && z_virt > 0.0 && z_virt < z_eff;
+
+            out[i] = match (has_live, has_virt) {
+                (false, false) => ZKeyLayer3::EmptyStageBg,
+                (true, false) => ZKeyLayer3::ForegroundLiveActor,
+                (false, true) => ZKeyLayer3::MidVirtualChar,
+                (true, true) => {
+                    if (z_live - z_virt).abs() <= CONFLICT_BAND_M {
+                        ZKeyLayer3::DepthConflict
+                    } else if z_live < z_virt {
+                        ZKeyLayer3::ForegroundLiveActor
+                    } else {
+                        ZKeyLayer3::MidVirtualChar
+                    }
+                }
+            };
+        }
+        Ok(out)
+    }
+}
+
+/// 3-Layer XR stage compositing classification for `zkey_3layer` inspector & NDI/Spout2 routing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZKeyLayer3 {
+    EmptyStageBg,
+    ForegroundLiveActor,
+    MidVirtualChar,
+    DepthConflict,
+}
+
+/// 5-Channel RGBAD slice (unlit flat-albedo `RGBA8` + JFA-extrapolated metric `R32F` depth).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RgbadFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub depth_m: Vec<f32>,
+    pub jfa_extrapolated: Vec<bool>,
+}
+
+/// IEEE-754 binary16 scalar encoder for compact 6 B/px RGBAD streaming rings (`RGBA8 + R16F`).
+#[inline]
+fn f32_to_f16_bits(val: f32) -> u16 {
+    let bits = val.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & 0x007f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    let half_exp = exp - 127 + 15;
+    if half_exp >= 31 {
+        return sign | 0x7c00;
+    }
+    if half_exp <= 0 {
+        return sign;
+    }
+    sign | ((half_exp as u16) << 10) | ((mant >> 13) as u16)
+}
+
+impl RgbadFrame {
+    /// Packs compact 6 bytes/pixel (`RGBA8` + `R16F`) frame buffer (`1280x720x3 = 15.82 MiB`).
+    pub fn to_compact_6b_bytes(&self) -> Vec<u8> {
+        let px_count = (self.width as usize) * (self.height as usize);
+        let mut out = Vec::with_capacity(px_count * 6);
+        for i in 0..px_count {
+            out.extend_from_slice(&self.rgba[i * 4..i * 4 + 4]);
+            let d16 = f32_to_f16_bits(self.depth_m[i]).to_le_bytes();
+            out.extend_from_slice(&d16);
+        }
+        out
+    }
+
+    /// Counts opaque (`alpha > alpha_thresh`) pixels that still carry non-finite orphaned depth.
+    pub fn orphaned_rgba_count(&self, alpha_thresh: u8) -> usize {
+        self.depth_m
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| self.rgba[i * 4 + 3] > alpha_thresh && !d.is_finite())
+            .count()
+    }
+
+    /// Counts transparent (`alpha <= alpha_thresh`) pixels retaining finite phantom proxy depth.
+    pub fn phantom_proxy_count(&self, alpha_thresh: u8) -> usize {
+        self.depth_m
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| self.rgba[i * 4 + 3] <= alpha_thresh && d.is_finite())
+            .count()
+    }
+}
+
+/// Offline alpha-gated 2D Jump Flooding Algorithm (JFA) depth extrapolator:
+/// - Eliminates phantom proxy occlusion (`alpha <= alpha_thresh` -> `+inf`).
+/// - Extrapolates nearest valid proxy bone surface + local clamped slope into orphaned opaque
+///   pixels (`alpha > alpha_thresh` & `!z_char_proxy.is_finite()`).
+pub fn bake_rgbad_with_jfa(
+    rgba: &[u8],
+    z_char_proxy: &[f32],
+    width: u32,
+    height: u32,
+    alpha_thresh: u8,
+    max_radius_px: u32,
+) -> Result<RgbadFrame> {
+    let n = (width as usize) * (height as usize);
+    if width == 0 || height == 0 || rgba.len() != n * 4 || z_char_proxy.len() != n {
+        bail!("invalid buffer dimensions for bake_rgbad_with_jfa");
+    }
+    let w = width as usize;
+    let h = height as usize;
+
+    // 1. Alpha-gated valid proxy seed table + local clamped depth gradients
+    let mut best_seed = vec![usize::MAX; n];
+    let mut grad = vec![[0.0f32; 2]; n];
+    let mut fallback_z = f32::INFINITY;
+
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let a = rgba[i * 4 + 3];
+            let z = z_char_proxy[i];
+            if a > alpha_thresh && z.is_finite() && z > 0.0 {
+                best_seed[i] = i;
+                if !fallback_z.is_finite() {
+                    fallback_z = z;
+                }
+                let mut gx = 0.0f32;
+                if x + 1 < w && x > 0 {
+                    let zr = z_char_proxy[y * w + x + 1];
+                    let zl = z_char_proxy[y * w + x - 1];
+                    if zr.is_finite() && zl.is_finite() && zr > 0.0 && zl > 0.0 {
+                        gx = (0.5 * (zr - zl)).clamp(-0.04, 0.04);
+                    }
+                }
+                let mut gy = 0.0f32;
+                if y + 1 < h && y > 0 {
+                    let zd = z_char_proxy[(y + 1) * w + x];
+                    let zu = z_char_proxy[(y - 1) * w + x];
+                    if zd.is_finite() && zu.is_finite() && zd > 0.0 && zu > 0.0 {
+                        gy = (0.5 * (zd - zu)).clamp(-0.04, 0.04);
+                    }
+                }
+                grad[i] = [gx, gy];
+            }
+        }
+    }
+
+    // 2. 2D Jump Flooding passes across power-of-two step sizes down to 1
+    let mut step = max_radius_px.clamp(1, 256).next_power_of_two() / 2;
+    let mut next_seed = best_seed.clone();
+    while step >= 1 {
+        let s = step as isize;
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let mut cur_s = best_seed[i];
+                let mut cur_d2 = if cur_s == usize::MAX {
+                    i64::MAX
+                } else {
+                    let sx = (cur_s % w) as isize;
+                    let sy = (cur_s / w) as isize;
+                    (x as isize - sx).pow(2) as i64 + (y as isize - sy).pow(2) as i64
+                };
+
+                for dy in [-s, 0, s] {
+                    let ny = y as isize + dy;
+                    if ny < 0 || ny >= h as isize {
+                        continue;
+                    }
+                    for dx in [-s, 0, s] {
+                        let nx = x as isize + dx;
+                        if nx < 0 || nx >= w as isize {
+                            continue;
+                        }
+                        let cand = best_seed[ny as usize * w + nx as usize];
+                        if cand == usize::MAX {
+                            continue;
+                        }
+                        let sx = (cand % w) as isize;
+                        let sy = (cand / w) as isize;
+                        let d2 = (x as isize - sx).pow(2) as i64 + (y as isize - sy).pow(2) as i64;
+                        if d2 < cur_d2 {
+                            cur_d2 = d2;
+                            cur_s = cand;
+                        }
+                    }
+                }
+                next_seed[i] = cur_s;
+            }
+        }
+        best_seed.copy_from_slice(&next_seed);
+        if step == 1 {
+            break;
+        }
+        step /= 2;
+    }
+
+    // 3. Emit final alpha-gated depth & extrapolation bitmask
+    let mut depth_m = vec![f32::INFINITY; n];
+    let mut jfa_extrapolated = vec![false; n];
+    let max_d2 = (max_radius_px as i64).pow(2);
+
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let a = rgba[i * 4 + 3];
+            if a <= alpha_thresh {
+                depth_m[i] = f32::INFINITY;
+                continue;
+            }
+            let z0 = z_char_proxy[i];
+            if z0.is_finite() && z0 > 0.0 {
+                depth_m[i] = z0;
+                continue;
+            }
+            let seed = best_seed[i];
+            if seed != usize::MAX {
+                let sx = (seed % w) as i64;
+                let sy = (seed / w) as i64;
+                let dx = x as i64 - sx;
+                let dy = y as i64 - sy;
+                if dx * dx + dy * dy <= max_d2 {
+                    let [gx, gy] = grad[seed];
+                    depth_m[i] = (z_char_proxy[seed] + gx * dx as f32 + gy * dy as f32).clamp(0.1, 100.0);
+                } else {
+                    depth_m[i] = z_char_proxy[seed];
+                }
+                jfa_extrapolated[i] = true;
+            } else if fallback_z.is_finite() {
+                depth_m[i] = fallback_z;
+                jfa_extrapolated[i] = true;
+            }
+        }
+    }
+
+    Ok(RgbadFrame {
+        width,
+        height,
+        rgba: rgba.to_vec(),
+        depth_m,
+        jfa_extrapolated,
+    })
 }
 
 /// 2-DOF Chi-square 99% association gating threshold.
@@ -778,4 +1052,75 @@ fn hungarian_assign(
         }
     }
     matches
+}
+
+#[cfg(test)]
+mod jfa_rgbad_tests {
+    use super::*;
+
+    #[test]
+    fn bake_rgbad_with_jfa_eliminates_phantom_and_orphaned_pixels_and_classifies_3_layers() {
+        let (w, h) = (32u32, 32u32);
+        let n = (w * h) as usize;
+        // Transparent background with valid proxy disk at center (r<=6), plus opaque halo out to r<=10
+        // and some transparent corners inside proxy slab to simulate phantom proxy pixels.
+        let mut rgba = vec![0u8; n * 4];
+        let mut z_proxy = vec![f32::INFINITY; n];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                let dx = x as f32 - 16.0;
+                let dy = y as f32 - 16.0;
+                let r = (dx * dx + dy * dy).sqrt();
+                if r <= 10.0 {
+                    rgba[i * 4] = 240;
+                    rgba[i * 4 + 1] = 200;
+                    rgba[i * 4 + 2] = 60;
+                    rgba[i * 4 + 3] = 255;
+                }
+                if r <= 6.0 {
+                    z_proxy[i] = 3.2 + 0.01 * dx;
+                } else if r > 11.0 && r <= 13.0 {
+                    // Phantom proxy outside opaque character alpha
+                    z_proxy[i] = 3.2;
+                }
+            }
+        }
+
+        let rgbad = bake_rgbad_with_jfa(&rgba, &z_proxy, w, h, 8, 32).expect("JFA bake");
+        assert_eq!(rgbad.orphaned_rgba_count(8), 0, "JFA must eliminate all orphaned RGBA pixels");
+        assert_eq!(rgbad.phantom_proxy_count(8), 0, "alpha gate must eliminate all phantom proxy pixels");
+        assert!(rgbad.jfa_extrapolated.iter().any(|&v| v));
+        assert_eq!(rgbad.to_compact_6b_bytes().len(), n * 6);
+
+        let shell = SandboxBackground {
+            width: w,
+            height: h,
+            z_bg: vec![6.0; n],
+            sigma_bg: vec![0.02; n],
+            rgb_bg: None,
+            frame_count: 30,
+        };
+        let dz = DecomposedZBg::from_shell(shell);
+        let mut live_z = vec![6.0; n];
+        // Live actor in front of character at left side (x <= 12)
+        for y in 12..20 {
+            for x in 8..13 {
+                live_z[(y * w + x) as usize] = 1.8;
+            }
+            // Sub-3cm depth conflict at pixel (14, y)
+            live_z[(y * w + 14) as usize] = 3.18;
+        }
+        let live_depth = DepthMap {
+            width: w,
+            height: h,
+            kind: crate::frame::DepthKind::Metric,
+            data: live_z,
+        };
+        let layers = dz.classify_3layer(&live_depth, &rgbad, 0.1, 3.0, 8).expect("classify_3layer");
+        assert_eq!(layers[(16 * w + 1) as usize], ZKeyLayer3::EmptyStageBg);
+        assert_eq!(layers[(16 * w + 10) as usize], ZKeyLayer3::ForegroundLiveActor);
+        assert_eq!(layers[(16 * w + 18) as usize], ZKeyLayer3::MidVirtualChar);
+        assert_eq!(layers[(16 * w + 14) as usize], ZKeyLayer3::DepthConflict);
+    }
 }

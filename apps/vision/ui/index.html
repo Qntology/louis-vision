@@ -42,7 +42,11 @@
         </div>
         <button type="button" class="ov-pill" id="world-pill" aria-expanded="false" aria-controls="world-popover">🌍 월드: 시드 – · – ▾</button>
         <button type="button" class="ov-pill" id="deck-toggle-btn" aria-expanded="false" aria-controls="spatial-deck">🎞 공간 데크</button>
-        <span id="frame-budget-pill" class="ov-pill" hidden>0.0 / 16.6 ms · Pinned</span>
+        <span id="frame-budget-pill" class="ov-pill" hidden>0.0 / 16.6 ms · StagePinnedLock</span>
+        <div id="vram-drain-bar" class="vram-drain-bar" aria-label="사이드카 GPU 리스 및 선형 VRAM 드레인">
+          <div class="vram-drain-track"><div id="vram-drain-fill" class="vram-drain-fill" role="progressbar" aria-valuemin="0" aria-valuemax="11366" aria-valuenow="11366"></div></div>
+          <span id="vram-drain-label">COEXIST_SIM_READY · :8789 11366 MB</span>
+        </div>
       </div>
       <div class="ov-bar spawn-bar" id="sim-toolbar" role="group" aria-label="작업자 소환 · 협업 트랙">
         <span class="vt-label">➕ 소환:</span>
@@ -62,8 +66,35 @@
         <button type="button" class="vt-btn" id="btn-stage-calib" aria-expanded="false" aria-controls="stage-calib-popover">3점 영점 · Z_bg (0/30)</button>
         <button type="button" class="vt-btn" id="btn-show-io" aria-expanded="false" aria-controls="show-io-popover">송출: Spout2 · NDI · OSC</button>
         <button type="button" class="vt-btn" id="btn-hazard-obb">위험구역 OBB 편집</button>
+        <button type="button" class="vt-btn" id="btn-spatial-volumes" aria-expanded="false" aria-controls="spatial-volumes-popover">공간 볼륨 · OBB 3계층 편집</button>
       </div>
     </header>
+
+    <!-- Stage 전용 팝오버: 3계층 공간 볼륨 (VenueHazardObb / VirtualInteractionObb / SolidCraft Ghost Proxy) -->
+    <section class="vp-glass ov-panel world-popover" id="spatial-volumes-popover" aria-label="3계층 공간 볼륨 및 Ghost Proxy 편집" hidden>
+      <div class="ov-head">
+        <b>🧊 3계층 공간 볼륨 · OBB 분리 &amp; 커널 7규칙 Ghost Proxy</b>
+        <button type="button" class="ov-close" data-close="spatial-volumes-popover" aria-label="닫기">✕</button>
+      </div>
+      <div class="pv-kv">
+        <span class="k obb-layer-tag-hazard">1. VenueHazardObb (⚠ HALT)</span>
+        <span class="v"><label><input type="checkbox" id="venue-obb-confirm-check" /> 축소·삭제 2단계 확인(req_depth=2)</label></span>
+        <span class="k obb-layer-tag-virtual">2. VirtualInteractionObb (IK/MASK)</span>
+        <span class="v">L1SafetyPark 비연동 (접촉 허용)</span>
+        <span class="k obb-layer-tag-proxy">3. SolidCraft Ghost Proxy (15–25 mm)</span>
+        <span class="v" id="ghost-proxy-overlap-val">20.0 mm (클램프 15–25 mm)</span>
+      </div>
+      <div class="form-group" style="margin-top:6px;">
+        <label for="ghost-proxy-overlap-mm">실린더-구체 오버랩 클램프 (mm)</label>
+        <input type="range" id="ghost-proxy-overlap-mm" min="15" max="25" step="0.5" value="20" />
+      </div>
+      <div class="btn-row btn-row-3" style="margin-top:6px;">
+        <button type="button" class="btn btn-sm" data-obb-commit="venue_hazard">VenueHazard 커밋</button>
+        <button type="button" class="btn btn-sm" data-obb-commit="virtual_interaction">Virtual OBB 커밋</button>
+        <button type="button" class="btn btn-sm" data-obb-commit="ghost_proxy">Ghost Proxy 7규칙 커밋</button>
+      </div>
+      <p class="hint xr-audit-badge" id="spatial-volumes-status">VirtualInteractionObb 격리 준비됨 · chord 단독 익스포트</p>
+    </section>
 
     <!-- Stage 전용 팝오버: 3점 SE(3) 영점 & Z_bg 30프레임 캡처 -->
     <section class="vp-glass ov-panel world-popover" id="stage-calib-popover" aria-label="무대 3점 영점 및 빈 무대 Z_bg" hidden>
@@ -149,6 +180,20 @@
         </div>
         <p class="hint" id="model-files"></p>
         <p class="hint" id="dict-note"></p>
+      </div>
+
+      <div class="ov-head ov-sec">
+        <b>🎬 XR 2-Tier 비디오 사이드카 &amp; 상업 무결성 검역 (:8789)</b>
+        <span class="step-sum" id="sum-video-sidecar">YuNet(MIT) · safetensors</span>
+      </div>
+      <div id="secVideoSidecar">
+        <div class="status-line"><span class="k">검역 · 포맷 상태</span><span class="v xr-audit-badge" id="video-sidecar-status">CLEAN · yunet_mit · .ckpt=0 · Sub 11366 MB</span></div>
+        <div class="status-line"><span class="k">리스 상태 (:8787↔:8789)</span><span class="v xr-audit-badge" id="sidecar-lease-badge">COEXIST_SIM_READY</span></div>
+        <div class="btn-row btn-row-3">
+          <button type="button" class="btn btn-sm" id="btn-audit-sidecar">🛡 상업 무결성 스캔</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-purge-antelopev2">🧹 격리·safetensors 변환</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-simulate-dirty-sidecar">⚠ 오염 차단 테스트</button>
+        </div>
       </div>
 
       <div class="ov-head ov-sec"><b>🖥 화면 표시</b></div>
@@ -256,9 +301,12 @@
         <span class="k">MetricZoneClear</span><span class="v lv-ok" id="lamp-metric-zone">OK (0 voxels)</span>
         <span class="k">RigSyncSteady</span><span class="v lv-ok" id="lamp-rig-sync">OK (&lt; 0.02 m)</span>
         <span class="k">TemporalGateClear</span><span class="v lv-ok" id="lamp-temporal-gate">CLEAR</span>
+        <span class="k">VirtualContact</span><span class="v xr-audit-badge" id="interlock-virtual-contact">IDLE · L1 Exempt Ready</span>
       </div>
+      <div class="xr-guard-banner" id="privacy-reprime-banner" hidden></div>
       <p class="hint" id="stage-interlock-status">전 채널 정상 — AutoTimecode 및 Cue Remote 허가됨</p>
       <button type="button" class="btn btn-danger" id="btn-stage-blackout" style="width:100%;margin-top:8px;">⏹ 비상 Blackout (F12 / Shift+Space)</button>
+      <button type="button" class="btn btn-outline" id="btn-privacy-zeroize" style="width:100%;margin-top:6px;">🔒 프라이버시 동기 제로화 (0x00)</button>
       <button type="button" class="btn btn-outline" id="btn-stage-reset" style="width:100%;margin-top:6px;">↺ 인터록 · 암전 안전 복구</button>
     </aside>
 
@@ -274,10 +322,12 @@
         <button type="button" class="btn btn-xs" data-haring-cam="90">90°</button>
         <button type="button" class="btn btn-xs" data-haring-cam="top">Top</button>
         <button type="button" class="btn btn-xs" id="btn-haring-backdrop">Pop-Art</button>
+        <label class="ct-check" for="chk-haring-rule6-snap"><input type="checkbox" id="chk-haring-rule6-snap" checked /> Rule 6 K-Means 스냅</label>
       </div>
       <div class="pv-kv" style="margin-top:6px;">
         <span class="k">Wallet Seed</span><span class="v" id="haring-seed-label">0xAbCD...AbCd</span>
         <span class="k">Outline · Status</span><span class="v" id="haring-audit-badge">preview · #000000 · 6 ticks (MCP 감사 대기)</span>
+        <span class="k">4-View Rule 6</span><span class="v xr-audit-badge" id="haring-4view-badges">0°/45°/90°/Top 순도 ≥ 99.5% · 틈 0px 대기</span>
       </div>
     </aside>
 
@@ -298,9 +348,16 @@
           <button type="button" class="vt-btn" id="deck-undo-btn" title="실행 취소 (Ctrl+Z)" disabled>↺ 되돌리기</button>
           <button type="button" class="vt-btn" id="deck-cam-lock-btn" title="무선 카메라 OLED 터치 잠금">🔒 캠 잠금</button>
           <span class="deck-budget-pill" id="deck-budget-pill">78 MB · 2.3 ms</span>
+          <span class="deck-budget-pill" id="deck-rgbad-cache-pill">4k+1 ×3 (240f) · 2531.3 MiB RGBAD</span>
           <button type="button" class="ov-close" data-close="spatial-deck" aria-label="공간 데크 닫기">✕</button>
         </div>
       </header>
+      <div class="deck-vace-bar" id="deck-vace-bar" role="region" aria-label="2-Tier VACE 4k+1 생성 및 승격 트랙">
+        <span>Condition (Stand-In 0.50 · VACE 0.80)</span>
+        <button type="button" class="vt-btn" id="btn-vace-sub-preview">▶ Tier-Sub 4-Step 프리뷰 (832×480)</button>
+        <button type="button" class="vt-btn" id="btn-vace-promote-main">★ 메인 720p RGBAD 마스터 승격</button>
+        <span class="xr-metric" id="rgbad-bake-metrics">SHA256 대기 · Orphan=0 · Phantom=0</span>
+      </div>
       <div class="deck-body">
         <div class="slice-v-scroll" id="slice-v-scroll" aria-label="수직 타임라인 슬라이스"></div>
         <div class="slide-h-track" id="slide-h-track" aria-label="수평 슬라이드 카드"></div>
@@ -317,11 +374,20 @@
       <button type="button" class="btn btn-sm" id="theater-play-toggle">⏸ 일시정지</button>
       <input type="range" class="master-scrubber" id="theater-scrubber" min="0" max="20" step="0.5" value="0" aria-label="시어터 타임라인" />
       <span class="deck-time-readout" id="theater-time">0.0s / 20s · RGB</span>
-      <select id="theater-export-mode" aria-label="합성 출력 모드">
-        <option value="rgb" selected>RGB 합성</option>
-        <option value="alpha">Alpha 매트</option>
+      <select id="theater-export-mode" aria-label="삼원화 7채널 진단 출력 모드">
+        <option value="rgb_ipcb" selected>RGB × IPCB 합성 (기본)</option>
+        <option value="albedo_unlit">Albedo Unlit (무음영 감사)</option>
+        <option value="depth_jfa_rgbad">Depth JFA RGBAD</option>
+        <option value="zkey_3layer">Z-Key 3계층 분할</option>
+        <option value="alpha_biref">Alpha 매트 (BiRef)</option>
         <option value="matte">Matte 마스크</option>
         <option value="greenscreen">Greenscreen</option>
+      </select>
+      <select id="jfa-radius-select" aria-label="JFA 깊이 외삽 반경">
+        <option value="16">JFA 16px</option>
+        <option value="32" selected>JFA 32px</option>
+        <option value="64">JFA 64px</option>
+        <option value="128">JFA 128px</option>
       </select>
       <button type="button" class="vt-btn" id="theater-exit-btn">슬라이스로 복귀 (Space)</button>
     </section>
@@ -533,6 +599,8 @@
           <button type="button" class="vt-btn" id="dmx-freeze-btn" aria-pressed="false">Freeze</button>
           <button type="button" class="vt-btn" id="dmx-sneak-btn" aria-pressed="false">Sneak 3s</button>
           <button type="button" class="vt-btn" id="dmx-clear-btn">Clear (0/3)</button>
+          <button type="button" class="vt-btn" id="btn-blackout-albedo-audit">🌑 암전 누출 검증</button>
+          <span class="badge xr-audit-badge" id="blackout-audit-result" hidden>비영 픽셀 0 · PASS</span>
           <button type="button" class="btn btn-sm btn-danger" id="dmx-blackout-btn" aria-pressed="false">Blackout</button>
           <button type="button" class="vt-btn btn-danger" id="dmx-halt-btn" aria-pressed="false">Halt</button>
         </div>
@@ -621,6 +689,7 @@
           <div class="gcode-console" id="log-view" role="log" aria-live="off" tabindex="0" aria-label="로그"></div>
         </section>
         <form class="command-bar" id="command-bar" autocomplete="off">
+          <div class="xr-guard-banner" id="preflight-guard-banner" hidden></div>
           <div class="cmd-row">
             <span class="cmd-prompt" aria-hidden="true">›</span>
             <label class="sr-only" for="command-input">명령 입력</label>

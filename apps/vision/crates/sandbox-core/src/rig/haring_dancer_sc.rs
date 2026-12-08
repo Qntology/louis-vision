@@ -156,7 +156,7 @@ pub fn build_haring_solidcraft_script(
         // Capsule head (cylinder + top/bottom spheres) avoids non-uniform scale & collinear revolve
         json!({"command": "solid.cylinder", "params": {
             "base": [0, 0, mm(1.160)], "axis": [0, 0, 1], "radius": head_r, "height": mm(0.04),
-            "operation": "new_body", "body_name": "HaringBody"
+            "operation": "new", "body_name": "HaringBody"
         }}),
         json!({"command": "solid.sphere", "params": {
             "center": [0, 0, mm(1.200)], "radius": head_r, "operation": "join", "targets": ["HaringBody"]
@@ -259,7 +259,7 @@ pub fn build_haring_solidcraft_script(
         commands.push(json!({"command": "sketch.finish", "params": {}}));
         commands.push(json!({"command": "solid.pipe", "params": {
             "path_sketch": sk, "path": ["a1"], "diameter": format!("{tick_d_mm} mm"),
-            "operation": "new_body", "body_name": tname
+            "operation": "new", "body_name": tname
         }}));
     }
 
@@ -401,6 +401,7 @@ mod tests {
         assert!(export_cmd["params"].get("quality").is_none());
         let kr = script["curvature_safety"]["max_kappa_r"].as_f64().unwrap();
         assert!(kr < 0.25, "expected gentle rest curve kappa*R < 0.25, got {kr}");
+        assert!(!script.to_string().contains("new_body"), "legacy new_body op leaked");
 
         let (xml, err) = build_haring_urdf(&spec, "haring_pop_dancer").unwrap();
         assert!(err < 1e-4);

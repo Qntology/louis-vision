@@ -67,4 +67,16 @@
   --excused: #60a5fa;
   --glass: rgba(17, 17, 19, 0.86);
   --glass-strong: rgba(17, 17, 19, 0.95);
+
+  /* XR 2-Tier Video Gen WCAG AAA Semantic Foreground Tokens (>= 8.97:1 on #0F1218 & Glass #13161E) */
+  --lv-obb-hazard-fg: #FF9B9B;
+  --lv-obb-virtual-fg: #5EEAD4;
+  --lv-obb-proxy-fg: #D8B4FE;
+  --lv-xr-ok-fg: #6EE7B7;
+  --lv-xr-warn-fg: #FCD34D;
+  --lv-xr-busy-fg: #7DD3FC;
+  --lv-xr-accent-fg: #93C5FD;
+  --lv-xr-muted-fg: #CBD5E1;
+  --lv-xr-jfa-fg: #FDBA74;
+  --lv-xr-zkey-fg: #F0ABFC;
 }

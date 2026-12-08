@@ -196,6 +196,45 @@ pub enum EscLayerKind {
     StageBlackoutF12,
 }
 
+/// Four-state GPU residency lease machine spanning CoexistSim authoring, synchronous VRAM drain,
+/// zero-residual `StagePinnedLock` playback, and privacy kill-switch zeroization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidecarLeasePhase {
+    CoexistSimReady,
+    EvictingToStage,
+    StagePinnedLock,
+    PrivacyZeroized,
+}
+
+/// Accounting snapshot of the external Python 2-Tier video sidecar & RGBAD streaming ring.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidecarVramReport {
+    pub phase: SidecarLeasePhase,
+    pub sidecar_vram_mb: f32,
+    pub louis_resident_mb: f32,
+    pub ring_pinned_mb: f32,
+    pub disk_queue_only: bool,
+    pub commercial_license_clean: bool,
+    pub pickle_count: u32,
+    pub privacy_epoch: u64,
+}
+
+impl Default for SidecarVramReport {
+    fn default() -> Self {
+        Self {
+            phase: SidecarLeasePhase::CoexistSimReady,
+            sidecar_vram_mb: 0.0,
+            louis_resident_mb: 0.0,
+            ring_pinned_mb: 0.0,
+            disk_queue_only: false,
+            commercial_license_clean: true,
+            pickle_count: 0,
+            privacy_epoch: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrossAppCoordinator {
     pub anchor_lock_id: String,
@@ -209,6 +248,8 @@ pub struct CrossAppCoordinator {
     pub privacy: CrossAppPrivacySync,
     pub ime_composing: bool,
     pub blackout_active: bool,
+    #[serde(default)]
+    pub sidecar: SidecarVramReport,
 }
 
 impl Default for CrossAppCoordinator {
@@ -225,6 +266,7 @@ impl Default for CrossAppCoordinator {
             privacy: CrossAppPrivacySync::default(),
             ime_composing: false,
             blackout_active: false,
+            sidecar: SidecarVramReport::default(),
         }
     }
 }
@@ -286,6 +328,59 @@ impl CrossAppCoordinator {
             return false; // Do not close drawer or clear Korean/CJK/Japanese IME composition
         }
         true
+    }
+
+    /// Enters `EvictingToStage` before entering 60 fps `StagePinnedLock` while sidecar drains CUDA weights.
+    pub fn begin_sidecar_eviction(&mut self, current_sidecar_vram_mb: f32) -> &SidecarVramReport {
+        self.sidecar.phase = SidecarLeasePhase::EvictingToStage;
+        self.sidecar.sidecar_vram_mb = current_sidecar_vram_mb.max(0.0);
+        &self.sidecar
+    }
+
+    /// Completes `StagePinnedLock` only when external GPU sum (`sidecar_vram_mb + louis_resident_mb <= 32.0 MB`)
+    /// and sidecar allocated VRAM has drained to `0.0 MB`. Enforces `DiskQueueOnly`.
+    pub fn complete_stage_pinned_lock_with_sidecar(
+        &mut self,
+        sidecar_vram_mb: f32,
+        louis_resident_mb: f32,
+        ring_pinned_mb: f32,
+    ) -> Result<&SidecarVramReport, VaultError> {
+        let total_ext = sidecar_vram_mb.max(0.0) + louis_resident_mb.max(0.0);
+        if sidecar_vram_mb > 0.0 || total_ext > STAGE_PINNED_LOUIS_CAP_MB {
+            self.sidecar.phase = SidecarLeasePhase::EvictingToStage;
+            self.sidecar.sidecar_vram_mb = sidecar_vram_mb.max(0.0);
+            self.sidecar.louis_resident_mb = louis_resident_mb.max(0.0);
+            return Err(VaultError::CryptoFailed);
+        }
+        self.acquire_stage_pinned_lock();
+        self.louis_resident_vram_mb = louis_resident_mb.max(0.0);
+        self.sidecar.phase = SidecarLeasePhase::StagePinnedLock;
+        self.sidecar.sidecar_vram_mb = 0.0;
+        self.sidecar.louis_resident_mb = louis_resident_mb.max(0.0);
+        self.sidecar.ring_pinned_mb = ring_pinned_mb.max(0.0);
+        self.sidecar.disk_queue_only = true;
+        Ok(&self.sidecar)
+    }
+
+    /// Broadcasts `privacy_epoch` across router + video sidecar and zeros latent buffers.
+    pub fn broadcast_privacy_epoch_to_sidecar<Z: Zeroize>(
+        &mut self,
+        now_ms: u64,
+        buf2d: &mut Vec<u8>,
+        buf3d: &mut Vec<u8>,
+        sidecar_latent_buf: &mut Z,
+    ) -> u64 {
+        let ep = self.privacy.trigger_lockdown_and_zeroize_rings(
+            now_ms,
+            buf2d,
+            buf3d,
+            &mut [sidecar_latent_buf],
+        );
+        self.blackout_active = true;
+        self.sidecar.phase = SidecarLeasePhase::PrivacyZeroized;
+        self.sidecar.privacy_epoch = ep;
+        self.sidecar.sidecar_vram_mb = 0.0;
+        ep
     }
 }
 
@@ -479,5 +574,32 @@ mod tests {
             nms_target_for_lease(GpuLeaseState::StagePinnedLock { louis_cap_mb_x10: 6144 }),
             NmsExecutionTarget::HostMmapSimd
         );
+    }
+
+    #[test]
+    fn sidecar_lease_handoff_and_privacy_zeroize_enforced() {
+        let mut coord = CrossAppCoordinator::default();
+        coord.enter_coexist_sim();
+        let ev = coord.begin_sidecar_eviction(11_366.0);
+        assert_eq!(ev.phase, SidecarLeasePhase::EvictingToStage);
+
+        // Residual sidecar VRAM (> 0 MB) OR total ext GPU > 32 MB must fail StagePinnedLock
+        assert!(coord.complete_stage_pinned_lock_with_sidecar(100.0, 0.0, 15.82).is_err());
+        assert!(coord.complete_stage_pinned_lock_with_sidecar(0.0, 33.0, 15.82).is_err());
+
+        let rep = coord
+            .complete_stage_pinned_lock_with_sidecar(0.0, 0.0, 15.82)
+            .expect("zero-residual sidecar handoff succeeds");
+        assert_eq!(rep.phase, SidecarLeasePhase::StagePinnedLock);
+        assert!(rep.disk_queue_only);
+
+        let mut buf2d = vec![0xAAu8; 32];
+        let mut buf3d = vec![0xBBu8; 32];
+        let mut latent = Slots(vec![vec![0xCCu8; 24]; 2]);
+        let ep = coord.broadcast_privacy_epoch_to_sidecar(2_000, &mut buf2d, &mut buf3d, &mut latent);
+        assert_eq!(ep, 1);
+        assert_eq!(coord.sidecar.phase, SidecarLeasePhase::PrivacyZeroized);
+        assert!(buf2d.iter().all(|&b| b == 0) && buf3d.iter().all(|&b| b == 0));
+        assert!(latent.0.iter().all(|f| f.iter().all(|&b| b == 0)));
     }
 }

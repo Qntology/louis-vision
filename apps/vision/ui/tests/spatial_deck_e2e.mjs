@@ -342,8 +342,25 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
       const hubInertAfterUnlock = document.getElementById('hub').inert === false;
       const unlockBarHidden = document.getElementById('wireless-cam-unlock-bar').hidden;
 
+      // UI-29..UI-34 XR 2-Tier Video Gen controls & 4-way mock IPC verification
+      const auditDirty = await window.__lvXrVideoGen.runSidecarQuarantineAudit({
+        purge_antelopev2: false, simulate_antelopev2: true, simulate_pickle: true,
+      });
+      const auditClean = await window.__lvXrVideoGen.runSidecarQuarantineAudit({ purge_antelopev2: true });
+      const evictZero = await window.__lvXrVideoGen.triggerZeroVramStageHandoff('stage_pinned_lock');
+      // In XR Stage Live (stage_pinned_lock), VACE generation queues 0-GPU offline (disk_queue_only)
+      const vacePinned = await window.__lvXrVideoGen.runVaceSubPreview('네온 스포트라이트 댄서');
+      const bakeRes = await window.__lvXrVideoGen.runRgbadMainBake(0, 101);
+      const virtObb = await window.__lvXrVideoGen.commitSpatialVolumeLayer('virtual_interaction', { overlap_mm: 20 });
+      const ghostObb = await window.__lvXrVideoGen.commitSpatialVolumeLayer('ghost_proxy', { overlap_mm: 99 });
+      const boAudit = await window.__lvXrVideoGen.runBlackoutAlbedoAudit();
+      const exportModes = Array.from(document.getElementById('theater-export-mode').options).map((o) => o.value);
+      const pillAfterEvict = document.getElementById('frame-budget-pill').textContent;
+
       document.getElementById('mode-btn-sim').click();
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 80));
+      // In Sim Sandbox (coexist_sim), lighting keywords are stripped 0-GPU (lighting_stripped)
+      const vaceRes = await window.__lvXrVideoGen.runVaceSubPreview('네온 스포트라이트 댄서');
 
       return {
         dockVisible, forbiddenInStage, clkStates, df1799, df1800, df17982, ndf2hDriftMs, beatPi,
@@ -352,6 +369,7 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
         replayOpen, clkAfterDropupScrub, replayClosed,
         lockedClass, hubInertWhenLocked, unlockBarShown,
         unlockedClass, hubInertAfterUnlock, unlockBarHidden,
+        auditDirty, auditClean, evictZero, vacePinned, vaceRes, bakeRes, virtObb, ghostObb, boAudit, exportModes, pillAfterEvict,
       };
     })()`);
     assert.equal(trackB.dockVisible, true);
@@ -387,6 +405,26 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
     assert.equal(trackB.unlockedClass, true);
     assert.equal(trackB.hubInertAfterUnlock, true);
     assert.equal(trackB.unlockBarHidden, true);
+
+    assert.equal(trackB.auditDirty.license_clean, false);
+    assert.equal(trackB.auditClean.license_clean, true);
+    assert.equal(trackB.auditClean.face_detector, 'yunet_mit');
+    assert.equal(trackB.evictZero.sidecar_vram_mb, 0);
+    assert.equal(trackB.evictZero.lease_ok, true);
+    assert.ok(trackB.pillAfterEvict.includes('StagePinnedLock'));
+    assert.equal(trackB.vacePinned.preflight.gpu_calls, 0);
+    assert.equal(trackB.vacePinned.preflight.verdict, 'disk_queue_only');
+    assert.equal(trackB.vaceRes.preflight.gpu_calls, 0);
+    assert.equal(trackB.vaceRes.preflight.verdict, 'lighting_stripped');
+    assert.ok(trackB.vaceRes.plan.chunks.every((c) => c.num_frames % 4 === 1));
+    assert.equal(trackB.bakeRes.orphaned_rgba_remaining, 0);
+    assert.equal(trackB.bakeRes.phantom_proxy_remaining, 0);
+    assert.ok(trackB.bakeRes.rule6_purity_ratio >= 0.995);
+    assert.equal(trackB.virtObb.l1_safety_park_linked, false);
+    assert.equal(trackB.ghostObb.overlap_mm_clamped, 25);
+    assert.equal(trackB.boAudit.nonzero_rgb_pixels, 0);
+    assert.equal(trackB.boAudit.verdict, 'PASS');
+    assert.deepEqual(trackB.exportModes, ['rgb_ipcb', 'albedo_unlit', 'depth_jfa_rgbad', 'zkey_3layer', 'alpha_biref', 'matte', 'greenscreen']);
 
     // 6. Mobile (<760px) 4-stack layout check (390x844, viewport >= 45% height, >= 36px touch buttons)
     await cdp.send('Emulation.setDeviceMetricsOverride', {

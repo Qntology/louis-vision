@@ -405,6 +405,57 @@ pub struct DmxRenderLightHook {
     pub velocity_mps: f32,
 }
 
+impl DmxRenderLightHook {
+    /// Converts a merged 6-layer `dmx_engine::DmxMergedOutput` into runtime multiplication scalars.
+    pub fn from_ipcb(merged: &crate::dmx_engine::DmxMergedOutput) -> Self {
+        let dim = (merged.state.dimmer_16bit as f32) / 65_535.0;
+        let rgb = merged.state.color_rgb;
+        Self {
+            dimmer_norm: dim,
+            key_rgb: [
+                rgb[0] as f32 / 255.0,
+                rgb[1] as f32 / 255.0,
+                rgb[2] as f32 / 255.0,
+            ],
+            velocity_mps: merged.state.velocity_mps,
+        }
+    }
+}
+
+/// Multiplies offline 5-channel `RgbadFrame` unlit flat albedo by runtime `DmxRenderLightHook`
+/// (`C_final = A_unlit * L_IPCB * alpha`). Under `L2Blackout` (`dimmer_norm == 0`), guarantees
+/// strictly `0` nonzero RGB output pixels with zero baked self-illumination leak.
+pub fn composite_rgbad_albedo_with_ipcb(
+    rgbad: &lv_spatial::RgbadFrame,
+    hook: &DmxRenderLightHook,
+) -> Vec<u8> {
+    let n = (rgbad.width as usize) * (rgbad.height as usize);
+    let mut out = vec![0u8; n * 4];
+    let dim = hook.dimmer_norm.clamp(0.0, 1.5);
+    if dim <= 1e-6 {
+        return out;
+    }
+    let kr = (dim * hook.key_rgb[0]).clamp(0.0, 1.5);
+    let kg = (dim * hook.key_rgb[1]).clamp(0.0, 1.5);
+    let kb = (dim * hook.key_rgb[2]).clamp(0.0, 1.5);
+    for i in 0..n {
+        let o = i * 4;
+        let a = rgbad.rgba[o + 3] as f32 / 255.0;
+        out[o] = ((rgbad.rgba[o] as f32 * kr * a).round()).clamp(0.0, 255.0) as u8;
+        out[o + 1] = ((rgbad.rgba[o + 1] as f32 * kg * a).round()).clamp(0.0, 255.0) as u8;
+        out[o + 2] = ((rgbad.rgba[o + 2] as f32 * kb * a).round()).clamp(0.0, 255.0) as u8;
+        out[o + 3] = rgbad.rgba[o + 3];
+    }
+    out
+}
+
+/// Counts pixels with non-zero RGB channels during simulated `L2Blackout` audit (`== 0` = PASS).
+pub fn audit_blackout_albedo_zero_glow(rgba: &[u8]) -> usize {
+    rgba.chunks_exact(4)
+        .filter(|px| px[0] != 0 || px[1] != 0 || px[2] != 0)
+        .count()
+}
+
 fn trace_stage_ray_ex(
     ro: [f32; 3],
     rd: [f32; 3],

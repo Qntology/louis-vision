@@ -20,13 +20,29 @@ use crate::math::gltf_m_to_cad_mm;
 /// Mandatory CLI flags isolating SolidCraft from any open desktop GUI window (#21377).
 pub const SOLIDCRAFT_HEADLESS_FLAGS: [&str; 2] = ["--headless", "--structured"];
 
+/// Minimum, maximum, and default cylinder-to-sphere overlap (mm) enforced by SolidCraft Kernel 7-Rule #1.
+pub const GHOST_PROXY_OVERLAP_MIN_MM: f32 = 15.0;
+pub const GHOST_PROXY_OVERLAP_MAX_MM: f32 = 25.0;
+pub const GHOST_PROXY_OVERLAP_DEFAULT_MM: f32 = 20.0;
+
+/// Hard-clamps Ghost Proxy joint overlap strictly inside `[15.0, 25.0] mm`.
+pub fn clamp_ghost_proxy_overlap_mm(overlap_mm: f32) -> f32 {
+    if !overlap_mm.is_finite() {
+        return GHOST_PROXY_OVERLAP_DEFAULT_MM;
+    }
+    overlap_mm.clamp(GHOST_PROXY_OVERLAP_MIN_MM, GHOST_PROXY_OVERLAP_MAX_MM)
+}
+
+/// SolidCraft v0.48–v0.57 headless structured MCP script compiler (Tier 1 pure spec).
 /// Batch & query commands used by the SolidCraft v0.48–v0.57 typed script compiler.
-pub const NEEDED_COMMANDS: [&str; 12] = [
+pub const NEEDED_COMMANDS: [&str; 15] = [
     "sketch.create",
     "sketch.rectangle.two_point",
     "sketch.circle.center",
     "sketch.finish",
     "solid.box",
+    "solid.cylinder",
+    "solid.sphere",
     "solid.extrude",
     "solid.fillet",
     "solid.move",
@@ -34,6 +50,7 @@ pub const NEEDED_COMMANDS: [&str; 12] = [
     "component.create",
     "joint.create",
     "joint.origin",
+    "file.export",
 ];
 
 /// Compact command query payload (avoids the 312 KB full catalog dump, #11726).
@@ -183,6 +200,68 @@ impl Script {
                 }),
             );
         }
+    }
+
+    /// Rule 1-7 compliant capsule-equivalent proxy: `solid.cylinder` + top/bottom `solid.sphere`
+    /// with clamped `[15.0, 25.0] mm` boolean overlap (never `solid.shell` / `new_body`),
+    /// explicit rotation origin, and optional tilt.
+    fn capsule_proxy(
+        &mut self,
+        center_gltf_m: [f32; 3],
+        height_m: f32,
+        radius_m: f32,
+        overlap_mm: f32,
+        tilt_deg: f32,
+        color: &str,
+    ) -> Vec<String> {
+        let clamped_mm = clamp_ghost_proxy_overlap_mm(overlap_mm);
+        let r_mm = mm(radius_m).max(12.0);
+        let cyl_h_mm = (mm(height_m) - 2.0 * r_mm + 2.0 * clamped_mm as f64).max(20.0);
+        let c_mm = cad_point_mm(center_gltf_m);
+        let top_z_mm = c_mm[2] + (cyl_h_mm * 0.5 - clamped_mm as f64 * 0.5);
+        let bot_z_mm = c_mm[2] - (cyl_h_mm * 0.5 - clamped_mm as f64 * 0.5);
+
+        self.cmd(
+            "solid.cylinder",
+            json!({
+                "base": [c_mm[0], c_mm[1], c_mm[2] - cyl_h_mm * 0.5],
+                "axis": [0.0, 0.0, 1.0],
+                "radius": r_mm,
+                "height": cyl_h_mm,
+                "overlap_mm": round2_mm(clamped_mm as f64),
+                "operation": "new",
+                "targets": []
+            }),
+        );
+        let cyl = self.new_body(color);
+
+        self.cmd(
+            "solid.sphere",
+            json!({
+                "center": [c_mm[0], c_mm[1], top_z_mm],
+                "radius": r_mm,
+                "overlap_mm": round2_mm(clamped_mm as f64),
+                "operation": "new",
+                "targets": []
+            }),
+        );
+        let top_cap = self.new_body(color);
+
+        self.cmd(
+            "solid.sphere",
+            json!({
+                "center": [c_mm[0], c_mm[1], bot_z_mm],
+                "radius": r_mm,
+                "overlap_mm": round2_mm(clamped_mm as f64),
+                "operation": "new",
+                "targets": []
+            }),
+        );
+        let bot_cap = self.new_body(color);
+
+        let bodies = vec![cyl, top_cap, bot_cap];
+        self.spin_around(&bodies, center_gltf_m, tilt_deg);
+        bodies
     }
 
     fn heart(&mut self, centre: [f32; 2], scale: f32, color: &str) -> Vec<String> {
@@ -502,6 +581,142 @@ pub fn robot_articulated_script() -> Vec<Value> {
     s.cmds
 }
 
+/// Generates a SolidCraft Kernel 7-Rule compliant Ghost Proxy rig (`solid.cylinder` + `solid.sphere`
+/// end-caps overlapped `[15.0, 25.0] mm`, `"operation": "new"`, explicit `"origin"` pivots,
+/// `chord`-only simultaneous `.glb` + `.urdf` export) for VACE control tensor depth/pose guidance.
+pub fn ghost_proxy_script(
+    overlap_mm: f32,
+    chord_mm: f64,
+    glb_path: &str,
+    urdf_path: &str,
+) -> Vec<Value> {
+    let mut s = Script::default();
+    let clamped_overlap = clamp_ghost_proxy_overlap_mm(overlap_mm);
+    let chord = chord_mm.clamp(0.05, 5.0);
+
+    for (name, parent) in [
+        ("hips", None),
+        ("spine", Some("hips")),
+        ("head", Some("spine")),
+        ("leftUpperArm", Some("spine")),
+        ("rightUpperArm", Some("spine")),
+        ("leftUpperLeg", Some("hips")),
+        ("rightUpperLeg", Some("hips")),
+    ] {
+        s.cmd("component.create", json!({ "name": name, "parent": parent }));
+    }
+
+    // Core trunk + head + articulated limbs built strictly from cylinder + sphere booleans
+    s.capsule_proxy([0.0, 0.90, 0.0], 0.46, 0.14, clamped_overlap, 0.0, "#D8B4FE");
+    s.capsule_proxy([0.0, 1.24, 0.0], 0.22, 0.10, clamped_overlap, 0.0, "#5EEAD4");
+    for (side, tilt) in [(-1.0f32, -12.0f32), (1.0f32, 12.0f32)] {
+        s.capsule_proxy(
+            [side * 0.24, 0.96, 0.0],
+            0.38,
+            0.055,
+            clamped_overlap,
+            tilt,
+            "#D8B4FE",
+        );
+        s.capsule_proxy(
+            [side * 0.12, 0.36, 0.0],
+            0.54,
+            0.075,
+            clamped_overlap,
+            side * 4.0,
+            "#D8B4FE",
+        );
+    }
+
+    for (socket_name, parent, origin_gltf) in [
+        ("socket_head_top", "head", [0.0f32, 1.36, 0.0]),
+        ("socket_vace_roi", "spine", [0.0f32, 0.90, 0.16]),
+    ] {
+        s.cmd(
+            "joint.origin",
+            json!({
+                "name": socket_name,
+                "parent": parent,
+                "origin_mm": cad_point_mm(origin_gltf),
+                "export_frame": true
+            }),
+        );
+    }
+
+    // Kernel 7-Rule #6: simultaneous .glb and .urdf export using `chord` ONLY (never `quality`)
+    for path in [glb_path, urdf_path] {
+        s.cmd(
+            "file.export",
+            json!({
+                "path": path,
+                "chord": round2_mm(chord),
+                "export_frames": true
+            }),
+        );
+    }
+    s.cmds
+}
+
+/// Deterministic auditor verifying all 7 SolidCraft Kernel rules on a script batch.
+pub fn validate_solidcraft_7rules(cmds: &[Value]) -> Result<(), String> {
+    let mut saw_cylinder = false;
+    let mut saw_sphere = false;
+    let mut saw_glb = false;
+    let mut saw_urdf = false;
+
+    for (idx, c) in cmds.iter().enumerate() {
+        let cmd_name = c["command"].as_str().unwrap_or("");
+        let params = &c["params"];
+        let serialized = c.to_string();
+        if serialized.contains("new_body") || serialized.contains("solid.shell") || serialized.contains("solid.capsule") {
+            return Err(format!("cmd[{idx}] ({cmd_name}) uses forbidden legacy primitive/op"));
+        }
+        if serialized.contains("/edges") {
+            return Err(format!("cmd[{idx}] ({cmd_name}) uses forbidden string /edges selector"));
+        }
+        if cmd_name == "solid.move" && !params["origin"].is_array() {
+            return Err(format!("cmd[{idx}] solid.move missing explicit origin (#6959)"));
+        }
+        if matches!(cmd_name, "solid.cylinder" | "solid.sphere") {
+            if params["operation"] != "new" {
+                return Err(format!("cmd[{idx}] {cmd_name} requires operation='new'"));
+            }
+            if let Some(ov) = params["overlap_mm"].as_f64() {
+                if !(GHOST_PROXY_OVERLAP_MIN_MM as f64..=GHOST_PROXY_OVERLAP_MAX_MM as f64).contains(&ov) {
+                    return Err(format!("cmd[{idx}] overlap_mm={ov} outside [15, 25] mm"));
+                }
+            }
+            if cmd_name == "solid.cylinder" {
+                saw_cylinder = true;
+            } else {
+                saw_sphere = true;
+            }
+        }
+        if cmd_name == "file.export" {
+            if params.get("quality").is_some() {
+                return Err(format!("cmd[{idx}] file.export must omit `quality` and use `chord` only"));
+            }
+            if params["chord"].as_f64().is_none_or(|v| v <= 0.0) {
+                return Err(format!("cmd[{idx}] file.export requires positive `chord`"));
+            }
+            let path = params["path"].as_str().unwrap_or("");
+            if path.ends_with(".glb") {
+                saw_glb = true;
+            } else if path.ends_with(".urdf") {
+                saw_urdf = true;
+            }
+        }
+    }
+
+    if !saw_cylinder || !saw_sphere {
+        return Err("ghost proxy requires both solid.cylinder and solid.sphere booleans".into());
+    }
+    if !saw_glb || !saw_urdf {
+        return Err("ghost proxy requires simultaneous .glb and .urdf file.export".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +753,17 @@ mod tests {
                 && (c["params"]["height"].as_f64().unwrap_or(0.0) - 520.0).abs() < 0.1
         });
         assert!(has_visor_center, "expected 800x80x520mm visor box in CAD mm");
+    }
+
+    #[test]
+    fn ghost_proxy_clamps_overlap_15_to_25mm_and_passes_all_7_kernel_rules() {
+        assert_eq!(clamp_ghost_proxy_overlap_mm(3.0), 15.0);
+        assert_eq!(clamp_ghost_proxy_overlap_mm(99.0), 25.0);
+        assert_eq!(clamp_ghost_proxy_overlap_mm(f32::NAN), 20.0);
+
+        for ov in [5.0f32, 20.0, 40.0] {
+            let script = ghost_proxy_script(ov, 0.25, "proxy.glb", "proxy.urdf");
+            validate_solidcraft_7rules(&script).expect("7-rule ghost proxy must validate");
+        }
     }
 }

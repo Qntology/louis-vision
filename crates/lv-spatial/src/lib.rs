@@ -32,4 +32,7 @@ pub use perforate::{is_glare_saturated_patch, perforated_gemma_heats, resolve_pe
 pub use pyramid::{foreground_depth_no_ground, snap_points_1hop_halo};
 pub use stereo::{sgbm, stereo_depth_rgb_direct, stereo_grid, stereo_sigma_z, SgbmCfg, SgbmDepth, StereoOut, StereoRig, StereoStats, StereoTaskStage};
 pub use track::{MaskTracker, PointPrompt, RegionCfg, RegionTracker, StereoSpatialPipeline, StereoSpatialTier, TrackedMask};
-pub use zkey::{PerformerTrack3D, SandboxBackground, SandboxKeyOut, SandboxZKeyTracker, ZKeyCfg};
+pub use zkey::{
+    bake_rgbad_with_jfa, DecomposedZBg, PerformerTrack3D, RgbadFrame, SandboxBackground,
+    SandboxKeyOut, SandboxZKeyTracker, ZKeyCfg, ZKeyLayer3,
+};

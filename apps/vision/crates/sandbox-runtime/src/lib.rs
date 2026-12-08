@@ -37,6 +37,7 @@ pub mod views;
 pub mod vision;
 pub mod vision_eval_v2;
 pub mod vocab;
+pub mod xr_video_gen;
 
 pub use config::{CameraCfg, GateCfg, NoiseCfg, RuntimeConfig};
 pub use embedding::{BankedPhrases, EmbeddingCfg, EmbeddingPerception, SiglipPhrases};
