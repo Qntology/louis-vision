@@ -2,6 +2,7 @@
 
 pub mod calibration;
 pub mod device;
+pub mod flashmask;
 pub mod gemma_audio;
 pub mod gemma_embed;
 pub mod gemma_vision;

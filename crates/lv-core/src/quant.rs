@@ -329,6 +329,31 @@ impl Bits {
             Self::Q4K => "q4k",
         }
     }
+
+    /// Average storage bits per weight in GGML blocks.
+    pub const fn avg_bpw(self) -> f64 {
+        match self {
+            Self::Q4K => 4.5,
+            Self::Q5K => 5.5,
+            Self::Q6K => 6.5625,
+            Self::Q8_0 => 8.5,
+        }
+    }
+
+    /// Monotone relative quantization MSE proxy per bit width (calibrated to K-quant noise scaling).
+    pub const fn quant_noise_factor(self) -> f64 {
+        match self {
+            Self::Q4K => 1.0,
+            Self::Q5K => 0.34,
+            Self::Q6K => 0.11,
+            Self::Q8_0 => 0.018,
+        }
+    }
+
+    /// Approximate byte size for `num_params` weights under this K-quant format.
+    pub fn bytes_for(self, num_params: u64) -> u64 {
+        ((num_params as f64) * (self.avg_bpw() / 8.0)).ceil() as u64
+    }
 }
 
 /// 층·투영별 자료형을 정하는 규칙
@@ -723,6 +748,159 @@ impl Module for Lin {
     }
 }
 
+/// Tensor metadata and diagonal Fisher sensitivity summary for `kmix` K-quant bit allocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KmixTensorSpec {
+    pub layer: usize,
+    pub group: ProjGroup,
+    pub num_params: u64,
+    pub fisher_diag_sum: f64,
+    pub is_attention: bool,
+}
+
+/// Constraints for `solve_kmix_kquant_knapsack`:
+/// strictly K-quant candidates (`Q4_K..Q8_0`, zero i-quants) and protected attention floor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KmixConfig {
+    pub target_avg_bpw: f64,
+    pub attention_min_bits: Bits,
+    pub budget_step_bytes: u64,
+}
+
+impl Default for KmixConfig {
+    fn default() -> Self {
+        Self {
+            target_avg_bpw: 5.5,
+            attention_min_bits: Bits::Q5K,
+            budget_step_bytes: 0,
+        }
+    }
+}
+
+/// Optimal K-quant assignment produced by multiple-choice knapsack DP over diagonal Fisher sensitivity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KmixAllocation {
+    pub recipe: QuantRecipe,
+    pub avg_bpw: f64,
+    pub total_bytes: u64,
+    pub expected_kl_proxy: f64,
+    pub per_tensor_bits: Vec<(usize, ProjGroup, Bits)>,
+}
+
+const KMIX_KQUANT_MENU: [Bits; 4] = [Bits::Q4K, Bits::Q5K, Bits::Q6K, Bits::Q8_0];
+
+/// Solves a multiple-choice knapsack DP over `(layer, ProjGroup)` using ONLY K-quant candidates
+/// (`Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`), keeping attention layers at or above `cfg.attention_min_bits`
+/// and minimizing `sum(fisher_diag_sum * bits.quant_noise_factor())` within the target byte budget.
+pub fn solve_kmix_kquant_knapsack(specs: &[KmixTensorSpec], cfg: &KmixConfig) -> KmixAllocation {
+    if specs.is_empty() {
+        return KmixAllocation {
+            recipe: QuantRecipe::Table(Vec::new()),
+            avg_bpw: 0.0,
+            total_bytes: 0,
+            expected_kl_proxy: 0.0,
+            per_tensor_bits: Vec::new(),
+        };
+    }
+
+    let allowed_for = |spec: &KmixTensorSpec| -> Vec<Bits> {
+        let min_b = if spec.is_attention || spec.group == ProjGroup::Attn {
+            cfg.attention_min_bits
+        } else {
+            Bits::Q4K
+        };
+        let mut opts: Vec<Bits> = KMIX_KQUANT_MENU.iter().copied().filter(|&b| b >= min_b).collect();
+        if opts.is_empty() {
+            opts.push(Bits::Q8_0);
+        }
+        opts
+    };
+
+    let total_params: u64 = specs.iter().map(|s| s.num_params.max(1)).sum();
+    let min_bytes: u64 = specs
+        .iter()
+        .map(|s| allowed_for(s)[0].bytes_for(s.num_params))
+        .sum();
+    let max_bytes: u64 = specs.iter().map(|s| Bits::Q8_0.bytes_for(s.num_params)).sum();
+    let target_bytes = (((total_params as f64) * (cfg.target_avg_bpw / 8.0)).round() as u64).clamp(min_bytes, max_bytes);
+
+    let step = if cfg.budget_step_bytes > 0 {
+        cfg.budget_step_bytes
+    } else {
+        ((max_bytes.saturating_sub(min_bytes)) / 1024).max(1)
+    };
+    let cap_units = (((target_bytes.saturating_sub(min_bytes)) + step - 1) / step).min(2048) as usize;
+
+    let mut dp = vec![f64::INFINITY; cap_units + 1];
+    dp[0] = 0.0;
+    let mut choice_table: Vec<Vec<(usize, usize)>> = Vec::with_capacity(specs.len());
+
+    for spec in specs {
+        let opts = allowed_for(spec);
+        let floor_bits = opts[0];
+        let floor_b = floor_bits.bytes_for(spec.num_params);
+        let mut next_dp = vec![f64::INFINITY; cap_units + 1];
+        let mut row_choices = vec![(0usize, 0usize); cap_units + 1];
+        let fisher = spec.fisher_diag_sum.max(0.0);
+
+        for prev_u in 0..=cap_units {
+            if !dp[prev_u].is_finite() {
+                continue;
+            }
+            for (opt_idx, &bits) in opts.iter().enumerate() {
+                let extra_b = bits.bytes_for(spec.num_params).saturating_sub(floor_b);
+                let du = ((extra_b + step - 1) / step) as usize;
+                let nu = prev_u + du;
+                if nu <= cap_units {
+                    let cand_cost = dp[prev_u] + fisher * bits.quant_noise_factor();
+                    if cand_cost < next_dp[nu] {
+                        next_dp[nu] = cand_cost;
+                        row_choices[nu] = (prev_u, opt_idx);
+                    }
+                }
+            }
+        }
+        dp = next_dp;
+        choice_table.push(row_choices);
+    }
+
+    let mut best_u = 0usize;
+    let mut best_cost = f64::INFINITY;
+    for (u, &cost) in dp.iter().enumerate() {
+        if cost < best_cost {
+            best_cost = cost;
+            best_u = u;
+        }
+    }
+
+    let mut chosen_bits = vec![Bits::Q5K; specs.len()];
+    let mut cur_u = best_u;
+    for idx in (0..specs.len()).rev() {
+        let opts = allowed_for(&specs[idx]);
+        let (prev_u, opt_idx) = choice_table[idx][cur_u];
+        chosen_bits[idx] = opts[opt_idx.min(opts.len() - 1)];
+        cur_u = prev_u;
+    }
+
+    let mut total_bytes = 0u64;
+    let mut expected_kl_proxy = 0.0f64;
+    let mut rows = Vec::with_capacity(specs.len());
+    for (spec, bits) in specs.iter().zip(chosen_bits.into_iter()) {
+        total_bytes += bits.bytes_for(spec.num_params);
+        expected_kl_proxy += spec.fisher_diag_sum.max(0.0) * bits.quant_noise_factor();
+        rows.push((spec.layer, spec.group, bits));
+    }
+    let avg_bpw = (total_bytes as f64 * 8.0) / (total_params.max(1) as f64);
+
+    KmixAllocation {
+        recipe: QuantRecipe::Table(rows.clone()),
+        avg_bpw,
+        total_bytes,
+        expected_kl_proxy,
+        per_tensor_bits: rows,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,5 +1088,78 @@ mod tests {
         let y_qt = from_qt.forward(&x).unwrap();
         let cos_qt = cosine(&y_qt.flatten_all().unwrap(), &ref_y.flatten_all().unwrap());
         assert!(cos_qt >= 0.999, "from_qtensor CpuPacked Q8_0 cosine={cos_qt}");
+    }
+
+    #[test]
+    fn kmix_knapsack_enforces_kquant_only_attention_floor_and_beats_uniform_q5k() {
+        let specs = vec![
+            KmixTensorSpec {
+                layer: 0,
+                group: ProjGroup::Attn,
+                num_params: 1_536 * 1_536,
+                fisher_diag_sum: 120.0,
+                is_attention: true,
+            },
+            KmixTensorSpec {
+                layer: 0,
+                group: ProjGroup::MlpIn,
+                num_params: 1_536 * 8_960,
+                fisher_diag_sum: 8.0,
+                is_attention: false,
+            },
+            KmixTensorSpec {
+                layer: 1,
+                group: ProjGroup::Attn,
+                num_params: 1_536 * 1_536,
+                fisher_diag_sum: 85.0,
+                is_attention: true,
+            },
+            KmixTensorSpec {
+                layer: 1,
+                group: ProjGroup::MlpOut,
+                num_params: 8_960 * 1_536,
+                fisher_diag_sum: 40.0,
+                is_attention: false,
+            },
+        ];
+
+        let cfg = KmixConfig {
+            target_avg_bpw: 5.5,
+            attention_min_bits: Bits::Q5K,
+            budget_step_bytes: 0,
+        };
+        let alloc = solve_kmix_kquant_knapsack(&specs, &cfg);
+        assert_eq!(alloc.per_tensor_bits.len(), specs.len());
+        for ((_, group, bits), spec) in alloc.per_tensor_bits.iter().zip(specs.iter()) {
+            assert!(
+                matches!(bits, Bits::Q4K | Bits::Q5K | Bits::Q6K | Bits::Q8_0),
+                "kmix must use K-quant only"
+            );
+            if spec.is_attention {
+                assert!(
+                    *bits >= Bits::Q5K,
+                    "attention group {group:?} violated Q5K floor: got {bits:?}"
+                );
+            }
+        }
+        let uniform_q5_bytes: u64 = specs.iter().map(|s| Bits::Q5K.bytes_for(s.num_params)).sum();
+        let uniform_q5_kl: f64 = specs
+            .iter()
+            .map(|s| s.fisher_diag_sum * Bits::Q5K.quant_noise_factor())
+            .sum();
+        assert!(
+            alloc.total_bytes <= uniform_q5_bytes + 4096,
+            "budget overflow: {} > {}",
+            alloc.total_bytes,
+            uniform_q5_bytes
+        );
+        assert!(
+            alloc.expected_kl_proxy < uniform_q5_kl,
+            "expected kmix KL proxy ({}) < uniform Q5K ({})",
+            alloc.expected_kl_proxy,
+            uniform_q5_kl
+        );
+        let key = alloc.recipe.key("vace").expect("non-off kmix recipe must produce cache key");
+        assert!(key.starts_with("eg2_vace_custom-"));
     }
 }
