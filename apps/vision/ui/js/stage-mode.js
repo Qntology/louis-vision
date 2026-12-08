@@ -561,6 +561,16 @@ export function initStageMode() {
     renderHaringDancerFrame,
     setStageCamera,
     setStageBackdrop,
+    setFocusDancer: (idxOrNull) => {
+      ensureStageRenderers();
+      stage3d?.setFocusDancer?.(idxOrNull);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setCameraOrbit: (azDeg, elDeg = 14, dist = null) => {
+      ensureStageRenderers();
+      stage3d?.setCameraOrbit?.(azDeg, elDeg, dist);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
     setAnimationTimeSec: (tSec) => {
       manualAnimTimeSec = typeof tSec === 'number' && Number.isFinite(tSec) ? tSec : null;
       if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
@@ -595,4 +605,5 @@ export function initStageMode() {
   };
 
   syncInterlockHud();
+  setTimeout(() => ensureStageRenderers(), 0);
 }

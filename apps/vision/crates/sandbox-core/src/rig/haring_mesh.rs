@@ -48,6 +48,53 @@ pub enum HaringBone {
 
 pub const HARING_BONE_COUNT: usize = 22;
 
+/// Explicit Mixamo / VRM 1.0 parent index table matching `HaringBone` `0..22`.
+pub const HARING_BONE_PARENTS: [Option<usize>; HARING_BONE_COUNT] = [
+    None,     // 0 Hips
+    Some(0),  // 1 Spine
+    Some(1),  // 2 Chest
+    Some(2),  // 3 UpperChest
+    Some(3),  // 4 Neck
+    Some(4),  // 5 Head
+    Some(3),  // 6 LeftShoulder
+    Some(6),  // 7 LeftUpperArm
+    Some(7),  // 8 LeftLowerArm
+    Some(8),  // 9 LeftHand
+    Some(3),  // 10 RightShoulder
+    Some(10), // 11 RightUpperArm
+    Some(11), // 12 RightLowerArm
+    Some(12), // 13 RightHand
+    Some(0),  // 14 LeftUpperLeg
+    Some(14), // 15 LeftLowerLeg
+    Some(15), // 16 LeftFoot
+    Some(16), // 17 LeftToes
+    Some(0),  // 18 RightUpperLeg
+    Some(18), // 19 RightLowerLeg
+    Some(19), // 20 RightFoot
+    Some(20), // 21 RightToes
+];
+
+/// Full 3D 22-bone unit-quaternion pose (`[x, y, z, w]`) enabling axial forearm/shin twist,
+/// chain-folded `.vrma` playback, Soft-Reach IK, and `h=0.12s` spring inertialization.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HaringQuatPose22 {
+    pub root_pos_m: [f32; 3],
+    pub local_quats: [[f32; 4]; HARING_BONE_COUNT],
+    pub squash_y: f32,
+    pub aerial_y_m: f32,
+}
+
+impl Default for HaringQuatPose22 {
+    fn default() -> Self {
+        Self {
+            root_pos_m: [0.0, 0.0, 0.0],
+            local_quats: [[0.0, 0.0, 0.0, 1.0]; HARING_BONE_COUNT],
+            squash_y: 1.0,
+            aerial_y_m: 0.0,
+        }
+    }
+}
+
 /// Articulated V2 22-bone dance pose in world/stage space (metres, Y-up, +Z forward, +X left).
 /// Angles are `[pitch_rad, yaw_rad, roll_rad]` in each joint's local anatomical frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -958,6 +1005,36 @@ impl DualQuat {
     }
 }
 
+#[inline]
+fn norm4(q: [f32; 4]) -> [f32; 4] {
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if l > 1e-8 {
+        [q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Evaluates world `(rotation_quat, world_joint_origin)` for all 22 bones directly from unit quaternions (`HaringQuatPose22`).
+pub fn eval_skeleton_bone_frames_quat22(
+    rest: &[[f32; 3]; HARING_BONE_COUNT],
+    pose: &HaringQuatPose22,
+) -> [([f32; 4], [f32; 3]); HARING_BONE_COUNT] {
+    let mut frames = [([0.0, 0.0, 0.0, 1.0f32], [0.0f32; 3]); HARING_BONE_COUNT];
+    let root_q = norm4(pose.local_quats[0]);
+    let root_o = add3(rest[0], pose.root_pos_m);
+    frames[0] = (root_q, root_o);
+    for i in 1..HARING_BONE_COUNT {
+        let p_idx = HARING_BONE_PARENTS[i].unwrap_or(0);
+        let (pq, po) = frames[p_idx];
+        let offset = sub3(rest[i], rest[p_idx]);
+        let world_o = add3(po, quat_rot(pq, offset));
+        let world_q = norm4(quat_mul(pq, norm4(pose.local_quats[i])));
+        frames[i] = (world_q, world_o);
+    }
+    frames
+}
+
 /// Evaluates world `(rotation_quat, world_joint_origin)` for all 22 Mixamo/VRM-1.0 Haring V2 bones via FK.
 pub fn eval_skeleton_bone_frames(
     rest: &[[f32; 3]; HARING_BONE_COUNT],
@@ -1046,13 +1123,12 @@ impl HaringMeshAsset {
         max_err
     }
 
-    /// Evaluates Dual Quaternion Skinning + volume-preserving `det(S) == 1.0` squash-and-stretch
-    /// + dynamic floor clamp (`min_y == aerial_y_m`), returning `(positions, smooth_normals, bone_frames)`.
-    pub fn skin_mesh_dqs_with_frames(
+    fn skin_with_frames_and_dqs(
         &self,
-        pose: &HaringSkeletonPose,
+        mut frames: [([f32; 4], [f32; 3]); HARING_BONE_COUNT],
+        squash_y: f32,
+        aerial_y_m: f32,
     ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, [([f32; 4], [f32; 3]); HARING_BONE_COUNT]) {
-        let mut frames = eval_skeleton_bone_frames(&self.rest_bone_origins, pose);
         let mut dqs = [DualQuat {
             real: [0.0, 0.0, 0.0, 1.0],
             dual: [0.0; 4],
@@ -1064,7 +1140,7 @@ impl HaringMeshAsset {
             dqs[i] = DualQuat::from_rt(q, trans);
         }
 
-        let sy = pose.squash_y.clamp(0.75, 1.35);
+        let sy = squash_y.clamp(0.75, 1.35);
         let sxz = (1.0 / sy).sqrt();
         let pivot = frames[0].1;
 
@@ -1111,8 +1187,7 @@ impl HaringMeshAsset {
             }
             out_pos.push(wp);
         }
-        // Dynamic floor grounding clamp: Rule 6 min_y == 0.0 (or aerial_y_m during hops)
-        let target_floor = pose.aerial_y_m.max(0.0);
+        let target_floor = aerial_y_m.max(0.0);
         let min_y = out_pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
         if min_y.is_finite() {
             let lift = target_floor - min_y;
@@ -1127,6 +1202,30 @@ impl HaringMeshAsset {
         }
         let out_norm = weld_smooth_normals(&out_pos, &self.body_indices);
         (out_pos, out_norm, frames)
+    }
+
+    /// Evaluates Dual Quaternion Skinning + volume-preserving `det(S) == 1.0` squash-and-stretch
+    /// + dynamic floor clamp (`min_y == aerial_y_m`), returning `(positions, smooth_normals, bone_frames)`.
+    pub fn skin_mesh_dqs_with_frames(
+        &self,
+        pose: &HaringSkeletonPose,
+    ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, [([f32; 4], [f32; 3]); HARING_BONE_COUNT]) {
+        let frames = eval_skeleton_bone_frames(&self.rest_bone_origins, pose);
+        self.skin_with_frames_and_dqs(frames, pose.squash_y, pose.aerial_y_m)
+    }
+
+    /// Evaluates full 3D unit-quaternion pose (`HaringQuatPose22`) through Dual Quaternion Skinning + floor clamp.
+    pub fn skin_mesh_dqs_quat22_with_frames(
+        &self,
+        pose: &HaringQuatPose22,
+    ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, [([f32; 4], [f32; 3]); HARING_BONE_COUNT]) {
+        let frames = eval_skeleton_bone_frames_quat22(&self.rest_bone_origins, pose);
+        self.skin_with_frames_and_dqs(frames, pose.squash_y, pose.aerial_y_m)
+    }
+
+    pub fn skin_mesh_dqs_quat22(&self, pose: &HaringQuatPose22) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        let (pos, nrm, _) = self.skin_mesh_dqs_quat22_with_frames(pose);
+        (pos, nrm)
     }
 
     /// Evaluates Dual Quaternion Skinning + volume-preserving `det(S) == 1.0` squash-and-stretch,

@@ -6,7 +6,9 @@ pub mod vault;
 
 pub use cross_app_coord::{
     CrossAppCoordinator, CrossAppPrivacySync, GpuLeaseState, MobileSkinKind, SidecarLeasePhase,
-    SidecarVramReport, DESKTOP_ANCHOR_LOCK, STAGE_PINNED_LOUIS_CAP_MB,
+    SidecarVramReport, VideoBakeYield, DESKTOP_ANCHOR_LOCK, LOUIS_BASE2B_MB,
+    RX6600_MASTER_YIELD_FREE_MIB, RX6600_PREVIEW_YIELD_FREE_MIB, RX6600_VRAM_MIB,
+    STAGE_PINNED_LOUIS_CAP_MB, VISION_TOWER_IDLE_MB,
 };
 
 pub use residency_router::{

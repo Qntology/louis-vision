@@ -365,22 +365,30 @@ const LIGHTING_WORDS = [
 
 export async function videoSidecarAudit(args = {}) {
   const purge = args.purge_antelopev2 !== false;
-  const simDirty = !purge && Boolean(args.simulate_antelopev2 || args.simulate_pickle);
+  const simDirty = !purge && Boolean(args.simulate_antelopev2 || args.simulate_pickle || args.simulate_causvid);
+  const profile = args.hardware_profile || 'local_8gb_vulkan_single_backbone';
+  const isRx6600 = profile === 'local_8gb_vulkan_single_backbone';
   return {
     ok: true,
     license_clean: !simDirty,
+    hardware_profile: profile,
     face_detector: 'yunet_mit',
+    yunet_model: isRx6600 ? 'face_detection_yunet_2026may.onnx' : 'yunet_n_2023mar.onnx',
+    matting_model: isRx6600 ? 'birefnet_lite_fp16.onnx' : 'birefnet_fp16',
     yunet_score_threshold: 0.6,
     yunet_nms_threshold: 0.3,
     pickle_count: simDirty ? 2 : 0,
     antelopev2_found: simDirty && Boolean(args.simulate_antelopev2),
-    sub_engine: 'Wan2.1-VACE-1.3B-4Step+LightVAE',
-    main_engine: 'Wan2.2-VACE-Fun-A14B (W8A16 FP8 + Layer0/39 BF16)',
-    sub_resident_mb: 11366,
+    sub_engine: isRx6600 ? 'sd-cli.exe Vulkan Wan2.1-VACE-1.3B-Q5_K_M + taew2_1 (416x240 4-Step)' : 'Wan2.1-VACE-1.3B-4Step+LightVAE',
+    main_engine: isRx6600 ? 'sd-cli.exe Vulkan DGL Wan2.1-VACE-1.3B-Q5_K_M (832x480 8/16-Step)' : 'Wan2.2-VACE-Fun-A14B (W8A16 FP8 + Layer0/39 BF16)',
+    sub_resident_mb: isRx6600 ? 0 : 11366,
+    rx6600_stack_total_gb: 5.216,
+    dgl_script: 'louis_vace_1_3b.dgl',
+    rgbad_cache_quota_mib: 1536.0,
     sidecar_port: 8789,
     router_port: 8787,
     lease: 'coexist_sim',
-    blocked_reasons: simDirty ? ['antelopev2 또는 .ckpt Pickle 잔존 — YuNet(MIT) + .safetensors 정화 필요'] : [],
+    blocked_reasons: simDirty ? ['antelopev2, CausVid(CC-BY-NC-4.0) 또는 .ckpt/.pt Pickle 잔존 — YuNet(MIT) + Apache-2.0 GGUF/.safetensors 정화 필요'] : [],
   };
 }
 
@@ -391,10 +399,11 @@ export async function peerEvictSidecarZero(args = {}) {
     ok: true,
     abort_policy: policy,
     target_lease: toPinned ? 'stage_pinned_lock' : 'coexist_sim',
-    sidecar_vram_mb: toPinned ? 0.0 : 11366.0,
-    louis_resident_mb: toPinned ? 0.0 : 1200.0,
+    sidecar_vram_mb: 0.0,
+    louis_resident_mb: toPinned ? 0.0 : 1150.0,
     ring_pinned_mb: toPinned ? 15.82 : 0.0,
     mode: toPinned ? 'disk_queue_only' : 'active_coexist',
+    scratch_files_zeroized: toPinned ? 2 : 0,
     lease_ok: true,
     ext_cap_mb: 32.0,
   };
@@ -419,10 +428,21 @@ export async function stageVacePreviewSub(args = {}) {
   let cleanPrompt = prompt;
   for (const kw of hit) cleanPrompt = cleanPrompt.replace(new RegExp(kw, 'gi'), '').trim();
   const lease = String(args.lease || 'coexist_sim');
+  const motionSrc = String(args.motion_source || '').toLowerCase();
+  const freeDisk = Number.isFinite(args.free_disk_gib) ? Number(args.free_disk_gib) : 10.0;
   let verdict = 'ready';
   let allowGpuWake = true;
   if (args.quarantine_clean === false) {
     verdict = 'blocked_quarantine';
+    allowGpuWake = false;
+  } else if (['mixamo', 'vroid', 'vrma_0'].some((t) => motionSrc.includes(t))) {
+    verdict = 'blocked_zone_b_motion';
+    allowGpuWake = false;
+  } else if (['smpl', 'aist++', 'finedance', 'motorica', 'ai4animation'].some((t) => motionSrc.includes(t))) {
+    verdict = 'blocked_tier_x_motion';
+    allowGpuWake = false;
+  } else if (freeDisk < 2.5) {
+    verdict = 'blocked_disk_low';
     allowGpuWake = false;
   } else if (lease === 'stage_pinned_lock') {
     verdict = 'disk_queue_only';
@@ -431,14 +451,19 @@ export async function stageVacePreviewSub(args = {}) {
     verdict = 'lighting_stripped';
     allowGpuWake = false;
   }
+  const tier = String(args.tier || 'sub_preview');
+  const width = tier === 'sub_preview' ? 416 : 832;
+  const height = tier === 'sub_preview' ? 240 : 480;
   const seeds = Array.isArray(args.seeds) && args.seeds.length ? args.seeds : [101, 202, 303];
   return {
     ok: true,
     slice_idx: sliceIdx,
-    width: 832,
-    height: 480,
+    tier,
+    width,
+    height,
     vace_scale: Number(args.vace_scale ?? 0.8),
     stand_in_scale: Number(args.stand_in_scale ?? 0.5),
+    eta_label: tier === 'sub_preview' ? '~27–45s (4-Step)' : (tier === 'main_precision' ? '~43m EasyCache (16-Step)' : '~25.7m (8-Step)'),
     plan: {
       slice_unit_s: sliceUnitS,
       fps,
@@ -446,6 +471,7 @@ export async function stageVacePreviewSub(args = {}) {
       chunks,
       compact_cache_mib: Number(((totalFrames * 832 * 480 * 6) / 1048576).toFixed(1)),
       master_cache_mib: Number(((totalFrames * 1280 * 720 * 12) / 1048576).toFixed(1)),
+      lz4_quota_mib: 1536.0,
     },
     preflight: {
       verdict,
@@ -455,7 +481,7 @@ export async function stageVacePreviewSub(args = {}) {
       clean_albedo_prompt: `${cleanPrompt || 'dancer'}, flat unlit albedo`,
       suggested_dmx_scenario: lower.includes('neon') || lower.includes('네온') ? 'S2' : 'S1',
     },
-    preview_uris: seeds.map((s) => `memory://vace_sub_832x480/slice_${sliceIdx}/seed_${s}_4step.mp4`),
+    preview_uris: seeds.map((s) => `memory://vace_${width}x${height}/slice_${sliceIdx}/seed_${s}_${tier}.mp4`),
   };
 }
 

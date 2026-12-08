@@ -13,8 +13,9 @@ import { setStatus } from './toast.js';
 
 const xrVideoState = {
   leasePhase: 'COEXIST_SIM_READY', // COEXIST_SIM_READY | EVICTING_TO_STAGE | STAGE_PINNED_LOCK | PRIVACY_ZEROIZED
-  sidecarVramMb: 11366.0,
-  louisResidentMb: 0.0,
+  hardwareProfile: 'local_8gb_vulkan_single_backbone',
+  sidecarVramMb: 0.0,
+  louisResidentMb: 1150.0,
   ringPinnedMb: 0.0,
   quarantineClean: true,
   pickleCount: 0,
@@ -26,6 +27,8 @@ const xrVideoState = {
   haringRule6Snap: true,
   standInScale: 0.50,
   vaceScale: 0.80,
+  rx6600Tier: 'sub_preview',
+  motionSource: 'louis_core_procedural_v2',
   lastAudit: null,
   lastVacePlan: null,
   lastBake: null,
@@ -40,7 +43,7 @@ function renderLeaseIndicators(evictRes) {
   const isStage = state.visionMode === 'stage';
 
   if (drainLabel) {
-    drainLabel.textContent = `${xrVideoState.leasePhase} · :8789 ${xrVideoState.sidecarVramMb.toFixed(0)} MB (Ring ${xrVideoState.ringPinnedMb.toFixed(1)} MiB)`;
+    drainLabel.textContent = `${xrVideoState.leasePhase} · :8789 ${xrVideoState.sidecarVramMb.toFixed(0)} MB (RX6600 DGL · Ring ${xrVideoState.ringPinnedMb.toFixed(1)} MiB)`;
   }
   if (drainFill) {
     const pct = Math.max(0, Math.min(100, (xrVideoState.sidecarVramMb / 11366) * 100));
@@ -54,7 +57,7 @@ function renderLeaseIndicators(evictRes) {
   if (pill && isStage) {
     pill.textContent = `11.4 / 16.6 ms · StagePinnedLock`;
   } else if (pill && evictRes) {
-    pill.textContent = `CoexistSim · Sub ${(xrVideoState.sidecarVramMb / 1024).toFixed(1)} GiB`;
+    pill.textContent = `CoexistSim · Idle ${(xrVideoState.sidecarVramMb / 1024).toFixed(1)} GiB`;
   }
 }
 
@@ -64,6 +67,8 @@ export async function runSidecarQuarantineAudit(opts = {}) {
     purge_antelopev2: opts.purge_antelopev2 !== false,
     simulate_antelopev2: Boolean(opts.simulate_antelopev2),
     simulate_pickle: Boolean(opts.simulate_pickle),
+    simulate_causvid: Boolean(opts.simulate_causvid),
+    hardware_profile: opts.hardware_profile || xrVideoState.hardwareProfile,
   }, { quiet: true });
   xrVideoState.lastAudit = res;
   xrVideoState.quarantineClean = Boolean(res?.license_clean);
@@ -73,11 +78,11 @@ export async function runSidecarQuarantineAudit(opts = {}) {
   const sum = $('sum-video-sidecar');
   if (badge) {
     badge.textContent = res.license_clean
-      ? `CLEAN · ${res.face_detector} · .ckpt=${res.pickle_count} · Sub ${res.sub_resident_mb} MB`
-      : `BLOCKED · pickle=${res.pickle_count} · 정화 필요`;
+      ? `CLEAN · ${res.face_detector} · .ckpt=${res.pickle_count} · 유휴 ${res.sub_resident_mb} MB (RX6600 DGL)`
+      : `BLOCKED · pickle=${res.pickle_count} · CausVid/비상업 정화 필요`;
     badge.style.color = res.license_clean ? 'var(--lv-xr-ok-fg)' : 'var(--lv-obb-hazard-fg)';
   }
-  if (sum) sum.textContent = res.license_clean ? 'YuNet(MIT) · safetensors' : '격리 잠금';
+  if (sum) sum.textContent = res.license_clean ? 'YuNet(MIT) · DGL GGUF · 5.22 GB' : '격리 잠금';
   return res;
 }
 
@@ -112,16 +117,20 @@ export async function triggerPrivacyZeroizeSync() {
   return { epoch: xrVideoState.privacyEpoch, phase: xrVideoState.leasePhase, nonzeroBytes: 0 };
 }
 
-export async function runVaceSubPreview(promptText = 'haring pop dancer groove wave') {
+export async function runVaceSubPreview(promptText = 'haring pop dancer groove wave', opts = {}) {
   const unitEl = $('deck-slice-unit');
   const sliceUnitS = Number(unitEl?.value || 10);
+  const tier = opts.tier || $('rx6600-tier-select')?.value || xrVideoState.rx6600Tier || 'sub_preview';
+  const motionSrc = opts.motion_source || xrVideoState.motionSource;
   const res = await call('stage_vace_preview_sub', {
     slice_idx: 0,
     slice_unit_s: sliceUnitS,
     fps: 24,
+    tier,
     prompt: promptText,
     lease: state.visionMode === 'stage' ? 'stage_pinned_lock' : 'coexist_sim',
     quarantine_clean: xrVideoState.quarantineClean,
+    motion_source: motionSrc,
     stand_in_enabled: true,
     vace_enabled: true,
     vace_scale: xrVideoState.vaceScale,
@@ -133,7 +142,8 @@ export async function runVaceSubPreview(promptText = 'haring pop dancer groove w
   const cachePill = $('deck-rgbad-cache-pill');
   if (cachePill && res?.plan) {
     const chunkCount = Array.isArray(res.plan.chunks) ? res.plan.chunks.length : 1;
-    cachePill.textContent = `4k+1 ×${chunkCount} (${res.plan.total_frames}f) · ${res.plan.master_cache_mib} MiB RGBAD`;
+    const eta = res.eta_label || '~27–45s';
+    cachePill.textContent = `4k+1 ×${chunkCount} (${res.plan.total_frames}f · ${res.width}×${res.height}) · 1.50 GiB LZ4 · ${eta}`;
   }
   const guardBanner = $('preflight-guard-banner');
   if (guardBanner && res?.preflight) {
@@ -253,6 +263,9 @@ export function initXrVideoGen() {
 
   $('jfa-radius-select')?.addEventListener('change', (e) => {
     xrVideoState.jfaRadiusPx = Number(e.target.value) || 32;
+  });
+  $('rx6600-tier-select')?.addEventListener('change', (e) => {
+    xrVideoState.rx6600Tier = String(e.target.value || 'sub_preview');
   });
   $('chk-haring-rule6-snap')?.addEventListener('change', (e) => {
     xrVideoState.haringRule6Snap = Boolean(e.target.checked);
