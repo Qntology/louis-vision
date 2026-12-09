@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import threading
 import zlib
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -412,7 +413,7 @@ def bake_rgbad_jfa_cpu(
     alpha_thresh: int = 8,
     max_radius_px: int = 32,
 ) -> tuple[list[float], int, int, int]:
-    """2D Alpha-Gated Jump Flooding Algorithm matching lv_spatial::zkey::bake_rgbad_with_jfa."""
+    """2D Alpha-Gated 1+JFA (initial step=1 + jump passes) matching lv_spatial::zkey."""
     n = width * height
     best_seed = [-1] * n
     for y in range(height):
@@ -423,19 +424,19 @@ def bake_rgbad_jfa_cpu(
             if a > alpha_thresh and math.isfinite(z) and z > 0.0:
                 best_seed[i] = i
 
-    step = 1 << max(0, (max(1, max_radius_px) - 1).bit_length() - 1)
-    while step >= 1:
+    def _jfa_pass(step_val: int) -> None:
+        nonlocal best_seed
         nxt = list(best_seed)
         for y in range(height):
             for x in range(width):
                 i = y * width + x
                 cur = best_seed[i]
                 cur_d2 = (1 << 60) if cur < 0 else (x - cur % width) ** 2 + (y - cur // width) ** 2
-                for dy in (-step, 0, step):
+                for dy in (-step_val, 0, step_val):
                     ny = y + dy
                     if not (0 <= ny < height):
                         continue
-                    for dx in (-step, 0, step):
+                    for dx in (-step_val, 0, step_val):
                         nx = x + dx
                         if not (0 <= nx < width):
                             continue
@@ -448,6 +449,11 @@ def bake_rgbad_jfa_cpu(
                             cur = cand
                 nxt[i] = cur
         best_seed = nxt
+
+    _jfa_pass(1)
+    step = 1 << max(0, (max(1, max_radius_px) - 1).bit_length() - 1)
+    while step >= 1:
+        _jfa_pass(step)
         step //= 2
 
     out_depth = [math.inf] * n
@@ -469,6 +475,46 @@ def bake_rgbad_jfa_cpu(
     return out_depth, orphan, phantom, extrap_count
 
 
+@dataclass
+class VacePyramidRuntimeState:
+    """Real runtime metadata + zeroizable VACE latent slab for Wan2.1-VACE-1.3B 4-Tier Pyramid."""
+
+    recipe_key: str = "wan21_vace_1_3b_pyramid_v1"
+    artifact_gguf: str = "Wan2.1-VACE-1.3B-4Step-Pyramid.gguf"
+    total_params: int = 2_153_972_032
+    expected_size_gib: float = 1.8079
+    avg_bpw: float = 7.210
+    padding_waste_bytes: int = 0
+    rope_modes: tuple[str, str] = ("extrapolation_short", "ya_rn_long")
+    perforate_3d_grid: tuple[int, int, int] = (21, 30, 52)
+    perforate_3d_tokens: int = 32_760
+    perforate_3d_lds_bitmap_bytes: int = 4_095
+    multianimate_id_bank_slots: int = 8
+    layeranimate_trajectory_slots: int = 4
+    latent_slab: bytearray = field(default_factory=lambda: bytearray(16 * 30 * 52 * 2))
+
+    def zeroize(self) -> int:
+        self.latent_slab[:] = b"\x00" * len(self.latent_slab)
+        return sum(1 for b in self.latent_slab if b != 0)
+
+    def to_manifest_dict(self) -> dict[str, Any]:
+        return {
+            "recipe_key": self.recipe_key,
+            "artifact_gguf": self.artifact_gguf,
+            "total_params": self.total_params,
+            "expected_size_gib": self.expected_size_gib,
+            "avg_bpw": self.avg_bpw,
+            "padding_waste_bytes": self.padding_waste_bytes,
+            "rope_modes": list(self.rope_modes),
+            "perforate_3d_grid": list(self.perforate_3d_grid),
+            "perforate_3d_tokens": self.perforate_3d_tokens,
+            "perforate_3d_lds_bitmap_bytes": self.perforate_3d_lds_bitmap_bytes,
+            "multianimate_id_bank_slots": self.multianimate_id_bank_slots,
+            "layeranimate_trajectory_slots": self.layeranimate_trajectory_slots,
+            "latent_slab_bytes": len(self.latent_slab),
+        }
+
+
 class SidecarState:
     def __init__(self, cache_dir: Path, port: int, cache_quota_bytes: int = RGBAD_CACHE_QUOTA_BYTES) -> None:
         self._lock = threading.Lock()
@@ -481,8 +527,12 @@ class SidecarState:
         self.sidecar_vram_mb = RX6600_IDLE_VRAM_MB
         self.privacy_epoch = 0
         self.quarantine_clean = True
-        self.latent_buffer = bytearray([0xA5] * 4096)
+        self.pyramid_runtime = VacePyramidRuntimeState()
         self.runner = SdCppDglRunner()
+
+    @property
+    def latent_buffer(self) -> bytearray:
+        return self.pyramid_runtime.latent_slab
 
     def handle_audit(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -497,6 +547,7 @@ class SidecarState:
             self.quarantine_clean = bool(res["license_clean"])
             res["sidecar_port"] = self.port
             res["lease"] = self.lease
+            res["pyramid_quant_plan"] = self.pyramid_runtime.to_manifest_dict()
             return res
 
     def handle_evict(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -505,9 +556,10 @@ class SidecarState:
             to_pinned = body.get("target_lease", "stage_pinned_lock") != "coexist_sim"
             killed = False
             scratch_wiped = 0
+            nonzero_after_evict = 0
             if to_pinned:
                 killed = self.runner.kill_active()
-                self.latent_buffer[:] = b"\x00" * len(self.latent_buffer)
+                nonzero_after_evict = self.pyramid_runtime.zeroize()
                 scratch_wiped = zeroize_and_unlink_scratch(self.cache_dir)
                 gc.collect()
                 self.sidecar_vram_mb = 0.0
@@ -527,22 +579,22 @@ class SidecarState:
                 "mode": mode,
                 "subprocess_killed": killed,
                 "scratch_files_zeroized": scratch_wiped,
-                "lease_ok": (not to_pinned) or self.sidecar_vram_mb == 0.0,
+                "k12_blackout_zero_residual": nonzero_after_evict == 0,
+                "lease_ok": (not to_pinned) or (self.sidecar_vram_mb == 0.0 and nonzero_after_evict == 0),
             }
 
     def handle_privacy_epoch(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             self.privacy_epoch = max(self.privacy_epoch + 1, int(body.get("privacy_epoch", self.privacy_epoch + 1)))
             self.runner.kill_active()
-            for i in range(len(self.latent_buffer)):
-                self.latent_buffer[i] = 0
+            nonzero = self.pyramid_runtime.zeroize()
             scratch_wiped = zeroize_and_unlink_scratch(self.cache_dir)
             self.sidecar_vram_mb = 0.0
-            nonzero = sum(1 for b in self.latent_buffer if b != 0)
             return {
                 "ok": True,
                 "privacy_epoch": self.privacy_epoch,
                 "nonzero_latent_bytes": nonzero,
+                "k12_blackout_zero_residual": nonzero == 0,
                 "scratch_files_zeroized": scratch_wiped,
                 "sidecar_vram_mb": self.sidecar_vram_mb,
             }
@@ -573,8 +625,9 @@ class SidecarState:
                 "chunks": chunks,
                 "vace_scale": round(vace_scale, 2),
                 "stand_in_scale": round(stand_in_scale, 2),
-                "sub_engine": "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-Q5_K_M + taew2_1",
+                "sub_engine": "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-4Step-Pyramid + taew2_1",
                 "dgl_cmd": dgl_cmd,
+                "pyramid_quant_plan": self.pyramid_runtime.to_manifest_dict(),
                 "sequential_matting": "birefnet_lite_fp16.onnx (after sd-cli exit, 0 MB overlap)",
             }
 
@@ -645,6 +698,7 @@ def create_server(
                         "hardware_profile": state.hardware_profile,
                         "sidecar_vram_mb": state.sidecar_vram_mb,
                         "privacy_epoch": state.privacy_epoch,
+                        "pyramid_quant_plan": state.pyramid_runtime.to_manifest_dict(),
                         "comfyui": False,
                     },
                 )

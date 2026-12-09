@@ -66,9 +66,9 @@ def olora_orthogonal_loss(
 
 
 def _ties_trim_and_elect(stacked: torch.Tensor, density: float, weights: Sequence[float]) -> torch.Tensor:
-    """Applies magnitude trimming + weighted majority sign election + disjoint mean across rows `[M, D]`."""
+    """Applies magnitude trimming + weighted majority sign election + disjoint mean in F64."""
     m = stacked.shape[0]
-    flat = stacked.clone()
+    flat = stacked.to(torch.float64).clone()
     if 0.0 < density < 1.0:
         for i in range(m):
             row = flat[i]
@@ -77,12 +77,12 @@ def _ties_trim_and_elect(stacked: torch.Tensor, density: float, weights: Sequenc
                 thresh = torch.topk(row.abs(), k, sorted=False).values.min()
                 flat[i] = torch.where(row.abs() >= thresh, row, torch.zeros_like(row))
 
-    w_t = torch.tensor(weights, dtype=torch.float32, device=flat.device).view(m, 1)
+    w_t = torch.tensor(weights, dtype=torch.float64, device=flat.device).view(m, 1)
     weighted = flat * w_t
     elected_sign = torch.sign(weighted.sum(dim=0, keepdim=True))
     agree_mask = (torch.sign(flat) == elected_sign) & (flat != 0)
-    denom = agree_mask.float().sum(dim=0, keepdim=True).clamp(min=1.0)
-    merged = (weighted * agree_mask.float()).sum(dim=0, keepdim=True) / denom
+    denom = agree_mask.to(torch.float64).sum(dim=0, keepdim=True).clamp(min=1.0)
+    merged = (weighted * agree_mask.to(torch.float64)).sum(dim=0, keepdim=True) / denom
     return merged.squeeze(0)
 
 
@@ -91,7 +91,7 @@ def knots_ties_merge(
     weights: Optional[Sequence[float]] = None,
     density: float = 0.7,
 ) -> torch.Tensor:
-    """Joint-SVD KnOTS alignment + TIES conflict resolution across 2+ LoRA delta matrices `[out, in]`.
+    """Joint-SVD KnOTS alignment + TIES conflict resolution in F64 across 2+ LoRA delta matrices `[out, in]`.
 
     Factorizes `[ΔW_1; ΔW_2; ...] = U Σ [V_1, ...]` so all adapters share a common orthonormal basis `U`,
     resolves sign conflicts cleanly in the aligned `Σ V` space via TIES, and reconstructs `U @ V_merged`.
@@ -102,51 +102,76 @@ def knots_ties_merge(
         return deltas[0].clone()
     w_list = [1.0] * len(deltas) if weights is None else [float(w) for w in weights]
     out_dim, in_dim = deltas[0].shape
-    mats = [d.to(torch.float32) for d in deltas]
+    mats = [d.to(torch.float64) for d in deltas]
 
     # Joint right-concatenation: M_cat shape [out_dim, m * in_dim]
     m_cat = torch.cat(mats, dim=1)
     u, s, vh = torch.linalg.svd(m_cat, full_matrices=False)
     sv = s.unsqueeze(1) * vh  # shape [r, m * in_dim]
     r = sv.shape[0]
-    # Split along columns into m aligned matrices of shape [r, in_dim] -> flatten each to [r * in_dim]
     aligned_rows = torch.stack([sv[:, i * in_dim : (i + 1) * in_dim].reshape(-1) for i in range(len(mats))], dim=0)
     merged_sv = _ties_trim_and_elect(aligned_rows, density=float(density), weights=w_list).view(r, in_dim)
     reconstructed = u @ merged_sv
     return reconstructed.view(out_dim, in_dim).to(deltas[0].dtype)
 
 
-def _extract_lora_pairs(lora_path: Path) -> Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor], float]]:
-    """Parses Kohya/Diffusers `.safetensors` LoRA pairs cleanly without pickle."""
+def _strip_model_prefix(key: str) -> str:
+    for prefix in ("diffusion_model.", "transformer.", "model."):
+        if key.startswith(prefix):
+            return key[len(prefix) :]
+    return key
+
+
+def extract_lora_and_diffs(
+    lora_path: Path,
+) -> Tuple[
+    Dict[str, Tuple[torch.Tensor, torch.Tensor, float]],
+    Dict[str, torch.Tensor],
+    Dict[str, torch.Tensor],
+]:
+    """Parses Kohya/Diffusers `.safetensors` LoRA pairs AND `.diff`/`.diff_b` deltas."""
     raw: Dict[str, torch.Tensor] = {}
     with safe_open(str(lora_path), framework="pt", device="cpu") as f:
         for k in f.keys():
             raw[k] = f.get_tensor(k)
 
     pairs: Dict[str, Dict[str, torch.Tensor]] = {}
-    for k, v in raw.items():
-        if ".lora_A." in k or ".lora_down." in k:
-            base = k.split(".lora_A.")[0].split(".lora_down.")[0]
+    diffs: Dict[str, torch.Tensor] = {}
+    diff_bs: Dict[str, torch.Tensor] = {}
+    for raw_k, v in raw.items():
+        k = _strip_model_prefix(raw_k)
+        if ".lora_A." in k or ".lora_down." in k or k.endswith(".lora_A") or k.endswith(".lora_down"):
+            base = k.split(".lora_A")[0].split(".lora_down")[0]
             pairs.setdefault(base, {})["down"] = v
-        elif ".lora_B." in k or ".lora_up." in k:
-            base = k.split(".lora_B.")[0].split(".lora_up.")[0]
+        elif ".lora_B." in k or ".lora_up." in k or k.endswith(".lora_B") or k.endswith(".lora_up"):
+            base = k.split(".lora_B")[0].split(".lora_up")[0]
             pairs.setdefault(base, {})["up"] = v
         elif k.endswith(".alpha"):
             base = k[: -len(".alpha")]
             pairs.setdefault(base, {})["alpha"] = v
+        elif k.endswith(".diff_b"):
+            diff_bs[k[: -len(".diff_b")]] = v
+        elif k.endswith(".diff"):
+            diffs[k[: -len(".diff")]] = v
 
-    out: Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor], float]] = {}
+    out_pairs: Dict[str, Tuple[torch.Tensor, torch.Tensor, float]] = {}
     for base, d in pairs.items():
         if "up" in d and "down" in d:
             rank = d["down"].shape[0]
             alpha = float(d["alpha"].item()) if "alpha" in d else float(rank)
             scale = alpha / max(1, rank)
-            out[base] = (d["up"], d["down"], scale)
-    return out
+            out_pairs[base] = (d["up"], d["down"], scale)
+    return out_pairs, diffs, diff_bs
+
+
+def _extract_lora_pairs(lora_path: Path) -> Dict[str, Tuple[torch.Tensor, Optional[torch.Tensor], float]]:
+    """Backward-compatible wrapper returning low-rank `(up, down, scale)` entries."""
+    out_pairs, _, _ = extract_lora_and_diffs(lora_path)
+    return out_pairs
 
 
 def compute_lora_delta(up: torch.Tensor, down: torch.Tensor, scale: float) -> torch.Tensor:
-    return (up.float() @ down.float()) * float(scale)
+    return (up.to(torch.float64) @ down.to(torch.float64)) * float(scale)
 
 
 @torch.no_grad()
@@ -158,26 +183,51 @@ def streaming_merge_safetensors(
     density: float = 0.7,
     out_dtype: torch.dtype = torch.bfloat16,
 ) -> Path:
-    """Streams one base tensor at a time on CPU RAM (`<= 2 GB`), applying KnOTS-TIES multi-LoRA merge."""
-    lora_maps = [_extract_lora_pairs(Path(p)) for p in lora_paths]
+    """Streams one base tensor at a time on CPU RAM (`<= 2 GB`), applying F64 KnOTS-TIES + `.diff`/`.diff_b`."""
+    bundles = [extract_lora_and_diffs(Path(p)) for p in lora_paths]
+    w_list = [1.0] * len(bundles) if lora_weights is None else [float(w) for w in lora_weights]
     out_tensors: Dict[str, torch.Tensor] = {}
     with safe_open(str(base_path), framework="pt", device="cpu") as f:
-        for k in f.keys():
-            t = f.get_tensor(k)
-            stem = k[:-7] if k.endswith(".weight") else k
-            deltas = []
-            for m in lora_maps:
-                for cand in (stem, f"diffusion_model.{stem}", stem.replace("diffusion_model.", "")):
-                    if cand in m:
-                        up, down, sc = m[cand]
-                        deltas.append(compute_lora_delta(up, down, sc))
-                        break
-            if deltas and t.ndim == 2:
-                merged_delta = knots_ties_merge(deltas, weights=lora_weights, density=density)
-                merged = t.float() + merged_delta.to(torch.float32)
-                out_tensors[k] = merged.to(out_dtype)
+        for raw_k in f.keys():
+            t = f.get_tensor(raw_k)
+            k = _strip_model_prefix(raw_k)
+            stem_w = k[:-7] if k.endswith(".weight") else None
+            stem_b = k[:-5] if k.endswith(".bias") else None
+
+            low_rank_deltas: List[torch.Tensor] = []
+            direct_delta_acc = torch.zeros_like(t, dtype=torch.float64)
+            has_direct = False
+
+            for idx, (pairs_map, diffs_map, diffb_map) in enumerate(bundles):
+                lw = w_list[idx]
+                if stem_w is not None and stem_w in pairs_map:
+                    up, down, sc = pairs_map[stem_w]
+                    d_lr = compute_lora_delta(up, down, sc)
+                    if d_lr.numel() == t.numel() and t.ndim == 2:
+                        low_rank_deltas.append(d_lr)
+                if k in diffs_map:
+                    direct_delta_acc.add_(diffs_map[k].to(torch.float64), alpha=lw)
+                    has_direct = True
+                elif stem_w is not None and stem_w in diffs_map:
+                    direct_delta_acc.add_(diffs_map[stem_w].to(torch.float64), alpha=lw)
+                    has_direct = True
+                if stem_b is not None and stem_b in diffb_map:
+                    direct_delta_acc.add_(diffb_map[stem_b].to(torch.float64), alpha=lw)
+                    has_direct = True
+
+            if low_rank_deltas or has_direct:
+                merged = t.to(torch.float64)
+                if low_rank_deltas:
+                    merged_lr = knots_ties_merge(low_rank_deltas, weights=w_list[: len(low_rank_deltas)], density=density)
+                    merged = merged + merged_lr.to(torch.float64)
+                if has_direct:
+                    merged = merged + direct_delta_acc
+                if t.ndim == 1 or k.endswith(".bias") or "norm" in k.lower() or "modulation" in k.lower():
+                    out_tensors[raw_k] = merged.to(torch.float32)
+                else:
+                    out_tensors[raw_k] = merged.to(out_dtype)
             else:
-                out_tensors[k] = t.to(out_dtype) if t.is_floating_point() and out_dtype != torch.float16 else t
+                out_tensors[raw_k] = t.to(out_dtype) if t.is_floating_point() and t.dtype == torch.float16 and out_dtype != torch.float16 else t
     out_path.parent.mkdir(parents=True, exist_ok=True)
     save_file(out_tensors, str(out_path))
     return out_path
@@ -363,6 +413,127 @@ def build_default_wan_vace_45block_kmix_plan(
     plan["protected_f32_layers"] = list(PROTECTED_FP8_SUBSTRINGS)
     digest = hashlib.sha256(json.dumps(plan["allocations"], sort_keys=True).encode()).hexdigest()[:12]
     plan["recipe_key"] = f"wan_vace_kmix_{digest}_v1"
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    return plan
+
+
+def build_wan21_vace_4tier_pyramid_plan(out_json: Optional[Path] = None) -> Dict[str, object]:
+    """Exact 4-Tier Hybrid Pyramid plan matching `lv-core::quant::VideoDitQuantPlan::wan21_vace_pyramid()`.
+
+    Maps all 1,264 canonical Wan2.1-VACE-1.3B tensors (`2,153,972,032` params) to `1,851.28 MiB` (`1.8079 GiB`,
+    `7.210 bpw`, `0 B` superblock padding waste) across `BF16`, `F32`, `Q8_0`, `Q6_K`, `Q5_K`, and `Q4_K`.
+    """
+    tier_bpw = {
+        "Tier1Bf16": 16.0,
+        "Tier1F32": 32.0,
+        "Tier2Q8_0": 8.5,
+        "Tier3Q6K": 6.5625,
+        "Tier4aQ5K": 5.5,
+        "Tier4bQ4K": 4.5,
+    }
+    tier_bytes_fn = {
+        "Tier1Bf16": lambda p: p * 2,
+        "Tier1F32": lambda p: p * 4,
+        "Tier2Q8_0": lambda p: (p // 32) * 34,
+        "Tier3Q6K": lambda p: (p // 256) * 210,
+        "Tier4aQ5K": lambda p: (p // 256) * 176,
+        "Tier4bQ4K": lambda p: (p // 256) * 144,
+    }
+    counts: Dict[str, int] = {k: 0 for k in tier_bpw}
+
+    def add(name: str, shape: Sequence[int]) -> None:
+        p = 1
+        for d in shape:
+            p *= int(d)
+        low = name.lower()
+        ndim = len(shape)
+        if "identifier_assigner" in low or "identifier_weight_bank" in low:
+            tier = "Tier1F32"
+        elif ndim <= 1 or low.endswith("modulation") or ".norm" in low or low.endswith(".bias"):
+            tier = "Tier1F32"
+        elif "before_proj" in low or "after_proj" in low:
+            tier = "Tier1Bf16"
+        elif not ((low.startswith("blocks.") or low.startswith("vace_blocks.")) and low.endswith(".weight") and ndim == 2):
+            tier = "Tier1Bf16"
+        else:
+            is_vace = low.startswith("vace_blocks.")
+            blk_idx = int(low.split(".")[1])
+            boundary = (blk_idx == 0 or blk_idx == 14) if is_vace else (blk_idx <= 1 or blk_idx >= 28)
+            if boundary:
+                tier = "Tier2Q8_0"
+            elif ".ffn.2." in low:
+                tier = "Tier3Q6K"
+            elif ".ffn.0." in low:
+                tier = "Tier4aQ5K" if (is_vace or blk_idx % 2 == 0) else "Tier4bQ4K"
+            elif is_vace or blk_idx % 2 == 0:
+                tier = "Tier2Q8_0"
+            else:
+                tier = "Tier3Q6K"
+        counts[tier] += p
+
+    for name, shape in (
+        ("patch_embedding.weight", (1536, 16, 1, 2, 2)),
+        ("patch_embedding.bias", (1536,)),
+        ("vace_patch_embedding.weight", (1536, 96, 1, 2, 2)),
+        ("vace_patch_embedding.bias", (1536,)),
+        ("text_embedding.0.weight", (1536, 4096)),
+        ("text_embedding.0.bias", (1536,)),
+        ("text_embedding.2.weight", (1536, 1536)),
+        ("text_embedding.2.bias", (1536,)),
+        ("time_embedding.0.weight", (1536, 256)),
+        ("time_embedding.0.bias", (1536,)),
+        ("time_embedding.2.weight", (1536, 1536)),
+        ("time_embedding.2.bias", (1536,)),
+        ("time_projection.1.weight", (9216, 1536)),
+        ("time_projection.1.bias", (9216,)),
+        ("head.head.weight", (64, 1536)),
+        ("head.head.bias", (64,)),
+        ("head.modulation", (1, 2, 1536)),
+    ):
+        add(name, shape)
+
+    for prefix, count, has_before, has_after in (("blocks", 30, False, False), ("vace_blocks", 15, True, True)):
+        for idx in range(count):
+            for attn in ("self_attn", "cross_attn"):
+                for proj in ("q", "k", "v", "o"):
+                    add(f"{prefix}.{idx}.{attn}.{proj}.weight", (1536, 1536))
+                    add(f"{prefix}.{idx}.{attn}.{proj}.bias", (1536,))
+                add(f"{prefix}.{idx}.{attn}.norm_q.weight", (1536,))
+                add(f"{prefix}.{idx}.{attn}.norm_k.weight", (1536,))
+            add(f"{prefix}.{idx}.ffn.0.weight", (8960, 1536))
+            add(f"{prefix}.{idx}.ffn.0.bias", (8960,))
+            add(f"{prefix}.{idx}.ffn.2.weight", (1536, 8960))
+            add(f"{prefix}.{idx}.ffn.2.bias", (1536,))
+            add(f"{prefix}.{idx}.norm3.weight", (1536,))
+            add(f"{prefix}.{idx}.norm3.bias", (1536,))
+            add(f"{prefix}.{idx}.modulation", (1, 6, 1536))
+            if has_before and idx == 0:
+                add(f"{prefix}.{idx}.before_proj.weight", (1536, 1536))
+                add(f"{prefix}.{idx}.before_proj.bias", (1536,))
+            if has_after:
+                add(f"{prefix}.{idx}.after_proj.weight", (1536, 1536))
+                add(f"{prefix}.{idx}.after_proj.bias", (1536,))
+
+    total_params = sum(counts.values())
+    tier_breakdown = {
+        k: {"params": p, "bytes": int(tier_bytes_fn[k](p)), "bpw": tier_bpw[k]}
+        for k, p in counts.items()
+    }
+    total_bytes = sum(v["bytes"] for v in tier_breakdown.values())
+    plan = {
+        "recipe_key": "wan21_vace_1_3b_pyramid_v1",
+        "model": "Wan2.1-VACE-1.3B-4Step-Pyramid",
+        "k_quant_only": True,
+        "total_params": total_params,
+        "total_bytes": total_bytes,
+        "size_mib": total_bytes / (1024.0 * 1024.0),
+        "size_gib": total_bytes / (1024.0 * 1024.0 * 1024.0),
+        "avg_bpw": (total_bytes * 8.0) / max(1, total_params),
+        "padding_waste_bytes": 0,
+        "tier_breakdown": tier_breakdown,
+    }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(plan, indent=2), encoding="utf-8")

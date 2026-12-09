@@ -12,9 +12,13 @@ use lv_avatar::solidcraft_spec::{
 use lv_sds::avatar_schema::{
     MotionProvenanceZone, ProvenanceLicensePolicy,
 };
+use lv_core::quant::VideoDitQuantPlan;
 use lv_spatial::frame::Rgb;
 use lv_spatial::motion_iou::motion_metrics;
-use lv_spatial::zkey::{bake_rgbad_with_jfa, RgbadFrame};
+use lv_spatial::zkey::{
+    bake_rgbad_with_jfa, finalize_post_vae_stage_frame, HaringSnapPalette, IpcbStageLighting6,
+    L2BlackoutFlag, RgbadFrame,
+};
 
 use crate::haring_visual_audit::{
     snap_generative_frame_to_haring_rule6, verify_haring_screenshot_invariants,
@@ -620,6 +624,8 @@ pub fn audit_sidecar_checkpoints_with_profile(
 
     let license_clean = blocked_reasons.is_empty() && !antelopev2_found && pickle_count == 0;
     let is_rx6600 = profile == VideoHardwareProfile::Local8GbVulkanSingleBackbone;
+    let pyramid_plan = VideoDitQuantPlan::wan21_vace_pyramid();
+    let pyramid_summary = pyramid_plan.summary_for_canonical_wan21_vace();
     json!({
         "ok": true,
         "license_clean": license_clean,
@@ -632,14 +638,22 @@ pub fn audit_sidecar_checkpoints_with_profile(
         "pickle_count": pickle_count,
         "antelopev2_found": antelopev2_found,
         "sub_engine": if is_rx6600 {
-            "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-Q5_K_M + taew2_1 (416x240 4-Step)"
+            "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-4Step-Pyramid + taew2_1 (416x240 4-Step)"
         } else {
             "Wan2.1-VACE-1.3B-4Step+LightVAE"
         },
         "main_engine": if is_rx6600 {
-            "sd-cli.exe Vulkan DGL Wan2.1-VACE-1.3B-Q5_K_M (832x480 8/16-Step temporal_tiling)"
+            "sd-cli.exe Vulkan DGL Wan2.1-VACE-1.3B-4Step-Pyramid (832x480 8/16-Step temporal_tiling)"
         } else {
             "Wan2.2-VACE-Fun-A14B (W8A16 FP8 + Layer0/39 BF16)"
+        },
+        "pyramid_gguf_artifact": "Wan2.1-VACE-1.3B-4Step-Pyramid.gguf",
+        "pyramid_quant_plan": {
+            "recipe_key": pyramid_plan.recipe_key(),
+            "total_params": pyramid_summary.total_params,
+            "total_bytes": pyramid_summary.total_bytes,
+            "avg_bpw": (pyramid_summary.avg_bpw * 1000.0).round() / 1000.0,
+            "padding_waste_bytes": pyramid_summary.padding_waste_bytes,
         },
         "sub_resident_mb": if is_rx6600 { RX6600_IDLE_VRAM_MB as u32 } else { SUB_RESIDENT_MB },
         "rx6600_stack_total_gb": RX6600_STACK_TOTAL_GB,
@@ -752,6 +766,19 @@ pub fn execute_rgbad_main_bake(
     let radius = jfa_radius_px.clamp(16, 128);
     let rgbad: RgbadFrame = bake_rgbad_with_jfa(&rgba, &z_proxy, w, h, 8, radius)
         .expect("fixed 64x64 rgbad JFA bake must succeed");
+    let k12_pal = HaringSnapPalette::default();
+    let k12_stage = finalize_post_vae_stage_frame(
+        &rgba,
+        &z_proxy,
+        w,
+        h,
+        8,
+        radius,
+        if haring_rule6_snap { Some(&k12_pal) } else { None },
+        &IpcbStageLighting6::unit(),
+        &L2BlackoutFlag::new(false),
+    )
+    .expect("K12 post-VAE stage finalization must succeed");
     let compact = rgbad.to_compact_6b_bytes();
     let compressed = compress_rgbad_lz4_block(&compact);
     let digest = format!("{:x}", Sha256::digest(&compact));
@@ -820,6 +847,9 @@ pub fn execute_rgbad_main_bake(
         "haring_rule6_snap": haring_rule6_snap,
         "rule6_purity_ratio": rule6_purity,
         "rule6_outline_gap_px": rule6_gap_px,
+        "k12_interior_purity": k12_stage.interior_purity,
+        "k12_outline_leakage_px": k12_stage.outline_leakage_px,
+        "k12_blackout_applied": k12_stage.blackout_applied,
     })
 }
 
@@ -873,32 +903,28 @@ pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool)
     for px in rgba.chunks_exact_mut(4) {
         px.copy_from_slice(&[255, 196, 0, 255]);
     }
-    let rgbad = RgbadFrame {
-        width: w,
-        height: h,
-        rgba,
-        depth_m: vec![3.2; n],
-        jfa_extrapolated: vec![false; n],
-    };
-
-    let (dimmer_norm, key_rgb) = if simulate_l2_blackout {
-        (0.0f32, [0.0f32, 0.0, 0.0])
-    } else {
-        (1.0f32, [1.0f32, 1.0, 1.0])
-    };
-    let mut nonzero_rgb_pixels = 0usize;
-    let kr = dimmer_norm * key_rgb[0];
-    let kg = dimmer_norm * key_rgb[1];
-    let kb = dimmer_norm * key_rgb[2];
-    for px in rgbad.rgba.chunks_exact(4) {
-        let a = px[3] as f32 / 255.0;
-        let r = (px[0] as f32 * kr * a).round() as u8;
-        let g = (px[1] as f32 * kg * a).round() as u8;
-        let b = (px[2] as f32 * kb * a).round() as u8;
-        if r != 0 || g != 0 || b != 0 {
-            nonzero_rgb_pixels += 1;
+    let z_proxy = vec![3.2f32; n];
+    let ipcb = if simulate_l2_blackout {
+        IpcbStageLighting6 {
+            layers: [[0.0, 0.0, 0.0]; 6],
         }
-    }
+    } else {
+        IpcbStageLighting6::unit()
+    };
+    let blackout = L2BlackoutFlag::new(simulate_l2_blackout);
+    let finalized = finalize_post_vae_stage_frame(
+        &rgba,
+        &z_proxy,
+        w,
+        h,
+        8,
+        32,
+        None,
+        &ipcb,
+        &blackout,
+    )
+    .expect("K12 blackout audit must succeed");
+    let nonzero_rgb_pixels = finalized.nonzero_residual_pixels;
 
     let pass = !simulate_l2_blackout || nonzero_rgb_pixels == 0;
     json!({
@@ -906,6 +932,7 @@ pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool)
         "slice_idx": slice_idx,
         "simulate_l2_blackout": simulate_l2_blackout,
         "nonzero_rgb_pixels": nonzero_rgb_pixels,
+        "k12_blackout_applied": finalized.blackout_applied,
         "ipcb_multiply_active": true,
         "u64_pyro_isolated": true,
         "verdict": if pass { "PASS" } else { "FAIL" },
@@ -1001,6 +1028,9 @@ mod tests {
         assert_eq!(rx_clean["license_clean"], true);
         assert_eq!(rx_clean["sub_resident_mb"], 0);
         assert_eq!(rx_clean["yunet_model"], "face_detection_yunet_2026may.onnx");
+        assert_eq!(rx_clean["pyramid_quant_plan"]["recipe_key"], "wan21_vace_1_3b_pyramid_v1");
+        assert_eq!(rx_clean["pyramid_quant_plan"]["padding_waste_bytes"], 0);
+        assert_eq!(rx_clean["pyramid_quant_plan"]["total_params"], 2_153_972_032u64);
 
         // CausVid (CC-BY-NC-4.0), LTX ($10M ARR), AnimateDiff-Lightning, Sana-Video, lightvaew2_1.pth blocked
         let rx_dirty = audit_sidecar_checkpoints_with_profile(

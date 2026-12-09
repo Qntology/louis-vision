@@ -48,11 +48,21 @@ from distill_qwen35_kopsd_local import (
 from merge_vha_knots_kmix import (
     KmixTensorItem,
     build_default_wan_vace_45block_kmix_plan,
+    build_wan21_vace_4tier_pyramid_plan,
     compute_student_imatrix,
+    extract_lora_and_diffs,
     knots_ties_merge,
     olora_orthogonal_loss,
     quantize_fp8_e4m3_streaming,
     solve_kmix_kquant_dp,
+    streaming_merge_safetensors,
+)
+from multianimate_layer_rope import (
+    WAN_TAP_Q8_BYTES,
+    DualMode3dRopeScheduler,
+    Gdg2Wan1536SlabCodec,
+    LayerAnimateTrajectoryMap,
+    MultiAnimateIdentifierBank,
 )
 from mi300x_vace_ptd_distill import (
     DiffusionBlocksLaptopRefiner,
@@ -351,6 +361,71 @@ class RocmSynthDistillSuite(unittest.TestCase):
             gguf = Path(td) / "ok.gguf"
             gguf.write_bytes(b"GGUF" + struct.pack("<I", 3) + b"\x00" * 64)
             self.assertEqual(verify_magic_file(gguf, "gguf")["gguf_version"], 3)
+
+    def test_10_pyramid_plan_diffs_multianimate_layer_rope_and_gdg2(self) -> None:
+        from safetensors.torch import safe_open, save_file
+
+        plan = build_wan21_vace_4tier_pyramid_plan()
+        self.assertEqual(plan["recipe_key"], "wan21_vace_1_3b_pyramid_v1")
+        self.assertEqual(plan["total_params"], 2_153_972_032)
+        self.assertEqual(plan["padding_waste_bytes"], 0)
+        self.assertAlmostEqual(float(plan["size_gib"]), 1.8079, places=3)
+        self.assertAlmostEqual(float(plan["avg_bpw"]), 7.210, places=2)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_p = td_p / "base.safetensors"
+            lora_p = td_p / "lora.safetensors"
+            merged_p = td_p / "merged.safetensors"
+            save_file(
+                {
+                    "blocks.0.self_attn.q.weight": torch.zeros(16, 16, dtype=torch.bfloat16),
+                    "blocks.0.self_attn.q.bias": torch.ones(16, dtype=torch.float32),
+                    "blocks.0.modulation": torch.ones(1, 6, 16, dtype=torch.float32),
+                },
+                str(base_p),
+            )
+            save_file(
+                {
+                    "diffusion_model.blocks.0.self_attn.q.lora_down.weight": torch.ones(2, 16, dtype=torch.bfloat16) * 0.5,
+                    "diffusion_model.blocks.0.self_attn.q.lora_up.weight": torch.ones(16, 2, dtype=torch.bfloat16) * 0.5,
+                    "diffusion_model.blocks.0.self_attn.q.alpha": torch.tensor(2.0, dtype=torch.float32),
+                    "diffusion_model.blocks.0.self_attn.q.diff_b": torch.full((16,), 0.25, dtype=torch.float32),
+                    "diffusion_model.blocks.0.modulation.diff": torch.full((1, 6, 16), 0.5, dtype=torch.float32),
+                },
+                str(lora_p),
+            )
+            pairs, diffs, diff_bs = extract_lora_and_diffs(lora_p)
+            self.assertIn("blocks.0.self_attn.q", pairs)
+            self.assertIn("blocks.0.modulation", diffs)
+            self.assertIn("blocks.0.self_attn.q", diff_bs)
+            streaming_merge_safetensors(base_p, [lora_p], merged_p, density=1.0)
+            with safe_open(str(merged_p), framework="pt", device="cpu") as f:
+                self.assertTrue(torch.allclose(f.get_tensor("blocks.0.self_attn.q.weight").float(), torch.full((16, 16), 0.5), atol=1e-2))
+                self.assertTrue(torch.allclose(f.get_tensor("blocks.0.self_attn.q.bias"), torch.full((16,), 1.25), atol=1e-5))
+                self.assertTrue(torch.allclose(f.get_tensor("blocks.0.modulation"), torch.full((1, 6, 16), 1.5), atol=1e-5))
+
+        bank = MultiAnimateIdentifierBank(num_chars=4, embed_dim=64)
+        slots, islands = bank.assign_slots(12, 4, (4, 4))
+        self.assertEqual(islands, [4, 4])
+        self.assertTrue(torch.all(bank(slots)[:4] == 0.0))
+        self.assertGreater(float(bank.orthogonal_separation_loss().item()), 0.0)
+
+        la = LayerAnimateTrajectoryMap(num_layers=4, coord_dim=4, hidden_dim=64)
+        self.assertEqual(la(torch.randn(2, 4, 8, 4)).shape, (2, 8, 64))
+
+        sched = DualMode3dRopeScheduler()
+        c_s, s_s = sched.build_cos_sin(2, 3, 4, mode="extrapolation_short")
+        c_l, _ = sched.build_cos_sin(2, 3, 4, mode="ya_rn_long")
+        self.assertEqual(c_s.shape, (24, 64))
+        self.assertFalse(torch.allclose(c_s, c_l))
+
+        v = np.cos(np.arange(1536, dtype=np.float32) * 0.05) * 0.4
+        rms, q8 = Gdg2Wan1536SlabCodec.encode_vector(v)
+        self.assertEqual(len(q8), WAN_TAP_Q8_BYTES)
+        dec = Gdg2Wan1536SlabCodec.decode_vector(rms, q8)
+        cos = float(np.dot(v, dec) / (np.linalg.norm(v) * np.linalg.norm(dec)))
+        self.assertGreater(cos, 0.999)
 
 
 if __name__ == "__main__":

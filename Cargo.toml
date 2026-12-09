@@ -74,16 +74,16 @@ webp        = "0.3"
 tokenizers  = { version = "0.22", default-features = false, features = ["onig"] }
 candle-core         = "0.11.0"
 candle-nn           = "0.11.0"
-candle-rocm         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-rocm         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
 chrono              = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 rand                = "0.8"
 x25519-dalek        = { version = "2", features = ["static_secrets"] }
 chacha20poly1305    = "0.11"
 
 [patch.crates-io]
-candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
-candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
-candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
+candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
+candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
 
 [profile.dev]
 opt-level = 0

@@ -33,6 +33,7 @@ pub use pyramid::{foreground_depth_no_ground, snap_points_1hop_halo};
 pub use stereo::{sgbm, stereo_depth_rgb_direct, stereo_grid, stereo_sigma_z, SgbmCfg, SgbmDepth, StereoOut, StereoRig, StereoStats, StereoTaskStage};
 pub use track::{MaskTracker, PointPrompt, RegionCfg, RegionTracker, StereoSpatialPipeline, StereoSpatialTier, TrackedMask};
 pub use zkey::{
-    bake_rgbad_with_jfa, DecomposedZBg, PerformerTrack3D, RgbadFrame, SandboxBackground,
-    SandboxKeyOut, SandboxZKeyTracker, ZKeyCfg, ZKeyLayer3,
+    bake_rgbad_with_jfa, finalize_post_vae_stage_frame, DecomposedZBg, FinalizedStageFrame,
+    HaringSnapPalette, IpcbStageLighting6, L2BlackoutFlag, PerformerTrack3D, RgbadFrame,
+    SandboxBackground, SandboxKeyOut, SandboxZKeyTracker, ZKeyCfg, ZKeyLayer3,
 };
