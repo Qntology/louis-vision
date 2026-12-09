@@ -269,6 +269,243 @@ impl FlashMask4Vec {
             ute: clip_shift_max_localize(&self.ute, chunk_offsets, chunk_size),
         }
     }
+
+    /// Precomputes column-tile 8-integer `[min, max]` metadata for `fa_tile_flashmask_impl` (`K4`).
+    pub fn build_tile_bounds(&self, block_k: usize) -> Vec<FlashMaskTileBounds> {
+        let bk = block_k.max(1);
+        let mut out = Vec::with_capacity(self.seq_k.div_ceil(bk));
+        for k0 in (0..self.seq_k).step_by(bk) {
+            let k1 = (k0 + bk).min(self.seq_k);
+            let mut tb = FlashMaskTileBounds::empty();
+            for k in k0..k1 {
+                tb.lts_min = tb.lts_min.min(self.lts[k]);
+                tb.lts_max = tb.lts_max.max(self.lts[k]);
+                tb.lte_min = tb.lte_min.min(self.lte[k]);
+                tb.lte_max = tb.lte_max.max(self.lte[k]);
+                tb.uts_min = tb.uts_min.min(self.uts[k]);
+                tb.uts_max = tb.uts_max.max(self.uts[k]);
+                tb.ute_min = tb.ute_min.min(self.ute[k]);
+                tb.ute_max = tb.ute_max.max(self.ute[k]);
+            }
+            out.push(tb);
+        }
+        out
+    }
+
+    /// Builds a Multi-Character Island 4-vector mask:
+    /// - Global prompt/background tokens `[0, global_prefix_len)` attend to everything and are visible to all islands.
+    /// - Each character island `i` of length `island_lens[i]` attends bi-directionally within its own
+    ///   island and to `[0, global_prefix_len)`, while mutally masking cross-character attention.
+    pub fn build_character_islands(global_prefix_len: usize, island_lens: &[usize]) -> Self {
+        let total = global_prefix_len + island_lens.iter().sum::<usize>();
+        let g = global_prefix_len as i32;
+        let n_i32 = total as i32;
+        let mut lts = vec![n_i32; total];
+        let mut lte = vec![n_i32; total];
+        let mut uts = vec![g; total];
+        let mut ute = vec![g; total];
+
+        let mut off = global_prefix_len;
+        for &ilen in island_lens {
+            let end = off + ilen;
+            for k in off..end {
+                uts[k] = g;
+                ute[k] = off as i32;
+                lts[k] = end as i32;
+                lte[k] = n_i32;
+            }
+            off = end;
+        }
+        Self {
+            seq_q: total,
+            seq_k: total,
+            lts,
+            lte,
+            uts,
+            ute,
+        }
+    }
+}
+
+/// 8-integer per-KV-tile min/max metadata matching `fa_tile_flashmask_impl` (`K4`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlashMaskTileBounds {
+    pub lts_min: i32,
+    pub lts_max: i32,
+    pub lte_min: i32,
+    pub lte_max: i32,
+    pub uts_min: i32,
+    pub uts_max: i32,
+    pub ute_min: i32,
+    pub ute_max: i32,
+}
+
+impl FlashMaskTileBounds {
+    pub const fn empty() -> Self {
+        Self {
+            lts_min: i32::MAX,
+            lts_max: i32::MIN,
+            lte_min: i32::MAX,
+            lte_max: i32::MIN,
+            uts_min: i32::MAX,
+            uts_max: i32::MIN,
+            ute_min: i32::MAX,
+            ute_max: i32::MIN,
+        }
+    }
+
+    pub const fn as_i32_array(self) -> [i32; 8] {
+        [
+            self.lts_min,
+            self.lts_max,
+            self.lte_min,
+            self.lte_max,
+            self.uts_min,
+            self.uts_max,
+            self.ute_min,
+            self.ute_max,
+        ]
+    }
+
+    /// Sound 3-state tile classification for query range `[q_start, q_end)`.
+    #[inline]
+    pub fn classify_q_tile(&self, q_start: usize, q_end: usize) -> TileClass {
+        let qs = q_start as i32;
+        let qe = q_end as i32;
+        if qs >= qe {
+            return TileClass::Skip;
+        }
+        let l_cover = self.lts_max <= qs && qe <= self.lte_min;
+        let u_cover = self.uts_max <= qs && qe <= self.ute_min;
+        if l_cover || u_cover {
+            return TileClass::Skip;
+        }
+        let l_disj = self.lte_max <= qs || self.lts_min >= qe;
+        let u_disj = self.ute_max <= qs || self.uts_min >= qe;
+        if l_disj && u_disj {
+            TileClass::Unmasked
+        } else {
+            TileClass::Partial
+        }
+    }
+}
+
+/// HCC-IPO (`Heuristic Compute-Balanced Context Parallelism`) host partitioner:
+/// Greedy Longest Processing Time (LPT) + P2 pairwise 1-for-1 swap + P3 2-for-1 merge refinement
+/// over block compute costs, returning `(rank_to_block_indices, rank_loads)`.
+pub fn hcc_ipo_lpt_partition(
+    tile_costs: &[f64],
+    num_ranks: usize,
+) -> (Vec<Vec<usize>>, Vec<f64>) {
+    let nr = num_ranks.max(1);
+    let mut assign = vec![Vec::new(); nr];
+    let mut loads = vec![0.0f64; nr];
+    if tile_costs.is_empty() {
+        return (assign, loads);
+    }
+
+    let mut order: Vec<(usize, f64)> = tile_costs.iter().copied().enumerate().collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+
+    // 1. Greedy LPT
+    for (blk, cost) in order {
+        let mut best_r = 0usize;
+        for r in 1..nr {
+            if loads[r] < loads[best_r] {
+                best_r = r;
+            }
+        }
+        assign[best_r].push(blk);
+        loads[best_r] += cost.max(0.0);
+    }
+
+    if nr > 1 {
+        // 2. P2 Pairwise swap + P3 2-for-1 refinement between heaviest and lightest ranks
+        for _ in 0..32 {
+            let (r_max, _) = loads
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            let (r_min, _) = loads
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            if r_max == r_min || (loads[r_max] - loads[r_min]) <= 1e-9 {
+                break;
+            }
+            let diff = loads[r_max] - loads[r_min];
+            let mut improved = false;
+
+            // P2: 1-for-1 swap
+            let mut best_gain = 0.0f64;
+            let mut best_pair = (0usize, 0usize);
+            for (ii, &bi) in assign[r_max].iter().enumerate() {
+                for (jj, &bj) in assign[r_min].iter().enumerate() {
+                    let delta = tile_costs[bi] - tile_costs[bj];
+                    if delta > 0.0 && delta < diff {
+                        let new_diff = (diff - 2.0 * delta).abs();
+                        let gain = diff - new_diff;
+                        if gain > best_gain {
+                            best_gain = gain;
+                            best_pair = (ii, jj);
+                        }
+                    }
+                }
+            }
+            if best_gain > 1e-9 {
+                let bi = assign[r_max][best_pair.0];
+                let bj = assign[r_min][best_pair.1];
+                assign[r_max][best_pair.0] = bj;
+                assign[r_min][best_pair.1] = bi;
+                let delta = tile_costs[bi] - tile_costs[bj];
+                loads[r_max] -= delta;
+                loads[r_min] += delta;
+                improved = true;
+            }
+
+            // P3: Move single heavy block or 2-for-1 exchange if still unbalanced
+            if !improved && assign[r_max].len() >= 2 && !assign[r_min].is_empty() {
+                let cur_diff = loads[r_max] - loads[r_min];
+                let mut best_p3: Option<(usize, usize, usize, f64)> = None;
+                for i1 in 0..assign[r_max].len() {
+                    for i2 in (i1 + 1)..assign[r_max].len() {
+                        let c12 = tile_costs[assign[r_max][i1]] + tile_costs[assign[r_max][i2]];
+                        for (jj, &bj) in assign[r_min].iter().enumerate() {
+                            let delta = c12 - tile_costs[bj];
+                            let nd = (cur_diff - 2.0 * delta).abs();
+                            if nd + 1e-9 < cur_diff {
+                                let gain = cur_diff - nd;
+                                if best_p3.map_or(true, |b| gain > b.3) {
+                                    best_p3 = Some((i1, i2, jj, gain));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((i1, i2, jj, _)) = best_p3 {
+                    let b2 = assign[r_max].remove(i2);
+                    let b1 = assign[r_max].remove(i1);
+                    let bj = assign[r_min].swap_remove(jj);
+                    assign[r_max].push(bj);
+                    assign[r_min].push(b1);
+                    assign[r_min].push(b2);
+                    let delta = tile_costs[b1] + tile_costs[b2] - tile_costs[bj];
+                    loads[r_max] -= delta;
+                    loads[r_min] += delta;
+                    improved = true;
+                }
+            }
+
+            if !improved {
+                break;
+            }
+        }
+    }
+
+    (assign, loads)
 }
 
 /// FlashMask-3 Theorem 1 zero-communication sequence-axis localization:
@@ -425,5 +662,56 @@ mod tests {
             }
             q += bq;
         }
+    }
+
+    #[test]
+    fn tile_bounds_and_character_islands_and_hcc_ipo_contracts_hold() {
+        let g = 128usize;
+        let isl = FlashMask4Vec::build_character_islands(g, &[64, 64, 64]);
+        // Global sees all, island 0 [128..192) sees global and itself, NOT island 1 [192..256)
+        assert!(!isl.is_masked(130, 10));
+        assert!(!isl.is_masked(130, 180));
+        assert!(isl.is_masked(130, 200));
+        assert!(isl.is_masked(200, 130));
+        assert!(!isl.is_masked(200, 240));
+
+        let bk = 32usize;
+        let bq = 16usize;
+        let bounds = isl.build_tile_bounds(bk);
+        for (kt_idx, tb) in bounds.iter().enumerate() {
+            let ks = kt_idx * bk;
+            let ke = (ks + bk).min(isl.seq_k);
+            for qs in (0..isl.seq_q).step_by(bq) {
+                let qe = (qs + bq).min(isl.seq_q);
+                let cls = tb.classify_q_tile(qs, qe);
+                let mut any_u = false;
+                let mut any_m = false;
+                for q in qs..qe {
+                    for k in ks..ke {
+                        if isl.is_masked(q, k) {
+                            any_m = true;
+                        } else {
+                            any_u = true;
+                        }
+                    }
+                }
+                match cls {
+                    TileClass::Skip => assert!(!any_u),
+                    TileClass::Unmasked => assert!(!any_m),
+                    TileClass::Partial => {}
+                }
+            }
+        }
+
+        // HCC-IPO LPT + P2/P3 over non-uniform block workloads across 4 ranks (16 discrete tiles, sum = 76.0)
+        let costs = vec![
+            10.0, 9.0, 8.5, 7.5, 6.5, 6.0, 5.5, 4.5, 4.0, 3.5, 3.0, 2.5, 2.0, 1.5, 1.0, 1.0,
+        ];
+        let (assign, loads) = hcc_ipo_lpt_partition(&costs, 4);
+        assert_eq!(assign.iter().map(|v| v.len()).sum::<usize>(), costs.len());
+        let avg = loads.iter().sum::<f64>() / 4.0;
+        let max_load = loads.iter().copied().fold(0.0f64, f64::max);
+        let imb = (max_load - avg) / avg;
+        assert!(imb < 0.02, "expected <2% HCC-IPO imbalance, got {:.2}% ({loads:?})", imb * 100.0);
     }
 }

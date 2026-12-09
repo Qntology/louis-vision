@@ -63,7 +63,7 @@ rayon       = "1"
 webp        = "0.3"
 candle-core = "0.11.0"
 candle-nn   = "0.11.0"
-candle-rocm = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-rocm = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
 
 [package]
 name = "vision-sandbox"
@@ -110,9 +110,9 @@ image       = { workspace = true }
 tokio       = { workspace = true }
 
 [patch.crates-io]
-candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
-candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
-candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "15275278fb45b73f38e32f9ea6c300cc45d64295" }
+candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
+candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
+candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
 
 [profile.dev]
 opt-level = 0

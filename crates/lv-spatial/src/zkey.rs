@@ -195,7 +195,51 @@ impl RgbadFrame {
     }
 }
 
-/// Offline alpha-gated 2D Jump Flooding Algorithm (JFA) depth extrapolator:
+#[inline]
+fn run_jfa_pass(w: usize, h: usize, best_seed: &[usize], next_seed: &mut [usize], step: usize) {
+    let s = step as isize;
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let mut cur_s = best_seed[i];
+            let mut cur_d2 = if cur_s == usize::MAX {
+                i64::MAX
+            } else {
+                let sx = (cur_s % w) as isize;
+                let sy = (cur_s / w) as isize;
+                (x as isize - sx).pow(2) as i64 + (y as isize - sy).pow(2) as i64
+            };
+
+            for dy in [-s, 0, s] {
+                let ny = y as isize + dy;
+                if ny < 0 || ny >= h as isize {
+                    continue;
+                }
+                for dx in [-s, 0, s] {
+                    let nx = x as isize + dx;
+                    if nx < 0 || nx >= w as isize {
+                        continue;
+                    }
+                    let cand = best_seed[ny as usize * w + nx as usize];
+                    if cand == usize::MAX {
+                        continue;
+                    }
+                    let sx = (cand % w) as isize;
+                    let sy = (cand / w) as isize;
+                    let d2 = (x as isize - sx).pow(2) as i64 + (y as isize - sy).pow(2) as i64;
+                    if d2 < cur_d2 {
+                        cur_d2 = d2;
+                        cur_s = cand;
+                    }
+                }
+            }
+            next_seed[i] = cur_s;
+        }
+    }
+}
+
+/// Offline alpha-gated 1+JFA (initial step=1 pre-pass + power-of-two jump passes down to 1)
+/// depth extrapolator (`K12`):
 /// - Eliminates phantom proxy occlusion (`alpha <= alpha_thresh` -> `+inf`).
 /// - Extrapolates nearest valid proxy bone surface + local clamped slope into orphaned opaque
 ///   pixels (`alpha > alpha_thresh` & `!z_char_proxy.is_finite()`).
@@ -250,49 +294,13 @@ pub fn bake_rgbad_with_jfa(
         }
     }
 
-    // 2. 2D Jump Flooding passes across power-of-two step sizes down to 1
+    // 2. 1+JFA: initial step=1 Voronoi pass before power-of-two jump passes down to 1
     let mut step = max_radius_px.clamp(1, 256).next_power_of_two() / 2;
     let mut next_seed = best_seed.clone();
+    run_jfa_pass(w, h, &best_seed, &mut next_seed, 1);
+    best_seed.copy_from_slice(&next_seed);
     while step >= 1 {
-        let s = step as isize;
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let mut cur_s = best_seed[i];
-                let mut cur_d2 = if cur_s == usize::MAX {
-                    i64::MAX
-                } else {
-                    let sx = (cur_s % w) as isize;
-                    let sy = (cur_s / w) as isize;
-                    (x as isize - sx).pow(2) as i64 + (y as isize - sy).pow(2) as i64
-                };
-
-                for dy in [-s, 0, s] {
-                    let ny = y as isize + dy;
-                    if ny < 0 || ny >= h as isize {
-                        continue;
-                    }
-                    for dx in [-s, 0, s] {
-                        let nx = x as isize + dx;
-                        if nx < 0 || nx >= w as isize {
-                            continue;
-                        }
-                        let cand = best_seed[ny as usize * w + nx as usize];
-                        if cand == usize::MAX {
-                            continue;
-                        }
-                        let sx = (cand % w) as isize;
-                        let sy = (cand / w) as isize;
-                        let d2 = (x as isize - sx).pow(2) as i64 + (y as isize - sy).pow(2) as i64;
-                        if d2 < cur_d2 {
-                            cur_d2 = d2;
-                            cur_s = cand;
-                        }
-                    }
-                }
-                next_seed[i] = cur_s;
-            }
-        }
+        run_jfa_pass(w, h, &best_seed, &mut next_seed, step as usize);
         best_seed.copy_from_slice(&next_seed);
         if step == 1 {
             break;
@@ -1054,6 +1062,221 @@ fn hungarian_assign(
     matches
 }
 
+/// 6-layer DMX IPCB stage lighting RGB multiplier merged via strict IEEE-754 F32 multiply
+/// (`0.0f32` in any layer guarantees exact `0.0f32` output, never leaking residual glow).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IpcbStageLighting6 {
+    pub layers: [[f32; 3]; 6],
+}
+
+impl Default for IpcbStageLighting6 {
+    fn default() -> Self {
+        Self::unit()
+    }
+}
+
+impl IpcbStageLighting6 {
+    pub const fn unit() -> Self {
+        Self { layers: [[1.0; 3]; 6] }
+    }
+
+    pub fn combined_rgb_f32(&self) -> [f32; 3] {
+        let mut out = [1.0f32; 3];
+        for ch in 0..3 {
+            let mut acc = 1.0f32;
+            for layer in &self.layers {
+                let raw = layer[ch];
+                let clean = if raw.is_finite() && raw >= 0.0 { raw } else { 0.0 };
+                if acc == 0.0 || clean == 0.0 {
+                    acc = 0.0;
+                } else {
+                    acc *= clean;
+                }
+            }
+            out[ch] = acc;
+        }
+        out
+    }
+}
+
+/// Haring flat-color palette + `#000000` outline threshold for `>= 99.5%` interior purity and `0 px` outline gap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaringSnapPalette {
+    pub flat_colors: Vec<[u8; 3]>,
+    pub outline_luma_thresh: u8,
+}
+
+impl Default for HaringSnapPalette {
+    fn default() -> Self {
+        Self {
+            flat_colors: vec![
+                [255, 214, 0],   // Haring yellow
+                [255, 72, 128],  // Neon pink
+                [0, 178, 255],   // Electric cyan
+                [255, 108, 0],   // Vibrant orange
+                [245, 245, 245], // Chalk white
+            ],
+            outline_luma_thresh: 28,
+        }
+    }
+}
+
+/// Shared atomic emergency `L2Blackout` flag checked at K12 entry and immediately prior to final store.
+#[derive(Debug, Default)]
+pub struct L2BlackoutFlag(std::sync::atomic::AtomicBool);
+
+impl L2BlackoutFlag {
+    pub fn new(active: bool) -> Self {
+        Self(std::sync::atomic::AtomicBool::new(active))
+    }
+
+    pub fn set(&self, active: bool) {
+        self.0.store(active, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Finalized post-VAE K12 stage frame + integrity telemetry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FinalizedStageFrame {
+    pub rgbad: RgbadFrame,
+    pub interior_purity: f32,
+    pub outline_leakage_px: usize,
+    pub dmx_combined_rgb: [f32; 3],
+    pub blackout_applied: bool,
+    pub nonzero_residual_pixels: usize,
+}
+
+fn wipe_to_blackout(width: u32, height: u32, dmx_combined_rgb: [f32; 3]) -> FinalizedStageFrame {
+    let n = (width as usize) * (height as usize);
+    FinalizedStageFrame {
+        rgbad: RgbadFrame {
+            width,
+            height,
+            rgba: vec![0u8; n * 4],
+            depth_m: vec![f32::INFINITY; n],
+            jfa_extrapolated: vec![false; n],
+        },
+        interior_purity: 1.0,
+        outline_leakage_px: 0,
+        dmx_combined_rgb,
+        blackout_applied: true,
+        nonzero_residual_pixels: 0,
+    }
+}
+
+/// Executes K12 post-VAE stage contracts:
+/// 1) entry `L2Blackout` atomic guard -> 2) 1+JFA RGBAD bake -> 3) Haring flat-color snap ->
+/// 4) 6-layer DMX IPCB strict F32 multiply -> 5) pre-store `L2Blackout` wipe (`0` residual pixels).
+pub fn finalize_post_vae_stage_frame(
+    rgba: &[u8],
+    z_char_proxy: &[f32],
+    width: u32,
+    height: u32,
+    alpha_thresh: u8,
+    max_radius_px: u32,
+    palette: Option<&HaringSnapPalette>,
+    ipcb: &IpcbStageLighting6,
+    blackout: &L2BlackoutFlag,
+) -> Result<FinalizedStageFrame> {
+    let n = (width as usize) * (height as usize);
+    if width == 0 || height == 0 || rgba.len() != n * 4 || z_char_proxy.len() != n {
+        bail!("invalid buffer dimensions for finalize_post_vae_stage_frame");
+    }
+    let dmx = ipcb.combined_rgb_f32();
+    if blackout.is_active() {
+        return Ok(wipe_to_blackout(width, height, dmx));
+    }
+
+    let mut rgbad = bake_rgbad_with_jfa(rgba, z_char_proxy, width, height, alpha_thresh, max_radius_px)?;
+
+    let mut interior_total = 0usize;
+    let mut interior_pure = 0usize;
+    let mut outline_leakage_px = 0usize;
+
+    if let Some(pal) = palette {
+        for px in rgbad.rgba.chunks_exact_mut(4) {
+            if px[3] <= alpha_thresh {
+                continue;
+            }
+            let max_ch = px[0].max(px[1]).max(px[2]);
+            if max_ch <= pal.outline_luma_thresh {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+                px[3] = 255;
+            } else if !pal.flat_colors.is_empty() {
+                interior_total += 1;
+                let mut best = pal.flat_colors[0];
+                let mut best_d2 = u32::MAX;
+                for &c in &pal.flat_colors {
+                    let dr = px[0] as i32 - c[0] as i32;
+                    let dg = px[1] as i32 - c[1] as i32;
+                    let db = px[2] as i32 - c[2] as i32;
+                    let d2 = (dr * dr + dg * dg + db * db) as u32;
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best = c;
+                    }
+                }
+                px[0] = best[0];
+                px[1] = best[1];
+                px[2] = best[2];
+                if best == [0, 0, 0] {
+                    outline_leakage_px += 1;
+                } else {
+                    interior_pure += 1;
+                }
+            }
+        }
+    }
+
+    let interior_purity = if interior_total == 0 {
+        1.0
+    } else {
+        (interior_pure as f32) / (interior_total as f32)
+    };
+
+    // Strict IEEE-754 F32 DMX IPCB multiply (`0.0f32` factor zeros the channel identically).
+    for px in rgbad.rgba.chunks_exact_mut(4) {
+        if px[3] <= alpha_thresh {
+            continue;
+        }
+        for ch in 0..3 {
+            let mult = dmx[ch];
+            if mult == 0.0 || !mult.is_finite() {
+                px[ch] = 0;
+            } else {
+                let scaled = (px[ch] as f32) * mult;
+                px[ch] = scaled.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    // Immediate pre-store L2Blackout re-check.
+    if blackout.is_active() {
+        return Ok(wipe_to_blackout(width, height, dmx));
+    }
+
+    let nonzero_residual_pixels = rgbad
+        .rgba
+        .chunks_exact(4)
+        .filter(|px| px[0] != 0 || px[1] != 0 || px[2] != 0 || px[3] != 0)
+        .count();
+
+    Ok(FinalizedStageFrame {
+        rgbad,
+        interior_purity,
+        outline_leakage_px,
+        dmx_combined_rgb: dmx,
+        blackout_applied: false,
+        nonzero_residual_pixels,
+    })
+}
+
 #[cfg(test)]
 mod jfa_rgbad_tests {
     use super::*;
@@ -1122,5 +1345,71 @@ mod jfa_rgbad_tests {
         assert_eq!(layers[(16 * w + 10) as usize], ZKeyLayer3::ForegroundLiveActor);
         assert_eq!(layers[(16 * w + 18) as usize], ZKeyLayer3::MidVirtualChar);
         assert_eq!(layers[(16 * w + 14) as usize], ZKeyLayer3::DepthConflict);
+    }
+
+    #[test]
+    fn k12_stage_frame_enforces_haring_purity_strict_ipcb_zero_and_atomic_blackout() {
+        let (w, h) = (16u32, 16u32);
+        let n = (w * h) as usize;
+        let mut rgba = vec![0u8; n * 4];
+        let mut z_proxy = vec![f32::INFINITY; n];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                let dx = x as f32 - 8.0;
+                let dy = y as f32 - 8.0;
+                let r = (dx * dx + dy * dy).sqrt();
+                if r <= 4.0 {
+                    // Slightly Q4_K-perturbed yellow interior
+                    rgba[i * 4] = 249;
+                    rgba[i * 4 + 1] = 209;
+                    rgba[i * 4 + 2] = 6;
+                    rgba[i * 4 + 3] = 255;
+                    z_proxy[i] = 2.5;
+                } else if r <= 5.5 {
+                    // Anti-aliased outline edge
+                    rgba[i * 4] = 14;
+                    rgba[i * 4 + 1] = 12;
+                    rgba[i * 4 + 2] = 10;
+                    rgba[i * 4 + 3] = 255;
+                }
+            }
+        }
+
+        let pal = HaringSnapPalette::default();
+        let blackout = L2BlackoutFlag::new(false);
+        let ipcb_zero = IpcbStageLighting6 {
+            layers: [
+                [1.0, 1.0, 1.0],
+                [0.8, 0.9, 1.0],
+                [0.0, 1.0, 1.0], // Red channel killed strictly to 0.0f32
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+            ],
+        };
+        let frame = finalize_post_vae_stage_frame(
+            &rgba, &z_proxy, w, h, 8, 16, Some(&pal), &ipcb_zero, &blackout,
+        )
+        .unwrap();
+        assert!(!frame.blackout_applied);
+        assert!(frame.interior_purity >= 0.995);
+        assert_eq!(frame.outline_leakage_px, 0);
+        assert_eq!(frame.dmx_combined_rgb[0], 0.0);
+        assert_eq!(frame.rgbad.orphaned_rgba_count(8), 0);
+        let center = (8 * w + 8) as usize;
+        assert_eq!(frame.rgbad.rgba[center * 4], 0, "strict F32 0.0 multiply must yield exact 0 R");
+        assert!(frame.rgbad.rgba[center * 4 + 1] > 0);
+
+        // Atomic L2Blackout wipe leaves 0 non-zero bytes/pixels and infinite depth.
+        blackout.set(true);
+        let wiped = finalize_post_vae_stage_frame(
+            &rgba, &z_proxy, w, h, 8, 16, Some(&pal), &IpcbStageLighting6::unit(), &blackout,
+        )
+        .unwrap();
+        assert!(wiped.blackout_applied);
+        assert_eq!(wiped.nonzero_residual_pixels, 0);
+        assert!(wiped.rgbad.rgba.iter().all(|&b| b == 0));
+        assert!(wiped.rgbad.depth_m.iter().all(|&d| d.is_infinite()));
     }
 }

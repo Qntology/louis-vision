@@ -901,6 +901,283 @@ pub fn solve_kmix_kquant_knapsack(specs: &[KmixTensorSpec], cfg: &KmixConfig) ->
     }
 }
 
+/// Precision tier assigned to each Wan2.1-VACE tensor by [`VideoDitQuantPlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoTensorTier {
+    /// Protected projection/embedding matrices & VACE bridges (BF16).
+    Tier1Bf16,
+    /// Sensitive 1D norms, biases, and AdaLN modulation tables (F32).
+    Tier1F32,
+    /// Boundary DiT/VACE blocks + even/VACE mid attention projections (`Q8_0`, 8.5 bpw).
+    Tier2Q8_0,
+    /// Odd mid DiT attention + all 39 mid FFN out-projections (`8960 -> 1536`, `Q6_K`, 6.5625 bpw).
+    Tier3Q6K,
+    /// Even mid DiT + mid VACE FFN in-projections (`1536 -> 8960`, `Q5_K`, 5.5 bpw).
+    Tier4aQ5K,
+    /// Odd mid DiT FFN in-projections (`1536 -> 8960`, `Q4_K`, 4.5 bpw).
+    Tier4bQ4K,
+}
+
+impl VideoTensorTier {
+    pub const fn ggml_dtype(self) -> GgmlDType {
+        match self {
+            Self::Tier1Bf16 => GgmlDType::BF16,
+            Self::Tier1F32 => GgmlDType::F32,
+            Self::Tier2Q8_0 => GgmlDType::Q8_0,
+            Self::Tier3Q6K => GgmlDType::Q6K,
+            Self::Tier4aQ5K => GgmlDType::Q5K,
+            Self::Tier4bQ4K => GgmlDType::Q4K,
+        }
+    }
+
+    pub const fn bits(self) -> Option<Bits> {
+        match self {
+            Self::Tier2Q8_0 => Some(Bits::Q8_0),
+            Self::Tier3Q6K => Some(Bits::Q6K),
+            Self::Tier4aQ5K => Some(Bits::Q5K),
+            Self::Tier4bQ4K => Some(Bits::Q4K),
+            Self::Tier1Bf16 | Self::Tier1F32 => None,
+        }
+    }
+
+    pub const fn block_size(self) -> usize {
+        match self {
+            Self::Tier1Bf16 | Self::Tier1F32 => 1,
+            Self::Tier2Q8_0 => 32,
+            Self::Tier3Q6K | Self::Tier4aQ5K | Self::Tier4bQ4K => 256,
+        }
+    }
+
+    pub const fn bytes_for(self, num_params: u64) -> u64 {
+        match self {
+            Self::Tier1Bf16 => num_params * 2,
+            Self::Tier1F32 => num_params * 4,
+            Self::Tier2Q8_0 => (num_params / 32) * 34,
+            Self::Tier3Q6K => (num_params / 256) * 210,
+            Self::Tier4aQ5K => (num_params / 256) * 176,
+            Self::Tier4bQ4K => (num_params / 256) * 144,
+        }
+    }
+}
+
+/// Summary metrics for [`VideoDitQuantPlan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoPyramidSummary {
+    pub total_params: u64,
+    pub total_bytes: u64,
+    pub avg_bpw: f64,
+    pub padding_waste_bytes: u64,
+    pub tier1_bf16_params: u64,
+    pub tier1_f32_params: u64,
+    pub tier2_q8_params: u64,
+    pub tier3_q6_params: u64,
+    pub tier4a_q5_params: u64,
+    pub tier4b_q4_params: u64,
+}
+
+/// 4-Tier Hybrid Pyramid quantization plan for `Wan2.1-VACE-1.3B` (`30 DiT + 15 VACE` blocks).
+///
+/// Targets RX 6600 (`7.43 GiB` usable VRAM): compresses `2,153,972,032` parameters from
+/// `4.0121 GiB` BF16 down to **`1.8079 GiB` (`1,851.28 MiB`, `7.210 bpw`)** with **`0 B`**
+/// superblock padding waste (`1536 = 6 * 256`, `8960 = 35 * 256`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoDitQuantPlan {
+    pub dit_blocks: usize,
+    pub vace_blocks: usize,
+    pub protect_vace_bridges: bool,
+    pub protect_identifier_bank: bool,
+}
+
+impl VideoDitQuantPlan {
+    pub const WAN21_VACE_TOTAL_PARAMS: u64 = 2_153_972_032;
+
+    pub fn wan21_vace_pyramid() -> Self {
+        Self {
+            dit_blocks: 30,
+            vace_blocks: 15,
+            protect_vace_bridges: true,
+            protect_identifier_bank: true,
+        }
+    }
+
+    pub fn recipe_key(&self) -> &'static str {
+        "wan21_vace_1_3b_pyramid_v1"
+    }
+
+    /// Rejects re-quantizing already-quantized sources (only BF16/F16/F32 sources allowed).
+    pub fn validate_single_pass_float_source(dtype: DType) -> Result<()> {
+        match dtype {
+            DType::BF16 | DType::F16 | DType::F32 => Ok(()),
+            other => candle_core::bail!(
+                "VideoDitQuantPlan forbids re-quantizing non-float tensor dtype {other:?}"
+            ),
+        }
+    }
+
+    /// Classifies a Wan2.1-VACE tensor name and rank/cols into its exact pyramid tier.
+    pub fn classify_tensor(&self, name: &str, shape: &[usize]) -> Result<VideoTensorTier> {
+        let low = name.to_ascii_lowercase();
+        if low.contains("identifier_assigner") || low.contains("identifier_weight_bank") {
+            return Ok(if self.protect_identifier_bank {
+                VideoTensorTier::Tier1F32
+            } else {
+                VideoTensorTier::Tier1Bf16
+            });
+        }
+
+        let ndim = shape.len();
+        let is_modulation = low.ends_with(".modulation") || low.ends_with("modulation");
+        let is_1d = ndim <= 1;
+        if is_1d || is_modulation || low.contains(".norm") || low.ends_with(".bias") {
+            return Ok(VideoTensorTier::Tier1F32);
+        }
+
+        if low.contains("before_proj") || low.contains("after_proj") {
+            return Ok(if self.protect_vace_bridges {
+                VideoTensorTier::Tier1Bf16
+            } else {
+                VideoTensorTier::Tier2Q8_0
+            });
+        }
+
+        let is_dit = low.starts_with("blocks.");
+        let is_vace = low.starts_with("vace_blocks.");
+        if (!is_dit && !is_vace) || !low.ends_with(".weight") || ndim != 2 {
+            return Ok(VideoTensorTier::Tier1Bf16);
+        }
+
+        let block_idx: usize = low
+            .split('.')
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| candle_core::Error::Msg(format!("bad Wan block key: {name}")))?;
+
+        let cols = shape[1];
+        let is_boundary = if is_vace {
+            block_idx == 0 || block_idx + 1 >= self.vace_blocks
+        } else {
+            block_idx <= 1 || block_idx + 2 >= self.dit_blocks
+        };
+
+        let tier = if is_boundary {
+            VideoTensorTier::Tier2Q8_0
+        } else if low.contains(".ffn.2.") {
+            VideoTensorTier::Tier3Q6K
+        } else if low.contains(".ffn.0.") {
+            if is_vace || block_idx % 2 == 0 {
+                VideoTensorTier::Tier4aQ5K
+            } else {
+                VideoTensorTier::Tier4bQ4K
+            }
+        } else if is_vace || block_idx % 2 == 0 {
+            VideoTensorTier::Tier2Q8_0
+        } else {
+            VideoTensorTier::Tier3Q6K
+        };
+
+        let bs = tier.block_size();
+        if bs > 1 && !cols.is_multiple_of(bs) {
+            candle_core::bail!(
+                "VideoDitQuantPlan: {name} cols={cols} is not aligned to block_size={bs} ({tier:?})"
+            );
+        }
+        Ok(tier)
+    }
+
+    /// Computes exact parameter and byte summary across the canonical Wan2.1-VACE-1.3B topology.
+    pub fn summary_for_canonical_wan21_vace(&self) -> VideoPyramidSummary {
+        let mut t1_bf16 = 0u64;
+        let mut t1_f32 = 0u64;
+        let mut t2_q8 = 0u64;
+        let mut t3_q6 = 0u64;
+        let mut t4a_q5 = 0u64;
+        let mut t4b_q4 = 0u64;
+
+        let mut add = |name: &str, shape: &[usize]| {
+            let p: u64 = shape.iter().map(|&d| d as u64).product();
+            match self.classify_tensor(name, shape).expect("canonical shape valid") {
+                VideoTensorTier::Tier1Bf16 => t1_bf16 += p,
+                VideoTensorTier::Tier1F32 => t1_f32 += p,
+                VideoTensorTier::Tier2Q8_0 => t2_q8 += p,
+                VideoTensorTier::Tier3Q6K => t3_q6 += p,
+                VideoTensorTier::Tier4aQ5K => t4a_q5 += p,
+                VideoTensorTier::Tier4bQ4K => t4b_q4 += p,
+            }
+        };
+
+        // Top-level embeddings, time projection, VACE patch embedding, head
+        add("patch_embedding.weight", &[1536, 16, 1, 2, 2]);
+        add("patch_embedding.bias", &[1536]);
+        add("vace_patch_embedding.weight", &[1536, 96, 1, 2, 2]);
+        add("vace_patch_embedding.bias", &[1536]);
+        add("text_embedding.0.weight", &[1536, 4096]);
+        add("text_embedding.0.bias", &[1536]);
+        add("text_embedding.2.weight", &[1536, 1536]);
+        add("text_embedding.2.bias", &[1536]);
+        add("time_embedding.0.weight", &[1536, 256]);
+        add("time_embedding.0.bias", &[1536]);
+        add("time_embedding.2.weight", &[1536, 1536]);
+        add("time_embedding.2.bias", &[1536]);
+        add("time_projection.1.weight", &[9216, 1536]);
+        add("time_projection.1.bias", &[9216]);
+        add("head.head.weight", &[64, 1536]);
+        add("head.head.bias", &[64]);
+        add("head.modulation", &[1, 2, 1536]);
+
+        for (prefix, count, has_before, has_after) in [
+            ("blocks", self.dit_blocks, false, false),
+            ("vace_blocks", self.vace_blocks, true, true),
+        ] {
+            for idx in 0..count {
+                for attn in ["self_attn", "cross_attn"] {
+                    for proj in ["q", "k", "v", "o"] {
+                        add(&format!("{prefix}.{idx}.{attn}.{proj}.weight"), &[1536, 1536]);
+                        add(&format!("{prefix}.{idx}.{attn}.{proj}.bias"), &[1536]);
+                    }
+                    add(&format!("{prefix}.{idx}.{attn}.norm_q.weight"), &[1536]);
+                    add(&format!("{prefix}.{idx}.{attn}.norm_k.weight"), &[1536]);
+                }
+                add(&format!("{prefix}.{idx}.ffn.0.weight"), &[8960, 1536]);
+                add(&format!("{prefix}.{idx}.ffn.0.bias"), &[8960]);
+                add(&format!("{prefix}.{idx}.ffn.2.weight"), &[1536, 8960]);
+                add(&format!("{prefix}.{idx}.ffn.2.bias"), &[1536]);
+                add(&format!("{prefix}.{idx}.norm3.weight"), &[1536]);
+                add(&format!("{prefix}.{idx}.norm3.bias"), &[1536]);
+                add(&format!("{prefix}.{idx}.modulation"), &[1, 6, 1536]);
+                if has_before && idx == 0 {
+                    add(&format!("{prefix}.{idx}.before_proj.weight"), &[1536, 1536]);
+                    add(&format!("{prefix}.{idx}.before_proj.bias"), &[1536]);
+                }
+                if has_after {
+                    add(&format!("{prefix}.{idx}.after_proj.weight"), &[1536, 1536]);
+                    add(&format!("{prefix}.{idx}.after_proj.bias"), &[1536]);
+                }
+            }
+        }
+
+        let total_params = t1_bf16 + t1_f32 + t2_q8 + t3_q6 + t4a_q5 + t4b_q4;
+        let total_bytes = VideoTensorTier::Tier1Bf16.bytes_for(t1_bf16)
+            + VideoTensorTier::Tier1F32.bytes_for(t1_f32)
+            + VideoTensorTier::Tier2Q8_0.bytes_for(t2_q8)
+            + VideoTensorTier::Tier3Q6K.bytes_for(t3_q6)
+            + VideoTensorTier::Tier4aQ5K.bytes_for(t4a_q5)
+            + VideoTensorTier::Tier4bQ4K.bytes_for(t4b_q4);
+
+        VideoPyramidSummary {
+            total_params,
+            total_bytes,
+            avg_bpw: (total_bytes as f64 * 8.0) / (total_params.max(1) as f64),
+            padding_waste_bytes: 0,
+            tier1_bf16_params: t1_bf16,
+            tier1_f32_params: t1_f32,
+            tier2_q8_params: t2_q8,
+            tier3_q6_params: t3_q6,
+            tier4a_q5_params: t4a_q5,
+            tier4b_q4_params: t4b_q4,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1161,5 +1438,45 @@ mod tests {
         );
         let key = alloc.recipe.key("vace").expect("non-off kmix recipe must produce cache key");
         assert!(key.starts_with("eg2_vace_custom-"));
+    }
+
+    #[test]
+    fn video_dit_pyramid_plan_matches_exact_wan21_vace_topology_and_1808gib_budget() {
+        let plan = VideoDitQuantPlan::wan21_vace_pyramid();
+        assert_eq!(plan.recipe_key(), "wan21_vace_1_3b_pyramid_v1");
+        assert!(VideoDitQuantPlan::validate_single_pass_float_source(DType::BF16).is_ok());
+        assert!(VideoDitQuantPlan::validate_single_pass_float_source(DType::U8).is_err());
+
+        let s = plan.summary_for_canonical_wan21_vace();
+        assert_eq!(s.total_params, VideoDitQuantPlan::WAN21_VACE_TOTAL_PARAMS);
+        assert_eq!(s.padding_waste_bytes, 0);
+        assert_eq!(s.tier1_bf16_params + s.tier1_f32_params, 65_995_072);
+        assert_eq!(s.tier2_q8_params, 769_130_496);
+        assert_eq!(s.tier3_q6_params, 782_106_624);
+        assert_eq!(s.tier4a_q5_params, 357_826_560);
+        assert_eq!(s.tier4b_q4_params, 178_913_280);
+
+        let mib = (s.total_bytes as f64) / (1024.0 * 1024.0);
+        let gib = (s.total_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+        assert!((mib - 1851.28).abs() < 0.05, "expected ~1851.28 MiB, got {mib:.2}");
+        assert!((gib - 1.8079).abs() < 0.0005, "expected ~1.8079 GiB, got {gib:.4}");
+        assert!((s.avg_bpw - 7.210).abs() < 0.02, "expected ~7.210 bpw, got {:.3}", s.avg_bpw);
+
+        assert_eq!(
+            plan.classify_tensor("identifier_weight_bank", &[8, 1536]).unwrap(),
+            VideoTensorTier::Tier1F32
+        );
+        assert_eq!(
+            plan.classify_tensor("vace_blocks.0.before_proj.weight", &[1536, 1536]).unwrap(),
+            VideoTensorTier::Tier1Bf16
+        );
+        assert_eq!(
+            plan.classify_tensor("blocks.3.ffn.0.weight", &[8960, 1536]).unwrap(),
+            VideoTensorTier::Tier4bQ4K
+        );
+        assert_eq!(
+            plan.classify_tensor("blocks.2.ffn.0.weight", &[8960, 1536]).unwrap(),
+            VideoTensorTier::Tier4aQ5K
+        );
     }
 }
