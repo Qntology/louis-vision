@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_CANDLE_REV = "b1aca5d13a68698f9861d80acae38c16b140eefd"
-EXPECTED_PD_REV = "584a4558a6750bd7ab0e529305b872c287d40a44"
+EXPECTED_PD_REV = "c5564f4d38643d9f7709e72b88f1025f8bf63756"
 FORBIDDEN_CANDLE_REVS = ("ebaf93d", "3abdfab7")
 
 TIER1_BANNED_CRATES = (

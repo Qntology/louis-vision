@@ -7002,7 +7002,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "half",
  "rayon",
@@ -7011,7 +7011,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-distill"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "anyhow",
  "blake3",
@@ -7029,7 +7029,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "anyhow",
  "serde",
@@ -7039,7 +7039,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-identity"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "getrandom 0.3.4",
  "hmac",
@@ -7053,7 +7053,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -7061,10 +7061,12 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "anyhow",
+ "daachorse",
  "premium-discount-cpu-kernels",
+ "premium-discount-quant",
  "premium-discount-sds",
  "serde",
  "serde_json",
@@ -7073,7 +7075,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "anyhow",
  "half",
@@ -7091,7 +7093,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "premium-discount-nms",
  "premium-discount-sds",
@@ -7101,7 +7103,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=584a4558a6750bd7ab0e529305b872c287d40a44#584a4558a6750bd7ab0e529305b872c287d40a44"
+source = "git+https://github.com/Qntology/premium-discount?rev=c5564f4d38643d9f7709e72b88f1025f8bf63756#c5564f4d38643d9f7709e72b88f1025f8bf63756"
 dependencies = [
  "anyhow",
  "serde",
