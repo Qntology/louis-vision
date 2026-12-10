@@ -515,6 +515,35 @@ pub fn step2_to_step3_clean_upsample_splice_renoise(
     Ok(out)
 }
 
+/// K9: Losslessly splices edited non-rigid region `x0_edited` (`M != 0`) into frozen high-res
+/// Rust rigid/background latent `fk_hr` (`M == 0`), guaranteeing exact `0.0` L1 error on all unedited
+/// spatial locations during L4 post-hoc re-editing.
+pub fn post_hoc_splice_fk_hr_lossless(
+    x0_edited: &[f32],
+    fk_hr: &[f32],
+    edit_mask_m: &[u8],
+    channels: usize,
+) -> Result<Vec<f32>> {
+    if channels == 0 || x0_edited.len() != fk_hr.len() || x0_edited.len() != edit_mask_m.len() * channels {
+        bail!(
+            "post_hoc_splice_fk_hr_lossless shape mismatch: x0={}, fk={}, mask={}, ch={}",
+            x0_edited.len(),
+            fk_hr.len(),
+            edit_mask_m.len(),
+            channels
+        );
+    }
+    let mut out = fk_hr.to_vec();
+    for (spatial_idx, &m) in edit_mask_m.iter().enumerate() {
+        if m != 0 {
+            let start = spatial_idx * channels;
+            let end = start + channels;
+            out[start..end].copy_from_slice(&x0_edited[start..end]);
+        }
+    }
+    Ok(out)
+}
+
 /// K11: Encodes one 1536-dim Wan2.1 hidden tap vector into Unit-RMS `Q8_0` (`1,636 B`: `4 B f32 + 48 * 34 B`).
 pub fn encode_gdg2_wan1536_unit_rms_q8(h_tap: &[f32]) -> Result<(f32, [u8; WAN_TAP_Q8_BYTES])> {
     if h_tap.len() != WAN_TAP_DIM {
@@ -700,5 +729,60 @@ mod tests {
         im_b.update_rows(&a2).unwrap();
         im_a.merge_in(&im_b).unwrap();
         assert_eq!(im_all.diag_f32(), im_a.diag_f32());
+    }
+
+    #[test]
+    fn post_hoc_fk_hr_splice_zero_l1_and_3d_rope_translation_invariance_hold() {
+        // 1. K9 lossless F_k^HR post-hoc splice (0.0 L1 error on M==0)
+        let channels = 16usize;
+        let spatial = 8usize;
+        let fk_hr: Vec<f32> = (0..spatial * channels).map(|i| (i as f32) * 0.13 - 2.0).collect();
+        let x0_edited: Vec<f32> = (0..spatial * channels).map(|i| ((i as f32) * 0.37).sin()).collect();
+        let edit_mask_m = [0u8, 0, 1, 1, 0, 0, 1, 0];
+        let spliced = post_hoc_splice_fk_hr_lossless(&x0_edited, &fk_hr, &edit_mask_m, channels).unwrap();
+        let mut l1_fk = 0.0f64;
+        for (s, &m) in edit_mask_m.iter().enumerate() {
+            for c in 0..channels {
+                let idx = s * channels + c;
+                if m == 0 {
+                    l1_fk += (spliced[idx] - fk_hr[idx]).abs() as f64;
+                } else {
+                    assert_eq!(spliced[idx], x0_edited[idx]);
+                }
+            }
+        }
+        assert_eq!(l1_fk, 0.0, "post-hoc Fk^HR splice must incur exact 0.0 L1 error on M==0");
+
+        // 2. K2 3D-M RoPE inner-product translation invariance < 1e-14 in F64 + PMA stride 2 vs crop 1
+        let q: Vec<f64> = (0..128).map(|i| ((i as f64) * 0.19).sin()).collect();
+        let k: Vec<f64> = (0..128).map(|i| ((i as f64) * 0.23).cos()).collect();
+        let rope_dot = |t1: f64, y1: f64, x1: f64, t2: f64, y2: f64, x2: f64| -> f64 {
+            let mut sum = 0.0f64;
+            let mut pair = 0usize;
+            let c1 = [t1, y1, x1];
+            let c2 = [t2, y2, x2];
+            for (ax, &pairs) in WAN_ROPE_AXES_PAIRS.iter().enumerate() {
+                let axis_dim = pairs * 2;
+                for i in 0..pairs {
+                    let freq = 10_000.0f64.powf(-((2 * i) as f64) / (axis_dim as f64));
+                    let dtheta = (c1[ax] - c2[ax]) * freq;
+                    let (a1, b1) = (c1[ax] * freq, c2[ax] * freq);
+                    let (s1, cs1) = a1.sin_cos();
+                    let (s2, cs2) = b1.sin_cos();
+                    let q0 = q[2 * pair] * cs1 - q[2 * pair + 1] * s1;
+                    let q1 = q[2 * pair + 1] * cs1 + q[2 * pair] * s1;
+                    let k0 = k[2 * pair] * cs2 - k[2 * pair + 1] * s2;
+                    let k1 = k[2 * pair + 1] * cs2 + k[2 * pair] * s2;
+                    let _ = dtheta;
+                    sum += q0 * k0 + q1 * k1;
+                    pair += 1;
+                }
+            }
+            sum
+        };
+        let d_base = rope_dot(2.0, 5.0, 7.0, 4.0, 11.0, 19.0);
+        let d_crop = rope_dot(2.0, 4.0 + 5.0, 11.0 + 7.0, 4.0, 4.0 + 11.0, 11.0 + 19.0);
+        let err = (d_base - d_crop).abs();
+        assert!(err < 1e-14, "expected RoPE translation invariance < 1e-14, got {err}");
     }
 }

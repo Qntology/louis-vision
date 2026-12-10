@@ -1182,9 +1182,48 @@ pub fn finalize_post_vae_stage_frame(
     ipcb: &IpcbStageLighting6,
     blackout: &L2BlackoutFlag,
 ) -> Result<FinalizedStageFrame> {
+    let default_face_thresh = palette.map_or(28, |p| p.outline_luma_thresh);
+    finalize_post_vae_stage_frame_with_face_guard(
+        rgba,
+        z_char_proxy,
+        width,
+        height,
+        alpha_thresh,
+        max_radius_px,
+        palette,
+        ipcb,
+        blackout,
+        None,
+        default_face_thresh,
+    )
+}
+
+/// Executes K12 post-VAE stage contracts with facial-contour preservation: pixels inside `face_roi_mask`
+/// apply a stricter `face_outline_luma_thresh` so fine dark pupil/lip lines snap cleanly to `#000000`
+/// rather than merging into flat skin clusters, while upholding Rule 6 (`>= 99.5%` purity, `0 px`
+/// outline leakage), strict F32 DMX IPCB multiply, and atomic `0 px` `L2Blackout`.
+#[allow(clippy::too_many_arguments)]
+pub fn finalize_post_vae_stage_frame_with_face_guard(
+    rgba: &[u8],
+    z_char_proxy: &[f32],
+    width: u32,
+    height: u32,
+    alpha_thresh: u8,
+    max_radius_px: u32,
+    palette: Option<&HaringSnapPalette>,
+    ipcb: &IpcbStageLighting6,
+    blackout: &L2BlackoutFlag,
+    face_roi_mask: Option<&[bool]>,
+    face_outline_luma_thresh: u8,
+) -> Result<FinalizedStageFrame> {
     let n = (width as usize) * (height as usize);
     if width == 0 || height == 0 || rgba.len() != n * 4 || z_char_proxy.len() != n {
         bail!("invalid buffer dimensions for finalize_post_vae_stage_frame");
+    }
+    if let Some(m) = face_roi_mask {
+        if m.len() != n {
+            bail!("face_roi_mask len {} != {n}", m.len());
+        }
     }
     let dmx = ipcb.combined_rgb_f32();
     if blackout.is_active() {
@@ -1198,12 +1237,18 @@ pub fn finalize_post_vae_stage_frame(
     let mut outline_leakage_px = 0usize;
 
     if let Some(pal) = palette {
-        for px in rgbad.rgba.chunks_exact_mut(4) {
+        for (px_idx, px) in rgbad.rgba.chunks_exact_mut(4).enumerate() {
             if px[3] <= alpha_thresh {
                 continue;
             }
+            let in_face_roi = face_roi_mask.is_some_and(|m| m[px_idx]);
+            let eff_thresh = if in_face_roi {
+                face_outline_luma_thresh.max(pal.outline_luma_thresh)
+            } else {
+                pal.outline_luma_thresh
+            };
             let max_ch = px[0].max(px[1]).max(px[2]);
-            if max_ch <= pal.outline_luma_thresh {
+            if max_ch <= eff_thresh {
                 px[0] = 0;
                 px[1] = 0;
                 px[2] = 0;
@@ -1411,5 +1456,46 @@ mod jfa_rgbad_tests {
         assert_eq!(wiped.nonzero_residual_pixels, 0);
         assert!(wiped.rgbad.rgba.iter().all(|&b| b == 0));
         assert!(wiped.rgbad.depth_m.iter().all(|&d| d.is_infinite()));
+    }
+
+    #[test]
+    fn k12_face_guard_preserves_pupil_and_lip_contours_under_separate_threshold() {
+        let (w, h) = (8u32, 8u32);
+        let n = (w * h) as usize;
+        let mut rgba = vec![0u8; n * 4];
+        let z_proxy = vec![2.2f32; n];
+        let mut face_roi = vec![false; n];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[250, 212, 4, 255]); // body/skin yellow
+        }
+        // Dark facial pupil/lip line (RGB=52,48,44 > body outline_luma_thresh=28, <= face_thresh=64)
+        let pupil_px = (3 * w + 3) as usize;
+        rgba[pupil_px * 4..pupil_px * 4 + 4].copy_from_slice(&[52, 48, 44, 255]);
+        face_roi[pupil_px] = true;
+
+        // Same dark RGB OUTSIDE face_roi should fall into interior flat snap instead of face contour
+        let body_px = (7 * w + 7) as usize;
+        rgba[body_px * 4..body_px * 4 + 4].copy_from_slice(&[52, 48, 44, 255]);
+
+        let pal = HaringSnapPalette::default();
+        let blackout = L2BlackoutFlag::new(false);
+        let frame = finalize_post_vae_stage_frame_with_face_guard(
+            &rgba,
+            &z_proxy,
+            w,
+            h,
+            8,
+            16,
+            Some(&pal),
+            &IpcbStageLighting6::unit(),
+            &blackout,
+            Some(&face_roi),
+            64,
+        )
+        .unwrap();
+        assert_eq!(&frame.rgbad.rgba[pupil_px * 4..pupil_px * 4 + 3], &[0, 0, 0]);
+        assert_ne!(&frame.rgbad.rgba[body_px * 4..body_px * 4 + 3], &[0, 0, 0]);
+        assert!(frame.interior_purity >= 0.995);
+        assert_eq!(frame.outline_leakage_px, 0);
     }
 }

@@ -45,17 +45,31 @@ from distill_qwen35_kopsd_local import (
     chunked_trimmed_ce_loss,
     verify_seed_allowed,
 )
+from safetensors import safe_open
+from safetensors.torch import save_file
+from vha_wan_qwen import WanVhaAttentionAdapter
 from merge_vha_knots_kmix import (
     KmixTensorItem,
     build_default_wan_vace_45block_kmix_plan,
     build_wan21_vace_4tier_pyramid_plan,
+    build_wan22_a14b_high_pyramid_plan,
+    build_wan22_a14b_low_pyramid_plan,
     compute_student_imatrix,
     extract_lora_and_diffs,
     knots_ties_merge,
+    merge_dual_subspace_adapters_f64,
     olora_orthogonal_loss,
+    qr_project_orthogonal_b,
     quantize_fp8_e4m3_streaming,
     solve_kmix_kquant_dp,
     streaming_merge_safetensors,
+)
+from distill_wan21_from_wan22_teacher import (
+    CORE_14_VHA_BLOCKS,
+    compute_roi_gradient_share,
+    five_zone_roi_mse,
+    run_synthetic_smoke as run_wan22_distill_smoke,
+    seam_spatial_grad_l1,
 )
 from multianimate_layer_rope import (
     WAN_TAP_Q8_BYTES,
@@ -426,6 +440,195 @@ class RocmSynthDistillSuite(unittest.TestCase):
         dec = Gdg2Wan1536SlabCodec.decode_vector(rms, q8)
         cos = float(np.dot(v, dec) / (np.linalg.norm(v) * np.linalg.norm(dec)))
         self.assertGreater(cos, 0.999)
+
+    def test_11_wan22_a14b_pyramid_plan_and_teacher_student_distill_smoke(self) -> None:
+        plan14 = build_wan22_a14b_high_pyramid_plan()
+        self.assertEqual(plan14["recipe_key"], "wan22_vace_a14b_high_pyramid_v1")
+        self.assertEqual(plan14["total_params"], 17_337_592_896)
+        self.assertEqual(plan14["total_bytes"], 10_419_499_264)
+        self.assertEqual(plan14["padding_waste_bytes"], 0)
+        self.assertAlmostEqual(float(plan14["avg_bpw"]), 4.808, places=2)
+
+        with tempfile.TemporaryDirectory() as td:
+            rep = run_wan22_distill_smoke(Path(td))
+            self.assertTrue(rep["zero_fp16"])
+            self.assertTrue(rep["ptd_head_discarded"])
+            self.assertLessEqual(float(rep["max_vha_spectral"]), 0.15 + 1e-4)
+            self.assertGreaterEqual(float(rep["gdg2_roundtrip_cosine"]), 0.999)
+            self.assertLess(
+                float(rep["distilled_val"]["mse"]),
+                float(rep["baseline_val"]["mse"]),
+                f"expected distilled val MSE drop, got {rep['baseline_val']} -> {rep['distilled_val']}",
+            )
+            self.assertGreater(
+                float(rep["distilled_val"]["cosine"]),
+                float(rep["baseline_val"]["cosine"]),
+                f"expected distilled val cosine gain, got {rep['baseline_val']} -> {rep['distilled_val']}",
+            )
+
+    def test_12_dual_subspace_3way_olora_14block_vha_5zone_roi_and_seam_loss(self) -> None:
+        # 1. Low-Noise expert quant plan contract
+        plan_low = build_wan22_a14b_low_pyramid_plan()
+        self.assertEqual(plan_low["recipe_key"], "wan22_vace_a14b_low_pyramid_v1")
+        self.assertEqual(plan_low["total_params"], 17_337_592_896)
+        self.assertEqual(plan_low["total_bytes"], 10_419_499_264)
+        self.assertEqual(plan_low["padding_waste_bytes"], 0)
+
+        # 2. 14-block Core VHA coverage
+        self.assertEqual(len(CORE_14_VHA_BLOCKS), 14)
+
+        # 3. 3-way QR orthogonal O-LoRA projections (both unscaled scale-invariant & LoRA-scaled F32)
+        torch.manual_seed(20261210)
+        b_sf = torch.randn(256, 8, dtype=torch.float32) * 0.1
+        b_h0 = torch.randn(256, 8, dtype=torch.float32) * 0.1
+        b_l0 = torch.randn(256, 8, dtype=torch.float32) * 0.1
+        b_high = qr_project_orthogonal_b(b_h0, [b_sf])
+        b_low = qr_project_orthogonal_b(b_l0, [b_sf, b_high])
+        self.assertLess(float(torch.linalg.norm(b_sf.t() @ b_high).item()), 1e-5)
+        self.assertLess(float(torch.linalg.norm(b_sf.t() @ b_low).item()), 1e-5)
+        self.assertLess(float(torch.linalg.norm(b_high.t() @ b_low).item()), 1e-5)
+        rel_hl = float(torch.linalg.norm(b_high.t() @ b_low).item() / (torch.linalg.norm(b_high).item() * torch.linalg.norm(b_low).item()))
+        self.assertLess(rel_hl, 1e-6)
+
+        # 4. F64 VHA absorption error <= 2.13e-14
+        vha = WanVhaAttentionAdapter(num_heads=2, head_dim=128, h_kv_groups=2, post_rank=4).double()
+        with torch.no_grad():
+            vha.q_premix.add_(torch.randn_like(vha.q_premix) * 0.01)
+            vha.post_a.normal_(0.0, 0.05)
+            vha.post_b.normal_(0.0, 0.05)
+        w_q = torch.randn(256, 256, dtype=torch.float64) * 0.05
+        b_q = torch.randn(256, dtype=torch.float64) * 0.01
+        w_o = torch.randn(256, 256, dtype=torch.float64) * 0.05
+        x_in = torch.randn(2, 6, 256, dtype=torch.float64)
+        a_in = torch.randn(2, 6, 2, 128, dtype=torch.float64)
+        wq_abs, bq_abs, wo_abs = vha.absorb_into_q_and_o(w_q, b_q, w_o)
+        q_ref = vha.apply_q_premix(torch.nn.functional.linear(x_in, w_q, b_q))
+        q_got = torch.nn.functional.linear(x_in, wq_abs.double(), bq_abs.double())
+        o_ref = torch.nn.functional.linear(vha.apply_postmix(a_in).reshape(2, 6, 256), w_o)
+        o_got = torch.nn.functional.linear(a_in.reshape(2, 6, 256), wo_abs.double())
+        q_err = float((q_ref - q_got).abs().max().item())
+        o_err = float((o_ref - o_got).abs().max().item())
+        self.assertLessEqual(max(q_err, o_err), 2.13e-14)
+
+        # 5. 5-zone gradient share >= 0.40 when 82% of tokens are F_k (zone == 0)
+        zones_82 = torch.zeros((1, 100), dtype=torch.uint8)
+        zones_82[0, 82:94] = 1
+        zones_82[0, 94:97] = 2
+        zones_82[0, 97:99] = 3
+        zones_82[0, 99] = 4
+        valid_82 = torch.ones((1, 100), dtype=torch.uint8)
+        share = compute_roi_gradient_share(zones_82, valid_82)
+        self.assertGreaterEqual(share, 0.40)
+
+        # 6. Five-zone ROI MSE + seam spatial gradient L1
+        pt, ph, pw = 2, 4, 4
+        total_tok = pt * ph * pw
+        pred = torch.randn(1, 2, total_tok, 64, dtype=torch.float32)
+        tgt = pred.clone()
+        zone_map = torch.ones((1, total_tok), dtype=torch.uint8)
+        zone_map[0, 5:10] = 2
+        valid_map = torch.ones((1, total_tok), dtype=torch.uint8)
+        tok_idx = torch.arange(total_tok, dtype=torch.int32).unsqueeze(0)
+        self.assertEqual(float(five_zone_roi_mse(pred, tgt, zone_map, valid_map).item()), 0.0)
+        self.assertEqual(float(seam_spatial_grad_l1(pred, tgt, zone_map, valid_map, tok_idx, (pt, ph, pw)).item()), 0.0)
+        pred_pert = pred.clone()
+        pred_pert[0, :, 6, :] += 0.25
+        self.assertGreater(
+            float(seam_spatial_grad_l1(pred_pert, tgt, zone_map, valid_map, tok_idx, (pt, ph, pw)).item()),
+            0.0,
+        )
+
+        # 7. Dual-subspace F64 adapter merge: zero FP16, Tier-1 high_path preserved, VHA union, exact delta sum
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            h_path = td_p / "adapter_high.safetensors"
+            l_path = td_p / "adapter_low.safetensors"
+            m_path = td_p / "adapter_merged.safetensors"
+
+            dn_h = torch.randn(8, 256, dtype=torch.bfloat16) * 0.03
+            dn_l = torch.randn(8, 256, dtype=torch.bfloat16) * 0.03
+            id_high = torch.full((8, 64), 0.77, dtype=torch.float32)
+            id_low = torch.full((8, 64), -0.33, dtype=torch.float32)
+
+            save_file(
+                {
+                    "blocks.0.self_attn.q.lora_down.weight": dn_h,
+                    "blocks.0.self_attn.q.lora_up.weight": b_high.to(torch.bfloat16),
+                    "blocks.0.self_attn.q.alpha": torch.tensor(8.0, dtype=torch.float32),
+                    "blocks.0.self_attn.vha.q_premix": torch.eye(128).unsqueeze(0).repeat(2, 1, 1),
+                    "blocks.0.self_attn.vha.post_a": torch.ones(2, 4) * 0.01,
+                    "blocks.0.self_attn.vha.post_b": torch.ones(2, 4) * 0.01,
+                    "blocks.28.self_attn.vha.q_premix": torch.eye(128).unsqueeze(0).repeat(2, 1, 1),
+                    "blocks.28.self_attn.vha.post_a": torch.ones(2, 4) * 0.02,
+                    "blocks.28.self_attn.vha.post_b": torch.ones(2, 4) * 0.02,
+                    "identifier_weight_bank": id_high,
+                },
+                str(h_path),
+            )
+            save_file(
+                {
+                    "blocks.0.self_attn.q.lora_down.weight": dn_l,
+                    "blocks.0.self_attn.q.lora_up.weight": b_low.to(torch.bfloat16),
+                    "blocks.0.self_attn.q.alpha": torch.tensor(8.0, dtype=torch.float32),
+                    "blocks.28.self_attn.vha.q_premix": torch.eye(128).unsqueeze(0).repeat(2, 1, 1) * 1.02,
+                    "blocks.28.self_attn.vha.post_a": torch.ones(2, 4) * 0.05,
+                    "blocks.28.self_attn.vha.post_b": torch.ones(2, 4) * 0.05,
+                    "blocks.29.self_attn.vha.q_premix": torch.eye(128).unsqueeze(0).repeat(2, 1, 1),
+                    "blocks.29.self_attn.vha.post_a": torch.ones(2, 4) * 0.03,
+                    "blocks.29.self_attn.vha.post_b": torch.ones(2, 4) * 0.03,
+                    "identifier_weight_bank": id_low,
+                },
+                str(l_path),
+            )
+
+            info = merge_dual_subspace_adapters_f64(h_path, l_path, m_path, density=1.0, max_merged_rank=32)
+            self.assertTrue(info["zero_fp16"])
+            self.assertEqual(info["vha_blocks"], ["blocks.0", "blocks.28", "blocks.29"])
+
+            with safe_open(str(m_path), framework="pt", device="cpu") as mf:
+                self.assertTrue(torch.allclose(mf.get_tensor("identifier_weight_bank"), id_high))
+                self.assertAlmostEqual(float(mf.get_tensor("blocks.28.self_attn.vha.post_a").mean().item()), 0.05, places=5)
+                up_m = mf.get_tensor("blocks.0.self_attn.q.lora_up.weight").double()
+                dn_m = mf.get_tensor("blocks.0.self_attn.q.lora_down.weight").double()
+                delta_m = up_m @ dn_m
+                delta_ref = (
+                    b_high.to(torch.bfloat16).double() @ dn_h.double()
+                    + b_low.to(torch.bfloat16).double() @ dn_l.double()
+                )
+                self.assertLess(float((delta_m - delta_ref).abs().max().item()), 1e-2)
+
+            # Balanced norm-equalized merge: caps oversized low delta & takes midpoint on shared VHA
+            l_big = td_p / "adapter_low_big.safetensors"
+            m_bal = td_p / "adapter_merged_bal.safetensors"
+            save_file(
+                {
+                    "blocks.0.self_attn.q.lora_down.weight": dn_l * 4.0,
+                    "blocks.0.self_attn.q.lora_up.weight": b_low.to(torch.bfloat16),
+                    "blocks.0.self_attn.q.alpha": torch.tensor(8.0, dtype=torch.float32),
+                    "blocks.28.self_attn.vha.q_premix": torch.eye(128).unsqueeze(0).repeat(2, 1, 1) * 1.02,
+                    "blocks.28.self_attn.vha.post_a": torch.ones(2, 4) * 0.06,
+                    "blocks.28.self_attn.vha.post_b": torch.ones(2, 4) * 0.06,
+                    "identifier_weight_bank": id_low,
+                },
+                str(l_big),
+            )
+            info_bal = merge_dual_subspace_adapters_f64(
+                h_path, l_big, m_bal, density=1.0, max_merged_rank=32, balance_shared_norms=True
+            )
+            self.assertTrue(info_bal["zero_fp16"])
+            self.assertTrue(info_bal["balance_shared_norms"])
+            with safe_open(str(m_bal), framework="pt", device="cpu") as mbf:
+                self.assertTrue(torch.allclose(mbf.get_tensor("identifier_weight_bank"), id_high))
+                self.assertAlmostEqual(float(mbf.get_tensor("blocks.28.self_attn.vha.post_a").mean().item()), 0.04, places=5)
+                dh_ref = b_high.to(torch.bfloat16).double() @ dn_h.double()
+                dl_big = b_low.to(torch.bfloat16).double() @ (dn_l * 4.0).double()
+                s_low_expected = float(torch.linalg.norm(dh_ref).item() / (torch.linalg.norm(dl_big).item() + 1e-12))
+                delta_bal_ref = dh_ref + dl_big * min(1.0, s_low_expected)
+                delta_bal = (
+                    mbf.get_tensor("blocks.0.self_attn.q.lora_up.weight").double()
+                    @ mbf.get_tensor("blocks.0.self_attn.q.lora_down.weight").double()
+                )
+                self.assertLess(float((delta_bal - delta_bal_ref).abs().max().item()), 1e-2)
 
 
 if __name__ == "__main__":

@@ -98,6 +98,19 @@ impl Default for Perforate3dCfg {
     }
 }
 
+impl Perforate3dCfg {
+    /// Multi-tier ROI configuration bypassing sparse compaction to dense K4/K6 when
+    /// `open_ratio >= 0.72` (e.g., native 480x480 close-up facial ROI).
+    pub fn multi_tier_roi() -> Self {
+        Self {
+            cosine_boundary_threshold: 0.12,
+            halo_hops: 2,
+            net_gain_max_open_ratio: 0.72,
+            net_gain_min_open_tokens: 32,
+        }
+    }
+}
+
 /// Output state of 3D checkerboard seeding + minesweeper halo expansion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Perforate3dState {
@@ -122,9 +135,15 @@ pub fn pack_1bit_bitmap(open_mask: &[bool]) -> Vec<u8> {
     out
 }
 
-/// Initializes shallow probe mask: opens 3D checkerboard `((t ^ r ^ c) & 1) == 0` plus any
-/// active VACE reactive mask `M == 1` seeds.
-pub fn checkerboard_3d_init(grid: &Perforate3dGrid, vace_reactive_mask: Option<&[u8]>) -> Result<Vec<bool>> {
+/// Initializes shallow probe mask with optional ROI pre-pinning: opens 3D checkerboard
+/// `((t ^ r ^ c) & 1) == 0`, active VACE reactive `M == 1`, and pinned small ROI anchors
+/// (`pin_roi_mask`: face landmarks, visible hand patches, and `∂M` edit seam ring) so no
+/// small ROI detail is ever dropped during checkerboard probing.
+pub fn checkerboard_3d_init_with_roi_pins(
+    grid: &Perforate3dGrid,
+    vace_reactive_mask: Option<&[u8]>,
+    pin_roi_mask: Option<&[u8]>,
+) -> Result<Vec<bool>> {
     let total = grid.total_tokens();
     if total == 0 {
         bail!("Perforate3dGrid must have non-zero dimensions");
@@ -134,6 +153,11 @@ pub fn checkerboard_3d_init(grid: &Perforate3dGrid, vace_reactive_mask: Option<&
             bail!("vace_reactive_mask length {} != grid tokens {total}", m.len());
         }
     }
+    if let Some(p) = pin_roi_mask {
+        if p.len() != total {
+            bail!("pin_roi_mask length {} != grid tokens {total}", p.len());
+        }
+    }
     let mut open = vec![false; total];
     for t in 0..grid.frames {
         for r in 0..grid.rows {
@@ -141,11 +165,94 @@ pub fn checkerboard_3d_init(grid: &Perforate3dGrid, vace_reactive_mask: Option<&
                 let idx = grid.idx(t, r, c);
                 let checker = ((t ^ r ^ c) & 1) == 0;
                 let reactive = vace_reactive_mask.is_some_and(|m| m[idx] != 0);
-                open[idx] = checker || reactive;
+                let pinned = pin_roi_mask.is_some_and(|p| p[idx] != 0);
+                open[idx] = checker || reactive || pinned;
             }
         }
     }
     Ok(open)
+}
+
+/// Initializes shallow probe mask: opens 3D checkerboard `((t ^ r ^ c) & 1) == 0` plus any
+/// active VACE reactive mask `M == 1` seeds.
+pub fn checkerboard_3d_init(grid: &Perforate3dGrid, vace_reactive_mask: Option<&[u8]>) -> Result<Vec<bool>> {
+    checkerboard_3d_init_with_roi_pins(grid, vace_reactive_mask, None)
+}
+
+/// Exact single-span FlashMask-3 `(LTS, LTE, UTS, UTE)` description after front-contiguous
+/// `open_idx` compaction of disjoint small ROI islands (`face`, `hands`, `∂M` seam).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlashMask3SingleSpan {
+    pub s_open: usize,
+    pub s_sum: usize,
+    pub s_pad: usize,
+    pub lts: u32,
+    pub lte: u32,
+    pub uts: u32,
+    pub ute: u32,
+}
+
+impl FlashMask3SingleSpan {
+    #[inline]
+    pub const fn is_masked(&self, q: usize, k: usize) -> bool {
+        if q >= self.s_pad || k >= self.s_pad {
+            return true;
+        }
+        if k >= self.s_open + self.s_sum {
+            return true;
+        }
+        (self.lts as usize <= q && q < self.lte as usize)
+            || (self.uts as usize <= q && q < self.ute as usize)
+    }
+}
+
+/// Front-contiguous compaction permutation (`[0..s_open)` active, `[s_open..s_open+s_sum)`
+/// closed cluster summaries, `[s_open+s_sum..s_pad)` pad) eliminating multi-island (>2 span)
+/// FlashMask-3 breaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContiguousCompactionLayout {
+    pub open_idx: Vec<usize>,
+    pub inv_idx: Vec<Option<usize>>,
+    pub flashmask: FlashMask3SingleSpan,
+}
+
+/// Permutes active tokens (including multiple disjoint pinned ROI islands) into contiguous front
+/// range `[0..s_open)` followed by `summary_tokens` closed-hole `kv_log_mass` summary slots and
+/// padded to `pad_multiple`, producing single lower-triangular FlashMask-3 bounds
+/// `(LTS = s_open, LTE = s_pad, UTS = 0, UTE = 0)`.
+pub fn build_contiguous_open_compaction(
+    state: &Perforate3dState,
+    summary_tokens: usize,
+    pad_multiple: usize,
+) -> Result<ContiguousCompactionLayout> {
+    let total = state.open_mask.len();
+    if total == 0 {
+        bail!("build_contiguous_open_compaction requires non-empty state");
+    }
+    let s_open = state.open_indices.len();
+    let s_sum = if state.closed_indices.is_empty() { 0 } else { summary_tokens };
+    let used = s_open + s_sum;
+    let align = pad_multiple.max(1);
+    let s_pad = used.next_multiple_of(align);
+
+    let mut inv_idx = vec![None; total];
+    for (compact_pos, &orig_idx) in state.open_indices.iter().enumerate() {
+        inv_idx[orig_idx] = Some(compact_pos);
+    }
+
+    Ok(ContiguousCompactionLayout {
+        open_idx: state.open_indices.clone(),
+        inv_idx,
+        flashmask: FlashMask3SingleSpan {
+            s_open,
+            s_sum,
+            s_pad,
+            lts: s_open as u32,
+            lte: s_pad as u32,
+            uts: 0,
+            ute: 0,
+        },
+    })
 }
 
 #[inline]
@@ -555,5 +662,114 @@ mod tests {
         assert_eq!(filled, 1);
         assert!((velocities[hole_idx * d] - 4.0).abs() < 1e-6);
         assert!((velocities[hole_idx * d + 1] + 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn roi_pin_front_compaction_single_span_flashmask_and_log_mass_softmax_hold() {
+        // 3 disjoint small ROI islands (face, left hand, right hand/∂M) on 2x10x10 grid = 200 tokens
+        let grid = Perforate3dGrid {
+            frames: 2,
+            rows: 10,
+            cols: 10,
+        };
+        let n = grid.total_tokens();
+        let d = 8usize;
+        let mut pin_roi = vec![0u8; n];
+        let roi_coords = [(0usize, 1usize, 1usize), (0, 5, 7), (1, 8, 2), (1, 8, 3)];
+        for &(t, r, c) in &roi_coords {
+            pin_roi[grid.idx(t, r, c)] = 1;
+        }
+
+        // Uniform background + small ROI perturbation to keep most background closed
+        let mut features = vec![0.0f32; n * d];
+        for i in 0..n {
+            features[i * d] = 1.0;
+        }
+        for &(t, r, c) in &roi_coords {
+            let idx = grid.idx(t, r, c);
+            features[idx * d] = 0.0;
+            features[idx * d + 1] = 1.0;
+        }
+
+        // Only pin ROI + selected VACE seeds without full checkerboard to test disjoint island compaction
+        let mut open_init = vec![false; n];
+        for (i, &p) in pin_roi.iter().enumerate() {
+            if p != 0 {
+                open_init[i] = true;
+            }
+        }
+        let cfg = Perforate3dCfg {
+            cosine_boundary_threshold: 0.25,
+            halo_hops: 1,
+            ..Perforate3dCfg::multi_tier_roi()
+        };
+        let state = minesweeper_3d_expand(&grid, &open_init, &features, d, &cfg).unwrap();
+        assert!(!state.bypass_to_dense);
+
+        // Verify all checkerboard+pin helper also retains every pinned ROI token 100%
+        let chk_pinned = checkerboard_3d_init_with_roi_pins(&grid, None, Some(&pin_roi)).unwrap();
+        for &(t, r, c) in &roi_coords {
+            assert!(chk_pinned[grid.idx(t, r, c)], "pinned ROI token must never drop");
+            assert!(state.open_mask[grid.idx(t, r, c)]);
+        }
+
+        let layout = build_contiguous_open_compaction(&state, 1, 16).unwrap();
+        let fm = layout.flashmask;
+        assert_eq!(fm.lts as usize, fm.s_open);
+        assert_eq!(fm.lte as usize, fm.s_pad);
+        assert_eq!((fm.uts, fm.ute), (0, 0));
+        assert!(fm.s_pad.is_multiple_of(16));
+        for &(t, r, c) in &roi_coords {
+            let pos = layout.inv_idx[grid.idx(t, r, c)].unwrap();
+            assert!(pos < fm.s_open);
+        }
+        for q in 0..fm.s_open {
+            for k in 0..(fm.s_open + fm.s_sum) {
+                assert!(!fm.is_masked(q, k));
+            }
+            for k in (fm.s_open + fm.s_sum)..fm.s_pad {
+                assert!(fm.is_masked(q, k));
+            }
+        }
+
+        // p_open > 0.72 NetGainGate auto-bypass on close-up ROI
+        let mut high_open = vec![false; n];
+        for x in high_open.iter_mut().take((n * 3) / 4) {
+            *x = true;
+        }
+        let dense_bypass = minesweeper_3d_expand(&grid, &high_open, &features, d, &cfg).unwrap();
+        assert!(dense_bypass.bypass_to_dense);
+
+        // Exact softmax equivalence via ClusteredHoleSummary kv_log_mass (drift <= 0.051%)
+        let summary = ClusteredHoleSummary::from_closed(&state.closed_indices, &features, d).unwrap();
+        let q = [0.7f32, -0.3, 0.2, 0.1, 0.0, 0.0, 0.0, 0.0];
+        let inv_sqrt_d = 1.0f32 / (d as f32).sqrt();
+        let mut logits_dense = Vec::with_capacity(n);
+        for i in 0..n {
+            let dot: f32 = (0..d).map(|c| q[c] * features[i * d + c]).sum();
+            logits_dense.push(dot * inv_sqrt_d);
+        }
+        let max_d = logits_dense.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exp_d: Vec<f32> = logits_dense.iter().map(|&l| (l - max_d).exp()).collect();
+        let sum_d: f32 = exp_d.iter().sum();
+
+        let mut logits_comp = Vec::with_capacity(fm.s_open + 1);
+        for &orig in &layout.open_idx {
+            let dot: f32 = (0..d).map(|c| q[c] * features[orig * d + c]).sum();
+            logits_comp.push(dot * inv_sqrt_d);
+        }
+        let dot_sum: f32 = (0..d).map(|c| q[c] * summary.mean_feature[c]).sum();
+        logits_comp.push(dot_sum * inv_sqrt_d + summary.kv_log_mass);
+        let max_c = logits_comp.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exp_c: Vec<f32> = logits_comp.iter().map(|&l| (l - max_c).exp()).collect();
+        let sum_c: f32 = exp_c.iter().sum();
+
+        let mut l1_drift = 0.0f32;
+        for (pos, &orig) in layout.open_idx.iter().enumerate() {
+            l1_drift += ((exp_c[pos] / sum_c) - (exp_d[orig] / sum_d)).abs();
+        }
+        let dense_closed_mass: f32 = state.closed_indices.iter().map(|&orig| exp_d[orig] / sum_d).sum();
+        l1_drift += ((exp_c[fm.s_open] / sum_c) - dense_closed_mass).abs();
+        assert!(l1_drift <= 0.00051, "softmax drift {l1_drift} exceeded 0.051%");
     }
 }
