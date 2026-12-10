@@ -975,13 +975,19 @@ pub struct VideoPyramidSummary {
     pub tier4b_q4_params: u64,
 }
 
-/// 4-Tier Hybrid Pyramid quantization plan for `Wan2.1-VACE-1.3B` (`30 DiT + 15 VACE` blocks).
-///
-/// Targets RX 6600 (`7.43 GiB` usable VRAM): compresses `2,153,972,032` parameters from
-/// `4.0121 GiB` BF16 down to **`1.8079 GiB` (`1,851.28 MiB`, `7.210 bpw`)** with **`0 B`**
-/// superblock padding waste (`1536 = 6 * 256`, `8960 = 35 * 256`).
+/// Architecture target supported by [`VideoDitQuantPlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoDitArch {
+    Wan21Vace1_3B,
+    Wan22VaceA14bHighNoise,
+    Wan22VaceA14bLowNoise,
+}
+
+/// 4-Tier Hybrid Pyramid quantization plan for Wan2.1-VACE-1.3B (`30 DiT + 15 VACE`)
+/// and Wan2.2-VACE-Fun-A14B High-Noise teacher (`40 DiT + 8 VACE`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoDitQuantPlan {
+    pub arch: VideoDitArch,
     pub dit_blocks: usize,
     pub vace_blocks: usize,
     pub protect_vace_bridges: bool,
@@ -990,9 +996,11 @@ pub struct VideoDitQuantPlan {
 
 impl VideoDitQuantPlan {
     pub const WAN21_VACE_TOTAL_PARAMS: u64 = 2_153_972_032;
+    pub const WAN22_VACE_A14B_HIGH_PARAMS: u64 = 17_337_592_896;
 
     pub fn wan21_vace_pyramid() -> Self {
         Self {
+            arch: VideoDitArch::Wan21Vace1_3B,
             dit_blocks: 30,
             vace_blocks: 15,
             protect_vace_bridges: true,
@@ -1000,8 +1008,66 @@ impl VideoDitQuantPlan {
         }
     }
 
+    /// 4-Tier Pyramid plan for single-expert `Wan2.2-VACE-Fun-A14B` High-Noise teacher
+    /// (`1,331` tensors, `17,337,592,896` params -> `10,419,499,264 B` = `10.420 GB` / `9.704 GiB`,
+    /// `4.808 bpw`, `0 B` padding, fitting `8.0 GB` host RAM + `2.51 GB` RX 6600 VRAM).
+    pub fn wan22_vace_a14b_high_noise_pyramid() -> Self {
+        Self {
+            arch: VideoDitArch::Wan22VaceA14bHighNoise,
+            dit_blocks: 40,
+            vace_blocks: 8,
+            protect_vace_bridges: true,
+            protect_identifier_bank: true,
+        }
+    }
+
+    /// 4-Tier Pyramid plan for single-expert `Wan2.2-VACE-Fun-A14B` Low-Noise teacher
+    /// (identical 40 DiT + 8 VACE topology -> `10,419,499,264 B` / `4.808 bpw`, `0 B` padding).
+    pub fn wan22_vace_a14b_low_noise_pyramid() -> Self {
+        Self {
+            arch: VideoDitArch::Wan22VaceA14bLowNoise,
+            dit_blocks: 40,
+            vace_blocks: 8,
+            protect_vace_bridges: true,
+            protect_identifier_bank: true,
+        }
+    }
+
     pub fn recipe_key(&self) -> &'static str {
-        "wan21_vace_1_3b_pyramid_v1"
+        match self.arch {
+            VideoDitArch::Wan21Vace1_3B => "wan21_vace_1_3b_pyramid_v1",
+            VideoDitArch::Wan22VaceA14bHighNoise => "wan22_vace_a14b_high_pyramid_v1",
+            VideoDitArch::Wan22VaceA14bLowNoise => "wan22_vace_a14b_low_pyramid_v1",
+        }
+    }
+
+    pub const fn model_name(&self) -> &'static str {
+        match self.arch {
+            VideoDitArch::Wan21Vace1_3B => "Wan2.1-VACE-1.3B-4Step-Pyramid",
+            VideoDitArch::Wan22VaceA14bHighNoise => "Wan2.2-VACE-Fun-A14B-HighNoise-Pyramid",
+            VideoDitArch::Wan22VaceA14bLowNoise => "Wan2.2-VACE-Fun-A14B-LowNoise-Pyramid",
+        }
+    }
+
+    pub const fn embed_dim(&self) -> u32 {
+        match self.arch {
+            VideoDitArch::Wan21Vace1_3B => 1536,
+            VideoDitArch::Wan22VaceA14bHighNoise | VideoDitArch::Wan22VaceA14bLowNoise => 5120,
+        }
+    }
+
+    pub const fn num_heads(&self) -> u32 {
+        match self.arch {
+            VideoDitArch::Wan21Vace1_3B => 12,
+            VideoDitArch::Wan22VaceA14bHighNoise | VideoDitArch::Wan22VaceA14bLowNoise => 40,
+        }
+    }
+
+    pub const fn ffn_dim(&self) -> u32 {
+        match self.arch {
+            VideoDitArch::Wan21Vace1_3B => 8960,
+            VideoDitArch::Wan22VaceA14bHighNoise | VideoDitArch::Wan22VaceA14bLowNoise => 13824,
+        }
     }
 
     /// Rejects re-quantizing already-quantized sources (only BF16/F16/F32 sources allowed).
@@ -1014,10 +1080,15 @@ impl VideoDitQuantPlan {
         }
     }
 
-    /// Classifies a Wan2.1-VACE tensor name and rank/cols into its exact pyramid tier.
+    /// Classifies a Wan2.1-VACE-1.3B or Wan2.2-VACE-Fun-A14B tensor into its exact pyramid tier.
     pub fn classify_tensor(&self, name: &str, shape: &[usize]) -> Result<VideoTensorTier> {
         let low = name.to_ascii_lowercase();
-        if low.contains("identifier_assigner") || low.contains("identifier_weight_bank") {
+        if low.contains("identifier_assigner")
+            || low.contains("identifier_weight_bank")
+            || low.contains("pose_stem")
+            || low.contains("label_stem")
+            || low.contains("layer_animate")
+        {
             return Ok(if self.protect_identifier_bank {
                 VideoTensorTier::Tier1F32
             } else {
@@ -1030,6 +1101,28 @@ impl VideoDitQuantPlan {
         let is_1d = ndim <= 1;
         if is_1d || is_modulation || low.contains(".norm") || low.ends_with(".bias") {
             return Ok(VideoTensorTier::Tier1F32);
+        }
+
+        if matches!(
+            self.arch,
+            VideoDitArch::Wan22VaceA14bHighNoise | VideoDitArch::Wan22VaceA14bLowNoise
+        ) {
+            if low.contains("before_proj") || low.contains("after_proj") {
+                let cols = *shape.last().unwrap_or(&1);
+                let tier = VideoTensorTier::Tier2Q8_0;
+                if !cols.is_multiple_of(tier.block_size()) {
+                    candle_core::bail!("VideoDitQuantPlan: {name} cols={cols} unaligned for Q8_0");
+                }
+                return Ok(tier);
+            }
+            let is_dit = low.starts_with("blocks.");
+            let is_vace = low.starts_with("vace_blocks.");
+            if (!is_dit && !is_vace) || !low.ends_with(".weight") || ndim != 2 {
+                return Ok(VideoTensorTier::Tier1Bf16);
+            }
+            // Top-level 2D embed/projection weights stay Q8_0 (0 B padding), convs & head stay BF16.
+            let _ = is_dit;
+            return self.classify_a14b_block_weight(name, &low, is_vace, shape[1]);
         }
 
         if low.contains("before_proj") || low.contains("after_proj") {
@@ -1084,8 +1177,72 @@ impl VideoDitQuantPlan {
         Ok(tier)
     }
 
-    /// Computes exact parameter and byte summary across the canonical Wan2.1-VACE-1.3B topology.
-    pub fn summary_for_canonical_wan21_vace(&self) -> VideoPyramidSummary {
+    fn classify_a14b_top_2d(&self, low: &str, cols: usize) -> Result<VideoTensorTier> {
+        let tier = if low.starts_with("text_embedding.")
+            || low.starts_with("time_embedding.")
+            || low.starts_with("time_projection.")
+        {
+            VideoTensorTier::Tier2Q8_0
+        } else {
+            VideoTensorTier::Tier1Bf16
+        };
+        let bs = tier.block_size();
+        if bs > 1 && !cols.is_multiple_of(bs) {
+            candle_core::bail!("VideoDitQuantPlan: {low} cols={cols} unaligned to {bs}");
+        }
+        Ok(tier)
+    }
+
+    fn classify_a14b_block_weight(
+        &self,
+        name: &str,
+        low: &str,
+        is_vace: bool,
+        cols: usize,
+    ) -> Result<VideoTensorTier> {
+        let block_idx: usize = low
+            .split('.')
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| candle_core::Error::Msg(format!("bad Wan block key: {name}")))?;
+        let is_boundary = if is_vace {
+            block_idx == 0 || block_idx + 1 >= self.vace_blocks
+        } else {
+            block_idx == 0 || block_idx + 1 >= self.dit_blocks
+        };
+        let tier = if is_boundary && !low.contains(".ffn.") {
+            VideoTensorTier::Tier3Q6K
+        } else if (is_vace && !is_boundary && !low.contains(".ffn.")) || (is_boundary && low.contains(".ffn.2.")) {
+            VideoTensorTier::Tier4aQ5K
+        } else {
+            VideoTensorTier::Tier4bQ4K
+        };
+        let bs = tier.block_size();
+        if bs > 1 && !cols.is_multiple_of(bs) {
+            candle_core::bail!(
+                "VideoDitQuantPlan: {name} cols={cols} is not aligned to block_size={bs} ({tier:?})"
+            );
+        }
+        Ok(tier)
+    }
+
+    /// Classifies a tensor including Wan2.2-A14B top-level 2D embeddings/time projections.
+    pub fn classify_tensor_full(&self, name: &str, shape: &[usize]) -> Result<VideoTensorTier> {
+        let low = name.to_ascii_lowercase();
+        if matches!(
+            self.arch,
+            VideoDitArch::Wan22VaceA14bHighNoise | VideoDitArch::Wan22VaceA14bLowNoise
+        ) && shape.len() == 2
+            && !low.starts_with("blocks.")
+            && !low.starts_with("vace_blocks.")
+            && low.ends_with(".weight")
+        {
+            return self.classify_a14b_top_2d(&low, shape[1]);
+        }
+        self.classify_tensor(name, shape)
+    }
+
+    fn summarize_canonical_topology(&self) -> VideoPyramidSummary {
         let mut t1_bf16 = 0u64;
         let mut t1_f32 = 0u64;
         let mut t2_q8 = 0u64;
@@ -1093,9 +1250,12 @@ impl VideoDitQuantPlan {
         let mut t4a_q5 = 0u64;
         let mut t4b_q4 = 0u64;
 
+        let dim = self.embed_dim() as usize;
+        let ffn = self.ffn_dim() as usize;
+
         let mut add = |name: &str, shape: &[usize]| {
             let p: u64 = shape.iter().map(|&d| d as u64).product();
-            match self.classify_tensor(name, shape).expect("canonical shape valid") {
+            match self.classify_tensor_full(name, shape).expect("canonical shape valid") {
                 VideoTensorTier::Tier1Bf16 => t1_bf16 += p,
                 VideoTensorTier::Tier1F32 => t1_f32 += p,
                 VideoTensorTier::Tier2Q8_0 => t2_q8 += p,
@@ -1105,24 +1265,23 @@ impl VideoDitQuantPlan {
             }
         };
 
-        // Top-level embeddings, time projection, VACE patch embedding, head
-        add("patch_embedding.weight", &[1536, 16, 1, 2, 2]);
-        add("patch_embedding.bias", &[1536]);
-        add("vace_patch_embedding.weight", &[1536, 96, 1, 2, 2]);
-        add("vace_patch_embedding.bias", &[1536]);
-        add("text_embedding.0.weight", &[1536, 4096]);
-        add("text_embedding.0.bias", &[1536]);
-        add("text_embedding.2.weight", &[1536, 1536]);
-        add("text_embedding.2.bias", &[1536]);
-        add("time_embedding.0.weight", &[1536, 256]);
-        add("time_embedding.0.bias", &[1536]);
-        add("time_embedding.2.weight", &[1536, 1536]);
-        add("time_embedding.2.bias", &[1536]);
-        add("time_projection.1.weight", &[9216, 1536]);
-        add("time_projection.1.bias", &[9216]);
-        add("head.head.weight", &[64, 1536]);
+        add("patch_embedding.weight", &[dim, 16, 1, 2, 2]);
+        add("patch_embedding.bias", &[dim]);
+        add("vace_patch_embedding.weight", &[dim, 96, 1, 2, 2]);
+        add("vace_patch_embedding.bias", &[dim]);
+        add("text_embedding.0.weight", &[dim, 4096]);
+        add("text_embedding.0.bias", &[dim]);
+        add("text_embedding.2.weight", &[dim, dim]);
+        add("text_embedding.2.bias", &[dim]);
+        add("time_embedding.0.weight", &[dim, 256]);
+        add("time_embedding.0.bias", &[dim]);
+        add("time_embedding.2.weight", &[dim, dim]);
+        add("time_embedding.2.bias", &[dim]);
+        add("time_projection.1.weight", &[dim * 6, dim]);
+        add("time_projection.1.bias", &[dim * 6]);
+        add("head.head.weight", &[64, dim]);
         add("head.head.bias", &[64]);
-        add("head.modulation", &[1, 2, 1536]);
+        add("head.modulation", &[1, 2, dim]);
 
         for (prefix, count, has_before, has_after) in [
             ("blocks", self.dit_blocks, false, false),
@@ -1131,26 +1290,26 @@ impl VideoDitQuantPlan {
             for idx in 0..count {
                 for attn in ["self_attn", "cross_attn"] {
                     for proj in ["q", "k", "v", "o"] {
-                        add(&format!("{prefix}.{idx}.{attn}.{proj}.weight"), &[1536, 1536]);
-                        add(&format!("{prefix}.{idx}.{attn}.{proj}.bias"), &[1536]);
+                        add(&format!("{prefix}.{idx}.{attn}.{proj}.weight"), &[dim, dim]);
+                        add(&format!("{prefix}.{idx}.{attn}.{proj}.bias"), &[dim]);
                     }
-                    add(&format!("{prefix}.{idx}.{attn}.norm_q.weight"), &[1536]);
-                    add(&format!("{prefix}.{idx}.{attn}.norm_k.weight"), &[1536]);
+                    add(&format!("{prefix}.{idx}.{attn}.norm_q.weight"), &[dim]);
+                    add(&format!("{prefix}.{idx}.{attn}.norm_k.weight"), &[dim]);
                 }
-                add(&format!("{prefix}.{idx}.ffn.0.weight"), &[8960, 1536]);
-                add(&format!("{prefix}.{idx}.ffn.0.bias"), &[8960]);
-                add(&format!("{prefix}.{idx}.ffn.2.weight"), &[1536, 8960]);
-                add(&format!("{prefix}.{idx}.ffn.2.bias"), &[1536]);
-                add(&format!("{prefix}.{idx}.norm3.weight"), &[1536]);
-                add(&format!("{prefix}.{idx}.norm3.bias"), &[1536]);
-                add(&format!("{prefix}.{idx}.modulation"), &[1, 6, 1536]);
+                add(&format!("{prefix}.{idx}.ffn.0.weight"), &[ffn, dim]);
+                add(&format!("{prefix}.{idx}.ffn.0.bias"), &[ffn]);
+                add(&format!("{prefix}.{idx}.ffn.2.weight"), &[dim, ffn]);
+                add(&format!("{prefix}.{idx}.ffn.2.bias"), &[dim]);
+                add(&format!("{prefix}.{idx}.norm3.weight"), &[dim]);
+                add(&format!("{prefix}.{idx}.norm3.bias"), &[dim]);
+                add(&format!("{prefix}.{idx}.modulation"), &[1, 6, dim]);
                 if has_before && idx == 0 {
-                    add(&format!("{prefix}.{idx}.before_proj.weight"), &[1536, 1536]);
-                    add(&format!("{prefix}.{idx}.before_proj.bias"), &[1536]);
+                    add(&format!("{prefix}.{idx}.before_proj.weight"), &[dim, dim]);
+                    add(&format!("{prefix}.{idx}.before_proj.bias"), &[dim]);
                 }
                 if has_after {
-                    add(&format!("{prefix}.{idx}.after_proj.weight"), &[1536, 1536]);
-                    add(&format!("{prefix}.{idx}.after_proj.bias"), &[1536]);
+                    add(&format!("{prefix}.{idx}.after_proj.weight"), &[dim, dim]);
+                    add(&format!("{prefix}.{idx}.after_proj.bias"), &[dim]);
                 }
             }
         }
@@ -1175,6 +1334,21 @@ impl VideoDitQuantPlan {
             tier4a_q5_params: t4a_q5,
             tier4b_q4_params: t4b_q4,
         }
+    }
+
+    /// Computes exact parameter and byte summary across the canonical Wan2.1-VACE-1.3B topology.
+    pub fn summary_for_canonical_wan21_vace(&self) -> VideoPyramidSummary {
+        self.summarize_canonical_topology()
+    }
+
+    /// Computes exact parameter and byte summary across the canonical Wan2.2-VACE-Fun-A14B Low-Noise topology.
+    pub fn summary_for_canonical_wan22_a14b_low(&self) -> VideoPyramidSummary {
+        self.summarize_canonical_topology()
+    }
+
+    /// Computes exact parameter and byte summary across the canonical Wan2.2-VACE-Fun-A14B High-Noise topology.
+    pub fn summary_for_canonical_wan22_a14b_high(&self) -> VideoPyramidSummary {
+        self.summarize_canonical_topology()
     }
 }
 
@@ -1478,5 +1652,28 @@ mod tests {
             plan.classify_tensor("blocks.2.ffn.0.weight", &[8960, 1536]).unwrap(),
             VideoTensorTier::Tier4aQ5K
         );
+
+        let a14b = VideoDitQuantPlan::wan22_vace_a14b_high_noise_pyramid();
+        assert_eq!(a14b.recipe_key(), "wan22_vace_a14b_high_pyramid_v1");
+        let s14 = a14b.summary_for_canonical_wan22_a14b_high();
+        assert_eq!(s14.total_params, VideoDitQuantPlan::WAN22_VACE_A14B_HIGH_PARAMS);
+        assert_eq!(s14.padding_waste_bytes, 0);
+        assert_eq!(s14.total_bytes, 10_419_499_264);
+        let gb14 = (s14.total_bytes as f64) / 1e9;
+        assert!((gb14 - 10.420).abs() < 0.005, "expected ~10.420 GB, got {gb14:.4}");
+        assert!((s14.avg_bpw - 4.808).abs() < 0.01, "expected ~4.808 bpw, got {:.3}", s14.avg_bpw);
+        assert_eq!(s14.tier1_f32_params, 5_942_336);
+        assert_eq!(s14.tier1_bf16_params, 2_621_440);
+        assert_eq!(s14.tier2_q8_params, 467_927_040);
+        assert_eq!(s14.tier3_q6_params, 838_860_800);
+        assert_eq!(s14.tier4a_q5_params, 1_541_406_720);
+        assert_eq!(s14.tier4b_q4_params, 14_480_834_560);
+
+        let low14 = VideoDitQuantPlan::wan22_vace_a14b_low_noise_pyramid();
+        assert_eq!(low14.recipe_key(), "wan22_vace_a14b_low_pyramid_v1");
+        assert_eq!(low14.summary_for_canonical_wan22_a14b_low().total_bytes, 10_419_499_264);
+        assert_eq!(plan.classify_tensor("pose_stem.weight", &[256, 256]).unwrap(), VideoTensorTier::Tier1F32);
+        assert_eq!(plan.classify_tensor("label_stem.weight", &[64, 256]).unwrap(), VideoTensorTier::Tier1F32);
+        assert_eq!(plan.classify_tensor("layer_animate.traj_proj.weight", &[256, 4]).unwrap(), VideoTensorTier::Tier1F32);
     }
 }

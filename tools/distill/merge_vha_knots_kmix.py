@@ -419,12 +419,35 @@ def build_default_wan_vace_45block_kmix_plan(
     return plan
 
 
-def build_wan21_vace_4tier_pyramid_plan(out_json: Optional[Path] = None) -> Dict[str, object]:
-    """Exact 4-Tier Hybrid Pyramid plan matching `lv-core::quant::VideoDitQuantPlan::wan21_vace_pyramid()`.
+def qr_project_orthogonal_b(
+    b_mat: torch.Tensor,
+    basis_mats: Sequence[torch.Tensor],
+) -> torch.Tensor:
+    """Projects `B_new [out_d, r_new]` strictly orthogonal to `[B_1, ..., B_k]` (`B_i^T B_new == 0`) via F64 SVD."""
+    valid = [m.detach().to(torch.float64) for m in basis_mats if m is not None and m.numel() > 0]
+    if not valid:
+        return b_mat
+    cat_b = torch.cat(valid, dim=1)
+    u, s, _ = torch.linalg.svd(cat_b, full_matrices=False)
+    if s.numel() == 0:
+        return b_mat
+    keep = s > (float(s[0].item()) * 1e-7)
+    if not torch.any(keep):
+        return b_mat
+    q = u[:, keep]
+    b64 = b_mat.to(torch.float64)
+    proj = b64 - q @ (q.t() @ b64)
+    return proj.to(dtype=b_mat.dtype, device=b_mat.device)
 
-    Maps all 1,264 canonical Wan2.1-VACE-1.3B tensors (`2,153,972,032` params) to `1,851.28 MiB` (`1.8079 GiB`,
-    `7.210 bpw`, `0 B` superblock padding waste) across `BF16`, `F32`, `Q8_0`, `Q6_K`, `Q5_K`, and `Q4_K`.
-    """
+
+def _build_wan_pyramid_plan(arch: str, out_json: Optional[Path] = None) -> Dict[str, object]:
+    """Parameterized 4-Tier Hybrid Pyramid planner matching `lv-core::quant::VideoDitQuantPlan`."""
+    is_a14b = arch in ("wan22-a14b-high", "wan22-a14b-low")
+    dim = 5120 if is_a14b else 1536
+    ffn = 13824 if is_a14b else 8960
+    dit_blocks = 40 if is_a14b else 30
+    vace_blocks = 8 if is_a14b else 15
+
     tier_bpw = {
         "Tier1Bf16": 16.0,
         "Tier1F32": 32.0,
@@ -449,72 +472,99 @@ def build_wan21_vace_4tier_pyramid_plan(out_json: Optional[Path] = None) -> Dict
             p *= int(d)
         low = name.lower()
         ndim = len(shape)
-        if "identifier_assigner" in low or "identifier_weight_bank" in low:
+        if (
+            "identifier_assigner" in low
+            or "identifier_weight_bank" in low
+            or "pose_stem" in low
+            or "label_stem" in low
+            or "layer_animate" in low
+        ):
             tier = "Tier1F32"
         elif ndim <= 1 or low.endswith("modulation") or ".norm" in low or low.endswith(".bias"):
             tier = "Tier1F32"
-        elif "before_proj" in low or "after_proj" in low:
-            tier = "Tier1Bf16"
-        elif not ((low.startswith("blocks.") or low.startswith("vace_blocks.")) and low.endswith(".weight") and ndim == 2):
-            tier = "Tier1Bf16"
-        else:
-            is_vace = low.startswith("vace_blocks.")
-            blk_idx = int(low.split(".")[1])
-            boundary = (blk_idx == 0 or blk_idx == 14) if is_vace else (blk_idx <= 1 or blk_idx >= 28)
-            if boundary:
+        elif is_a14b:
+            if "before_proj" in low or "after_proj" in low:
                 tier = "Tier2Q8_0"
-            elif ".ffn.2." in low:
-                tier = "Tier3Q6K"
-            elif ".ffn.0." in low:
-                tier = "Tier4aQ5K" if (is_vace or blk_idx % 2 == 0) else "Tier4bQ4K"
-            elif is_vace or blk_idx % 2 == 0:
-                tier = "Tier2Q8_0"
+            elif ndim == 2 and not (low.startswith("blocks.") or low.startswith("vace_blocks.")) and low.endswith(".weight"):
+                if low.startswith("text_embedding.") or low.startswith("time_embedding.") or low.startswith("time_projection."):
+                    tier = "Tier2Q8_0"
+                else:
+                    tier = "Tier1Bf16"
+            elif not ((low.startswith("blocks.") or low.startswith("vace_blocks.")) and low.endswith(".weight") and ndim == 2):
+                tier = "Tier1Bf16"
             else:
-                tier = "Tier3Q6K"
+                is_vace = low.startswith("vace_blocks.")
+                blk_idx = int(low.split(".")[1])
+                boundary = (blk_idx == 0 or blk_idx + 1 >= (vace_blocks if is_vace else dit_blocks))
+                if boundary and ".ffn." not in low:
+                    tier = "Tier3Q6K"
+                elif (is_vace and not boundary and ".ffn." not in low) or (boundary and ".ffn.2." in low):
+                    tier = "Tier4aQ5K"
+                else:
+                    tier = "Tier4bQ4K"
+        else:
+            if "before_proj" in low or "after_proj" in low:
+                tier = "Tier1Bf16"
+            elif not ((low.startswith("blocks.") or low.startswith("vace_blocks.")) and low.endswith(".weight") and ndim == 2):
+                tier = "Tier1Bf16"
+            else:
+                is_vace = low.startswith("vace_blocks.")
+                blk_idx = int(low.split(".")[1])
+                boundary = (blk_idx == 0 or blk_idx == 14) if is_vace else (blk_idx <= 1 or blk_idx >= 28)
+                if boundary:
+                    tier = "Tier2Q8_0"
+                elif ".ffn.2." in low:
+                    tier = "Tier3Q6K"
+                elif ".ffn.0." in low:
+                    tier = "Tier4aQ5K" if (is_vace or blk_idx % 2 == 0) else "Tier4bQ4K"
+                elif is_vace or blk_idx % 2 == 0:
+                    tier = "Tier2Q8_0"
+                else:
+                    tier = "Tier3Q6K"
         counts[tier] += p
 
     for name, shape in (
-        ("patch_embedding.weight", (1536, 16, 1, 2, 2)),
-        ("patch_embedding.bias", (1536,)),
-        ("vace_patch_embedding.weight", (1536, 96, 1, 2, 2)),
-        ("vace_patch_embedding.bias", (1536,)),
-        ("text_embedding.0.weight", (1536, 4096)),
-        ("text_embedding.0.bias", (1536,)),
-        ("text_embedding.2.weight", (1536, 1536)),
-        ("text_embedding.2.bias", (1536,)),
-        ("time_embedding.0.weight", (1536, 256)),
-        ("time_embedding.0.bias", (1536,)),
-        ("time_embedding.2.weight", (1536, 1536)),
-        ("time_embedding.2.bias", (1536,)),
-        ("time_projection.1.weight", (9216, 1536)),
-        ("time_projection.1.bias", (9216,)),
-        ("head.head.weight", (64, 1536)),
+        ("patch_embedding.weight", (dim, 16, 1, 2, 2)),
+        ("patch_embedding.bias", (dim,)),
+        ("vace_patch_embedding.weight", (dim, 96, 1, 2, 2)),
+        ("vace_patch_embedding.bias", (dim,)),
+        ("text_embedding.0.weight", (dim, 4096)),
+        ("text_embedding.0.bias", (dim,)),
+        ("text_embedding.2.weight", (dim, dim)),
+        ("text_embedding.2.bias", (dim,)),
+        ("time_embedding.0.weight", (dim, 256)),
+        ("time_embedding.0.bias", (dim,)),
+        ("time_embedding.2.weight", (dim, dim)),
+        ("time_embedding.2.bias", (dim,)),
+        ("time_projection.1.weight", (dim * 6, dim)),
+        ("time_projection.1.bias", (dim * 6,)),
+        ("head.head.weight", (64, dim)),
         ("head.head.bias", (64,)),
-        ("head.modulation", (1, 2, 1536)),
+        ("head.modulation", (1, 2, dim)),
     ):
         add(name, shape)
 
-    for prefix, count, has_before, has_after in (("blocks", 30, False, False), ("vace_blocks", 15, True, True)):
+    for prefix, count, has_before, has_after in (("blocks", dit_blocks, False, False), ("vace_blocks", vace_blocks, True, True)):
         for idx in range(count):
             for attn in ("self_attn", "cross_attn"):
                 for proj in ("q", "k", "v", "o"):
-                    add(f"{prefix}.{idx}.{attn}.{proj}.weight", (1536, 1536))
-                    add(f"{prefix}.{idx}.{attn}.{proj}.bias", (1536,))
-                add(f"{prefix}.{idx}.{attn}.norm_q.weight", (1536,))
-                add(f"{prefix}.{idx}.{attn}.norm_k.weight", (1536,))
-            add(f"{prefix}.{idx}.ffn.0.weight", (8960, 1536))
-            add(f"{prefix}.{idx}.ffn.0.bias", (8960,))
-            add(f"{prefix}.{idx}.ffn.2.weight", (1536, 8960))
-            add(f"{prefix}.{idx}.ffn.2.bias", (1536,))
-            add(f"{prefix}.{idx}.norm3.weight", (1536,))
-            add(f"{prefix}.{idx}.norm3.bias", (1536,))
-            add(f"{prefix}.{idx}.modulation", (1, 6, 1536))
+                    add(f"{prefix}.{idx}.{attn}.{proj}.weight", (dim, dim))
+                    add(f"{prefix}.{idx}.{attn}.{proj}.bias", (dim,))
+                add(f"{prefix}.{idx}.{attn}.norm_q.weight", (dim,))
+                add(f"{prefix}.{idx}.{attn}.norm_k.weight", (dim,))
+            add(f"{prefix}.{idx}.ffn.0.weight", (ffn, dim))
+            add(f"{prefix}.{idx}.ffn.0.bias", (ffn,))
+            add(f"{prefix}.{idx}.ffn.2.weight", (dim, ffn))
+            add(f"{prefix}.{idx}.ffn.2.bias", (dim,))
+            add(f"{prefix}.{idx}.norm3.weight", (dim,))
+            add(f"{prefix}.{idx}.norm3.bias", (dim,))
+            add(f"{prefix}.{idx}.modulation", (1, 6, dim))
             if has_before and idx == 0:
-                add(f"{prefix}.{idx}.before_proj.weight", (1536, 1536))
-                add(f"{prefix}.{idx}.before_proj.bias", (1536,))
+                add(f"{prefix}.{idx}.before_proj.weight", (dim, dim))
+                add(f"{prefix}.{idx}.before_proj.bias", (dim,))
             if has_after:
-                add(f"{prefix}.{idx}.after_proj.weight", (1536, 1536))
-                add(f"{prefix}.{idx}.after_proj.bias", (1536,))
+                add(f"{prefix}.{idx}.after_proj.weight", (dim, dim))
+                add(f"{prefix}.{idx}.after_proj.bias", (dim,))
 
     total_params = sum(counts.values())
     tier_breakdown = {
@@ -522,9 +572,19 @@ def build_wan21_vace_4tier_pyramid_plan(out_json: Optional[Path] = None) -> Dict
         for k, p in counts.items()
     }
     total_bytes = sum(v["bytes"] for v in tier_breakdown.values())
+    recipe_key = {
+        "wan22-a14b-high": "wan22_vace_a14b_high_pyramid_v1",
+        "wan22-a14b-low": "wan22_vace_a14b_low_pyramid_v1",
+        "wan21-1.3b": "wan21_vace_1_3b_pyramid_v1",
+    }[arch]
+    model_name = {
+        "wan22-a14b-high": "Wan2.2-VACE-Fun-A14B-HighNoise-Pyramid",
+        "wan22-a14b-low": "Wan2.2-VACE-Fun-A14B-LowNoise-Pyramid",
+        "wan21-1.3b": "Wan2.1-VACE-1.3B-4Step-Pyramid",
+    }[arch]
     plan = {
-        "recipe_key": "wan21_vace_1_3b_pyramid_v1",
-        "model": "Wan2.1-VACE-1.3B-4Step-Pyramid",
+        "recipe_key": recipe_key,
+        "model": model_name,
         "k_quant_only": True,
         "total_params": total_params,
         "total_bytes": total_bytes,
@@ -538,6 +598,134 @@ def build_wan21_vace_4tier_pyramid_plan(out_json: Optional[Path] = None) -> Dict
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(plan, indent=2), encoding="utf-8")
     return plan
+
+
+def build_wan21_vace_4tier_pyramid_plan(out_json: Optional[Path] = None) -> Dict[str, object]:
+    """Exact 4-Tier Hybrid Pyramid plan matching `lv-core::quant::VideoDitQuantPlan::wan21_vace_pyramid()`."""
+    return _build_wan_pyramid_plan("wan21-1.3b", out_json=out_json)
+
+
+def build_wan22_a14b_high_pyramid_plan(out_json: Optional[Path] = None) -> Dict[str, object]:
+    """Exact 4-Tier Hybrid Pyramid plan matching `lv-core::quant::VideoDitQuantPlan::wan22_vace_a14b_high_noise_pyramid()`."""
+    return _build_wan_pyramid_plan("wan22-a14b-high", out_json=out_json)
+
+
+def build_wan22_a14b_low_pyramid_plan(out_json: Optional[Path] = None) -> Dict[str, object]:
+    """Exact 4-Tier Hybrid Pyramid plan matching `lv-core::quant::VideoDitQuantPlan::wan22_vace_a14b_low_noise_pyramid()`."""
+    return _build_wan_pyramid_plan("wan22-a14b-low", out_json=out_json)
+
+
+@torch.no_grad()
+def merge_dual_subspace_adapters_f64(
+    high_path: Path,
+    low_path: Path,
+    out_path: Path,
+    density: float = 1.0,
+    max_merged_rank: int = 32,
+    balance_shared_norms: bool = False,
+) -> Dict[str, object]:
+    """Merges orthogonal `adapter_high` + `adapter_low` + 14-block VHA + F32 stems in F64 KnOTS-TIES.
+
+    Outputs a zero-FP16 deployable adapter ready for `wan_pyramid_quant.exe` single-pass F64 folding.
+    """
+    h_pairs, h_diffs, h_diff_bs = extract_lora_and_diffs(high_path)
+    l_pairs, l_diffs, l_diff_bs = extract_lora_and_diffs(low_path)
+
+    exported: Dict[str, torch.Tensor] = {}
+    all_stems = sorted(set(h_pairs.keys()) | set(l_pairs.keys()))
+    for stem in all_stems:
+        deltas: List[torch.Tensor] = []
+        if stem in h_pairs:
+            up, dn, sc = h_pairs[stem]
+            deltas.append(compute_lora_delta(up, dn, sc))
+        if stem in l_pairs:
+            up, dn, sc = l_pairs[stem]
+            deltas.append(compute_lora_delta(up, dn, sc))
+        if len(deltas) == 1:
+            merged = deltas[0]
+        else:
+            if balance_shared_norms:
+                h_norm = float(torch.linalg.norm(deltas[0]).item())
+                l_norm = float(torch.linalg.norm(deltas[1]).item())
+                s_low = min(1.0, h_norm / (l_norm + 1e-12)) if l_norm > 0.0 else 1.0
+                deltas[1] = deltas[1] * s_low
+            if density >= 1.0:
+                merged = deltas[0] + deltas[1]
+            else:
+                merged = knots_ties_merge(deltas, weights=[1.0, 1.0], density=density)
+        u, s, vh = torch.linalg.svd(merged.to(torch.float64), full_matrices=False)
+        r = min(int(max_merged_rank), s.numel())
+        if r == 0:
+            continue
+        sq = torch.sqrt(s[:r]).unsqueeze(0)
+        up_out = (u[:, :r] * sq).to(torch.bfloat16).contiguous()
+        dn_out = (sq.t() * vh[:r, :]).to(torch.bfloat16).contiguous()
+        exported[f"{stem}.lora_up.weight"] = up_out
+        exported[f"{stem}.lora_down.weight"] = dn_out
+        exported[f"{stem}.alpha"] = torch.tensor(float(r), dtype=torch.float32)
+
+    for k in sorted(set(h_diffs.keys()) | set(l_diffs.keys())):
+        if k in h_diffs and k in l_diffs:
+            h64 = h_diffs[k].to(torch.float64)
+            l64 = l_diffs[k].to(torch.float64)
+            if balance_shared_norms:
+                h_norm = float(torch.linalg.norm(h64).item())
+                l_norm = float(torch.linalg.norm(l64).item())
+                s_low = min(1.0, h_norm / (l_norm + 1e-12)) if l_norm > 0.0 else 1.0
+                l64 = l64 * s_low
+            acc = h64 + l64
+        else:
+            acc = (h_diffs[k] if k in h_diffs else l_diffs[k]).to(torch.float64)
+        exported[f"{k}.diff"] = acc.to(torch.float32).contiguous()
+
+    for k in sorted(set(h_diff_bs.keys()) | set(l_diff_bs.keys())):
+        if k in h_diff_bs and k in l_diff_bs:
+            h64 = h_diff_bs[k].to(torch.float64)
+            l64 = l_diff_bs[k].to(torch.float64)
+            if balance_shared_norms:
+                h_norm = float(torch.linalg.norm(h64).item())
+                l_norm = float(torch.linalg.norm(l64).item())
+                s_low = min(1.0, h_norm / (l_norm + 1e-12)) if l_norm > 0.0 else 1.0
+                l64 = l64 * s_low
+            acc = h64 + l64
+        else:
+            acc = (h_diff_bs[k] if k in h_diff_bs else l_diff_bs[k]).to(torch.float64)
+        exported[f"{k}.diff_b"] = acc.to(torch.float32).contiguous()
+
+    # Copy VHA & Tier-1 F32 state (`identifier_weight_bank`, `layer_animate.*`, `pose_stem*`, `label_stem*`)
+    # When `balance_shared_norms=True`, shared VHA keys take `0.5*high + 0.5*low`; otherwise low overrides same-key VHA.
+    vha_blocks: set[str] = set()
+    for p in (high_path, low_path):
+        with safe_open(str(p), framework="pt", device="cpu") as f:
+            for raw_k in f.keys():
+                if ".self_attn.vha." in raw_k:
+                    vha_blocks.add(raw_k.split(".self_attn.vha.")[0])
+                    t_cur = f.get_tensor(raw_k).to(torch.float32).contiguous()
+                    if balance_shared_norms and raw_k in exported:
+                        t_prev = exported[raw_k].to(torch.float64)
+                        t_cur = (0.5 * t_prev + 0.5 * t_cur.to(torch.float64)).to(torch.float32).contiguous()
+                    exported[raw_k] = t_cur
+                elif any(
+                    tag in raw_k.lower()
+                    for tag in ("identifier_weight_bank", "identifier_assigner", "layer_animate.", "pose_stem", "label_stem")
+                ):
+                    if raw_k not in exported:
+                        exported[raw_k] = f.get_tensor(raw_k).to(torch.float32).contiguous()
+
+    for k, v in exported.items():
+        if v.dtype == torch.float16:
+            raise AssertionError(f"Unexpected FP16 tensor {k} in merged dual-subspace adapter")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    save_file(exported, str(out_path))
+    return {
+        "out_path": str(out_path),
+        "lora_stems_merged": len(all_stems),
+        "vha_blocks": sorted(vha_blocks),
+        "tensor_count": len(exported),
+        "zero_fp16": True,
+        "balance_shared_norms": bool(balance_shared_norms),
+    }
 
 
 @torch.no_grad()

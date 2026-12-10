@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use candle_core::quantized::gguf_file::Content;
 use candle_core::DType;
 use half::bf16;
-use lv_core::quant::{VideoDitQuantPlan, VideoTensorTier};
+use lv_core::quant::{VideoDitArch, VideoDitQuantPlan, VideoTensorTier};
 use premium_discount_quant::gguf::{GgmlType, GgufWriter, Kv, TensorDecl};
 use premium_discount_quant::kquant::{encode as kquant_encode, Format as KQuantFormat};
 use premium_discount_quant::pyramid::{preflight_tensor_quant, validate_single_pass_source};
@@ -32,6 +32,7 @@ struct LoraSpec {
 
 #[derive(Debug, Clone)]
 struct CliArgs {
+    arch: VideoDitArch,
     base: Vec<PathBuf>,
     loras: Vec<LoraSpec>,
     vha: Option<PathBuf>,
@@ -39,6 +40,15 @@ struct CliArgs {
     report: Option<PathBuf>,
     ties_density: f64,
     synthetic_smoke: Option<PathBuf>,
+}
+
+fn parse_arch(raw: &str) -> Result<VideoDitArch> {
+    match raw {
+        "wan21-1.3b" | "wan21_1_3b" => Ok(VideoDitArch::Wan21Vace1_3B),
+        "wan22-a14b-high" | "wan22_a14b_high" => Ok(VideoDitArch::Wan22VaceA14bHighNoise),
+        "wan22-a14b-low" | "wan22_a14b_low" => Ok(VideoDitArch::Wan22VaceA14bLowNoise),
+        other => bail!("unsupported --arch '{other}' (expected wan21-1.3b | wan22-a14b-high | wan22-a14b-low)"),
+    }
 }
 
 fn parse_lora_arg(raw: &str) -> Result<LoraSpec> {
@@ -60,6 +70,7 @@ fn parse_lora_arg(raw: &str) -> Result<LoraSpec> {
 
 fn parse_args() -> Result<CliArgs> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut arch = VideoDitArch::Wan21Vace1_3B;
     let mut base = Vec::new();
     let mut loras = Vec::new();
     let mut vha = None;
@@ -71,6 +82,10 @@ fn parse_args() -> Result<CliArgs> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--arch" => {
+                i += 1;
+                arch = parse_arch(args.get(i).context("--arch needs wan21-1.3b | wan22-a14b-high | wan22-a14b-low")?)?;
+            }
             "--base" => {
                 i += 1;
                 base.push(PathBuf::from(args.get(i).context("--base needs path")?));
@@ -112,12 +127,18 @@ fn parse_args() -> Result<CliArgs> {
         bail!("usage: wan_pyramid_quant --base <safetensors> [--lora <path[@scale]>...] [--vha <path>] --out <gguf> [--report <json>]");
     }
     let out = out.unwrap_or_else(|| {
+        let default_name = match arch {
+            VideoDitArch::Wan21Vace1_3B => "Wan2.1-VACE-1.3B-4Step-Pyramid.gguf",
+            VideoDitArch::Wan22VaceA14bHighNoise => "Wan2.2-VACE-Fun-A14B-HighNoise-Pyramid.gguf",
+            VideoDitArch::Wan22VaceA14bLowNoise => "Wan2.2-VACE-Fun-A14B-LowNoise-Pyramid.gguf",
+        };
         synthetic_smoke
             .as_ref()
             .map(|d| d.join("synthetic_wan_pyramid.gguf"))
-            .unwrap_or_else(|| PathBuf::from("Wan2.1-VACE-1.3B-4Step-Pyramid.gguf"))
+            .unwrap_or_else(|| PathBuf::from(default_name))
     });
     Ok(CliArgs {
+        arch,
         base,
         loras,
         vha,
@@ -597,7 +618,11 @@ fn sha256_file(path: &Path) -> Result<(String, u64)> {
 }
 
 fn run_pipeline(args: &CliArgs) -> Result<QuantReport> {
-    let plan = VideoDitQuantPlan::wan21_vace_pyramid();
+    let plan = match args.arch {
+        VideoDitArch::Wan21Vace1_3B => VideoDitQuantPlan::wan21_vace_pyramid(),
+        VideoDitArch::Wan22VaceA14bHighNoise => VideoDitQuantPlan::wan22_vace_a14b_high_noise_pyramid(),
+        VideoDitArch::Wan22VaceA14bLowNoise => VideoDitQuantPlan::wan22_vace_a14b_low_noise_pyramid(),
+    };
     let base = SafeTensors::open(&args.base).context("open base safetensors")?;
     let loras: Vec<LoraEntry> = args
         .loras
@@ -630,7 +655,7 @@ fn run_pipeline(args: &CliArgs) -> Result<QuantReport> {
         VideoDitQuantPlan::validate_single_pass_float_source(st_dtype_to_candle(info.dtype))?;
 
         let gguf_shape = squeeze_wan_conv_shape(name, &info.shape)?;
-        let tier = plan.classify_tensor(name, &gguf_shape)?;
+        let tier = plan.classify_tensor_full(name, &gguf_shape)?;
         let ggml_ty = tier_to_ggml(tier);
         let cols = *gguf_shape.last().unwrap_or(&1);
         preflight_tensor_quant(name, cols, ggml_ty)?;
@@ -660,13 +685,13 @@ fn run_pipeline(args: &CliArgs) -> Result<QuantReport> {
     let avg_bpw = (total_payload_bytes as f64 * 8.0) / (total_params.max(1) as f64);
     let kvs = vec![
         ("general.architecture".to_string(), Kv::Str("wan_vace".to_string())),
-        ("general.name".to_string(), Kv::Str("Wan2.1-VACE-1.3B-4Step-Pyramid".to_string())),
+        ("general.name".to_string(), Kv::Str(plan.model_name().to_string())),
         ("wan_vace.recipe_key".to_string(), Kv::Str(plan.recipe_key().to_string())),
         ("wan_vace.dit_blocks".to_string(), Kv::U32(plan.dit_blocks as u32)),
         ("wan_vace.vace_blocks".to_string(), Kv::U32(plan.vace_blocks as u32)),
-        ("wan_vace.embed_dim".to_string(), Kv::U32(1536)),
-        ("wan_vace.num_heads".to_string(), Kv::U32(12)),
-        ("wan_vace.ffn_dim".to_string(), Kv::U32(8960)),
+        ("wan_vace.embed_dim".to_string(), Kv::U32(plan.embed_dim())),
+        ("wan_vace.num_heads".to_string(), Kv::U32(plan.num_heads())),
+        ("wan_vace.ffn_dim".to_string(), Kv::U32(plan.ffn_dim())),
         ("wan_vace.avg_bpw".to_string(), Kv::F32(avg_bpw as f32)),
         ("wan_vace.padding_waste_bytes".to_string(), Kv::U64(0)),
     ];
@@ -843,7 +868,7 @@ fn f32s_to_bytes(vals: &[f32]) -> Vec<u8> {
     out
 }
 
-fn run_synthetic_smoke(dir: &Path, out: &Path, report_path: Option<PathBuf>) -> Result<QuantReport> {
+fn run_synthetic_smoke(arch: VideoDitArch, dir: &Path, out: &Path, report_path: Option<PathBuf>) -> Result<QuantReport> {
     std::fs::create_dir_all(dir)?;
     let base_path = dir.join("synthetic_base.safetensors");
     let lora_path = dir.join("synthetic_lora.safetensors");
@@ -906,6 +931,7 @@ fn run_synthetic_smoke(dir: &Path, out: &Path, report_path: Option<PathBuf>) -> 
     )?;
 
     let smoke_args = CliArgs {
+        arch,
         base: vec![base_path],
         loras: vec![LoraSpec {
             path: lora_path,
@@ -923,7 +949,7 @@ fn run_synthetic_smoke(dir: &Path, out: &Path, report_path: Option<PathBuf>) -> 
 fn main() -> Result<()> {
     let args = parse_args()?;
     let report = if let Some(dir) = &args.synthetic_smoke {
-        run_synthetic_smoke(dir, &args.out, args.report.clone())?
+        run_synthetic_smoke(args.arch, dir, &args.out, args.report.clone())?
     } else {
         run_pipeline(&args)?
     };
