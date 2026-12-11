@@ -187,6 +187,43 @@ pub fn caps_blind_reverse_capped(mut caps: TurnCaps, has_rear_sensor: bool) -> T
     caps
 }
 
+/// Computes body-aware turning capabilities combining ISO 22915-2 fork-height lateral acceleration
+/// clamping for counterbalance forklifts (`RearAckermann`) with blind reverse speed capping.
+pub fn caps_for_body(
+    body: &sandbox_core::balance::Body,
+    drive_spec: &BaseSpec,
+    ground: &SurfaceProps,
+    fork_height_m: f32,
+    has_rear_sensor: bool,
+) -> TurnCaps {
+    let base_caps = caps(
+        drive_spec,
+        body.support_len_m,
+        body.support_width_m,
+        body.chassis.drive_force_n,
+        ground,
+    );
+    let adjusted = if sandbox_core::act::fork::applies(body) {
+        let com_h = body.com_height_m().max(0.25);
+        let ack = caps_rear_ackermann(
+            drive_spec,
+            body.support_len_m,
+            body.support_width_m,
+            0.75,
+            com_h,
+            fork_height_m,
+            ground,
+        );
+        TurnCaps {
+            lat_acc_mps2: base_caps.lat_acc_mps2.min(ack.lat_acc_mps2),
+            ..base_caps
+        }
+    } else {
+        base_caps
+    };
+    caps_blind_reverse_capped(adjusted, has_rear_sensor)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Seg {

@@ -314,6 +314,85 @@ pub fn ir_from_solidcraft_asset(
         mn = [-0.5, 0.0, -0.5];
         mx = [0.5, 1.5, 0.5];
     }
+    let mut joints = Vec::new();
+    let mut sockets = Vec::new();
+    let mut hazard_obbs = Vec::new();
+    let mut venue_hazard_obbs = Vec::new();
+    let mut virtual_interaction_obbs = Vec::new();
+
+    if let Some(root) = links.first() {
+        sockets.push(SocketFrameSpec {
+            socket_name: "socket_root_base".to_string(),
+            parent_link: root.name.clone(),
+            local_offset_m: [0.0, 0.0, 0.0],
+            local_quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+        });
+        for child in links.iter().skip(1) {
+            let cx = 0.5 * (child.bbox_min_m[0] + child.bbox_max_m[0]);
+            let cy = child.bbox_min_m[1];
+            let cz = 0.5 * (child.bbox_min_m[2] + child.bbox_max_m[2]);
+            joints.push(UrdfJointSpec {
+                name: format!("joint_{}_{}", root.name, child.name),
+                joint_type: "revolute".to_string(),
+                parent_link: root.name.clone(),
+                child_link: child.name.clone(),
+                origin_xyz_m: [cx, cy, cz],
+                axis: [0.0, 1.0, 0.0],
+                lower_rad: -1.5708,
+                upper_rad: 1.5708,
+            });
+        }
+    }
+    for link in &links {
+        let lower = link.name.to_ascii_lowercase();
+        let center_m = [
+            0.5 * (link.bbox_min_m[0] + link.bbox_max_m[0]),
+            0.5 * (link.bbox_min_m[1] + link.bbox_max_m[1]),
+            0.5 * (link.bbox_min_m[2] + link.bbox_max_m[2]),
+        ];
+        let half_extents_m = [
+            0.5 * (link.bbox_max_m[0] - link.bbox_min_m[0]).max(0.05),
+            0.5 * (link.bbox_max_m[1] - link.bbox_min_m[1]).max(0.05),
+            0.5 * (link.bbox_max_m[2] - link.bbox_min_m[2]).max(0.05),
+        ];
+        if lower.contains("head") {
+            sockets.push(SocketFrameSpec {
+                socket_name: format!("socket_{}_eyes", link.name),
+                parent_link: link.name.clone(),
+                local_offset_m: [0.0, 0.0, half_extents_m[2]],
+                local_quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+            });
+        } else if lower.contains("hand") || lower.contains("tine") || lower.contains("fork") {
+            sockets.push(SocketFrameSpec {
+                socket_name: format!("socket_{}_tool", link.name),
+                parent_link: link.name.clone(),
+                local_offset_m: [half_extents_m[0], 0.0, 0.0],
+                local_quat_xyzw: [0.0, 0.0, 0.0, 1.0],
+            });
+        }
+        if matches!(track, AvatarTrack::HaringStage) {
+            virtual_interaction_obbs.push(VirtualInteractionObbSpec {
+                name: format!("vobb_{}", link.name),
+                link_name: link.name.clone(),
+                role: VirtualObbRole::ActorOcclusionMask,
+                center_m,
+                half_extents_m,
+                axis_euler_rad: [0.0, 0.0, 0.0],
+                exempt_from_l1_halt: true,
+            });
+        } else {
+            let h = HazardObbSpec {
+                name: format!("hobb_{}", link.name),
+                link_name: link.name.clone(),
+                center_m,
+                half_extents_m,
+                axis_euler_rad: [0.0, 0.0, 0.0],
+            };
+            hazard_obbs.push(h.clone());
+            venue_hazard_obbs.push(h);
+        }
+    }
+
     CanonicalAvatarIr {
         actor_id: asset.asset_name.clone(),
         track,
@@ -322,10 +401,80 @@ pub fn ir_from_solidcraft_asset(
         bounds_min_m: mn,
         bounds_max_m: mx,
         links,
-        joints: Vec::new(),
-        sockets: Vec::new(),
-        hazard_obbs: Vec::new(),
-        venue_hazard_obbs: Vec::new(),
-        virtual_interaction_obbs: Vec::new(),
+        joints,
+        sockets,
+        hazard_obbs,
+        venue_hazard_obbs,
+        virtual_interaction_obbs,
+    }
+}
+
+#[cfg(all(test, feature = "solidcraft-inproc"))]
+mod solidcraft_tests {
+    use super::*;
+    use lv_solidcraft::{
+        compile_solid_assembly, BrepPartSpec, FuelAndCancelToken, MonotonicHazardGuard,
+        SemanticMatteId, SolidPrimitive, TessellationTier,
+    };
+
+    #[test]
+    fn ir_from_solidcraft_asset_populates_joints_sockets_and_obbs() {
+        let parts = vec![
+            BrepPartSpec {
+                part_id: "chassis".into(),
+                face_base_id: 100,
+                matte_id: SemanticMatteId::new(0).unwrap(),
+                face_roi_mask: false,
+                is_rigid: true,
+                density_kg_m3: 800.0,
+                rgba: [220, 180, 40, 255],
+                blend: None,
+                primitive: SolidPrimitive::BoxMm {
+                    center_mm: [0.0, 0.0, 400.0],
+                    size_mm: [400.0, 300.0, 400.0],
+                },
+            },
+            BrepPartSpec {
+                part_id: "head".into(),
+                face_base_id: 200,
+                matte_id: SemanticMatteId::new(1).unwrap(),
+                face_roi_mask: true,
+                is_rigid: true,
+                density_kg_m3: 600.0,
+                rgba: [255, 196, 0, 255],
+                blend: None,
+                primitive: SolidPrimitive::CylinderMm {
+                    base_mm: [0.0, 0.0, 620.0],
+                    axis: [0.0, 0.0, 1.0],
+                    radius_mm: 110.0,
+                    height_mm: 240.0,
+                },
+            },
+        ];
+        let guard = MonotonicHazardGuard {
+            req_depth_ack: 2,
+            operator_id: "test".into(),
+            allow_stage_blackout_bypass: false,
+        };
+        let mut token = FuelAndCancelToken::default();
+        let asset = compile_solid_assembly(
+            "robot_solidcraft_ir_test",
+            &parts,
+            &Default::default(),
+            TessellationTier::CommitRuppertDelaunay,
+            &guard,
+            &mut token,
+        )
+        .unwrap();
+
+        let ir = ir_from_solidcraft_asset(&asset, AvatarTrack::ArticulatedUrdf, ExpressionTier::FaceGraft);
+        assert_eq!(ir.links.len(), 2);
+        assert!(!ir.joints.is_empty());
+        assert!(ir.sockets.iter().any(|s| s.socket_name.contains("eyes")));
+        assert_eq!(ir.hazard_obbs.len(), 2);
+
+        let haring_ir = ir_from_solidcraft_asset(&asset, AvatarTrack::HaringStage, ExpressionTier::UvDecal);
+        assert!(haring_ir.hazard_obbs.is_empty());
+        assert_eq!(haring_ir.virtual_interaction_obbs.len(), 2);
     }
 }

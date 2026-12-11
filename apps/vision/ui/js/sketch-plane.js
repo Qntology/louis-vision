@@ -6,13 +6,37 @@ import { setStatus } from './toast.js';
 
 const sketchState = {
   onionSkinning: true,
-  strokes: [
-    // Default demo StrokeCurve3D across world XZ stage path
-    [[40, 120], [110, 95], [190, 115], [265, 85]],
-  ],
+  activeSliceIdx: 0,
+  keyframeStrokes: {
+    0: [[[40, 120], [110, 95], [190, 115], [265, 85]]],
+    1: [[[38, 108], [115, 76], [198, 98], [272, 68]]],
+    2: [[[46, 130], [122, 108], [186, 124], [258, 96]]],
+  },
   activeStroke: null,
   lastCommit: null,
 };
+
+function getStrokesForSlice(idx) {
+  if (!sketchState.keyframeStrokes[idx]) {
+    sketchState.keyframeStrokes[idx] = [];
+  }
+  return sketchState.keyframeStrokes[idx];
+}
+
+function drawStrokeList(ctx, strokes, strokeStyle, lineWidth, dash = []) {
+  if (!Array.isArray(strokes) || strokes.length === 0) return;
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
+  ctx.setLineDash(dash);
+  for (const st of strokes) {
+    if (st.length < 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(st[0][0], st[0][1]);
+    for (let i = 1; i < st.length; i++) ctx.lineTo(st[i][0], st[i][1]);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
 
 function redrawSketchCanvas() {
   const canvas = $('sc-sketch-canvas');
@@ -26,44 +50,34 @@ function redrawSketchCanvas() {
   ctx.fillStyle = 'rgba(11, 16, 26, 0.25)';
   ctx.fillRect(0, 0, w, h);
 
-  // World-Space Onion Skinning (+/- 1 Keyframe ghosts)
+  const curIdx = sketchState.activeSliceIdx;
+  const curStrokes = getStrokesForSlice(curIdx);
+
+  // Real World-Space Onion Skinning from actual stored +/- 1 Keyframe stroke history
   if (sketchState.onionSkinning) {
-    for (const [dx, dy, color, label] of [
-      [-14, -8, 'rgba(251, 146, 60, 0.42)', '-1K'],
-      [14, 8, 'rgba(56, 189, 248, 0.42)', '+1K'],
-    ]) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      for (const st of sketchState.strokes) {
-        if (st.length < 2) continue;
-        ctx.beginPath();
-        ctx.moveTo(st[0][0] + dx, st[0][1] + dy);
-        for (let i = 1; i < st.length; i++) ctx.lineTo(st[i][0] + dx, st[i][1] + dy);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-      ctx.fillStyle = color;
+    const prevStrokes = curIdx > 0 ? sketchState.keyframeStrokes[curIdx - 1] : null;
+    const nextStrokes = sketchState.keyframeStrokes[curIdx + 1] ?? null;
+    if (prevStrokes?.length) {
+      drawStrokeList(ctx, prevStrokes, 'rgba(251, 146, 60, 0.45)', 2, [4, 4]);
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.78)';
       ctx.font = '10px monospace';
-      ctx.fillText(label, 10, dy < 0 ? 14 : h - 8);
+      ctx.fillText(`-1K (S${curIdx})`, 10, 14);
+    }
+    if (nextStrokes?.length) {
+      drawStrokeList(ctx, nextStrokes, 'rgba(56, 189, 248, 0.45)', 2, [4, 4]);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.78)';
+      ctx.font = '10px monospace';
+      ctx.fillText(`+1K (S${curIdx + 2})`, 10, h - 8);
     }
   }
 
-  // Active StrokeCurve3D curves
-  ctx.strokeStyle = '#ffd600';
-  ctx.lineWidth = 3;
+  // Active StrokeCurve3D curves on current slice
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const all = sketchState.activeStroke
-    ? [...sketchState.strokes, sketchState.activeStroke]
-    : sketchState.strokes;
-  for (const st of all) {
-    if (st.length < 2) continue;
-    ctx.beginPath();
-    ctx.moveTo(st[0][0], st[0][1]);
-    for (let i = 1; i < st.length; i++) ctx.lineTo(st[i][0], st[i][1]);
-    ctx.stroke();
-  }
+    ? [...curStrokes, sketchState.activeStroke]
+    : curStrokes;
+  drawStrokeList(ctx, all, '#ffd600', 3, []);
 }
 
 export function initSketchPlane() {
@@ -88,7 +102,7 @@ export function initSketchPlane() {
   });
   const endStroke = () => {
     if (sketchState.activeStroke && sketchState.activeStroke.length >= 2) {
-      sketchState.strokes.push(sketchState.activeStroke);
+      getStrokesForSlice(sketchState.activeSliceIdx).push(sketchState.activeStroke);
     }
     sketchState.activeStroke = null;
     redrawSketchCanvas();
@@ -101,8 +115,16 @@ export function initSketchPlane() {
     redrawSketchCanvas();
   });
 
+  bus.on('deck-playhead', (d) => {
+    if (typeof d?.activeSliceIdx === 'number') {
+      sketchState.activeSliceIdx = Math.max(0, d.activeSliceIdx);
+      redrawSketchCanvas();
+    }
+  });
+
   $('btn-sketch-commit')?.addEventListener('click', async () => {
-    const pts = (sketchState.strokes.at(-1) ?? [[40, 120], [180, 90]]).map(([sx, sy]) => [
+    const curStrokes = getStrokesForSlice(sketchState.activeSliceIdx);
+    const pts = (curStrokes.at(-1) ?? [[40, 120], [180, 90]]).map(([sx, sy]) => [
       ((sx / canvas.width) - 0.5) * 4.0,
       0.0,
       ((sy / canvas.height) - 0.5) * 3.0,
@@ -122,7 +144,14 @@ export function initSketchPlane() {
 
   redrawSketchCanvas();
   window.__lvSketchPlane = {
-    getState: () => ({ ...sketchState }),
+    getState: () => ({
+      ...sketchState,
+      strokes: getStrokesForSlice(sketchState.activeSliceIdx),
+    }),
+    setActiveSliceIdx: (idx) => {
+      sketchState.activeSliceIdx = Math.max(0, Number(idx) || 0);
+      redrawSketchCanvas();
+    },
     redraw: redrawSketchCanvas,
   };
 }

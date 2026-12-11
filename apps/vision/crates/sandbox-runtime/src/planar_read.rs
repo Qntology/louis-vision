@@ -104,9 +104,23 @@ where
     let Some(patch3d) = fit_planar_patch(roi, depth, normals, intr, pose, rig, &PlanarFitCfg::default()) else {
         return RobotPlanarOutcome::NoValidPlane;
     };
-    if let ReadabilityVerdict::NeedReposition(app) =
+    if let ReadabilityVerdict::NeedReposition(mut app) =
         evaluate_readability(&patch3d, intr, pose, &ReadabilityGateCfg::default())
     {
+        let wide = sandbox_core::rig::SensorOptics::stereo_rgbd_wide_global();
+        let wrist = sandbox_core::rig::SensorOptics::wrist_macro_stereo();
+        let plan = plan_optical_read_distance_m(&wide, 5.5, Some(&wrist));
+        if plan.reachable {
+            let max_d = f64::from(plan.target_standoff_m.max(0.20));
+            let dx = app.target_eye_w[0] - patch3d.center_w[0];
+            let dz = app.target_eye_w[2] - patch3d.center_w[2];
+            let dist = dx.hypot(dz);
+            if dist > max_d && dist > 1e-4 {
+                let s = max_d / dist;
+                app.target_eye_w[0] = patch3d.center_w[0] + dx * s;
+                app.target_eye_w[2] = patch3d.center_w[2] + dz * s;
+            }
+        }
         return RobotPlanarOutcome::Reposition {
             goal_xz_m: [app.target_eye_w[0] as f32, app.target_eye_w[2] as f32],
             look_yaw_rad: app.target_yaw_rad,

@@ -280,16 +280,20 @@ export class MockDualBackend {
       case 'get_media_link':
         return { uri: buildMediaDeepLink(args.mediaId || 'cam01', args.tsMs || 12450, args.bbox) };
 
-      case 'video_sidecar_audit':
+      case 'video_sidecar_audit': {
+        const profile = args.hardware_profile || 'local_8gb_vulkan_single_backbone';
+        const isRx6600 = profile === 'local_8gb_vulkan_single_backbone';
         return {
           ok: true,
-          license_clean: !args.simulate_antelopev2 && !args.simulate_pickle,
+          license_clean: !args.simulate_antelopev2 && !args.simulate_pickle && !args.simulate_causvid,
+          hardware_profile: profile,
           face_detector: 'yunet_mit',
           pickle_count: args.simulate_pickle ? 1 : 0,
-          sub_resident_mb: 11366,
+          sub_resident_mb: isRx6600 ? 0 : 11366,
           sidecar_port: 8789,
           lease: this.gpuLeaseTier,
         };
+      }
 
       case 'peer_evict_sidecar_zero':
         this.gpuLeaseTier = args.target_lease === 'coexist_sim' ? 'coexist_sim' : 'stage_pinned_lock';

@@ -348,6 +348,9 @@ pub struct Runtime {
     pub(crate) felt_push: std::collections::HashMap<u32, (f32, sandbox_world::world::PushFelt)>,
     pub sensory_mode: RuntimeSensoryMode,
     pub privacy_zeroize: bool,
+    pub(crate) stage: crate::mcp::StageRuntimeState,
+    pub(crate) verdict_ledger: crate::verdict_ledger::PdVerdictLedger,
+    pub(crate) cn09_budget: crate::verdict_ledger::Cn09ExemptionBudget,
 }
 
 impl Runtime {
@@ -427,6 +430,9 @@ impl Runtime {
             felt_push: std::collections::HashMap::new(),
             sensory_mode: RuntimeSensoryMode::FullMultimodal,
             privacy_zeroize: false,
+            stage: crate::mcp::StageRuntimeState::default(),
+            verdict_ledger: crate::verdict_ledger::PdVerdictLedger::new(),
+            cn09_budget: crate::verdict_ledger::Cn09ExemptionBudget::default(),
         };
         rt.nn_live.sync_run(
             &rt.run_id,

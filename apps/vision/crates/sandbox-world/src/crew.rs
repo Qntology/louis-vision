@@ -394,6 +394,11 @@ impl Worker {
         parts.iter().map(|p| Obb::placed(p, at, dir)).collect()
     }
 
+    /// Number of `BAY_SLOT_M` loading bay slots occupied/needed by this worker's body width + clearance.
+    pub fn bay_slots_needed(&self) -> usize {
+        required_bay_slots(self.footprint.half_w_m, BAY_SLOT_M)
+    }
+
     /// Where a lift truck's tines take a load from, or where a humanoid holds it: a little ahead of its body.
     pub fn front(&self) -> (f32, f32) {
         let ahead = self.footprint.front_m.max(0.3);
@@ -931,6 +936,26 @@ impl World {
         let (rx, rz) = (-fz, fx);
         let off = (k as f32 - (BAY_SLOTS as f32 - 1.0) * 0.5) * BAY_SLOT_M;
         Some((p.x + fx * BAY_ROW_AHEAD_M + rx * off, p.z + fz * BAY_ROW_AHEAD_M + rz * off))
+    }
+
+    /// Checks whether a loading bay has at least `worker.bay_slots_needed()` contiguous free slots.
+    pub fn bay_has_clearance_for(&self, bay: u32, worker: &Worker) -> bool {
+        let need = worker.bay_slots_needed().max(1);
+        let occupied = |x: f32, z: f32| self.drops.iter().any(|d| (d.x - x).hypot(d.z - z) < 0.5 * BAY_SLOT_M);
+        let mut run = 0usize;
+        for k in 0..BAY_SLOTS {
+            if let Some((x, z)) = self.bay_slot(bay, k) {
+                if !occupied(x, z) {
+                    run += 1;
+                    if run >= need {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+            run = 0;
+        }
+        false
     }
 
     /// The drops lying in a bay's slots now.

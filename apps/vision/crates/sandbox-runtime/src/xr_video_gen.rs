@@ -2,6 +2,11 @@
 //! commercial license & `.safetensors` quarantine (`YuNet MIT`), `0-GPU` pre-flight gating, `4k + 1` VACE chunking,
 //! 5-channel `RGBAD` JFA baking, 3-layer spatial OBB separation, and `L2Blackout` zero-glow audit.
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::path::Path;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -27,6 +32,7 @@ use crate::haring_visual_audit::{
 pub const SIDECAR_LOOPBACK_HOST: &str = "127.0.0.1";
 /// Secondary Python inference worker loopback port (`:8788` is used by Rust MCP HTTP bus, `:8787` by router host).
 pub const SIDECAR_DEFAULT_PORT: u16 = 8789;
+pub const ROUTER_DEFAULT_PORT: u16 = 8787;
 pub const STAGE_PINNED_EXT_CAP_MB: f32 = 32.0;
 pub const SUB_RESIDENT_MB: u32 = 11_366;
 pub const RING_COMPACT_1280X720_MB: f32 = 15.82;
@@ -83,6 +89,21 @@ impl Rx6600RenderTier {
         eta_s_high: 45,
     };
 
+    pub const MAIN_MID: Self = Self {
+        tier_id: "main_mid",
+        width: 640,
+        height: 368,
+        frames: 49,
+        steps: 8,
+        cfg: 1.0,
+        lora_weight: 0.9,
+        easycache: false,
+        vae_mode: "wan_2.1_vae_temporal_tiling",
+        peak_vram_gib: 4.10,
+        eta_s_low: 110,
+        eta_s_high: 380,
+    };
+
     pub const MAIN_STANDARD: Self = Self {
         tier_id: "main_standard",
         width: 832,
@@ -112,6 +133,171 @@ impl Rx6600RenderTier {
         eta_s_low: 1200,
         eta_s_high: 2610,
     };
+
+    pub fn from_tier_id(tier_id: &str) -> &'static Self {
+        match tier_id.trim() {
+            "main_mid" => &Self::MAIN_MID,
+            "main_standard" => &Self::MAIN_STANDARD,
+            "main_precision" => &Self::MAIN_PRECISION,
+            _ => &Self::SUB_PREVIEW,
+        }
+    }
+
+    pub fn eta_label(&self) -> String {
+        format!("~{}–{}s", self.eta_s_low, self.eta_s_high)
+    }
+}
+
+/// Parses and validates an `http://<loopback>:<port>` base URL, enforcing Rule 5 loopback isolation.
+pub fn parse_loopback_base_url(base_url: &str) -> Result<(SocketAddr, String), String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("Rule 5: unsupported sidecar scheme in '{base_url}'"))?;
+    let host_port = rest.split('/').next().unwrap_or("");
+    if host_port.is_empty() {
+        return Err("empty sidecar host".into());
+    }
+    if let Some(hp) = host_port.strip_prefix('[') {
+        let (ip_str, after) = hp.split_once(']').ok_or_else(|| "invalid IPv6 host".to_string())?;
+        let port: u16 = after
+            .strip_prefix(':')
+            .ok_or_else(|| "missing sidecar port".to_string())?
+            .parse()
+            .map_err(|_| "invalid sidecar port".to_string())?;
+        let ip: IpAddr = ip_str.parse().map_err(|_| "invalid IPv6 literal".to_string())?;
+        if !ip.is_loopback() && ip != IpAddr::V6(Ipv6Addr::LOCALHOST) {
+            return Err(format!("Rule 5: non-loopback sidecar host rejected: {ip}"));
+        }
+        return Ok((SocketAddr::new(ip, port), format!("[{ip}]:{port}")));
+    }
+    let (host_str, port_str) = host_port
+        .rsplit_once(':')
+        .ok_or_else(|| format!("missing sidecar port in '{host_port}'"))?;
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| format!("invalid sidecar port in '{host_port}'"))?;
+    let ip: IpAddr = if host_str.eq_ignore_ascii_case("localhost") {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        host_str
+            .parse()
+            .map_err(|_| format!("Rule 5: non-loopback hostname rejected: '{host_str}'"))?
+    };
+    if !ip.is_loopback() {
+        return Err(format!("Rule 5: non-loopback sidecar IP rejected: {ip}"));
+    }
+    Ok((SocketAddr::new(ip, port), format!("{ip}:{port}")))
+}
+
+/// Sends a strictly loopback-validated HTTP/1.1 `POST` JSON request to `:8789`.
+pub fn post_sidecar_loopback_json(
+    base_url: &str,
+    route: &str,
+    body: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let (addr, host_hdr) = parse_loopback_base_url(base_url)?;
+    let path = if route.starts_with('/') {
+        route.to_string()
+    } else {
+        format!("/{route}")
+    };
+    let payload = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("sidecar connect {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_hdr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    stream
+        .write_all(req.as_bytes())
+        .and_then(|()| stream.flush())
+        .map_err(|e| format!("sidecar write {addr}: {e}"))?;
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("sidecar read {addr}: {e}"))?;
+    let (head, json_part) = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+        .ok_or_else(|| "malformed HTTP response from sidecar".to_string())?;
+    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+        return Err(format!("sidecar HTTP error: {}", head.lines().next().unwrap_or(head)));
+    }
+    serde_json::from_str(json_part.trim()).map_err(|e| format!("sidecar invalid JSON: {e}"))
+}
+
+/// Resolves sidecar loopback base URL if caller enabled live sidecar or configured `LOUIS_VIDEO_SIDECAR_URL`.
+pub fn resolve_sidecar_url(args: Option<&Value>) -> Result<Option<String>, String> {
+    if let Some(u) = args.and_then(|a| a.get("sidecar_url")).and_then(Value::as_str) {
+        let _ = parse_loopback_base_url(u)?;
+        return Ok(Some(u.to_string()));
+    }
+    if let Ok(env_url) = std::env::var("LOUIS_VIDEO_SIDECAR_URL") {
+        let trimmed = env_url.trim();
+        if !trimmed.is_empty() {
+            let _ = parse_loopback_base_url(trimmed)?;
+            return Ok(Some(trimmed.to_string()));
+        }
+    }
+    let auto_env = std::env::var("LOUIS_VIDEO_SIDECAR_AUTO")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+    let req_live = args
+        .and_then(|a| a.get("use_live_sidecar").or_else(|| a.get("execute_live")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if req_live || auto_env {
+        Ok(Some(format!("http://{SIDECAR_LOOPBACK_HOST}:{SIDECAR_DEFAULT_PORT}")))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Best-effort loopback-only `RequestVideoBakeYield` wire message to `:8787`.
+pub fn request_router_video_bake_yield(stage: &str, router_port: u16) -> Option<Value> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, router_port));
+    let timeout = Duration::from_millis(120);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let msg = json!({
+        "op": "request_video_bake_yield",
+        "stage": stage,
+        "requester_pid": std::process::id(),
+    });
+    let line = serde_json::to_string(&msg).ok()?;
+    writeln!(stream, "{line}").ok()?;
+    stream.flush().ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut resp = String::new();
+    reader.read_line(&mut resp).ok()?;
+    serde_json::from_str(resp.trim()).ok()
+}
+
+pub fn try_sidecar_post(args: &Value, route: &str, payload: &Value, timeout: Duration) -> Result<Option<Value>, String> {
+    let Some(base) = resolve_sidecar_url(Some(args))? else {
+        return Ok(None);
+    };
+    let require_live = args
+        .get("require_live_sidecar")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match post_sidecar_loopback_json(&base, route, payload, timeout) {
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("sidecar_live".into(), json!(true));
+                obj.insert("sidecar_url".into(), json!(base));
+            }
+            Ok(Some(v))
+        }
+        Err(e) if require_live => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Generates hardened `sd-cli.exe` Vulkan + DGL command arguments preventing the 5 AMD RDNA2 failures:
@@ -147,6 +333,15 @@ pub fn build_rx6600_dgl_cli_args(script_path: &str, tier: &str, seed: u64) -> Ve
 /// Validates GGUF binary header magic bytes (`b"GGUF"`).
 pub fn verify_gguf_magic(header: &[u8]) -> bool {
     header.len() >= 8 && &header[..4] == b"GGUF"
+}
+
+/// Reads the first 8 bytes of a GGUF file from disk and verifies magic bytes (`b"GGUF"`).
+pub fn verify_gguf_file_magic(path: &Path) -> bool {
+    let Ok(mut fh) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 8];
+    fh.read_exact(&mut head).is_ok() && verify_gguf_magic(&head)
 }
 
 /// Lossless LZ4-style run-length + literal block encoder (`magic = b"LZ4B"`) tuned for zero-heavy
@@ -604,11 +799,18 @@ pub fn audit_sidecar_checkpoints_with_profile(
             || file_stem_only.ends_with(".pth")
             || f.contains("pickle")
         {
-            if check_safetensors && (!purge_antelopev2 || file_stem_only.ends_with(".pt") || file_stem_only.ends_with(".pth")) {
+            if check_safetensors {
                 pickle_count += 1;
                 blocked_reasons.push(format!("{raw}: Pickle(.ckpt/.pt/.pth) 역직렬화 차단 -> .safetensors 변환 필요"));
-            } else if !purge_antelopev2 {
+            } else {
                 pickle_count += 1;
+            }
+        }
+        if file_stem_only.ends_with(".gguf") {
+            let clean_path = raw.split(" (").next().unwrap_or(raw).trim();
+            let p = Path::new(clean_path);
+            if p.is_file() && !verify_gguf_file_magic(p) {
+                blocked_reasons.push(format!("{raw}: GGUF 매직 헤더 불일치 차단"));
             }
         }
         if f.contains("ti2v-5b") || f.contains("ti2v_5b") {
@@ -707,13 +909,14 @@ pub fn evict_sidecar_for_stage_pinned_lock(abort_policy: &str, target_lease: &st
     })
 }
 
-/// Runs deterministic 5-channel `RGBAD` JFA bake + `motion_iou` / `ssim` verification + optional Rule 6 K-Means snap.
-pub fn execute_rgbad_main_bake(
+/// Runs deterministic 5-channel `RGBAD` JFA bake + `motion_iou` / `ssim` verification + optional Rule 6 K-Means snap,
+/// returning both the JSON telemetry and the baked `(rgba_bytes, width, height)` buffer for runtime state retention.
+pub fn execute_rgbad_main_bake_with_buffer(
     slice_idx: u32,
     selected_seed: u64,
     jfa_radius_px: u32,
     haring_rule6_snap: bool,
-) -> Value {
+) -> (Value, Vec<u8>, u32, u32) {
     let (w, h) = (64u32, 64u32);
     let n = (w * h) as usize;
     let body = [255u8, 196, 0];
@@ -827,7 +1030,7 @@ pub fn execute_rgbad_main_bake(
         let _ = bg;
     }
 
-    json!({
+    let val = json!({
         "ok": true,
         "slice_idx": slice_idx,
         "selected_seed": selected_seed,
@@ -850,7 +1053,17 @@ pub fn execute_rgbad_main_bake(
         "k12_interior_purity": k12_stage.interior_purity,
         "k12_outline_leakage_px": k12_stage.outline_leakage_px,
         "k12_blackout_applied": k12_stage.blackout_applied,
-    })
+    });
+    (val, k12_stage.rgbad.rgba, w, h)
+}
+
+pub fn execute_rgbad_main_bake(
+    slice_idx: u32,
+    selected_seed: u64,
+    jfa_radius_px: u32,
+    haring_rule6_snap: bool,
+) -> Value {
+    execute_rgbad_main_bake_with_buffer(slice_idx, selected_seed, jfa_radius_px, haring_rule6_snap).0
 }
 
 /// Validates and commits 3-layer spatial volume edits (`venue_hazard` with `req_depth >= 2` guard,
@@ -895,15 +1108,21 @@ pub fn execute_obb_layer_update(layer: &str, overlap_mm: f32, req_depth_ack: u32
     }
 }
 
-/// Runs deterministic `L2Blackout` unlit-albedo x IPCB audit proving zero baked self-illumination leak.
-pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool) -> Value {
-    let (w, h) = (32u32, 32u32);
-    let n = (w * h) as usize;
-    let mut rgba = vec![0u8; n * 4];
-    for px in rgba.chunks_exact_mut(4) {
-        px.copy_from_slice(&[255, 196, 0, 255]);
+/// Audits a caller-supplied RGBA buffer under `L2Blackout` unlit-albedo x IPCB rules.
+pub fn audit_rgba_buffer_blackout(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    slice_idx: u32,
+    simulate_l2_blackout: bool,
+) -> Value {
+    let n = (w as usize) * (h as usize);
+    let mut z_proxy = vec![f32::INFINITY; n];
+    for i in 0..n {
+        if rgba.get(i * 4 + 3).copied().unwrap_or(0) > 8 {
+            z_proxy[i] = 3.2;
+        }
     }
-    let z_proxy = vec![3.2f32; n];
     let ipcb = if simulate_l2_blackout {
         IpcbStageLighting6 {
             layers: [[0.0, 0.0, 0.0]; 6],
@@ -913,7 +1132,7 @@ pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool)
     };
     let blackout = L2BlackoutFlag::new(simulate_l2_blackout);
     let finalized = finalize_post_vae_stage_frame(
-        &rgba,
+        rgba,
         &z_proxy,
         w,
         h,
@@ -925,7 +1144,6 @@ pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool)
     )
     .expect("K12 blackout audit must succeed");
     let nonzero_rgb_pixels = finalized.nonzero_residual_pixels;
-
     let pass = !simulate_l2_blackout || nonzero_rgb_pixels == 0;
     json!({
         "ok": true,
@@ -935,6 +1153,7 @@ pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool)
         "k12_blackout_applied": finalized.blackout_applied,
         "ipcb_multiply_active": true,
         "u64_pyro_isolated": true,
+        "audited_dimensions": [w, h],
         "verdict": if pass { "PASS" } else { "FAIL" },
         "summary_ko": if pass {
             "암전 잔상 감사: 비영 픽셀 0개 · U64 파이로 격리 정상 (PASS)"
@@ -942,6 +1161,17 @@ pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool)
             "암전 잔상 감사: 자체 발광 픽셀 감지됨 (FAIL)"
         },
     })
+}
+
+/// Runs deterministic `L2Blackout` unlit-albedo x IPCB audit proving zero baked self-illumination leak.
+pub fn execute_blackout_albedo_audit(slice_idx: u32, simulate_l2_blackout: bool) -> Value {
+    let (w, h) = (32u32, 32u32);
+    let n = (w * h) as usize;
+    let mut rgba = vec![0u8; n * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&[255, 196, 0, 255]);
+    }
+    audit_rgba_buffer_blackout(&rgba, w, h, slice_idx, simulate_l2_blackout)
 }
 
 #[cfg(test)]
@@ -988,6 +1218,14 @@ mod tests {
         assert_eq!(clean["license_clean"], true);
         assert_eq!(clean["face_detector"], "yunet_mit");
         assert_eq!(clean["pickle_count"], 0);
+
+        let ckpt_even_with_purge = audit_sidecar_checkpoints(
+            &["Stand-In_wan2.2_T2V_A14B_high.ckpt".into(), "bad.pkl".into()],
+            true,
+            true,
+        );
+        assert_eq!(ckpt_even_with_purge["license_clean"], false);
+        assert_eq!(ckpt_even_with_purge["pickle_count"], 2);
     }
 
     #[test]
@@ -1075,5 +1313,53 @@ mod tests {
         let evicted = lru.insert("s1".into(), 600);
         assert_eq!(evicted, vec!["s0".to_string()]);
         assert!(verify_gguf_magic(b"GGUF\x03\0\0\0"));
+
+        let mid = Rx6600RenderTier::from_tier_id("main_mid");
+        assert_eq!((mid.width, mid.height, mid.frames), (640, 368, 49));
+        assert!(mid.eta_label().contains("110"));
+    }
+
+    #[test]
+    fn sidecar_loopback_http_client_rejects_wan_and_roundtrips_127_0_0_1() {
+        use std::net::TcpListener;
+
+        assert!(parse_loopback_base_url("http://8.8.8.8:8789").is_err());
+        assert!(parse_loopback_base_url("http://example.com:8789").is_err());
+        assert!(parse_loopback_base_url("http://127.0.0.1:8789").is_ok());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut br = BufReader::new(s.try_clone().unwrap());
+            let mut req_line = String::new();
+            br.read_line(&mut req_line).unwrap();
+            assert!(req_line.starts_with("POST /audit "));
+            loop {
+                let mut h = String::new();
+                if br.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let body = r#"{"ok":true,"license_clean":true,"sidecar_port":8789}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+            s.flush().unwrap();
+        });
+
+        let args = json!({
+            "sidecar_url": format!("http://127.0.0.1:{}", addr.port()),
+            "require_live_sidecar": true
+        });
+        let res = try_sidecar_post(&args, "/audit", &json!({"check_safetensors": true}), Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["sidecar_live"], true);
+        srv.join().unwrap();
     }
 }

@@ -1071,7 +1071,7 @@ impl World {
         self.active.as_ref().map(|(a, _)| a.label())
     }
 
-    fn agent_cell(&self) -> Cell {
+    pub fn agent_cell(&self) -> Cell {
         self.terrain.cell_of(self.agent.x, self.agent.z).unwrap_or((0, 0))
     }
 

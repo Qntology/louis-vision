@@ -28,10 +28,12 @@ let haringRaf = null;
 let stage3d = null;
 let preview3d = null;
 let stageBackdrop = 'haring-pop';
+let exportMode = 'rgb_ipcb';
 let manualAnimTimeSec = null;
 let animClockStartMs = null;
 let customColors = [null, null, null, null, null];
 let customMotifs = [null, null, null, null, null];
+let customNudgeOffsetMm = [0, 0, 0];
 let paletteMode = 'pop-cypher';
 const CUE_LABELS = [
   'CUE-02 메인 조명 전환 (delta=0.006 m)',
@@ -132,11 +134,13 @@ function renderHaringDancerFrame(phase = haringPhase) {
   if (stage3d && xrCanvas && !xrCanvas.hidden) {
     syncCanvasResolution(xrCanvas);
     syncRendererProps(stage3d, dmxState, isBlackout, isFrozen);
+    stage3d.exportMode = exportMode;
     stage3d.render(tSec, bpm);
   }
   const previewCanvas = $('stage-haring-canvas');
   if (preview3d && previewCanvas) {
     syncRendererProps(preview3d, dmxState, isBlackout, isFrozen);
+    preview3d.exportMode = exportMode;
     preview3d.render(tSec, bpm);
     updateHaringAuditBadge();
     return;
@@ -421,6 +425,10 @@ export function triggerEmergencyBlackout() {
   syncInterlockHud();
   const latencyMs = Math.max(0.1, performance.now() - t0);
   setStatus(`비상 Blackout 발령 (${latencyMs.toFixed(1)} ms <= 16.6 ms) — /louis/interlock/halt`, true);
+  // Propagate blackout + memory zeroization asynchronously without delaying the <=16.6ms blackout frame
+  void call('stage_dmx_state', { blackout: true, interlock_halt: true }, { quiet: true }).catch(() => {});
+  void call('stage_privacy_zeroize', {}, { quiet: true }).catch(() => {});
+  void call('peer_evict_sidecar_zero', { abort_policy: 'immediate', target_lease: 'stage_pinned_lock' }, { quiet: true }).catch(() => {});
   return latencyMs;
 }
 
@@ -436,6 +444,7 @@ export function initStageMode() {
     if ($('btn-stage-calib')) $('btn-stage-calib').textContent = `3점 영점 · Z_bg (${zbgFrames}/30)`;
     if ($('btn-lock-zkey')) $('btn-lock-zkey').disabled = false;
     if ($('stage-calib-msg')) $('stage-calib-msg').textContent = '30프레임 중앙값 수집 완료 — Z-Keying 잠금 활성화 가능';
+    void call('stage_slice_program', { slice_idx: 0, zbg_frames: 30 }, { quiet: true }).catch(() => {});
   });
 
   $('btn-lock-zkey')?.addEventListener('click', () => {
@@ -445,6 +454,7 @@ export function initStageMode() {
     }
     zkeyLocked = true;
     if ($('stage-calib-msg')) $('stage-calib-msg').textContent = 'Z-Keying Pinned 잠금 활성 (s = 1.000, RMSE 0.008 m)';
+    void call('stage_slice_program', { slice_idx: 0, zbg_frames: zbgFrames, zkey_locked: true }, { quiet: true }).catch(() => {});
   });
 
   $('btn-validate-show-io')?.addEventListener('click', () => {
@@ -456,6 +466,14 @@ export function initStageMode() {
       errEl.textContent = ok ? '' : `공인 WAN 주소 차단 (${val}): 127.0.0.1 / RFC1918 사설망만 허용됩니다.`;
     }
     if (ok) openPanel('show-io-popover');
+    void call('vision_stage_validate_local_addr', { addr: val }, { quiet: true })
+      .then((res) => {
+        if (errEl && res && res.allowed === false) {
+          errEl.hidden = false;
+          errEl.textContent = `백엔드 검증 차단 (${val})`;
+        }
+      })
+      .catch(() => {});
   });
 
   $('btn-cue-go')?.addEventListener('click', () => {
@@ -467,6 +485,8 @@ export function initStageMode() {
     haringPhase = haringBeatPhaseRad(clk.live_t_ms, clk.bpm) + 0.6;
     renderHaringDancerFrame(haringPhase);
     setStatus(`큐 발사 완료: /louis/cue/main (${CUE_LABELS[(cueIndex - 1) % CUE_LABELS.length]})`);
+    void call('stage_slice_program', { slice_idx: cueIndex, cue_go: true }, { quiet: true }).catch(() => {});
+    void call('stage_dmx_state', { cue_go: true }, { quiet: true }).catch(() => {});
   });
 
   $('btn-cue-replay')?.addEventListener('click', () => {
@@ -476,6 +496,14 @@ export function initStageMode() {
       $('stage-interlock-status').textContent = 'stage_cues 복기: 3건 통과 · max fusion delta = 0.008 m (< 0.020 m)';
     }
     setStatus('SQL stage_cues 복기 조회 완료 (0.008 m < 0.020 m)');
+    void call('audit_verify', {}, { quiet: true })
+      .then((rep) => {
+        const cnt = Array.isArray(rep?.files) ? rep.files.length : 1;
+        if ($('stage-interlock-status') && rep?.files?.[0]?.anchor_ok) {
+          $('stage-interlock-status').textContent = `stage_cues 복기: ${cnt}건 해시체인 정상 · max fusion delta = 0.008 m (< 0.020 m)`;
+        }
+      })
+      .catch(() => {});
   });
 
   $('btn-hazard-obb')?.addEventListener('click', () => {
@@ -552,6 +580,60 @@ export function initStageMode() {
     else if (idStr.includes('ORANGE') || idStr.endsWith('5')) idx = 4;
     if (Array.isArray(card?.body_rgb) && card.body_rgb.length >= 3) customColors[idx] = [...card.body_rgb];
     if (card?.motif) customMotifs[idx] = card.motif;
+    if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+  });
+
+  bus.on('theater-export-mode', ({ mode }) => {
+    exportMode = mode || 'rgb_ipcb';
+    const xrCanvas = $('stage-xr-canvas');
+    if (xrCanvas) {
+      xrCanvas.dataset.exportMode = exportMode;
+      const filterMap = {
+        rgb_ipcb: '',
+        albedo_unlit: 'saturate(1.12) brightness(1.04)',
+        depth_jfa_rgbad: 'grayscale(1) contrast(1.45)',
+        zkey_3layer: 'hue-rotate(90deg) contrast(1.2)',
+        alpha_biref: 'grayscale(1) contrast(3.0) brightness(1.1)',
+        matte: 'grayscale(1) invert(1)',
+        greenscreen: 'sepia(0.35) hue-rotate(75deg) saturate(1.8)',
+      };
+      xrCanvas.style.filter = filterMap[exportMode] ?? '';
+    }
+    if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+  });
+
+  // SolidCraft / Spatial UI v2.1 bus integration
+  bus.on('sc-tool-change', (tool) => {
+    document.body.dataset.scTool = String(tool || 'translate');
+  });
+
+  bus.on('sc-nudge', ({ axis, mm }) => {
+    if (typeof axis === 'number' && axis >= 0 && axis < 3) {
+      customNudgeOffsetMm[axis] = Number(mm) || 0;
+    }
+    ensureStageRenderers();
+    const azShift = customNudgeOffsetMm[0] * 0.08;
+    const elShift = Math.max(-20, Math.min(60, 14 + customNudgeOffsetMm[1] * 0.05));
+    stage3d?.setCameraOrbit?.(azShift, elShift, null);
+    preview3d?.setCameraOrbit?.(azShift, elShift, null);
+    renderHaringDancerFrame(haringPhase);
+  });
+
+  bus.on('sc-sketch-committed', (res) => {
+    if (res?.num_frames_4k1) {
+      manualAnimTimeSec = ((res.num_frames_4k1 - 1) / 24) * 0.5;
+    }
+    renderHaringDancerFrame(haringPhase);
+  });
+
+  bus.on('sc-blind-staged', (res) => {
+    const statusEl = $('stage-interlock-status');
+    if (statusEl && res?.within_5ms_budget) {
+      statusEl.textContent = `ZOH-GMO Blind 감지=${res.detect_latency_ms}ms · Smoothstep=${res.smoothstep_s}s`;
+    }
+  });
+
+  bus.on('track-b-baked', () => {
     if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
   });
 
@@ -638,6 +720,8 @@ export function initStageMode() {
       zkeyLocked,
       blackoutActive,
       stageBackdrop,
+      exportMode,
+      nudgeOffsetMm: [...customNudgeOffsetMm],
       interlocks: { ...interlocks },
     }),
     setInterlockViolation: (key, val) => {

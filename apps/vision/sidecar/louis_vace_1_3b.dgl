@@ -1,85 +1,164 @@
-// louis_vace_1_3b.dgl — Diffusion Graph Language (DGL) script for stable-diffusion.cpp
-// Executes single-backbone Wan2.1-VACE-1.3B GGUF (Vulkan0) + CPU mmap UMT5-XXL + runtime Rank-32 distill LoRA.
-// Bypasses `--control-video` All-Ones mask limitation (Issue #2399) by injecting `.npy` spatiotemporal ROI mask M
-// directly into the 96-channel VACE context (16 inactive + 16 reactive + 64 unpacked 8x8 mask) + R2V ref slot 0.
+# version: 0.0.0
+# louis_vace_1_3b.dgl — Official DGL v0.0.0 program for stable-diffusion.cpp (`sd-cli.exe -M dgl`).
+# Runs single-backbone Wan2.1-VACE-1.3B GGUF on Vulkan0 + CPU UMT5-XXL + runtime Rank-32/O-LoRA + optional `.npy` mask & R2V.
 
-param backbone_path   : string = "Wan2.1-VACE-1.3B-Q5_K_M.gguf";
-param te_path         : string = "umt5-xxl-encoder-Q3_K_M.gguf";
-param vae_path        : string = "wan_2.1_vae.safetensors";
-param tae_path        : string = "taew2_1.safetensors";
-param lora_path       : string = "Wan2_1_self_forcing_dmd_1_3B_lora_rank_32_fp16.safetensors";
-param lora_weight     : float  = 1.0;
+var {
+    model_path = "C:/Users/lp/.cache/louis-vision-rx6600/models/Wan2.1-VACE-1.3B-4Step-Pyramid.gguf"
+    text_path = "C:/Users/lp/.cache/louis-vision-rx6600/models/umt5-xxl-encoder-Q3_K_M.gguf"
+    vae_path = "C:/Users/lp/.cache/louis-vision-rx6600/models/wan_2.1_vae.safetensors"
+    tae_path = "C:/Users/lp/.cache/louis-vision-rx6600/models/taew2_1.safetensors"
+    lora_path = "C:/Users/lp/.cache/louis-vision-rx6600/models/Wan2_1_self_forcing_dmd_1_3B_lora_rank_32_fp16.safetensors"
+    lora_weight = 0.0
+    use_lora = false
+    lora2_path = "C:/Users/lp/.cache/louis-vision-rx6600/models/louis_vace_1_3b_wan22_dual_expert_vha_olora.safetensors"
+    lora2_weight = 0.0
+    use_lora2 = false
+    lora_mode = "auto"
 
-param prompt          : string = "keith haring flat unlit albedo dancer";
-param neg_prompt      : string = "photorealistic shadows, specular rim light, spotlight glow, blur";
-param mask_npy        : string = "vace_mask.npy";
-param ref_white_rgb   : string = "r2v_yunet_white_pad.png";
-param inactive_rgb    : string = "vace_inactive.mp4";
-param reactive_rgb    : string = "vace_reactive_proxy.mp4";
-param width           : int    = 416;
-param height          : int    = 240;
-param num_frames      : int    = 33;
-param steps           : int    = 4;
-param cfg_scale       : float  = 1.0;
-param seed            : int    = 101;
-param use_tae_preview : bool   = true;
+    first_frame_path = ""
+    mask_npy_path = ""
+    output_path = "output/louis_vace_1_3b_%05d.avi"
 
-// 1. CPU mmap text encoding (0 MB RX 6600 VRAM)
-let te = load_te(te_path, backend = "cpu", mmap = true);
-let cond = encode_text(te, prompt);
-let uncond = encode_text(te, neg_prompt);
-unload(te);
+    prompt = "minimalist 2d flat unlit colorful dancer performing rhythmic choreography on clean solid background"
+    negative_prompt = "photorealistic shadows, specular rim light, spotlight glow, blurry, static, distorted limbs"
 
-// 2. Encode 16ch inactive, 16ch reactive SolidCraft proxy, and #FFFFFF-padded R2V character sheet
-let vae = load_vae(
-  vae_path,
-  temporal_tiling = true,
-  tile_size_w = 32,
-  tile_size_h = 32,
-  conv_direct_mode = "on"
-);
-let ref_lat      = vae_encode(vae, load_image(ref_white_rgb, width, height));
-let inactive_lat = vae_encode_video(vae, inactive_rgb, width, height, num_frames);
-let reactive_lat = vae_encode_video(vae, reactive_rgb, width, height, num_frames);
+    seed = 101
+    rng_type = "cpu"
+    width = 416
+    height = 240
+    frames = 17
+    fps = 16
 
-// 3. Load explicit spatiotemporal ROI mask M (Issue #2399 workaround) and build 96-channel VACE context
-let mask_raw    = tensor::load(mask_npy);
-let mask_64ch   = unpack_mask_8x8_to_64ch(mask_raw);
-let vace_body   = tensor::concat([inactive_lat, reactive_lat, mask_64ch], axis = 3);
-let ref_zero_16 = tensor::zeros_like(ref_lat);
-let ref_zero_64 = tensor::zeros([ref_lat[0], ref_lat[1], 1, 64]);
-let vace_ref0   = tensor::concat([ref_lat, ref_zero_16, ref_zero_64], axis = 3);
-let vace_96ch   = tensor::concat([vace_ref0, vace_body], axis = 2);
+    steps = 4
+    cfg_scale = 1.0
+    use_cfg = false
+    method = "euler"
+    scheduler = "discrete"
+    flow_shift = 5.0
 
-// 4. Load single quantized DiT backbone with mandatory Vulkan FlashAttention & runtime LoRA switch
-let dit = load_dit(
-  backbone_path,
-  flash_attn_mode = "on",
-  backend = "vulkan0"
-);
-if (lora_weight > 0.0) {
-  apply_lora(dit, load_lora(lora_path), weight = lora_weight, mode = "auto");
+    use_tae_preview = true
+    use_mask_npy = false
+    use_first_frame = true
+    use_easycache = false
+
+    dit_backend = "vulkan0"
+    dit_params_backend = "vulkan0"
+    te_backend = "cpu"
+    vae_backend = "vulkan0"
+    conv_direct_mode = "auto"
 }
 
-// 5. Sample latent trajectory & trim prepended R2V reference frame at temporal index 0
-let latent_full = sample_flow_vace(
-  dit,
-  vace_context = vace_96ch,
-  cond = cond,
-  uncond = uncond,
-  width = width,
-  height = height,
-  frames = num_frames + 1,
-  steps = steps,
-  cfg = cfg_scale,
-  seed = seed
-);
-let latent = latent_full[:, :, 1:];
+fn fit_canvas(input, width, height, mode) {
+    shape = tensor::shape(input)
+    crop_width = math::min(shape[1], math::floor(shape[2] * width / height))
+    crop_height = math::min(shape[2], math::floor(shape[1] * height / width))
+    start = [math::floor((shape[1] - crop_width) / 2), math::floor((shape[2] - crop_height) / 2)]
+    cropped = tensor::crop(input, axes = [1, 2], start = start, size = [crop_width, crop_height])
+    return tensor::interpolate(cropped, size = [width, height], axes = [1, 2], mode = mode)
+}
 
-// 6. Decode via taew2_1 (Tier-Sub 4-step preview) or tiled 16ch Wan2.1 VAE (Tier-Main)
-if (use_tae_preview) {
-  let tae = load_vae(tae_path);
-  decode_video(tae, latent);
-} else {
-  decode_video(vae, latent);
+fn main() {
+    base_model = load_dit(
+        model_path,
+        family = "wan2",
+        backend = dit_backend,
+        params_backend = dit_params_backend,
+        flash_attn_mode = "on",
+        conv_direct_mode = conv_direct_mode
+    )
+    model_l1 = if use_lora {
+        apply_lora(base_model, load_lora(lora_path), weight = lora_weight, mode = lora_mode)
+    } else {
+        base_model
+    }
+    model = if use_lora2 {
+        apply_lora(model_l1, load_lora(lora2_path), weight = lora2_weight, mode = lora_mode)
+    } else {
+        model_l1
+    }
+
+    text = load_text_encoder(
+        text_path,
+        family = "wan2",
+        backend = te_backend,
+        params_backend = te_backend,
+        t5_path = text_path
+    )
+    vae = load_vae(
+        vae_path,
+        family = "wan2",
+        backend = vae_backend,
+        params_backend = vae_backend,
+        conv_direct_mode = conv_direct_mode
+    )
+
+    rng = make_rng(rng_type, seed = seed)
+    video_base = tensor::zeros(latent_shape(vae, width = width, height = height, frames = frames))
+    control_blank = tensor::full([width, height, frames, 3, 1], 0.5)
+    inactive = vae_to_dit_latents(vae, vae_encode(vae, control_blank, rng = rng))
+    reactive = vae_to_dit_latents(vae, vae_encode(vae, control_blank, rng = rng))
+    vace_shape = tensor::shape(inactive)
+    vace_channels = math::floor(width / vace_shape[0]) * math::floor(height / vace_shape[1])
+    vace_mask = if use_mask_npy {
+        tensor::cast(tensor::load(mask_npy_path), dtype = "f32")
+    } else {
+        tensor::full([vace_shape[0], vace_shape[1], vace_shape[2], vace_channels, 1], 1.0)
+    }
+    vace_video = tensor::concat([inactive, reactive], axis = 3)
+
+    vace_pixels = if use_first_frame {
+        first_frame = image::load(first_frame_path)
+        first_frame_pixels = tensor::unsqueeze(image::to_f32(fit_canvas(first_frame, width, height, mode = "nearest"), channels = 3), axis = 2)
+        vace_reference = vae_to_dit_latents(vae, vae_encode(vae, first_frame_pixels, rng = rng))
+        reference_context = tensor::concat([vace_reference, tensor::zeros_like(vace_reference)], axis = 3)
+        tensor::concat([reference_context, vace_video], axis = 2)
+    } else {
+        vace_video
+    }
+    vace_masks = if use_first_frame {
+        tensor::pad(vace_mask, [0, 0, 0, 0, 1, 0])
+    } else {
+        vace_mask
+    }
+    base = if use_first_frame {
+        tensor::pad(video_base, [0, 0, 0, 0, 1, 0])
+    } else {
+        video_base
+    }
+
+    vace_context = tensor::concat([vace_pixels, vace_masks], axis = 3)
+    positive = encode_prompt(text, prompt, width = width, height = height)
+    pos_pred = predictor(model, positive, vace_context = vace_context)
+    guided = if use_cfg {
+        negative = encode_prompt(text, negative_prompt, width = width, height = height)
+        neg_pred = predictor(model, negative, vace_context = vace_context)
+        cfg(pos_pred, neg_pred, scale = cfg_scale)
+    } else {
+        pos_pred
+    }
+
+    sigmas = make_sigmas(guided, latent = base, steps = steps, scheduler = scheduler, flow_shift = flow_shift)
+    start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+    cache_cfg = if use_easycache {
+        cache(mode = "easycache")
+    } else {
+        cache(mode = "disabled")
+    }
+    latent = sample(start, sigmas, predict = guided, method = method, rng = rng, cache = cache_cfg)
+    trimmed = if use_first_frame {
+        latent[:, :, 1:]
+    } else {
+        latent
+    }
+
+    vae_tiling = tiling(enabled = true, temporal_tiling = true, tile_size_w = 32, tile_size_h = 32)
+    output_frames = if use_tae_preview {
+        tae = load_tae(tae_path, family = "wan2", decode_only = true, backend = vae_backend, params_backend = vae_backend)
+        vae_decode(tae, dit_to_vae_latents(vae, trimmed), tiling = vae_tiling)
+    } else {
+        vae_decode(vae, dit_to_vae_latents(vae, trimmed), tiling = vae_tiling)
+    }
+
+    saved_path = video::save(output_path, {frames = output_frames, fps_num = fps, fps_den = 1})
+    return {output_path = saved_path}
 }

@@ -279,66 +279,106 @@ pub struct AtomicRigHotSwapPatch {
 }
 
 /// Compiles a `RigDesign` purely in-process via `lv-solidcraft` (`0-iframe`, `0.0 MB` VRAM)
-/// enforcing `DualMassPropsAuditor` and `MonotonicHazardGuard` (`req_depth_ack >= 2`).
+/// preserving EVERY component solid (including `CylinderMm`) and enforcing `DualMassPropsAuditor`
+/// + `MonotonicHazardGuard` (`req_depth_ack >= 2`).
 pub fn inproc_compile_design(
     design: &RigDesign,
     req_depth_ack: u32,
 ) -> Result<lv_solidcraft::CompiledSolidAsset, String> {
-    let mut parts = Vec::with_capacity(design.components.len());
+    let mut parts = Vec::new();
     let mut params = std::collections::BTreeMap::new();
-    for (idx, c) in design.components.iter().enumerate() {
-        let mut center_mm = [0.0f64; 3];
-        let mut size_mm = [120.0f64, 120.0, 120.0];
-        if let Some(first_solid) = c.solids.first() {
-            match *first_solid {
+    let mut part_seq = 0usize;
+    for c in &design.components {
+        params.insert(format!("{}.mass_kg", c.name), c.mass_kg as f64);
+        let n_solids = c.solids.len().max(1);
+        let mass_each = ((c.mass_kg as f64).max(0.2) / n_solids as f64).max(0.05);
+        let solids_iter: Vec<(usize, DesignSolid)> = if c.solids.is_empty() {
+            vec![(
+                0,
+                DesignSolid::Box {
+                    center: [0.0, 0.0, 0.0],
+                    size: [0.12, 0.12, 0.12],
+                },
+            )]
+        } else {
+            c.solids.iter().copied().enumerate().collect()
+        };
+        for (s_idx, solid) in solids_iter {
+            let (vol_m3, primitive) = match solid {
                 DesignSolid::Box { center, size } => {
                     // FLUP / FLU robot (+X fwd, +Y left, +Z up) -> CAD (+X left, -Y front, +Z up) in mm
-                    center_mm = [
+                    let center_mm = [
                         center[1] as f64 * 1_000.0,
                         -center[0] as f64 * 1_000.0,
                         center[2] as f64 * 1_000.0,
                     ];
-                    size_mm = [
+                    let size_mm = [
                         (size[1].abs().max(0.02)) as f64 * 1_000.0,
                         (size[0].abs().max(0.02)) as f64 * 1_000.0,
                         (size[2].abs().max(0.02)) as f64 * 1_000.0,
                     ];
+                    let vol = (size_mm[0] * size_mm[1] * size_mm[2] * 1e-9).max(1e-6);
+                    (
+                        vol,
+                        lv_solidcraft::SolidPrimitive::BoxMm {
+                            center_mm,
+                            size_mm,
+                        },
+                    )
                 }
                 DesignSolid::Cylinder {
                     base,
+                    axis,
                     height,
                     radius,
-                    ..
                 } => {
-                    let r = radius.abs().max(0.015) as f64 * 1_000.0;
-                    let h = height.abs().max(0.02) as f64 * 1_000.0;
-                    center_mm = [
+                    let r_m = radius.abs().max(0.015) as f64;
+                    let h_m = height.abs().max(0.02) as f64;
+                    let base_mm = [
                         base[1] as f64 * 1_000.0,
                         -base[0] as f64 * 1_000.0,
-                        (base[2] as f64 + 0.5 * height as f64) * 1_000.0,
+                        base[2] as f64 * 1_000.0,
                     ];
-                    size_mm = [2.0 * r, 2.0 * r, h];
+                    let ax_cad = [axis[1] as f64, -axis[0] as f64, axis[2] as f64];
+                    let ax_len = (ax_cad[0] * ax_cad[0] + ax_cad[1] * ax_cad[1] + ax_cad[2] * ax_cad[2]).sqrt();
+                    let axis_unit = if ax_len > 1e-6 {
+                        [ax_cad[0] / ax_len, ax_cad[1] / ax_len, ax_cad[2] / ax_len]
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    };
+                    let vol = (std::f64::consts::PI * r_m * r_m * h_m).max(1e-6);
+                    (
+                        vol,
+                        lv_solidcraft::SolidPrimitive::CylinderMm {
+                            base_mm,
+                            axis: axis_unit,
+                            radius_mm: r_m * 1_000.0,
+                            height_mm: h_m * 1_000.0,
+                        },
+                    )
                 }
-            }
+            };
+            let density = (mass_each / vol_m3).clamp(150.0, 12_000.0);
+            let matte = lv_solidcraft::SemanticMatteId::new((part_seq % 21) as u8)
+                .map_err(|e| e.to_string())?;
+            let part_id = if n_solids == 1 {
+                c.name.clone()
+            } else {
+                format!("{}_{}", c.name, s_idx)
+            };
+            parts.push(lv_solidcraft::BrepPartSpec {
+                part_id,
+                face_base_id: (part_seq as u64 + 1) * 100,
+                matte_id: matte,
+                face_roi_mask: c.name.contains("head"),
+                is_rigid: true,
+                density_kg_m3: density,
+                rgba: [c.color[0], c.color[1], c.color[2], 255],
+                blend: None,
+                primitive,
+            });
+            part_seq += 1;
         }
-        let vol_m3 = (size_mm[0] * size_mm[1] * size_mm[2] * 1e-9).max(1e-6);
-        let density = ((c.mass_kg as f64).max(0.2) / vol_m3).clamp(150.0, 12_000.0);
-        params.insert(format!("{}.mass_kg", c.name), c.mass_kg as f64);
-        let matte = lv_solidcraft::SemanticMatteId::new((idx as u8) % 21).map_err(|e| e.to_string())?;
-        parts.push(lv_solidcraft::BrepPartSpec {
-            part_id: c.name.clone(),
-            face_base_id: (idx as u64 + 1) * 100,
-            matte_id: matte,
-            face_roi_mask: c.name.contains("head"),
-            is_rigid: true,
-            density_kg_m3: density,
-            rgba: [c.color[0], c.color[1], c.color[2], 255],
-            blend: None,
-            primitive: lv_solidcraft::SolidPrimitive::BoxMm {
-                center_mm,
-                size_mm,
-            },
-        });
     }
     let guard = lv_solidcraft::MonotonicHazardGuard {
         req_depth_ack,
@@ -424,5 +464,31 @@ mod tests {
         assert!((r.dims.tine_len_m - 1.5).abs() < 1e-3);
         assert!(edited_design(&t, &[RigEdit { param: Param::ArmLen, value_m: 0.8 }]).unwrap_err().contains("몸에 없는"));
         assert!(edited_design(&t, &[RigEdit { param: Param::TineLen, value_m: 9.0 }]).unwrap_err().contains("범위"));
+    }
+
+    #[test]
+    fn inproc_compile_design_preserves_multi_solids_and_real_cylinders() {
+        let mut design = design_of(&body(BaseKind::HumanFoot));
+        design.components.push(super::super::DesignComponent {
+            name: "head_cluster".into(),
+            mass_kg: 3.0,
+            color: [255, 196, 0],
+            solids: vec![
+                DesignSolid::Box {
+                    center: [0.0, 0.0, 1.0],
+                    size: [0.2, 0.2, 0.2],
+                },
+                DesignSolid::Cylinder {
+                    base: [0.0, 0.0, 1.15],
+                    axis: [0.0, 0.0, 1.0],
+                    height: 0.24,
+                    radius: 0.10,
+                },
+            ],
+        });
+        let asset = inproc_compile_design(&design, 2).expect("multi-solid compile");
+        assert!(asset.meshes.iter().any(|m| m.part_id == "head_cluster_0"));
+        assert!(asset.meshes.iter().any(|m| m.part_id == "head_cluster_1"));
+        assert!(asset.meshes.len() >= design.components.len() + 1);
     }
 }
