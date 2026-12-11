@@ -721,10 +721,10 @@ impl World {
         let dt = remaining.min(SUBSTEP_S);
         let mut v = if m.follow.reverse { v_edge.min(caps.reverse_mps) } else { v_edge };
         let mut kappa = 2.0 * alpha.sin() / dist;
-        if caps.kind == TurnKind::Skid && caps.min_radius_m > 0.0 {
+        if matches!(caps.kind, TurnKind::Skid | TurnKind::RearAckermann) && caps.min_radius_m > 0.0 {
             kappa = kappa.clamp(-1.0 / caps.min_radius_m, 1.0 / caps.min_radius_m);
         }
-        if caps.kind == TurnKind::Skid {
+        if matches!(caps.kind, TurnKind::Skid | TurnKind::RearAckermann) {
             // The steering lock swings at a finite rate and stops at a limit, as a hydraulic tractor's does, so the
             // curvature ramps instead of jumping to whatever the pursuit law asks for in one tick.
             let l = self.body.support_len_m.max(0.1);

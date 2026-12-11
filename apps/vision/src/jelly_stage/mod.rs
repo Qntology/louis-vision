@@ -10,7 +10,7 @@ pub mod rig_bridge;
 
 use anyhow::Result;
 use sandbox_core::rig::haring_dancer::{
-    sketchfab_cypher_5_slots, HaringCrewSlot, HaringDancerRig,
+    calibrated_pop_cypher_5_slots, pop_cypher_5_slots, HaringCrewSlot, HaringDancerRig,
 };
 use sandbox_core::rig::haring_mesh::HaringSkeletonPose;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub use motion::{
 pub use nedo_cage::{NedoGnnWeights, NedoStageSolver, NedoStepReport, NEDO_PARAM_COUNT};
 pub use rig_bridge::{
     audit_haring_rig_360, audit_haring_rig_at_angle, audit_haring_rig_invariants,
-    build_rig_from_jelly_actor, build_sketchfab_slot_rig, HaringRigAudit, JellyActorSpec,
+    build_pop_cypher_slot_rig, build_rig_from_jelly_actor, HaringRigAudit, JellyActorSpec,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,7 +39,7 @@ pub struct JellyStageWorld {
     pub routines: Vec<HaringDanceRoutine>,
     pub facing_yaws: Vec<f32>,
     pub phase_offsets: Vec<f32>,
-    pub use_sketchfab_palette: bool,
+    pub use_pop_cypher_palette: bool,
 }
 
 impl JellyStageWorld {
@@ -50,16 +50,16 @@ impl JellyStageWorld {
             routines: Vec::new(),
             facing_yaws: Vec::new(),
             phase_offsets: Vec::new(),
-            use_sketchfab_palette: false,
+            use_pop_cypher_palette: false,
         }
     }
 
-    /// Creates the 5-dancer circular cypher matching the Sketchfab Keith Haring reference
+    /// Creates the 5-dancer circular cypher matching the pop-art Keith Haring ensemble
     /// (`Crimson Red`, `Hot Pink`, `Mint Green`, `Sky Blue`, `Vibrant Orange`).
-    pub fn sketchfab_cypher_5(bpm: f32) -> Self {
+    pub fn pop_cypher_5(bpm: f32) -> Self {
         let mut world = Self::new(bpm);
-        world.use_sketchfab_palette = true;
-        let slots = sketchfab_cypher_5_slots();
+        world.use_pop_cypher_palette = true;
+        let slots = pop_cypher_5_slots();
         let default_wallets = [
             "0x742d35cc6634c0532925a3b844bc454e4438f44e",
             "0x1111111111111111111111111111111111111111",
@@ -87,6 +87,18 @@ impl JellyStageWorld {
         world
     }
 
+    /// Creates the calibrated 5-dancer circular cypher using synchronized WebGL2 anchors & colors.
+    pub fn pop_art_cypher_5_calibrated(bpm: f32) -> Self {
+        let mut world = Self::pop_cypher_5(bpm);
+        let slots = calibrated_pop_cypher_5_slots();
+        for (i, slot) in slots.iter().enumerate() {
+            world.actors[i].origin_xz = slot.origin_xz;
+            world.facing_yaws[i] = slot.facing_yaw_rad;
+            world.phase_offsets[i] = slot.phase_offset_rad;
+        }
+        world
+    }
+
     pub fn spawn_actor(&mut self, actor: JellyActorSpec) {
         let idx = self.actors.len();
         self.actors.push(actor);
@@ -96,7 +108,7 @@ impl JellyStageWorld {
     }
 
     pub fn evaluate_crew_skeletons(&self, t_s: f32) -> Vec<(HaringCrewSlot, HaringSkeletonPose)> {
-        let slots = sketchfab_cypher_5_slots();
+        let slots = pop_cypher_5_slots();
         self.actors
             .iter()
             .enumerate()
@@ -124,8 +136,8 @@ impl JellyStageWorld {
         let mut rigs = Vec::with_capacity(self.actors.len());
         for (i, a) in self.actors.iter().enumerate() {
             let pose = evaluate_bpm_motif(a.motif, a.origin_xz, a.bpm, t_s);
-            let rig = if self.use_sketchfab_palette {
-                build_sketchfab_slot_rig(a, i, pose.beat_env)
+            let rig = if self.use_pop_cypher_palette {
+                build_pop_cypher_slot_rig(a, i, pose.beat_env)
             } else {
                 build_rig_from_jelly_actor(a, pose.beat_env)
             };
@@ -193,6 +205,15 @@ mod tests {
         let audits = world.audit_all_actors(2.5).unwrap();
         assert_eq!(audits.len(), 3);
         for a in audits {
+            assert!(a.passed);
+            assert!(a.interior_purity_pct >= 99.5);
+            assert_eq!(a.outline_leak_px, 0);
+            assert!(a.floating_tick_count >= 4);
+        }
+        let cal_world = JellyStageWorld::pop_art_cypher_5_calibrated(124.0);
+        let cal_audits = cal_world.audit_all_actors(1.25).unwrap();
+        assert_eq!(cal_audits.len(), 5);
+        for a in cal_audits {
             assert!(a.passed);
             assert!(a.interior_purity_pct >= 99.5);
             assert_eq!(a.outline_leak_px, 0);

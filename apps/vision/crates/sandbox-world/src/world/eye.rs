@@ -109,7 +109,7 @@ pub const IMU_WINDOW_S: f32 = 1.0;
 
 pub fn strike_scale(ground: Surface) -> f32 {
     match ground {
-        Surface::Firm | Surface::Rock => 1.00,
+        Surface::Firm | Surface::Rock | Surface::WetEpoxy | Surface::IceOil => 1.00,
         Surface::Gravel => 0.92,
         Surface::Dirt => 0.75,
         Surface::WetSand => 0.68,
@@ -121,7 +121,7 @@ pub fn strike_scale(ground: Surface) -> f32 {
 pub fn roughness_gd(ground: Surface) -> f32 {
     let class = |k: i32| 16.0e-6 * 4f32.powi(k);
     match ground {
-        Surface::Firm | Surface::WetSand => class(1),
+        Surface::Firm | Surface::WetSand | Surface::WetEpoxy | Surface::IceOil => class(1),
         Surface::Gravel | Surface::Grass | Surface::Water => class(2),
         Surface::Dirt | Surface::Sand => class(3),
         Surface::Rock => class(5),

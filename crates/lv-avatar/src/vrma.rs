@@ -22,6 +22,40 @@ pub const MAX_PELVIS_DROP_M: f32 = 0.15;
 pub const INERTIALIZE_HALF_LIFE_S: f32 = 0.12;
 pub const FOOT_RELEASE_DURATION_S: f32 = 0.20;
 
+/// Dynamically computed articulated metrics generalized beyond V2 constants (`0.2500 / 0.2493`),
+/// preserving bit-close V2 defaults via [`DynamicArticulatedMetrics::v2_default`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DynamicArticulatedMetrics {
+    pub thigh_len_m: f32,
+    pub shin_len_m: f32,
+    pub sole_ankle_height_m: f32,
+    pub sole_toes_height_m: f32,
+    pub soft_reach_k: f32,
+}
+
+impl DynamicArticulatedMetrics {
+    pub const fn v2_default() -> Self {
+        Self {
+            thigh_len_m: THIGH_LEN_V2_M,
+            shin_len_m: SHIN_LEN_V2_M,
+            sole_ankle_height_m: SOLE_ANKLE_HEIGHT_M,
+            sole_toes_height_m: SOLE_TOES_HEIGHT_M,
+            soft_reach_k: SOFT_REACH_K_DEFAULT,
+        }
+    }
+
+    pub fn from_stature_m(stature_m: f32) -> Self {
+        let s = (stature_m.max(0.45)) / 1.320;
+        Self {
+            thigh_len_m: THIGH_LEN_V2_M * s,
+            shin_len_m: SHIN_LEN_V2_M * s,
+            sole_ankle_height_m: SOLE_ANKLE_HEIGHT_M * s,
+            sole_toes_height_m: SOLE_TOES_HEIGHT_M * s,
+            soft_reach_k: SOFT_REACH_K_DEFAULT,
+        }
+    }
+}
+
 /// Canonical 22-bone VRM 1.0 / Mixamo hierarchy shared with `HaringBone`.
 #[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

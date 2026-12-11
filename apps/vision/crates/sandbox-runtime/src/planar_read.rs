@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cargo::CargoAction;
 use crate::sds::Provenance;
+pub use crate::verdict_ledger::{plan_optical_read_distance_m, OpticalReadPlan};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DecodedSurfaceSpan {

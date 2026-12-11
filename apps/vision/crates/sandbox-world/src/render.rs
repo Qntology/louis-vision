@@ -115,6 +115,17 @@ impl Exposure {
         let roll = self.rate[2].abs() * 0.5 * cam.width.max(cam.height) as f32;
         (w * f + roll) * self.exposure_s
     }
+
+    pub fn blur_px_with_lateral(&self, cam: &Camera, v_lat_mps: f32, depth_m: f32) -> f32 {
+        let rot = self.blur_px(cam);
+        let f = focal_px(cam);
+        let trans = (f * v_lat_mps.abs() / depth_m.max(0.1)) * self.exposure_s;
+        rot.hypot(trans)
+    }
+
+    pub fn blur_mrad(&self, cam: &Camera, v_lat_mps: f32, depth_m: f32) -> f32 {
+        (self.blur_px_with_lateral(cam, v_lat_mps, depth_m) / focal_px(cam).max(1.0)) * 1000.0
+    }
 }
 
 pub fn focal_px(cam: &Camera) -> f32 {
@@ -2163,5 +2174,15 @@ mod tests {
             }
         }
         let _ = Goal::Cell((0, 0));
+    }
+
+    #[test]
+    fn lateral_motion_blur_and_mrad_increase_close_to_target() {
+        let cam = Camera::default();
+        let exp = Exposure { rate: [0.0, 0.0, 0.0], exposure_s: 0.01, readout_s: 0.008 };
+        let b_close = exp.blur_px_with_lateral(&cam, 1.2, 0.8);
+        let b_far = exp.blur_px_with_lateral(&cam, 1.2, 4.0);
+        assert!(b_close > b_far && b_close > 0.5);
+        assert!(exp.blur_mrad(&cam, 1.2, 0.8) > 0.0);
     }
 }

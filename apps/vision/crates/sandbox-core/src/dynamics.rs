@@ -1211,7 +1211,7 @@ pub fn simulate_for_track(
                 continue;
             }
             let r_j = s.ratio.get(j_idx).copied().unwrap_or(0.0);
-            let adj_r = if track == HardwareSim2RealTrack::LowEndBudgetEnvelope && body.plan.battery_low {
+            let adj_r = if track == HardwareSim2RealTrack::LowEndBudgetEnvelope && body.plan.effective_low_soc_derate() {
                 r_j / ni.low_battery_derate
             } else {
                 r_j
@@ -1225,7 +1225,7 @@ pub fn simulate_for_track(
         peak_heat = peak_heat.max(heat);
     }
 
-    if track == HardwareSim2RealTrack::LowEndBudgetEnvelope && body.plan.battery_low && derated_peak_ratio > 1.0 {
+    if track == HardwareSim2RealTrack::LowEndBudgetEnvelope && body.plan.effective_low_soc_derate() && derated_peak_ratio > 1.0 {
         rollout.feasible = false;
         rollout.peak_ratio = derated_peak_ratio;
         rollout.notes.push("저전압 디레이팅으로 구동기 토크 여유 초과".into());
@@ -1440,5 +1440,19 @@ mod tests {
             assert!(err_g_half < 1e-3 && err_g_half <= diff_g + 1e-5, "hz={hz}: g_dt={g_dt} g_half={g_half} ref={g_ref:.5} err={err_g_half:.6} diff={diff_g:.6}");
             assert!(err_p_half < 0.05 && err_p_half <= diff_p + 1e-3, "hz={hz}: p_dt={p_dt} p_half={p_half} ref={p_ref:.4} err={err_p_half:.5} diff={diff_p:.5}");
         }
+    }
+
+    #[test]
+    fn pelvis_battery_placement_decouples_from_low_soc_voltage_derate() {
+        let from = Posture { hand_load_kg: [1.6, 0.0], ..Posture::quiet(0.0) };
+        let to = Posture::arm_lift(1.6, false, 0.0);
+        let plan_pelvis_full = BodyPlan { battery_low: true, low_soc_derate: Some(false), ..BodyPlan::uniform(Tier::Budget) };
+        let plan_low_soc = BodyPlan { battery_low: true, low_soc_derate: Some(true), ..BodyPlan::uniform(Tier::Budget) };
+        let b_full = Body::new(&plan_pelvis_full, BaseKind::Wheel, FingerCount::Five);
+        let b_low = Body::new(&plan_low_soc, BaseKind::Wheel, FingerCount::Five);
+        assert!(b_full.solve(&Posture::quiet(0.0), &FeedForward::default(), 200.0).com[2] < Body::new(&BodyPlan::uniform(Tier::Budget), BaseKind::Wheel, FingerCount::Five).solve(&Posture::quiet(0.0), &FeedForward::default(), 200.0).com[2]);
+        let r_full = simulate_for_track(&b_full, &from, &to, &FeedForward::default(), 200.0, &DynCfg::default(), None);
+        let r_low = simulate_for_track(&b_low, &from, &to, &FeedForward::default(), 200.0, &DynCfg::default(), None);
+        assert!(r_low.rollout.peak_ratio >= r_full.rollout.peak_ratio);
     }
 }

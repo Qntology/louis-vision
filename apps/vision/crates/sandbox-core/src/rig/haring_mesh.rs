@@ -7,11 +7,30 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use serde::{Deserialize, Serialize};
 
-use super::haring_dancer_sc::HaringParametricSpec;
+use super::haring_dancer_sc::{
+    calibrated_slot_parametric_spec, HaringParametricSpec, HARING_CALIBRATED_INK_THRESH_5,
+    HARING_CALIBRATED_JFA_BIAS_5_PX, HARING_CALIBRATED_OUTLINE_5_M,
+};
+
+/// Returns calibrated JFA composite outline profile `(ow_m, bias_px, ink_thresh)` for slot `0..5`.
+pub fn calibrated_slot_jfa_params(slot_index: usize) -> (f32, f32, f32) {
+    let i = slot_index % 5;
+    (
+        HARING_CALIBRATED_OUTLINE_5_M[i],
+        HARING_CALIBRATED_JFA_BIAS_5_PX[i],
+        HARING_CALIBRATED_INK_THRESH_5[i],
+    )
+}
+
+/// Builds a calibrated per-slot watertight tubular mesh for dancer `slot_index % 5`.
+pub fn build_calibrated_slot_tubular_mesh(slot_index: usize, lod: HaringLod) -> HaringMeshAsset {
+    let spec = calibrated_slot_parametric_spec(slot_index);
+    build_haring_tubular_mesh(&spec, lod)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HaringLod {
-    /// ~1,202 V / ~2,356 T per dancer (5 dancers = ~6,010 V / ~11,780 T matching Sketchfab 5.9k / 11.7k).
+    /// ~1,202 V / ~2,356 T per dancer (5 dancers = ~6,010 V / ~11,780 T matching 5.9k / 11.7k reference budget).
     RenderLod0,
     /// High-curvature V2 rig: 2,372 V / 4,696 T per dancer (5 dancers = 11,860 V / 23,480 T, 20/18 radial + 4-ring domes).
     RenderHigh,
@@ -1363,7 +1382,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tubular_mesh_hits_sketchfab_budget_zero_open_edges_and_welded_normals() {
+    fn tubular_mesh_hits_cypher_budget_zero_open_edges_and_welded_normals() {
         let spec = HaringParametricSpec::default();
         let lod0 = build_haring_tubular_mesh(&spec, HaringLod::RenderLod0);
         let cage = build_haring_tubular_mesh(&spec, HaringLod::PhysicsCage);
@@ -1452,5 +1471,15 @@ mod tests {
             "DQS collapsed elbow radius: {max_elbow_r} < {}",
             spec.arm_radius_m * 0.90
         );
+
+        for slot in 0..5 {
+            let (ow, bias, ink) = calibrated_slot_jfa_params(slot);
+            assert!(ow >= 0.0155 && ow <= 0.0258);
+            assert!(bias >= 0.20 && bias <= 1.95);
+            assert!(ink >= 0.38 && ink <= 0.65);
+            let smesh = build_calibrated_slot_tubular_mesh(slot, HaringLod::RenderHigh);
+            assert_eq!(smesh.open_boundary_edge_count(), 0);
+            assert_eq!(smesh.max_welded_normal_mismatch(), 0.0);
+        }
     }
 }

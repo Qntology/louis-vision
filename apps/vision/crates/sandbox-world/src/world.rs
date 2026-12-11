@@ -1487,6 +1487,9 @@ impl World {
                     self.agent.speed_mps = 0.0;
                     done = Some(if run.blocked { (false, Some("blocked".into())) } else { (true, None) });
                     used = 0.0;
+                } else if !self.crew.is_empty() && self.peer_in_turn_sweep() {
+                    self.agent.speed_mps = 0.0;
+                    used = remaining;
                 } else {
                     used = self.advance_run(run, remaining).max(1e-4);
                 }
@@ -1510,6 +1513,13 @@ impl World {
 
     fn add_energy(&mut self, j: f64) {
         self.agent.energy_used_j += j;
+    }
+
+    pub(crate) fn peer_in_turn_sweep(&self) -> bool {
+        let pad = self.agent_radius_m() + 0.25;
+        self.other_robots()
+            .into_iter()
+            .any(|o| o.moving && o.near((self.agent.x, self.agent.z), pad))
     }
 
     fn advance_move(&mut self, m: &mut MoveState, remaining: f32, events: &mut Vec<TimedEvent>, done: &mut Option<(bool, Option<String>)>) -> f32 {

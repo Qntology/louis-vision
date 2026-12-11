@@ -19,6 +19,14 @@ const FILTER_CHIPS = [
   ['set', '무대·세트'],
 ];
 const NEXT_CARD_KINDS = ['light', 'set', 'cam', 'actor'];
+const DOPESHEET_LANES = [
+  { id: 'path', label: 'Path', color: '#38bdf8' },
+  { id: 'pose', label: 'Pose', color: '#ffd600' },
+  { id: 'expr', label: 'Expr', color: '#ff4880' },
+  { id: 'light', label: 'Light', color: '#a78bfa' },
+  { id: 'cam', label: 'Cam', color: '#5fb98c' },
+  { id: 'relief25d', label: 'Relief2.5D', color: '#fb923c' },
+];
 
 let nextSliceSeq = 1;
 let nextCardSeq = 1;
@@ -106,6 +114,13 @@ const deck = {
   slices: [],
   undoStack: [],
   gestureLock: null, // 'h' | 'v' | null
+  dirtyFlags: {
+    DIRTY_UPSTREAM: false,
+    DIRTY_CAM: false,
+    DIRTY_OCTANT: false,
+  },
+  pipSeedCount: 0,
+  pipAbSplitPct: 50,
 };
 
 function reindexSlices() {
@@ -422,6 +437,73 @@ export function renderDeck() {
   }
   const readout = $('deck-time-readout');
   if (readout) readout.textContent = `${deck.playheadS.toFixed(1)}s / ${totalS.toFixed(0)}s`;
+
+  // 5. 6-Lane Micro-Dopesheet (#deck-dopesheet-strip) + Selective Dirty Flags
+  const dopeHost = $('deck-dopesheet-strip');
+  if (dopeHost) {
+    clear(dopeHost);
+    const total = Math.max(1, deck.slices.length);
+    for (const lane of DOPESHEET_LANES) {
+      const cells = [];
+      for (let k = 0; k < total; k++) {
+        const s = deck.slices[k];
+        const dirtyTag = (lane.id === 'cam' && deck.dirtyFlags.DIRTY_CAM)
+          ? '!DIRTY_CAM'
+          : (lane.id === 'relief25d' && deck.dirtyFlags.DIRTY_OCTANT)
+            ? '!DIRTY_OCTANT'
+            : (k === deck.activeSliceIdx && deck.dirtyFlags.DIRTY_UPSTREAM)
+              ? '!DIRTY_UPSTREAM'
+              : '';
+        cells.push(el('span', {
+          class: `dope-kf${k === deck.activeSliceIdx ? ' active' : ''}${dirtyTag ? ' dirty' : ''}`,
+          dataset: { lane: lane.id, sliceIdx: String(k) },
+          style: `border-color:${lane.color};`,
+          title: `${lane.label} S${k + 1} (${s.t_start_s}s)${dirtyTag ? ' · ' + dirtyTag : ''}`,
+          text: dirtyTag || `K${k + 1}`,
+          on: {
+            click: () => {
+              deck.activeSliceIdx = k;
+              setPlayheadS(s.t_start_s);
+              if (lane.id === 'cam') deck.dirtyFlags.DIRTY_CAM = false;
+              else if (lane.id === 'relief25d') deck.dirtyFlags.DIRTY_OCTANT = false;
+              else deck.dirtyFlags.DIRTY_UPSTREAM = false;
+              renderDeck();
+            },
+          },
+        }));
+      }
+      dopeHost.append(el('div', { class: 'dope-lane-row', dataset: { dopeLane: lane.id } },
+        el('span', { class: 'dope-lane-lbl', style: `color:${lane.color}`, text: lane.label }),
+        el('div', { class: 'dope-lane-cells' }, ...cells),
+      ));
+    }
+  }
+
+  // 6. R2V Slot 0 4-View Albedo-Unlit Turnaround + 40 deg Crease Canvas (#r2v-slot0-canvas)
+  const r2vCanvas = $('r2v-slot0-canvas');
+  if (r2vCanvas) {
+    const rctx = r2vCanvas.getContext('2d');
+    if (rctx) {
+      const rw = r2vCanvas.width;
+      const rh = r2vCanvas.height;
+      rctx.fillStyle = '#0d1320';
+      rctx.fillRect(0, 0, rw, rh);
+      const pw = rw / 4;
+      const labels = ['0°', '45°', '90°', '180°'];
+      const act = cur?.cards?.find((c) => c.kind === 'actor');
+      const rgb = act?.body_rgb ?? [21, 167, 255];
+      for (let i = 0; i < 4; i++) {
+        const vx = i * pw + pw * 0.5;
+        rctx.fillStyle = '#000000';
+        rctx.fillRect(vx - 6, 6, 12, rh - 14);
+        rctx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+        rctx.fillRect(vx - 4, 8, 8, rh - 18);
+        rctx.fillStyle = '#e2e8f0';
+        rctx.font = '8px monospace';
+        rctx.fillText(labels[i], i * pw + 3, rh - 3);
+      }
+    }
+  }
 }
 
 const LOCK_INERT_SELECTORS = ['#world-wrap', '#spatial-deck', '#hub', '.corner-tl', '.corner-tr'];
@@ -494,6 +576,20 @@ export function initSpatialDeck() {
   });
 
   wireTwoAxisScrollLock($('slice-v-scroll'), $('slide-h-track'));
+
+  // State B Direct Seed-Tapping on #vp-minimap + A/B Wipe slider
+  $('vp-minimap')?.addEventListener('click', (e) => {
+    if (deck.state !== 'expanded' || e.target.closest?.('.mm-ab-row')) return;
+    deck.pipSeedCount += 1;
+    const tag = $('vp-minimap-seed-tag');
+    if (tag) tag.textContent = `Seed ×${deck.pipSeedCount} (BiRef)`;
+  });
+  $('vp-minimap-ab-wipe')?.addEventListener('input', (e) => {
+    deck.pipAbSplitPct = Number(e.target.value) || 50;
+    const tag = $('vp-minimap-seed-tag');
+    if (tag) tag.textContent = `A/B ${deck.pipAbSplitPct}% · Seed ×${deck.pipSeedCount}`;
+  });
+
   document.body.dataset.deckState = 'collapsed';
   renderDeck();
 
@@ -508,12 +604,22 @@ export function initSpatialDeck() {
       gestureLock: deck.gestureLock,
       undoDepth: deck.undoStack.length,
       wirelessCamLock: document.body.classList.contains('wireless-cam-lock'),
+      dopesheetLanes: DOPESHEET_LANES.map((l) => l.id),
+      dirtyFlags: { ...deck.dirtyFlags },
+      pipSeedCount: deck.pipSeedCount,
+      pipAbSplitPct: deck.pipAbSplitPct,
       slices: deck.slices.map((s) => ({
         id: s.id, idx: s.idx, t_start_s: s.t_start_s, t_end_s: s.t_end_s,
         muted: s.muted, inherited: s.inherited,
         cards: s.cards.map((c) => ({ id: c.id, kind: c.kind, drawerOpen: c.drawerOpen, last_summary: c.last_summary })),
       })),
     }),
+    markDirty: (flag) => {
+      if (Object.hasOwn(deck.dirtyFlags, flag)) {
+        deck.dirtyFlags[flag] = true;
+        renderDeck();
+      }
+    },
     setDeckState,
     setDeckFilter,
     setSliceUnitS,

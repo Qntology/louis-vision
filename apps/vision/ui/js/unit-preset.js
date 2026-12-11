@@ -174,16 +174,24 @@ async function apply() {
   const baseOfPreset = args.preset ? presetOf(preset)?.base : applied.base;
   if (state.draftBase && state.draftBase !== baseOfPreset) args.base = state.draftBase;
   const camsChanged = cameras !== applied.cameras;
-  // 최초 작업자의 카메라는 모델 구성까지 바뀌므로 camera_rig 로 간다.
   if (camsChanged && !u?.first) args.cameras = cameras;
-  if (!args.preset && !args.base && !args.cameras && !camsChanged) {
-    toast('바뀐 것이 없습니다', '이 유닛에 이미 적용된 체형·발·카메라입니다.');
+  const handChanged = state.worldConfigKey != null && state.worldConfigKey !== JSON.stringify(state.config);
+  const planChanged = state.worldPlanKey != null && state.worldPlanKey !== JSON.stringify(state.bodyPlan);
+  if (handChanged) args.hand = state.config.fingers;
+  if (planChanged && state.bodyPlan) args.plan = state.bodyPlan;
+  if (!args.preset && !args.base && !args.cameras && !camsChanged && !handChanged && !planChanged) {
+    toast('바뀐 것이 없습니다', '이 유닛에 이미 적용된 체형·손·등급·발·카메라입니다.');
     return;
   }
   const btn = $('pp-apply');
   btn.disabled = true;
   try {
-    if (args.preset || args.base || args.cameras) reportApplied(await call('unit_apply', args), `유닛 #${unit}에 적용`);
+    if (args.preset || args.base || args.cameras || args.hand || args.plan) {
+      reportApplied(await call('unit_apply', args), `유닛 #${unit} 원자적 제자리 적용`);
+      if (handChanged) state.worldConfigKey = JSON.stringify(state.config);
+      if (planChanged) state.worldPlanKey = JSON.stringify(state.bodyPlan);
+      syncRegen();
+    }
     if (camsChanged && u?.first) await setCameras(cameras);
     await afterUnitChange(preset);
   } catch {

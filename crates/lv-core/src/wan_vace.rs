@@ -640,6 +640,176 @@ impl ChanWelfordImatrix {
     }
 }
 
+/// K10 token pruning selector: preserves checkerboard anchors and any ROI pin (`zone >= 2`),
+/// bypassing sparsification when density >= 72%.
+pub fn select_k10_open_tokens(zone_slice: &[u8], pt: usize, ph: usize, pw: usize) -> (Vec<usize>, bool) {
+    let total = pt * ph * pw;
+    let mut idxs = Vec::with_capacity(total);
+    for t in 0..pt {
+        for h in 0..ph {
+            for w in 0..pw {
+                let i = (t * ph + h) * pw + w;
+                let checker = ((t ^ h ^ w) & 1) == 0;
+                let roi_pin = zone_slice.get(i).copied().unwrap_or(0) >= 2;
+                if checker || roi_pin {
+                    idxs.push(i);
+                }
+            }
+        }
+    }
+    if (idxs.len() as f32) / (total.max(1) as f32) >= 0.72 {
+        ((0..total).collect(), true)
+    } else {
+        (idxs, false)
+    }
+}
+
+/// Sparse timeline sketch keyframe bound to pixel buffer `[w * h * 3]` (RGB unlit + guide + binary edit mask `M`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparseTimelineSketchKey {
+    pub frame_idx: usize,
+    pub v_unlit_rgb: Vec<f32>,
+    pub g_track_rgb: Vec<f32>,
+    pub mask_m: Vec<f32>,
+}
+
+/// Applies morphological binary dilation `radius_px` followed by separable Gaussian feathering (`sigma`)
+/// ("Grow Mask With Blur") for clean VACE inpaint seam blending.
+pub fn grow_mask_with_blur(mask: &[f32], w: usize, h: usize, radius_px: usize, sigma: f32) -> Vec<f32> {
+    let n = w * h;
+    if mask.len() != n || w == 0 || h == 0 {
+        return mask.to_vec();
+    }
+    let mut dilated = vec![0.0f32; n];
+    let r = radius_px as isize;
+    for y in 0..h {
+        for x in 0..w {
+            let mut mx = 0.0f32;
+            for dy in -r..=r {
+                let ny = y as isize + dy;
+                if ny < 0 || ny >= h as isize {
+                    continue;
+                }
+                for dx in -r..=r {
+                    if dx * dx + dy * dy > r * r {
+                        continue;
+                    }
+                    let nx = x as isize + dx;
+                    if nx < 0 || nx >= w as isize {
+                        continue;
+                    }
+                    mx = mx.max(mask[ny as usize * w + nx as usize]);
+                }
+            }
+            dilated[y * w + x] = mx.clamp(0.0, 1.0);
+        }
+    }
+    if sigma <= 0.05 {
+        return dilated;
+    }
+    let kr = (sigma * 2.5).ceil().max(1.0) as isize;
+    let inv2s2 = 1.0 / (2.0 * sigma * sigma);
+    let mut horiz = vec![0.0f32; n];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0f32;
+            let mut wsum = 0.0f32;
+            for dx in -kr..=kr {
+                let nx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                let wt = (-(dx * dx) as f32 * inv2s2).exp();
+                acc += wt * dilated[y * w + nx];
+                wsum += wt;
+            }
+            horiz[y * w + x] = acc / wsum.max(1e-6);
+        }
+    }
+    let mut out = vec![0.0f32; n];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0f32;
+            let mut wsum = 0.0f32;
+            for dy in -kr..=kr {
+                let ny = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                let wt = (-(dy * dy) as f32 * inv2s2).exp();
+                acc += wt * horiz[ny * w + x];
+                wsum += wt;
+            }
+            out[y * w + x] = (acc / wsum.max(1e-6)).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
+/// Packs sparse timeline sketch keyframes `(frame_idx, V_unlit, G_track, M)` across `num_frames`
+/// (`4k + 1` Wan2.1 VACE invariant) using `F_k = V_unlit * (1 - M)`, `F_c = G_track * M`,
+/// temporally interpolated mask delta `Delta M_i`, and Grow-Mask-With-Blur feathering, returning
+/// packed `f_k` (`[T*H*W*3]`), `f_c` (`[T*H*W*3]`), and feathered masks `m_blur` (`[T*H*W]`).
+pub fn pack_sparse_timeline_vace_96ch(
+    keyframes: &[SparseTimelineSketchKey],
+    num_frames: usize,
+    w: usize,
+    h: usize,
+    grow_radius_px: usize,
+    blur_sigma: f32,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+    if keyframes.is_empty() || num_frames % 4 != 1 || w == 0 || h == 0 {
+        bail!("sparse timeline VACE packer requires non-empty keyframes and num_frames % 4 == 1");
+    }
+    let hw = w * h;
+    let mut sorted: Vec<&SparseTimelineSketchKey> = keyframes.iter().collect();
+    sorted.sort_by_key(|k| k.frame_idx);
+
+    let mut fk_all = vec![0.0f32; num_frames * hw * 3];
+    let mut fc_all = vec![0.0f32; num_frames * hw * 3];
+    let mut m_all = vec![0.0f32; num_frames * hw];
+
+    for t in 0..num_frames {
+        // Interpolate bracketing keyframes cleanly
+        let mut k0 = sorted[0];
+        let mut k1 = sorted[sorted.len() - 1];
+        for pair in sorted.windows(2) {
+            if t >= pair[0].frame_idx && t <= pair[1].frame_idx {
+                k0 = pair[0];
+                k1 = pair[1];
+                break;
+            }
+        }
+        let span = k1.frame_idx.saturating_sub(k0.frame_idx);
+        let alpha = if span == 0 {
+            if t <= k0.frame_idx { 0.0 } else { 1.0 }
+        } else {
+            ((t.saturating_sub(k0.frame_idx)) as f32 / span as f32).clamp(0.0, 1.0)
+        };
+
+        let mut raw_m = vec![0.0f32; hw];
+        for i in 0..hw {
+            let m0 = k0.mask_m.get(i).copied().unwrap_or(0.0);
+            let m1 = k1.mask_m.get(i).copied().unwrap_or(m0);
+            raw_m[i] = (m0 + (m1 - m0) * alpha).clamp(0.0, 1.0);
+        }
+        let blurred_m = grow_mask_with_blur(&raw_m, w, h, grow_radius_px, blur_sigma);
+        let frame_m_off = t * hw;
+        m_all[frame_m_off..frame_m_off + hw].copy_from_slice(&blurred_m);
+
+        for i in 0..hw {
+            let m = blurred_m[i];
+            let inv_m = 1.0 - m;
+            for c in 0..3 {
+                let idx = i * 3 + c;
+                let v0 = k0.v_unlit_rgb.get(idx).copied().unwrap_or(0.0);
+                let v1 = k1.v_unlit_rgb.get(idx).copied().unwrap_or(v0);
+                let v = v0 + (v1 - v0) * alpha;
+                let g0 = k0.g_track_rgb.get(idx).copied().unwrap_or(0.0);
+                let g1 = k1.g_track_rgb.get(idx).copied().unwrap_or(g0);
+                let g = g0 + (g1 - g0) * alpha;
+                fk_all[(frame_m_off + i) * 3 + c] = v * inv_m;
+                fc_all[(frame_m_off + i) * 3 + c] = g * m;
+            }
+        }
+    }
+    Ok((fk_all, fc_all, m_all))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +954,39 @@ mod tests {
         let d_crop = rope_dot(2.0, 4.0 + 5.0, 11.0 + 7.0, 4.0, 4.0 + 11.0, 11.0 + 19.0);
         let err = (d_base - d_crop).abs();
         assert!(err < 1e-14, "expected RoPE translation invariance < 1e-14, got {err}");
+    }
+
+    #[test]
+    fn sparse_timeline_vace_96ch_packer_and_grow_blur_hold() {
+        let (w, h) = (8usize, 8usize);
+        let hw = w * h;
+        let mut mask0 = vec![0.0f32; hw];
+        mask0[3 * w + 3] = 1.0;
+        let k0 = SparseTimelineSketchKey {
+            frame_idx: 0,
+            v_unlit_rgb: vec![0.5f32; hw * 3],
+            g_track_rgb: vec![0.9f32; hw * 3],
+            mask_m: mask0,
+        };
+        let mut mask1 = vec![0.0f32; hw];
+        mask1[4 * w + 5] = 1.0;
+        let k1 = SparseTimelineSketchKey {
+            frame_idx: 4,
+            v_unlit_rgb: vec![0.5f32; hw * 3],
+            g_track_rgb: vec![0.9f32; hw * 3],
+            mask_m: mask1,
+        };
+        let (fk, fc, m) = pack_sparse_timeline_vace_96ch(&[k0, k1], 5, w, h, 1, 0.8).unwrap();
+        assert_eq!(fk.len(), 5 * hw * 3);
+        assert_eq!(fc.len(), 5 * hw * 3);
+        assert_eq!(m.len(), 5 * hw);
+        // Verify partition identity: where mask is near 0, fk preserves v_unlit and fc ~ 0
+        assert!((fk[0] - 0.5).abs() < 0.05 && fc[0].abs() < 0.05);
+        // Where mask peak grew with blur, fc is non-zero
+        let peak_m = m[2 * hw + 3 * w + 4];
+        assert!(peak_m > 0.1, "expected mid-frame interpolated dilated mask > 0.1, got {peak_m}");
+
+        let (open_toks, bypassed) = select_k10_open_tokens(&vec![0u8; 2 * 4 * 4], 2, 4, 4);
+        assert!(!bypassed && open_toks.len() == 16);
     }
 }

@@ -36,6 +36,318 @@ pub const TYRE: [u8; 3] = [28, 28, 32];
 pub const STEEL: [u8; 3] = [96, 100, 110];
 pub const TINE: [u8; 3] = [64, 66, 72];
 
+/// Optical specification for a depth/RGB camera mounted on a robot head or wrist.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SensorOptics {
+    pub name: &'static str,
+    pub hfov_deg: f32,
+    pub vfov_deg: f32,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub f_px: f32,
+    pub depth_f_px: f32,
+    pub baseline_m: f32,
+    pub min_depth_m: f32,
+    pub max_depth_m: f32,
+    pub fps: f32,
+    pub shutter_s: f32,
+    pub is_global_shutter: bool,
+    pub is_wrist_macro: bool,
+}
+
+impl SensorOptics {
+    pub const fn stereo_rgbd_narrow() -> Self {
+        Self {
+            name: "Stereo RGB-D 69deg Compact",
+            hfov_deg: 69.4,
+            vfov_deg: 42.5,
+            width_px: 1920,
+            height_px: 1080,
+            f_px: 1396.8,
+            depth_f_px: 674.4,
+            baseline_m: 0.050,
+            min_depth_m: 0.28,
+            max_depth_m: 3.0,
+            fps: 30.0,
+            shutter_s: 0.016,
+            is_global_shutter: false,
+            is_wrist_macro: false,
+        }
+    }
+
+    pub const fn stereo_rgbd_wide_global() -> Self {
+        Self {
+            name: "Stereo RGB-D 90deg Global",
+            hfov_deg: 90.0,
+            vfov_deg: 65.0,
+            width_px: 1280,
+            height_px: 800,
+            f_px: 640.0,
+            depth_f_px: 674.4,
+            baseline_m: 0.095,
+            min_depth_m: 0.52,
+            max_depth_m: 6.0,
+            fps: 30.0,
+            shutter_s: 0.008,
+            is_global_shutter: true,
+            is_wrist_macro: false,
+        }
+    }
+
+    pub const fn stereo_rgbd_highres() -> Self {
+        Self {
+            name: "Stereo RGB-D 4K High-Res",
+            hfov_deg: 69.0,
+            vfov_deg: 54.0,
+            width_px: 4056,
+            height_px: 3040,
+            f_px: 2956.5,
+            depth_f_px: 762.7,
+            baseline_m: 0.075,
+            min_depth_m: 0.20,
+            max_depth_m: 10.0,
+            fps: 30.0,
+            shutter_s: 0.012,
+            is_global_shutter: false,
+            is_wrist_macro: false,
+        }
+    }
+
+    pub const fn wrist_macro_stereo() -> Self {
+        Self {
+            name: "Wrist Macro Stereo 70mm",
+            hfov_deg: 87.0,
+            vfov_deg: 58.0,
+            width_px: 1280,
+            height_px: 720,
+            f_px: 674.4,
+            depth_f_px: 674.4,
+            baseline_m: 0.018,
+            min_depth_m: 0.070,
+            max_depth_m: 0.50,
+            fps: 60.0,
+            shutter_s: 0.004,
+            is_global_shutter: true,
+            is_wrist_macro: true,
+        }
+    }
+
+    pub const fn stereo_long_baseline() -> Self {
+        Self {
+            name: "Stereo Long-Baseline 110deg",
+            hfov_deg: 110.0,
+            vfov_deg: 70.0,
+            width_px: 1920,
+            height_px: 1080,
+            f_px: 1050.0,
+            depth_f_px: 1050.0,
+            baseline_m: 0.120,
+            min_depth_m: 0.20,
+            max_depth_m: 20.0,
+            fps: 60.0,
+            shutter_s: 0.005,
+            is_global_shutter: true,
+            is_wrist_macro: false,
+        }
+    }
+}
+
+/// Reference industrial/service robot geometry, mass, kinematic envelope, and default camera optics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceRobotClass {
+    CompactCounterbalanceForklift1T,
+    StandardCounterbalanceForklift1T,
+    HighSpeedCounterbalanceForklift1T,
+    DiffDriveAmr250Kg,
+    MobileMastManipulator,
+    CompactBipedalHumanoid,
+    OmniDeckArmMini,
+    TrackedCarrier1600Kg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ReferenceRobotSpec {
+    pub profile: ReferenceRobotClass,
+    pub id: &'static str,
+    pub wheelbase_m: f32,
+    pub tread_m: f32,
+    pub width_m: f32,
+    pub length_m: f32,
+    pub mass_kg: f32,
+    pub payload_kg: f32,
+    pub max_speed_mps: f32,
+    pub turning_radius_m: f32,
+    pub max_slope_deg: f32,
+    pub rear_ackermann: bool,
+    pub mast_height_m: f32,
+    pub com_height_m: f32,
+    pub has_neck_pan_tilt: bool,
+    pub optics: SensorOptics,
+}
+
+impl ReferenceRobotClass {
+    pub const ALL: [ReferenceRobotClass; 8] = [
+        Self::CompactCounterbalanceForklift1T,
+        Self::StandardCounterbalanceForklift1T,
+        Self::HighSpeedCounterbalanceForklift1T,
+        Self::DiffDriveAmr250Kg,
+        Self::MobileMastManipulator,
+        Self::CompactBipedalHumanoid,
+        Self::OmniDeckArmMini,
+        Self::TrackedCarrier1600Kg,
+    ];
+
+    pub const fn spec(self) -> ReferenceRobotSpec {
+        match self {
+            Self::CompactCounterbalanceForklift1T => ReferenceRobotSpec {
+                profile: self,
+                id: "forklift_compact_1t",
+                wheelbase_m: 1.25,
+                tread_m: 0.88,
+                width_m: 1.00,
+                length_m: 2.38,
+                mass_kg: 1_980.0,
+                payload_kg: 1_000.0,
+                max_speed_mps: 3.33,
+                turning_radius_m: 1.38,
+                max_slope_deg: 10.0,
+                rear_ackermann: true,
+                mast_height_m: 2.00,
+                com_height_m: 0.55,
+                has_neck_pan_tilt: false,
+                optics: SensorOptics::stereo_rgbd_wide_global(),
+            },
+            Self::StandardCounterbalanceForklift1T => ReferenceRobotSpec {
+                profile: self,
+                id: "forklift_standard_1t",
+                wheelbase_m: 1.32,
+                tread_m: 0.90,
+                width_m: 1.075,
+                length_m: 2.67,
+                mass_kg: 2_275.0,
+                payload_kg: 1_000.0,
+                max_speed_mps: 4.17,
+                turning_radius_m: 1.48,
+                max_slope_deg: 11.3,
+                rear_ackermann: true,
+                mast_height_m: 1.98,
+                com_height_m: 0.58,
+                has_neck_pan_tilt: true,
+                optics: SensorOptics::stereo_rgbd_wide_global(),
+            },
+            Self::HighSpeedCounterbalanceForklift1T => ReferenceRobotSpec {
+                profile: self,
+                id: "forklift_highspeed_1t",
+                wheelbase_m: 1.30,
+                tread_m: 0.89,
+                width_m: 1.06,
+                length_m: 2.58,
+                mass_kg: 2_210.0,
+                payload_kg: 1_000.0,
+                max_speed_mps: 4.44,
+                turning_radius_m: 1.44,
+                max_slope_deg: 7.1,
+                rear_ackermann: true,
+                mast_height_m: 2.04,
+                com_height_m: 0.57,
+                has_neck_pan_tilt: false,
+                optics: SensorOptics::stereo_rgbd_wide_global(),
+            },
+            Self::DiffDriveAmr250Kg => ReferenceRobotSpec {
+                profile: self,
+                id: "amr_diff_250kg",
+                wheelbase_m: 0.52,
+                tread_m: 0.48,
+                width_m: 0.580,
+                length_m: 0.80,
+                mass_kg: 97.0,
+                payload_kg: 250.0,
+                max_speed_mps: 2.00,
+                turning_radius_m: 0.0,
+                max_slope_deg: 2.86,
+                rear_ackermann: false,
+                mast_height_m: 0.30,
+                com_height_m: 0.16,
+                has_neck_pan_tilt: false,
+                optics: SensorOptics::stereo_rgbd_wide_global(),
+            },
+            Self::MobileMastManipulator => ReferenceRobotSpec {
+                profile: self,
+                id: "mobile_mast_manip",
+                wheelbase_m: 0.31,
+                tread_m: 0.31,
+                width_m: 0.340,
+                length_m: 0.35,
+                mass_kg: 24.5,
+                payload_kg: 2.0,
+                max_speed_mps: 0.60,
+                turning_radius_m: 0.0,
+                max_slope_deg: 6.0,
+                rear_ackermann: false,
+                mast_height_m: 1.41,
+                com_height_m: 0.42,
+                has_neck_pan_tilt: true,
+                optics: SensorOptics::stereo_rgbd_narrow(),
+            },
+            Self::CompactBipedalHumanoid => ReferenceRobotSpec {
+                profile: self,
+                id: "biped_humanoid_compact",
+                wheelbase_m: 0.20,
+                tread_m: 0.24,
+                width_m: 0.450,
+                length_m: 0.20,
+                mass_kg: 35.0,
+                payload_kg: 3.0,
+                max_speed_mps: 2.00,
+                turning_radius_m: 0.0,
+                max_slope_deg: 15.0,
+                rear_ackermann: false,
+                mast_height_m: 1.32,
+                com_height_m: 0.72,
+                has_neck_pan_tilt: true,
+                optics: SensorOptics::stereo_rgbd_narrow(),
+            },
+            Self::OmniDeckArmMini => ReferenceRobotSpec {
+                profile: self,
+                id: "omni_deck_arm_mini",
+                wheelbase_m: 0.24,
+                tread_m: 0.26,
+                width_m: 0.300,
+                length_m: 0.30,
+                mass_kg: 3.2,
+                payload_kg: 0.25,
+                max_speed_mps: 0.40,
+                turning_radius_m: 0.0,
+                max_slope_deg: 5.0,
+                rear_ackermann: false,
+                mast_height_m: 0.38,
+                com_height_m: 0.14,
+                has_neck_pan_tilt: false,
+                optics: SensorOptics::stereo_rgbd_highres(),
+            },
+            Self::TrackedCarrier1600Kg => ReferenceRobotSpec {
+                profile: self,
+                id: "tracked_carrier_1600kg",
+                wheelbase_m: 1.38,
+                tread_m: 0.96,
+                width_m: 1.240,
+                length_m: 2.30,
+                mass_kg: 1_330.0,
+                payload_kg: 1_600.0,
+                max_speed_mps: 0.85,
+                turning_radius_m: 0.0,
+                max_slope_deg: 20.0,
+                rear_ackermann: false,
+                mast_height_m: 1.78,
+                com_height_m: 0.52,
+                has_neck_pan_tilt: false,
+                optics: SensorOptics::stereo_long_baseline(),
+            },
+        }
+    }
+}
+
 /// The colours a body is drawn in: its shell, and the accent that tells one worker from another.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -1389,5 +1701,30 @@ mod tests {
         assert!(hi[2] < b.dims.roof_m.unwrap() - 0.03, "head under the guard: {hi:?}");
         assert!(lo[2] > 0.2, "feet on the floor plate: {lo:?}");
         assert!(hi[0] < crate::act::fork::front_x(&b), "behind the mast: {hi:?}");
+    }
+
+    #[test]
+    fn sensor_optics_and_reference_robot_classes_have_valid_geometry() {
+        let optics = [
+            SensorOptics::stereo_rgbd_narrow(),
+            SensorOptics::stereo_rgbd_wide_global(),
+            SensorOptics::stereo_rgbd_highres(),
+            SensorOptics::wrist_macro_stereo(),
+            SensorOptics::stereo_long_baseline(),
+        ];
+        for o in optics {
+            assert!(o.f_px > 0.0 && o.min_depth_m > 0.0 && o.max_depth_m > o.min_depth_m);
+            assert!(o.hfov_deg > 10.0 && o.vfov_deg > 10.0 && o.fps >= 30.0);
+        }
+        assert!(SensorOptics::wrist_macro_stereo().is_wrist_macro);
+        assert!(SensorOptics::wrist_macro_stereo().min_depth_m <= 0.070 + 1e-6);
+
+        for p in ReferenceRobotClass::ALL {
+            let s = p.spec();
+            assert!(s.mass_kg > 1.0 && s.width_m > 0.1 && s.length_m > 0.1 && s.max_speed_mps > 0.1);
+            if s.rear_ackermann {
+                assert!(s.turning_radius_m > 0.5);
+            }
+        }
     }
 }

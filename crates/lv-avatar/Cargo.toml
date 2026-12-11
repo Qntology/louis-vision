@@ -6,8 +6,13 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+solidcraft-inproc = ["dep:lv-solidcraft"]
+
 [dependencies]
 lv-sds = { workspace = true }
+lv-solidcraft = { workspace = true, optional = true }
 premium-discount-sds = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

@@ -20,7 +20,13 @@ let lastEval = null;
 
 function plan() {
   // 몸의 크기(build)는 로봇 프리셋이 정한다. 여기서는 등급만 고른다.
-  const p = { battery_low: $('pp-battery').checked, lift: $('pp-lift').checked, build: state.bodyPlan?.build ?? 'standard' };
+  const lowSocEl = $('pp-low-soc');
+  const p = {
+    battery_low: $('pp-battery').checked,
+    low_soc_derate: lowSocEl ? lowSocEl.checked : false,
+    lift: $('pp-lift').checked,
+    build: state.bodyPlan?.build ?? 'standard',
+  };
   for (const [id] of SEGS) p[id] = $(`pp-${id}`).value;
   return p;
 }
@@ -28,6 +34,7 @@ function plan() {
 function setPlan(p) {
   for (const [id] of SEGS) $(`pp-${id}`).value = p[id];
   $('pp-battery').checked = !!p.battery_low;
+  if ($('pp-low-soc')) $('pp-low-soc').checked = !!(p.low_soc_derate ?? false);
   $('pp-lift').checked = !!p.lift;
 }
 
@@ -95,9 +102,10 @@ export function setPlanFrom(p) {
 }
 
 export async function initPresets() {
-  state.bodyPlan = { head: 'mid', chest: 'mid', belly: 'mid', arm: 'mid', leg: 'mid', battery_low: false, lift: false, build: 'standard' };
+  state.bodyPlan = { head: 'mid', chest: 'mid', belly: 'mid', arm: 'mid', leg: 'mid', battery_low: false, low_soc_derate: false, lift: false, build: 'standard' };
   for (const [id] of SEGS) $(`pp-${id}`).addEventListener('change', () => { $('pp-named').value = ''; later(); });
   $('pp-battery').addEventListener('change', later);
+  $('pp-low-soc')?.addEventListener('change', later);
   $('pp-lift').addEventListener('change', () => { $('pp-named').value = ''; later(); });
   $('pp-named').addEventListener('change', (e) => {
     const n = e.target.value;

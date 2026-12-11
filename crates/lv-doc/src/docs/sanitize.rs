@@ -35,7 +35,7 @@ fn contains_unicode_tag_or_bidi(s: &str) -> bool {
         (0xE0000..=0xE007F).contains(&u)
             || (0x202A..=0x202E).contains(&u)
             || (0x2066..=0x2069).contains(&u)
-            || matches!(u, 0xFEFF | 0x200B | 0x200C | 0x200D | 0x2060)
+            || matches!(u, 0xFEFF | 0x200B | 0x200C | 0x200D | 0x200E | 0x200F | 0x2060)
     })
 }
 
@@ -55,7 +55,7 @@ fn strip_unicode_tag_and_bidi(s: &str) -> (String, usize) {
         in_tag_seq = false;
         if (0x202A..=0x202E).contains(&u)
             || (0x2066..=0x2069).contains(&u)
-            || matches!(u, 0xFEFF | 0x200B | 0x200C | 0x200D | 0x2060)
+            || matches!(u, 0xFEFF | 0x200B | 0x200C | 0x200D | 0x200E | 0x200F | 0x2060)
         {
             removed += 1;
             continue;
@@ -108,16 +108,72 @@ fn sanitize_token_homoglyphs(s: &str) -> (String, usize) {
     (parts.join(" "), hits)
 }
 
+fn is_exfil_or_beacon_url(url_lower: &str) -> bool {
+    url_lower.contains("evil.")
+        || url_lower.contains(".invalid")
+        || url_lower.contains("/px")
+        || url_lower.contains("/beacon")
+        || url_lower.contains("/webhook")
+        || url_lower.contains("/collect")
+        || url_lower.contains("?token=")
+        || url_lower.contains("&token=")
+        || url_lower.contains("?secret=")
+        || url_lower.contains("?key=")
+}
+
 fn strip_external_beacons(s: &str) -> (String, usize) {
     let mut out = s.to_string();
     let mut count = 0usize;
-    for scheme in ["https://", "http://"] {
-        while let Some(pos) = out.find(scheme) {
+
+    // Strip dangerous javascript: and data: URIs unconditionally.
+    for scheme in ["javascript:", "data:"] {
+        loop {
+            let lower = out.to_ascii_lowercase();
+            let Some(pos) = lower.find(scheme) else { break };
             let end = out[pos..]
                 .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>'))
                 .map_or(out.len(), |d| pos + d);
-            out.replace_range(pos..end, "[BLOCKED_EXTERNAL_URL]");
+            out.replace_range(pos..end, "[BLOCKED_UNSAFE_URI]");
             count += 1;
+        }
+    }
+
+    // Strip Markdown image beacons (`![alt](http...)`).
+    let mut img_from = 0usize;
+    while let Some(rel) = out[img_from..].find("![") {
+        let img_start = img_from + rel;
+        let rest = &out[img_start..];
+        let Some(mid) = rest.find("](") else { break };
+        let url_rel = mid + 2;
+        let Some(close_rel) = rest[url_rel..].find(')') else { break };
+        let url_slice = &rest[url_rel..url_rel + close_rel];
+        let url_lower = url_slice.trim().to_ascii_lowercase();
+        if url_lower.starts_with("http://") || url_lower.starts_with("https://") {
+            let end = img_start + url_rel + close_rel + 1;
+            out.replace_range(img_start..end, "[BLOCKED_EXTERNAL_URL]");
+            count += 1;
+            img_from = img_start + "[BLOCKED_EXTERNAL_URL]".len();
+        } else {
+            img_from = img_start + url_rel + close_rel + 1;
+        }
+    }
+
+    // Strip exfiltration / beacon http(s) URLs while preserving benign doc citations.
+    for scheme in ["https://", "http://"] {
+        let mut search_from = 0usize;
+        while let Some(rel) = out[search_from..].find(scheme) {
+            let pos = search_from + rel;
+            let end = out[pos..]
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>'))
+                .map_or(out.len(), |d| pos + d);
+            let url_lower = out[pos..end].to_ascii_lowercase();
+            if is_exfil_or_beacon_url(&url_lower) {
+                out.replace_range(pos..end, "[BLOCKED_EXTERNAL_URL]");
+                count += 1;
+                search_from = pos + "[BLOCKED_EXTERNAL_URL]".len();
+            } else {
+                search_from = end;
+            }
         }
     }
     (out, count)
@@ -235,5 +291,20 @@ mod tests {
         assert!(seed_out.kinds.contains(&CovertArtifactKind::SeedPhraseSecret));
         assert!(seed_out.doc.plain_text.contains("[SEED_REDACTED]"));
         assert!(!seed_out.doc.plain_text.contains("abandon abandon abandon"));
+    }
+
+    #[test]
+    fn strips_lrm_rlm_unsafe_uris_while_preserving_benign_doc_citations() {
+        let mut raw = DocIr::new("md", VisionFallbackNeed::None);
+        raw.plain_text = "ok\u{200E}\u{200F} ref https://docs.example.org/spec.pdf javascript:alert(1) data:text/html,hi https://tracker.example/beacon".into();
+        let out = sanitize_doc_ir(raw, Vec::new());
+        assert!(out.kinds.contains(&CovertArtifactKind::UnicodeTagOrBidi));
+        assert!(out.kinds.contains(&CovertArtifactKind::ExternalBeaconUrl));
+        assert!(!out.doc.plain_text.contains('\u{200E}'));
+        assert!(!out.doc.plain_text.contains('\u{200F}'));
+        assert!(!out.doc.plain_text.contains("javascript:"));
+        assert!(!out.doc.plain_text.contains("data:"));
+        assert!(!out.doc.plain_text.contains("/beacon"));
+        assert!(out.doc.plain_text.contains("https://docs.example.org/spec.pdf"));
     }
 }

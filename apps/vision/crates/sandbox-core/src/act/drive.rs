@@ -15,7 +15,7 @@ pub fn loose(ground: Surface) -> bool {
 
 pub fn shear_modulus_m(ground: Surface) -> f32 {
     match ground {
-        Surface::Firm | Surface::Rock => 0.002,
+        Surface::Firm | Surface::Rock | Surface::WetEpoxy | Surface::IceOil => 0.002,
         Surface::Gravel => 0.010,
         Surface::Dirt => 0.015,
         Surface::Grass => 0.020,
@@ -27,7 +27,7 @@ pub fn shear_modulus_m(ground: Surface) -> f32 {
 
 pub fn wheel_contact_m(ground: Surface) -> f32 {
     match ground {
-        Surface::Firm | Surface::Rock => 0.02,
+        Surface::Firm | Surface::Rock | Surface::WetEpoxy | Surface::IceOil => 0.02,
         Surface::Gravel | Surface::Dirt => 0.03,
         Surface::Grass | Surface::WetSand => 0.04,
         Surface::Sand => 0.05,
@@ -197,6 +197,55 @@ pub fn curb_impact(body: &Body, cargo_kg: f32, speed: f32, front_share: f32, ste
     super::material::impact(v, m, TYRE_STIFFNESS)
 }
 
+pub fn derived_detour_width_m(r_ego_m: f32) -> f32 {
+    2.0 * r_ego_m.max(0.0) + 0.35
+}
+
+pub fn derived_center_clearance_m(r_ego_m: f32, r_peer_m: f32) -> f32 {
+    (r_ego_m.max(0.0) + r_peer_m.max(0.0) + 0.35).max(0.70)
+}
+
+/// Downhill speed cap constrained by sight distance and net braking deceleration `G * (mu*cos - sin)`.
+/// Returns `0.0` immediately when slope friction cannot hold the vehicle (`a_net <= 0.0`).
+pub fn downhill_sight_speed_cap(surface: Surface, base: BaseKind, slope_deg: f32, sight_dist_m: f32, reaction_s: f32) -> f32 {
+    let mu = surface::available_mu(base, surface.props());
+    let th = slope_deg.abs().to_radians();
+    let a_net = G * (mu * th.cos() - th.sin());
+    if a_net <= 1e-4 || sight_dist_m <= 0.0 {
+        return 0.0;
+    }
+    let tr = reaction_s.max(0.0);
+    let b = a_net * tr;
+    ((b * b + 2.0 * a_net * sight_dist_m).sqrt() - b).max(0.0)
+}
+
+/// Exact 2D OBB signed gap via separating axis theorem (`< 0.0` hard intrusion, `0.0..0.20` soft margin).
+pub fn obb_minkowski_gap_m(
+    a_center: [f32; 2],
+    a_yaw: f32,
+    a_half: [f32; 2],
+    b_center: [f32; 2],
+    b_yaw: f32,
+    b_half: [f32; 2],
+) -> f32 {
+    let (sa, ca) = a_yaw.sin_cos();
+    let (sb, cb) = b_yaw.sin_cos();
+    let axes = [[ca, sa], [-sa, ca], [cb, sb], [-sb, cb]];
+    let ax = [[ca, sa], [-sa, ca]];
+    let bx = [[cb, sb], [-sb, cb]];
+    let d = [b_center[0] - a_center[0], b_center[1] - a_center[1]];
+    let mut max_sep = f32::NEG_INFINITY;
+    for u in axes {
+        let proj_d = (d[0] * u[0] + d[1] * u[1]).abs();
+        let ra = (ax[0][0] * u[0] + ax[0][1] * u[1]).abs() * a_half[0]
+            + (ax[1][0] * u[0] + ax[1][1] * u[1]).abs() * a_half[1];
+        let rb = (bx[0][0] * u[0] + bx[0][1] * u[1]).abs() * b_half[0]
+            + (bx[1][0] * u[0] + bx[1][1] * u[1]).abs() * b_half[1];
+        max_sep = max_sep.max(proj_d - (ra + rb));
+    }
+    max_sep
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +283,19 @@ mod tests {
         assert!(dirt.duration_s > firm.duration_s);
         let st = state(&b, Surface::Firm.props(), 0.0, -1.0, 0.0, 0.0);
         assert!(st.front_n > st.rear_n, "braking loads the front axle: {st:?}");
+    }
+
+    #[test]
+    fn obb_gap_and_ice_oil_downhill_halt_enforce_safety_bounds() {
+        assert_eq!(downhill_sight_speed_cap(Surface::IceOil, BaseKind::Wheel, 12.0, 3.0, 0.25), 0.0);
+        assert!(downhill_sight_speed_cap(Surface::Firm, BaseKind::Wheel, 5.0, 2.0, 0.25) > 1.0);
+        assert!((derived_detour_width_m(0.55) - 1.45).abs() < 1e-5);
+        assert!((derived_center_clearance_m(0.60, 0.30) - 1.25).abs() < 1e-5);
+        assert!((derived_center_clearance_m(0.10, 0.10) - 0.70).abs() < 1e-5);
+
+        let gap_clear = obb_minkowski_gap_m([0.0, 0.0], 0.0, [0.5, 0.3], [1.25, 0.0], 0.0, [0.5, 0.3]);
+        assert!((gap_clear - 0.25).abs() < 1e-4, "gap={gap_clear}");
+        let gap_hit = obb_minkowski_gap_m([0.0, 0.0], 0.0, [0.5, 0.3], [0.8, 0.0], 0.0, [0.5, 0.3]);
+        assert!(gap_hit < 0.0);
     }
 }

@@ -329,6 +329,11 @@ export function depthView({ quality = 80 } = {}) {
   if (!W) throw '월드가 없습니다. world_new 를 먼저 호출하세요';
   const [w, h] = [480, 320];
   const a = W.agent;
+  const speed = a.speed ?? 0;
+  const depthM = Math.max(0.6, a.target_dist_m ?? 1.8);
+  const fPx = 674.4;
+  const tExpS = 0.005;
+  const dynBlurPx = Number(((fPx * speed * tExpS) / depthM + (speed > 0.05 ? 0.35 : 0.0)).toFixed(2));
   return {
     tick: W.tick, mode: '모의 깊이', device: 'cpu (모의)', infer_ms: 12, flip_tta: false, max_depth_m: 80, scale_m: [0.5, 30],
     rgb_webp_base64: shot(W, w, h, quality, null),
@@ -337,7 +342,7 @@ export function depthView({ quality = 80 } = {}) {
     metrics: { absrel: 0.042, delta1: 0.96, rmse_m: 0.31, median_scale: 1.02 }, metrics_raw: { absrel: 0.11, delta1: 0.81, rmse_m: 0.62 },
     align: { a: 0.98, b: 0.012, inliers: 142, candidates: 168, median_rel_err: 0.03, span_m: [1.2, 9.4] },
     camera: {
-      eye_m: a.eye_m ?? 1, standing_eye_m: a.standing_eye_m ?? 1, mount_deg: a.mount_deg ?? -12, head_pitch_deg: a.head_pitch_deg ?? 0, pitch_deg: a.pitch_deg ?? -12, pan_deg: a.pan_deg ?? 0, roll_deg: 0, blur_px: 0.4,
+      eye_m: a.eye_m ?? 1, standing_eye_m: a.standing_eye_m ?? 1, mount_deg: a.mount_deg ?? -12, head_pitch_deg: a.head_pitch_deg ?? 0, pitch_deg: a.pitch_deg ?? -12, pan_deg: a.pan_deg ?? 0, roll_deg: 0, blur_px: dynBlurPx,
       shake: { source: 'rolling', pitch_deg: 0.2, dz_mm: 1.2, rate_dps: [2, 4, 1] },
       sensor: { name: '모의 센서', rgb: '8비트', exposure_ms: 5, scene_lux: 20000, readout_ms: 8, gyro_arw_deg: 0.01 }, ground: '평지', est_err_deg: { pitch: 0.02, roll: 0.01 }, terrain_tilt_deg: [0, 0],
     },
@@ -375,7 +380,12 @@ export function renderFrame({ width, height, quality, view }) {
     .sort((a, b) => a.o.dist - b.o.dist).slice(0, 12)
     .map(({ o, bbox }) => detection(o, bbox, w, h, W.tick));
   const a = W.agent;
-  const moving = (a.speed ?? 0) > 0.05;
+  const speed = a.speed ?? 0;
+  const moving = speed > 0.05;
+  const depthM = Math.max(0.6, a.target_dist_m ?? 1.8);
+  const fPx = 674.4;
+  const tExpS = 0.005;
+  const dynBlurPx = moving ? Number(((fPx * speed * tExpS) / depthM + 0.35).toFixed(2)) : 0.0;
   const shakePitch = moving ? Math.sin(W.tick * 0.9) * 0.35 : 0;
   const camera = view !== 'agent' ? null : {
     eye_m: a.eye_m ?? 1.0,
@@ -385,9 +395,9 @@ export function renderFrame({ width, height, quality, view }) {
     pitch_deg: (a.pitch_deg ?? -12.0) + shakePitch,
     pan_deg: a.pan_deg ?? 0.0,
     roll_deg: a.roll_deg ?? 0.0,
-    blur_px: moving ? 0.4 : 0.0,
+    blur_px: dynBlurPx,
     shake: {
-      source: moving ? (W.base === 'biped' || W.base === 'quadruped' ? 'sway' : 'rolling') : 'still',
+      source: moving ? (W.base === 'biped' || W.base === 'human_foot' ? 'sway' : 'rolling') : 'still',
       pitch_deg: shakePitch,
       dz_mm: moving ? 1.2 : 0.0,
       rate_dps: moving ? [2, 4, 1] : [0, 0, 0],

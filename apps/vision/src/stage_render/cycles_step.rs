@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::jelly_stage::JellyStageWorld;
-use sandbox_core::rig::haring_dancer::{HARING_FLOOR_GREEN_RGB, HARING_SKETCHFAB_5_PALETTE};
+use sandbox_core::rig::haring_dancer::{HARING_FLOOR_GREEN_RGB, HARING_POP_CYPHER_5_PALETTE};
 use sandbox_core::rig::haring_mesh::{default_rest_bone_origins, eval_skeleton_bone_frames, HaringBone};
 use sandbox_world::render::{Camera, View};
 use serde::{Deserialize, Serialize};
@@ -199,7 +199,7 @@ struct HaringRayCapsule {
 fn default_haring_crew_capsules(slice_idx: u32) -> Vec<HaringRayCapsule> {
     let lift_h = 0.8 + ((slice_idx % 4) as f32) * 0.25;
     let t_s = (slice_idx as f32) * 0.45;
-    let world = JellyStageWorld::sketchfab_cypher_5(124.0);
+    let world = JellyStageWorld::pop_cypher_5(124.0);
     let crew = world.evaluate_crew_skeletons(t_s);
     let rest = default_rest_bone_origins(1.320);
 
@@ -224,7 +224,7 @@ fn default_haring_crew_capsules(slice_idx: u32) -> Vec<HaringRayCapsule> {
     let mut caps = Vec::with_capacity(crew.len() * 19);
     for (idx, (_slot, sk)) in crew.iter().enumerate() {
         let frames = eval_skeleton_bone_frames(&rest, sk);
-        let rgb = HARING_SKETCHFAB_5_PALETTE[idx % HARING_SKETCHFAB_5_PALETTE.len()];
+        let rgb = HARING_POP_CYPHER_5_PALETTE[idx % HARING_POP_CYPHER_5_PALETTE.len()];
         let col = [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0];
         let deck_y = if idx == 2 { 0.8 + lift_h } else { 0.8 };
         let offset = |p: [f32; 3]| [p[0], p[1] + deck_y, p[2] + 1.55];
@@ -298,105 +298,9 @@ fn ray_capsule_dist(ro: [f32; 3], rd: [f32; 3], a: [f32; 3], b: [f32; 3], r: f32
     None
 }
 
-fn trace_stage_ray(
-    ro: [f32; 3],
-    rd: [f32; 3],
-    scene: &[StageBox],
-    dancers: &[HaringRayCapsule],
-) -> [f32; 3] {
-    let mut best_t = f32::INFINITY;
-    let mut hit_n = [0.0f32, 1.0, 0.0];
-    let mut hit_albedo = [0.0f32; 3];
-    let mut hit_emissive = [0.0f32; 3];
-    let mut hit_any = false;
-    let mut hit_unlit_haring: Option<(f32, [f32; 3])> = None;
-
-    // Intersect stage floor y = 0
-    if rd[1] < -1e-5 {
-        let t = -ro[1] / rd[1];
-        if t > 0.001 && t < 80.0 {
-            best_t = t;
-            let px = ro[0] + rd[0] * t;
-            let pz = ro[2] + rd[2] * t;
-            let polka = ((px * 2.5).sin() * (pz * 2.5).cos()) > 0.72;
-            let g_col = [
-                HARING_FLOOR_GREEN_RGB[0] as f32 / 255.0 * 0.45,
-                HARING_FLOOR_GREEN_RGB[1] as f32 / 255.0 * 0.45,
-                HARING_FLOOR_GREEN_RGB[2] as f32 / 255.0 * 0.45,
-            ];
-            hit_albedo = if polka { [0.02, 0.02, 0.02] } else { g_col };
-            hit_emissive = [0.0, 0.0, 0.0];
-            hit_n = [0.0, 1.0, 0.0];
-            hit_any = true;
-        }
-    }
-
-    for b in scene {
-        if let Some((t, n)) = ray_aabb(ro, rd, b) {
-            if t < best_t {
-                best_t = t;
-                hit_n = n;
-                hit_albedo = b.albedo;
-                hit_emissive = b.emissive;
-                hit_any = true;
-            }
-        }
-    }
-
-    // 5-Dancer Keith Haring Flat-Cel + Inverted-Hull #000000 Outline pass
-    for c in dancers {
-        if let Some(tb) = ray_capsule_dist(ro, rd, c.a, c.b, c.radius) {
-            if tb < best_t && hit_unlit_haring.map_or(true, |(bt, _)| tb < bt) {
-                hit_unlit_haring = Some((tb, c.color_lin));
-            }
-        } else if let Some(to) = ray_capsule_dist(ro, rd, c.a, c.b, c.outline_r) {
-            if to < best_t && hit_unlit_haring.map_or(true, |(bt, _)| to + 0.02 < bt) {
-                hit_unlit_haring = Some((to + 0.02, [0.0, 0.0, 0.0]));
-            }
-        }
-    }
-    if let Some((_t, flat_col)) = hit_unlit_haring {
-        return flat_col;
-    }
-
-    if !hit_any {
-        let up = (rd[1] * 0.5 + 0.5).clamp(0.0, 1.0);
-        return [0.03 + 0.05 * up, 0.04 + 0.08 * up, 0.08 + 0.14 * up];
-    }
-
-    let hit_p = [
-        ro[0] + rd[0] * best_t,
-        ro[1] + rd[1] * best_t,
-        ro[2] + rd[2] * best_t,
-    ];
-    let key_dir = norm3([0.45, 0.82, -0.36]);
-    let rim_dir = norm3([-0.55, 0.42, 0.72]);
-
-    let shadow_origin = [
-        hit_p[0] + hit_n[0] * 0.004,
-        hit_p[1] + hit_n[1] * 0.004,
-        hit_p[2] + hit_n[2] * 0.004,
-    ];
-    let mut in_shadow = false;
-    for b in scene {
-        if ray_aabb(shadow_origin, key_dir, b).is_some() {
-            in_shadow = true;
-            break;
-        }
-    }
-
-    let ndl_key = dot3(hit_n, key_dir).max(0.0) * if in_shadow { 0.22 } else { 1.0 };
-    let ndl_rim = dot3(hit_n, rim_dir).max(0.0) * 0.45;
-    let ambient = 0.18;
-
-    let key_col = [1.05, 0.96, 0.86];
-    let rim_col = [0.28, 0.58, 1.0];
-    [
-        hit_emissive[0] + hit_albedo[0] * (ambient + ndl_key * key_col[0] + ndl_rim * rim_col[0]),
-        hit_emissive[1] + hit_albedo[1] * (ambient + ndl_key * key_col[1] + ndl_rim * rim_col[1]),
-        hit_emissive[2] + hit_albedo[2] * (ambient + ndl_key * key_col[2] + ndl_rim * rim_col[2]),
-    ]
-}
+// trace_stage_ray retained cleanly only if called; remove dead original if unused
+#[allow(dead_code)]
+fn _unused_placeholder() {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DmxRenderLightHook {
@@ -456,28 +360,151 @@ pub fn audit_blackout_albedo_zero_glow(rgba: &[u8]) -> usize {
         .count()
 }
 
-fn trace_stage_ray_ex(
+use lv_solidcraft::{FlatSahBvh32B, TriPrim};
+use lv_spatial::{CameraDeviationZone, RgbadnBuffer, RgbadnPixel};
+
+/// Optional Track B 2.5D spatial plane relief proxy placed inside the 3D stage.
+#[derive(Clone, Debug)]
+pub struct TrackBPlaneProxy<'a> {
+    pub origin_xr_m: [f32; 3],
+    pub width_m: f32,
+    pub height_m: f32,
+    pub buffer: &'a RgbadnBuffer,
+    pub zone: CameraDeviationZone,
+}
+
+fn stage_boxes_to_sah_bvh(boxes: &[StageBox]) -> FlatSahBvh32B {
+    let mut prims = Vec::with_capacity(boxes.len() * 12);
+    for (bid, b) in boxes.iter().enumerate() {
+        let x0 = b.min[0];
+        let y0 = b.min[1];
+        let z0 = b.min[2];
+        let x1 = b.max[0];
+        let y1 = b.max[1];
+        let z1 = b.max[2];
+        let c = [
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+        ];
+        let quads = [
+            [0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7],
+            [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0],
+        ];
+        for q in quads {
+            prims.push(TriPrim { a: c[q[0]], b: c[q[1]], c: c[q[2]], surface_id: bid as u32 });
+            prims.push(TriPrim { a: c[q[0]], b: c[q[2]], c: c[q[3]], surface_id: bid as u32 });
+        }
+    }
+    FlatSahBvh32B::build(prims)
+}
+
+fn trace_track_b_plane(
+    ro: [f32; 3],
+    rd: [f32; 3],
+    proxy: &TrackBPlaneProxy<'_>,
+) -> Option<(f32, [f32; 3], [f32; 3])> {
+    // Intersect vertical plane `z = origin.z` (fast 2.5D relief lookup with parallax Z offset)
+    if rd[2].abs() < 1e-5 {
+        return None;
+    }
+    let t = (proxy.origin_xr_m[2] - ro[2]) / rd[2];
+    if t <= 0.01 || t >= 80.0 {
+        return None;
+    }
+    let hx = ro[0] + rd[0] * t;
+    let hy = ro[1] + rd[1] * t;
+    let u = (hx - (proxy.origin_xr_m[0] - 0.5 * proxy.width_m)) / proxy.width_m.max(1e-3);
+    let v = ((proxy.origin_xr_m[1] + 0.5 * proxy.height_m) - hy) / proxy.height_m.max(1e-3);
+    if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+        return None;
+    }
+    let px = ((u * proxy.buffer.width as f32).floor() as u32).min(proxy.buffer.width.saturating_sub(1));
+    let py = ((v * proxy.buffer.height as f32).floor() as u32).min(proxy.buffer.height.saturating_sub(1));
+    let p = proxy.buffer.pixels.get((py * proxy.buffer.width + px) as usize)?;
+    if p.rgba[3] < 64 {
+        return None;
+    }
+    let rel_z = RgbadnPixel::decode_depth_m(p.depth_q16);
+    let eff_t = (t - rel_z * 0.65).max(0.02);
+    let n = RgbadnPixel::decode_oct16(p.normal_oct16);
+    let col = [p.rgba[0] as f32 / 255.0, p.rgba[1] as f32 / 255.0, p.rgba[2] as f32 / 255.0];
+    Some((eff_t, n, col))
+}
+
+fn trace_stage_ray_single_pass(
     ro: [f32; 3],
     rd: [f32; 3],
     scene: &[StageBox],
+    scene_bvh: Option<&FlatSahBvh32B>,
     dancers: &[HaringRayCapsule],
+    track_b: Option<&TrackBPlaneProxy<'_>>,
 ) -> ([f32; 3], bool) {
     let mut best_t = f32::INFINITY;
+    let mut hit_n = [0.0f32, 1.0, 0.0];
+    let mut hit_albedo = [0.0f32; 3];
+    let mut hit_emissive = [0.0f32; 3];
+    let mut hit_any = false;
     let mut hit_unlit_haring: Option<(f32, [f32; 3])> = None;
 
+    // 1. Intersect stage floor y = 0
     if rd[1] < -1e-5 {
         let t = -ro[1] / rd[1];
         if t > 0.001 && t < 80.0 {
             best_t = t;
+            let px = ro[0] + rd[0] * t;
+            let pz = ro[2] + rd[2] * t;
+            let polka = ((px * 2.5).sin() * (pz * 2.5).cos()) > 0.72;
+            let g_col = [
+                HARING_FLOOR_GREEN_RGB[0] as f32 / 255.0 * 0.45,
+                HARING_FLOOR_GREEN_RGB[1] as f32 / 255.0 * 0.45,
+                HARING_FLOOR_GREEN_RGB[2] as f32 / 255.0 * 0.45,
+            ];
+            hit_albedo = if polka { [0.02, 0.02, 0.02] } else { g_col };
+            hit_emissive = [0.0, 0.0, 0.0];
+            hit_n = [0.0, 1.0, 0.0];
+            hit_any = true;
         }
     }
-    for b in scene {
-        if let Some((t, _)) = ray_aabb(ro, rd, b) {
-            if t < best_t {
-                best_t = t;
+
+    // 2. Stage boxes via 32-byte FlatSahBvh32B (when built) or fallback AABB
+    if let Some(bvh) = scene_bvh {
+        if let Some((t, n, sid)) = bvh.raycast(ro, rd, best_t) {
+            best_t = t;
+            hit_n = n;
+            if let Some(b) = scene.get(sid as usize) {
+                hit_albedo = b.albedo;
+                hit_emissive = b.emissive;
+            }
+            hit_any = true;
+        }
+    } else {
+        for b in scene {
+            if let Some((t, n)) = ray_aabb(ro, rd, b) {
+                if t < best_t {
+                    best_t = t;
+                    hit_n = n;
+                    hit_albedo = b.albedo;
+                    hit_emissive = b.emissive;
+                    hit_any = true;
+                }
             }
         }
     }
+
+    // 3. Track B 2.5D spatial sketch heightfield relief proxy (pixel-accurate Z-occlusion!)
+    if let Some(tb_proxy) = track_b {
+        if let Some((tb_t, tb_n, tb_col)) = trace_track_b_plane(ro, rd, tb_proxy) {
+            if tb_t < best_t {
+                best_t = tb_t;
+                hit_n = tb_n;
+                hit_albedo = tb_col;
+                hit_emissive = [0.0, 0.0, 0.0];
+                hit_any = true;
+            }
+        }
+    }
+
+    // 4. 5-Dancer Keith Haring Flat-Cel + Inverted-Hull #000000 Outline pass (depth-tested against Track B + Stage!)
     for c in dancers {
         if let Some(tb) = ray_capsule_dist(ro, rd, c.a, c.b, c.radius) {
             if tb < best_t && hit_unlit_haring.map_or(true, |(bt, _)| tb < bt) {
@@ -492,24 +519,66 @@ fn trace_stage_ray_ex(
     if let Some((_t, flat_col)) = hit_unlit_haring {
         return (flat_col, true);
     }
-    (trace_stage_ray(ro, rd, scene, dancers), false)
+
+    if !hit_any {
+        let up = (rd[1] * 0.5 + 0.5).clamp(0.0, 1.0);
+        return ([0.03 + 0.05 * up, 0.04 + 0.08 * up, 0.08 + 0.14 * up], false);
+    }
+
+    let hit_p = [
+        ro[0] + rd[0] * best_t,
+        ro[1] + rd[1] * best_t,
+        ro[2] + rd[2] * best_t,
+    ];
+    let key_dir = norm3([0.45, 0.82, -0.36]);
+    let rim_dir = norm3([-0.55, 0.42, 0.72]);
+
+    let shadow_origin = [
+        hit_p[0] + hit_n[0] * 0.004,
+        hit_p[1] + hit_n[1] * 0.004,
+        hit_p[2] + hit_n[2] * 0.004,
+    ];
+    let mut in_shadow = scene_bvh.map_or_else(
+        || scene.iter().any(|b| ray_aabb(shadow_origin, key_dir, b).is_some()),
+        |bvh| bvh.raycast(shadow_origin, key_dir, 40.0).is_some(),
+    );
+    if !in_shadow {
+        if let Some(tb_proxy) = track_b {
+            in_shadow = trace_track_b_plane(shadow_origin, key_dir, tb_proxy).is_some();
+        }
+    }
+
+    let ndl_key = dot3(hit_n, key_dir).max(0.0) * if in_shadow { 0.22 } else { 1.0 };
+    let ndl_rim = dot3(hit_n, rim_dir).max(0.0) * 0.45;
+    let ambient = 0.18;
+
+    let key_col = [1.05, 0.96, 0.86];
+    let rim_col = [0.28, 0.58, 1.0];
+    (
+        [
+            hit_emissive[0] + hit_albedo[0] * (ambient + ndl_key * key_col[0] + ndl_rim * rim_col[0]),
+            hit_emissive[1] + hit_albedo[1] * (ambient + ndl_key * key_col[1] + ndl_rim * rim_col[1]),
+            hit_emissive[2] + hit_albedo[2] * (ambient + ndl_key * key_col[2] + ndl_rim * rim_col[2]),
+        ],
+        false,
+    )
 }
 
 fn trace_stage_ray_with_dmx(
     ro: [f32; 3],
     rd: [f32; 3],
     scene: &[StageBox],
+    scene_bvh: Option<&FlatSahBvh32B>,
     dancers: &[HaringRayCapsule],
+    track_b: Option<&TrackBPlaneProxy<'_>>,
     hook: Option<&DmxRenderLightHook>,
 ) -> [f32; 3] {
-    let (base, is_unlit_haring) = trace_stage_ray_ex(ro, rd, scene, dancers);
+    let (base, is_unlit_haring) = trace_stage_ray_single_pass(ro, rd, scene, scene_bvh, dancers, track_b);
     let Some(h) = hook else { return base };
     let dim = h.dimmer_norm.clamp(0.0, 1.5);
-    // L2 Blackout (dim <= 0): reach exact [0.0, 0.0, 0.0] optical output (fixes 0.25 residual floor bug).
     if dim <= 1e-6 {
         return [0.0, 0.0, 0.0];
     }
-    // Rule 6: keep Haring flat core unshaded & untinted (>= 99.5% interior color purity).
     if is_unlit_haring {
         return base;
     }
@@ -615,6 +684,17 @@ impl FrameStepCycles {
         job: &CyclesBakeJob,
         dmx_hook: Option<&DmxRenderLightHook>,
     ) -> (CyclesBakeReport, Vec<u8>) {
+        self.bake_adopted_cam_with_dmx_and_track_b(job, dmx_hook, None)
+    }
+
+    /// Executes tiled jittered CPU raycasting with 32-byte `FlatSahBvh32B`, 64-ray `AtomicBool` preemption,
+    /// DMX IPCB key modulation, and optional Track B 2.5D `RgbadnBuffer` heightfield shadow/Z-occlusion proxy.
+    pub fn bake_adopted_cam_with_dmx_and_track_b(
+        &self,
+        job: &CyclesBakeJob,
+        dmx_hook: Option<&DmxRenderLightHook>,
+        track_b: Option<&TrackBPlaneProxy<'_>>,
+    ) -> (CyclesBakeReport, Vec<u8>) {
         let t0 = Instant::now();
         let tile = job.tile_size.max(16);
         let cols = job.width.div_ceil(tile) as usize;
@@ -637,6 +717,7 @@ impl FrameStepCycles {
         };
         let view = view_for_adopted_cam(&job.adopted_cam_id, job.slice_idx);
         let scene = default_stage_scene(job.slice_idx);
+        let scene_bvh = stage_boxes_to_sah_bvh(&scene);
         let dancers = default_haring_crew_capsules(job.slice_idx);
         let spp = job.samples.clamp(1, 64);
         let inv_spp = 1.0 / (spp as f32);
@@ -644,6 +725,7 @@ impl FrameStepCycles {
         let mut rgba = vec![0u8; (job.width * job.height * 4) as usize];
         let mut tiles_completed = 0usize;
         let mut aborted = false;
+        let mut ray_counter = 0u64;
 
         'outer: for ty in 0..rows {
             for tx in 0..cols {
@@ -657,6 +739,11 @@ impl FrameStepCycles {
                 let y1 = (y0 + tile).min(job.height);
                 for y in y0..y1 {
                     for x in x0..x1 {
+                        if (ray_counter & 63) == 0 && self.abort_flag.load(Ordering::Acquire) {
+                            aborted = true;
+                            break 'outer;
+                        }
+                        ray_counter += 1;
                         let mut acc = [0.0f32; 3];
                         for s in 0..spp {
                             let jx = halton(s + 1, 2);
@@ -671,7 +758,15 @@ impl FrameStepCycles {
                                 pt[1] - view.origin[1],
                                 pt[2] - view.origin[2],
                             ]);
-                            let col = trace_stage_ray_with_dmx(view.origin, rd, &scene, &dancers, dmx_hook);
+                            let col = trace_stage_ray_with_dmx(
+                                view.origin,
+                                rd,
+                                &scene,
+                                Some(&scene_bvh),
+                                &dancers,
+                                track_b,
+                                dmx_hook,
+                            );
                             acc[0] += col[0];
                             acc[1] += col[1];
                             acc[2] += col[2];
@@ -679,7 +774,6 @@ impl FrameStepCycles {
                         let o = ((y * job.width + x) * 4) as usize;
                         for ch in 0..3 {
                             let lin = (acc[ch] * inv_spp).max(0.0);
-                            // Reinhard tone-map + approximate sRGB gamma
                             let tm = lin / (1.0 + lin);
                             rgba[o + ch] = (tm.sqrt().clamp(0.0, 1.0) * 255.0).round() as u8;
                         }

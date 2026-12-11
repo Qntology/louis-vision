@@ -7,6 +7,7 @@ pub const G: f32 = 9.81;
 pub const GAIT_RCOF: f32 = 0.223;
 pub const CRR_REFERENCE: f32 = 0.013;
 pub const MECANUM_MU_FACTOR: f32 = 0.8;
+pub const MECANUM_MU_WET_FACTOR: f32 = 0.72;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,10 +21,23 @@ pub enum Surface {
     Sand,
     WetSand,
     Water,
+    WetEpoxy,
+    IceOil,
 }
 
 impl Surface {
-    pub const ALL: [Surface; 8] = [Surface::Firm, Surface::Rock, Surface::Dirt, Surface::Grass, Surface::Gravel, Surface::Sand, Surface::WetSand, Surface::Water];
+    pub const ALL: [Surface; 10] = [
+        Surface::Firm,
+        Surface::Rock,
+        Surface::Dirt,
+        Surface::Grass,
+        Surface::Gravel,
+        Surface::Sand,
+        Surface::WetSand,
+        Surface::Water,
+        Surface::WetEpoxy,
+        Surface::IceOil,
+    ];
 
     pub fn props(self) -> &'static SurfaceProps {
         &SURFACES[self as usize]
@@ -56,7 +70,7 @@ pub struct SurfaceProps {
     pub cite: &'static str,
 }
 
-pub const SURFACES: [SurfaceProps; 8] = [
+pub const SURFACES: [SurfaceProps; 10] = [
     SurfaceProps {
         id: "firm",
         label_ko: "단단한 바닥",
@@ -153,6 +167,30 @@ pub const SURFACES: [SurfaceProps; 8] = [
         wet: true,
         cite: "들어갈 수 없음 (월드 규칙)",
     },
+    SurfaceProps {
+        id: "wet_epoxy",
+        label_ko: "젖은 에폭시",
+        mu_foot: 0.42,
+        mu_wheel: 0.40,
+        mu_track: 0.42,
+        crr_wheel: 0.013,
+        crr_track: 0.035,
+        eta_walk: 1.05,
+        wet: true,
+        cite: "산업용 습윤 에폭시 바닥 제동·접지 마찰 μ=0.40–0.42 (ISO 3691-4 / industrial wet epoxy sweep)",
+    },
+    SurfaceProps {
+        id: "ice_oil",
+        label_ko: "빙판·오일",
+        mu_foot: 0.164,
+        mu_wheel: 0.164,
+        mu_track: 0.170,
+        crr_wheel: 0.012,
+        crr_track: 0.030,
+        eta_walk: 1.35,
+        wet: true,
+        cite: "글리세롤/오일 오염 저마찰 빙판 μ=0.164 (< tan 12° = 0.2126)",
+    },
 ];
 
 pub fn available_mu(base: BaseKind, s: &SurfaceProps) -> f32 {
@@ -160,7 +198,18 @@ pub fn available_mu(base: BaseKind, s: &SurfaceProps) -> f32 {
         BaseKind::HumanFoot => s.mu_foot,
         BaseKind::Track => s.mu_track,
         BaseKind::Wheel => s.mu_wheel,
-        BaseKind::Mecanum => s.mu_wheel * MECANUM_MU_FACTOR,
+        BaseKind::Mecanum => {
+            let factor = if s.wet { MECANUM_MU_WET_FACTOR } else { MECANUM_MU_FACTOR };
+            s.mu_wheel * factor
+        }
+    }
+}
+
+pub fn mecanum_slip_ratio(surface: Surface) -> f32 {
+    match surface {
+        Surface::Firm | Surface::Rock => 0.08,
+        Surface::WetEpoxy | Surface::Dirt | Surface::Gravel => 0.11,
+        Surface::IceOil | Surface::Sand | Surface::WetSand | Surface::Grass | Surface::Water => 0.14,
     }
 }
 
@@ -309,5 +358,18 @@ mod tests {
         assert!(climb_limit_deg(BaseKind::Wheel, Surface::Sand.props(), Some(0.25 * G)) < 0.0);
         let glycerol = SurfaceProps { mu_foot: 0.164, ..*firm };
         assert!(friction_slope_limit_deg(BaseKind::HumanFoot, &glycerol) < 0.0);
+    }
+
+    #[test]
+    fn wet_epoxy_and_ice_oil_surfaces_enforce_wet_mecanum_and_12deg_failure() {
+        let ice = Surface::IceOil.props();
+        assert!(available_mu(BaseKind::Wheel, ice) < 12f32.to_radians().tan());
+        assert!(available_mu(BaseKind::HumanFoot, ice) < GAIT_RCOF);
+        let epoxy = Surface::WetEpoxy.props();
+        assert!((available_mu(BaseKind::Mecanum, epoxy) - epoxy.mu_wheel * MECANUM_MU_WET_FACTOR).abs() < 1e-6);
+        for s in Surface::ALL {
+            let slip = mecanum_slip_ratio(s);
+            assert!((0.08..=0.14).contains(&slip), "{s:?} slip={slip}");
+        }
     }
 }

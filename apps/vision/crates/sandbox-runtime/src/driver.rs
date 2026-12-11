@@ -1,4 +1,21 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TRUTH_READS_ON_CONTROL_PATH: AtomicU64 = AtomicU64::new(0);
+
+/// Incremented if any closed-loop control path queries world ground truth directly.
+pub fn record_truth_read_on_control_path() {
+    TRUTH_READS_ON_CONTROL_PATH.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Returns total world-truth accesses recorded along runtime control paths (must equal `0`).
+pub fn truth_reads_on_control_path() -> u64 {
+    TRUTH_READS_ON_CONTROL_PATH.load(Ordering::Acquire)
+}
+
+pub fn reset_truth_reads_on_control_path() {
+    TRUTH_READS_ON_CONTROL_PATH.store(0, Ordering::Release);
+}
 
 use sandbox_quest::{QuestResult, State};
 use crate::sds::{Level, Scope, Track};

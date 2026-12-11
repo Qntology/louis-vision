@@ -1498,4 +1498,20 @@ mod jfa_rgbad_tests {
         assert!(frame.interior_purity >= 0.995);
         assert_eq!(frame.outline_leakage_px, 0);
     }
+
+    #[test]
+    fn adaptive_conflict_band_scales_with_radii_and_relative_speed() {
+        let base = adaptive_conflict_band_m(0.28, 0.28, 0.0, 0.125);
+        let fast = adaptive_conflict_band_m(0.55, 0.30, 1.5, 0.25);
+        assert!(fast > base && base >= 0.03);
+    }
+}
+
+/// Velocity- and radius-aware Z-keying conflict envelope `(m)`.
+pub fn adaptive_conflict_band_m(r_ego_m: f32, r_peer_m: f32, v_rel_mps: f32, reaction_s: f32) -> f32 {
+    if !r_ego_m.is_finite() || !r_peer_m.is_finite() || !v_rel_mps.is_finite() || !reaction_s.is_finite() {
+        return 0.03;
+    }
+    (0.03 + 0.15 * (r_ego_m.max(0.0) + r_peer_m.max(0.0)) + 0.20 * v_rel_mps.abs() * reaction_s.max(0.0))
+        .max(0.03)
 }

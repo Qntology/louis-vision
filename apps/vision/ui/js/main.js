@@ -43,6 +43,9 @@ import { initMasterPlayer } from './master-player.js';
 import { initShowClock } from './show-clock.js';
 import { initDmxConsole } from './dmx-console.js';
 import { initXrVideoGen } from './xr-video-gen.js';
+import { initScGizmo } from './sc-gizmo.js';
+import { initCharacterCustom } from './character-custom.js';
+import { initSketchPlane } from './sketch-plane.js';
 
 const recentErrors = new Map();
 
@@ -115,6 +118,9 @@ async function main() {
   initMasterPlayer();
   initDmxConsole();
   initXrVideoGen();
+  initScGizmo();
+  initCharacterCustom();
+  initSketchPlane();
   // 필수 모델(SigLIP2 · Granite TTM · TIPSv2)이 장치에 올라가기 전에는 월드를 만들지 않는다.
   await initModels().catch(() => {});
   await modelsReady();

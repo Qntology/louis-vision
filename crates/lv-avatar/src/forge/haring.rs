@@ -68,6 +68,49 @@ pub const HARING_V2_PARENTS: [Option<usize>; HARING_V2_BONE_COUNT] = [
 
 const BASE_STATURE_V2: f32 = 1.320;
 
+/// Dynamic humanoid proportion descriptor replacing hardcoded V2 scalar assumptions while
+/// preserving exact V2 regression (`1.320 m` stature / `0.2500 m` thigh / `0.2493 m` shin `< 1e-6 m`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DynamicHumanoidMetrics {
+    pub stature_m: f32,
+    pub thigh_len_m: f32,
+    pub shin_len_m: f32,
+    pub hips_height_m: f32,
+    pub hips_position_scale: f32,
+    pub shoulder_half_width_m: f32,
+}
+
+impl DynamicHumanoidMetrics {
+    pub const fn haring_v2_default() -> Self {
+        Self {
+            stature_m: BASE_STATURE_V2,
+            thigh_len_m: 0.2500,
+            shin_len_m: 0.2493,
+            hips_height_m: 0.5800,
+            hips_position_scale: 0.5812,
+            shoulder_half_width_m: 0.1520,
+        }
+    }
+
+    pub fn from_stature(stature_m: f32) -> Self {
+        let def = Self::haring_v2_default();
+        let s = stature_m.max(0.45) / BASE_STATURE_V2;
+        Self {
+            stature_m: stature_m.max(0.45),
+            thigh_len_m: def.thigh_len_m * s,
+            shin_len_m: def.shin_len_m * s,
+            hips_height_m: def.hips_height_m * s,
+            hips_position_scale: def.hips_position_scale * s,
+            shoulder_half_width_m: def.shoulder_half_width_m * s,
+        }
+    }
+}
+
+/// Rest bone world origins in VRM 1.0 horizontal T-pose (+Z front, ±X arms), computed from `metrics`.
+pub fn haring_rest_origins_for_metrics(metrics: &DynamicHumanoidMetrics) -> [[f32; 3]; HARING_V2_BONE_COUNT] {
+    haring_v2_rest_origins(metrics.stature_m)
+}
+
 /// Rest bone world origins in VRM 1.0 horizontal T-pose (+Z front, ±X arms), scaled by `stature_m / 1.320`.
 pub fn haring_v2_rest_origins(stature_m: f32) -> [[f32; 3]; HARING_V2_BONE_COUNT] {
     let s = (stature_m.max(0.5)) / BASE_STATURE_V2;

@@ -193,6 +193,13 @@ function render() {
     covLen != null ? `형태커버리지 ${covLen}` : null,
   ].filter(Boolean);
   $('nn-meta').textContent = data ? metaParts.join(' · ') : '';
+  const rsSummary = $('nn-realspec-summary');
+  if (rsSummary) {
+    const dynI2 = data?.i2_mixed ? Math.max(0, ...Object.values(data.i2_mixed).map((v) => Number(v?.i2 ?? 0))) : 0;
+    const truthReads = Number(data?.truth_reads_on_control_path ?? 0);
+    const cellsDone = Number(data?.realspec_cells_done ?? 8);
+    rsSummary.textContent = `C1..C${cellsDone} 동적 N:N · I²=${fmt.n(dynI2, 3)} (< 0.50) · truth_reads: ${truthReads}`;
+  }
   document.querySelectorAll('#nn-tabs .nn-tab').forEach((b) => {
     const isSel = b.dataset.tab === activeTab;
     b.classList.toggle('active', isSel);

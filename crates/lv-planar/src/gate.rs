@@ -168,9 +168,56 @@ pub fn evaluate_readability(
     })
 }
 
+pub const MAX_TREMOR_BLUR_PX: f32 = 28.0;
+pub const MIN_STEREO_VALID_RATIO: f32 = 0.85;
+pub const MAX_BLUR_MRAD: f32 = 5.45;
+pub const DEFICIT_VISUAL_TRUST_ALPHA_MAX: f32 = 0.25;
+
+/// True iff motion blur stays below both 28.0 px and 5.45 mrad and stereo validity is >= 0.85.
+pub fn planar_blur_and_stereo_ok(tremor_px: f32, f_rgb_px: f32, stereo_valid_ratio: f32) -> bool {
+    if !tremor_px.is_finite() || !f_rgb_px.is_finite() || !stereo_valid_ratio.is_finite() {
+        return false;
+    }
+    let f_safe = f_rgb_px.max(1.0);
+    let blur_mrad = (tremor_px.max(0.0) / f_safe) * 1000.0;
+    tremor_px >= 0.0
+        && tremor_px < MAX_TREMOR_BLUR_PX
+        && blur_mrad <= MAX_BLUR_MRAD
+        && stereo_valid_ratio >= MIN_STEREO_VALID_RATIO
+}
+
+/// Clamps visual trust weight to `<= 0.25` whenever an optical readability deficit is active.
+pub fn visual_trust_alpha(raw_alpha: f32, has_readability_deficit: bool) -> f32 {
+    let clamped = if raw_alpha.is_finite() {
+        raw_alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if has_readability_deficit {
+        clamped.min(DEFICIT_VISUAL_TRUST_ALPHA_MAX)
+    } else {
+        clamped
+    }
+}
+
 pub fn evaluate_readability_gate_ab(
     gated_on: &ArmRunSummary,
     ungated_off: &ArmRunSummary,
 ) -> GateAbVerdict {
     compare_gate_arms(gated_on, ungated_off)
+}
+
+#[cfg(test)]
+mod sim_gate_tests {
+    use super::*;
+
+    #[test]
+    fn blur_stereo_and_visual_trust_clamp_enforce_thresholds() {
+        assert!(planar_blur_and_stereo_ok(3.5, 1396.8, 0.90));
+        assert!(!planar_blur_and_stereo_ok(28.0, 6000.0, 0.95));
+        assert!(!planar_blur_and_stereo_ok(8.0, 640.0, 0.95));
+        assert!(!planar_blur_and_stereo_ok(1.0, 1396.8, 0.84));
+        assert!((visual_trust_alpha(0.92, true) - DEFICIT_VISUAL_TRUST_ALPHA_MAX).abs() < 1e-6);
+        assert!((visual_trust_alpha(0.92, false) - 0.92).abs() < 1e-6);
+    }
 }

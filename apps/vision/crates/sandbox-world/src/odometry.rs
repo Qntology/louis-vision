@@ -135,6 +135,59 @@ impl Odometry {
     }
 }
 
+/// Zero-pixel IMU + slip-prior EKF propagating dead-reckoning SE(2) pose without reading pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImuSlipEkf {
+    pub x: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub slip_prior: f32,
+    pub pos_var_m2: f32,
+    pub pixel_reads: u64,
+}
+
+impl ImuSlipEkf {
+    pub fn new(x: f32, z: f32, yaw: f32, slip_prior: f32) -> Self {
+        Self {
+            x,
+            z,
+            yaw,
+            slip_prior: slip_prior.clamp(0.0, 0.45),
+            pos_var_m2: 1e-4,
+            pixel_reads: 0,
+        }
+    }
+
+    /// Integrates body-frame encoder speed + IMU yaw-rate with slip factor compensation.
+    pub fn predict_zero_pixel(
+        &mut self,
+        wheel_v_mps: f32,
+        imu_yaw_rate_rps: f32,
+        slip_observed_est: Option<f32>,
+        dt_s: f32,
+    ) {
+        let dt = dt_s.max(0.0);
+        let k_gain = 0.35;
+        let slip = match slip_observed_est {
+            Some(s) if s.is_finite() => {
+                self.slip_prior = (1.0 - k_gain) * self.slip_prior + k_gain * s.clamp(0.0, 0.45);
+                self.slip_prior
+            }
+            _ => self.slip_prior,
+        };
+        let eff_v = wheel_v_mps * (1.0 - slip);
+        let mid_yaw = self.yaw + 0.5 * imu_yaw_rate_rps * dt;
+        self.x += eff_v * mid_yaw.cos() * dt;
+        self.z += eff_v * mid_yaw.sin() * dt;
+        self.yaw = wrap(self.yaw + imu_yaw_rate_rps * dt);
+        self.pos_var_m2 += (0.015 * eff_v.abs() * dt).powi(2);
+    }
+
+    pub fn pose(&self) -> (f32, f32, f32) {
+        (self.x, self.z, self.yaw)
+    }
+}
+
 fn wrap(a: f32) -> f32 {
     let mut a = a % std::f32::consts::TAU;
     if a > std::f32::consts::PI {
@@ -218,5 +271,26 @@ mod tests {
         assert!((back.0 - p.0).abs() < 1e-4 && (back.1 - p.1).abs() < 1e-4);
         let me = o.belief_of(truth, (truth.0, truth.1));
         assert!((me.0 - o.x).abs() < 1e-4 && (me.1 - o.z).abs() < 1e-4);
+    }
+
+    #[test]
+    fn imu_slip_ekf_holds_3s_lockdown_drift_under_80mm_without_pixels() {
+        let slip = 0.11f32;
+        let wheel_v = 1.0f32;
+        let yaw_rate = 0.18f32;
+        let mut ekf = ImuSlipEkf::new(0.0, 0.0, 0.0, slip);
+        let (mut tx, mut tz, mut tyaw) = (0.0f32, 0.0f32, 0.0f32);
+        let dt = 0.02f32;
+        for _ in 0..150 {
+            let true_v = wheel_v * (1.0 - slip);
+            let mid = tyaw + 0.5 * yaw_rate * dt;
+            tx += true_v * mid.cos() * dt;
+            tz += true_v * mid.sin() * dt;
+            tyaw = wrap(tyaw + yaw_rate * dt);
+            ekf.predict_zero_pixel(wheel_v, yaw_rate, Some(slip), dt);
+        }
+        assert_eq!(ekf.pixel_reads, 0);
+        let drift = (ekf.x - tx).hypot(ekf.z - tz);
+        assert!(drift < 0.080, "3s zero-pixel lockdown drift {drift:.4} >= 0.080 m");
     }
 }

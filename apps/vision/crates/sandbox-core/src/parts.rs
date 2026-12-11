@@ -73,6 +73,10 @@ pub struct ActuatorNonIdealities {
     pub stiction_nm: f32,
     pub bus_jitter_s: f32,
     pub low_battery_derate: f32,
+    pub has_current_fb: bool,
+    pub stiffness_nm_rad: f32,
+    pub wear_backlash_rate: f32,
+    pub heatsink_derate: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -132,18 +136,30 @@ impl Actuator {
                 stiction_nm: 0.12 * self.cont_nm,
                 bus_jitter_s: 0.004,
                 low_battery_derate: 0.82,
+                has_current_fb: self.name.contains("XM430"),
+                stiffness_nm_rad: 320.0 * self.scale_k,
+                wear_backlash_rate: 0.0025,
+                heatsink_derate: 0.72,
             },
             Reducer::Planetary => ActuatorNonIdealities {
                 backlash_rad: 0.002,
                 stiction_nm: 0.02 * self.cont_nm,
                 bus_jitter_s: 0.0005,
                 low_battery_derate: 0.95,
+                has_current_fb: true,
+                stiffness_nm_rad: 1_150.0 * self.scale_k,
+                wear_backlash_rate: 0.0004,
+                heatsink_derate: 0.90,
             },
             Reducer::Cycloid => ActuatorNonIdealities {
                 backlash_rad: 0.001,
                 stiction_nm: 0.03 * self.cont_nm,
                 bus_jitter_s: 0.0005,
                 low_battery_derate: 0.96,
+                has_current_fb: true,
+                stiffness_nm_rad: 1_850.0 * self.scale_k,
+                wear_backlash_rate: 0.0002,
+                heatsink_derate: 0.92,
             },
         }
     }
@@ -439,6 +455,8 @@ pub struct BodyPlan {
     #[serde(default)]
     pub battery_low: bool,
     #[serde(default)]
+    pub low_soc_derate: Option<bool>,
+    #[serde(default)]
     pub lift: bool,
     #[serde(default)]
     pub morph: Morphology,
@@ -455,7 +473,11 @@ impl Default for BodyPlan {
 
 impl BodyPlan {
     pub fn uniform(tier: Tier) -> BodyPlan {
-        BodyPlan { head: tier, chest: tier, belly: tier, arm: tier, leg: tier, battery_low: false, lift: false, morph: Morphology::default(), build: Build::Compact }
+        BodyPlan { head: tier, chest: tier, belly: tier, arm: tier, leg: tier, battery_low: false, low_soc_derate: None, lift: false, morph: Morphology::default(), build: Build::Compact }
+    }
+
+    pub fn effective_low_soc_derate(&self) -> bool {
+        self.low_soc_derate.unwrap_or(self.battery_low)
     }
 
     /// A person's size on legs and a 1-tonne truck on wheels: the world's own scale, and what a new world starts with.
@@ -512,17 +534,22 @@ impl BodyPlan {
 
     fn tier_id(&self) -> String {
         let u = [self.head, self.chest, self.belly, self.arm].iter().all(|t| *t == self.head) && self.leg == self.head;
-        if u && !self.battery_low && !self.lift {
+        if u && !self.battery_low && self.low_soc_derate.is_none() && !self.lift {
             return self.head.id().to_string();
         }
         format!(
-            "h:{} c:{} b:{} a:{} l:{}{}{}",
+            "h:{} c:{} b:{} a:{} l:{}{}{}{}",
             self.head.id(),
             self.chest.id(),
             self.belly.id(),
             self.arm.id(),
             self.leg.id(),
             if self.battery_low { " bat:low" } else { "" },
+            match self.low_soc_derate {
+                Some(false) => " soc:full",
+                Some(true) => " soc:low",
+                None => "",
+            },
             if self.lift { " lift" } else { "" }
         )
     }
@@ -649,5 +676,19 @@ mod tests {
         assert_eq!(RS02.torque_at(0.0), RS02.peak_nm);
         assert!((RS02.torque_at(RS02.speed_rad_s / 2.0) - RS02.peak_nm / 2.0).abs() < 1e-4);
         assert_eq!(RS02.torque_at(1e6), 0.0);
+    }
+
+    #[test]
+    fn actuator_fidelity_and_low_soc_decouple_from_pelvis_battery() {
+        assert!(!HTD45H.non_idealities().has_current_fb);
+        assert!(RS03.non_idealities().has_current_fb);
+        assert!(RS03.non_idealities().stiffness_nm_rad > STS3215.non_idealities().stiffness_nm_rad);
+        assert!(BHL6512.non_idealities().wear_backlash_rate < STS3215.non_idealities().wear_backlash_rate);
+        assert!(RS03.non_idealities().heatsink_derate > STS3215.non_idealities().heatsink_derate);
+
+        let legacy_low = BodyPlan { battery_low: true, ..BodyPlan::uniform(Tier::Budget) };
+        assert!(legacy_low.effective_low_soc_derate());
+        let pelvis_full = BodyPlan { battery_low: true, low_soc_derate: Some(false), ..BodyPlan::uniform(Tier::Budget) };
+        assert!(!pelvis_full.effective_low_soc_derate());
     }
 }

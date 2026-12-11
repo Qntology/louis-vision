@@ -197,6 +197,10 @@ const handlers = {
   stage_rgbad_bake_main: deck.stageRgbadBakeMain,
   stage_obb_layer_update: deck.stageObbLayerUpdate,
   stage_blackout_albedo_audit: deck.stageBlackoutAlbedoAudit,
+  rig_stage_blind: deck.rigStageBlind,
+  sketch_commit: deck.sketchCommit,
+  track_b_relief_bake: deck.trackBReliefBake,
+  stage_privacy_zeroize: deck.stagePrivacyZeroize,
   sensory_mode_set: async ({ mode = 'full_multimodal' } = {}) => ({
     ok: true,
     sensory_mode: mode,
