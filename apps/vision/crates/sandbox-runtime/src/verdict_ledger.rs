@@ -140,7 +140,7 @@ impl PdVerdictLedger {
 }
 
 /// Dynamic CN-09 stall/yield exemption budget preventing false starvation deductions during valid yields.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cn09ExemptionBudget {
     pub traffic_yield_ms: u64,
     pub dynamic_occluder_ms: u64,

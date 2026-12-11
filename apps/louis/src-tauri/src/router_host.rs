@@ -112,13 +112,22 @@ pub fn ensure_loopback_bind(addr: SocketAddr) -> Result<()> {
     Ok(())
 }
 
+fn parse_yield_tier_str(s: &str) -> lv_router::VideoBakeYield {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "preview_sub" => lv_router::VideoBakeYield::PreviewSub,
+        "master_main" => lv_router::VideoBakeYield::MasterMain,
+        _ => lv_router::VideoBakeYield::None,
+    }
+}
+
 /// Spawns the Single-Anchor loopback TCP control listener (`127.0.0.1:{port}`, default `8787`)
-/// handling line-delimited JSON `LoopbackWireMsg` frames against `HostRouterState` (X-06).
+/// handling both line-delimited JSON `LoopbackWireMsg` frames and HTTP `POST /video_bake_yield`
+/// against `HostRouterState` (X-06).
 pub fn spawn_loopback_router_listener(
     port: u16,
     router: std::sync::Arc<std::sync::Mutex<HostRouterState>>,
 ) -> Result<SocketAddr> {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     let bind_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -145,11 +154,68 @@ pub fn spawn_loopback_router_listener(
                         let Ok(mut writer) = stream.try_clone() else {
                             return;
                         };
-                        let reader = BufReader::new(stream);
-                        for line in reader.lines().map_while(std::result::Result::ok) {
-                            let trimmed = line.trim();
+                        let mut reader = BufReader::new(stream);
+                        let mut first_line = String::new();
+                        if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let trimmed_first = first_line.trim();
+                        if trimmed_first.starts_with("POST /video_bake_yield") {
+                            let mut content_len = 0usize;
+                            loop {
+                                let mut hline = String::new();
+                                if reader.read_line(&mut hline).unwrap_or(0) == 0 {
+                                    break;
+                                }
+                                let ht = hline.trim();
+                                if ht.is_empty() {
+                                    break;
+                                }
+                                if let Some((k, v)) = ht.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse::<usize>().unwrap_or(0).min(65_536);
+                                    }
+                                }
+                            }
+                            let mut body_buf = vec![0u8; content_len];
+                            if content_len > 0 {
+                                let _ = reader.read_exact(&mut body_buf);
+                            }
+                            let body_val: serde_json::Value =
+                                serde_json::from_slice(&body_buf).unwrap_or_default();
+                            let stage_str = body_val
+                                .get("tier")
+                                .or_else(|| body_val.get("stage"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("preview_sub");
+                            let pid = body_val
+                                .get("requester_pid")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as u32;
+                            let reply = {
+                                let mut guard = router_ref
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                guard.apply_wire(LoopbackWireMsg::RequestVideoBakeYield {
+                                    stage: parse_yield_tier_str(stage_str),
+                                    requester_pid: pid,
+                                })
+                            };
+                            let json_body = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                json_body.len(),
+                                json_body
+                            );
+                            let _ = writer.write_all(resp.as_bytes());
+                            let _ = writer.flush();
+                            return;
+                        }
+
+                        // Line-delimited JSON LoopbackWireMsg stream
+                        let mut handle_line = |trimmed: &str| -> bool {
                             if trimmed.is_empty() {
-                                continue;
+                                return true;
                             }
                             if let Ok(msg) = serde_json::from_str::<LoopbackWireMsg>(trimmed) {
                                 let reply = {
@@ -163,9 +229,18 @@ pub fn spawn_loopback_router_listener(
                                         || writer.write_all(b"\n").is_err()
                                         || writer.flush().is_err()
                                     {
-                                        break;
+                                        return false;
                                     }
                                 }
+                            }
+                            true
+                        };
+                        if !handle_line(trimmed_first) {
+                            return;
+                        }
+                        for line in reader.lines().map_while(std::result::Result::ok) {
+                            if !handle_line(line.trim()) {
+                                break;
                             }
                         }
                     });
@@ -326,6 +401,17 @@ pub fn route_intent(
     }
 }
 
+type YieldCallback = std::sync::Arc<dyn Fn(lv_router::VideoBakeYield) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct YieldHook(pub YieldCallback);
+
+impl std::fmt::Debug for YieldHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YieldHook(<fn>)")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostRouterState {
     pub active_surface: ActiveSurfaceOwner,
@@ -341,6 +427,10 @@ pub struct HostRouterState {
     pub video_bake_yield: lv_router::VideoBakeYield,
     #[serde(default = "default_true_flag")]
     pub vision_tower_loaded: bool,
+    #[serde(skip)]
+    pub yield_history: Vec<lv_router::VideoBakeYield>,
+    #[serde(skip)]
+    yield_hooks: Vec<YieldHook>,
 }
 
 fn default_true_flag() -> bool {
@@ -361,11 +451,21 @@ impl Default for HostRouterState {
             ingest_disk_queue_only: false,
             video_bake_yield: lv_router::VideoBakeYield::None,
             vision_tower_loaded: true,
+            yield_history: Vec::new(),
+            yield_hooks: Vec::new(),
         }
     }
 }
 
 impl HostRouterState {
+    /// Registers a real unload/reload callback invoked whenever `RequestVideoBakeYield` executes.
+    pub fn register_video_bake_yield_hook<F>(&mut self, hook: F)
+    where
+        F: Fn(lv_router::VideoBakeYield) + Send + Sync + 'static,
+    {
+        self.yield_hooks.push(YieldHook(std::sync::Arc::new(hook)));
+    }
+
     /// Enforces strictly `active_star_widgets == 1` across `louis` and `vision` and honors GPU lease transitions.
     pub fn apply_wire(&mut self, msg: LoopbackWireMsg) -> LoopbackWireMsg {
         match msg {
@@ -418,6 +518,10 @@ impl HostRouterState {
             LoopbackWireMsg::RequestVideoBakeYield { stage, .. } => {
                 if self.gpu_lease == GpuLeaseTier::StagePinnedLock {
                     self.video_bake_yield = lv_router::VideoBakeYield::None;
+                    self.yield_history.push(self.video_bake_yield);
+                    for hook in &self.yield_hooks {
+                        (hook.0)(self.video_bake_yield);
+                    }
                     return LoopbackWireMsg::AckVideoBakeYield {
                         stage: self.video_bake_yield,
                         available_vram_mib: 0,
@@ -431,6 +535,7 @@ impl HostRouterState {
                     self.gpu_lease = GpuLeaseTier::CoexistSim;
                 }
                 self.video_bake_yield = stage;
+                self.yield_history.push(stage);
                 let avail = match stage {
                     lv_router::VideoBakeYield::None => {
                         self.vision_tower_loaded = true;
@@ -452,6 +557,9 @@ impl HostRouterState {
                         lv_router::RX6600_MASTER_YIELD_FREE_MIB
                     }
                 };
+                for hook in &self.yield_hooks {
+                    (hook.0)(self.video_bake_yield);
+                }
                 LoopbackWireMsg::AckVideoBakeYield {
                     stage: self.video_bake_yield,
                     available_vram_mib: avail,
@@ -588,5 +696,46 @@ mod tests {
                 vision_tower_loaded: false,
             } if louis_resident_mb == 0.0
         ));
+    }
+
+    #[test]
+    fn http_video_bake_yield_and_hook_callback_roundtrip() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::sync::{Arc, Mutex};
+
+        let mut init = HostRouterState::default();
+        init.apply_wire(LoopbackWireMsg::RequestGpuLease {
+            target: GpuLeaseTier::CoexistSim,
+            requester_pid: 10,
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_c = Arc::clone(&seen);
+        init.register_video_bake_yield_hook(move |st| {
+            seen_c.lock().unwrap().push(st);
+        });
+        let router = Arc::new(Mutex::new(init));
+        let addr = spawn_loopback_router_listener(0, Arc::clone(&router)).unwrap();
+
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let body = r#"{"tier":"master_main","requester_pid":8789}"#;
+        let req = format!(
+            "POST /video_bake_yield HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            addr.port(),
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected HTTP resp: {resp}");
+        assert!(resp.contains("\"master_main\""), "missing stage in HTTP resp: {resp}");
+
+        let observed = seen.lock().unwrap().clone();
+        assert_eq!(observed, vec![lv_router::VideoBakeYield::MasterMain]);
+        let g = router.lock().unwrap();
+        assert_eq!(g.yield_history, vec![lv_router::VideoBakeYield::MasterMain]);
+        assert!(g.ingest_disk_queue_only);
     }
 }

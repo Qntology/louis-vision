@@ -779,6 +779,17 @@ pub fn build_nn_status_full(
             "abstain_count": abstain_count,
             "items": hold_items,
         }));
+        let pre_truth_reads = crate::driver::truth_reads_on_control_path();
+        let realspec = crate::realspec_nn::evaluate_realspec_diag_suite(crate::realspec_nn::REALSPEC_DIAG_SEED);
+        let rs_done = realspec.cells.iter().filter(|c| c.passed).count();
+        obj.insert(
+            "truth_reads_on_control_path".into(),
+            json!(pre_truth_reads.max(realspec.truth_reads_on_control_path)),
+        );
+        obj.insert("realspec_cells_done".into(), json!(rs_done));
+        obj.insert("realspec_cells_total".into(), json!(realspec.cells.len()));
+        obj.insert("realspec_i2".into(), json!(realspec.i2_heterogeneity));
+        obj.insert("realspec_all_passed".into(), json!(realspec.all_passed));
         if let Some(win) = window {
             let view = crate::nnlive::NnView::from_store(rt.sds(), win, &rt.nn_live);
             obj.insert("window".into(), json!(win));

@@ -136,6 +136,13 @@ const CLEAR_RING_CAP: usize = 128;
 
 pub struct SandboxInterlock {
     pub hazards: Vec<SandboxHazardObb>,
+    pub virtual_zones: Vec<VirtualInteractionObb>,
+    pub self_cargo_obb: Option<SandboxHazardObb>,
+    pub rider_state: RiderInterlockState,
+    pub optical_hysteresis: OpticalRecoveryHysteresis,
+    pub rig_sync_monitor: RigSyncSteadyMonitor,
+    pub last_virtual_contacts: Vec<VirtualInteractionContact>,
+    pub last_speed_cap_mps: f32,
     gate_cfg: GateConfig,
     optical_policy: InterlockOpticalPolicy,
     audit: AuditLog,
@@ -149,6 +156,13 @@ impl SandboxInterlock {
     pub fn new_memory(hazards: Vec<SandboxHazardObb>, audit_capacity: usize) -> Self {
         Self {
             hazards,
+            virtual_zones: Vec::new(),
+            self_cargo_obb: None,
+            rider_state: RiderInterlockState::Mounted,
+            optical_hysteresis: OpticalRecoveryHysteresis::default(),
+            rig_sync_monitor: RigSyncSteadyMonitor::default(),
+            last_virtual_contacts: Vec::new(),
+            last_speed_cap_mps: 1.5,
             gate_cfg: GateConfig::default(),
             optical_policy: InterlockOpticalPolicy::default(),
             audit: AuditLog::memory(audit_capacity.max(8)),
@@ -168,6 +182,13 @@ impl SandboxInterlock {
         let audit = AuditLog::open(log_dir, session_name, audit_capacity.max(8))?;
         Ok(Self {
             hazards,
+            virtual_zones: Vec::new(),
+            self_cargo_obb: None,
+            rider_state: RiderInterlockState::Mounted,
+            optical_hysteresis: OpticalRecoveryHysteresis::default(),
+            rig_sync_monitor: RigSyncSteadyMonitor::default(),
+            last_virtual_contacts: Vec::new(),
+            last_speed_cap_mps: 1.5,
             gate_cfg: GateConfig::default(),
             optical_policy: InterlockOpticalPolicy::default(),
             audit,
@@ -195,17 +216,29 @@ impl SandboxInterlock {
         self.audit.path().map(Path::to_path_buf)
     }
 
-    /// Evaluates Steps 1-3 cleanly, logging to the hash-chained `AuditLog` on every check.
+    /// Evaluates Steps 1-3 cleanly, filtering self-cargo points, evaluating virtual zones,
+    /// tracking asymmetric optical recovery hysteresis & decoupled rider sync, and logging to AuditLog.
     pub fn evaluate(&mut self, inputs: &InterlockInputs) -> InterlockDecision {
+        self.evaluate_at_ms(inputs, self.tick.saturating_mul(16))
+    }
+
+    pub fn evaluate_at_ms(&mut self, inputs: &InterlockInputs, now_ms: u64) -> InterlockDecision {
         self.tick += 1;
         let mut optical_reasons = Vec::new();
         let mut hard_reasons = Vec::new();
 
         // Step 1: MetricZoneClear — stereo coverage >= 0.85 across all active views & 0 hazard intrusions.
+        let mut min_valid_ratio = f32::INFINITY;
         if inputs.active_view_valid_ratios.is_empty() {
             optical_reasons.push("metric_zone_clear: no active stereo views".to_string());
+            min_valid_ratio = 0.0;
         } else {
             for (idx, &ratio) in inputs.active_view_valid_ratios.iter().enumerate() {
+                if ratio.is_finite() {
+                    min_valid_ratio = min_valid_ratio.min(ratio);
+                } else {
+                    min_valid_ratio = 0.0;
+                }
                 if !ratio.is_finite() || ratio < MIN_STEREO_VALID_RATIO {
                     optical_reasons.push(format!(
                         "metric_zone_clear: view[{idx}] valid_ratio={ratio:.3} < {MIN_STEREO_VALID_RATIO:.2}"
@@ -220,9 +253,26 @@ impl SandboxInterlock {
             ));
         }
 
+        if !optical_reasons.is_empty() {
+            let _ = self
+                .optical_hysteresis
+                .update(false, min_valid_ratio, inputs.glare_hole_ratio, now_ms);
+        } else if self.optical_hysteresis.deficit_active {
+            let recovered = self
+                .optical_hysteresis
+                .update(true, min_valid_ratio, inputs.glare_hole_ratio, now_ms);
+            if !recovered && self.optical_policy == InterlockOpticalPolicy::SensoryReweightSlowdown {
+                optical_reasons.push("metric_zone_clear: optical_recovery_hysteresis_pending".to_string());
+            }
+        }
+
+        let filtered_points =
+            filter_self_cargo_points(&inputs.metric_points_m, self.self_cargo_obb.as_ref());
+        self.last_virtual_contacts =
+            evaluate_virtual_interactions(&self.virtual_zones, &filtered_points);
+
         for obb in &self.hazards {
-            let count = inputs
-                .metric_points_m
+            let count = filtered_points
                 .iter()
                 .filter(|&&p| obb.contains(p))
                 .count();
@@ -234,15 +284,17 @@ impl SandboxInterlock {
             }
         }
 
-        // Step 2: RigSyncSteady — multi-view fusion residual < 0.02 m.
+        // Step 2: RigSyncSteady — multi-view fusion residual < 0.02 m when mounted, or DecoupledEgoExo when dismounted.
         let residual_val = match inputs.fusion_residual_m {
-            Some(r) if r.is_finite() && r < MAX_FUSION_RESIDUAL_M => r,
-            Some(r) => {
-                hard_reasons.push(format!(
-                    "rig_sync_steady: fusion_residual_m={r:.4} >= {MAX_FUSION_RESIDUAL_M:.2}"
-                ));
-                r
-            }
+            Some(r) => match self.rig_sync_monitor.evaluate(r, 1.0, self.rider_state) {
+                RigSyncVerdict::RigidClear | RigSyncVerdict::DecoupledEgoExo => r,
+                RigSyncVerdict::RigidFault => {
+                    hard_reasons.push(format!(
+                        "rig_sync_steady: fusion_residual_m={r:.4} >= {MAX_FUSION_RESIDUAL_M:.2}"
+                    ));
+                    r
+                }
+            },
             None => {
                 hard_reasons.push("rig_sync_steady: fusion_residual_m missing".to_string());
                 f64::NAN
@@ -274,6 +326,7 @@ impl SandboxInterlock {
         }
 
         if hard_reasons.is_empty() && optical_reasons.is_empty() {
+            self.last_speed_cap_mps = LockdownSpeedCap::compute(1.5, 0.0, false);
             if self.recent_clear_ticks.len() >= CLEAR_RING_CAP {
                 self.recent_clear_ticks.pop_front();
             }
@@ -316,6 +369,7 @@ impl SandboxInterlock {
         } else if hard_reasons.is_empty()
             && self.optical_policy == InterlockOpticalPolicy::SensoryReweightSlowdown
         {
+            self.last_speed_cap_mps = LockdownSpeedCap::compute(1.5, 0.11, true).min(0.65);
             self.last_was_clear = false;
             self.suppressed_steady_clears = 0;
             self.audit.log_with_tick(
@@ -323,7 +377,7 @@ impl SandboxInterlock {
                 Level::Info,
                 "sandbox_interlock_sensory_reweight",
                 Some(json!({
-                    "max_speed_mps": 0.65,
+                    "max_speed_mps": self.last_speed_cap_mps,
                     "knee_preflex_deg": 11.0,
                     "gpis_tactile_active": true,
                     "reasons": optical_reasons,
@@ -331,13 +385,14 @@ impl SandboxInterlock {
                 Some(self.tick),
             );
             InterlockDecision::SensoryReweightSlowdown {
-                max_speed_mps: 0.65,
+                max_speed_mps: self.last_speed_cap_mps,
                 knee_preflex_deg: 11.0,
                 gpis_tactile_active: true,
                 reasons: optical_reasons,
                 temporal_outcome: format!("{:?}", verdict.outcome),
             }
         } else {
+            self.last_speed_cap_mps = 0.0;
             let mut reasons = hard_reasons;
             reasons.extend(optical_reasons);
             let suppressed = self.suppressed_steady_clears;
@@ -594,6 +649,34 @@ mod tests {
         assert_eq!(monitor.evaluate(0.010, 1.5, RiderInterlockState::Mounted), RigSyncVerdict::RigidClear);
         assert_eq!(monitor.evaluate(0.021, 1.5, RiderInterlockState::Mounted), RigSyncVerdict::RigidFault);
         assert_eq!(monitor.evaluate(0.080, 1.5, RiderInterlockState::Dismounted), RigSyncVerdict::DecoupledEgoExo);
+
+        // End-to-end wiring inside SandboxInterlock::evaluate_at_ms
+        let mut wired_il = SandboxInterlock::new_memory(
+            vec![SandboxHazardObb {
+                name: "stage_pit".into(),
+                min_xyz: [-1.0, 0.0, 4.0],
+                max_xyz: [1.0, 2.0, 5.0],
+            }],
+            16,
+        )
+        .with_optical_policy(InterlockOpticalPolicy::SensoryReweightSlowdown);
+        wired_il.self_cargo_obb = Some(self_cargo);
+        wired_il.virtual_zones = vec![VirtualInteractionObb {
+            name: "actor_zone".into(),
+            role: "grasp_ik".into(),
+            min_xyz: [1.0, 0.0, 0.0],
+            max_xyz: [2.0, 1.0, 1.0],
+        }];
+        let mut inp_e2e = steady_inputs();
+        inp_e2e.active_view_valid_ratios = vec![0.40, 0.45];
+        inp_e2e.metric_points_m = vec![[0.0, 0.4, 0.4], [1.5, 0.5, 0.5]];
+        assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 0), InterlockDecision::SensoryReweightSlowdown { .. }));
+        assert_eq!(wired_il.last_virtual_contacts.len(), 1);
+        inp_e2e.active_view_valid_ratios = vec![0.95, 0.94];
+        // Still held in slowdown until >= 1000 ms & >= 3 clean ticks
+        assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 500), InterlockDecision::SensoryReweightSlowdown { .. }));
+        assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 900), InterlockDecision::SensoryReweightSlowdown { .. }));
+        assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 1_600), InterlockDecision::Clear { .. }));
     }
 }
 

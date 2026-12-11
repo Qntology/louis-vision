@@ -198,7 +198,7 @@ pub struct Looker {
     pub eye_m: f32,
 }
 
-/// Whether a robot that has stopped for `other` routes round it (the other waits): the lower rank does, and of two
+    /// Whether a robot that has stopped for `other` routes round it (the other waits): the lower rank does, and of two
 /// of one rank the higher id — so of two meeting head on, exactly one goes round.
 pub fn gives_way(me: u32, me_humanoid: bool, other: u32, other_humanoid: bool) -> bool {
     let (a, b) = (rank(me, me_humanoid), rank(other, other_humanoid));
@@ -219,6 +219,51 @@ impl World {
     pub fn agent_radius_m(&self) -> f32 {
         let fp = self.footprint();
         fp.half_w_m.max(0.5 * (fp.front_m + fp.rear_m)).max(0.3)
+    }
+
+    /// Visual/kinematic yield check using observed passing-plane trajectories and visual gap arbitrage.
+    pub fn visual_yield_for(
+        &self,
+        me: &Looker,
+        other_pos: (f32, f32),
+        other_vel: (f32, f32),
+        other_r_m: f32,
+        ego_turn_constrained: bool,
+    ) -> bool {
+        let ego_vel = [me.speed * me.dir.cos(), me.speed * me.dir.sin()];
+        let r_ego = me.half_w.max(me.front * 0.5);
+        let conflict = dynamic_passing_plane_conflict(
+            [me.at.0, me.at.1],
+            ego_vel,
+            r_ego,
+            [other_pos.0, other_pos.1],
+            [other_vel.0, other_vel.1],
+            other_r_m,
+            2.5,
+        );
+        if !conflict {
+            return false;
+        }
+        let gap = (other_pos.0 - me.at.0).hypot(other_pos.1 - me.at.1) - r_ego - other_r_m;
+        let peer_closing = (-other_vel.0 * me.dir.cos() - other_vel.1 * me.dir.sin()).max(0.0);
+        gives_way_visual(me.speed, peer_closing, gap.max(0.0), ego_turn_constrained)
+    }
+
+    /// Clamps nominal speed by slope/surface visibility stopping-distance cap.
+    pub fn visibility_limited_speed(&self, base_mps: f32, sight_dist_m: f32, slope_deg: f32) -> f32 {
+        let ground = self.ground_here().surface().props();
+        let mu = if self.hand.base.kind == sandbox_core::BaseKind::Track {
+            ground.mu_track
+        } else {
+            ground.mu_wheel
+        };
+        let cap = visibility_speed_cap_mps(
+            sight_dist_m,
+            mu,
+            slope_deg,
+            sandbox_core::balance::REACTION_DELAY_S,
+        );
+        base_mps.min(cap)
     }
 
     /// Every robot on the map: the first worker (and its rider while on foot) and the sub-workers.
@@ -262,7 +307,15 @@ impl World {
     /// the points it goes through next) it covers before it could stop — its body's reach ahead and the stopping
     /// distance. (its id, the path length to it in m). A robot the path passes clear of is passed, not waited for.
     pub fn robot_in_way(&self, me: &Looker, path: &[(f32, f32)]) -> Option<(u32, f32)> {
-        let look = me.front + KEEP_CLEAR_M + me.speed.max(0.3) * 1.0;
+        let mu = self.ground_here().surface().props().mu_wheel;
+        let dyn_stop = closing_stop_distance_m(
+            me.speed,
+            mu,
+            0.0,
+            sandbox_core::balance::REACTION_DELAY_S,
+        );
+        let stop_ext = if dyn_stop.is_finite() { dyn_stop } else { SIGHT_RANGE_M };
+        let look = (me.front + KEEP_CLEAR_M + (me.speed.max(0.3) * 1.0).max(stop_ext)).min(SIGHT_RANGE_M);
         let half = SIGHT_HALF_FOV_DEG.to_radians();
         let own = |o: u32| o == me.id || (me.id == 1 && o == RIDER_ID) || (me.id == RIDER_ID && o == 1) || (me.id > 1 && me.id < RIDER_ID && o == RIDER_ID + me.id) || (me.id > RIDER_ID && o == me.id - RIDER_ID);
         // The path ahead every 0.15 m, with the distance along it.

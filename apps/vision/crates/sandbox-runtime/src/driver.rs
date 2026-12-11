@@ -494,6 +494,18 @@ impl Runtime {
                 }
                 WorldEvent::ItemSplit { piece, .. } => t.split_piece = parse_id(piece),
                 WorldEvent::BatteryDepleted => return fail("battery_depleted", "배터리가 방전되어 멈췄습니다"),
+                WorldEvent::Hold { other, gap_m, .. } => {
+                    let (cx, cz) = self.world.agent_cell();
+                    let now_ms = (self.world.time_s * 1000.0) as u64;
+                    self.verdict_ledger.record_occlusion(
+                        (cx as i32, cz as i32, (*other % 255) as u8),
+                        gap_m.max(0.1),
+                        0.5,
+                        false,
+                        now_ms,
+                    );
+                    self.cn09_budget.traffic_yield_ms = self.cn09_budget.traffic_yield_ms.saturating_add(50);
+                }
                 WorldEvent::CargoLost { worker: 1, item, amount, drop, .. } => self.go_back_for(t, *item, *amount, drop),
                 _ => {}
             }
@@ -504,6 +516,15 @@ impl Runtime {
         if let Some(act) = t.act.clone() {
             return match t.done.take() {
                 Some((ok, reason)) => {
+                    let (cx, cz) = self.world.agent_cell();
+                    let now_ms = (self.world.time_s * 1000.0) as u64;
+                    let _ = self.verdict_ledger.step_ray_and_decay(
+                        (cx as i32, cz as i32, 1),
+                        Some(3.0),
+                        0.0,
+                        50,
+                        now_ms,
+                    );
                     t.act = None;
                     self.on_act_done(t, act, ok, reason)
                 }

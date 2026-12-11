@@ -4,7 +4,7 @@
 //! 1. Opens unquantized BF16/F16/F32 safetensors via mmap and validates single-pass float source.
 //! 2. Optionally absorbs LoRA adapters (`.lora_up`/`.lora_down`/`.alpha`, `.diff`, `.diff_b`) in F64.
 //! 3. Optionally absorbs VHA (`q_premix`, `post_a`, `post_b`) into `(W_Q, b_Q, W_O)` in F64.
-//! 4. Squeezes singleton temporal conv dim (`5D [out, in, 1, 2, 2] -> 4D [out, in, 2, 2]`).
+//! 4. Folds singleton temporal conv dim (`5D [out, in, 1, 2, 2] -> 4D [out * in, 1, 2, 2]`).
 //! 5. Classifies each tensor with `VideoDitQuantPlan::wan21_vace_pyramid()` and streams GGUF v3.
 //! 6. Verifies the finished GGUF with `candle_core::quantized::gguf_file::Content::read`.
 
@@ -170,7 +170,9 @@ fn tier_to_ggml(tier: VideoTensorTier) -> GgmlType {
 
 fn squeeze_wan_conv_shape(name: &str, shape: &[usize]) -> Result<Vec<usize>> {
     if shape.len() == 5 && shape[2] == 1 {
-        Ok(vec![shape[0], shape[1], shape[3], shape[4]])
+        Ok(vec![shape[0] * shape[1], shape[2], shape[3], shape[4]])
+    } else if shape.len() == 5 {
+        bail!("{name}: unsupported non-singleton temporal conv shape {:?} for GGUF v3", shape);
     } else if shape.len() > 4 {
         bail!("{name}: unsupported rank-{} tensor for GGUF v3 (max 4 dims)", shape.len());
     } else {

@@ -8,6 +8,9 @@
 //! The sentence reader is rules over the words for parts, numbers and units, and an AI client skips it by calling
 //! `rig_edit` with structured edits. `handle` serves the protocol's JSON-RPC, for `POST /mcp` on the loopback address.
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use sandbox_core::dims::Build;
 use sandbox_core::rig::edit::{self, Param, RigEdit};
 use sandbox_core::rig::{self, RigDesign};
@@ -16,6 +19,72 @@ use serde_json::{json, Value};
 
 use crate::rigs::{body_of, sds_key};
 use crate::runtime::Runtime;
+
+/// Persistent XR Stage / DMX / OBB / RGBAD LRU / SolidCraft runtime state attached to [`Runtime`].
+#[derive(Clone, Debug)]
+pub struct StageRuntimeState {
+    pub scenario: String,
+    pub blackout: bool,
+    pub freeze: bool,
+    pub interlock_halt: bool,
+    pub group_master_mode: String,
+    pub palette_slot: u64,
+    pub dimmer_16bit: u16,
+    pub key_rgb: [u8; 3],
+    pub zbg_frames: u32,
+    pub zkey_locked: bool,
+    pub cue_index: u32,
+    pub sidecar_lease: String,
+    pub venue_hazard_obbs: Vec<Value>,
+    pub virtual_interaction_obbs: Vec<Value>,
+    pub ghost_proxy_overlap_mm: f32,
+    pub rgbad_lru: crate::xr_video_gen::RgbadLruQuota,
+    pub last_baked_slice: Option<(u32, Vec<u8>, u32, u32)>,
+    pub render_passes: BTreeMap<(u32, String), u32>,
+    pub render_aborted: bool,
+    pub pinned_slab: lv_physics::PinnedPhysicsSlab,
+    pub last_sketch_waypoints: Vec<[f64; 3]>,
+    pub last_relief_pixel_count: usize,
+    pub compiled_solid_assets: BTreeMap<String, lv_solidcraft::CompiledSolidAsset>,
+    pub unit_pd_gains: BTreeMap<u32, lv_physics::PdGains>,
+    pub unit_gain_transitions: BTreeMap<u32, lv_physics::SmoothstepGainTransition>,
+}
+
+impl Default for StageRuntimeState {
+    fn default() -> Self {
+        let mut slab = lv_physics::PinnedPhysicsSlab::new(28, 22);
+        slab.q[0] = 0.0;
+        Self {
+            scenario: "S1".into(),
+            blackout: false,
+            freeze: false,
+            interlock_halt: false,
+            group_master_mode: "scaling".into(),
+            palette_slot: 2,
+            dimmer_16bit: 55_705,
+            key_rgb: [255, 178, 64],
+            zbg_frames: 0,
+            zkey_locked: false,
+            cue_index: 0,
+            sidecar_lease: "coexist_sim".into(),
+            venue_hazard_obbs: Vec::new(),
+            virtual_interaction_obbs: Vec::new(),
+            ghost_proxy_overlap_mm: 20.0,
+            rgbad_lru: crate::xr_video_gen::RgbadLruQuota::new(
+                (crate::xr_video_gen::RGBAD_CACHE_QUOTA_MIB as usize) * 1024 * 1024,
+            ),
+            last_baked_slice: None,
+            render_passes: BTreeMap::new(),
+            render_aborted: false,
+            pinned_slab: slab,
+            last_sketch_waypoints: Vec::new(),
+            last_relief_pixel_count: 0,
+            compiled_solid_assets: BTreeMap::new(),
+            unit_pd_gains: BTreeMap::new(),
+            unit_gain_transitions: BTreeMap::new(),
+        }
+    }
+}
 
 /// What a unit's next body would be, between `rig_prompt` and `rig_commit`.
 #[derive(Clone, Debug)]
@@ -221,9 +290,11 @@ impl Runtime {
         let key = sds_key(&name, &digest);
         let cad = args.get("urdf").and_then(Value::as_str).is_some();
         let req_depth_ack = args.get("req_depth_ack").and_then(Value::as_u64).unwrap_or(2) as u32;
+        let mut compiled_asset: Option<lv_solidcraft::CompiledSolidAsset> = None;
         let mut inproc_digest: Option<String> = None;
         let mut inproc_twin_seed: Option<u64> = None;
         let mut inproc_vram_mb = 0.0f32;
+        let mut compiled_parts_count = 0usize;
         let imported = if cad {
             self.rig_import_as(&name, args, Some(key.clone()))?
         } else {
@@ -232,6 +303,8 @@ impl Runtime {
             inproc_digest = Some(asset.sha256_hex.clone());
             inproc_twin_seed = Some(asset.twin_seed);
             inproc_vram_mb = asset.vram_mb;
+            compiled_parts_count = asset.physics_snapshot.links.len();
+            compiled_asset = Some(asset);
             let (urdf_text, files) = edit::export(&pending.design);
             let meshes: serde_json::Map<String, Value> = files.iter().map(|(k, v)| (k.clone(), json!(crate::rigs::base64(v)))).collect();
             self.rig_import_as(&name, &json!({"urdf": urdf_text, "meshes": meshes}), Some(key.clone()))?
@@ -251,6 +324,67 @@ impl Runtime {
         self.rigs.pending.remove(&unit);
         let mass = imported["mass_kg"].as_f64().unwrap_or(0.0);
         let pd_gains = lv_physics::tune_pd_natural_freq((mass * 0.015).max(0.1), 10.0, 0.90);
+        let prev_gains = self
+            .stage
+            .unit_pd_gains
+            .get(&unit)
+            .copied()
+            .unwrap_or_else(|| lv_physics::tune_pd_natural_freq(0.45, 10.0, 0.90));
+        let mut gain_tx = lv_physics::SmoothstepGainTransition::start(
+            prev_gains,
+            pd_gains,
+            lv_physics::DEFAULT_HOTSWAP_SMOOTHSTEP_S,
+        );
+        let _blended = gain_tx.advance(1.0 / 240.0);
+        self.stage.unit_pd_gains.insert(unit, pd_gains);
+        self.stage.unit_gain_transitions.insert(unit, gain_tx);
+
+        // Run a deterministic ABA + GC-XPBD 1-substep stability sanity verification on the compiled rig links
+        let mut aba_bodies = Vec::new();
+        if let Some(ref asset) = compiled_asset {
+            for (i, link) in asset.physics_snapshot.links.values().enumerate() {
+                let s6 = link.inertia_xr_sym6;
+                aba_bodies.push(lv_physics::BodySpec {
+                    name: link.part_id.clone(),
+                    parent: if i == 0 { None } else { Some(0) },
+                    mass_kg: link.mass_kg.max(0.1),
+                    com_local_m: [0.0, 0.0, 0.0],
+                    inertia_com_kg_m2: [
+                        [s6[0].max(1e-3), s6[3], s6[4]],
+                        [s6[3], s6[1].max(1e-3), s6[5]],
+                        [s6[4], s6[5], s6[2].max(1e-3)],
+                    ],
+                    x_tree: lv_physics::SpatialTransform::IDENTITY,
+                    joint: if i == 0 {
+                        lv_physics::JointKind::Free6D
+                    } else {
+                        lv_physics::JointKind::Revolute1D { axis: [0.0, 1.0, 0.0] }
+                    },
+                    joint_damping: 0.05,
+                });
+            }
+            self.stage.compiled_solid_assets.insert(id.clone(), asset.clone());
+        }
+        let aba_xpbd_stable = if !aba_bodies.is_empty() {
+            let model = lv_physics::ArticulatedBodyModel::new(aba_bodies, [0.0, -9.81, 0.0]);
+            let mut q = model.default_q();
+            let qd = vec![0.0; model.nv];
+            let tau = vec![0.0; model.nv];
+            let step_rep = model.step_aba_substep(
+                &q,
+                &qd,
+                &tau,
+                &[],
+                &lv_physics::NonInertialFrame::default(),
+                1.0 / 240.0,
+            );
+            let inv_m = vec![1.0 / mass.max(1.0); model.nq];
+            let xpbd = lv_physics::solve_gc_xpbd(&inv_m, &mut q, &[], 1.0 / 240.0, 4);
+            step_rep.q_next.iter().all(|v| v.is_finite()) && xpbd.foot_lock_within_2mm
+        } else {
+            true
+        };
+
         let summary = format!(
             "{name} ({mass:.1} kg · 무게중심 {:.2} m) 유닛 {unit}에 적용 · {}",
             imported["com_m"].as_f64().unwrap_or(0.0),
@@ -266,6 +400,9 @@ impl Runtime {
             "vram_mb": inproc_vram_mb,
             "twin_seed": inproc_twin_seed,
             "sha256_hex": inproc_digest,
+            "compiled_parts_count": compiled_parts_count,
+            "aba_xpbd_stable": aba_xpbd_stable,
+            "smoothstep_active": true,
             "pd_smoothstep_s": lv_physics::DEFAULT_HOTSWAP_SMOOTHSTEP_S,
             "pd_kp": pd_gains.kp,
             "pd_kd": pd_gains.kd,
@@ -312,7 +449,14 @@ impl Runtime {
     }
 
     pub(crate) fn mcp_call(&mut self, cmd: &str, args: &Value) -> Option<Result<Value, String>> {
-        if let Some(res) = dispatch_stage_synth_tool(cmd, args) {
+        if let Some(res) = dispatch_stage_synth_tool_with_state(cmd, args, Some(&mut self.stage)) {
+            if let Ok(ref v) = res {
+                if cmd == "stage_privacy_zeroize" && v["verdict"] == "ZEROIZED_CLEAN" {
+                    self.privacy_zeroize = true;
+                } else if matches!(cmd, "stage_dmx_state" | "stage_scenario_switch") {
+                    self.privacy_zeroize = self.stage.blackout;
+                }
+            }
             return Some(res);
         }
         let unit = args.get("unit").and_then(Value::as_u64).unwrap_or(1) as u32;
@@ -529,8 +673,17 @@ fn hsl_to_rgb(h_deg: u16, s_pct: f64, l_pct: f64) -> [u8; 3] {
     ]
 }
 
-/// Dispatches the 5 headless :8788 `vision-sandbox` synthesis / XR stage verification MCP tools.
+/// Dispatches the headless :8788 `vision-sandbox` synthesis / XR stage verification MCP tools.
 pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value, String>> {
+    dispatch_stage_synth_tool_with_state(cmd, args, None)
+}
+
+/// Dispatches MCP/IPC stage tools against an optional persistent [`StageRuntimeState`] on [`Runtime`].
+pub fn dispatch_stage_synth_tool_with_state(
+    cmd: &str,
+    args: &Value,
+    mut state: Option<&mut StageRuntimeState>,
+) -> Option<Result<Value, String>> {
     match cmd {
         "planar_stereo_render" => {
             let px_per_mm = args.get("px_per_mm").and_then(Value::as_f64).unwrap_or(6.4) as f32;
@@ -1030,6 +1183,19 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             };
             let laser_winner = if blackout || laser_in_frustum { "L3LaserBam" } else { "L6CueSlice" };
             let mib_state = if dmx_dimmer_u16 == 0 { "Prepositioned" } else { "BlockedByActiveDimmer" };
+            if let Some(st) = state.as_deref_mut() {
+                if let Some(z) = args.get("zbg_frames").and_then(Value::as_u64) {
+                    st.zbg_frames = z as u32;
+                }
+                if let Some(l) = args.get("zkey_locked").and_then(Value::as_bool) {
+                    st.zkey_locked = l && st.zbg_frames >= 30;
+                }
+                if args.get("cue_go").and_then(Value::as_bool).unwrap_or(false) {
+                    st.cue_index = st.cue_index.saturating_add(1);
+                }
+                st.blackout = blackout;
+                st.dimmer_16bit = dmx_dimmer_u16;
+            }
             let summary_ko = format!(
                 "슬라이스 #{slice_idx} ({t_start_s:.0}~{t_end_s:.0}s) · 캠 {adopted_cam_id} · DMX {dmx_dimmer_u16}/65535 · 관절 {}개",
                 normalized_joints.len()
@@ -1152,8 +1318,18 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .unwrap_or("cam_foh_01");
             let samples_per_pass = args.get("samples_per_pass").and_then(Value::as_u64).unwrap_or(4).clamp(1, 64) as u32;
             let target_samples = args.get("target_samples").and_then(Value::as_u64).unwrap_or(16).clamp(1, 256) as u32;
-            let completed_passes = args.get("completed_passes").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let next_passes = completed_passes.saturating_add(1);
+            let explicit_passes = args.get("completed_passes").and_then(Value::as_u64).map(|v| v as u32);
+            let next_passes = if let Some(st) = state.as_deref_mut() {
+                st.render_aborted = false;
+                let key = (slice_idx, adopted_cam_id.to_string());
+                let prev = st.render_passes.get(&key).copied().unwrap_or(0);
+                let base = explicit_passes.map(|e| e.max(prev)).unwrap_or(prev);
+                let nxt = base.saturating_add(1);
+                st.render_passes.insert(key, nxt);
+                nxt
+            } else {
+                explicit_passes.unwrap_or(0).saturating_add(1)
+            };
             let accumulated_samples = (next_passes * samples_per_pass).min(target_samples);
             let done = accumulated_samples >= target_samples;
             let valid_ratio = args.get("stereo_valid_ratio").and_then(Value::as_f64).unwrap_or(0.92);
@@ -1177,6 +1353,10 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .get("adopted_cam_id")
                 .and_then(Value::as_str)
                 .unwrap_or("cam_foh_01");
+            if let Some(st) = state.as_deref_mut() {
+                st.render_aborted = true;
+                st.render_passes.remove(&(slice_idx, adopted_cam_id.to_string()));
+            }
             let abort_latency_us = t0.elapsed().as_micros().max(1) as u64;
             Some(Ok(json!({
                 "ok": true,
@@ -1188,12 +1368,6 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             })))
         }
         "stage_scenario_switch" | "stage_dmx_state" => {
-            let scn = args
-                .get("scenario")
-                .and_then(Value::as_str)
-                .unwrap_or("S1")
-                .trim()
-                .to_ascii_uppercase();
             let presets = [
                 ("S1", "concert_opening", "S1 콘서트 오프닝", 120.0, 55_705u64, [255, 178, 64], false, 2),
                 ("S2", "club_laser", "S2 클럽 레이저", 128.0, 58_982u64, [0, 225, 255], true, 4),
@@ -1213,24 +1387,59 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 [158, 92, 255],
                 [255, 212, 72],
             ];
+            let explicit_scn = args.get("scenario").and_then(Value::as_str);
+            let scn = explicit_scn
+                .map(|s| s.trim().to_ascii_uppercase())
+                .unwrap_or_else(|| {
+                    state
+                        .as_deref()
+                        .map(|s| s.scenario.clone())
+                        .unwrap_or_else(|| "S1".into())
+                });
             let picked = presets.iter().find(|p| p.0 == scn).unwrap_or(&presets[0]);
-            let freeze = args.get("freeze").and_then(Value::as_bool).unwrap_or(false);
-            let blackout = args.get("blackout").and_then(Value::as_bool).unwrap_or(false);
-            let interlock_halt = args.get("interlock_halt").and_then(Value::as_bool).unwrap_or(false);
+            let freeze = args
+                .get("freeze")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| state.as_deref().is_some_and(|s| s.freeze));
+            let blackout = args
+                .get("blackout")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| state.as_deref().is_some_and(|s| s.blackout));
+            let interlock_halt = args
+                .get("interlock_halt")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| state.as_deref().is_some_and(|s| s.interlock_halt));
             let clear_stage = args.get("clear_stage").and_then(Value::as_u64).unwrap_or(0).min(3);
             let sneak_s = args.get("sneak_s").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 30.0);
-            let gm_mode = args.get("group_master_mode").and_then(Value::as_str).unwrap_or("scaling");
-            let valid_gm = matches!(gm_mode, "scaling" | "exclusive" | "additive" | "inhibit");
+            let gm_mode = args
+                .get("group_master_mode")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    state
+                        .as_deref()
+                        .map(|s| s.group_master_mode.clone())
+                        .unwrap_or_else(|| "scaling".into())
+                });
+            let valid_gm = matches!(gm_mode.as_str(), "scaling" | "exclusive" | "additive" | "inhibit");
             if !valid_gm {
                 return Some(Err(format!("invalid group_master_mode '{gm_mode}'")));
             }
             let explicit_slot = args.get("palette_slot").and_then(Value::as_u64);
-            let slot = explicit_slot.unwrap_or(picked.7 as u64).clamp(1, 9);
+            let slot = explicit_slot
+                .unwrap_or_else(|| {
+                    if explicit_scn.is_none() {
+                        state.as_deref().map_or(picked.7 as u64, |s| s.palette_slot)
+                    } else {
+                        picked.7 as u64
+                    }
+                })
+                .clamp(1, 9);
             // Fix v2.1: clear_stage >= 3 (ClearAll) releases L4 overrides cleanly back to L6 Cue Slice (NEVER zeroes dimmer!).
             let eff_dimmer = if blackout { 0 } else { picked.4 };
             let color_winner = if blackout {
                 "L2Blackout"
-            } else if clear_stage >= 3 || explicit_slot.is_none() {
+            } else if clear_stage >= 3 || (explicit_slot.is_none() && slot == picked.7 as u64) {
                 "L6CueSlice"
             } else {
                 "L4Inspector"
@@ -1242,6 +1451,19 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             } else {
                 palette_dmx[(slot as usize) - 1]
             };
+            if let Some(st) = state.as_deref_mut() {
+                st.scenario = picked.0.to_string();
+                st.freeze = if clear_stage >= 3 { false } else { freeze };
+                st.blackout = blackout;
+                st.interlock_halt = interlock_halt;
+                st.group_master_mode = gm_mode.clone();
+                st.palette_slot = if clear_stage >= 3 { picked.7 as u64 } else { slot };
+                st.dimmer_16bit = eff_dimmer as u16;
+                st.key_rgb = eff_rgb;
+                if args.get("cue_go").and_then(Value::as_bool).unwrap_or(false) {
+                    st.cue_index = st.cue_index.saturating_add(1);
+                }
+            }
             let winner_top = if interlock_halt {
                 "L1SafetyPark"
             } else if blackout {
@@ -1437,6 +1659,11 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             }
         }
         "video_sidecar_audit" => {
+            if let Ok(Some(live_res)) =
+                crate::xr_video_gen::try_sidecar_post(args, "/audit", args, Duration::from_secs(2))
+            {
+                return Some(Ok(live_res));
+            }
             let check_st = args
                 .get("check_safetensors")
                 .and_then(Value::as_bool)
@@ -1445,7 +1672,7 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .get("purge_antelopev2")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let files: Vec<String> = args
+            let mut files: Vec<String> = args
                 .get("files")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -1455,15 +1682,32 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                         .collect()
                 })
                 .unwrap_or_default();
-            let profile = match args.get("hardware_profile").and_then(Value::as_str) {
-                Some("local_8gb_vulkan_single_backbone") => {
-                    crate::xr_video_gen::VideoHardwareProfile::Local8GbVulkanSingleBackbone
+            if files.is_empty() {
+                if args.get("simulate_antelopev2").and_then(Value::as_bool).unwrap_or(false) {
+                    files.push("checkpoints/antelopev2/glintr100.onnx".to_string());
                 }
-                _ => crate::xr_video_gen::VideoHardwareProfile::Workstation24GbTwoTier,
+                if args.get("simulate_pickle").and_then(Value::as_bool).unwrap_or(false) {
+                    files.push("Stand-In_wan2.2_T2V_A14B_high.ckpt".to_string());
+                }
+                if args.get("simulate_causvid").and_then(Value::as_bool).unwrap_or(false) {
+                    files.push("Wan21_CausVid_bidirect2_T2V_1_3B_lora_rank_32.safetensors".to_string());
+                }
+            }
+            let profile = match args.get("hardware_profile").and_then(Value::as_str) {
+                Some("workstation_24gb_two_tier") => {
+                    crate::xr_video_gen::VideoHardwareProfile::Workstation24GbTwoTier
+                }
+                _ => crate::xr_video_gen::VideoHardwareProfile::Local8GbVulkanSingleBackbone,
             };
-            Some(Ok(crate::xr_video_gen::audit_sidecar_checkpoints_with_profile(
+            let mut out = crate::xr_video_gen::audit_sidecar_checkpoints_with_profile(
                 &files, purge, check_st, profile,
-            )))
+            );
+            if let Some(st) = state.as_deref() {
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("lease".into(), json!(st.sidecar_lease));
+                }
+            }
+            Some(Ok(out))
         }
         "peer_evict_sidecar_zero" => {
             let policy = args
@@ -1474,6 +1718,29 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .get("target_lease")
                 .and_then(Value::as_str)
                 .unwrap_or("stage_pinned_lock");
+            if let Some(st) = state.as_deref_mut() {
+                st.sidecar_lease = if lease.eq_ignore_ascii_case("coexist_sim") {
+                    "coexist_sim".into()
+                } else {
+                    "stage_pinned_lock".into()
+                };
+            }
+            let _ = crate::xr_video_gen::request_router_video_bake_yield(
+                if lease.eq_ignore_ascii_case("coexist_sim") { "none" } else { "preview_sub" },
+                crate::xr_video_gen::ROUTER_DEFAULT_PORT,
+            );
+            if let Ok(Some(mut live_res)) = crate::xr_video_gen::try_sidecar_post(
+                args,
+                "/lease/evict",
+                args,
+                Duration::from_secs(2),
+            ) {
+                if let Some(obj) = live_res.as_object_mut() {
+                    obj.entry("ext_cap_mb")
+                        .or_insert_with(|| json!(crate::xr_video_gen::STAGE_PINNED_EXT_CAP_MB));
+                }
+                return Some(Ok(live_res));
+            }
             Some(Ok(crate::xr_video_gen::evict_sidecar_for_stage_pinned_lock(
                 policy, lease,
             )))
@@ -1532,31 +1799,40 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 motion_source,
                 free_disk_gib,
             );
-            let tier = args
+            let tier_req = args
                 .get("tier")
                 .and_then(Value::as_str)
                 .unwrap_or("sub_preview");
-            let (w, h) = if tier == "sub_preview" {
-                (416u32, 240u32)
-            } else {
-                (832u32, 480u32)
-            };
+            let spec = crate::xr_video_gen::Rx6600RenderTier::from_tier_id(tier_req);
+            let (w, h) = (spec.width, spec.height);
             let preview_uris: Vec<String> = seeds
                 .iter()
-                .map(|s| format!("memory://vace_{w}x{h}/slice_{slice_idx}/seed_{s}_{tier}.mp4"))
+                .map(|s| format!("memory://vace_{w}x{h}/slice_{slice_idx}/seed_{s}_{tier_req}.mp4"))
                 .collect();
+            let live_sidecar = crate::xr_video_gen::try_sidecar_post(
+                args,
+                "/vace/bake",
+                args,
+                Duration::from_secs(5),
+            )
+            .ok()
+            .flatten();
             Some(Ok(json!({
                 "ok": true,
                 "slice_idx": slice_idx,
-                "tier": tier,
+                "tier": spec.tier_id,
                 "width": w,
                 "height": h,
-                "sub_engine": "sd-cli.exe Vulkan Wan2.1-VACE-1.3B-Q5_K_M + taew2_1",
+                "eta_label": spec.eta_label(),
+                "peak_vram_gib": spec.peak_vram_gib,
+                "sub_engine": format!("sd-cli.exe Vulkan Wan2.1-VACE-1.3B-4Step-Pyramid + {} ({w}x{h} {}-Step)", spec.vae_mode, spec.steps),
                 "vace_scale": (vace_scale * 100.0).round() / 100.0,
                 "stand_in_scale": (stand_in_scale * 100.0).round() / 100.0,
                 "plan": plan,
                 "preflight": preflight,
                 "preview_uris": preview_uris,
+                "sidecar_live": live_sidecar.is_some(),
+                "sidecar_response": live_sidecar,
             })))
         }
         "stage_rgbad_bake_main" => {
@@ -1567,12 +1843,35 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .get("haring_rule6_snap")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            Some(Ok(crate::xr_video_gen::execute_rgbad_main_bake(
+            let (mut out, rgba_buf, w, h) = crate::xr_video_gen::execute_rgbad_main_bake_with_buffer(
                 slice_idx,
                 selected_seed,
                 jfa_radius_px,
                 snap,
-            )))
+            );
+            let live_sidecar = crate::xr_video_gen::try_sidecar_post(
+                args,
+                "/rgbad/bake",
+                args,
+                Duration::from_secs(5),
+            )
+            .ok()
+            .flatten();
+            if let Some(st) = state.as_deref_mut() {
+                let comp_bytes = out["compressed_bytes"].as_u64().unwrap_or(0) as usize;
+                let lru_evicted = st.rgbad_lru.insert(format!("slice_{slice_idx}_seed_{selected_seed}"), comp_bytes);
+                let lru_total = st.rgbad_lru.total_bytes();
+                st.last_baked_slice = Some((slice_idx, rgba_buf, w, h));
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("lru_total_bytes".into(), json!(lru_total));
+                    obj.insert("lru_evicted".into(), json!(lru_evicted));
+                    obj.insert("sidecar_live".into(), json!(live_sidecar.is_some()));
+                    if let Some(ls) = live_sidecar {
+                        obj.insert("sidecar_response".into(), ls);
+                    }
+                }
+            }
+            Some(Ok(out))
         }
         "stage_obb_layer_update" => {
             let layer = args
@@ -1591,22 +1890,69 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 .get("shrink_or_delete")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            Some(crate::xr_video_gen::execute_obb_layer_update(
+            let res = crate::xr_video_gen::execute_obb_layer_update(
                 layer,
                 overlap_mm,
                 req_depth_ack,
                 shrink,
-            ))
+            );
+            Some(res.map(|mut v| {
+                if let Some(st) = state.as_deref_mut() {
+                    match layer {
+                        "venue_hazard" => {
+                            if shrink {
+                                if !st.venue_hazard_obbs.is_empty() {
+                                    st.venue_hazard_obbs.pop();
+                                }
+                            } else {
+                                st.venue_hazard_obbs.push(v.clone());
+                            }
+                        }
+                        "virtual_interaction" => {
+                            if shrink {
+                                if !st.virtual_interaction_obbs.is_empty() {
+                                    st.virtual_interaction_obbs.pop();
+                                }
+                            } else {
+                                st.virtual_interaction_obbs.push(v.clone());
+                            }
+                        }
+                        "ghost_proxy" => {
+                            st.ghost_proxy_overlap_mm =
+                                v["overlap_mm_clamped"].as_f64().unwrap_or(20.0) as f32;
+                        }
+                        _ => {}
+                    }
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("venue_hazard_count".into(), json!(st.venue_hazard_obbs.len()));
+                        obj.insert("virtual_interaction_count".into(), json!(st.virtual_interaction_obbs.len()));
+                        obj.insert("ghost_proxy_overlap_mm".into(), json!(st.ghost_proxy_overlap_mm));
+                    }
+                }
+                v
+            }))
         }
         "stage_blackout_albedo_audit" => {
             let slice_idx = args.get("slice_idx").and_then(Value::as_u64).unwrap_or(0) as u32;
             let simulate = args
                 .get("simulate_l2_blackout")
                 .and_then(Value::as_bool)
-                .unwrap_or(true);
-            Some(Ok(crate::xr_video_gen::execute_blackout_albedo_audit(
-                slice_idx, simulate,
-            )))
+                .unwrap_or(true)
+                || state.as_deref().is_some_and(|s| s.blackout);
+            let res = if let Some(st) = state.as_deref() {
+                if let Some((b_idx, ref rgba, w, h)) = st.last_baked_slice {
+                    if b_idx == slice_idx {
+                        crate::xr_video_gen::audit_rgba_buffer_blackout(rgba, w, h, slice_idx, simulate)
+                    } else {
+                        crate::xr_video_gen::execute_blackout_albedo_audit(slice_idx, simulate)
+                    }
+                } else {
+                    crate::xr_video_gen::execute_blackout_albedo_audit(slice_idx, simulate)
+                }
+            } else {
+                crate::xr_video_gen::execute_blackout_albedo_audit(slice_idx, simulate)
+            };
+            Some(Ok(res))
         }
         "rig_stage_blind" => {
             let req_depth_ack = args.get("req_depth_ack").and_then(Value::as_u64).unwrap_or(2) as u32;
@@ -1632,6 +1978,9 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             let _ = gmo.step(&[0.0; 3], &[0.0; 3], &[0.0; 3], dt);
             let rep = gmo.step(&[impulse_nm * dt, 0.0, 0.0], &[0.0; 3], &[0.0; 3], dt);
             let gains = lv_physics::tune_pd_natural_freq(eff_i, omega_n, zeta);
+            if let Some(st) = state.as_deref_mut() {
+                st.unit_pd_gains.insert(1, gains);
+            }
             Some(Ok(json!({
                 "ok": true,
                 "req_depth_ack": req_depth_ack,
@@ -1666,7 +2015,10 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 })
                 .filter(|v: &Vec<[f64; 3]>| v.len() >= 2)
                 .unwrap_or_else(|| vec![[0.0, 0.0, 0.0], [1.2, 0.0, 0.8], [2.4, 0.0, 0.0]]);
-            let spline = lv_physics::PathSpline3D::new(waypoints, 1.4, 2.0);
+            let spline = lv_physics::PathSpline3D::new(waypoints.clone(), 1.4, 2.0);
+            if let Some(st) = state.as_deref_mut() {
+                st.last_sketch_waypoints = waypoints;
+            }
             let sample_mid = spline.sample_at_time(spline.duration_s() * 0.5, 0.7);
             let ik = lv_physics::SketchChainIk::default();
             let ik_pose = ik.solve_from_targets(
@@ -1730,6 +2082,9 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             }
             let buf = lv_spatial::bake_alpha_dome_rgbadn_plane(&rgba, w, h, [0.0, 1.1, 1.4], max_relief_m, 128);
             let zone = lv_spatial::classify_camera_deviation_zone(yaw_delta_deg, pitch_deg, cam_az_deg);
+            if let Some(st) = state.as_deref_mut() {
+                st.last_relief_pixel_count = buf.pixels.len();
+            }
             Some(Ok(json!({
                 "ok": true,
                 "rgbadn_bytes_per_px": std::mem::size_of::<lv_spatial::RgbadnPixel>(),
@@ -1742,20 +2097,44 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
         }
         "stage_privacy_zeroize" => {
             let buf_bytes = args.get("buf_bytes").and_then(Value::as_u64).unwrap_or(4096) as usize;
-            let mut slab = lv_physics::PinnedPhysicsSlab::new(28, 22);
-            slab.q[0] = 0.77;
-            slab.p_mom[0] = 3.14;
-            let slab_epoch = slab.trigger_privacy_zeroize();
             let mut raw = vec![0xA5u8; buf_bytes.min(65_536)];
             zeroize::Zeroize::zeroize(&mut raw);
-            let nonzero_bytes = raw.iter().filter(|&&b| b != 0).count()
-                + slab.q.iter().filter(|&&x| x != 0.0).count()
-                + slab.p_mom.iter().filter(|&&x| x != 0.0).count();
+            let (slab_epoch, slab_nonzero, sidecar_acked) = if let Some(st) = state.as_deref_mut() {
+                st.pinned_slab.q[0] = 0.77;
+                st.pinned_slab.p_mom[0] = 3.14;
+                let ep = st.pinned_slab.trigger_privacy_zeroize();
+                if let Some((_, ref mut baked_rgba, _, _)) = st.last_baked_slice {
+                    zeroize::Zeroize::zeroize(baked_rgba);
+                }
+                st.last_baked_slice = None;
+                st.blackout = true;
+                let nz = st.pinned_slab.q.iter().filter(|&&x| x != 0.0).count()
+                    + st.pinned_slab.p_mom.iter().filter(|&&x| x != 0.0).count();
+                let sidecar_res = crate::xr_video_gen::try_sidecar_post(
+                    args,
+                    "/privacy/epoch",
+                    &json!({"privacy_epoch": ep}),
+                    Duration::from_millis(200),
+                )
+                .ok()
+                .flatten();
+                (ep, nz, sidecar_res.is_some())
+            } else {
+                let mut slab = lv_physics::PinnedPhysicsSlab::new(28, 22);
+                slab.q[0] = 0.77;
+                slab.p_mom[0] = 3.14;
+                let ep = slab.trigger_privacy_zeroize();
+                let nz = slab.q.iter().filter(|&&x| x != 0.0).count()
+                    + slab.p_mom.iter().filter(|&&x| x != 0.0).count();
+                (ep, nz, false)
+            };
+            let nonzero_bytes = raw.iter().filter(|&&b| b != 0).count() + slab_nonzero;
             Some(Ok(json!({
                 "ok": true,
                 "slab_epoch": slab_epoch,
                 "zeroized_bytes": raw.len(),
                 "nonzero_residual": nonzero_bytes,
+                "sidecar_zeroized": sidecar_acked,
                 "verdict": if nonzero_bytes == 0 { "ZEROIZED_CLEAN" } else { "LEAK" },
             })))
         }
@@ -2040,5 +2419,72 @@ mod tests {
         let good_blind = dispatch_stage_synth_tool("rig_stage_blind", &json!({"req_depth_ack": 2})).unwrap().unwrap();
         assert_eq!(good_blind["within_5ms_budget"], true);
         assert_eq!(good_blind["collision_detected"], true);
+
+        // Persistent StageRuntimeState verification across sequential calls
+        let mut st = StageRuntimeState::default();
+        let dmx1 = dispatch_stage_synth_tool_with_state(
+            "stage_dmx_state",
+            &json!({"scenario": "S4", "palette_slot": 5}),
+            Some(&mut st),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(dmx1["scenario"], "S4");
+        let dmx2 = dispatch_stage_synth_tool_with_state("stage_dmx_state", &json!({}), Some(&mut st))
+            .unwrap()
+            .unwrap();
+        assert_eq!(dmx2["scenario"], "S4");
+        assert_eq!(dmx2["palette_slot"], 5);
+
+        let r1 = dispatch_stage_synth_tool_with_state(
+            "stage_render_step",
+            &json!({"slice_idx": 2, "adopted_cam_id": "cam_foh_01"}),
+            Some(&mut st),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(r1["completed_passes"], 1);
+        let r2 = dispatch_stage_synth_tool_with_state(
+            "stage_render_step",
+            &json!({"slice_idx": 2, "adopted_cam_id": "cam_foh_01"}),
+            Some(&mut st),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(r2["completed_passes"], 2);
+        let _ = dispatch_stage_synth_tool_with_state(
+            "stage_render_abort",
+            &json!({"slice_idx": 2, "adopted_cam_id": "cam_foh_01"}),
+            Some(&mut st),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(st.render_aborted);
+
+        let bake = dispatch_stage_synth_tool_with_state(
+            "stage_rgbad_bake_main",
+            &json!({"slice_idx": 3, "haring_rule6_snap": true}),
+            Some(&mut st),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(bake["lru_total_bytes"].as_u64().unwrap() > 0);
+        assert!(st.last_baked_slice.is_some());
+        let bo = dispatch_stage_synth_tool_with_state(
+            "stage_blackout_albedo_audit",
+            &json!({"slice_idx": 3, "simulate_l2_blackout": true}),
+            Some(&mut st),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(bo["verdict"], "PASS");
+        assert_eq!(bo["audited_dimensions"], json!([64, 64]));
+
+        let pz = dispatch_stage_synth_tool_with_state("stage_privacy_zeroize", &json!({}), Some(&mut st))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pz["verdict"], "ZEROIZED_CLEAN");
+        assert!(st.last_baked_slice.is_none());
+        assert!(st.blackout);
     }
 }

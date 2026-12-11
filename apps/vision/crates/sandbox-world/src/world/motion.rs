@@ -279,7 +279,21 @@ fn room_at(fp: &Footprint, map: &ClearMap, others: &[(u32, Plate)], x: f32, z: f
 
 impl World {
     pub fn turn_caps(&self) -> TurnCaps {
-        steer::caps(&self.drive_spec(), self.body.support_len_m, self.body.support_width_m, self.body.chassis.drive_force_n, self.ground_here().surface().props())
+        let drive_spec = self.drive_spec();
+        let props = self.ground_here().surface().props();
+        if self.forecast_control {
+            let fork_h = self.fork_m_now();
+            let has_rear_cam = !sandbox_core::act::fork::applies(&self.body);
+            steer::caps_for_body(&self.body, &drive_spec, props, fork_h, has_rear_cam)
+        } else {
+            steer::caps(
+                &drive_spec,
+                self.body.support_len_m,
+                self.body.support_width_m,
+                self.body.chassis.drive_force_n,
+                props,
+            )
+        }
     }
 
     pub(crate) fn is_track(&self) -> bool {
@@ -719,7 +733,13 @@ impl World {
             return 1e-4;
         }
         let dt = remaining.min(SUBSTEP_S);
-        let mut v = if m.follow.reverse { v_edge.min(caps.reverse_mps) } else { v_edge };
+        let mut v = if m.follow.reverse {
+            v_edge.min(caps.reverse_mps)
+        } else if self.forecast_control {
+            self.visibility_limited_speed(v_edge, crate::world::traffic::SIGHT_RANGE_M, e.slope_deg)
+        } else {
+            v_edge
+        };
         let mut kappa = 2.0 * alpha.sin() / dist;
         if matches!(caps.kind, TurnKind::Skid | TurnKind::RearAckermann) && caps.min_radius_m > 0.0 {
             kappa = kappa.clamp(-1.0 / caps.min_radius_m, 1.0 / caps.min_radius_m);
@@ -1274,5 +1294,19 @@ mod tests {
             assert!(old_room < clear::MIN_GAP_M, "{base:?}: the old route brushed the grove ({old_room})");
             assert!(worst >= clear::TOUCH_GAP_M - 1e-3, "{base:?}: the body kept clear all the way: {worst}");
         }
+    }
+
+    #[test]
+    fn forecast_turn_caps_and_visibility_speed_enforce_realspec_limits() {
+        let mut w = World::new(WorldConfig { parcels: Some(0), ..WorldConfig::default() }).unwrap();
+        assert!(!w.forecast_control);
+        let baseline = w.turn_caps();
+        w.forecast_control = true;
+        let tightened = w.turn_caps();
+        assert!(tightened.reverse_mps <= steer::BLIND_REVERSE_MAX_MPS + 1e-5);
+        assert!(tightened.reverse_mps < baseline.reverse_mps);
+        assert!(tightened.lat_acc_mps2 <= baseline.lat_acc_mps2 + 1e-5);
+        let limited = w.visibility_limited_speed(5.0, 1.0, 18.0);
+        assert!(limited < 5.0, "expected downhill/short-sight cap < 5.0, got {limited}");
     }
 }

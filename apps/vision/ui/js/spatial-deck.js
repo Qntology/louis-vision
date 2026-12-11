@@ -5,6 +5,7 @@
 // - Default 2 cards/slice + right-append [➕] ghost card with budget delta
 // - Slice [✕] mute, Shift+[✕] delete, Ctrl+Z undo, [✂ 분할 (S)] split, slice_unit_s re-slicing
 // - Slice k -> k+1 state inheritance & polymorphic command-bar focus binding
+import { call } from './api.js';
 import { bus, state } from './state.js';
 import { $, clear, el } from './util.js';
 import { closePanel, openPanel } from './overlays.js';
@@ -489,18 +490,74 @@ export function renderDeck() {
       rctx.fillStyle = '#0d1320';
       rctx.fillRect(0, 0, rw, rh);
       const pw = rw / 4;
-      const labels = ['0°', '45°', '90°', '180°'];
+      const angles = [
+        { deg: 0, label: '0°' },
+        { deg: 45, label: '45°' },
+        { deg: 90, label: '90°' },
+        { deg: 180, label: '180°' },
+      ];
       const act = cur?.cards?.find((c) => c.kind === 'actor');
       const rgb = act?.body_rgb ?? [21, 167, 255];
+      const fillCss = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
       for (let i = 0; i < 4; i++) {
         const vx = i * pw + pw * 0.5;
+        const rad = (angles[i].deg * Math.PI) / 180;
+        const cosA = Math.cos(rad);
+        const sinA = Math.sin(rad);
+        const shW = Math.max(2.5, Math.abs(cosA) * (pw * 0.24));
+        const depthOff = sinA * (pw * 0.14);
+        const headY = rh * 0.24;
+        const neckY = rh * 0.34;
+        const hipY = rh * 0.58;
+        const footY = rh * 0.80;
+        const segs = [
+          [[vx, neckY], [vx, hipY]],
+          [[vx - shW, neckY + 2], [vx - shW * 1.4 - depthOff * 0.4, neckY + rh * 0.16]],
+          [[vx + shW, neckY + 2], [vx + shW * 1.4 + depthOff * 0.4, neckY + rh * 0.16]],
+          [[vx - shW * 0.55, hipY], [vx - shW * 0.7 - depthOff * 0.3, footY]],
+          [[vx + shW * 0.55, hipY], [vx + shW * 0.7 + depthOff * 0.3, footY]],
+        ];
+        rctx.lineCap = 'round';
+        rctx.lineJoin = 'round';
+        rctx.strokeStyle = '#000000';
+        rctx.lineWidth = 7;
+        for (const [p0, p1] of segs) {
+          rctx.beginPath();
+          rctx.moveTo(p0[0], p0[1]);
+          rctx.lineTo(p1[0], p1[1]);
+          rctx.stroke();
+        }
         rctx.fillStyle = '#000000';
-        rctx.fillRect(vx - 6, 6, 12, rh - 14);
-        rctx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-        rctx.fillRect(vx - 4, 8, 8, rh - 18);
+        rctx.beginPath();
+        rctx.arc(vx + depthOff * 0.12, headY, 5.5, 0, Math.PI * 2);
+        rctx.fill();
+
+        rctx.strokeStyle = fillCss;
+        rctx.fillStyle = fillCss;
+        rctx.lineWidth = 4;
+        for (const [p0, p1] of segs) {
+          rctx.beginPath();
+          rctx.moveTo(p0[0], p0[1]);
+          rctx.lineTo(p1[0], p1[1]);
+          rctx.stroke();
+        }
+        rctx.beginPath();
+        rctx.arc(vx + depthOff * 0.12, headY, 3.6, 0, Math.PI * 2);
+        rctx.fill();
+
+        // 40 deg crease guide ticks at shoulder seam
+        rctx.strokeStyle = 'rgba(248, 250, 252, 0.55)';
+        rctx.lineWidth = 1;
+        const c40 = Math.cos((40 * Math.PI) / 180) * 5;
+        const s40 = Math.sin((40 * Math.PI) / 180) * 5;
+        rctx.beginPath();
+        rctx.moveTo(vx + shW + 2, neckY);
+        rctx.lineTo(vx + shW + 2 + c40, neckY - s40);
+        rctx.stroke();
+
         rctx.fillStyle = '#e2e8f0';
         rctx.font = '8px monospace';
-        rctx.fillText(labels[i], i * pw + 3, rh - 3);
+        rctx.fillText(angles[i].label, i * pw + 3, rh - 3);
       }
     }
   }
@@ -581,13 +638,43 @@ export function initSpatialDeck() {
   $('vp-minimap')?.addEventListener('click', (e) => {
     if (deck.state !== 'expanded' || e.target.closest?.('.mm-ab-row')) return;
     deck.pipSeedCount += 1;
+    const minimapEl = $('vp-minimap');
+    const r = minimapEl?.getBoundingClientRect?.() || { left: 0, top: 0, width: 64, height: 64 };
+    const sx = Math.max(0, Math.min(63, Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * 64)));
+    const sy = Math.max(0, Math.min(63, Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * 64)));
     const tag = $('vp-minimap-seed-tag');
     if (tag) tag.textContent = `Seed ×${deck.pipSeedCount} (BiRef)`;
+    void call('stage_mask_apply', {
+      slice_idx: deck.activeSliceIdx,
+      width: 64,
+      height: 64,
+      points: [{ x: sx, y: sy, positive: !e.shiftKey }],
+    }, { quiet: true })
+      .then((res) => {
+        if (tag && res?.foreground_pixels != null) {
+          tag.textContent = `Seed ×${deck.pipSeedCount} · fg ${res.foreground_pixels}px (BiRef)`;
+        }
+      })
+      .catch(() => {});
   });
   $('vp-minimap-ab-wipe')?.addEventListener('input', (e) => {
     deck.pipAbSplitPct = Number(e.target.value) || 50;
+    const minimapEl = $('vp-minimap');
+    if (minimapEl) {
+      minimapEl.dataset.abWipePct = String(deck.pipAbSplitPct);
+      minimapEl.style.setProperty('--ab-wipe-pct', `${deck.pipAbSplitPct}%`);
+    }
     const tag = $('vp-minimap-seed-tag');
     if (tag) tag.textContent = `A/B ${deck.pipAbSplitPct}% · Seed ×${deck.pipSeedCount}`;
+  });
+
+  bus.on('sc-sketch-committed', () => {
+    deck.dirtyFlags.DIRTY_UPSTREAM = true;
+    renderDeck();
+  });
+  bus.on('track-b-baked', () => {
+    deck.dirtyFlags.DIRTY_OCTANT = false;
+    renderDeck();
   });
 
   document.body.dataset.deckState = 'collapsed';

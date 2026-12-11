@@ -405,6 +405,12 @@ pub struct SandboxLiveEngine {
     router: ResidencyRouter,
     pub sandbox: StereoSandboxLive,
     pub nedo_solver: NedoStageSolver,
+    pub dmx_bus: DmxOutputBus,
+    pub frame_delay_ring: XrFrameDelayRing,
+    pub dmx_feedforward: DmxFeedforwardTracker,
+    pub locked_slot: LockedSlotSe3,
+    pub privacy_epoch: BroadcastPrivacyEpoch,
+    pub last_binary_packet: Option<BinaryStageFramePacket>,
     pub ticks_executed: u64,
     pub over_budget_ticks: u64,
 }
@@ -425,6 +431,12 @@ impl SandboxLiveEngine {
             router,
             sandbox,
             nedo_solver,
+            dmx_bus: DmxOutputBus::new(),
+            frame_delay_ring: XrFrameDelayRing::new(3),
+            dmx_feedforward: DmxFeedforwardTracker::STANDARD_ONE_FRAME,
+            locked_slot: LockedSlotSe3::new([0.0, 0.0, 0.0], 0.0, 0.25),
+            privacy_epoch: BroadcastPrivacyEpoch::default(),
+            last_binary_packet: None,
             ticks_executed: 0,
             over_budget_ticks: 0,
         })
@@ -483,6 +495,22 @@ impl SandboxLiveEngine {
             0
         };
 
+        let mut poses_5x3 = [[0.0f32; 3]; 5];
+        for (i, a) in anchors.iter().take(5).enumerate() {
+            poses_5x3[i] = a.position_m;
+        }
+        let key_rgb = body_palette_rgb[0];
+        let _delayed = self.frame_delay_ring.push_and_pop_delayed(key_rgb, (t_s * 1_000_000.0) as u64);
+        self.last_binary_packet = Some(BinaryStageFramePacket::encode(
+            self.ticks_executed,
+            self.privacy_epoch.current(),
+            64,
+            36,
+            blackout_active,
+            &key_rgb,
+            &poses_5x3,
+        ));
+
         let budget = self.record_budget(t0.elapsed());
         Ok(XrStageCrewFrame {
             xr_frame: XrSandboxAnchorFrame {
@@ -498,6 +526,62 @@ impl SandboxLiveEngine {
             blackout_transition_us,
             nedo_pinned_bytes: self.nedo_solver.nedo_pinned_bytes(),
         })
+    }
+
+    /// Extrapolates performer pose via `DmxFeedforwardTracker`, steps DMX IPCB into `DmxOutputBus`,
+    /// and propagates odometry-only `LockedSlotSe3` when privacy epoch lock is active.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_dmx_and_privacy_slot(
+        &mut self,
+        patches: &[DmxFixturePatch],
+        fixture_positions: &[[f32; 3]],
+        performers: &[PerformerTrack3D],
+        performer_vel_mps: [f32; 3],
+        audience_obb_min: [f32; 3],
+        audience_obb_max: [f32; 3],
+        interlock: &InterlockDecision,
+        blackout_active: bool,
+        cue_slice: DmxChannelState,
+        odom_delta_xyz: [f32; 3],
+        yaw_delta_rad: f32,
+        dt_ms: u64,
+        privacy_active: bool,
+    ) -> Result<Vec<IpcbMergedOutput>> {
+        let mut extrapolated: Vec<PerformerTrack3D> = performers
+            .iter()
+            .map(|p| PerformerTrack3D {
+                performer_id: p.performer_id,
+                pos_m: self.dmx_feedforward.extrapolate(p.pos_m, performer_vel_mps),
+                active: p.active,
+            })
+            .collect();
+        if extrapolated.is_empty() {
+            extrapolated.push(PerformerTrack3D {
+                performer_id: 1,
+                pos_m: self.locked_slot.pos_xyz,
+                active: false,
+            });
+        }
+        let optical_clean = matches!(interlock, InterlockDecision::Clear { .. });
+        propagate_locked_slot_se3(
+            &mut self.locked_slot,
+            odom_delta_xyz,
+            yaw_delta_rad,
+            dt_ms,
+            privacy_active,
+            optical_clean,
+        );
+        step_stage_dmx_frame(
+            &self.dmx_bus,
+            patches,
+            fixture_positions,
+            &extrapolated,
+            audience_obb_min,
+            audience_obb_max,
+            interlock,
+            blackout_active,
+            cue_slice,
+        )
     }
 
     /// Acquires pinned vision residency via `ReadOnly` (zero eviction / zero lazy reload) and steps stereo keying.
@@ -617,5 +701,49 @@ mod tests {
             propagate_locked_slot_se3(&mut slot, [0.0, 0.0, 0.0], 0.0, 50, false, true);
         }
         assert!(slot.search_radius_m >= 0.50);
+
+        let (w, h) = (32u32, 24u32);
+        let bg_d = DepthMap { width: w, height: h, kind: DepthKind::Metric, data: vec![6.0; (w * h) as usize] };
+        let bg = SandboxBackground::capture_median(&[&bg_d], None, 0.02).unwrap();
+        let sb = StereoSandboxLive::new(
+            StereoRig { focal_px: 300.0, baseline_m: 0.12, subpixel_px: 0.15 },
+            SgbmCfg::default(),
+            None,
+            bg,
+            ZKeyCfg::default(),
+            Intrinsics { width: w, height: h, fov_deg: 70.0, pitch_deg: 0.0, roll_deg: 0.0 },
+            Pose { x: 0.0, z: 0.0, yaw: 0.0, eye_m: 1.5 },
+            Similarity { s: 1.0, r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0, 0.0, 0.0] },
+        );
+        let mut engine = SandboxLiveEngine::new(64 * 1024 * 1024, sb).unwrap();
+        let patches = vec![DmxFixturePatch {
+            fixture_id: "MH_01".into(),
+            universe: 1,
+            dmx_addr: 1,
+            non_dimmable: false,
+            is_pyro: false,
+            is_laser: false,
+            in_camera_frustum: false,
+        }];
+        let out = engine
+            .step_dmx_and_privacy_slot(
+                &patches,
+                &[[0.0, 5.0, 0.0]],
+                &[PerformerTrack3D { performer_id: 1, pos_m: [1.0, 0.0, 2.0], active: true }],
+                [0.6, 0.0, 0.0],
+                [-5.0, 0.0, 5.0],
+                [5.0, 3.0, 8.0],
+                &InterlockDecision::Clear { temporal_outcome: "Clear".into() },
+                false,
+                DmxChannelState::default(),
+                [0.1, 0.0, 0.0],
+                0.02,
+                16,
+                true,
+            )
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(engine.dmx_bus.read_snapshot().len(), 1);
+        assert!((engine.locked_slot.pos_xyz[0] - 0.1).abs() < 1e-5);
     }
 }

@@ -35,6 +35,7 @@ pub struct Odometry {
     pub since_fix_m: f32,
     pub since_fix_s: f32,
     pub travelled_m: f32,
+    pub slip_ekf: ImuSlipEkf,
     legged: bool,
     scale_err: f32,
     gyro_bias: f32,
@@ -53,7 +54,20 @@ impl Odometry {
         let k = if cfg.enabled { cfg.scale } else { 0.0 };
         let scale_err = k * if legged { LEG_SCALE_SD } else { WHEEL_SCALE_SD } * gauss(&mut rng);
         let gyro_bias = k * GYRO_BIAS_RAD_S * gauss(&mut rng);
-        Odometry { cfg, x: start.0, z: start.1, yaw: start.2, since_fix_m: 0.0, since_fix_s: 0.0, travelled_m: 0.0, legged, scale_err, gyro_bias, rng }
+        Odometry {
+            cfg,
+            x: start.0,
+            z: start.1,
+            yaw: start.2,
+            since_fix_m: 0.0,
+            since_fix_s: 0.0,
+            travelled_m: 0.0,
+            slip_ekf: ImuSlipEkf::new(start.0, start.1, start.2, if legged { LEG_SCALE_SD } else { 0.0 }),
+            legged,
+            scale_err,
+            gyro_bias,
+            rng,
+        }
     }
 
     fn k(&self) -> f32 {
@@ -94,6 +108,31 @@ impl Odometry {
         self.since_fix_m += d;
         self.since_fix_s += dt;
         self.travelled_m += d;
+        if dt > 0.0 {
+            self.slip_ekf.predict_zero_pixel(d / dt.max(1e-4), dpsi / dt.max(1e-4), None, dt);
+        }
+    }
+
+    /// Advances dead-reckoning purely via zero-pixel IMU/encoder `ImuSlipEkf` during visual lockdown.
+    pub fn update_blind_zero_pixel(
+        &mut self,
+        wheel_v_mps: f32,
+        imu_yaw_rate_rps: f32,
+        slip_observed_est: Option<f32>,
+        dt_s: f32,
+    ) -> (f32, f32, f32) {
+        self.slip_ekf
+            .predict_zero_pixel(wheel_v_mps, imu_yaw_rate_rps, slip_observed_est, dt_s);
+        let p = self.slip_ekf.pose();
+        let dx = p.0 - self.x;
+        let dz = p.1 - self.z;
+        self.x = p.0;
+        self.z = p.1;
+        self.yaw = p.2;
+        self.since_fix_m += dx.hypot(dz);
+        self.since_fix_s += dt_s.max(0.0);
+        self.travelled_m += dx.hypot(dz);
+        p
     }
 
     pub fn foot_slid(&mut self, slide_m: f32) {
@@ -130,6 +169,8 @@ impl Odometry {
     pub fn correct(&mut self, dx: f32, dz: f32) {
         self.x += dx;
         self.z += dz;
+        self.slip_ekf.x += dx;
+        self.slip_ekf.z += dz;
         self.since_fix_m = 0.0;
         self.since_fix_s = 0.0;
     }
