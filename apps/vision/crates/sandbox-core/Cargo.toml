@@ -9,4 +9,5 @@ description = "Vision Sandbox robot model for logistics robots: hands (2-5 finge
 serde = { workspace = true }
 serde_json = { workspace = true }
 lv-spatial = { workspace = true }
+lv-solidcraft = { workspace = true }
 premium-discount-eval = { workspace = true }

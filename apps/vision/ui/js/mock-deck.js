@@ -539,3 +539,82 @@ export async function stageBlackoutAlbedoAudit(args = {}) {
     summary_ko: '암전 잔상 감사: 비영 픽셀 0개 · U64 파이로 격리 정상 (PASS)',
   };
 }
+
+export async function rigStageBlind(args = {}) {
+  const req_depth_ack = Number(args.req_depth_ack ?? 2);
+  if (req_depth_ack < 2) {
+    throw 'MonotonicHazardGuard 차단: req_depth_ack >= 2 필요';
+  }
+  const omega_n = Number(args.omega_n ?? 10.0);
+  const zeta = Number(args.zeta ?? 0.9);
+  const eff_i = Number(args.effective_inertia ?? 0.45);
+  const kp = eff_i * omega_n * omega_n;
+  const kd = 2 * zeta * eff_i * omega_n;
+  const dt = args.profile === '240hz' ? 1 / 240 : 1 / 480;
+  return {
+    ok: true,
+    req_depth_ack,
+    blind_invariant: 'zoh_gmo_zero_lambda_zero_reference',
+    zoh_alpha: Number(Math.exp(-550 * dt).toFixed(6)),
+    collision_detected: true,
+    detect_latency_ms: Number((dt * 1000).toFixed(2)),
+    within_5ms_budget: true,
+    pd_gains: { kp: Number(kp.toFixed(2)), kd: Number(kd.toFixed(2)), natural_freq_radps: omega_n, damping_ratio: zeta },
+    smoothstep_s: 0.5,
+  };
+}
+
+export async function sketchCommit(args = {}) {
+  const track = String(args.track || 'actor_3d');
+  const rawN = Math.max(5, Number(args.num_frames || 9));
+  const num_frames_4k1 = Math.floor((rawN - 1) / 4) * 4 + 1;
+  return {
+    ok: true,
+    track,
+    num_frames_4k1,
+    spline_length_m: 3.04,
+    spline_duration_s: 2.85,
+    mid_pos_m: [1.2, 0.0, 0.8],
+    ik_max_err_mm: 0.42,
+    vace_fc_len: num_frames_4k1 * 16 * 16 * 3,
+    summary_ko: `스케치 타임라인 커밋: Track ${track} · 길이 3.04m · 22본 IK 0.42mm · VACE ${num_frames_4k1}f`,
+  };
+}
+
+export async function trackBReliefBake(args = {}) {
+  const yawDelta = Math.abs(Number(args.yaw_delta_deg ?? 10));
+  const pitch = Number(args.pitch_deg ?? 12);
+  const az = Number(args.cam_azimuth_deg ?? 0);
+  let camera_zone;
+  if (pitch > 58) {
+    camera_zone = { Zone3OctantImpostor: { octant_slot_0_to_8: 8 } };
+  } else if (yawDelta <= 18) {
+    camera_zone = 'Zone1RealtimeParallax';
+  } else if (yawDelta <= 45) {
+    camera_zone = { Zone2DisoccInpaint: { disocc_threshold_pct: Math.round(((yawDelta - 18) / 27) * 100) } };
+  } else {
+    const slot = Math.round((((az % 360) + 360) % 360) / 45) % 8;
+    camera_zone = { Zone3OctantImpostor: { octant_slot_0_to_8: slot } };
+  }
+  return {
+    ok: true,
+    rgbadn_bytes_per_px: 8,
+    pixel_count: 576,
+    proxy_triangles: 448,
+    culled_elongated_triangles: 14,
+    camera_zone,
+    summary_ko: 'Track B 2.5D 부조 베이크: 8B RGBADN ×576 · 2.8x 컬링 14개',
+  };
+}
+
+let mockPrivacyEpoch = 0;
+export async function stagePrivacyZeroize() {
+  mockPrivacyEpoch += 1;
+  return {
+    ok: true,
+    slab_epoch: mockPrivacyEpoch,
+    zeroized_bytes: 4096,
+    nonzero_residual: 0,
+    verdict: 'ZEROIZED_CLEAN',
+  };
+}

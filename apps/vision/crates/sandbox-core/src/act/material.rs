@@ -131,6 +131,8 @@ pub fn item_on(item: ItemMaterial, ground: Surface) -> (Friction, Friction) {
         Surface::Gravel => (0.57, None),
         Surface::Sand => (0.55, Some(0.50)),
         Surface::WetSand => (0.41, Some(0.37)),
+        Surface::WetEpoxy => (0.40, Some(0.35)),
+        Surface::IceOil => (0.164, Some(0.14)),
         Surface::Water => (0.0, Some(0.0)),
     };
     let k = k.unwrap_or(KINETIC_SHARE * s);
@@ -143,7 +145,7 @@ pub fn restitution(item: ItemMaterial, ground: Surface) -> f32 {
         return 0.25 * stone / restitution(ItemMaterial::Stone, Surface::Rock);
     }
     match ground {
-        Surface::Firm | Surface::Rock => 0.21,
+        Surface::Firm | Surface::Rock | Surface::WetEpoxy | Surface::IceOil => 0.21,
         Surface::Sand | Surface::WetSand => 0.10,
         Surface::Gravel => 0.15,
         Surface::Dirt => 0.12,
@@ -154,7 +156,7 @@ pub fn restitution(item: ItemMaterial, ground: Surface) -> f32 {
 
 pub fn ground_stiffness(ground: Surface) -> f32 {
     match ground {
-        Surface::Firm | Surface::Rock => 2.0e6,
+        Surface::Firm | Surface::Rock | Surface::WetEpoxy | Surface::IceOil => 2.0e6,
         Surface::WetSand => 4.5e5,
         Surface::Sand => 2.0e5,
         Surface::Gravel => 6.0e5,

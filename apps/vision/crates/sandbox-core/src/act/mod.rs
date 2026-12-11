@@ -6,6 +6,7 @@ pub mod assistive;
 pub mod carry;
 pub mod cocarry;
 pub mod collide;
+pub mod constrained;
 pub mod drive;
 pub mod fall;
 pub mod focus;

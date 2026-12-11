@@ -57,6 +57,9 @@ pub struct UrdfLinkSpec {
     pub name: String,
     pub mass_kg: f32,
     pub inertia_diag: [f32; 3],
+    /// Symmetric 6-component inertia `[ixx, iyy, izz, ixy, ixz, iyz]` in `kg*m^2`.
+    #[serde(default)]
+    pub inertia_sym6: [f32; 6],
     pub bbox_min_m: [f32; 3],
     pub bbox_max_m: [f32; 3],
 }
@@ -136,6 +139,7 @@ pub fn ir_from_mesh(
                 name: node.name.clone(),
                 mass_kg: 1.5,
                 inertia_diag: [0.02, 0.02, 0.02],
+                inertia_sym6: [0.02, 0.02, 0.02, 0.0, 0.0, 0.0],
                 bbox_min_m: [-0.08, -0.08, -0.08],
                 bbox_max_m: [0.08, 0.08, 0.08],
             });
@@ -175,6 +179,7 @@ pub fn ir_from_mesh(
             name: "base_link".to_string(),
             mass_kg: 8.0,
             inertia_diag: [0.2, 0.2, 0.2],
+            inertia_sym6: [0.2, 0.2, 0.2, 0.0, 0.0, 0.0],
             bbox_min_m: bounds_min_m,
             bbox_max_m: bounds_max_m,
         });
@@ -221,9 +226,15 @@ pub fn export_canonical_ir_urdf_xml(ir: &CanonicalAvatarIr) -> String {
     xml.push_str("<?xml version=\"1.0\"?>\n");
     xml.push_str(&format!("<robot name=\"{}\">\n", ir.actor_id));
     for link in &ir.links {
+        let s = link.inertia_sym6;
+        let (ixx, iyy, izz, ixy, ixz, iyz) = if s[0] > 0.0 || s[1] > 0.0 || s[2] > 0.0 {
+            (s[0], s[1], s[2], s[3], s[4], s[5])
+        } else {
+            (link.inertia_diag[0], link.inertia_diag[1], link.inertia_diag[2], 0.0, 0.0, 0.0)
+        };
         xml.push_str(&format!(
-            "  <link name=\"{}\">\n    <inertial>\n      <mass value=\"{:.4}\"/>\n      <inertia ixx=\"{:.4}\" iyy=\"{:.4}\" izz=\"{:.4}\" ixy=\"0\" ixz=\"0\" iyz=\"0\"/>\n    </inertial>\n  </link>\n",
-            link.name, link.mass_kg, link.inertia_diag[0], link.inertia_diag[1], link.inertia_diag[2]
+            "  <link name=\"{}\">\n    <inertial>\n      <mass value=\"{:.4}\"/>\n      <inertia ixx=\"{:.6}\" iyy=\"{:.6}\" izz=\"{:.6}\" ixy=\"{:.6}\" ixz=\"{:.6}\" iyz=\"{:.6}\"/>\n    </inertial>\n  </link>\n",
+            link.name, link.mass_kg, ixx, iyy, izz, ixy, ixz, iyz
         ));
     }
     for sock in &ir.sockets {
@@ -257,4 +268,64 @@ pub fn export_canonical_ir_urdf_xml(ir: &CanonicalAvatarIr) -> String {
     }
     xml.push_str("</robot>\n");
     xml
+}
+
+/// Converts an in-process `lv_solidcraft::CompiledSolidAsset` into `CanonicalAvatarIr` with exact
+/// symmetric 6-element inertia tensors (`inertia_sym6`) mapped into XR coordinates.
+#[cfg(feature = "solidcraft-inproc")]
+pub fn ir_from_solidcraft_asset(
+    asset: &lv_solidcraft::CompiledSolidAsset,
+    track: AvatarTrack,
+    expression_tier: ExpressionTier,
+) -> CanonicalAvatarIr {
+    let mut links = Vec::with_capacity(asset.physics_snapshot.links.len());
+    let mut mn = [f32::INFINITY; 3];
+    let mut mx = [f32::NEG_INFINITY; 3];
+    for (idx, link) in asset.physics_snapshot.links.values().enumerate() {
+        let mut lmn = [f32::INFINITY; 3];
+        let mut lmx = [f32::NEG_INFINITY; 3];
+        if let Some(m) = asset.meshes.get(idx) {
+            for &v_mm in &m.vertices_mm {
+                let p = lv_solidcraft::cad_mm_to_xr_m(v_mm);
+                for k in 0..3 {
+                    let pf = p[k] as f32;
+                    lmn[k] = lmn[k].min(pf);
+                    lmx[k] = lmx[k].max(pf);
+                    mn[k] = mn[k].min(pf);
+                    mx[k] = mx[k].max(pf);
+                }
+            }
+        }
+        if !lmn[0].is_finite() {
+            lmn = [-0.05; 3];
+            lmx = [0.05; 3];
+        }
+        let s6 = link.inertia_xr_sym6.map(|v| v as f32);
+        links.push(UrdfLinkSpec {
+            name: link.part_id.clone(),
+            mass_kg: link.mass_kg as f32,
+            inertia_diag: [s6[0], s6[1], s6[2]],
+            inertia_sym6: s6,
+            bbox_min_m: lmn,
+            bbox_max_m: lmx,
+        });
+    }
+    if !mn[0].is_finite() {
+        mn = [-0.5, 0.0, -0.5];
+        mx = [0.5, 1.5, 0.5];
+    }
+    CanonicalAvatarIr {
+        actor_id: asset.asset_name.clone(),
+        track,
+        expression_tier,
+        grounded_y_m: mn[1],
+        bounds_min_m: mn,
+        bounds_max_m: mx,
+        links,
+        joints: Vec::new(),
+        sockets: Vec::new(),
+        hazard_obbs: Vec::new(),
+        venue_hazard_obbs: Vec::new(),
+        virtual_interaction_obbs: Vec::new(),
+    }
 }

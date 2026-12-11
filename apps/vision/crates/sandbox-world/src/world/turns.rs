@@ -76,7 +76,18 @@ impl World {
     /// Puts robot `id` (1 is the first worker) in another body where it stands, without touching the rest of the world.
     /// Refused when the new body does not fit there.
     pub fn swap_body(&mut self, id: u32, plan: BodyPlan, base: sandbox_core::BaseKind) -> Result<(), String> {
-        let fingers = self.cfg.sandbox.fingers;
+        self.swap_body_with_fingers(id, plan, base, None)
+    }
+
+    /// Atomic in-place body + optional `FingerCount` hot-swap without regenerating the world.
+    pub fn swap_body_with_fingers(
+        &mut self,
+        id: u32,
+        plan: BodyPlan,
+        base: sandbox_core::BaseKind,
+        fingers_override: Option<sandbox_core::FingerCount>,
+    ) -> Result<(), String> {
+        let fingers = fingers_override.unwrap_or(self.cfg.sandbox.fingers);
         let body = Body::new(&plan, base, fingers);
         let fp = Footprint::of(&body);
         if id == 1 {
@@ -88,6 +99,7 @@ impl World {
             self.cancel();
             let mut cfg = self.cfg.sandbox;
             cfg.base = base;
+            cfg.fingers = fingers;
             self.hand = cfg.build().map_err(|e| e.to_string())?.scaled(plan.k());
             self.cfg.sandbox = cfg;
             self.cfg.body = plan;

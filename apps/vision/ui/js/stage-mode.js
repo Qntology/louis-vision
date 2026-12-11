@@ -32,7 +32,7 @@ let manualAnimTimeSec = null;
 let animClockStartMs = null;
 let customColors = [null, null, null, null, null];
 let customMotifs = [null, null, null, null, null];
-let paletteMode = 'sketchfab';
+let paletteMode = 'pop-cypher';
 const CUE_LABELS = [
   'CUE-02 메인 조명 전환 (delta=0.006 m)',
   'CUE-03 해링 트러스 리프트 상승 (delta=0.008 m)',
@@ -561,6 +561,58 @@ export function initStageMode() {
     renderHaringDancerFrame,
     setStageCamera,
     setStageBackdrop,
+    setShowTicks: (flag) => {
+      ensureStageRenderers();
+      stage3d?.setShowTicks?.(flag);
+      preview3d?.setShowTicks?.(flag);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setAuditFlatBg: (rgbOrNull) => {
+      ensureStageRenderers();
+      stage3d?.setAuditFlatBg?.(rgbOrNull);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setSingleCharacterStencil: (charIdx, trackName, frameIdx) => {
+      ensureStageRenderers();
+      stage3d?.setSingleCharacterStencil?.(charIdx, trackName, frameIdx);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setStencilFrame: (trackName, frameIdx) => {
+      ensureStageRenderers();
+      stage3d?.setStencilFrame?.(trackName, frameIdx);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    clearStencilOverride: () => {
+      ensureStageRenderers();
+      stage3d?.clearStencilOverride?.();
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setCustomCamera: (camSpec) => {
+      ensureStageRenderers();
+      stage3d?.setCustomCamera?.(camSpec);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setExactLookAt: (eye, target, fovDeg = 45.0) => {
+      ensureStageRenderers();
+      stage3d?.setExactLookAt?.(eye, target, fovDeg);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setCharacter360Frame: (charIdx, tsIdx, eyeM, targetM, fovDeg = 45.0, singleOnly = false) => {
+      ensureStageRenderers();
+      stage3d?.setCharacter360Frame?.(charIdx, tsIdx, eyeM, targetM, fovDeg, singleOnly);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    setStage360Frame: (tsIdx, eyeM, targetM, fovDeg = 45.0) => {
+      ensureStageRenderers();
+      stage3d?.setStage360Frame?.(tsIdx, eyeM, targetM, fovDeg);
+      if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
+    },
+    waitForSculptMeshes: () => {
+      ensureStageRenderers();
+      return stage3d?.waitForSculptMeshes?.() ?? Promise.resolve(false);
+    },
+    getChoreoTrackMeta: () => stage3d?.getChoreoTrackMeta?.() ?? null,
+    getCharacterSpecs: () => stage3d?.getCharacterSpecs?.() ?? null,
     setFocusDancer: (idxOrNull) => {
       ensureStageRenderers();
       stage3d?.setFocusDancer?.(idxOrNull);
@@ -576,7 +628,7 @@ export function initStageMode() {
       if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
     },
     setPaletteMode: (mode) => {
-      paletteMode = mode === 'blockies' ? 'blockies' : 'sketchfab';
+      paletteMode = mode === 'blockies' ? 'blockies' : 'pop-cypher';
       if (state.visionMode === 'stage') renderHaringDancerFrame(haringPhase);
     },
     getStageTelemetry: () => stage3d?.getTelemetry?.() ?? preview3d?.getTelemetry?.() ?? null,
@@ -601,6 +653,22 @@ export function initStageMode() {
       transitionShowClock(stageCueManual ? 'LIVE_HOLD' : 'LIVE_RUN');
       syncInterlockHud();
       if (state.visionMode === 'stage') startHaringAnim();
+    },
+    setReadabilityDeficitBanner: ({ deficit = false, reason = '', alpha = 1.0, freezeHoldMs = 0 } = {}) => {
+      const banner = $('ui22-readability-banner');
+      const pill = $('ui22-freeze-pill');
+      const clampedAlpha = deficit ? Math.min(0.25, Math.max(0, Number(alpha) || 0)) : Math.max(0, Math.min(1, Number(alpha) || 1));
+      if (banner) {
+        banner.hidden = !deficit;
+        banner.textContent = deficit
+          ? `광학 가독 결손 (${reason || 'reposition'}) · α=${clampedAlpha.toFixed(2)} <= 0.25 · SyncFreeze 350ms`
+          : '';
+      }
+      if (pill) {
+        const froze = freezeHoldMs >= 350;
+        pill.hidden = !(deficit || froze);
+        pill.textContent = froze ? `SyncFreeze ${freezeHoldMs}ms · α=${clampedAlpha.toFixed(2)}` : `α=${clampedAlpha.toFixed(2)} <= 0.25`;
+      }
     },
   };
 

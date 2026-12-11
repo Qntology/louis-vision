@@ -37,6 +37,8 @@ lv-doc     = { path = "../../crates/lv-doc", default-features = false }
 lv-domain  = { path = "../../crates/lv-domain" }
 lv-planar  = { path = "../../crates/lv-planar", default-features = false, features = ["domain", "screen"] }
 lv-avatar  = { path = "../../crates/lv-avatar" }
+lv-solidcraft = { path = "../../crates/lv-solidcraft" }
+lv-physics    = { path = "../../crates/lv-physics" }
 
 # Tier 0 (Qntology/premium-discount) pinned to PD_LIB_PIN_REV
 premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756" }
@@ -88,6 +90,8 @@ lv-core    = { workspace = true }
 lv-spatial = { workspace = true }
 lv-router  = { workspace = true }
 lv-avatar  = { workspace = true }
+lv-solidcraft = { workspace = true }
+lv-physics    = { workspace = true }
 lv-planar  = { workspace = true, optional = true }
 
 # Tier 0 universal evaluation & hash-chained audit ledger
@@ -157,6 +161,10 @@ opt-level = 1
 opt-level = 0
 [profile.dev.package.lv-core]
 opt-level = 0
+[profile.dev.package.lv-solidcraft]
+opt-level = 2
+[profile.dev.package.lv-physics]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

@@ -5498,6 +5498,7 @@ dependencies = [
  "gltf",
  "image",
  "lv-sds",
+ "lv-solidcraft",
  "premium-discount-sds",
  "serde",
  "serde_json",
@@ -5585,6 +5586,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lv-physics"
+version = "0.1.0"
+dependencies = [
+ "lv-solidcraft",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "lv-planar"
 version = "0.1.0"
 dependencies = [
@@ -5653,6 +5665,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
+name = "lv-solidcraft"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -8037,6 +8061,7 @@ dependencies = [
 name = "sandbox-core"
 version = "0.1.0"
 dependencies = [
+ "lv-solidcraft",
  "lv-spatial",
  "premium-discount-eval",
  "serde",
@@ -8081,8 +8106,10 @@ dependencies = [
  "lv-doc",
  "lv-domain",
  "lv-kernels",
+ "lv-physics",
  "lv-planar",
  "lv-sds",
+ "lv-solidcraft",
  "lv-spatial",
  "premium-discount-cpu-kernels",
  "premium-discount-distill",
@@ -8100,6 +8127,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokenizers",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -10003,9 +10031,11 @@ dependencies = [
  "lv-doc",
  "lv-domain",
  "lv-kernels",
+ "lv-physics",
  "lv-planar",
  "lv-router",
  "lv-sds",
+ "lv-solidcraft",
  "lv-spatial",
  "premium-discount-eval",
  "premium-discount-sds",

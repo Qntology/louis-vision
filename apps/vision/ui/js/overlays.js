@@ -4,9 +4,30 @@ import { bus } from './state.js';
 import { $ } from './util.js';
 
 // ESC 는 맨 위 판부터 하나씩 닫고, 닫을 판이 없으면 유닛 선택을 푼다('escape' 이벤트, unit-select.js).
-const STACK = ['cctv-zoom', 'analysis-modal', 'show-io-popover', 'stage-calib-popover', 'world-popover', 'spatial-deck', 'nn-dropup', 'preset-dropup', 'quest-dropup'];
+// NOTE: #stage-interlock-hud 는 상시 고정 안전 인터록이므로 의도적으로 STACK 에서 제외(ESC 면역).
+const STACK = [
+  'cctv-zoom',
+  'sc-char-phys-drawer',
+  'analysis-modal',
+  'show-io-popover',
+  'stage-calib-popover',
+  'world-popover',
+  'spatial-deck',
+  'nn-dropup',
+  'preset-dropup',
+  'quest-dropup',
+];
 const DROPUPS = ['nn-dropup', 'preset-dropup', 'quest-dropup'];
-const OPENER = { 'world-popover': 'world-pill', 'stage-calib-popover': 'btn-stage-calib', 'show-io-popover': 'btn-show-io', 'spatial-deck': 'deck-toggle-btn', 'quest-dropup': 'quest-bar', 'preset-dropup': 'preset-toggle', 'nn-dropup': 'nn-open-btn' };
+const OPENER = {
+  'sc-char-phys-drawer': 'sc-open-drawer-btn',
+  'world-popover': 'world-pill',
+  'stage-calib-popover': 'btn-stage-calib',
+  'show-io-popover': 'btn-show-io',
+  'spatial-deck': 'deck-toggle-btn',
+  'quest-dropup': 'quest-bar',
+  'preset-dropup': 'preset-toggle',
+  'nn-dropup': 'nn-open-btn',
+};
 
 export const isOpen = (id) => !!$(id) && !$(id).hidden;
 

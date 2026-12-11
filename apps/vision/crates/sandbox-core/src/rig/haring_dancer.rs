@@ -1,18 +1,37 @@
-//! Keith Haring "Untitled (Dancing)" 3D rig, Sketchfab 5-dancer cypher palette, view-orthogonal
+//! Keith Haring "Untitled (Dancing)" 3D rig, pop-art 5-dancer cypher palette, view-orthogonal
 //! air-gapped floating motion ticks, and true 3D tubular Z-buffered flat-cel rasterizer
 //! (`>= 99.5%` interior color purity, `0 px` `#000000` gap, `>= 4` floating ticks at ALL angles).
 
 use serde::{Deserialize, Serialize};
 
-use super::haring_dancer_sc::HaringParametricSpec;
+use super::haring_dancer_sc::{
+    HaringParametricSpec, HARING_CALIBRATED_ANCHOR_5_XZ, HARING_CALIBRATED_JFA_BIAS_5_PX,
+    HARING_CALIBRATED_OUTLINE_5_M, HARING_CALIBRATED_INK_THRESH_5,
+};
 use super::haring_mesh::{
     build_haring_tubular_mesh, build_inverted_hull_scaled, HaringBone, HaringLod,
     HaringMeshAsset, HaringSkeletonPose,
 };
 
-/// Verified Sketchfab reference 5-dancer palette (`Crimson Red`, `Hot Pink`, `Mint Green`,
+/// Calibrated WebGL2 5-dancer cypher sRGB palette synchronized with `haring-choreo-tracks.js`.
+pub const HARING_CALIBRATED_5_PALETTE: [[u8; 3]; 5] = [
+    [234, 43, 26],   // Crimson Red
+    [253, 62, 103],  // Hot Pink
+    [155, 249, 131], // Mint Green
+    [42, 184, 249],  // Sky Blue
+    [250, 143, 27],  // Vibrant Orange
+];
+
+/// Calibrated pop-art lime-green stage floor sRGB matching `HARING_CALIBRATED_STAGE.floorGreenRgb`.
+pub const HARING_CALIBRATED_FLOOR_GREEN_RGB: [u8; 3] = [151, 215, 34];
+/// Calibrated pop-art yellow cyclorama backdrop sRGB matching `HARING_CALIBRATED_STAGE.skyCenterRgb`.
+pub const HARING_CALIBRATED_BACKDROP_YELLOW_RGB: [u8; 3] = [248, 248, 11];
+/// Calibrated world-space baseline outline margin (metres) matching `HARING_CALIBRATED_STAGE.outlineWorldM`.
+pub const HARING_CALIBRATED_OUTLINE_WORLD_M: f32 = 0.0194;
+
+/// Pop-art 5-dancer cypher palette (`Crimson Red`, `Hot Pink`, `Mint Green`,
 /// `Sky Blue`, `Vibrant Orange`). Yellow `#DFE206` is reserved for the cyclorama backdrop.
-pub const HARING_SKETCHFAB_5_PALETTE: [[u8; 3]; 5] = [
+pub const HARING_POP_CYPHER_5_PALETTE: [[u8; 3]; 5] = [
     [228, 35, 34],  // #E42322 Crimson Red
     [247, 42, 120], // #F72A78 Hot Pink
     [150, 250, 142],// #96FA8E Mint Green
@@ -30,20 +49,20 @@ pub struct HaringCrewSlot {
     pub slot_index: usize,
     pub actor_id: String,
     pub routine_name: String,
-    pub sketchfab_rgb: [u8; 3],
+    pub pop_cypher_rgb: [u8; 3],
     pub origin_xz: [f32; 2],
     pub facing_yaw_rad: f32,
     pub phase_offset_rad: f32,
 }
 
-/// Returns the 5-dancer loose circular cypher layout verified against the Sketchfab 3D reference.
-pub fn sketchfab_cypher_5_slots() -> [HaringCrewSlot; 5] {
+/// Returns the 5-dancer loose circular cypher layout for the pop-art 3D stage ensemble.
+pub fn pop_cypher_5_slots() -> [HaringCrewSlot; 5] {
     [
         HaringCrewSlot {
             slot_index: 0,
             actor_id: "HARING-RED-01".into(),
             routine_name: "crimson_funk_twist".into(),
-            sketchfab_rgb: HARING_SKETCHFAB_5_PALETTE[0],
+            pop_cypher_rgb: HARING_POP_CYPHER_5_PALETTE[0],
             origin_xz: [-1.55, 0.25],
             facing_yaw_rad: 0.42,
             phase_offset_rad: 0.0,
@@ -52,7 +71,7 @@ pub fn sketchfab_cypher_5_slots() -> [HaringCrewSlot; 5] {
             slot_index: 1,
             actor_id: "HARING-PINK-02".into(),
             routine_name: "pink_hiphop_bounce".into(),
-            sketchfab_rgb: HARING_SKETCHFAB_5_PALETTE[1],
+            pop_cypher_rgb: HARING_POP_CYPHER_5_PALETTE[1],
             origin_xz: [-0.76, 1.15],
             facing_yaw_rad: 0.16,
             phase_offset_rad: std::f32::consts::TAU * 0.2,
@@ -61,7 +80,7 @@ pub fn sketchfab_cypher_5_slots() -> [HaringCrewSlot; 5] {
             slot_index: 2,
             actor_id: "HARING-MINT-03".into(),
             routine_name: "mint_breakdance_floor".into(),
-            sketchfab_rgb: HARING_SKETCHFAB_5_PALETTE[2],
+            pop_cypher_rgb: HARING_POP_CYPHER_5_PALETTE[2],
             origin_xz: [0.06, -0.58],
             facing_yaw_rad: 0.05,
             phase_offset_rad: std::f32::consts::TAU * 0.4,
@@ -70,7 +89,7 @@ pub fn sketchfab_cypher_5_slots() -> [HaringCrewSlot; 5] {
             slot_index: 3,
             actor_id: "HARING-BLUE-04".into(),
             routine_name: "blue_poplock_groove".into(),
-            sketchfab_rgb: HARING_SKETCHFAB_5_PALETTE[3],
+            pop_cypher_rgb: HARING_POP_CYPHER_5_PALETTE[3],
             origin_xz: [0.64, 1.32],
             facing_yaw_rad: -2.85,
             phase_offset_rad: std::f32::consts::TAU * 0.6,
@@ -79,12 +98,58 @@ pub fn sketchfab_cypher_5_slots() -> [HaringCrewSlot; 5] {
             slot_index: 4,
             actor_id: "HARING-ORANGE-05".into(),
             routine_name: "orange_sweeping_lunge".into(),
-            sketchfab_rgb: HARING_SKETCHFAB_5_PALETTE[4],
+            pop_cypher_rgb: HARING_POP_CYPHER_5_PALETTE[4],
             origin_xz: [1.62, -0.15],
             facing_yaw_rad: -0.52,
             phase_offset_rad: std::f32::consts::TAU * 0.8,
         },
     ]
+}
+
+/// Returns the calibrated 5-dancer circular cypher layout with synced anchors and sRGB colors.
+pub fn calibrated_pop_cypher_5_slots() -> [HaringCrewSlot; 5] {
+    let base = pop_cypher_5_slots();
+    [
+        HaringCrewSlot {
+            pop_cypher_rgb: HARING_CALIBRATED_5_PALETTE[0],
+            origin_xz: HARING_CALIBRATED_ANCHOR_5_XZ[0],
+            ..base[0].clone()
+        },
+        HaringCrewSlot {
+            pop_cypher_rgb: HARING_CALIBRATED_5_PALETTE[1],
+            origin_xz: HARING_CALIBRATED_ANCHOR_5_XZ[1],
+            ..base[1].clone()
+        },
+        HaringCrewSlot {
+            pop_cypher_rgb: HARING_CALIBRATED_5_PALETTE[2],
+            origin_xz: HARING_CALIBRATED_ANCHOR_5_XZ[2],
+            facing_yaw_rad: 0.55,
+            ..base[2].clone()
+        },
+        HaringCrewSlot {
+            pop_cypher_rgb: HARING_CALIBRATED_5_PALETTE[3],
+            origin_xz: HARING_CALIBRATED_ANCHOR_5_XZ[3],
+            facing_yaw_rad: -2.65,
+            ..base[3].clone()
+        },
+        HaringCrewSlot {
+            pop_cypher_rgb: HARING_CALIBRATED_5_PALETTE[4],
+            origin_xz: HARING_CALIBRATED_ANCHOR_5_XZ[4],
+            facing_yaw_rad: -0.45,
+            ..base[4].clone()
+        },
+    ]
+}
+
+/// Returns calibrated `(ow_m, jfa_bias_px, ink_thresh)` for dancer `slot_index % 5`.
+#[inline]
+pub fn calibrated_slot_outline_profile(slot_index: usize) -> (f32, f32, f32) {
+    let i = slot_index % 5;
+    (
+        HARING_CALIBRATED_OUTLINE_5_M[i],
+        HARING_CALIBRATED_JFA_BIAS_5_PX[i],
+        HARING_CALIBRATED_INK_THRESH_5[i],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -414,7 +479,7 @@ pub struct HaringDancerRig {
 }
 
 /// Default dynamic dancing pose used for 360° Rule 6 audits and static preview snapshots:
-/// open asymmetric Sketchfab arm/leg silhouette so all 4/12 views are clear without limb occlusion.
+/// open asymmetric arm/leg silhouette so all 4/12 views are clear without limb occlusion.
 pub fn default_audit_dancing_pose() -> HaringSkeletonPose {
     HaringSkeletonPose {
         root_pos_m: [0.0, 0.0, 0.0],
@@ -909,10 +974,18 @@ mod tests {
         let img90 = render_haring_orthographic_rgb(&rig, 256, 256, 90, [242, 244, 247]);
         assert_eq!(img90.len(), 256 * 256 * 3);
 
-        let slots = sketchfab_cypher_5_slots();
+        let slots = pop_cypher_5_slots();
         assert_eq!(slots.len(), 5);
-        assert_eq!(slots[0].sketchfab_rgb, [228, 35, 34]);
-        assert_eq!(slots[3].sketchfab_rgb, [21, 167, 255]);
+        assert_eq!(slots[0].pop_cypher_rgb, [228, 35, 34]);
+        assert_eq!(slots[3].pop_cypher_rgb, [21, 167, 255]);
+
+        let cal_slots = calibrated_pop_cypher_5_slots();
+        assert_eq!(cal_slots[0].pop_cypher_rgb, [234, 43, 26]);
+        assert_eq!(cal_slots[4].origin_xz, [2.0019, 0.0284]);
+        let (ow4, bias4, ink4) = calibrated_slot_outline_profile(4);
+        assert!((ow4 - 0.0236).abs() < 1e-6);
+        assert!((bias4 - 1.15).abs() < 1e-4);
+        assert!((ink4 - 0.48).abs() < 1e-4);
     }
 
     #[test]

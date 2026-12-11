@@ -46,6 +46,12 @@ pub const BAY_SLOTS: usize = 6;
 /// How far in front of the bay the row of slots lies (m).
 pub const BAY_ROW_AHEAD_M: f32 = 0.6;
 
+/// Number of `BAY_SLOT_M` bay slots required to accommodate a robot of body half-width `r_ego_m` + clearance.
+pub fn required_bay_slots(r_ego_m: f32, bay_slot_width_m: f32) -> usize {
+    let need_w = 2.0 * r_ego_m.max(0.0) + 0.12;
+    (need_w / bay_slot_width_m.max(0.1)).ceil().max(1.0) as usize
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Form {
@@ -1267,5 +1273,7 @@ mod tests {
         assert!(lifted > 0 && stalled > 0, "both outcomes are covered: {lifted} lifted, {stalled} stalled");
         let d = DropItem::whole(9200, ItemKind::Coal, base.agent.x, base.agent.z);
         assert!(base.crew_lift_off(99, &d).is_none(), "an unknown worker feels nothing");
+        assert_eq!(required_bay_slots(0.20, BAY_SLOT_M), 1);
+        assert_eq!(required_bay_slots(0.54, BAY_SLOT_M), 3);
     }
 }

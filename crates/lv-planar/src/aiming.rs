@@ -339,6 +339,43 @@ impl AimingTracker {
             admission,
         }
     }
+
+    /// Evaluates `step` with real-optics motion blur (`< 28 px`, `<= 5.45 mrad`) and stereo coverage
+    /// (`>= 0.85`) guards while keeping default `step(...)` backwards-compatible.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_blur_guard(
+        &mut self,
+        frame_seq: u64,
+        ts_ms: u64,
+        patch: &PlanarPatch3D,
+        intr: &Intrinsics,
+        pose: &Pose,
+        gate_cfg: &ReadabilityGateCfg,
+        cues: AimingCues,
+        sharpness: f32,
+        blur_px: f32,
+        stereo_valid_ratio: f32,
+    ) -> AimingStep {
+        let f_rgb_px = intr.focal_px() as f32;
+        if !crate::gate::planar_blur_and_stereo_ok(blur_px, f_rgb_px, stereo_valid_ratio) {
+            self.phase = Phase::Guiding;
+            return AimingStep {
+                verdict: ReadabilityVerdict::NeedReposition(ApproachForRead {
+                    target_eye_w: [pose.x as f64, pose.eye_m as f64, pose.z as f64],
+                    delta_move_w: [0.0, 0.0, 0.0],
+                    target_yaw_rad: pose.yaw,
+                    target_pitch_deg: intr.pitch_deg,
+                    required_px_per_mm: crate::gate::required_density_px_per_mm(patch, gate_cfg),
+                    observed_px_per_mm: patch.effective_px_per_mm_u.min(patch.effective_px_per_mm_v),
+                    reason: ReadabilityBlockReason::LowEffectiveDpi,
+                }),
+                events: SmallVec::new(),
+                admission: None,
+            };
+        }
+        self.step(frame_seq, ts_ms, patch, intr, pose, gate_cfg, cues, sharpness)
+    }
 }
 
 #[cfg(test)]
@@ -666,5 +703,47 @@ mod tests {
         assert!(s2.admission.is_some());
         let s3 = run(&mut tr, 3, 2_000, &far, AimingCues::default(), 1.0);
         assert_eq!(kinds(&s3.events), vec!["tempo"], "the pad was spent on the read");
+    }
+
+    #[test]
+    fn blur_guard_blocks_high_blur_and_admits_clean_hold() {
+        let near = patch(0.72, 6.0, 0.0, 0.1);
+        let mut tr = AimingTracker::new(AimingCfg::default());
+        let (intr, pose, gate) = rig();
+
+        let bad = tr.step_with_blur_guard(
+            1,
+            0,
+            &near,
+            &intr,
+            &pose,
+            &gate,
+            AimingCues::default(),
+            1.0,
+            30.0,
+            0.95,
+        );
+        assert!(bad.admission.is_none());
+        assert!(matches!(bad.verdict, ReadabilityVerdict::NeedReposition(_)));
+
+        let mut admitted = false;
+        for (seq, ts) in [(2u64, 100u64), (3, 250), (4, 460)] {
+            let st = tr.step_with_blur_guard(
+                seq,
+                ts,
+                &near,
+                &intr,
+                &pose,
+                &gate,
+                AimingCues::default(),
+                1.0,
+                1.2,
+                0.92,
+            );
+            if st.admission.is_some() {
+                admitted = true;
+            }
+        }
+        assert!(admitted, "clean blur and stereo coverage must admit after hold");
     }
 }

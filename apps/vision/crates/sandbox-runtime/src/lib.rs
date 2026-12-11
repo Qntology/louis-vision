@@ -26,6 +26,7 @@ pub mod perception;
 pub mod planar_read;
 pub mod precision;
 pub mod progress;
+pub mod realspec_nn;
 pub mod record;
 pub mod rigs;
 pub mod runtime;
@@ -33,6 +34,7 @@ pub mod sdsview;
 pub mod stereo;
 pub mod testrun;
 pub mod tshub;
+pub mod verdict_ledger;
 pub mod views;
 pub mod vision;
 pub mod vision_eval_v2;
@@ -40,6 +42,10 @@ pub mod vocab;
 pub mod xr_video_gen;
 
 pub use config::{CameraCfg, GateCfg, NoiseCfg, RuntimeConfig};
+pub use driver::{
+    record_truth_read_on_control_path, reset_truth_reads_on_control_path,
+    truth_reads_on_control_path,
+};
 pub use embedding::{BankedPhrases, EmbeddingCfg, EmbeddingPerception, SiglipPhrases};
 pub use perception::{Candidate, EntKind, EntityTable, OraclePerception, Recognizer, ScanInput, ScanOutput};
 pub use precision::{GateCounters, GateResult, Judged, Landmark, LmState, PrecisionGates};

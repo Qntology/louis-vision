@@ -9,7 +9,7 @@ use anyhow::{ensure, Result};
 use lv_sds::blockies_haring::derive_blockies_haring_spec;
 use sandbox_core::rig::haring_dancer::{
     build_haring_dancer_rig, render_haring_orthographic_rgb, HaringDancerRig,
-    HARING_SKETCHFAB_5_PALETTE,
+    HARING_POP_CYPHER_5_PALETTE,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,14 +73,14 @@ pub fn build_rig_from_jelly_actor(spec: &JellyActorSpec, beat_env: f32) -> Harin
     build_haring_dancer_rig(&spec.actor_id, &spec.wallet_0x, body_rgb, beat_env)
 }
 
-/// Builds a `HaringDancerRig` using one of the 5 Sketchfab reference colors (`Crimson`, `Pink`,
+/// Builds a `HaringDancerRig` using one of the 5 pop-art cypher colors (`Crimson`, `Pink`,
 /// `Mint`, `Blue`, `Orange`) while preserving deterministic wallet provenance.
-pub fn build_sketchfab_slot_rig(
+pub fn build_pop_cypher_slot_rig(
     spec: &JellyActorSpec,
     slot_idx: usize,
     beat_env: f32,
 ) -> HaringDancerRig {
-    let body_rgb = HARING_SKETCHFAB_5_PALETTE[slot_idx % HARING_SKETCHFAB_5_PALETTE.len()];
+    let body_rgb = HARING_POP_CYPHER_5_PALETTE[slot_idx % HARING_POP_CYPHER_5_PALETTE.len()];
     build_haring_dancer_rig(&spec.actor_id, &spec.wallet_0x, body_rgb, beat_env)
 }
 

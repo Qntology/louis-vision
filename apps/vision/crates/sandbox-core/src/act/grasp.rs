@@ -212,7 +212,7 @@ pub const FINGER_MU_STREAM: u64 = 0xF16E_C0A7_5EED_0001;
 
 pub fn pad_surface(ground: Surface) -> PadSurface {
     match ground {
-        Surface::WetSand | Surface::Water => PadSurface::Wet,
+        Surface::WetSand | Surface::Water | Surface::WetEpoxy | Surface::IceOil => PadSurface::Wet,
         _ => PadSurface::Dry,
     }
 }

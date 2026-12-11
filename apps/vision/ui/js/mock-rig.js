@@ -13,7 +13,7 @@ const BUILT_IN = [
 ].map(([id, name_ko, note_ko, base]) => ({ id, name_ko, note_ko, base, build: 'standard', builtin: true }));
 
 const saved = [];
-let plan = { head: 'mid', chest: 'mid', belly: 'mid', arm: 'mid', leg: 'mid', battery_low: false, lift: false, build: 'standard' };
+let plan = { head: 'mid', chest: 'mid', belly: 'mid', arm: 'mid', leg: 'mid', battery_low: false, low_soc_derate: false, lift: false, build: 'standard' };
 let edits = 0;
 const pendingBase = new Map(); // 유닛 → rig_prompt 가 고른 베이스 (rig_commit 때 적용)
 
@@ -115,12 +115,14 @@ export function rigCommit({ unit, name, urdf }) {
   log('mcp', 'info', `${name}: 검증 통과 · 유닛 #${unit} 제자리 교체 (모의)`, { unit, preset: id });
   return {
     mock: true, native_runtime: false,
-    ok: true, unit, preset_id: id, name_ko: name, summary_ko: `${name} 저장 · 제자리 교체 완료 (모의)`,
+    ok: true, unit, preset_id: id, name_ko: name,
+    summary_ko: `${name} 저장 · 인프로세스 SolidCraft (0-iframe · DualMassProps) 교체 완료 (모의)`,
     checks: checksFor(preset.base), warnings: [], mass_kg: 64.2, com_m: 0.84, eye_m: 1.54, sds_key: `scraft:${id}:0000beef`,
+    inproc_0_iframe: !urdf, vram_mb: 0.0, twin_seed: 20260501, pd_smoothstep_s: 0.5,
   };
 }
 
-export function unitApply({ unit, preset, base, cameras }) {
+export function unitApply({ unit, preset, base, cameras, hand, plan: bodyPlan }) {
   const slot = unitSlot(unit);
   const said = [];
   if (preset) {
@@ -133,13 +135,25 @@ export function unitApply({ unit, preset, base, cameras }) {
     slot.setBase(base);
     said.push(`발 ${base}`);
   }
+  if (hand != null) {
+    said.push(`손 ${hand}지`);
+  }
+  if (bodyPlan) {
+    rememberPlan(bodyPlan);
+    said.push(`등급 ${bodyPlan.arm ?? 'mid'}`);
+  }
   if (cameras) {
     slot.setCameras(cameras === 2 ? 2 : 1);
     said.push(`카메라 ${cameras}대`);
   }
-  log('crew', 'info', `유닛 #${unit}: ${said.join(' · ')} 적용 (모의)`, { unit });
+  log('crew', 'info', `유닛 #${unit}: ${said.join(' · ')} 원자적 적용 (0.5s Smoothstep · 모의)`, { unit });
   const row = unitRows().find((u) => u.id === unit);
-  return { mock: true, native_runtime: false, ok: true, unit, summary_ko: `${said.join(' · ')} 적용 (모의, 월드 유지)`, checks: checksFor(row.base), warnings: [] };
+  return {
+    mock: true, native_runtime: false, ok: true, unit,
+    summary_ko: `${said.join(' · ')} 원자적 적용 (월드 유지 · 모의)`,
+    checks: checksFor(row.base), warnings: [],
+    atomic_hotswap: true, pd_smoothstep_s: 0.5,
+  };
 }
 
 // ── 부품 등급 ───────────────────────────────────────────────────
@@ -156,8 +170,10 @@ export function bodyPresets() {
 export function bodyPlanEval({ body, base }) {
   const p = body ?? plan;
   const parts = [p.head, p.chest, p.belly, p.arm, p.leg];
+  const lowSoc = p.low_soc_derate ?? false;
   const mass = 38 + parts.reduce((n, t) => n + (TIER_KG[t] ?? 5.5), 0);
-  const limits = (kg) => ({ max_speed_mps: base === 'human_foot' ? 1.2 - kg * 0.01 : 1.5 - kg * 0.01, max_slope_deg: 18, max_step_m: 0.12, capacity_kg: p.arm === 'pro' ? 26 : 20, reasons: kg ? [] : ['모의 값입니다'] });
+  const derateFactor = lowSoc ? 0.85 : 1.0;
+  const limits = (kg) => ({ max_speed_mps: (base === 'human_foot' ? 1.2 - kg * 0.01 : 1.5 - kg * 0.01) * derateFactor, max_slope_deg: 18 * derateFactor, max_step_m: 0.12, capacity_kg: (p.arm === 'pro' ? 26 : 20) * derateFactor, reasons: kg ? [] : ['모의 값입니다'] });
   return {
     mock: true, native_runtime: false,
     id: [...new Set(parts)].join('+'), mass_kg: mass, com_height_m: p.battery_low ? 0.82 : 0.84, battery_wh: 720, cost_usd: 18000 + mass * 120,

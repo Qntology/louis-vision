@@ -23,11 +23,12 @@ use crate::jelly_stage::{JellyStageWorld, NedoStageSolver, NedoStepReport};
 use crate::sandbox_stereo::{SandboxFrameOut, StereoSandboxLive};
 use crate::show_io::openxr_bridge::{XrSandboxAnchorFrame, XrSandboxAnchorPose};
 use lv_spatial::frame::{DepthMap, Rgb};
-use sandbox_core::rig::haring_dancer::HARING_SKETCHFAB_5_PALETTE;
+use sandbox_core::rig::haring_dancer::HARING_POP_CYPHER_5_PALETTE;
 use sandbox_core::rig::haring_dancer_sc::HaringParametricSpec;
 use sandbox_core::rig::haring_mesh::{build_haring_tubular_mesh, eval_skeleton_bone_frames, HaringLod};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use zeroize::Zeroize;
 
 pub const TARGET_FPS: u32 = 60;
 pub const FRAME_BUDGET_US: u64 = 16_666;
@@ -111,10 +112,141 @@ impl BroadcastPrivacyEpoch {
     }
 
     pub fn trigger_zeroize(&self, frame_rgba: &mut [u8]) -> u64 {
-        for b in frame_rgba.iter_mut() {
-            *b = 0;
-        }
+        frame_rgba.zeroize();
         self.epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Synchronously zeroes RGBA, proxy, depth, normal, matte, and eval cache buffers via `zeroize::Zeroize`.
+    pub fn trigger_zeroize_all(
+        &self,
+        frame_rgba: &mut [u8],
+        proxy_rgba: &mut [u8],
+        depth_buf: &mut [f32],
+        normal_buf: &mut [f32],
+        mask_buf: &mut [u8],
+        eval_cache: &mut [u8],
+    ) -> u64 {
+        frame_rgba.zeroize();
+        proxy_rgba.zeroize();
+        depth_buf.zeroize();
+        normal_buf.zeroize();
+        mask_buf.zeroize();
+        eval_cache.zeroize();
+        self.epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+}
+
+/// Odometry-driven SE(3) slot pose propagated purely from encoders/IMU (zero pixels read) during `PrivacyEpoch`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LockedSlotSe3 {
+    pub pos_xyz: [f32; 3],
+    pub yaw_rad: f32,
+    pub base_search_radius_m: f32,
+    pub search_radius_m: f32,
+    pub privacy_elapsed_ms: u64,
+    pub clean_recovery_ticks: u32,
+    pub pixel_reads_during_lock: u64,
+}
+
+impl LockedSlotSe3 {
+    pub fn new(pos_xyz: [f32; 3], yaw_rad: f32, base_search_radius_m: f32) -> Self {
+        Self {
+            pos_xyz,
+            yaw_rad,
+            base_search_radius_m: base_search_radius_m.max(0.05),
+            search_radius_m: base_search_radius_m.max(0.05),
+            privacy_elapsed_ms: 0,
+            clean_recovery_ticks: 0,
+            pixel_reads_during_lock: 0,
+        }
+    }
+}
+
+/// Propagates `LockedSlotSe3` via SE(3) odometry deltas with 0 pixel reads during privacy lockdown,
+/// widening re-acquisition search radius after `>= 3,000 ms` elapsed and `>= 3` clean ticks.
+pub fn propagate_locked_slot_se3(
+    slot: &mut LockedSlotSe3,
+    odom_delta_xyz: [f32; 3],
+    yaw_delta_rad: f32,
+    dt_ms: u64,
+    privacy_active: bool,
+    optical_clean: bool,
+) {
+    slot.pos_xyz[0] += odom_delta_xyz[0];
+    slot.pos_xyz[1] += odom_delta_xyz[1];
+    slot.pos_xyz[2] += odom_delta_xyz[2];
+    slot.yaw_rad += yaw_delta_rad;
+    if privacy_active {
+        slot.privacy_elapsed_ms = slot.privacy_elapsed_ms.saturating_add(dt_ms);
+        slot.clean_recovery_ticks = 0;
+        slot.search_radius_m = (slot.base_search_radius_m + 0.00015 * slot.privacy_elapsed_ms as f32).min(2.5);
+    } else if optical_clean {
+        slot.clean_recovery_ticks = slot.clean_recovery_ticks.saturating_add(1);
+        if slot.privacy_elapsed_ms >= 3_000 && slot.clean_recovery_ticks >= 3 {
+            slot.search_radius_m = slot.search_radius_m.max(slot.base_search_radius_m * 2.0);
+        }
+    }
+}
+
+/// 60 Hz Zero-Base64 compact binary stage frame packet (`32-byte` fixed header + `<= 11.97 KiB`
+/// quantized live preview RGBA + depth + 5-dancer pose telemetry payload).
+pub const BINARY_STAGE_PACKET_MAX_BYTES: usize = 12_257; // 11.97 KiB
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinaryStageFramePacket {
+    pub frame_index: u64,
+    pub privacy_epoch: u64,
+    pub preview_w: u16,
+    pub preview_h: u16,
+    pub blackout_active: bool,
+    pub payload_bytes: Vec<u8>,
+}
+
+impl BinaryStageFramePacket {
+    pub fn encode(
+        frame_index: u64,
+        privacy_epoch: u64,
+        preview_w: u16,
+        preview_h: u16,
+        blackout_active: bool,
+        compact_rgba: &[u8],
+        poses_5x3: &[[f32; 3]; 5],
+    ) -> Self {
+        let max_payload = BINARY_STAGE_PACKET_MAX_BYTES.saturating_sub(32);
+        let mut payload = Vec::with_capacity(max_payload.min(60 + compact_rgba.len()));
+        for p in poses_5x3 {
+            for c in p {
+                payload.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let remain = max_payload.saturating_sub(payload.len());
+        if blackout_active {
+            payload.resize(payload.len() + remain.min(256), 0u8);
+        } else {
+            payload.extend_from_slice(&compact_rgba[..compact_rgba.len().min(remain)]);
+        }
+        Self {
+            frame_index,
+            privacy_epoch,
+            preview_w,
+            preview_h,
+            blackout_active,
+            payload_bytes: payload,
+        }
+    }
+
+    pub fn to_wire_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + self.payload_bytes.len());
+        out.extend_from_slice(b"LV21");
+        out.extend_from_slice(&self.frame_index.to_le_bytes());
+        out.extend_from_slice(&self.privacy_epoch.to_le_bytes());
+        out.extend_from_slice(&self.preview_w.to_le_bytes());
+        out.extend_from_slice(&self.preview_h.to_le_bytes());
+        out.push(u8::from(self.blackout_active));
+        out.extend_from_slice(&[0u8; 3]);
+        out.extend_from_slice(&(self.payload_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.payload_bytes);
+        out
     }
 }
 
@@ -343,7 +475,7 @@ impl SandboxLiveEngine {
         let body_palette_rgb = if blackout_active {
             [[34, 40, 52]; 5] // #222834 P0 Blackout uniform palette
         } else {
-            HARING_SKETCHFAB_5_PALETTE
+            HARING_POP_CYPHER_5_PALETTE
         };
         let blackout_transition_us = if blackout_active {
             t_bo0.elapsed().as_micros().max(1) as u64
@@ -471,5 +603,19 @@ mod tests {
         assert!(fused.within_20mm, "residual {} >= 0.02 m", fused.residual_m);
         assert!(measure_frame_budget(Duration::from_micros(8_500)).within_60fps_budget);
         assert!(!measure_frame_budget(Duration::from_micros(20_000)).within_60fps_budget);
+    }
+
+    #[test]
+    fn privacy_epoch_propagates_locked_slot_se3_with_zero_pixel_reads() {
+        let mut slot = LockedSlotSe3::new([1.0, 0.5, 2.0], 0.0, 0.25);
+        for _ in 0..30 {
+            propagate_locked_slot_se3(&mut slot, [0.05, 0.0, 0.02], 0.01, 100, true, false);
+        }
+        assert_eq!(slot.pixel_reads_during_lock, 0);
+        assert_eq!(slot.privacy_elapsed_ms, 3_000);
+        for _ in 0..3 {
+            propagate_locked_slot_se3(&mut slot, [0.0, 0.0, 0.0], 0.0, 50, false, true);
+        }
+        assert!(slot.search_radius_m >= 0.50);
     }
 }

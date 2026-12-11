@@ -344,3 +344,46 @@ pub fn contact_range(
     let sigma = (r1 - range_m).abs().max(0.02 * range_m);
     Some((range_m, sigma))
 }
+
+pub const IMU_PITCH_RATE_FREEZE_DEG_S: f32 = 10.0;
+pub const RANSAC_TWO_PLANE_SLOPE_DEG: f32 = 6.0;
+
+/// Freezes monocular scale updates during rapid body pitching (`>= 10 deg/s`) to avoid horizon distortion.
+pub fn imu_pitch_rate_freezes_scale(pitch_rate_deg_s: f32) -> bool {
+    !pitch_rate_deg_s.is_finite() || pitch_rate_deg_s.abs() >= IMU_PITCH_RATE_FREEZE_DEG_S
+}
+
+/// Flags two dominant planes separated by `>= 6 deg` dihedral angle so ramp and flat floor stay separate.
+pub fn ransac_two_plane_slope_guard(primary_normal: [f32; 3], secondary_normal: [f32; 3]) -> bool {
+    let n1 = (primary_normal[0] * primary_normal[0]
+        + primary_normal[1] * primary_normal[1]
+        + primary_normal[2] * primary_normal[2])
+        .sqrt();
+    let n2 = (secondary_normal[0] * secondary_normal[0]
+        + secondary_normal[1] * secondary_normal[1]
+        + secondary_normal[2] * secondary_normal[2])
+        .sqrt();
+    if n1 <= 1e-6 || n2 <= 1e-6 {
+        return false;
+    }
+    let dot = (primary_normal[0] * secondary_normal[0]
+        + primary_normal[1] * secondary_normal[1]
+        + primary_normal[2] * secondary_normal[2])
+        / (n1 * n2);
+    let angle_deg = dot.clamp(-1.0, 1.0).acos().to_degrees();
+    angle_deg >= RANSAC_TWO_PLANE_SLOPE_DEG
+}
+
+#[cfg(test)]
+mod slope_align_tests {
+    use super::*;
+
+    #[test]
+    fn imu_freeze_and_two_plane_slope_guard_enforce_thresholds() {
+        assert!(!imu_pitch_rate_freezes_scale(4.5));
+        assert!(imu_pitch_rate_freezes_scale(10.0));
+        assert!(!ransac_two_plane_slope_guard([0.0, 1.0, 0.0], [0.0, 0.999, 0.044]));
+        let ramp_n = [0.0, 8f32.to_radians().cos(), 8f32.to_radians().sin()];
+        assert!(ransac_two_plane_slope_guard([0.0, 1.0, 0.0], ramp_n));
+    }
+}

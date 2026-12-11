@@ -638,6 +638,21 @@ pub fn let_go(load: &Load, carriers: &[Carrier], i: usize, opts: &CarryOpts) -> 
     LetGo { after: None, dropped: true, instant_n: instant, end_on_ground_share: end_share, end_held, end_drop_m: end_drop, events }
 }
 
+pub const COMPLIANT_HOLD_BUDGET_MS: f32 = 82.5;
+
+pub fn sync_skew_internal_force_n(skew_m: f32, k_eff_n_m: f32) -> f32 {
+    skew_m.abs() * k_eff_n_m.max(0.0)
+}
+
+/// Residual external contact force after subtracting the expected coupled co-carry load.
+pub fn net_external_wrench_n(measured_force_n: f32, expected_coupled_load_n: f32) -> f32 {
+    (measured_force_n - expected_coupled_load_n).abs()
+}
+
+pub fn compliant_hold_within_budget(latency_ms: f32) -> bool {
+    latency_ms.is_finite() && latency_ms >= 0.0 && latency_ms <= COMPLIANT_HOLD_BUDGET_MS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,5 +769,14 @@ mod tests {
             Carrier::at(&b, 0.3 * a.cos(), 0.3 * a.sin(), 0.0, Surface::Firm)
         }).collect();
         assert!(let_go(&rock, &around, 0, &CarryOpts::default()).dropped);
+    }
+
+    #[test]
+    fn cocarry_internal_skew_coupled_load_and_budget_checks() {
+        assert!((sync_skew_internal_force_n(0.002, 1000.0) - 2.0).abs() < 1e-4);
+        assert!(net_external_wrench_n(48.1, 48.0) < 0.2);
+        assert!(net_external_wrench_n(50.5, 48.0) > 2.0);
+        assert!(compliant_hold_within_budget(82.5));
+        assert!(!compliant_hold_within_budget(83.0));
     }
 }

@@ -11,3 +11,9 @@ Thumbs.db
 SyntheticData/*/runs/
 SyntheticData/diag-shift/
 SyntheticData/relational/__pycache__/
+
+# Local large 3D sculpt caches (>100 MB) and raw capture frames
+apps/vision/ui/assets/haring_360_sculpt_*.bin.gz
+apps/vision/ui/assets/haring_360_sculpt_meta.json
+artifacts/v21_verify_capture/
+scripts/__pycache__/

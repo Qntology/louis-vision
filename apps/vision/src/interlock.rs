@@ -568,6 +568,149 @@ mod tests {
             "virtual character entry must not halt L1SafetyPark"
         );
     }
+
+    #[test]
+    fn optical_hysteresis_self_cargo_exclusion_and_decoupled_rider_rig_sync() {
+        let mut hyst = OpticalRecoveryHysteresis::default();
+        assert!(!hyst.update(false, 0.50, 0.0, 0));
+        assert!(hyst.deficit_active);
+        // Too soon (< 1,000 ms since recovery started at 500 ms) or fewer than 3 clean >= 0.90 ticks -> still held.
+        assert!(!hyst.update(true, 0.92, 0.0, 500));
+        assert!(!hyst.update(true, 0.92, 0.0, 1_100));
+        assert!(!hyst.update(true, 0.92, 0.0, 1_450));
+        assert!(hyst.update(true, 0.92, 0.0, 1_500));
+
+        assert!((LockdownSpeedCap::compute(1.5, 0.11, true) - 0.73425).abs() < 1e-3);
+
+        let self_cargo = SandboxHazardObb {
+            name: "fork_cargo".into(),
+            min_xyz: [-0.2, 0.0, 0.2],
+            max_xyz: [0.2, 0.8, 0.6],
+        };
+        let filtered = filter_self_cargo_points(&[[0.0, 0.4, 0.4], [1.5, 0.4, 0.4]], Some(&self_cargo));
+        assert_eq!(filtered, vec![[1.5, 0.4, 0.4]]);
+
+        let mut monitor = RigSyncSteadyMonitor::default();
+        assert_eq!(monitor.evaluate(0.010, 1.5, RiderInterlockState::Mounted), RigSyncVerdict::RigidClear);
+        assert_eq!(monitor.evaluate(0.021, 1.5, RiderInterlockState::Mounted), RigSyncVerdict::RigidFault);
+        assert_eq!(monitor.evaluate(0.080, 1.5, RiderInterlockState::Dismounted), RigSyncVerdict::DecoupledEgoExo);
+    }
+}
+
+/// Asymmetric optical recovery hysteresis: immediate deficit entry, recovery only after
+/// `>= 1,000 ms` AND `>= 3` consecutive clean ticks (`valid_ratio >= 0.90`, `glare <= 0.25`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpticalRecoveryHysteresis {
+    pub deficit_active: bool,
+    pub recovery_start_ms: Option<u64>,
+    pub consecutive_clean_ticks: u32,
+}
+
+impl OpticalRecoveryHysteresis {
+    pub fn update(&mut self, all_views_valid: bool, min_valid_ratio: f32, glare_hole_ratio: f32, now_ms: u64) -> bool {
+        let clean = all_views_valid
+            && min_valid_ratio.is_finite()
+            && min_valid_ratio >= 0.90
+            && glare_hole_ratio.is_finite()
+            && glare_hole_ratio <= 0.25;
+        if !clean {
+            self.deficit_active = true;
+            self.recovery_start_ms = None;
+            self.consecutive_clean_ticks = 0;
+            return false;
+        }
+        if !self.deficit_active {
+            return true;
+        }
+        let start = *self.recovery_start_ms.get_or_insert(now_ms);
+        self.consecutive_clean_ticks = self.consecutive_clean_ticks.saturating_add(1);
+        if now_ms.saturating_sub(start) >= 1_000 && self.consecutive_clean_ticks >= 3 {
+            self.deficit_active = false;
+            self.recovery_start_ms = None;
+            self.consecutive_clean_ticks = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub struct LockdownSpeedCap;
+
+impl LockdownSpeedCap {
+    pub fn compute(base_max_mps: f32, slip_ratio: f32, active: bool) -> f32 {
+        let slip_scale = (1.0 - slip_ratio.clamp(0.0, 0.5)).max(0.5);
+        if active {
+            (base_max_mps.max(0.0) * 0.55 * slip_scale).min(0.85)
+        } else {
+            base_max_mps.max(0.0) * slip_scale
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiderInterlockState {
+    Mounted,
+    Handover,
+    Dismounted,
+}
+
+/// Excludes points belonging to the robot's own carried cargo OBB from `MetricZoneClear` hazard checks.
+pub fn filter_self_cargo_points(
+    metric_points_m: &[[f32; 3]],
+    self_cargo_obb: Option<&SandboxHazardObb>,
+) -> Vec<[f32; 3]> {
+    let Some(cargo) = self_cargo_obb else {
+        return metric_points_m.to_vec();
+    };
+    metric_points_m
+        .iter()
+        .copied()
+        .filter(|&p| !cargo.contains(p))
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RigSyncVerdict {
+    RigidClear,
+    DecoupledEgoExo,
+    RigidFault,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RigSyncSteadyMonitor {
+    jitter_history_ms: VecDeque<f32>,
+}
+
+impl RigSyncSteadyMonitor {
+    /// Enforces `< 0.02 m` rigid XR fusion residual + `<= 2.0 ms` 4-frame MA jitter when mounted,
+    /// switching cleanly to `DecoupledEgoExo` when the forklift rider is dismounted on foot.
+    pub fn evaluate(
+        &mut self,
+        fusion_residual_m: f64,
+        frame_jitter_ms: f32,
+        rider_state: RiderInterlockState,
+    ) -> RigSyncVerdict {
+        if rider_state == RiderInterlockState::Dismounted {
+            return RigSyncVerdict::DecoupledEgoExo;
+        }
+        if self.jitter_history_ms.len() >= 4 {
+            self.jitter_history_ms.pop_front();
+        }
+        self.jitter_history_ms.push_back(frame_jitter_ms.max(0.0));
+        let avg_jitter_ms = self.jitter_history_ms.iter().sum::<f32>()
+            / self.jitter_history_ms.len().max(1) as f32;
+        if fusion_residual_m.is_finite()
+            && fusion_residual_m < MAX_FUSION_RESIDUAL_M
+            && avg_jitter_ms <= 2.0
+        {
+            RigSyncVerdict::RigidClear
+        } else {
+            RigSyncVerdict::RigidFault
+        }
+    }
 }
 
 /// Evaluates non-halting live-actor contacts inside `VirtualInteractionObb` zones.

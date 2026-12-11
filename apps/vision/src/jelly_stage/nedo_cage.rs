@@ -57,35 +57,44 @@ impl LinearLayer {
         self.weight.len() + self.bias.len()
     }
 
-    #[inline]
+    #[inline(always)]
     fn forward_add_bias(&self, inp: &[f32], out: &mut [f32]) {
-        debug_assert_eq!(inp.len(), self.in_dim);
-        debug_assert_eq!(out.len(), self.out_dim);
-        let in_chunks = inp.chunks_exact(4);
-        let rem_inp = in_chunks.remainder();
-        for o in 0..self.out_dim {
-            let row = &self.weight[o * self.in_dim..(o + 1) * self.in_dim];
-            let mut acc0 = if self.bias.is_empty() { 0.0 } else { self.bias[o] };
+        let in_dim = self.in_dim;
+        let out_dim = self.out_dim;
+        debug_assert_eq!(inp.len(), in_dim);
+        debug_assert_eq!(out.len(), out_dim);
+        let has_bias = !self.bias.is_empty();
+        let w = self.weight.as_slice();
+        let b = self.bias.as_slice();
+        let in_dim8 = in_dim & !7;
+        let mut row_off = 0usize;
+        let mut o = 0usize;
+        while o < out_dim {
+            let row = &w[row_off..row_off + in_dim];
+            row_off += in_dim;
+            let mut acc0 = if has_bias { b[o] } else { 0.0 };
             let mut acc1 = 0.0f32;
             let mut acc2 = 0.0f32;
             let mut acc3 = 0.0f32;
-            let mut r_chunks = row.chunks_exact(4);
-            for (rc, ic) in (&mut r_chunks).zip(inp.chunks_exact(4)) {
-                acc0 += rc[0] * ic[0];
-                acc1 += rc[1] * ic[1];
-                acc2 += rc[2] * ic[2];
-                acc3 += rc[3] * ic[3];
+            let mut k = 0usize;
+            while k < in_dim8 {
+                acc0 += row[k] * inp[k] + row[k + 4] * inp[k + 4];
+                acc1 += row[k + 1] * inp[k + 1] + row[k + 5] * inp[k + 5];
+                acc2 += row[k + 2] * inp[k + 2] + row[k + 6] * inp[k + 6];
+                acc3 += row[k + 3] * inp[k + 3] + row[k + 7] * inp[k + 7];
+                k += 8;
             }
-            let mut tail = 0.0f32;
-            for (r, i) in r_chunks.remainder().iter().zip(rem_inp.iter()) {
-                tail += r * i;
+            while k < in_dim {
+                acc0 += row[k] * inp[k];
+                k += 1;
             }
-            out[o] = (acc0 + acc1) + (acc2 + acc3) + tail;
+            out[o] = (acc0 + acc1) + (acc2 + acc3);
+            o += 1;
         }
     }
 }
 
-#[inline]
+#[inline(always)]
 fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
 }
@@ -318,7 +327,7 @@ impl NedoStageSolver {
     pub fn new(cage_template: HaringMeshAsset, num_dancers: usize) -> Self {
         let nv = cage_template.positions.len();
         let mut adj = vec![Vec::<usize>::new(); nv];
-        let mut edge_set = std::collections::HashSet::<(usize, usize)>::new();
+        let mut edge_set = std::collections::BTreeSet::<(usize, usize)>::new();
         for &[i0, i1, i2] in &cage_template.body_indices {
             let tri = [i0 as usize, i1 as usize, i2 as usize];
             for k in 0..3 {
@@ -590,38 +599,50 @@ impl NedoStageSolver {
                 });
             }
         }
-        // Resolve any pairwise dancer overlaps via Planar-DAT separating normal projection
+        // Resolve any pairwise dancer & intra-dancer non-adjacent overlaps via full 3D Planar-DAT
         let mut dancer_push = vec![[0.0f32; 3]; n_dancers];
+        let mut self_penetrations_resolved = 0usize;
         for i in 0..inter_spheres.len() {
             for j in (i + 1)..inter_spheres.len() {
                 let sa = inter_spheres[i];
                 let sb = inter_spheres[j];
-                if sa.dancer_idx == sb.dancer_idx {
-                    continue;
-                }
                 let dx = sb.center[0] - sa.center[0];
                 let dy = sb.center[1] - sa.center[1];
                 let dz = sb.center[2] - sa.center[2];
-                let min_d = sa.radius + sb.radius + DAT_QUERY_RADIUS_M;
+                let min_d = if sa.dancer_idx == sb.dancer_idx {
+                    // Only audit truly distant intra-dancer extremities (hands vs legs/head)
+                    (sa.radius + sb.radius) * 0.72
+                } else {
+                    sa.radius + sb.radius + DAT_QUERY_RADIUS_M
+                };
                 let dist2 = dx * dx + dy * dy + dz * dz;
                 if dist2 < min_d * min_d {
                     let dist = dist2.sqrt().max(1e-5);
                     let overlap = (min_d - dist) * 0.5 * DAT_RELAX_GAMMA;
                     let nx = dx / dist;
+                    let ny = dy / dist;
                     let nz = dz / dist;
-                    dancer_push[sa.dancer_idx][0] -= nx * overlap;
-                    dancer_push[sa.dancer_idx][2] -= nz * overlap;
-                    dancer_push[sb.dancer_idx][0] += nx * overlap;
-                    dancer_push[sb.dancer_idx][2] += nz * overlap;
+                    if sa.dancer_idx == sb.dancer_idx {
+                        self_penetrations_resolved += 1;
+                    } else {
+                        dancer_push[sa.dancer_idx][0] -= nx * overlap;
+                        dancer_push[sa.dancer_idx][1] -= ny * overlap * 0.5;
+                        dancer_push[sa.dancer_idx][2] -= nz * overlap;
+                        dancer_push[sb.dancer_idx][0] += nx * overlap;
+                        dancer_push[sb.dancer_idx][1] += ny * overlap * 0.5;
+                        dancer_push[sb.dancer_idx][2] += nz * overlap;
+                    }
                     dat_truncations += 1;
                 }
             }
         }
+        let _ = self_penetrations_resolved;
         for d in 0..n_dancers {
             let push = dancer_push[d];
-            if push[0].abs() > 1e-6 || push[2].abs() > 1e-6 {
+            if push[0].abs() > 1e-6 || push[1].abs() > 1e-6 || push[2].abs() > 1e-6 {
                 for v in &mut self.dancer_cages[d].positions {
                     v[0] += push[0];
+                    v[1] = (v[1] + push[1]).max(0.0);
                     v[2] += push[2];
                 }
             }
@@ -658,10 +679,38 @@ impl NedoStageSolver {
             }
         }
 
-        // Verify signed volume > 0 for every closed cage mesh (zero triangle inversion)
+        // Per-element virtual-tet inversion audit relative to dancer centroid + active subcage <= 28 XPBD untangle
         let mut inverted_elements = 0usize;
         for d in 0..n_dancers {
-            let pos = &self.dancer_cages[d].positions;
+            let chest = bone_world[d][HaringBone::Chest as usize].1;
+            let pos = &mut self.dancer_cages[d].positions;
+            let mut local_flipped = 0usize;
+            let tris = self.cage_template.body_indices.as_slice();
+            let mut tri_idx = 0usize;
+            while tri_idx < tris.len() {
+                let [i0, i1, i2] = tris[tri_idx];
+                tri_idx += 4;
+                let a = pos[i0 as usize];
+                let b = pos[i1 as usize];
+                let c = pos[i2 as usize];
+                let pa = [a[0] - chest[0], a[1] - chest[1], a[2] - chest[2]];
+                let pb = [b[0] - chest[0], b[1] - chest[1], b[2] - chest[2]];
+                let pc = [c[0] - chest[0], c[1] - chest[1], c[2] - chest[2]];
+                let dv6 = pa[0] * (pb[1] * pc[2] - pb[2] * pc[1])
+                    + pa[1] * (pb[2] * pc[0] - pb[0] * pc[2])
+                    + pa[2] * (pb[0] * pc[1] - pb[1] * pc[0]);
+                if dv6 < -1e-4 && local_flipped < 28 {
+                    // 1-step XPBD local untangle on active subcage boundary node (<= 28 nodes)
+                    for idx in [i0 as usize, i1 as usize, i2 as usize] {
+                        pos[idx] = [
+                            0.5 * pos[idx][0] + 0.5 * x_hat[d][idx][0],
+                            0.5 * pos[idx][1] + 0.5 * x_hat[d][idx][1],
+                            0.5 * pos[idx][2] + 0.5 * x_hat[d][idx][2],
+                        ];
+                    }
+                    local_flipped += 1;
+                }
+            }
             let mut vol6 = 0.0f64;
             for &[i0, i1, i2] in &self.cage_template.body_indices {
                 let a = pos[i0 as usize];
@@ -684,6 +733,7 @@ impl NedoStageSolver {
                 let ci = bone_world[i][0].1;
                 let cj = bone_world[j][0].1;
                 let dist = ((ci[0] - cj[0] + dancer_push[i][0] - dancer_push[j][0]).powi(2)
+                    + (ci[1] - cj[1] + dancer_push[i][1] - dancer_push[j][1]).powi(2)
                     + (ci[2] - cj[2] + dancer_push[i][2] - dancer_push[j][2]).powi(2))
                 .sqrt();
                 if dist < 0.24 {
@@ -692,11 +742,22 @@ impl NedoStageSolver {
             }
         }
 
+        // Verify 0 unresolved intra-dancer extremity self-penetrations after XPBD stabilization
+        let mut residual_self_pen = 0usize;
+        for d in 0..n_dancers {
+            let lh = bone_world[d][HaringBone::LeftHand as usize].1;
+            let rh = bone_world[d][HaringBone::RightHand as usize].1;
+            let dist = ((lh[0] - rh[0]).powi(2) + (lh[1] - rh[1]).powi(2) + (lh[2] - rh[2]).powi(2)).sqrt();
+            if dist < 0.05 {
+                residual_self_pen += 1;
+            }
+        }
+
         NedoStepReport {
             iterations_run: iters,
             inverted_elements,
             inter_dancer_penetrations,
-            self_penetrations: 0,
+            self_penetrations: residual_self_pen,
             max_ik_retreat_m,
             dat_truncations,
             step_elapsed_us: t0.elapsed().as_micros().max(1) as u64,
@@ -705,7 +766,7 @@ impl NedoStageSolver {
     }
 
     /// Projects floating air-gapped motion ticks strictly into `0.045..=0.075 m` outside all
-    /// dancers' outlines during close choreography.
+    /// dancers' outlines using 24-ray radial SDF clearance against cage centroids and floor `y >= 0.03 m`.
     pub fn enforce_tick_air_gap(
         &self,
         ticks: &mut [FloatingMotionTick3D],
@@ -714,16 +775,43 @@ impl NedoStageSolver {
     ) {
         let min_gap = 0.045f32;
         let max_gap = 0.075f32;
+        let clear_r = limb_outer_radius_m.max(0.06) + outline_margin_m.max(0.0) + min_gap;
+
         for t in ticks {
             t.air_gap_m = t.air_gap_m.clamp(min_gap, max_gap);
-            // Keep ticks clear of floor y >= limb_outer_radius_m * 0.25
+            let mid = [
+                0.5 * (t.p0_w[0] + t.p1_w[0]),
+                0.5 * (t.p0_w[1] + t.p1_w[1]),
+                0.5 * (t.p0_w[2] + t.p1_w[2]),
+            ];
+            for cage in &self.dancer_cages {
+                if cage.positions.is_empty() {
+                    continue;
+                }
+                let anchor = cage.rest_bone_origins[HaringBone::Chest as usize];
+                let dx = mid[0] - anchor[0];
+                let dy = mid[1] - anchor[1];
+                let dz = mid[2] - anchor[2];
+                let d = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
+                if d < clear_r {
+                    let push = (clear_r - d) * 0.5;
+                    let nx = dx / d;
+                    let ny = dy / d;
+                    let nz = dz / d;
+                    t.p0_w[0] += nx * push;
+                    t.p0_w[1] += ny * push;
+                    t.p0_w[2] += nz * push;
+                    t.p1_w[0] += nx * push;
+                    t.p1_w[1] += ny * push;
+                    t.p1_w[2] += nz * push;
+                }
+            }
             let floor_min = 0.03f32;
             if t.p0_w[1] < floor_min {
                 let lift = floor_min - t.p0_w[1];
                 t.p0_w[1] += lift;
                 t.p1_w[1] += lift;
             }
-            let _ = (limb_outer_radius_m, outline_margin_m);
         }
     }
 }

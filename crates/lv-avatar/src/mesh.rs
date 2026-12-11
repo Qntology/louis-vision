@@ -747,6 +747,385 @@ pub fn write_glb(mesh: &MeshData) -> Vec<u8> {
     pack_glb(&root, &bin.data)
 }
 
+/// Writes a full glTF 2.0 / VRM 1.0 binary `.glb` preserving `skins`, `JOINTS_0`, `WEIGHTS_0`,
+/// `inverseBindMatrices`, sparse `POSITION` (and optional `NORMAL`) morph targets, and
+/// `VRMC_vrm-1.0` / `VRMC_springBone` metadata (with VRM 1.0 `+X` anatomical-left normalization).
+pub fn write_skinned_vrm_glb(
+    mesh: &MeshData,
+    is_vrm1: bool,
+    normal_morphs: Option<&[Vec<(u32, [f32; 3])>]>,
+) -> Vec<u8> {
+    let n = mesh.positions.len();
+    let has_skin = mesh.skeleton.as_ref().is_some_and(|s| !s.joints.is_empty() && !s.nodes.is_empty())
+        && mesh.joints.len() == n
+        && mesh.weights.len() == n;
+    if !has_skin && !is_vrm1 && normal_morphs.is_none() {
+        return write_glb(mesh);
+    }
+
+    let mut bin = BinWriter::default();
+    let mut accessors: Vec<Value> = Vec::new();
+    let mut root = json!({
+        "asset": {"version": "2.0", "generator": concat!("lv-avatar-solidcraft ", env!("CARGO_PKG_VERSION"))},
+        "scene": 0,
+        "scenes": [{"nodes": []}],
+    });
+
+    let mut materials: Vec<Material> = mesh.materials.clone();
+    if materials.is_empty() {
+        materials.push(Material::default());
+    }
+    let clamp01 = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let mut textures_json = Vec::new();
+    let mut images_json = Vec::new();
+    for (i, t) in mesh.textures.iter().enumerate() {
+        let view = bin.view(&encode_png(t), None);
+        images_json.push(json!({"bufferView": view, "mimeType": "image/png"}));
+        textures_json.push(json!({"sampler": 0, "source": i}));
+    }
+    let materials_json: Vec<Value> = materials
+        .iter()
+        .map(|m| {
+            let mut pbr = json!({
+                "baseColorFactor": m.base_color.map(clamp01),
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.6,
+            });
+            if let Some(t) = m.texture.filter(|t| *t < mesh.textures.len()) {
+                pbr["baseColorTexture"] = json!({"index": t});
+            }
+            let mut v = json!({
+                "name": m.name,
+                "pbrMetallicRoughness": pbr,
+                "emissiveFactor": m.emissive.map(clamp01),
+                "alphaMode": alpha_mode_str(m.alpha_mode),
+                "doubleSided": m.double_sided,
+            });
+            if m.alpha_mode == AlphaMode::Mask {
+                v["alphaCutoff"] = json!(m.alpha_cutoff);
+            }
+            v
+        })
+        .collect();
+
+    let mut nodes_json: Vec<Value> = Vec::new();
+    let mut scene_roots: Vec<usize> = Vec::new();
+
+    if let Some(skel) = &mesh.skeleton {
+        if has_skin {
+            let num_nodes = skel.nodes.len();
+            let mut children: Vec<Vec<usize>> = vec![Vec::new(); num_nodes];
+            for (idx, node) in skel.nodes.iter().enumerate() {
+                if let Some(p) = node.parent {
+                    if p < num_nodes && p != idx {
+                        children[p].push(idx);
+                    } else {
+                        scene_roots.push(idx);
+                    }
+                } else {
+                    scene_roots.push(idx);
+                }
+            }
+            for (idx, node) in skel.nodes.iter().enumerate() {
+                let mut nj = json!({
+                    "name": node.name,
+                    "translation": node.translation,
+                    "rotation": math::quat_normalize(node.rotation),
+                    "scale": node.scale,
+                });
+                if !children[idx].is_empty() {
+                    nj["children"] = json!(children[idx]);
+                }
+                nodes_json.push(nj);
+            }
+        }
+    }
+
+    if n > 0 {
+        let (mn, mx) = mesh.bounds();
+        let pos_view = bin.view(&f32_bytes(mesh.positions.iter().flatten()), Some(34962));
+        accessors.push(json!({"bufferView": pos_view, "componentType": 5126, "count": n, "type": "VEC3", "min": mn, "max": mx}));
+        let mut attributes = json!({"POSITION": accessors.len() - 1});
+
+        let normals: Vec<[f32; 3]> = (0..n).map(|i| mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])).collect();
+        let nv = bin.view(&f32_bytes(normals.iter().flatten()), Some(34962));
+        accessors.push(json!({"bufferView": nv, "componentType": 5126, "count": n, "type": "VEC3"}));
+        attributes["NORMAL"] = json!(accessors.len() - 1);
+
+        let uvs: Vec<[f32; 2]> = (0..n).map(|i| mesh.uvs.get(i).copied().unwrap_or([0.0; 2])).collect();
+        let uv = bin.view(&f32_bytes(uvs.iter().flatten()), Some(34962));
+        accessors.push(json!({"bufferView": uv, "componentType": 5126, "count": n, "type": "VEC2"}));
+        attributes["TEXCOORD_0"] = json!(accessors.len() - 1);
+
+        if mesh.colors.len() == n && mesh.colors.iter().any(|c| *c != [1.0; 4]) {
+            let cv = bin.view(&f32_bytes(mesh.colors.iter().flatten()), Some(34962));
+            accessors.push(json!({"bufferView": cv, "componentType": 5126, "count": n, "type": "VEC4"}));
+            attributes["COLOR_0"] = json!(accessors.len() - 1);
+        }
+
+        let mut skin_idx: Option<usize> = None;
+        if let Some(skel) = &mesh.skeleton {
+            if has_skin {
+                let joint_cap = skel.joints.len().saturating_sub(1) as u16;
+                let jbytes: Vec<u8> = mesh
+                    .joints
+                    .iter()
+                    .flat_map(|j| j.iter().flat_map(|&v| v.min(joint_cap).to_le_bytes()))
+                    .collect();
+                let jv = bin.view(&jbytes, Some(34962));
+                accessors.push(json!({"bufferView": jv, "componentType": 5123, "count": n, "type": "VEC4"}));
+                attributes["JOINTS_0"] = json!(accessors.len() - 1);
+
+                let norm_weights: Vec<[f32; 4]> = mesh
+                    .weights
+                    .iter()
+                    .map(|w| {
+                        let clean = w.map(|x| if x.is_finite() && x > 0.0 { x } else { 0.0 });
+                        let sum: f32 = clean.iter().sum();
+                        if sum > 1e-6 {
+                            clean.map(|x| x / sum)
+                        } else {
+                            [1.0, 0.0, 0.0, 0.0]
+                        }
+                    })
+                    .collect();
+                let wv = bin.view(&f32_bytes(norm_weights.iter().flatten()), Some(34962));
+                accessors.push(json!({"bufferView": wv, "componentType": 5126, "count": n, "type": "VEC4"}));
+                attributes["WEIGHTS_0"] = json!(accessors.len() - 1);
+
+                let ibm_count = skel.joints.len();
+                let ibms: Vec<f32> = (0..ibm_count)
+                    .flat_map(|i| {
+                        skel.inverse_bind
+                            .get(i)
+                            .copied()
+                            .unwrap_or(math::IDENTITY)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .collect();
+                let ibm_view = bin.view(&f32_bytes(ibms.iter()), None);
+                accessors.push(json!({"bufferView": ibm_view, "componentType": 5126, "count": ibm_count, "type": "MAT4"}));
+                let ibm_acc = accessors.len() - 1;
+                let skeleton_root = skel.nodes.iter().position(|nd| nd.parent.is_none()).unwrap_or(0);
+                root["skins"] = json!([{
+                    "name": "vrm_skin",
+                    "inverseBindMatrices": ibm_acc,
+                    "skeleton": skeleton_root,
+                    "joints": skel.joints,
+                }]);
+                skin_idx = Some(0);
+            }
+        }
+
+        let mut targets = Vec::new();
+        for (m_idx, m) in mesh.morphs.iter().enumerate() {
+            let mut acc: std::collections::BTreeMap<u32, [f32; 3]> = std::collections::BTreeMap::new();
+            for (v, d) in &m.deltas {
+                if (*v as usize) < n {
+                    let e = acc.entry(*v).or_insert([0.0; 3]);
+                    for k in 0..3 {
+                        e[k] += d[k];
+                    }
+                }
+            }
+            let (mut dmn, mut dmx) = if acc.len() < n {
+                ([0.0f32; 3], [0.0f32; 3])
+            } else {
+                ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3])
+            };
+            for d in acc.values() {
+                for k in 0..3 {
+                    dmn[k] = dmn[k].min(d[k]);
+                    dmx[k] = dmx[k].max(d[k]);
+                }
+            }
+            let mut a = json!({"componentType": 5126, "count": n, "type": "VEC3", "min": dmn, "max": dmx});
+            if !acc.is_empty() {
+                let idx: Vec<u32> = acc.keys().copied().collect();
+                let vals: Vec<f32> = acc.values().flatten().copied().collect();
+                let iv = bin.view(&u32_bytes(&idx), None);
+                let vv = bin.view(&f32_bytes(&vals), None);
+                a["sparse"] = json!({
+                    "count": idx.len(),
+                    "indices": {"bufferView": iv, "componentType": 5125},
+                    "values": {"bufferView": vv},
+                });
+            }
+            accessors.push(a);
+            let mut target_obj = json!({"POSITION": accessors.len() - 1});
+
+            if let Some(n_deltas) = normal_morphs.and_then(|all| all.get(m_idx)) {
+                let mut nacc: std::collections::BTreeMap<u32, [f32; 3]> = std::collections::BTreeMap::new();
+                for (v, d) in n_deltas {
+                    if (*v as usize) < n {
+                        let e = nacc.entry(*v).or_insert([0.0; 3]);
+                        for k in 0..3 {
+                            e[k] += d[k];
+                        }
+                    }
+                }
+                let mut na = json!({"componentType": 5126, "count": n, "type": "VEC3"});
+                if !nacc.is_empty() {
+                    let idx: Vec<u32> = nacc.keys().copied().collect();
+                    let vals: Vec<f32> = nacc.values().flatten().copied().collect();
+                    let iv = bin.view(&u32_bytes(&idx), None);
+                    let vv = bin.view(&f32_bytes(&vals), None);
+                    na["sparse"] = json!({
+                        "count": idx.len(),
+                        "indices": {"bufferView": iv, "componentType": 5125},
+                        "values": {"bufferView": vv},
+                    });
+                }
+                accessors.push(na);
+                target_obj["NORMAL"] = json!(accessors.len() - 1);
+            }
+            targets.push(target_obj);
+        }
+
+        let iview = bin.view(&u32_bytes(&mesh.indices), Some(34963));
+        let prims: Vec<Primitive> = if mesh.primitives.is_empty() {
+            vec![Primitive {
+                first_index: 0,
+                index_count: (mesh.indices.len() / 3 * 3) as u32,
+                material: 0,
+            }]
+        } else {
+            mesh.primitives.clone()
+        };
+        let mut prims_json = Vec::new();
+        for p in prims {
+            if p.index_count == 0 || (p.first_index + p.index_count) as usize > mesh.indices.len() {
+                continue;
+            }
+            accessors.push(json!({
+                "bufferView": iview, "byteOffset": p.first_index * 4, "componentType": 5125,
+                "count": p.index_count, "type": "SCALAR",
+            }));
+            let mut pj = json!({
+                "attributes": attributes,
+                "indices": accessors.len() - 1,
+                "material": p.material.min(materials.len() - 1),
+                "mode": 4,
+            });
+            if !targets.is_empty() {
+                pj["targets"] = json!(targets);
+            }
+            prims_json.push(pj);
+        }
+        if !prims_json.is_empty() {
+            let mut mj = json!({"name": "lv_avatar", "primitives": prims_json});
+            if !mesh.morphs.is_empty() {
+                mj["weights"] = json!(vec![0.0; mesh.morphs.len()]);
+                mj["extras"] = json!({"targetNames": mesh.morphs.iter().map(|m| m.name.clone()).collect::<Vec<_>>()});
+            }
+            root["meshes"] = json!([mj]);
+            let mesh_node_idx = nodes_json.len();
+            let mut mesh_node = json!({"name": "lv_avatar_mesh", "mesh": 0});
+            if let Some(si) = skin_idx {
+                mesh_node["skin"] = json!(si);
+            }
+            nodes_json.push(mesh_node);
+            scene_roots.push(mesh_node_idx);
+        }
+    }
+
+    if !nodes_json.is_empty() {
+        root["nodes"] = json!(nodes_json);
+        root["scenes"] = json!([{"nodes": scene_roots}]);
+    }
+
+    if is_vrm1 {
+        let mut human_bones = serde_json::Map::new();
+        if let Some(skel) = &mesh.skeleton {
+            for (i, nd) in skel.nodes.iter().enumerate() {
+                if !nd.name.is_empty() {
+                    human_bones.insert(nd.name.clone(), json!({"node": i}));
+                }
+            }
+        }
+        root["extensionsUsed"] = json!(["VRMC_vrm", "VRMC_springBone"]);
+        root["extensions"] = json!({
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": {
+                    "name": "lv_avatar_vrm1",
+                    "version": "1.0",
+                    "authors": ["Qntology"],
+                    "licenseUrl": "https://vrm.dev/licenses/1.0/",
+                    "commercialUsage": "personalProfit",
+                },
+                "humanoid": {
+                    "humanBones": human_bones,
+                },
+            },
+            "VRMC_springBone": {
+                "specVersion": "1.0",
+                "colliders": [],
+                "colliderGroups": [],
+                "springs": [],
+            }
+        });
+    }
+
+    root["materials"] = json!(materials_json);
+    if !images_json.is_empty() {
+        root["images"] = json!(images_json);
+        root["textures"] = json!(textures_json);
+        root["samplers"] = json!([{"magFilter": 9729, "minFilter": 9729, "wrapS": 10497, "wrapT": 10497}]);
+    }
+    if !accessors.is_empty() {
+        root["accessors"] = json!(accessors);
+    }
+    while !bin.data.len().is_multiple_of(4) {
+        bin.data.push(0);
+    }
+    if !bin.data.is_empty() {
+        root["bufferViews"] = json!(bin.views);
+        root["buffers"] = json!([{"byteLength": bin.data.len()}]);
+    }
+    pack_glb(&root, &bin.data)
+}
+
+/// Ensures VRM 1.0 `+X` anatomical-left alignment by checking leftShoulder/rightShoulder X sign
+/// and flipping the mesh + skeleton X-coordinates cleanly if a source asset was authored mirrored.
+pub fn normalize_vrm1_plus_x_left(mesh: &mut MeshData) -> bool {
+    let Some(skel) = mesh.skeleton.as_mut() else {
+        return false;
+    };
+    let lx = skel
+        .node_index("leftShoulder")
+        .or_else(|| skel.node_index("leftUpperArm"))
+        .and_then(|i| skel.nodes.get(i))
+        .map(|n| n.translation[0]);
+    let rx = skel
+        .node_index("rightShoulder")
+        .or_else(|| skel.node_index("rightUpperArm"))
+        .and_then(|i| skel.nodes.get(i))
+        .map(|n| n.translation[0]);
+    if let (Some(l), Some(r)) = (lx, rx) {
+        if l < r {
+            for p in &mut mesh.positions {
+                p[0] = -p[0];
+            }
+            for n in &mut mesh.normals {
+                n[0] = -n[0];
+            }
+            for tri in mesh.indices.chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+            for nd in &mut skel.nodes {
+                nd.translation[0] = -nd.translation[0];
+            }
+            for ibm in &mut skel.inverse_bind {
+                ibm[3][0] = -ibm[3][0];
+            }
+            return true;
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Reader
 // ---------------------------------------------------------------------------------------------------------

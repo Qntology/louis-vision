@@ -13,6 +13,7 @@ image = { workspace = true }
 base64 = "0.22"
 half = "2.4"
 sha2 = "0.10"
+zeroize = { workspace = true }
 rayon = { workspace = true }
 tokenizers = { workspace = true }
 candle-core = { workspace = true }
@@ -25,7 +26,9 @@ lv-kernels = { workspace = true }
 lv-sds = { workspace = true }
 lv-core = { workspace = true }
 lv-spatial = { workspace = true }
-lv-avatar = { workspace = true }
+lv-avatar = { path = "../../../../crates/lv-avatar", features = ["solidcraft-inproc"] }
+lv-solidcraft = { workspace = true }
+lv-physics = { workspace = true }
 lv-planar = { workspace = true, optional = true }
 lv-domain = { workspace = true, optional = true }
 lv-doc = { workspace = true, default-features = false, optional = true }

@@ -457,3 +457,249 @@ test('headless Chromium E2E: State A/B/C, 2-axis scroll lock, filters, CRUD+Undo
     }
   }
 });
+
+test('v2.1 SolidCraft gizmo, sketch plane, dual-track drawer, 6-lane dopesheet, atomic hot-swap & 4 new MCP mocks', async () => {
+  const chromeBin = findChromeBin();
+  assert.ok(chromeBin, 'Local Chromium/Chrome/Edge executable must be installed');
+  const { server, baseUrl } = await startStaticServer();
+  const { proc, wsUrl, userDataDir } = await launchChromium(chromeBin);
+  const cdp = await CdpClient.connect(wsUrl);
+
+  try {
+    const { targetId } = await cdp.send('Target.createTarget', { url: `${baseUrl}/vision/ui/index.html` });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('Runtime.enable', {}, sessionId);
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
+    }, sessionId);
+
+    const pageErrors = [];
+    cdp.ws.addEventListener('message', (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (msg.method === 'Runtime.exceptionThrown') {
+          pageErrors.push(msg.params?.exceptionDetails?.text || 'Runtime.exceptionThrown');
+        }
+      } catch { /* ignore */ }
+    });
+
+    let booted = false;
+    for (let i = 0; i < 60; i++) {
+      try {
+        booted = await cdp.evalExpr(
+          sessionId,
+          'Boolean(window.__spatialDeck && window.__lvScGizmo && window.__lvCharCustom && window.__lvSketchPlane)'
+        );
+        if (booted) break;
+      } catch {
+        /* wait for initial page navigation to finish committing */
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(booted, true, 'v2.1 UI controllers must initialize on index.html');
+
+    // 1. Spatial Gizmo, BN-129 >= 40px stepper +48px loupe, Eye Toggle, Sketch Plane commit
+    const gizmoRes = await cdp.evalExpr(sessionId, `
+      (async () => {
+        const layer = document.getElementById('sc-gizmo-layer');
+        const plusBtn = document.querySelector('[data-bn129-axis="0"][data-bn129-delta="10"]');
+        const r = plusBtn.getBoundingClientRect();
+        plusBtn.click();
+        const loupeVisibleAfterClick = !document.getElementById('sc-touch-loupe').hidden;
+        const offsetAfterPlus = window.__lvScGizmo.getState().offsetMm[0];
+
+        const eyeBtn = document.getElementById('sc-eye-toggle');
+        eyeBtn.click();
+        const eyeOff = eyeBtn.getAttribute('aria-pressed');
+        eyeBtn.click();
+        const eyeOn = eyeBtn.getAttribute('aria-pressed');
+
+        document.querySelector('[data-sc-tool="sketch"]').click();
+        const sketchOpen = !document.getElementById('sc-sketch-plane-layer').hidden;
+        document.getElementById('btn-sketch-commit').click();
+        await new Promise((res) => setTimeout(res, 120));
+        const sketchOut = document.getElementById('sc-sketch-out').textContent;
+        const sketchLast = window.__lvSketchPlane.getState().lastCommit;
+        document.querySelector('[data-sc-tool="translate"]').click();
+        return {
+          hasLayer: Boolean(layer),
+          btnW: r.width,
+          btnH: r.height,
+          loupeVisibleAfterClick,
+          offsetAfterPlus,
+          eyeOff,
+          eyeOn,
+          sketchOpen,
+          sketchOut,
+          sketchLast,
+        };
+      })()
+    `);
+    assert.equal(gizmoRes.hasLayer, true);
+    assert.ok(gizmoRes.btnW >= 40 && gizmoRes.btnH >= 40, `BN-129 stepper touch box >= 40px (${gizmoRes.btnW}x${gizmoRes.btnH})`);
+    assert.equal(gizmoRes.loupeVisibleAfterClick, true);
+    assert.equal(gizmoRes.offsetAfterPlus, 10);
+    assert.equal(gizmoRes.eyeOff, 'false');
+    assert.equal(gizmoRes.eyeOn, 'true');
+    assert.equal(gizmoRes.sketchOpen, true);
+    assert.equal(gizmoRes.sketchLast?.num_frames_4k1, 17);
+    assert.match(gizmoRes.sketchOut, /PathSpline3D|Track actor_3d/);
+
+    // 2. Dual-Track Drawer + 10-level ESC immunity for #stage-interlock-hud
+    const drawerRes = await cdp.evalExpr(sessionId, `
+      (async () => {
+        document.getElementById('stage-interlock-hud').hidden = false;
+        document.getElementById('sc-open-drawer-btn').click();
+        await new Promise((r) => setTimeout(r, 40));
+        const drawerOpened = !document.getElementById('sc-char-phys-drawer').hidden;
+
+        document.getElementById('btn-rig-stage-blind').click();
+        await new Promise((r) => setTimeout(r, 80));
+        const blindOut = document.getElementById('sc-blind-gmo-out').textContent;
+
+        document.querySelector('[data-track-tab="layer_25d"]').click();
+        const pane25Visible = !document.getElementById('sc-pane-layer25d').hidden
+          && document.getElementById('sc-pane-actor3d').hidden;
+        window.__lvCharCustom.setYawDelta(30);
+        const zone2Text = document.getElementById('sc-drawer-zone-badge').textContent;
+        window.__lvCharCustom.setYawDelta(60);
+        const zone3Text = document.getElementById('sc-drawer-zone-badge').textContent;
+        document.getElementById('btn-bake-track-b').click();
+        await new Promise((r) => setTimeout(r, 80));
+        const bakeOut = document.getElementById('track-b-bake-out').textContent;
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+        const drawerClosedAfterEsc1 = document.getElementById('sc-char-phys-drawer').hidden;
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+        const interlockStillOpenAfterEsc2 = !document.getElementById('stage-interlock-hud').hidden;
+        document.getElementById('stage-interlock-hud').hidden = true;
+        return {
+          drawerOpened,
+          blindOut,
+          pane25Visible,
+          zone2Text,
+          zone3Text,
+          bakeOut,
+          drawerClosedAfterEsc1,
+          interlockStillOpenAfterEsc2,
+        };
+      })()
+    `);
+    assert.equal(drawerRes.drawerOpened, true);
+    assert.match(drawerRes.blindOut, /ZOH-GMO/);
+    assert.equal(drawerRes.pane25Visible, true);
+    assert.match(drawerRes.zone2Text, /Zone 2/);
+    assert.match(drawerRes.zone3Text, /Zone 3/);
+    assert.match(drawerRes.bakeOut, /RGBADN/);
+    assert.equal(drawerRes.drawerClosedAfterEsc1, true);
+    assert.equal(drawerRes.interlockStillOpenAfterEsc2, true);
+
+    // 3. Spatial Deck 6-lane Micro-Dopesheet + Dirty Flag Click-Clear + R2V Slot 0 + #vp-minimap Seed/Wipe
+    const deckRes = await cdp.evalExpr(sessionId, `
+      (async () => {
+        document.getElementById('deck-toggle-btn').click();
+        await new Promise((r) => setTimeout(r, 60));
+        const lanesCount = document.querySelectorAll('#deck-dopesheet-strip [data-dope-lane]').length;
+        window.__spatialDeck.markDirty('DIRTY_CAM');
+        window.__spatialDeck.markDirty('DIRTY_OCTANT');
+        const dirtyBefore = document.querySelectorAll('#deck-dopesheet-strip .dope-kf.dirty').length;
+        document.querySelector('#deck-dopesheet-strip .dope-kf.dirty[data-lane="cam"]')?.click();
+        await new Promise((r) => setTimeout(r, 40));
+        const flagsAfterCamClick = window.__spatialDeck.getState().dirtyFlags;
+        const r2vW = document.getElementById('r2v-slot0-canvas').getBoundingClientRect().width;
+
+        const mm = document.getElementById('vp-minimap');
+        mm.hidden = false;
+        mm.click();
+        const seedAfterTap = window.__spatialDeck.getState().pipSeedCount;
+        const wipe = document.getElementById('vp-minimap-ab-wipe');
+        wipe.value = '75';
+        wipe.dispatchEvent(new Event('input', { bubbles: true }));
+        const abAfterWipe = window.__spatialDeck.getState().pipAbSplitPct;
+        return {
+          lanesCount,
+          dirtyBefore,
+          flagsAfterCamClick,
+          r2vW,
+          seedAfterTap,
+          abAfterWipe,
+        };
+      })()
+    `);
+    assert.equal(deckRes.lanesCount, 6);
+    assert.ok(deckRes.dirtyBefore >= 2);
+    assert.equal(deckRes.flagsAfterCamClick.DIRTY_CAM, false);
+    assert.equal(deckRes.flagsAfterCamClick.DIRTY_OCTANT, true);
+    assert.ok(deckRes.r2vW >= 160);
+    assert.ok(deckRes.seedAfterTap >= 1);
+    assert.equal(deckRes.abAfterWipe, 75);
+
+    // 4. Direct Mock MCP Contract Verification: unit_apply hand/plan, rig_commit inproc_0_iframe, and 4 new MCP mocks
+    const mcpRes = await cdp.evalExpr(sessionId, `
+      (async () => {
+        const api = await import('./js/api.js');
+        const list = await api.call('units_list', {}, { quiet: true });
+        const targetUnit = list.units[0].id;
+        const uRes = await api.call('unit_apply', {
+          unit: targetUnit,
+          hand: 5,
+          plan: { head: 'mid', chest: 'pro', belly: 'mid', arm: 'pro', leg: 'pro', battery_low: false, lift: true, build: 'heavy' },
+        }, { quiet: true });
+        const rRes = await api.call('rig_commit', { unit: targetUnit, name: 'SolidCraftTwinA', req_depth_ack: 2 }, { quiet: true });
+        let blindBlocked = false;
+        try {
+          await api.call('rig_stage_blind', { req_depth_ack: 1 }, { quiet: true });
+        } catch {
+          blindBlocked = true;
+        }
+        const blindOk = await api.call('rig_stage_blind', { req_depth_ack: 2, omega_n: 12, zeta: 0.9, profile: '480hz' }, { quiet: true });
+        const sketchOk = await api.call('sketch_commit', { track: 'actor_3d', num_frames: 17 }, { quiet: true });
+        const reliefOk = await api.call('track_b_relief_bake', { yaw_delta_deg: 24, pitch_deg: 10 }, { quiet: true });
+        const privOk = await api.call('stage_privacy_zeroize', {}, { quiet: true });
+        return { targetUnit, uRes, rRes, blindBlocked, blindOk, sketchOk, reliefOk, privOk };
+      })()
+    `);
+    assert.equal(mcpRes.rRes.inproc_0_iframe, true);
+    assert.equal(mcpRes.rRes.vram_mb, 0);
+    assert.equal(mcpRes.rRes.pd_smoothstep_s, 0.5);
+    assert.equal(mcpRes.blindBlocked, true);
+    assert.equal(mcpRes.blindOk.within_5ms_budget, true);
+    assert.equal(mcpRes.sketchOk.num_frames_4k1, 17);
+    assert.equal(mcpRes.reliefOk.rgbadn_bytes_per_px, 8);
+    assert.equal(mcpRes.privOk.verdict, 'ZEROIZED_CLEAN');
+    assert.equal(mcpRes.privOk.nonzero_residual, 0);
+    assert.ok(mcpRes.uRes.ok === true && (mcpRes.uRes.unit === mcpRes.targetUnit || Array.isArray(mcpRes.uRes.applied)));
+
+    // 5. Mobile (< 760px) v2.1 overflow & viewport ratio check
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
+    }, sessionId);
+    await new Promise((r) => setTimeout(r, 120));
+    const mobileOk = await cdp.evalExpr(sessionId, `
+      (() => {
+        const wrap = document.getElementById('world-wrap').getBoundingClientRect();
+        return {
+          vpRatio: wrap.height / window.innerHeight,
+          horizOverflow: document.documentElement.scrollWidth > window.innerWidth,
+          hasForbiddenUi36: /\\bSAM\\b|MobileSAM|4종/.test(document.body.innerHTML),
+        };
+      })()
+    `);
+    assert.ok(mobileOk.vpRatio >= 0.42, `Mobile v2.1 #world-wrap ratio >= 0.42 (got ${mobileOk.vpRatio})`);
+    assert.equal(mobileOk.horizOverflow, false);
+    assert.equal(mobileOk.hasForbiddenUi36, false);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    cdp.close();
+    proc.kill();
+    server.close();
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      /* ignore transient Windows Chromium profile handle lock */
+    }
+  }
+});

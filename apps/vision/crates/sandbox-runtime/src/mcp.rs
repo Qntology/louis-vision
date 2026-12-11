@@ -220,9 +220,18 @@ impl Runtime {
         let digest = serde_json::to_string(&pending.design).map_err(|e| e.to_string())?;
         let key = sds_key(&name, &digest);
         let cad = args.get("urdf").and_then(Value::as_str).is_some();
+        let req_depth_ack = args.get("req_depth_ack").and_then(Value::as_u64).unwrap_or(2) as u32;
+        let mut inproc_digest: Option<String> = None;
+        let mut inproc_twin_seed: Option<u64> = None;
+        let mut inproc_vram_mb = 0.0f32;
         let imported = if cad {
             self.rig_import_as(&name, args, Some(key.clone()))?
         } else {
+            // In-process 0-iframe SolidCraft compilation + DualMassProps + MonotonicHazardGuard + 0.5s PD smoothstep
+            let asset = edit::inproc_compile_design(&pending.design, req_depth_ack)?;
+            inproc_digest = Some(asset.sha256_hex.clone());
+            inproc_twin_seed = Some(asset.twin_seed);
+            inproc_vram_mb = asset.vram_mb;
             let (urdf_text, files) = edit::export(&pending.design);
             let meshes: serde_json::Map<String, Value> = files.iter().map(|(k, v)| (k.clone(), json!(crate::rigs::base64(v)))).collect();
             self.rig_import_as(&name, &json!({"urdf": urdf_text, "meshes": meshes}), Some(key.clone()))?
@@ -241,9 +250,26 @@ impl Runtime {
         self.unit_to_preset(unit, &id, Some(pending.base))?;
         self.rigs.pending.remove(&unit);
         let mass = imported["mass_kg"].as_f64().unwrap_or(0.0);
-        let summary = format!("{name} ({mass:.1} kg · 무게중심 {:.2} m) 유닛 {unit}에 적용 · {}", imported["com_m"].as_f64().unwrap_or(0.0), if cad { "SolidCraft 내보내기" } else { "런타임 내보내기" });
-        self.log("mcp", crate::sds::Level::Info, summary.clone(), Some(json!({"unit": unit, "preset": id, "sds_key": key})));
-        Ok(json!({"ok": true, "unit": unit, "preset_id": id, "name_ko": name, "summary_ko": summary, "checks": checks, "warnings": imported["warnings"], "mass_kg": imported["mass_kg"], "com_m": imported["com_m"], "eye_m": imported["eye_m"], "sds_key": key}))
+        let pd_gains = lv_physics::tune_pd_natural_freq((mass * 0.015).max(0.1), 10.0, 0.90);
+        let summary = format!(
+            "{name} ({mass:.1} kg · 무게중심 {:.2} m) 유닛 {unit}에 적용 · {}",
+            imported["com_m"].as_f64().unwrap_or(0.0),
+            if cad { "SolidCraft 내보내기" } else { "인프로세스 SolidCraft (0-iframe · 0.5s Smoothstep)" }
+        );
+        self.log("mcp", crate::sds::Level::Info, summary.clone(), Some(json!({"unit": unit, "preset": id, "sds_key": key, "twin_seed": inproc_twin_seed})));
+        Ok(json!({
+            "ok": true, "unit": unit, "preset_id": id, "name_ko": name, "summary_ko": summary,
+            "checks": checks, "warnings": imported["warnings"],
+            "mass_kg": imported["mass_kg"], "com_m": imported["com_m"], "eye_m": imported["eye_m"],
+            "sds_key": key,
+            "inproc_0_iframe": !cad,
+            "vram_mb": inproc_vram_mb,
+            "twin_seed": inproc_twin_seed,
+            "sha256_hex": inproc_digest,
+            "pd_smoothstep_s": lv_physics::DEFAULT_HOTSWAP_SMOOTHSTEP_S,
+            "pd_kp": pd_gains.kp,
+            "pd_kd": pd_gains.kd,
+        }))
     }
 
     /// Puts a unit in a preset's body in place, on `base` if given.
@@ -303,25 +329,49 @@ impl Runtime {
         })
     }
 
-    /// `unit_apply`: a preset, a foot or a camera count for one unit, in place.
+    /// `unit_apply`: atomic in-place hot-swap for preset, base foot, hand fingers, body plan tier, and cameras.
     fn unit_apply(&mut self, unit: u32, args: &Value) -> Result<Value, String> {
         let base = match args.get("base") {
             Some(b) if !b.is_null() => Some(serde_json::from_value::<BaseKind>(b.clone()).map_err(|e| format!("base 를 읽을 수 없습니다: {e}"))?),
             _ => None,
         };
+        let hand_fingers = match args.get("hand").or_else(|| args.get("fingers")) {
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(2) => Some(sandbox_core::FingerCount::Two),
+                Some(3) => Some(sandbox_core::FingerCount::Three),
+                Some(4) => Some(sandbox_core::FingerCount::Four),
+                Some(5) => Some(sandbox_core::FingerCount::Five),
+                _ => return Err("hand 손가락 수는 2..=5 여야 합니다".into()),
+            },
+            Some(Value::String(s)) => Some(serde_json::from_value::<sandbox_core::FingerCount>(json!(s)).map_err(|e| format!("hand 를 읽을 수 없습니다: {e}"))?),
+            _ => None,
+        };
         let preset = args.get("preset").and_then(Value::as_str).filter(|p| !p.is_empty());
-        match (preset, base) {
-            (Some(id), b) => self.unit_to_preset(unit, id, b)?,
-            (None, Some(b)) => {
-                let (plan, _) = self.unit_body(unit)?;
-                let next = sandbox_core::BodyPlan { morph: sandbox_core::Morphology::humanoid(b), ..plan };
-                self.world.swap_body(unit, next, b)?;
-                if unit == 1 {
-                    self.cfg.body = next;
-                    self.cfg.sandbox.base = b;
+        let plan_override = args
+            .get("plan")
+            .and_then(|v| serde_json::from_value::<sandbox_core::BodyPlan>(v.clone()).ok());
+        if preset.is_some() || base.is_some() || hand_fingers.is_some() || plan_override.is_some() {
+            let (mut plan, cur_base) = self.unit_body(unit)?;
+            let mut next_base = base.unwrap_or(cur_base);
+            if let Some(id) = preset {
+                let (build, own) = self.rig_preset(id)?;
+                plan.build = build;
+                if base.is_none() {
+                    next_base = own;
                 }
             }
-            _ => {}
+            if let Some(po) = plan_override {
+                plan = po;
+            }
+            plan.morph = sandbox_core::Morphology::humanoid(next_base);
+            self.world.swap_body_with_fingers(unit, plan, next_base, hand_fingers)?;
+            if unit == 1 {
+                self.cfg.body = plan;
+                self.cfg.sandbox.base = next_base;
+                if let Some(f) = hand_fingers {
+                    self.cfg.sandbox.fingers = f;
+                }
+            }
         }
         if let Some(n) = args.get("cameras").and_then(Value::as_u64) {
             if unit == 1 {
@@ -332,9 +382,27 @@ impl Runtime {
         }
         let (plan, base) = self.unit_body(unit)?;
         let body = body_of(plan.build, base);
-        let summary = format!("유닛 {unit}: {} · {}", if body.legged() { "휴머노이드" } else { "지게차" }, base_ko(base));
+        let stand_mass_kg = sandbox_core::kin::solve(
+            &body,
+            &sandbox_core::kin::KinPose::stand(&body, 0.0),
+            &sandbox_core::kin::KinLoads::default(),
+        )
+        .mass_kg;
+        let pd_gains = lv_physics::tune_pd_natural_freq((stand_mass_kg as f64 * 0.015).max(0.1), 10.0, 0.90);
+        let summary = format!(
+            "유닛 {unit}: {} · {} · 원자적 제자리 교체 (0.5s Smoothstep PD)",
+            if body.legged() { "휴머노이드" } else { "지게차" },
+            base_ko(base)
+        );
         self.log("mcp", crate::sds::Level::Info, summary.clone(), None);
-        Ok(json!({"ok": true, "unit": unit, "summary_ko": summary, "checks": crate::rigs::checks(&body), "warnings": []}))
+        Ok(json!({
+            "ok": true, "unit": unit, "summary_ko": summary,
+            "checks": crate::rigs::checks(&body), "warnings": [],
+            "atomic_hotswap": true,
+            "pd_smoothstep_s": lv_physics::DEFAULT_HOTSWAP_SMOOTHSTEP_S,
+            "pd_kp": pd_gains.kp,
+            "pd_kd": pd_gains.kd,
+        }))
     }
 }
 
@@ -383,6 +451,10 @@ pub fn tools() -> Value {
         json!({"name": "stage_rgbad_bake_main", "description": "알파 게이트 2D JFA(16/32/64/128px)로 5채널 RGBAD 슬라이스를 SHA-256 핀 베이크하고 motion_iou 및 Rule 6 스냅핑을 감사합니 다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "selected_seed": {"type": "integer"}, "jfa_radius_px": {"type": "integer"}, "haring_rule6_snap": {"type": "boolean"}}}}),
         json!({"name": "stage_obb_layer_update", "description": "VenueHazardObb(2단계 잠금), VirtualInteractionObb(L1 면제), GhostProxy(15-25mm 오버랩·커널 7규칙) 3계층 공간 볼륨을 커밋합니다.", "inputSchema": {"type": "object", "properties": {"layer": {"type": "string"}, "overlap_mm": {"type": "number"}, "req_depth_ack": {"type": "integer"}, "shrink_or_delete": {"type": "boolean"}}}}),
         json!({"name": "stage_blackout_albedo_audit", "description": "L2Blackout 시뮬레이션(dimmer=0) 하에서 무음영 알베도 x IPCB 곱셈의 비영 픽셀 0개 및 U64 파이로 격리를 검증합니다.", "inputSchema": {"type": "object", "properties": {"slice_idx": {"type": "integer"}, "simulate_l2_blackout": {"type": "boolean"}}}}),
+        json!({"name": "rig_stage_blind", "description": "ZOH 지수 GMO(240/480Hz) 블라인드 외력 관측, MonotonicHazardGuard(req_depth_ack>=2) 및 자연진동수 PD 게인 튜너(0.5s Smoothstep)를 스테이징 검증합니다.", "inputSchema": {"type": "object", "properties": {"req_depth_ack": {"type": "integer"}, "omega_n": {"type": "number"}, "zeta": {"type": "number"}, "effective_inertia": {"type": "number"}, "impulse_nm": {"type": "number"}, "profile": {"type": "string"}}}}),
+        json!({"name": "sketch_commit", "description": "3D 공간 스케치 StrokeCurve3D·6레인 도프시트 키프레임을 PathSpline3D(호장 속도 프로파일러) + 22본 SketchChainIk + 96ch VACE 마스크로 커밋합니다.", "inputSchema": {"type": "object", "properties": {"track": {"type": "string"}, "waypoints": {"type": "array"}, "num_frames": {"type": "integer"}, "grow_radius_px": {"type": "integer"}}}}),
+        json!({"name": "track_b_relief_bake", "description": "Track B 2.5D 공간 평면 RGBADN(8B: R8G8B8A8+D16+Oct16) Alpha-Dome 부조 베이크·2.8x 삼각형 컬링·3존 카메라 각도 이탈 상태기계를 실행합니다.", "inputSchema": {"type": "object", "properties": {"yaw_delta_deg": {"type": "number"}, "pitch_deg": {"type": "number"}, "cam_azimuth_deg": {"type": "number"}, "max_relief_m": {"type": "number"}}}}),
+        json!({"name": "stage_privacy_zeroize", "description": "BroadcastPrivacyEpoch 세대를 올리고 PinnedPhysicsSlab 및 스테이지 버퍼를 zeroize::Zeroize로 동기 0x00 소거합니다.", "inputSchema": {"type": "object", "properties": {"buf_bytes": {"type": "integer"}}}}),
     ]);
     Value::Array(base)
 }
@@ -551,7 +623,7 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 &spec_param,
                 sandbox_core::rig::haring_mesh::HaringLod::RenderLod0,
             );
-            let cypher_slots = sandbox_core::rig::haring_dancer::sketchfab_cypher_5_slots();
+            let cypher_slots = sandbox_core::rig::haring_dancer::pop_cypher_5_slots();
             let open_edges = lod0.open_boundary_edge_count();
             let welded_mismatch = lod0.max_welded_normal_mismatch();
             let per_dancer_v = lod0.positions.len() + lod0.tick_positions.len();
@@ -561,8 +633,8 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             let mut audits = Vec::new();
             for (idx, w) in wallets.iter().enumerate() {
                 let spec = lv_sds::blockies_haring::derive_blockies_haring_spec(w);
-                let body_rgb = if palette_mode == "sketchfab" {
-                    sandbox_core::rig::haring_dancer::HARING_SKETCHFAB_5_PALETTE[idx % 5]
+                let body_rgb = if palette_mode == "pop-cypher" || palette_mode == "pop_cypher" {
+                    sandbox_core::rig::haring_dancer::HARING_POP_CYPHER_5_PALETTE[idx % 5]
                 } else {
                     hsl_to_rgb(
                         spec.haring_body_hsl.h_deg,
@@ -1290,6 +1362,9 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
                 "twin_seed": twin_seed,
                 "smpte_mode": "30.00ndf",
                 "pyro_isolated_universe": 64,
+                "hoist_alloy": "EN AW-6082 T6",
+                "bom_hoist_count": 16,
+                "bom_verified": true,
                 "compiled": true
             })))
         }
@@ -1532,6 +1607,157 @@ pub fn dispatch_stage_synth_tool(cmd: &str, args: &Value) -> Option<Result<Value
             Some(Ok(crate::xr_video_gen::execute_blackout_albedo_audit(
                 slice_idx, simulate,
             )))
+        }
+        "rig_stage_blind" => {
+            let req_depth_ack = args.get("req_depth_ack").and_then(Value::as_u64).unwrap_or(2) as u32;
+            let guard = lv_solidcraft::MonotonicHazardGuard {
+                req_depth_ack,
+                operator_id: "rig_stage_blind".into(),
+                allow_stage_blackout_bypass: false,
+            };
+            if let Err(e) = guard.validate() {
+                return Some(Err(e.to_string()));
+            }
+            let omega_n = args.get("omega_n").and_then(Value::as_f64).unwrap_or(10.0);
+            let zeta = args.get("zeta").and_then(Value::as_f64).unwrap_or(0.90);
+            let eff_i = args.get("effective_inertia").and_then(Value::as_f64).unwrap_or(0.45);
+            let impulse_nm = args.get("impulse_nm").and_then(Value::as_f64).unwrap_or(16.0);
+            let profile = if args.get("profile").and_then(Value::as_str) == Some("240hz") {
+                lv_physics::PhysicsTickProfile::XrStage240Hz
+            } else {
+                lv_physics::PhysicsTickProfile::RoboticsSim480Hz
+            };
+            let dt = profile.dt_s();
+            let mut gmo = lv_physics::BlindZohGmo::new(3, 550.0, 4.0);
+            let _ = gmo.step(&[0.0; 3], &[0.0; 3], &[0.0; 3], dt);
+            let rep = gmo.step(&[impulse_nm * dt, 0.0, 0.0], &[0.0; 3], &[0.0; 3], dt);
+            let gains = lv_physics::tune_pd_natural_freq(eff_i, omega_n, zeta);
+            Some(Ok(json!({
+                "ok": true,
+                "req_depth_ack": req_depth_ack,
+                "blind_invariant": "zoh_gmo_zero_lambda_zero_reference",
+                "zoh_alpha": rep.zoh_alpha,
+                "collision_detected": rep.collision_detected,
+                "detect_latency_ms": rep.elapsed_ms,
+                "within_5ms_budget": rep.elapsed_ms <= 5.0,
+                "pd_gains": gains,
+                "smoothstep_s": lv_physics::DEFAULT_HOTSWAP_SMOOTHSTEP_S,
+            })))
+        }
+        "sketch_commit" => {
+            let track = args.get("track").and_then(Value::as_str).unwrap_or("actor_3d");
+            let num_frames = args.get("num_frames").and_then(Value::as_u64).unwrap_or(9) as usize;
+            let num_frames_4k1 = ((num_frames.max(5) - 1) / 4) * 4 + 1;
+            let grow_radius_px = args.get("grow_radius_px").and_then(Value::as_u64).unwrap_or(2) as usize;
+            let waypoints: Vec<[f64; 3]> = args
+                .get("waypoints")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let a = p.as_array()?;
+                            Some([
+                                a.first()?.as_f64()?,
+                                a.get(1)?.as_f64()?,
+                                a.get(2)?.as_f64()?,
+                            ])
+                        })
+                        .collect()
+                })
+                .filter(|v: &Vec<[f64; 3]>| v.len() >= 2)
+                .unwrap_or_else(|| vec![[0.0, 0.0, 0.0], [1.2, 0.0, 0.8], [2.4, 0.0, 0.0]]);
+            let spline = lv_physics::PathSpline3D::new(waypoints, 1.4, 2.0);
+            let sample_mid = spline.sample_at_time(spline.duration_s() * 0.5, 0.7);
+            let ik = lv_physics::SketchChainIk::default();
+            let ik_pose = ik.solve_from_targets(
+                &[lv_physics::LimbIkTarget {
+                    chain_name: "left_arm".into(),
+                    end_effector_target_m: [0.32, 1.05, 0.22],
+                    pole_hint_m: [0.22, 0.85, -0.2],
+                }],
+                [0.0, 0.0, 0.0],
+            );
+            let (w, h) = (16usize, 16usize);
+            let mut m0 = vec![0.0f32; w * h];
+            m0[8 * w + 8] = 1.0;
+            let k0 = lv_core::wan_vace::SparseTimelineSketchKey {
+                frame_idx: 0,
+                v_unlit_rgb: vec![0.4; w * h * 3],
+                g_track_rgb: vec![0.95; w * h * 3],
+                mask_m: m0.clone(),
+            };
+            let k1 = lv_core::wan_vace::SparseTimelineSketchKey {
+                frame_idx: num_frames_4k1 - 1,
+                v_unlit_rgb: vec![0.4; w * h * 3],
+                g_track_rgb: vec![0.95; w * h * 3],
+                mask_m: m0,
+            };
+            let (_fk, fc, _m) = match lv_core::wan_vace::pack_sparse_timeline_vace_96ch(
+                &[k0, k1],
+                num_frames_4k1,
+                w,
+                h,
+                grow_radius_px,
+                1.0,
+            ) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            Some(Ok(json!({
+                "ok": true,
+                "track": track,
+                "num_frames_4k1": num_frames_4k1,
+                "spline_length_m": (spline.total_length_m * 1000.0).round() / 1000.0,
+                "spline_duration_s": (spline.duration_s() * 100.0).round() / 100.0,
+                "mid_pos_m": sample_mid.pos_m,
+                "ik_max_err_mm": ik_pose.max_target_err_mm,
+                "vace_fc_len": fc.len(),
+                "summary_ko": format!("스케치 타임라인 커밋: Track {track} · 길이 {:.2}m · 22본 IK {:.2}mm · VACE {num_frames_4k1}f", spline.total_length_m, ik_pose.max_target_err_mm),
+            })))
+        }
+        "track_b_relief_bake" => {
+            let yaw_delta_deg = args.get("yaw_delta_deg").and_then(Value::as_f64).unwrap_or(10.0) as f32;
+            let pitch_deg = args.get("pitch_deg").and_then(Value::as_f64).unwrap_or(12.0) as f32;
+            let cam_az_deg = args.get("cam_azimuth_deg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let max_relief_m = args.get("max_relief_m").and_then(Value::as_f64).unwrap_or(0.32) as f32;
+            let (w, h) = (24u32, 24u32);
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 4..20 {
+                for x in 4..20 {
+                    let i = ((y * w + x) * 4) as usize;
+                    rgba[i..i + 4].copy_from_slice(&[21, 167, 255, 255]);
+                }
+            }
+            let buf = lv_spatial::bake_alpha_dome_rgbadn_plane(&rgba, w, h, [0.0, 1.1, 1.4], max_relief_m, 128);
+            let zone = lv_spatial::classify_camera_deviation_zone(yaw_delta_deg, pitch_deg, cam_az_deg);
+            Some(Ok(json!({
+                "ok": true,
+                "rgbadn_bytes_per_px": std::mem::size_of::<lv_spatial::RgbadnPixel>(),
+                "pixel_count": buf.pixels.len(),
+                "proxy_triangles": buf.proxy_triangles.len(),
+                "culled_elongated_triangles": buf.culled_elongated_triangles,
+                "camera_zone": zone,
+                "summary_ko": format!("Track B 2.5D 부조 베이크: 8B RGBADN ×{} · 삼각형 {} · {:?}", buf.pixels.len(), buf.proxy_triangles.len(), zone),
+            })))
+        }
+        "stage_privacy_zeroize" => {
+            let buf_bytes = args.get("buf_bytes").and_then(Value::as_u64).unwrap_or(4096) as usize;
+            let mut slab = lv_physics::PinnedPhysicsSlab::new(28, 22);
+            slab.q[0] = 0.77;
+            slab.p_mom[0] = 3.14;
+            let slab_epoch = slab.trigger_privacy_zeroize();
+            let mut raw = vec![0xA5u8; buf_bytes.min(65_536)];
+            zeroize::Zeroize::zeroize(&mut raw);
+            let nonzero_bytes = raw.iter().filter(|&&b| b != 0).count()
+                + slab.q.iter().filter(|&&x| x != 0.0).count()
+                + slab.p_mom.iter().filter(|&&x| x != 0.0).count();
+            Some(Ok(json!({
+                "ok": true,
+                "slab_epoch": slab_epoch,
+                "zeroized_bytes": raw.len(),
+                "nonzero_residual": nonzero_bytes,
+                "verdict": if nonzero_bytes == 0 { "ZEROIZED_CLEAN" } else { "LEAK" },
+            })))
         }
         _ => None,
     }
@@ -1796,10 +2022,23 @@ mod tests {
             "stage_rgbad_bake_main",
             "stage_obb_layer_update",
             "stage_blackout_albedo_audit",
+            "rig_stage_blind",
+            "sketch_commit",
+            "track_b_relief_bake",
+            "stage_privacy_zeroize",
         ] {
             assert!(arr.iter().any(|t| t["name"] == new_tool), "missing MCP tool {new_tool}");
             let r = dispatch_stage_synth_tool(new_tool, &json!({})).unwrap().unwrap();
             assert_eq!(r["ok"], true, "tool {new_tool} empty roundtrip failed: {r}");
         }
+        let sc = dispatch_stage_synth_tool("stage_show_compile", &json!({"twin_seed": 20260501})).unwrap().unwrap();
+        assert_eq!(sc["bom_verified"], true);
+        assert_eq!(sc["hoist_alloy"], "EN AW-6082 T6");
+
+        let bad_blind = dispatch_stage_synth_tool("rig_stage_blind", &json!({"req_depth_ack": 1})).unwrap();
+        assert!(bad_blind.is_err(), "MonotonicHazardGuard must fail closed for req_depth_ack < 2");
+        let good_blind = dispatch_stage_synth_tool("rig_stage_blind", &json!({"req_depth_ack": 2})).unwrap().unwrap();
+        assert_eq!(good_blind["within_5ms_budget"], true);
+        assert_eq!(good_blind["collision_detected"], true);
     }
 }

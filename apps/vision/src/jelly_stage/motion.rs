@@ -1,5 +1,5 @@
 //! BPM-synchronized volume-preserving (`det(S) = 1.0`) squash-and-stretch motion generator
-//! and 5-dancer Sketchfab cypher skeletal choreography (`evaluate_haring_quat_pose_22` &
+//! and 5-dancer pop-art cypher skeletal choreography (`evaluate_haring_quat_pose_22` &
 //! backward-compatible `evaluate_haring_skeleton_pose`) for `jelly_stage`.
 //! Matches `lv_avatar::vrma` (`HumanoidQuatPose22`, Soft-Reach `C^2 tanh` 2-Bone IK, Pop-Hold-Snap)
 //! and `haring-stage-3d.js` 1:1.
@@ -8,6 +8,11 @@ use sandbox_core::rig::haring_mesh::{
     HaringBone, HaringQuatPose22, HaringSkeletonPose, HARING_BONE_COUNT,
 };
 use serde::{Deserialize, Serialize};
+
+/// Full synchronized dance loop period (seconds) across 60 exported frames.
+pub const HARING_CALIBRATED_CYCLE_DURATION_S: f32 = 20.833;
+/// Keyframe sample count per character in the calibrated 360-deg dance loop.
+pub const HARING_CALIBRATED_FRAME_COUNT: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -240,7 +245,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// Evaluates expressive full-3D 22-bone unit-quaternion choreography (`HaringQuatPose22`) for all 5
-/// distinct Sketchfab cypher dancers (matches `haring-stage-3d.js` 1:1):
+/// distinct pop-art cypher dancers (matches `haring-stage-3d.js` 1:1):
 /// - Zero horizontal T-pose flailing (adducted upper arms `drop 36..72 deg`, sharp bent elbows `72..120 deg`, 3D forearm twist)
 /// - Soft-Reach `k_soft = 0.97` grounded 2-Bone footwork (`0.000 mm` floor penetration)
 /// - 8-beat phrase structure so every character shows unmistakable distinct gestures from every angle.
@@ -766,6 +771,25 @@ mod tests {
                         "{routine:?} beat {beat}: scarecrow T-pose detected! el_l={el_l:.3} sh_l={sh_l:.3} el_r={el_r:.3} sh_r={sh_r:.3}"
                     );
                 }
+            }
+        }
+        let cal_anchors = sandbox_core::rig::haring_dancer_sc::HARING_CALIBRATED_ANCHOR_5_XZ;
+        for slot in 0..5usize {
+            let smesh = sandbox_core::rig::haring_mesh::build_calibrated_slot_tubular_mesh(slot, HaringLod::RenderLod0);
+            for frame in 0..HARING_CALIBRATED_FRAME_COUNT {
+                let t_s = (frame as f32 / HARING_CALIBRATED_FRAME_COUNT as f32) * HARING_CALIBRATED_CYCLE_DURATION_S;
+                let qp = evaluate_haring_quat_pose_22(
+                    HaringDanceRoutine::ALL_5[slot],
+                    BpmMotif::GrooveWave,
+                    cal_anchors[slot],
+                    0.0,
+                    124.0,
+                    slot as f32 * std::f32::consts::TAU / 5.0,
+                    t_s,
+                );
+                let (pos, _, _) = smesh.skin_mesh_dqs_quat22_with_frames(&qp);
+                let min_y = pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                assert!(min_y >= -1e-4 && min_y <= 0.035, "slot {slot} f={frame} min_y={min_y}");
             }
         }
     }

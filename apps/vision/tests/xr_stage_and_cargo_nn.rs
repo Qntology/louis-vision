@@ -738,7 +738,7 @@ fn gate_ui_haring_4view_and_mcp_8788_5tools() {
 #[test]
 fn gate_solidcraft_manifold_5dancers() {
     use sandbox_core::rig::dress_haring_pop_art;
-    use sandbox_core::rig::haring_dancer::HARING_SKETCHFAB_5_PALETTE;
+    use sandbox_core::rig::haring_dancer::HARING_POP_CYPHER_5_PALETTE;
     use sandbox_core::rig::haring_dancer_sc::{
         build_haring_solidcraft_script, build_haring_urdf, HaringParametricSpec,
     };
@@ -757,7 +757,7 @@ fn gate_solidcraft_manifold_5dancers() {
 
     let mut total_v = 0usize;
     let mut total_t = 0usize;
-    for rgb in HARING_SKETCHFAB_5_PALETTE {
+    for rgb in HARING_POP_CYPHER_5_PALETTE {
         let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
         let _ = build_haring_solidcraft_script(&spec, &hex, 6.0).unwrap();
         let mesh = build_haring_tubular_mesh(&spec, HaringLod::RenderLod0);
@@ -770,19 +770,19 @@ fn gate_solidcraft_manifold_5dancers() {
     assert!((10530..=12870).contains(&total_t), "5-crew triangles {total_t} outside 11700 +/- 10%");
 
     // Verify dress_haring_pop_art outputs zero visors and zero gray joint spheres
-    let parts = dress_haring_pop_art(&[], HARING_SKETCHFAB_5_PALETTE[3]);
+    let parts = dress_haring_pop_art(&[], HARING_POP_CYPHER_5_PALETTE[3]);
     assert!(parts.is_empty());
 }
 
 #[test]
 fn gate_ui_haring_360_all_12_views() {
     use sandbox_core::rig::haring_dancer::{
-        default_audit_dancing_pose, render_haring_3d_view_rgb, HARING_SKETCHFAB_5_PALETTE,
+        default_audit_dancing_pose, render_haring_3d_view_rgb, HARING_POP_CYPHER_5_PALETTE,
     };
     use sandbox_core::rig::haring_dancer_sc::HaringParametricSpec;
     use sandbox_core::rig::haring_mesh::{build_haring_tubular_mesh, HaringLod};
 
-    let body = HARING_SKETCHFAB_5_PALETTE[3]; // #15A7FF Sky Blue
+    let body = HARING_POP_CYPHER_5_PALETTE[3]; // #15A7FF Sky Blue
     let bg = [242u8, 244, 247];
     let rig = build_haring_dancer_rig(
         "HARING-360",
@@ -837,7 +837,7 @@ fn gate_nedo_dat_zero_penetration_diag_600f() {
     assert_eq!(solver.weights.param_count(), NEDO_PARAM_COUNT);
     assert_eq!(NEDO_PARAM_COUNT, 113_574);
 
-    let world = JellyStageWorld::sketchfab_cypher_5(124.0);
+    let world = JellyStageWorld::pop_cypher_5(124.0);
     for frame in 0..600usize {
         let t_s = (frame as f32) / 60.0;
         let crew = world.evaluate_crew_skeletons(t_s);
@@ -878,7 +878,7 @@ fn gate_stage_pinned_16ms_and_safety_interlocks() {
         identity_sim(),
     );
     let mut engine = SandboxLiveEngine::new(128 * 1024 * 1024, sandbox).unwrap();
-    let world = JellyStageWorld::sketchfab_cypher_5(124.0);
+    let world = JellyStageWorld::pop_cypher_5(124.0);
 
     let mut elapsed_samples = Vec::with_capacity(60);
     for f in 0..60usize {

@@ -506,3 +506,100 @@ impl World {
         t
     }
 }
+
+/// Friction- and slope-aware stopping distance `(m)` including reaction latency.
+/// Returns `f32::INFINITY` when surface traction cannot hold the downhill slope (`a_net <= 0`).
+pub fn closing_stop_distance_m(v_mps: f32, mu: f32, slope_deg: f32, reaction_s: f32) -> f32 {
+    let v = v_mps.max(0.0);
+    let th = slope_deg.abs().to_radians();
+    let a_net = sandbox_core::surface::G * (mu * th.cos() - th.sin());
+    if a_net <= 1e-4 {
+        return f32::INFINITY;
+    }
+    v * reaction_s.max(0.0) + (v * v) / (2.0 * a_net)
+}
+
+/// Maximum safe speed `(m/s)` such that `closing_stop_distance_m <= sight_dist_m`.
+pub fn visibility_speed_cap_mps(sight_dist_m: f32, mu: f32, slope_deg: f32, reaction_s: f32) -> f32 {
+    let th = slope_deg.abs().to_radians();
+    let a_net = sandbox_core::surface::G * (mu * th.cos() - th.sin());
+    if a_net <= 1e-4 || sight_dist_m <= 0.0 {
+        return 0.0;
+    }
+    let tr = reaction_s.max(0.0);
+    let b = a_net * tr;
+    ((b * b + 2.0 * a_net * sight_dist_m).sqrt() - b).max(0.0)
+}
+
+/// Dynamic CN-08 velocity-extrapolated passing-plane conflict check using derived center clearance
+/// `max(0.70, r_ego + r_peer + 0.35)`.
+pub fn dynamic_passing_plane_conflict(
+    ego_pos: [f32; 2],
+    ego_vel: [f32; 2],
+    r_ego_m: f32,
+    peer_pos: [f32; 2],
+    peer_vel: [f32; 2],
+    r_peer_m: f32,
+    horizon_s: f32,
+) -> bool {
+    let min_clear = (r_ego_m.max(0.0) + r_peer_m.max(0.0) + 0.35).max(0.70);
+    let rx = peer_pos[0] - ego_pos[0];
+    let rz = peer_pos[1] - ego_pos[1];
+    let vx = peer_vel[0] - ego_vel[0];
+    let vz = peer_vel[1] - ego_vel[1];
+    let v2 = vx * vx + vz * vz;
+    let t_star = if v2 > 1e-6 {
+        (-(rx * vx + rz * vz) / v2).clamp(0.0, horizon_s.max(0.0))
+    } else {
+        0.0
+    };
+    let cx = rx + vx * t_star;
+    let cz = rz + vz * t_star;
+    cx.hypot(cz) < min_clear
+}
+
+/// Purely visual/kinematic yield arbitrage without reading oracle robot IDs.
+pub fn gives_way_visual(
+    ego_speed_mps: f32,
+    observed_peer_closing_mps: f32,
+    observed_gap_m: f32,
+    ego_turn_constrained: bool,
+) -> bool {
+    observed_gap_m < 0.75
+        || observed_peer_closing_mps > ego_speed_mps + 0.15
+        || (observed_gap_m < 1.50 && !ego_turn_constrained)
+}
+
+#[cfg(test)]
+mod traffic_dyn_tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_passing_plane_and_slope_visibility_caps_behave_safely() {
+        assert!(closing_stop_distance_m(1.0, 0.164, 12.0, 0.25).is_infinite());
+        assert_eq!(visibility_speed_cap_mps(2.0, 0.164, 12.0, 0.25), 0.0);
+        assert!(visibility_speed_cap_mps(2.0, 0.75, 0.0, 0.25) > 2.0);
+
+        // Overtaking a same-direction slow peer (1.2 m/s vs 0.8 m/s) in adjacent lane triggers CN-08 conflict.
+        assert!(dynamic_passing_plane_conflict(
+            [0.0, 0.0],
+            [1.2, 0.0],
+            0.35,
+            [1.4, 0.3],
+            [0.8, 0.0],
+            0.35,
+            2.5,
+        ));
+        assert!(!dynamic_passing_plane_conflict(
+            [0.0, 0.0],
+            [1.2, 0.0],
+            0.35,
+            [1.4, 1.3],
+            [0.8, 0.0],
+            0.35,
+            2.5,
+        ));
+        assert!(gives_way_visual(0.8, 1.2, 1.2, false));
+        assert!(!gives_way_visual(1.2, 0.6, 1.4, true));
+    }
+}

@@ -30,11 +30,16 @@ export async function submitRigPrompt(unit, text) {
       cmdToast('err', `✕ ${why}`);
       return { ok: false };
     }
-    cmdToast('info', `🛠 유닛 #${unit}: ${p.summary_ko ?? '설계 수정'} — 3D 조립 · 내보내는 중…`);
-    const out = await headlessCad(p.design, `u${unit}`);
-    logLocal('mcp', 'info', out ? `헤드리스 CAD 내보내기 완료: 메시 ${Object.keys(out.meshes).length}개` : '헤드리스 CAD 없음 — 런타임이 URDF 를 직접 만듭니다');
-    cmdToast('info', `🛠 유닛 #${unit}: 물리 검증 · 제자리 교체 중…`);
-    const r = await call('rig_commit', { unit, name: p.name, ...(out ?? {}) }, { quiet: true });
+    const useLegacyIframe = !!window.__useLegacyCadIframe;
+    if (useLegacyIframe) {
+      cmdToast('info', `🛠 유닛 #${unit}: ${p.summary_ko ?? '설계 수정'} — 레거시 Iframe CAD 조립 중…`);
+    } else {
+      cmdToast('info', `🛠 유닛 #${unit}: ${p.summary_ko ?? '설계 수정'} — 인프로세스 SolidCraft (0-iframe) 조립 중…`);
+    }
+    const out = useLegacyIframe ? await headlessCad(p.design, `u${unit}`) : null;
+    logLocal('mcp', 'info', out ? `헤드리스 CAD 내보내기 완료: 메시 ${Object.keys(out.meshes).length}개` : '인프로세스 SolidCraft (0-iframe · DualMassProps · 0.5s PD Smoothstep)');
+    cmdToast('info', `🛠 유닛 #${unit}: 물리 검증 · 원자적 제자리 교체 중…`);
+    const r = await call('rig_commit', { unit, name: p.name, req_depth_ack: 2, ...(out ?? {}) }, { quiet: true });
     logChecks(r);
     logLocal('mcp', r.ok ? 'info' : 'warn', `유닛 #${unit} ${r.summary_ko ?? ''}`, { preset_id: r.preset_id, mass_kg: r.mass_kg, com_m: r.com_m, eye_m: r.eye_m, sds_key: r.sds_key });
     reportApplied(r, r.ok ? `유닛 #${unit} 외형 수정` : `유닛 #${unit} 외형 수정 실패`);

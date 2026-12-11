@@ -50,6 +50,110 @@ impl Default for HaringParametricSpec {
     }
 }
 
+/// Per-dancer calibrated statures (metres) synchronized from the 60-timestamp 360-deg WebGL2 cypher.
+pub const HARING_CALIBRATED_STATURE_5_M: [f32; 5] = [1.19627, 1.13646, 1.31655, 1.24830, 1.22335];
+/// Per-dancer calibrated stage anchors `[x, z]` (metres) synchronized with `HARING_CHARACTER_SPECS`.
+pub const HARING_CALIBRATED_ANCHOR_5_XZ: [[f32; 2]; 5] = [
+    [-0.9224, -0.8748],
+    [-0.3412, 0.0129],
+    [0.6180, -0.5797],
+    [0.6700, 0.9023],
+    [2.0019, 0.0284],
+];
+/// Per-dancer calibrated JFA world-space outline margins (metres) from `haring_360_sculpt_meta.json`.
+pub const HARING_CALIBRATED_OUTLINE_5_M: [f32; 5] = [0.0190, 0.0218, 0.0216, 0.0226, 0.0236];
+/// Per-dancer calibrated JFA inner-edge bias offsets (px).
+pub const HARING_CALIBRATED_JFA_BIAS_5_PX: [f32; 5] = [1.30, 1.65, 1.58, 1.62, 1.15];
+/// Per-dancer calibrated interior crease ink thresholds (`0..=1`).
+pub const HARING_CALIBRATED_INK_THRESH_5: [f32; 5] = [0.52, 0.52, 0.48, 0.48, 0.48];
+
+/// Returns the calibrated per-slot parametric specification for dancer `slot_index % 5`
+/// while preserving `HaringParametricSpec::default()` for shared cage/audit baselines.
+pub fn calibrated_slot_parametric_spec(slot_index: usize) -> HaringParametricSpec {
+    match slot_index % 5 {
+        0 => HaringParametricSpec {
+            stature_m: 1.19627,
+            head_rx_m: 0.11600,
+            head_ry_m: 0.10284,
+            head_rz_m: 0.09422,
+            neck_r_m: 0.03743,
+            arm_radius_m: 0.04722,
+            hand_radius_m: 0.04870,
+            thigh_radius_m: 0.05739,
+            ankle_radius_m: 0.04597,
+            foot_len_m: 0.20805,
+            foot_width_m: 0.06822,
+            foot_height_m: 0.09625,
+            outline_margin_m: HARING_CALIBRATED_OUTLINE_5_M[0],
+            ..HaringParametricSpec::default()
+        },
+        1 => HaringParametricSpec {
+            stature_m: 1.13646,
+            head_rx_m: 0.13743,
+            head_ry_m: 0.12987,
+            head_rz_m: 0.12769,
+            neck_r_m: 0.05749,
+            arm_radius_m: 0.04091,
+            hand_radius_m: 0.04692,
+            thigh_radius_m: 0.05254,
+            ankle_radius_m: 0.04406,
+            foot_len_m: 0.19108,
+            foot_width_m: 0.06603,
+            foot_height_m: 0.09315,
+            outline_margin_m: HARING_CALIBRATED_OUTLINE_5_M[1],
+            ..HaringParametricSpec::default()
+        },
+        2 => HaringParametricSpec {
+            stature_m: 1.31655,
+            head_rx_m: 0.11066,
+            head_ry_m: 0.09031,
+            head_rz_m: 0.11194,
+            neck_r_m: 0.03591,
+            arm_radius_m: 0.03677,
+            hand_radius_m: 0.04399,
+            thigh_radius_m: 0.05969,
+            ankle_radius_m: 0.04655,
+            foot_len_m: 0.19975,
+            foot_width_m: 0.05555,
+            foot_height_m: 0.07093,
+            outline_margin_m: HARING_CALIBRATED_OUTLINE_5_M[2],
+            ..HaringParametricSpec::default()
+        },
+        3 => HaringParametricSpec {
+            stature_m: 1.24830,
+            head_rx_m: 0.12390,
+            head_ry_m: 0.09004,
+            head_rz_m: 0.09007,
+            neck_r_m: 0.03853,
+            arm_radius_m: 0.04041,
+            hand_radius_m: 0.05238,
+            thigh_radius_m: 0.05510,
+            ankle_radius_m: 0.03927,
+            foot_len_m: 0.16314,
+            foot_width_m: 0.06986,
+            foot_height_m: 0.09936,
+            outline_margin_m: HARING_CALIBRATED_OUTLINE_5_M[3],
+            ..HaringParametricSpec::default()
+        },
+        _ => HaringParametricSpec {
+            stature_m: 1.22335,
+            head_rx_m: 0.09274,
+            head_ry_m: 0.11611,
+            head_rz_m: 0.09390,
+            neck_r_m: 0.03590,
+            arm_radius_m: 0.04199,
+            hand_radius_m: 0.05712,
+            thigh_radius_m: 0.08255,
+            ankle_radius_m: 0.04777,
+            foot_len_m: 0.16611,
+            foot_width_m: 0.06581,
+            foot_height_m: 0.09315,
+            outline_margin_m: HARING_CALIBRATED_OUTLINE_5_M[4],
+            ..HaringParametricSpec::default()
+        },
+    }
+}
+
 /// Computes discrete Menger curvature along a 3D polyline (in mm) and verifies the
 /// sweep self-intersection safety margin `kappa_max * radius_mm < 1.0`.
 pub fn verify_sweep_curvature_safety(points_mm: &[[f32; 3]], radius_mm: f32) -> Result<f32, String> {
@@ -406,5 +510,13 @@ mod tests {
         let (xml, err) = build_haring_urdf(&spec, "haring_pop_dancer").unwrap();
         assert!(err < 1e-4);
         assert!(!xml.contains("camera_head") && !xml.contains("VISOR"));
+
+        for slot in 0..5 {
+            let cs = calibrated_slot_parametric_spec(slot);
+            assert!((cs.stature_m - HARING_CALIBRATED_STATURE_5_M[slot]).abs() < 1e-5);
+            assert!((cs.outline_margin_m - HARING_CALIBRATED_OUTLINE_5_M[slot]).abs() < 1e-6);
+            let (_, slot_err) = build_haring_urdf(&cs, &format!("haring_pop_slot_{slot}")).unwrap();
+            assert!(slot_err < 1e-4, "calibrated slot {slot} URDF error {slot_err}");
+        }
     }
 }

@@ -14,6 +14,78 @@ pub const HEAD_CAMERA_MOUNT_DEG: f32 = -12.0;
 pub const HEAD_PEAK_DPS: f32 = 150.0;
 pub const LOOK_MIN_S: f32 = 0.15;
 pub const FIXATE_S: f32 = 0.35;
+pub const SYNC_FREEZE_NECKED_MIN_S: f32 = 0.15;
+pub const SYNC_FREEZE_FIXED_MIN_S: f32 = 0.45;
+pub const SYNC_FREEZE_MAX_BLUR_PX: f32 = 28.0;
+pub const SYNC_FREEZE_MAX_BLUR_RAD: f32 = 0.00545;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicGazeTarget {
+    pub pan_deg: f32,
+    pub tilt_deg: f32,
+    pub pursuit_rate_dps: f32,
+    pub lookahead_m: f32,
+}
+
+/// 60 fps dynamic gaze predictor combining vestibulo-ocular reflex (VOR) pitch/yaw
+/// cancellation, smooth pursuit tracking, and speed-scaled curve look-ahead.
+pub fn lead_dynamic(
+    body: &Body,
+    from: &KinPose,
+    rel_target_xyz: [f32; 3],
+    target_vel_xyz: [f32; 3],
+    ego_speed_mps: f32,
+    ego_yaw_rate_rps: f32,
+    vor_pitch_err_deg: f32,
+) -> DynamicGazeTarget {
+    let dt = 1.0f32 / 60.0;
+    let lookahead_m = (ego_speed_mps.max(0.0) * 0.45).clamp(0.15, 1.8);
+    let px = (rel_target_xyz[0] + target_vel_xyz[0] * dt + lookahead_m * 0.15).max(0.10);
+    let py = rel_target_xyz[1] + target_vel_xyz[1] * dt;
+    let pz = rel_target_xyz[2] + target_vel_xyz[2] * dt;
+    let (max_pitch, max_pan) = body.head_range_deg();
+    let vor_yaw_comp_deg = -ego_yaw_rate_rps.to_degrees() * dt;
+    let pan_deg = if max_pan > 0.0 {
+        (py.atan2(px).to_degrees() + vor_yaw_comp_deg).clamp(-max_pan, max_pan)
+    } else {
+        0.0
+    };
+    let tilt_base = aim_neck(body, from, px, pz);
+    let tilt_deg = if max_pitch > 0.0 {
+        (tilt_base - vor_pitch_err_deg).clamp(-max_pitch, max_pitch)
+    } else {
+        0.0
+    };
+    let pursuit_rate_dps = ((target_vel_xyz[1].atan2(px)).to_degrees() / dt.max(1e-3)).clamp(-HEAD_PEAK_DPS, HEAD_PEAK_DPS);
+    DynamicGazeTarget { pan_deg, tilt_deg, pursuit_rate_dps, lookahead_m }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyncFreezeToken {
+    pub has_neck_pan_tilt: bool,
+    pub hold_duration_s: f32,
+    pub blur_px: f32,
+    pub f_rgb_px: f32,
+    pub blur_rad: f32,
+    pub admitted: bool,
+}
+
+pub fn evaluate_sync_freeze(
+    has_neck_pan_tilt: bool,
+    hold_duration_s: f32,
+    blur_px: f32,
+    f_rgb_px: f32,
+) -> SyncFreezeToken {
+    let min_hold = if has_neck_pan_tilt { SYNC_FREEZE_NECKED_MIN_S } else { SYNC_FREEZE_FIXED_MIN_S };
+    let safe_f = f_rgb_px.max(1.0);
+    let blur_rad = blur_px / safe_f;
+    let admitted = hold_duration_s.is_finite()
+        && blur_px.is_finite()
+        && hold_duration_s >= min_hold
+        && blur_px < SYNC_FREEZE_MAX_BLUR_PX
+        && blur_rad <= SYNC_FREEZE_MAX_BLUR_RAD;
+    SyncFreezeToken { has_neck_pan_tilt, hold_duration_s, blur_px, f_rgb_px, blur_rad, admitted }
+}
 
 pub fn can_aim(body: &Body) -> bool {
     body.head_range_deg().0 > 0.0
@@ -150,5 +222,24 @@ mod tests {
         assert!(r.events.iter().any(|e| e.kind == "gaze_fix") && r.events.iter().any(|e| e.kind == "vision_check"));
         let side = look(&b, &b.stand(0.0), [0.6, 0.5, 0.075]);
         assert!(side.samples.last().unwrap().pose.neck_pan_deg > 20.0, "it turns the head to an object beside it");
+    }
+
+    #[test]
+    fn dynamic_gaze_and_sync_freeze_enforce_blur_and_neck_windows() {
+        let b = body(BaseKind::HumanFoot);
+        let st = b.stand(0.0);
+        let dyn_tgt = lead_dynamic(&b, &st, [1.2, 0.3, 0.4], [0.0, 0.4, 0.0], 1.2, 0.5, 1.5);
+        assert!(dyn_tgt.lookahead_m > 0.15);
+        assert!(dyn_tgt.pan_deg.is_finite() && dyn_tgt.tilt_deg.is_finite());
+
+        let fixed_early = evaluate_sync_freeze(false, 0.35, 3.0, 1396.8);
+        assert!(!fixed_early.admitted, "fixed-neck must settle >= 0.45 s");
+        let fixed_ok = evaluate_sync_freeze(false, 0.45, 3.0, 1396.8);
+        assert!(fixed_ok.admitted);
+
+        let blurred_ang = evaluate_sync_freeze(true, 0.25, 10.0, 640.0);
+        assert!(!blurred_ang.admitted, "10/640 = 15.6 mrad > 5.45 mrad");
+        let blurred_px = evaluate_sync_freeze(true, 0.25, 29.0, 6000.0);
+        assert!(!blurred_px.admitted, "29 px >= 28 px");
     }
 }

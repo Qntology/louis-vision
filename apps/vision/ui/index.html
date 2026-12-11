@@ -29,6 +29,41 @@
       </div>
       <div class="cctv-layer" id="cctv-layer"></div>
       <div class="world-empty" id="world-empty" role="status">월드를 만드는 중입니다…</div>
+
+      <!-- v2.1 SolidCraft Spatial Gizmo Overlay (Context Bar + Eye Toggle + 3-Axis Orientation + BN-129 Steppers + BN-131 Twins) -->
+      <div class="sc-gizmo-layer" id="sc-gizmo-layer" aria-label="공간 기즈모 및 정밀 스텝퍼">
+        <div class="vp-glass sc-context-bar" id="sc-context-bar">
+          <button type="button" class="vt-btn active" data-sc-tool="translate" aria-pressed="true">이동</button>
+          <button type="button" class="vt-btn" data-sc-tool="rotate" aria-pressed="false">회전</button>
+          <button type="button" class="vt-btn" data-sc-tool="scale" aria-pressed="false">스케일</button>
+          <button type="button" class="vt-btn" data-sc-tool="sketch" aria-pressed="false">✏ 스케치</button>
+          <button type="button" class="vt-btn" id="sc-eye-toggle" aria-pressed="true">👁 가시</button>
+          <button type="button" class="vt-btn" id="sc-open-drawer-btn" aria-expanded="false" aria-controls="sc-char-phys-drawer">🧩 캐릭터·물리</button>
+          <span class="sc-bn129-group" role="group" aria-label="BN-129 미세 스텝퍼">
+            <button type="button" class="vt-btn sc-stepper-btn" data-bn129-axis="0" data-bn129-delta="-10">X-</button>
+            <button type="button" class="vt-btn sc-stepper-btn" data-bn129-axis="0" data-bn129-delta="10">X+</button>
+          </span>
+          <span class="sc-twin-chips" id="sc-twin-chips"></span>
+          <span class="dmx-num sc-gizmo-readout" id="sc-gizmo-readout">TRANSLATE</span>
+        </div>
+        <div class="vp-glass sc-view-gizmo" id="sc-view-gizmo" role="group" aria-label="3축 뷰 방향 기즈모">
+          <button type="button" class="vt-btn" data-sc-axis="X">X</button>
+          <button type="button" class="vt-btn" data-sc-axis="Y">Y</button>
+          <button type="button" class="vt-btn" data-sc-axis="Z">Z</button>
+        </div>
+        <div class="sc-touch-loupe" id="sc-touch-loupe" hidden></div>
+      </div>
+
+      <!-- v2.1 3D Spatial Sketch Plane Layer (StrokeCurve3D + World-Space Onion Skinning +/-1K) -->
+      <div class="vp-glass sc-sketch-plane-layer" id="sc-sketch-plane-layer" aria-label="3D 공간 스케치 평면" hidden>
+        <div class="ov-head">
+          <b>✏ StrokeCurve3D 스케치 평면 · World-Space 어니언 스키닝 (±1K)</b>
+          <label class="ct-check" for="sc-onion-toggle"><input type="checkbox" id="sc-onion-toggle" checked /> ±1K 어니언</label>
+          <button type="button" class="btn btn-sm" id="btn-sketch-commit">경로·IK·VACE 커밋</button>
+        </div>
+        <canvas id="sc-sketch-canvas" width="320" height="160" aria-label="공간 스케치 캔버스"></canvas>
+        <div class="hint dmx-num" id="sc-sketch-out">드로잉 후 커밋 시 PathSpline3D + 22본 IK + 96ch VACE 마스크를 생성합니다.</div>
+      </div>
     </div>
 
     <!-- 좌상단: Sim<->Stage 무리로드 스위치 · 월드 알약 · 모드별 2열 도구줄 -->
@@ -238,9 +273,14 @@
       <div class="vp-glass vp-minimap" id="vp-minimap" hidden>
         <canvas id="minimap" width="148" height="148" aria-label="미니맵 (경로·웨이포인트)"></canvas>
         <div class="mm-cap"><span id="mm-left">0.0 × 0.0 m</span><span id="mm-right"></span></div>
+        <div class="mm-ab-row">
+          <span class="dmx-num" id="vp-minimap-seed-tag">Seed ×0 (BiRef)</span>
+          <input type="range" id="vp-minimap-ab-wipe" min="0" max="100" step="5" value="50" aria-label="State B A/B 와이프 비교" />
+        </div>
       </div>
       <section class="vp-glass pick-hud" id="pick-hud" aria-label="줍기 절차" aria-live="polite" hidden>
-        <div class="ph-head"><b id="ph-title">줍기</b></div>
+        <div class="ph-head"><b id="ph-title">줍기</b><span class="badge" id="ui22-freeze-pill" hidden>SyncFreeze 350ms · α≤0.25</span></div>
+        <div class="xr-guard-banner" id="ui22-readability-banner" hidden>광학 가독 결손 — α≤0.25 · 350ms 탄성 프리즈 정착</div>
         <ol class="ph-stages" id="ph-stages"></ol>
         <div id="ph-check"></div>
         <div class="ph-pose" id="ph-pose"></div>
@@ -364,6 +404,11 @@
         <button type="button" class="vt-btn" id="btn-vace-sub-preview">▶ Tier-Sub 4-Step 프리뷰 (416×240)</button>
         <button type="button" class="vt-btn" id="btn-vace-promote-main">★ 메인 RGBAD 마스터 승격 (832×480)</button>
         <span class="xr-metric" id="rgbad-bake-metrics">SHA256 대기 · Orphan=0 · Phantom=0</span>
+      </div>
+      <div class="deck-dopesheet-strip" id="deck-dopesheet-strip" aria-label="6레인 마이크로 도프시트"></div>
+      <div class="deck-r2v-slot0-bar" id="r2v-slot0-card" aria-label="R2V Slot 0 4면 Albedo-Unlit + 40도 크리즈 가이드">
+        <span class="dmx-num">R2V Slot 0 (0°/45°/90°/180° · 40° Crease Guide)</span>
+        <canvas id="r2v-slot0-canvas" width="176" height="34" aria-label="R2V 4면 턴어라운드 미리보기"></canvas>
       </div>
       <div class="deck-body">
         <div class="slice-v-scroll" id="slice-v-scroll" aria-label="수직 타임라인 슬라이스"></div>
@@ -496,6 +541,7 @@
               </div>
               <div class="dp-checks">
                 <label class="ct-check" for="pp-battery"><input type="checkbox" id="pp-battery" /> 골반 배터리 (CoM ~2 cm 낮춤)</label>
+                <label class="ct-check" for="pp-low-soc"><input type="checkbox" id="pp-low-soc" /> 저전압 SoC 디레이트</label>
                 <label class="ct-check" for="pp-lift"><input type="checkbox" id="pp-lift" /> 몸통 수직 리프트 (바퀴·궤도형, 0.40 m)</label>
               </div>
             </div>
@@ -555,6 +601,7 @@
           <button type="button" class="nn-tab" role="tab" aria-selected="false" data-tab="matrix">7×7 균형 지도</button>
           <button type="button" class="nn-tab" role="tab" aria-selected="false" data-tab="holds">보류 · 기권</button>
         </div>
+        <div class="hint mono" id="nn-realspec-summary">C1..C8 동적 N:N · I² &lt; 0.50 · truth_reads: 0</div>
         <div id="nn-dropup-body"></div>
       </section>
 
@@ -670,6 +717,38 @@
         <input type="range" id="cue-replay-scrubber" min="0" max="60000" step="100" value="0" aria-label="복기 타임코드 스크러버" />
       </div>
     </section>
+
+    <!-- v2.1 Dual-Track SolidCraft 캐릭터·물리·2.5D 부조 인스펙터 드로어 (#sc-char-phys-drawer) -->
+    <aside class="vp-glass ov-panel sc-char-phys-drawer" id="sc-char-phys-drawer" data-role="sc-dual-track-drawer" aria-label="듀얼 트랙 캐릭터·물리·2.5D 인스펙터" hidden>
+      <div class="ov-head">
+        <b>🧩 SolidCraft 캐릭터·물리 · 2.5D/3D 듀얼 트랙</b>
+        <button type="button" class="ov-close" data-close="sc-char-phys-drawer" aria-label="닫기">✕</button>
+      </div>
+      <div class="nn-tabs" role="tablist" aria-label="듀얼 트랙 모드">
+        <button type="button" class="nn-tab active" role="tab" data-track-tab="actor_3d" aria-selected="true">Actor-3D (Track A)</button>
+        <button type="button" class="nn-tab" role="tab" data-track-tab="layer_25d" aria-selected="false">Layer-2.5D (Track B)</button>
+      </div>
+      <div id="sc-pane-actor3d" class="sc-drawer-pane">
+        <div class="btn-row" role="group" aria-label="아바타 스타일 자동 분기">
+          <button type="button" class="vt-btn active" data-style-branch="haring_rule6" aria-pressed="true">Haring Rule 6 (Unlit)</button>
+          <button type="button" class="vt-btn" data-style-branch="vrm1_trim" aria-pressed="false">VRM 1.0 (TrimSafeMorph)</button>
+        </div>
+        <p class="hint" id="sc-style-branch-desc"></p>
+        <div class="form-grid">
+          <div class="form-group"><label for="sc-pd-omega">고유각진동수 ω_n (rad/s)</label><input type="range" id="sc-pd-omega" min="2" max="24" step="0.5" value="10" /></div>
+          <div class="form-group"><label for="sc-pd-zeta">감쇠비 ζ</label><input type="range" id="sc-pd-zeta" min="0.4" max="1.6" step="0.05" value="0.9" /></div>
+        </div>
+        <div class="dmx-num" id="sc-pd-readout">ω_n=10.0 · ζ=0.90</div>
+        <button type="button" class="btn btn-sm" id="btn-rig-stage-blind">🛡 블라인드 ZOH-GMO 검증 (req_depth=2)</button>
+        <div class="hint dmx-num" id="sc-blind-gmo-out">240/480 Hz ZOH-GMO 대기</div>
+      </div>
+      <div id="sc-pane-layer25d" class="sc-drawer-pane" hidden>
+        <div class="form-group"><label for="track-b-yaw-delta">카메라 이탈 각도 Δθ (°)</label><input type="range" id="track-b-yaw-delta" min="-90" max="90" step="2" value="10" /></div>
+        <div class="badge xr-audit-badge" id="sc-drawer-zone-badge">Zone 1 ≤18° (10°) · 실시간 2.5D 시차</div>
+        <button type="button" class="btn btn-sm" id="btn-bake-track-b" style="margin-top:6px;">🎞 8B RGBADN 부조 베이크</button>
+        <div class="hint dmx-num" id="track-b-bake-out">Alpha-Dome + 2.8x 컬링 대기</div>
+      </div>
+    </aside>
 
     <!-- 우측 하단 통합 ( ✦ ) 런처 + 3줄 로그 + 명령 입력창 (#hub 에서 이관) -->
     <aside id="lv-star-root" class="lv-star-root" data-stage="popover">

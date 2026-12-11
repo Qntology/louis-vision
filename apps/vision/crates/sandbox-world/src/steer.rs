@@ -32,9 +32,12 @@ pub const SAMPLE_RAD: f32 = 0.15;
 #[serde(rename_all = "snake_case")]
 pub enum TurnKind {
     Skid,
+    RearAckermann,
     Legs,
     Holonomic,
 }
+
+pub const BLIND_REVERSE_MAX_MPS: f32 = 0.30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct TurnCaps {
@@ -115,7 +118,7 @@ impl TurnCaps {
 
     /// Prefers a K-turn to a pivot: it cannot pivot, or it is a track on ground that a pivot would tear up.
     pub fn prefers_kturn(&self, track: bool) -> bool {
-        self.kind == TurnKind::Skid && (!self.can_pivot() || (track && self.soft))
+        matches!(self.kind, TurnKind::Skid | TurnKind::RearAckermann) && (!self.can_pivot() || (track && self.soft))
     }
 
     /// The comfortable radius for a corner taken at `v` m/s.
@@ -125,7 +128,7 @@ impl TurnCaps {
         match self.kind {
             TurnKind::Holonomic => 0.0,
             TurnKind::Legs => (v / LEG_CURVE_K).powi(3).max(0.15),
-            TurnKind::Skid => self.min_radius_m.max(lat).max(yaw),
+            TurnKind::Skid | TurnKind::RearAckermann => self.min_radius_m.max(lat).max(yaw),
         }
     }
 
@@ -137,10 +140,51 @@ impl TurnCaps {
         let v = match self.kind {
             TurnKind::Holonomic => v_max,
             TurnKind::Legs => LEG_CURVE_K * r.cbrt(),
-            TurnKind::Skid => (self.lat_acc_mps2 * r).sqrt().min(self.yaw_rad_s * r),
+            TurnKind::Skid | TurnKind::RearAckermann => (self.lat_acc_mps2 * r).sqrt().min(self.yaw_rad_s * r),
         };
         v.min(v_max)
     }
+}
+
+/// Rear-wheel-steered Ackermann forklift turning model with ISO 22915-2 fork-height CoM lateral acceleration clamp.
+pub fn caps_rear_ackermann(
+    spec: &BaseSpec,
+    wheelbase_m: f32,
+    tread_m: f32,
+    max_steer_rad: f32,
+    com_height_m: f32,
+    fork_height_m: f32,
+    ground: &SurfaceProps,
+) -> TurnCaps {
+    let v = spec.max_speed_mps.max(0.05);
+    let soft = soft_ground(ground);
+    let eff_com_h = (com_height_m.max(0.10) + 0.35 * fork_height_m.max(0.0)).max(0.15);
+    let iso_lat_acc = (0.5 * tread_m.max(0.2) / eff_com_h) * G * 0.70;
+    let grip_lat_acc = (LAT_ACC_G * G * (ground.mu_wheel / 0.85).min(1.0)).max(0.20);
+    let lat_acc_mps2 = iso_lat_acc.min(grip_lat_acc);
+    let tan_s = max_steer_rad.abs().clamp(0.08, 1.35).tan();
+    let min_radius_m = (wheelbase_m.max(0.2) / tan_s).clamp(0.2, MAX_RADIUS_M);
+    let yaw_rad_s = (v / min_radius_m).min(2.0 * v / tread_m.max(0.1));
+    TurnCaps {
+        kind: TurnKind::RearAckermann,
+        pivot_rad_s: 0.0,
+        min_radius_m,
+        yaw_rad_s,
+        lat_acc_mps2,
+        reverse_mps: REVERSE_SPEED_SHARE * v,
+        reverse_max_m: REVERSE_MAX_M,
+        thrust_need_n: 0.0,
+        thrust_have_n: 0.0,
+        soft,
+    }
+}
+
+/// Caps blind reversing speed to `BLIND_REVERSE_MAX_MPS` (0.30 m/s) whenever no rear sensor is mounted.
+pub fn caps_blind_reverse_capped(mut caps: TurnCaps, has_rear_sensor: bool) -> TurnCaps {
+    if !has_rear_sensor {
+        caps.reverse_mps = caps.reverse_mps.min(BLIND_REVERSE_MAX_MPS);
+    }
+    caps
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -260,7 +304,7 @@ pub fn turn_in_place(p: Pose2, delta: f32, caps: &TurnCaps, track: bool, v_fwd: 
         let label_ko = match caps.kind {
             TurnKind::Legs => format!("제자리 걸음으로 {:.0}° 돎 (발 {}번)", delta.abs().to_degrees(), (delta.abs() / STEP_TURN_RAD).ceil().max(1.0)),
             TurnKind::Holonomic => format!("제자리에서 {:.0}° 돎 (메카넘)", delta.abs().to_degrees()),
-            TurnKind::Skid => format!("제자리에서 {:.0}° 돎 (스키드 조향, 마찰 {:.0}/{:.0} N)", delta.abs().to_degrees(), caps.thrust_need_n, caps.thrust_have_n),
+            TurnKind::Skid | TurnKind::RearAckermann => format!("제자리에서 {:.0}° 돎 (스키드·후륜 조향, 마찰 {:.0}/{:.0} N)", delta.abs().to_degrees(), caps.thrust_need_n, caps.thrust_have_n),
         };
         Maneuver { kind: "pivot", label_ko, time_s: maneuver_time(&segs, caps, v_fwd), segs }
     };
@@ -403,5 +447,20 @@ mod tests {
         assert!(x.abs() < 1e-4 && (z - d).abs() < 1e-4 && (yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{x} {z} {yaw}");
         let (d45, _) = fillet(0.0, std::f32::consts::FRAC_PI_4, 1.0);
         assert!((d45 - (std::f32::consts::FRAC_PI_8).tan()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rear_ackermann_clamps_lat_acc_on_high_forks_and_caps_blind_reverse() {
+        let firm = Surface::Firm.props();
+        let low_fork = caps_rear_ackermann(&BaseKind::Wheel.spec(), 1.32, 0.90, 0.72, 0.58, 0.15, firm);
+        let high_fork = caps_rear_ackermann(&BaseKind::Wheel.spec(), 1.32, 0.90, 0.72, 0.58, 2.50, firm);
+        assert_eq!(low_fork.kind, TurnKind::RearAckermann);
+        assert!(!low_fork.can_pivot() && low_fork.min_radius_m > 1.0);
+        assert!(high_fork.lat_acc_mps2 < low_fork.lat_acc_mps2, "elevated forks must tighten lateral accel limit");
+
+        let blind = caps_blind_reverse_capped(low_fork, false);
+        assert!(blind.reverse_mps <= BLIND_REVERSE_MAX_MPS + 1e-6);
+        let sensed = caps_blind_reverse_capped(low_fork, true);
+        assert!(sensed.reverse_mps >= blind.reverse_mps);
     }
 }
