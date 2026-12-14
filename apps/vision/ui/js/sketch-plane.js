@@ -107,8 +107,13 @@ export function initSketchPlane() {
     sketchState.activeStroke = null;
     redrawSketchCanvas();
   };
+  // pointercancel 은 미완료 포인터 거래를 원자적으로 되돌린다: 반쯤 그은 선을 남기지 않는다 (BN-146).
+  const cancelStroke = () => {
+    sketchState.activeStroke = null;
+    redrawSketchCanvas();
+  };
   canvas.addEventListener('pointerup', endStroke);
-  canvas.addEventListener('pointercancel', endStroke);
+  canvas.addEventListener('pointercancel', cancelStroke);
 
   $('sc-onion-toggle')?.addEventListener('change', (e) => {
     sketchState.onionSkinning = !!e.target.checked;

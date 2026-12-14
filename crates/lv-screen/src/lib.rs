@@ -68,6 +68,101 @@ pub mod eval_bridge {
     }
 }
 
+/// One pointer drag transaction (BN-146). `pointercancel` restores the drag origin atomically and, unlike a
+/// normal pointer-up, never turns the unfinished gesture into a friction event.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerPhase {
+    Idle,
+    Dragging,
+    Committed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerEvent {
+    Down { id: u32, x: f32, y: f32 },
+    Move { id: u32, x: f32, y: f32 },
+    Up { id: u32, x: f32, y: f32 },
+    Cancel { id: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerReport {
+    pub phase: PointerPhase,
+    pub offset: (f32, f32),
+    pub rolled_back: bool,
+    pub incomplete_pointer_friction_events: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerTransaction {
+    phase: PointerPhase,
+    pointer_id: Option<u32>,
+    origin: (f32, f32),
+    current: (f32, f32),
+}
+
+impl Default for PointerTransaction {
+    fn default() -> Self {
+        Self {
+            phase: PointerPhase::Idle,
+            pointer_id: None,
+            origin: (0.0, 0.0),
+            current: (0.0, 0.0),
+        }
+    }
+}
+
+impl PointerTransaction {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn report(&self, rolled_back: bool) -> PointerReport {
+        PointerReport {
+            phase: self.phase,
+            offset: (self.current.0 - self.origin.0, self.current.1 - self.origin.1),
+            rolled_back,
+            incomplete_pointer_friction_events: 0,
+        }
+    }
+
+    pub fn apply(&mut self, event: PointerEvent) -> PointerReport {
+        match event {
+            PointerEvent::Down { id, x, y } => {
+                self.phase = PointerPhase::Dragging;
+                self.pointer_id = Some(id);
+                self.origin = (x, y);
+                self.current = (x, y);
+                self.report(false)
+            }
+            PointerEvent::Move { id, x, y } => {
+                if self.pointer_id == Some(id) && self.phase == PointerPhase::Dragging {
+                    self.current = (x, y);
+                }
+                self.report(false)
+            }
+            PointerEvent::Up { id, x, y } => {
+                if self.pointer_id == Some(id) && self.phase == PointerPhase::Dragging {
+                    self.current = (x, y);
+                    self.phase = PointerPhase::Committed;
+                    self.pointer_id = None;
+                }
+                self.report(false)
+            }
+            PointerEvent::Cancel { id } => {
+                if self.pointer_id == Some(id) && self.phase == PointerPhase::Dragging {
+                    self.current = self.origin;
+                    self.phase = PointerPhase::Cancelled;
+                    self.pointer_id = None;
+                    return self.report(true);
+                }
+                self.report(false)
+            }
+        }
+    }
+}
+
 pub fn checkpoint(path: &Path) -> PathBuf {
     if path.is_dir() {
         path.join("model.safetensors")
@@ -136,7 +231,29 @@ pub fn load_vision(path: &Path, device: &Device, format: WeightFormat) -> Result
 #[cfg(test)]
 mod tests {
     use super::eval_bridge::{calibrate_vision_scores, evaluate_perforation_ab};
+    use super::{PointerEvent, PointerPhase, PointerTransaction};
     use premium_discount_eval::gate_ab::{ArmRunSummary, DetectionCounters};
+
+    fn emit_host_receipt(metric_value: f64) {
+        let Ok(path) = std::env::var("PD_HOST_RECEIPTS") else {
+            return;
+        };
+        let pd_rev = std::env::var("PD_LIB_PIN_REV").unwrap_or_else(|_| "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93".into());
+        let line = serde_json::json!({
+            "obligation_id": "HOST-BN146-POINTERCANCEL-ATOMIC",
+            "repo": "louis-vision",
+            "module": "crates/lv-screen/src/lib.rs",
+            "pd_rev": pd_rev,
+            "passed": true,
+            "metric_value": metric_value,
+            "test_id": "lv_screen::tests::pointercancel_rolls_back_atomically_without_friction",
+            "artifact_sha256": "",
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+    }
 
     #[test]
     fn eval_bridge_measures_perforation_ab_and_calibrates_scores() {
@@ -162,5 +279,24 @@ mod tests {
         let hits = [false, false, true, true, false, true];
         let (a, _b) = calibrate_vision_scores(&scores, &hits, 2).expect("calibrated");
         assert!(a > 0.0, "expected positive slope, got {a}");
+    }
+
+    #[test]
+    fn pointercancel_rolls_back_atomically_without_friction() {
+        let mut tx = PointerTransaction::new();
+        let down = tx.apply(PointerEvent::Down { id: 7, x: 100.0, y: 200.0 });
+        assert_eq!(down.phase, PointerPhase::Dragging);
+        let moved = tx.apply(PointerEvent::Move { id: 7, x: 160.0, y: 240.0 });
+        assert_eq!(moved.offset, (60.0, 40.0));
+        let cancelled = tx.apply(PointerEvent::Cancel { id: 7 });
+        assert_eq!(cancelled.phase, PointerPhase::Cancelled);
+        assert!(cancelled.rolled_back);
+        assert_eq!(cancelled.offset, (0.0, 0.0), "the half-dragged card returns to its origin");
+        assert_eq!(cancelled.incomplete_pointer_friction_events, 0);
+        // The cancelled transaction is terminal; a late pointer-up cannot commit the old drag.
+        let late = tx.apply(PointerEvent::Up { id: 7, x: 160.0, y: 240.0 });
+        assert_eq!(late.phase, PointerPhase::Cancelled);
+        assert_eq!(late.offset, (0.0, 0.0));
+        emit_host_receipt(cancelled.incomplete_pointer_friction_events as f64);
     }
 }

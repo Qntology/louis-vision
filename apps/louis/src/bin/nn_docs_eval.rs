@@ -29,6 +29,7 @@ use louis_docs::nl_query::{read_query, relation_rank, DocFacts};
 use lv_doc::docs::{parse_docs_bytes, sanitize_doc_ir};
 use lv_doc::writer::guard::N2sfGrade;
 use lv_domain::formats::{classify_domain_2depth, extract_domain_facts};
+use lv_domain::logic::{doc_type_to_code, ALL_59_TRADE_DOC_CODES};
 use lv_router::vault::DeviceRole;
 use premium_discount_sds::{Ledger, Scope};
 use serde_json::{json, Value};
@@ -265,6 +266,24 @@ const KIND_OF_TYPE: &[(&str, &str)] = &[
     ("COA", "analysis_certificate"), ("CBAM", "cbam_report"), ("PTW", "permit_to_work"), ("TIMESHEET", "timesheet"),
 ];
 
+/// 59종 무역 서식의 단일 표기 (`lv_domain::logic` SSOT). 16종 업무 서식의 질의 종류는 그대로 둔다.
+fn canonical_form_code(doc_type: &str) -> String {
+    doc_type_to_code(doc_type)
+}
+
+/// 질의 관계 단계가 쓰는 문서 종류. 기존 16종은 의미 이름을 유지하고, 나머지 무역 서식은 59종 코드를 쓴다.
+fn query_kind_of(doc_type: &str) -> String {
+    let raw = doc_type.trim().to_ascii_uppercase();
+    let code = canonical_form_code(doc_type);
+    if let Some((_, kind)) = KIND_OF_TYPE.iter().find(|(t, _)| *t == raw.as_str() || *t == code.as_str()) {
+        return (*kind).to_string();
+    }
+    if ALL_59_TRADE_DOC_CODES.contains(&code.as_str()) {
+        return code;
+    }
+    String::new()
+}
+
 fn facts_of(doc_id: &str, kind: &str, fields: &serde_json::Map<String, Value>) -> DocFacts {
     DocFacts {
         doc_id: doc_id.to_string(),
@@ -302,13 +321,14 @@ fn store_docs(path: &Path, embedder: &dyn DenseTextEmbedder) -> Result<(Vec<Inde
             .find_map(|k| fields.get(*k).and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
-        let kind = KIND_OF_TYPE.iter().find(|(t, _)| *t == s(&line, "doc_type")).map_or("", |(_, k)| *k);
-        facts.push(facts_of(&s(&line, "id"), kind, &fields));
+        let doc_type = s(&line, "doc_type");
+        let kind = query_kind_of(&doc_type);
+        facts.push(facts_of(&s(&line, "id"), &kind, &fields));
         out.push(indexed(embedder, IndexFields {
             doc_id: s(&line, "id"),
             domain_id: s(&line, "pack"),
             pack_id: s(&line, "pack"),
-            form_code: s(&line, "doc_type"),
+            form_code: canonical_form_code(&doc_type),
             doc_lang: s(&line, "data_lang"),
             title: format!("{} {}", s(&line, "doc_type"), s(&line, "number")),
             text,
@@ -463,4 +483,22 @@ fn run_search(args: &Args) -> Result<()> {
     }
     ledger.close()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_59_trade_forms_have_a_canonical_query_code() {
+        assert_eq!(ALL_59_TRADE_DOC_CODES.len(), 59);
+        for code in ALL_59_TRADE_DOC_CODES {
+            assert_eq!(canonical_form_code(code), code, "{code}");
+            assert!(!query_kind_of(code).is_empty(), "{code}");
+        }
+        assert_eq!(canonical_form_code("BILL OF LADING"), "BL");
+        assert_eq!(canonical_form_code("SWIFT MT707"), "AMD");
+        assert_eq!(query_kind_of("PO"), "purchase_order", "the existing query-kind map stays intact");
+        assert_eq!(query_kind_of("MT707"), "AMD");
+    }
 }

@@ -10,6 +10,7 @@
 //! identifies the anchor (`claims under contract CT-1`) and is dropped from the targets.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use lv_domain::logic::ALL_59_TRADE_DOC_CODES;
 use premium_discount_nms::fusion::{fuse_available_tracks, RankedTrack};
 use premium_discount_nms::scope::AdaptiveScopeBoost;
 
@@ -29,6 +30,16 @@ const OWN: &[(&str, &str)] = &[
 ];
 const LINKS: &[&str] = &["contract_no", "claim_no", "site_id", "grant_id", "invoice_refs", "debtor_id", "po_no", "batch_no",
                          "incident_site"];
+/// 59종 무역 서식의 식별자 필드. 질의가 코드로 대상을 고르면 이 칸들로 앵커·연결 홉을 만든다.
+const TRADE_ID_FIELDS: &[&str] = &[
+    "doc_number", "doc_no", "number", "bl_no", "mbl_no", "hbl_no", "awb_no", "mawb_no", "hawb_no",
+    "lc_no", "llc_no", "amendment_no", "invoice_no", "ci_no", "pl_no", "po_no", "sc_no", "co_no",
+    "declaration_no", "certificate_no", "policy_no", "permit_no", "booking_no", "container_no",
+];
+
+fn is_trade_code(kind: &str) -> bool {
+    ALL_59_TRADE_DOC_CODES.contains(&kind)
+}
 const NAMES: &[&str] = &["contractor", "supplier", "debtor_name", "insured", "worker", "site_name", "product", "agency", "pi",
                          "hospital", "grant_title"];
 const DATE_FIELDS: &[&str] = &["week", "work_date", "period_month", "doc_date"];
@@ -74,6 +85,123 @@ const NOUNS: &[(&str, &[&str])] = &[
     ("timesheet", &["근로시간", "근무시간", "timesheet", "労働時間", "工时", "stundennachweis", "feuilles de temps", "hojas de horas",
                     "fogli ore", "folhas de horas", "weekstaten", "urenstaat", "výkazy hodin", "výkaz hodin", "ساعات العمل", "工時表", "出勤紀錄", "табель учета рабочего времени", "табель", "ใบบันทึกเวลาทำงาน"]),
 ];
+
+/// 59종 무역 서식의 질의 별칭. 기존 16종 업무 서식과 겹치는 이름(purchase order · certificate of analysis …)은
+/// 기존 `NOUNS` 가 이미 의미 종류로 읽으므로 여기서는 제외한다.
+const TRADE_QUERY_ALIASES: &[(&str, &str)] = &[
+    ("bill of lading", "BL"),
+    ("b/l", "BL"),
+    ("master bill of lading", "MBL"),
+    ("house bill of lading", "HBL"),
+    ("sea waybill", "SWB"),
+    ("air waybill", "AWB"),
+    ("master air waybill", "MAWB"),
+    ("house air waybill", "HAWB"),
+    ("forwarder certificate of receipt", "FCR"),
+    ("delivery order", "DO"),
+    ("arrival notice", "AN"),
+    ("shipping advice", "SA"),
+    ("proof of delivery", "POD"),
+    ("commercial invoice", "CI"),
+    ("customs invoice", "CINV"),
+    ("consignment summary invoice", "CSI"),
+    ("proforma invoice", "PI"),
+    ("tax invoice", "TI"),
+    ("freight invoice", "FI"),
+    ("statement of account", "SOA"),
+    ("debit note", "DN"),
+    ("credit note", "CN"),
+    ("bill of exchange", "BE"),
+    ("sales contract", "SC"),
+    ("purchase confirmation", "CP"),
+    ("confirmation of purchase", "CP"),
+    ("packing list", "PL"),
+    ("warehouse receipt", "WR"),
+    ("cargo manifest", "CM"),
+    ("booking note", "BK"),
+    ("booking confirmation", "BC"),
+    ("shipping request", "SR"),
+    ("letter of credit", "LC"),
+    ("local letter of credit", "LLC"),
+    ("lc amendment", "AMD"),
+    ("letter of credit amendment", "AMD"),
+    ("swift mt707", "AMD"),
+    ("mt707", "AMD"),
+    ("letter of guarantee", "LG"),
+    ("trust receipt", "TR"),
+    ("beneficiary certificate", "BEN_CERT"),
+    ("certificate of origin", "CO"),
+    ("export declaration", "ED"),
+    ("import declaration", "ID"),
+    ("export license", "EL"),
+    ("customs clearance certificate", "CCC"),
+    ("certificate of non-manipulation", "CNM"),
+    ("cargo damage survey report", "CDR"),
+    ("power of attorney", "POA"),
+    ("business license", "BIZ_LIC"),
+    ("inspection certificate", "IC"),
+    ("weight certificate", "WC"),
+    ("certificate of quality", "COA"),
+    ("phytosanitary certificate", "PHYTO"),
+    ("fumigation certificate", "FC"),
+    ("health certificate", "HC"),
+    ("material safety data sheet", "MSDS"),
+    ("insurance policy", "INS"),
+    ("insurance certificate", "IP"),
+    ("insurance claim form", "ICF"),
+    ("dangerous goods declaration", "DGD"),
+    ("선하증권", "BL"),
+    ("해상화물운송장", "SWB"),
+    ("항공화물운송장", "AWB"),
+    ("상업송장", "CI"),
+    ("포장명세서", "PL"),
+    ("수출신고필증", "ED"),
+    ("수입신고필증", "ID"),
+    ("원산지증명서", "CO"),
+    ("신용장", "LC"),
+    ("보험증권", "INS"),
+    ("위험물신고서", "DGD"),
+    ("선적통지", "SA"),
+    ("도착통지", "AN"),
+];
+
+fn is_code_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// 질의에 적힌 59종 코드(`BL`, `MT707` …)와 별칭을 찾아 `(시작, 끝, 코드)` 로 돌려준다.
+/// 짧은 코드를 영어 낱말로 오인하지 않도록 코드 자체는 대문자·경계가 맞을 때만 본다.
+fn trade_alias_hits(query: &str) -> Vec<(usize, usize, &'static str)> {
+    let lower = query.to_lowercase();
+    let mut out = Vec::new();
+    for &(alias, code) in TRADE_QUERY_ALIASES {
+        let mut from = 0usize;
+        while let Some(p) = lower[from..].find(alias) {
+            let start = from + p;
+            out.push((start, start + alias.len(), code));
+            from = start + alias.len();
+        }
+    }
+    for code in ALL_59_TRADE_DOC_CODES {
+        // PO · COA 는 기존 업무 질의 종류(purchase_order · analysis_certificate)가 같은 코드를 쓰므로
+        // 코드 표기만으로 무역 질의 종류를 하나 더 만들지 않는다 (기존 질의 계획 불변).
+        if matches!(code, "PO" | "COA") {
+            continue;
+        }
+        let mut from = 0usize;
+        while let Some(p) = query[from..].find(code) {
+            let start = from + p;
+            let end = start + code.len();
+            let before = query[..start].chars().next_back();
+            let after = query[end..].chars().next();
+            if !before.is_some_and(is_code_char) && !after.is_some_and(is_code_char) {
+                out.push((start, end, code));
+            }
+            from = end;
+        }
+    }
+    out
+}
 
 const MONTH_WORDS: &[(&str, u32)] = &[
     ("january", 1), ("february", 2), ("march", 3), ("april", 4), ("may", 5), ("june", 6), ("july", 7), ("august", 8),
@@ -129,6 +257,7 @@ pub fn read_query(query: &str) -> QueryPlan {
             }
         }
     }
+    hits.extend(trade_alias_hits(query));
     let kept: Vec<&str> = hits
         .iter()
         .filter(|(s, e, _)| !hits.iter().any(|(s2, e2, _)| s2 <= s && e <= e2 && (e2 - s2) > (e - s)))
@@ -197,6 +326,14 @@ fn keys(d: &DocFacts) -> BTreeSet<String> {
         if let Some(v) = d.fields.get(*f) {
             out.insert(v.trim().to_uppercase());
         }
+    } else if is_trade_code(&d.kind) {
+        for f in TRADE_ID_FIELDS {
+            if let Some(v) = d.fields.get(*f) {
+                if !v.trim().is_empty() {
+                    out.insert(v.trim().to_uppercase());
+                }
+            }
+        }
     }
     for f in LINKS {
         if let Some(v) = d.fields.get(*f) {
@@ -212,7 +349,16 @@ fn keys(d: &DocFacts) -> BTreeSet<String> {
 }
 
 fn own_number(d: &DocFacts) -> Option<String> {
-    OWN.iter().find(|(k, _)| *k == d.kind).and_then(|(_, f)| d.fields.get(*f)).map(|v| v.trim().to_uppercase())
+    if let Some(v) = OWN.iter().find(|(k, _)| *k == d.kind).and_then(|(_, f)| d.fields.get(*f)) {
+        return Some(v.trim().to_uppercase());
+    }
+    if is_trade_code(&d.kind) {
+        return TRADE_ID_FIELDS
+            .iter()
+            .find_map(|f| d.fields.get(*f))
+            .map(|v| v.trim().to_uppercase());
+    }
+    None
 }
 
 fn month_of(d: &DocFacts) -> Option<u32> {
@@ -521,6 +667,25 @@ mod tests {
         assert_eq!(th.ids, vec!["INV-789"]);
         assert_eq!(th.month, Some(1));
         assert_eq!(th.kinds, vec!["invoice"]);
+    }
+
+    #[test]
+    fn trade_59_codes_are_queryable_without_changing_business_kinds() {
+        let plan = read_query("MT707 amendment for LC-26-001 with B/L and commercial invoice");
+        assert!(plan.kinds.contains(&"AMD".to_string()), "{:?}", plan.kinds);
+        assert!(plan.kinds.contains(&"BL".to_string()), "{:?}", plan.kinds);
+        assert!(plan.kinds.contains(&"CI".to_string()), "{:?}", plan.kinds);
+        assert_eq!(read_query("purchase order PO-26-991").kinds, vec!["purchase_order"]);
+
+        let docs = vec![
+            doc("lc", "LC", &[("doc_number", "LC-26-001")]),
+            doc("amd", "AMD", &[("doc_number", "AMD-26-001"), ("lc_no", "LC-26-001")]),
+            doc("bl", "BL", &[("doc_number", "BL-26-001"), ("lc_no", "LC-26-001")]),
+        ];
+        let base: Vec<String> = ["lc", "bl", "amd"].iter().map(|s| s.to_string()).collect();
+        let q = "BL under LC-26-001";
+        let ranked = relation_rank(&read_query(q), q, &docs, &base);
+        assert_eq!(ranked[0].0, "bl", "{ranked:?}");
     }
 
     #[test]

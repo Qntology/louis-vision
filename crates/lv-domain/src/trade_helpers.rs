@@ -62,6 +62,47 @@ pub mod json_order {
 }
 
 pub mod logic {
+    /// SD-NN-03: 58개 기본 무역 서식 + MT707 조건변경(AMD) = 59종 전량.
+    pub const ALL_59_TRADE_DOC_CODES: [&str; 59] = [
+        "BL", "MBL", "HBL", "SWB", "AWB", "MAWB", "HAWB", "FCR", "DO", "AN", "SA", "POD",
+        "CI", "CINV", "CSI", "PI", "TI", "FI", "SOA", "DN", "CN", "BE",
+        "PO", "SC", "CP", "PL", "WR", "CM", "BK", "SR",
+        "LC", "LLC", "AMD", "LG", "TR", "BEN_CERT",
+        "CO", "ED", "ID", "EL", "CCC", "CNM", "CDR", "POA", "BIZ_LIC",
+        "BC", "IC", "WC", "CA", "COA", "PC", "FC", "HC", "PHYTO", "MSDS",
+        "IP", "ICF", "INS", "DGD",
+    ];
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TrackingModeScope {
+        CommerceOrder,
+        ShippingCargo,
+    }
+
+    /// SD-NN-02: 소문자 tracking 은 커머스 주문, 대문자 TRACKING 은 해운 화물 모드로 격리.
+    pub fn classify_tracking_surface(raw_token: &str) -> Option<TrackingModeScope> {
+        match raw_token.trim() {
+            "TRACKING" | "TRACKING NO" | "CARGO TRACKING" => Some(TrackingModeScope::ShippingCargo),
+            "tracking" | "tracking_number" => Some(TrackingModeScope::CommerceOrder),
+            _ => None,
+        }
+    }
+
+    /// SD-NN-02: 무표제 표 문서 구조 오버라이드 — 컨테이너+Incoterms 는 BL, HS+Incoterms 단독은 PL.
+    pub fn infer_untitled_trade_code(
+        has_container_no: bool,
+        has_hs_code: bool,
+        has_incoterms: bool,
+    ) -> Option<&'static str> {
+        if has_container_no && has_incoterms {
+            Some("BL")
+        } else if has_hs_code && has_incoterms {
+            Some("PL")
+        } else {
+            None
+        }
+    }
+
     pub fn parse_status(status: &str) -> i32 {
         match status {
             "progress" => 1,
@@ -113,8 +154,10 @@ pub mod logic {
             "CONSIGNMENT SUMMARY INVOICE" => "CSI".to_string(),
             "INSPECTION CERTIFICATE" => "IC".to_string(),
             "WEIGHT CERTIFICATE" => "WC".to_string(),
-            "CERTIFICATE OF ANALYSIS" => "CA".to_string(),
+            "CERTIFICATE OF ANALYSIS" | "ANALYSIS CERTIFICATE" => "CA".to_string(),
+            "CERTIFICATE OF QUALITY" | "COA" => "COA".to_string(),
             "PHYTOSANITARY CERTIFICATE" => "PHYTO".to_string(),
+            "PHYTOSANITARY" | "PC" => "PC".to_string(),
             "HEALTH CERTIFICATE" => "HC".to_string(),
             "BENEFICIARY CERTIFICATE" => "BEN_CERT".to_string(),
             "FUMIGATION CERTIFICATE" => "FC".to_string(),
@@ -124,11 +167,13 @@ pub mod logic {
             "POWER OF ATTORNEY" => "POA".to_string(),
             "BUSINESS LICENSE" => "BIZ_LIC".to_string(),
             "INSURANCE POLICY" => "INS".to_string(),
+            "INSURANCE CERTIFICATE" | "IP" => "IP".to_string(),
             "INSURANCE CLAIM FORM" => "ICF".to_string(),
             "PURCHASE ORDER" => "PO".to_string(),
             "SALES CONTRACT" => "SC".to_string(),
             "LETTER OF CREDIT" => "LC".to_string(),
             "LOCAL LETTER OF CREDIT" => "LLC".to_string(),
+            "LC AMENDMENT" | "LETTER OF CREDIT AMENDMENT" | "SWIFT MT707" | "MT707" | "AMD" => "AMD".to_string(),
             "CONFIRMATION OF PURCHASE" | "PURCHASE CONFIRMATION" => "CP".to_string(),
             "BILL OF EXCHANGE" => "BE".to_string(),
             "TRUST RECEIPT" => "TR".to_string(),
@@ -139,6 +184,35 @@ pub mod logic {
             "CREDIT NOTE" => "CN".to_string(),
             "TAX INVOICE" => "TI".to_string(),
             _ => up,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::collections::BTreeSet;
+
+        #[test]
+        fn all_59_trade_codes_are_unique_and_round_trip() {
+            let unique: BTreeSet<_> = ALL_59_TRADE_DOC_CODES.iter().copied().collect();
+            assert_eq!(ALL_59_TRADE_DOC_CODES.len(), 59);
+            assert_eq!(unique.len(), 59);
+            for code in ALL_59_TRADE_DOC_CODES {
+                assert_eq!(doc_type_to_code(code), code, "{code}");
+            }
+            assert_eq!(doc_type_to_code("SWIFT MT707"), "AMD");
+            assert_eq!(doc_type_to_code("CERTIFICATE OF QUALITY"), "COA");
+            assert_eq!(doc_type_to_code("INSURANCE CERTIFICATE"), "IP");
+        }
+
+        #[test]
+        fn tracking_surface_and_untitled_structure_are_mode_isolated() {
+            assert_eq!(classify_tracking_surface("tracking"), Some(TrackingModeScope::CommerceOrder));
+            assert_eq!(classify_tracking_surface("TRACKING"), Some(TrackingModeScope::ShippingCargo));
+            assert_eq!(classify_tracking_surface("Tracking"), None);
+            assert_eq!(infer_untitled_trade_code(true, false, true), Some("BL"));
+            assert_eq!(infer_untitled_trade_code(false, true, true), Some("PL"));
+            assert_eq!(infer_untitled_trade_code(false, true, false), None);
         }
     }
 }
