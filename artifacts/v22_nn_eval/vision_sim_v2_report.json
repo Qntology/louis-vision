@@ -1,0 +1,15 @@
+{
+  "schema_version": "vision_sim_nn_v2",
+  "v2_defs_rev": [
+    "f1492bff"
+  ],
+  "split": "diag_core4",
+  "seed": 20260501,
+  "forms_evaluated": 4,
+  "scenarios_evaluated": 51,
+  "selftest_axioms_passed": 0,
+  "sds_lines": 51,
+  "sds_violations_total": 0,
+  "bench_ok_count": 2,
+  "passed": true
+}
