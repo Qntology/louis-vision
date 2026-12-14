@@ -346,7 +346,7 @@ fn eval_grasp(body: &Body, s: &AxScenario) -> AxResult {
     cells.push(cell(Layer::TimeSeries, "duration_s", None, m("duration_s"), Rule::Raw, ""));
     cells.push(cell(Layer::TimeSeries, "lift_s", None, m("lift_s"), Rule::Raw, ""));
     let place: Vec<f32> = (0..ok.len().min(30) as u64)
-        .map(|seed| g::release(&ReleaseInput { body, material: o.material, mass_kg: o.mass_kg, size_m: [o.size_m; 3], ground: s.ground, surface_z_m: 0.0, cargo_kg: cargo, aim_sigma_m: aim_sigma(body), seed }))
+        .map(|seed| g::release(&ReleaseInput { body, material: o.material, mass_kg: o.mass_kg, size_m: [o.size_m; 3], ground: s.ground, surface_z_m: 0.0, cargo_kg: cargo, aim_sigma_m: aim_sigma(body), two_arms: false, seed }))
         .filter_map(|r| r.metric("place_err_m"))
         .map(|e| e * 1000.0)
         .collect();

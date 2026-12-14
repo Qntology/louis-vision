@@ -143,6 +143,8 @@ pub struct Worker {
     pub yaw: f32,
     pub speed_mps: f32,
     pub carried: Vec<(ItemKind, f32)>,
+    /// A sealed EUR-1 unit load on the tines: envelope and mass survive the haul.
+    pub carried_unit_load: Option<crate::world::CarriedUnitLoad>,
     pub energy_j: f64,
     pub capacity_kg: f32,
     pub job: Job,
@@ -202,6 +204,7 @@ impl Worker {
             yaw,
             speed_mps: 0.0,
             carried: Vec::new(),
+            carried_unit_load: None,
             energy_j: 0.0,
             capacity_kg,
             job: Job::Idle,
@@ -301,7 +304,8 @@ impl Worker {
     }
 
     pub fn carried_kg(&self) -> f32 {
-        self.carried.iter().map(|(k, n)| k.spec().mass_kg * n).sum()
+        self.carried_unit_load
+            .map_or_else(|| self.carried.iter().map(|(k, n)| k.spec().mass_kg * n).sum(), |u| u.mass_kg)
     }
 
     /// Its outline on the ground (`clear::Footprint`).
@@ -504,6 +508,22 @@ impl World {
     pub fn remove_crew(&mut self) -> usize {
         let crew = std::mem::take(&mut self.crew);
         for w in &crew {
+            if let Some(u) = w.carried_unit_load {
+                let k = w.carried.first().map_or(ItemKind::Parcel, |(k, _)| *k);
+                let id = self.next_drop_id();
+                self.drops.push(DropItem {
+                    id,
+                    kind: k,
+                    x: w.x,
+                    z: w.z,
+                    amount: 1.0,
+                    support: crate::site::Support::Ground,
+                    y_m: 0.0,
+                    yaw_rad: u.yaw_rad,
+                    unit_load: Some(crate::world::UnitLoad { size_m: u.size_m, mass_kg: u.mass_kg }),
+                });
+                continue;
+            }
             for (k, n) in &w.carried {
                 if *n > AMOUNT_EPS {
                     let d = DropItem { amount: *n, ..DropItem::whole(self.next_drop_id(), *k, w.x, w.z) };
@@ -518,6 +538,22 @@ impl World {
     pub fn remove_worker(&mut self, id: u32) -> bool {
         let Some(i) = self.crew.iter().position(|w| w.id == id) else { return false };
         let w = self.crew.remove(i);
+        if let Some(u) = w.carried_unit_load {
+            let k = w.carried.first().map_or(ItemKind::Parcel, |(k, _)| *k);
+            let id = self.next_drop_id();
+            self.drops.push(DropItem {
+                id,
+                kind: k,
+                x: w.x,
+                z: w.z,
+                amount: 1.0,
+                support: crate::site::Support::Ground,
+                y_m: 0.0,
+                yaw_rad: u.yaw_rad,
+                unit_load: Some(crate::world::UnitLoad { size_m: u.size_m, mass_kg: u.mass_kg }),
+            });
+            return true;
+        }
         for (k, n) in &w.carried {
             if *n > AMOUNT_EPS {
                 let d = DropItem { amount: *n, ..DropItem::whole(self.next_drop_id(), *k, w.x, w.z) };
@@ -700,26 +736,66 @@ impl World {
                 }
             }
             Job::Pick { drop } => {
-                let w = &mut self.crew[i];
-                w.work_left_s -= dt;
-                w.energy_j += WORK_POWER_W * dt as f64;
-                if w.work_left_s > 0.0 {
-                    return;
+                {
+                    let w = &mut self.crew[i];
+                    w.work_left_s -= dt;
+                    w.energy_j += WORK_POWER_W * dt as f64;
+                    if w.work_left_s > 0.0 {
+                        return;
+                    }
                 }
                 let Some(pos) = self.drops.iter().position(|d| d.id == drop) else {
                     finish(&mut self.crew[i], false, format!("{} 없음", drop_id(drop)));
                     return;
                 };
-                if !self.crew[i].room_for(self.drops[pos].kind) {
+                let d = self.drops[pos].clone();
+                let pallet = match d.support {
+                    crate::site::Support::Pallet { pallet } => Some(pallet),
+                    _ => None,
+                };
+                if let Some(p) = pallet {
+                    if self.pallet_state(p) != Some(crate::site::PalletBayState::SealedReady) {
+                        finish(&mut self.crew[i], false, format!("팔레트 {p} LOTO: SealedReady가 아님"));
+                        return;
+                    }
+                    let w = &self.crew[i];
+                    let entry_yaw = crate::world::wrap_angle((d.z - w.z).atan2(d.x - w.x) - d.yaw_rad);
+                    let base = (self.drop_base_m(&d) - self.surface_m(w.x, w.z)).max(0.0);
+                    let rear = self.pallet_rear_clearance_m(p);
+                    if let Err(why) = sandbox_core::act::fork::check_pallet_entry(&w.body, d.size_m(), entry_yaw, base, rear) {
+                        finish(&mut self.crew[i], false, why);
+                        return;
+                    }
+                }
+                let over = if d.unit_load.is_some() {
+                    self.crew[i].carried_kg() + d.mass_kg() > self.crew[i].capacity_kg + 1e-3
+                } else {
+                    !self.crew[i].room_for(d.kind)
+                };
+                if over {
                     finish(&mut self.crew[i], false, "적재 한계".into());
                     return;
                 }
                 let d = self.drops.remove(pos);
                 let w = &mut self.crew[i];
+                if let Some(u) = d.unit_load {
+                    w.carried_unit_load = Some(crate::world::CarriedUnitLoad {
+                        size_m: u.size_m,
+                        mass_kg: u.mass_kg,
+                        yaw_rad: d.yaw_rad,
+                        pallet,
+                    });
+                    let half = 0.5 * u.size_m[0].max(u.size_m[2]);
+                    w.footprint.half_w_m = w.footprint.half_w_m.max(half);
+                    w.footprint.tine_half_w_m = w.footprint.tine_half_w_m.max(half);
+                }
                 add_stock(&mut w.carried, d.kind, d.amount);
                 let how = if w.form == Form::Forklift { "포크로 들어 올림" } else { "주움" };
                 let label = format!("{} {} {how}", d.kind.spec().label_ko, drop_id(drop));
                 finish(w, true, drop_id(drop));
+                if let Some(p) = pallet {
+                    let _ = self.pallet_engage_fork(p);
+                }
                 events.push(self.crew_event(id, "picked", label, Some(d.kind), d.amount, true));
             }
             Job::Stage { bay } => {
@@ -729,11 +805,34 @@ impl World {
                 if w.work_left_s > 0.0 {
                     return;
                 }
+                let unit = self.crew[i].carried_unit_load.take();
                 let load = std::mem::take(&mut self.crew[i].carried);
                 self.crew[i].last_moved = load.iter().map(|(_, n)| n).sum();
                 let mut ids = Vec::new();
-                for (k, n) in load {
-                    ids.extend(self.stage_at_bay(bay, k, n));
+                if let Some(u) = unit {
+                    let (k, _) = load.first().copied().unwrap_or((ItemKind::Parcel, 1.0));
+                    if let Some((x, z)) = (0..BAY_SLOTS)
+                        .filter_map(|s| self.bay_slot(bay, s))
+                        .find(|&(x, z)| self.drops.iter().all(|d| (d.x - x).hypot(d.z - z) >= 0.5 * BAY_SLOT_M))
+                    {
+                        let id = self.next_drop_id();
+                        self.drops.push(DropItem {
+                            id,
+                            kind: k,
+                            x,
+                            z,
+                            amount: 1.0,
+                            support: crate::site::Support::Ground,
+                            y_m: 0.0,
+                            yaw_rad: u.yaw_rad,
+                            unit_load: Some(crate::world::UnitLoad { size_m: u.size_m, mass_kg: u.mass_kg }),
+                        });
+                        ids.push(id);
+                    }
+                } else {
+                    for (k, n) in load {
+                        ids.extend(self.stage_at_bay(bay, k, n));
+                    }
                 }
                 let label = format!("상차장에 {}개 내려놓음 ({})", ids.len(), ids.iter().map(|d| drop_id(*d)).collect::<Vec<_>>().join(", "));
                 finish(&mut self.crew[i], true, ids.iter().map(|d| drop_id(*d)).collect::<Vec<_>>().join(","));
@@ -746,15 +845,32 @@ impl World {
                 if w.work_left_s > 0.0 {
                     return;
                 }
+                let unit = self.crew[i].carried_unit_load.take();
                 let load = std::mem::take(&mut self.crew[i].carried);
                 self.crew[i].last_moved = load.iter().map(|(_, n)| n).sum();
                 let name = self.waypoint(waypoint).map(|p| p.label_ko.clone()).unwrap_or_default();
-                for (k, n) in load.into_iter().filter(|(_, n)| *n > AMOUNT_EPS) {
-                    if let Some(p) = self.waypoints.iter_mut().find(|p| p.id == waypoint) {
-                        add_stock(&mut p.stock, k, n);
+                if let Some(u) = unit {
+                    let (k, n) = load.first().copied().unwrap_or((ItemKind::Parcel, 1.0));
+                    self.land_unit_load_at(waypoint, u, k);
+                    if let Some(p) = u.pallet {
+                        let _ = self.pallet_clear(p);
                     }
-                    let label = format!("{name}에 {} {} 인도", k.spec().label_ko, crate::world::amount_text(n));
+                    let label = format!("{name}에 {} 인도", k.spec().label_ko);
                     events.push(self.crew_event(id, "delivered", label, Some(k), n, true));
+                } else {
+                    let pallet = self
+                        .waypoint(waypoint)
+                        .and_then(|p| self.pallet_near(p.x, p.z, 1.5))
+                        .filter(|p| matches!(self.pallet_state(*p), Some(crate::site::PalletBayState::ReservedByPicker(_) | crate::site::PalletBayState::LoadingLocked)));
+                    for (k, n) in load.into_iter().filter(|(_, n)| *n > AMOUNT_EPS) {
+                        if let Some(p) = pallet {
+                            self.pallet_stack(p, k, n);
+                        } else if let Some(p) = self.waypoints.iter_mut().find(|p| p.id == waypoint) {
+                            add_stock(&mut p.stock, k, n);
+                        }
+                        let label = format!("{name}에 {} {} 인도", k.spec().label_ko, crate::world::amount_text(n));
+                        events.push(self.crew_event(id, "delivered", label, Some(k), n, true));
+                    }
                 }
                 finish(&mut self.crew[i], true, name);
             }

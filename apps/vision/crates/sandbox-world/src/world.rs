@@ -13,7 +13,7 @@ use crate::nav::{self, Cell, EdgePlan, Goal};
 use crate::odometry::{OdomCfg, Odometry};
 use crate::render;
 use crate::rng::Rng;
-use crate::site::{self, Site, SiteCfg, Support};
+use crate::site::{self, PalletAuditEntry, PalletBay, PalletBayState, Site, SiteCfg, Support, EUR1_TARE_KG};
 use crate::snapshot::*;
 use crate::terrain::{cell_center, FlatZone, RuggedLayout, Terrain, TerrainKind, CELL_M};
 
@@ -25,7 +25,7 @@ mod motion;
 pub mod steps;
 pub mod traffic;
 mod turns;
-pub use acts::{camera_of, material_of, ActPlay, GazeHold, Heft, HeftError, HeftStop, PushFelt, PushState, WalkState, GET_UP_S, PUSH_START_SLACK_M, SIDE_SHUFFLE_MAX_M};
+pub use acts::{camera_of, material_of, ActPlay, GazeHold, Heft, HeftError, HeftStop, PILE_PIECE_H_M, PushFelt, PushState, WalkState, GET_UP_S, PUSH_START_SLACK_M, SIDE_SHUFFLE_MAX_M};
 pub use cargo::CargoRide;
 pub use steps::{StepSeen, Stride};
 pub(crate) use motion::Follow;
@@ -129,6 +129,14 @@ pub struct Node {
     pub max_hp: f32,
 }
 
+/// A palletised unit load's physical envelope and mass. The item kind remains the visual/behavioural
+/// class; the unit load overrides the box size and the summed mass for the fork path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitLoad {
+    pub size_m: [f32; 3],
+    pub mass_kg: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct DropItem {
     pub id: u32,
@@ -138,19 +146,27 @@ pub struct DropItem {
     pub amount: f32,
     pub support: Support,
     pub y_m: f32,
+    /// The load's yaw about the world z-up axis (rad); pallet unit loads use this for entry projection.
+    pub yaw_rad: f32,
+    /// Optional palletised envelope/mass override (EUR-1 unit load).
+    pub unit_load: Option<UnitLoad>,
 }
 
 impl DropItem {
     pub fn whole(id: u32, kind: ItemKind, x: f32, z: f32) -> DropItem {
-        DropItem { id, kind, x, z, amount: 1.0, support: Support::Ground, y_m: 0.0 }
+        DropItem { id, kind, x, z, amount: 1.0, support: Support::Ground, y_m: 0.0, yaw_rad: 0.0, unit_load: None }
     }
 
     pub fn on(id: u32, kind: ItemKind, x: f32, z: f32, support: Support, y_m: f32) -> DropItem {
-        DropItem { id, kind, x, z, amount: 1.0, support, y_m }
+        DropItem { id, kind, x, z, amount: 1.0, support, y_m, yaw_rad: 0.0, unit_load: None }
     }
 
     pub fn mass_kg(&self) -> f32 {
-        self.kind.spec().mass_kg * self.amount
+        self.unit_load.map_or_else(|| self.kind.spec().mass_kg * self.amount, |u| u.mass_kg)
+    }
+
+    pub fn size_m(&self) -> [f32; 3] {
+        self.unit_load.map_or_else(|| self.kind.spec().piece_size_m(self.amount), |u| u.size_m)
     }
 }
 
@@ -170,12 +186,23 @@ impl Waypoint {
     }
 }
 
+/// A unit load riding the tines: the envelope and mass survive the pick, the drive, and the
+/// set-down, so cargo physics and the fork path never fall back to the single box's spec.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarriedUnitLoad {
+    pub size_m: [f32; 3],
+    pub mass_kg: f32,
+    pub yaw_rad: f32,
+    pub pallet: Option<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Agent {
     pub x: f32,
     pub z: f32,
     pub yaw: f32,
     pub carried: Vec<(ItemKind, f32)>,
+    pub carried_unit_load: Option<CarriedUnitLoad>,
     pub energy_used_j: f64,
     pub strikes: u32,
     pub speed_mps: f32,
@@ -419,6 +446,10 @@ pub struct World {
     pub eye: EyeState,
     side_cache: Mutex<std::collections::HashMap<(ItemKind, i32, i32, u32), Option<(f32, f32)>>>,
     pub site: Option<Site>,
+    /// The LOTO state and geometry of each receiving pallet (`Support::Pallet`), keyed by pallet id.
+    pub pallet_bays: BTreeMap<u32, PalletBay>,
+    /// Every pallet LOTO transition in order, for the interlock audit chain.
+    pub pallet_audit: Vec<PalletAuditEntry>,
     pub fixtures: Vec<Fixture>,
     pub gaze: Option<GazeHold>,
     /// The eye is the fork carriage camera instead of the rider's head (a wheeled base checking an item at the floor).
@@ -485,6 +516,8 @@ impl Clone for World {
             eye: self.eye.clone(),
             side_cache: Mutex::new(self.side_cache.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             site: self.site.clone(),
+            pallet_bays: self.pallet_bays.clone(),
+            pallet_audit: self.pallet_audit.clone(),
             fixtures: self.fixtures.clone(),
             gaze: self.gaze,
             fork_cam: self.fork_cam,
@@ -514,7 +547,7 @@ pub struct Motion {
     pub state: String,
 }
 
-fn wrap_angle(a: f32) -> f32 {
+pub(crate) fn wrap_angle(a: f32) -> f32 {
     let mut a = a % std::f32::consts::TAU;
     if a > std::f32::consts::PI {
         a -= std::f32::consts::TAU;
@@ -698,6 +731,7 @@ impl World {
             z: base_pos.1,
             yaw,
             carried: vec![],
+            carried_unit_load: None,
             energy_used_j: 0.0,
             strikes: 0,
             speed_mps: 0.0,
@@ -758,6 +792,16 @@ impl World {
 
         let (cfg_body, base_kind, fingers, cfg_seed) = (cfg.body, cfg.sandbox.base, cfg.sandbox.fingers, cfg.seed);
         let odom = Odometry::new(cfg.odometry, cfg_seed, base_kind == sandbox_core::BaseKind::HumanFoot, (agent.x, agent.z, agent.yaw));
+        let mut pallet_bays = BTreeMap::new();
+        if let Some(s) = &site {
+            for sl in &s.slots {
+                if let Support::Pallet { pallet } = sl.support {
+                    // The pallet lies on the warehouse axis; the free depth behind it is the
+                    // receiving-zone shelf clearance (18×14 default warehouse: ~0.65 m).
+                    pallet_bays.insert(pallet, PalletBay::new(0.0, 0.65));
+                }
+            }
+        }
         Ok(World {
             cfg,
             hand,
@@ -794,6 +838,8 @@ impl World {
             eye: EyeState::default(),
             side_cache: Mutex::new(std::collections::HashMap::new()),
             site,
+            pallet_bays,
+            pallet_audit: Vec::new(),
             fixtures,
             gaze: None,
             fork_cam: false,
@@ -910,7 +956,14 @@ impl World {
     }
 
     pub fn carried_kg(&self) -> f32 {
-        self.agent.carried.iter().map(|(k, n)| k.spec().mass_kg * *n).sum()
+        self.agent
+            .carried_unit_load
+            .map_or_else(|| self.agent.carried.iter().map(|(k, n)| k.spec().mass_kg * *n).sum(), |u| u.mass_kg)
+    }
+
+    /// The unit load riding the tines, if any.
+    pub fn carried_unit_load(&self) -> Option<CarriedUnitLoad> {
+        self.agent.carried_unit_load
     }
 
     pub fn carried_count(&self, item: ItemKind) -> u32 {
@@ -1093,6 +1146,156 @@ impl World {
         self.site.as_ref()?.support_top_m(&self.fixtures, s)
     }
 
+    /// The top of a receiving pallet within `radius_m` of `(x, z)`, if the site has one there.
+    pub fn pallet_top_m_near(&self, x: f32, z: f32, radius_m: f32) -> Option<f32> {
+        self.site.as_ref()?.slots.iter().find_map(|sl| {
+            matches!(sl.support, Support::Pallet { .. })
+                .then_some((sl.x - x).hypot(sl.z - z))
+                .filter(|d| *d <= radius_m)
+                .map(|_| sl.y_m)
+        })
+    }
+
+    pub fn pallet_state(&self, pallet: u32) -> Option<PalletBayState> {
+        self.pallet_bays.get(&pallet).map(|b| b.state)
+    }
+
+    /// Receiving-bay pallets are laid on the warehouse axis unless a site places one otherwise.
+    pub fn pallet_yaw_rad(&self, pallet: u32) -> f32 {
+        self.pallet_bays.get(&pallet).map_or(0.0, |b| b.yaw_rad)
+    }
+
+    /// The free receiving-zone depth behind the pallet (the door side is open for the exit).
+    pub fn pallet_rear_clearance_m(&self, pallet: u32) -> f32 {
+        self.pallet_bays.get(&pallet).map_or(0.5, |b| b.rear_clearance_m)
+    }
+
+    pub fn pallet_manifest_kg(&self, pallet: u32) -> Option<f32> {
+        self.pallet_bays.get(&pallet).map(|b| b.felt_manifest_kg)
+    }
+
+    pub fn pallet_audit(&self) -> &[PalletAuditEntry] {
+        &self.pallet_audit
+    }
+
+    /// The world position of a receiving pallet's slot.
+    pub fn pallet_slot(&self, pallet: u32) -> Option<(f32, f32)> {
+        self.site.as_ref()?.slots.iter().find_map(|sl| match sl.support {
+            Support::Pallet { pallet: p } if p == pallet => Some((sl.x, sl.z)),
+            _ => None,
+        })
+    }
+
+    /// The receiving pallet within `radius_m` of `(x, z)`.
+    pub fn pallet_near(&self, x: f32, z: f32, radius_m: f32) -> Option<u32> {
+        self.site.as_ref()?.slots.iter().find_map(|sl| match sl.support {
+            Support::Pallet { pallet } if (sl.x - x).hypot(sl.z - z) <= radius_m => Some(pallet),
+            _ => None,
+        })
+    }
+
+    fn pallet_transition(&mut self, pallet: u32, f: impl FnOnce(PalletBayState) -> Result<PalletBayState, String>) -> Result<(), String> {
+        let from = self.pallet_bays.get(&pallet).map(|b| b.state).ok_or_else(|| format!("unknown pallet {pallet}"))?;
+        let next = f(from)?;
+        if let Some(b) = self.pallet_bays.get_mut(&pallet) {
+            b.state = next;
+        }
+        let seq = self.pallet_audit.len() as u64;
+        self.pallet_audit.push(PalletAuditEntry { seq, at_s: self.time_s, pallet, from: Some(from), to: next });
+        Ok(())
+    }
+
+    /// The picker put `amount` of `item` on the pallet's stack under LOTO.
+    pub fn pallet_stack(&mut self, pallet: u32, item: ItemKind, amount: f32) -> bool {
+        let Some(b) = self.pallet_bays.get_mut(&pallet) else { return false };
+        add_stock(&mut b.stacked, item, amount);
+        b.felt_manifest_kg += item.spec().mass_kg * amount;
+        true
+    }
+
+    pub fn pallet_reserve(&mut self, pallet: u32, picker: u32) -> Result<(), String> {
+        self.pallet_transition(pallet, |s| s.reserve(picker))
+    }
+
+    pub fn pallet_lock_loading(&mut self, pallet: u32, picker: u32) -> Result<(), String> {
+        self.pallet_transition(pallet, |s| s.lock_loading(picker))
+    }
+
+    /// Seals the manifest and exposes one EUR-1 unit-load drop at the pallet slot, based at the
+    /// floor so the fork's 22 mm bottom-board gate and the pallet pocket see the real envelope.
+    pub fn pallet_seal(&mut self, pallet: u32) -> Result<(), String> {
+        self.pallet_transition(pallet, PalletBayState::seal)?;
+        let Some((x, z)) = self.pallet_slot(pallet) else { return Ok(()) };
+        let bay = self.pallet_bays.get(&pallet).cloned().ok_or_else(|| format!("unknown pallet {pallet}"))?;
+        let stacked_kg: f32 = bay.stacked.iter().map(|(k, n)| k.spec().mass_kg * n).sum();
+        let mut extra_kg = 0.0;
+        let mut existing = None;
+        for d in &self.drops {
+            let on_bay = (d.x - x).hypot(d.z - z) <= 0.35 && matches!(d.support, Support::Pallet { pallet: p } if p == pallet);
+            if on_bay {
+                if d.unit_load.is_some() {
+                    existing = Some(d.id);
+                } else {
+                    extra_kg += d.mass_kg();
+                }
+            }
+        }
+        self.drops.retain(|d| {
+            !((d.x - x).hypot(d.z - z) <= 0.35
+                && matches!(d.support, Support::Pallet { pallet: p } if p == pallet)
+                && d.unit_load.is_none())
+        });
+        let mass_kg = EUR1_TARE_KG + stacked_kg + extra_kg;
+        let size_m = bay.load_size_m();
+        let kind = bay.stacked.last().map_or(ItemKind::Parcel, |(k, _)| *k);
+        let id = if let Some(id) = existing {
+            if let Some(d) = self.drops.iter_mut().find(|d| d.id == id) {
+                d.unit_load = Some(UnitLoad { size_m, mass_kg });
+                d.yaw_rad = bay.yaw_rad;
+            }
+            id
+        } else {
+            let id = self.next_drop;
+            self.next_drop += 1;
+            self.drops.push(DropItem {
+                id,
+                kind,
+                x,
+                z,
+                amount: 1.0,
+                support: Support::Pallet { pallet },
+                y_m: 0.0,
+                yaw_rad: bay.yaw_rad,
+                unit_load: Some(UnitLoad { size_m, mass_kg }),
+            });
+            id
+        };
+        if let Some(b) = self.pallet_bays.get_mut(&pallet) {
+            b.felt_manifest_kg = mass_kg;
+            b.drop = Some(id);
+        }
+        Ok(())
+    }
+
+    pub fn pallet_engage_fork(&mut self, pallet: u32) -> Result<(), String> {
+        self.pallet_transition(pallet, PalletBayState::engage_fork)
+    }
+
+    /// The truck has left with the unit load: the bay closes and its slot is empty again.
+    pub fn pallet_clear(&mut self, pallet: u32) -> Result<(), String> {
+        self.pallet_transition(pallet, PalletBayState::clear)?;
+        let drop = self.pallet_bays.get(&pallet).and_then(|b| b.drop);
+        if let Some(id) = drop {
+            self.drops.retain(|d| d.id != id);
+        }
+        if let Some(b) = self.pallet_bays.get_mut(&pallet) {
+            b.drop = None;
+            b.stacked.clear();
+            b.felt_manifest_kg = EUR1_TARE_KG;
+        }
+        Ok(())
+    }
+
     pub fn search_prior(&self) -> Option<Vec<f32>> {
         self.site.as_ref().map(|s| s.prior(&self.terrain))
     }
@@ -1138,7 +1341,7 @@ impl World {
         };
         let mut out = HashSet::new();
         for d in self.drops.iter().filter(|d| d.support.is_ground() && (d.x - at.0).hypot(d.z - at.1) > reach) {
-            let half = 0.5 * d.kind.spec().piece_size_m(d.amount)[0];
+            let half = 0.5 * d.size_m()[0];
             for dx in [-half, 0.0, half] {
                 out.extend(self.terrain.cell_of(d.x + dx, d.z).filter(|c| *c != here));
             }
@@ -1178,8 +1381,20 @@ impl World {
 
     /// The body's outline on the ground (`clear::Footprint`), with what rides on its tines.
     pub fn footprint(&self) -> Footprint {
-        let load: f32 = self.agent.carried.iter().filter(|(_, n)| *n > AMOUNT_EPS).map(|(k, n)| k.spec().piece_size_m(n.min(1.0))[1] * n.ceil()).sum();
-        Footprint::of(&self.body).laden(load)
+        let unit = self.agent.carried_unit_load;
+        let load = unit.map_or_else(
+            || self.agent.carried.iter().filter(|(_, n)| *n > AMOUNT_EPS).map(|(k, n)| k.spec().piece_size_m(n.min(1.0))[1] * n.ceil()).sum(),
+            |u| u.size_m[1],
+        );
+        let mut fp = Footprint::of(&self.body).laden(load);
+        if let Some(u) = unit {
+            // The load's widest face overhangs the chassis: W01 door clearance and W04 aisle
+            // conflicts must see the pallet, not the bare truck.
+            let half = 0.5 * u.size_m[0].max(u.size_m[2]);
+            fp.half_w_m = fp.half_w_m.max(half);
+            fp.tine_half_w_m = fp.tine_half_w_m.max(half);
+        }
+        fp
     }
 
     /// How far everything this body can hit is from each point (`clear::ClearMap`), built again when a node goes. A
@@ -1253,14 +1468,12 @@ impl World {
                 Active::Work(WorkState { kind: WorkKind::Mine { node: *node }, remaining_s: hp })
             }
             Action::PickUp { drop, .. } if sandbox_core::act::fork::applies(&self.body) => {
-                let (dx, dz, kind, amount) = {
+                let (dx, dz, size, item_kg) = {
                     let d = self.drop_item(*drop).ok_or(ActionError::UnknownTarget)?;
-                    (d.x, d.z, d.kind, d.amount)
+                    (d.x, d.z, d.size_m(), d.mass_kg())
                 };
-                let size = kind.spec().piece_size_m(amount);
                 self.check_reach(dx, dz, PICKUP_REACH_M.max(sandbox_core::act::fork::standoff_x(&self.body, size[0].max(size[2])) + 0.2))?;
                 self.check_support(*drop)?;
-                let item_kg = kind.spec().mass_kg * amount;
                 if self.carried_kg() + item_kg > self.capacity_kg() + 1e-4 {
                     return Err(ActionError::CapacityExceeded { carried_kg: self.carried_kg(), item_kg, capacity_kg: self.capacity_kg() });
                 }
@@ -1304,7 +1517,7 @@ impl World {
                 }
                 let waypoint = self.waypoint_in_reach();
                 let pieces = self.pieces_to_set_down(*item, *amount);
-                let t = self.start_release(&pieces, waypoint);
+                let t = self.start_release(&pieces, waypoint)?;
                 Active::Work(WorkState { kind: WorkKind::Drop { item: *item, amount: *amount, waypoint }, remaining_s: t })
             }
             Action::Split { drop, portion } => {
@@ -1330,7 +1543,7 @@ impl World {
                     return Err(ActionError::NothingToDeliver);
                 }
                 let pieces = self.pieces_to_set_down(*item, None);
-                let t = self.start_release(&pieces, Some(*waypoint));
+                let t = self.start_release(&pieces, Some(*waypoint))?;
                 Active::Work(WorkState { kind: WorkKind::Deliver { waypoint: *waypoint, item: *item }, remaining_s: t })
             }
             Action::Push { drop, x, z } => Active::Push(self.start_push(*drop, *x, *z)?),
@@ -1373,7 +1586,7 @@ impl World {
             Support::Ground => Ok(()),
             Support::Step { .. } if (at - here).abs() <= 0.03 => Ok(()),
             Support::Step { .. } => Err(ActionError::CannotReach { lowest_m: here, need_m: at, reason: format!("{}에 있어 같은 높이에 올라서야 집을 수 있음", d.support.label_ko()) }),
-            Support::Shelf { .. } | Support::Table { .. } => Err(ActionError::CannotReach { lowest_m: here, need_m: at, reason: format!("{}의 물체를 집는 손 뻗기는 아직 모델에 없음", d.support.label_ko()) }),
+            Support::Shelf { .. } | Support::Table { .. } | Support::Pallet { .. } => Ok(()),
         }
     }
 
@@ -1747,6 +1960,17 @@ impl World {
     fn complete_pick(&mut self, id: u32, events: &mut Vec<TimedEvent>) {
         if let Some(pos) = self.drops.iter().position(|d| d.id == id) {
             let d = self.drops.remove(pos);
+            if let Some(u) = d.unit_load {
+                self.agent.carried_unit_load = Some(CarriedUnitLoad {
+                    size_m: u.size_m,
+                    mass_kg: u.mass_kg,
+                    yaw_rad: d.yaw_rad,
+                    pallet: match d.support {
+                        Support::Pallet { pallet } => Some(pallet),
+                        _ => None,
+                    },
+                });
+            }
             add_stock(&mut self.agent.carried, d.kind, d.amount);
             let margin = self.agent.grip_margin.unwrap_or(0.0);
             events.push(self.stamp(WorldEvent::ItemPicked { drop: drop_id(id), item: d.kind, mass_kg: d.mass_kg(), grip_margin: margin, amount: d.amount }));
@@ -1763,9 +1987,26 @@ impl World {
                 *n > AMOUNT_EPS
             }
         });
+        let unit = self.agent.carried_unit_load.take();
+        if let Some(u) = unit {
+            let (k, n) = moved.first().copied().unwrap_or((ItemKind::Parcel, 1.0));
+            self.land_unit_load_at(waypoint, u, k);
+            if let Some(p) = u.pallet {
+                let _ = self.pallet_clear(p);
+            }
+            events.push(self.stamp(WorldEvent::Delivered { waypoint: waypoint_id(waypoint), item: k, amount: n }));
+            return;
+        }
+        let pallet = self
+            .waypoint(waypoint)
+            .and_then(|w| self.pallet_near(w.x, w.z, 1.5))
+            .filter(|p| matches!(self.pallet_state(*p), Some(PalletBayState::ReservedByPicker(_) | PalletBayState::LoadingLocked)));
         let bay = self.is_bay(waypoint);
         for (k, n) in moved {
-            if bay {
+            if let Some(p) = pallet {
+                // The picker stacks under LOTO; `seal()` turns the stack into one unit load.
+                self.pallet_stack(p, k, n);
+            } else if bay {
                 // A loading bay: the load goes down in its row of slots, for the tines to take.
                 self.stage_at_bay(waypoint, k, n);
             } else if let Some(w) = self.waypoints.iter_mut().find(|w| w.id == waypoint) {
@@ -1773,6 +2014,33 @@ impl World {
             }
             events.push(self.stamp(WorldEvent::Delivered { waypoint: waypoint_id(waypoint), item: k, amount: n }));
         }
+    }
+
+    /// Puts a sealed unit load down at a waypoint: a free bay slot when the waypoint is a loading
+    /// bay, otherwise at the waypoint itself. The drop keeps the unit envelope and mass.
+    pub(crate) fn land_unit_load_at(&mut self, waypoint: u32, unit: CarriedUnitLoad, kind: ItemKind) {
+        let Some(w) = self.waypoint(waypoint).map(|w| (w.x, w.z)) else { return };
+        let (x, z) = if self.is_bay(waypoint) {
+            (0..crate::crew::BAY_SLOTS)
+                .filter_map(|k| self.bay_slot(waypoint, k))
+                .find(|&(x, z)| self.drops.iter().all(|d| (d.x - x).hypot(d.z - z) >= 0.5 * crate::crew::BAY_SLOT_M))
+                .unwrap_or(w)
+        } else {
+            w
+        };
+        let id = self.next_drop;
+        self.next_drop += 1;
+        self.drops.push(DropItem {
+            id,
+            kind,
+            x,
+            z,
+            amount: 1.0,
+            support: Support::Ground,
+            y_m: 0.0,
+            yaw_rad: unit.yaw_rad,
+            unit_load: Some(UnitLoad { size_m: unit.size_m, mass_kg: unit.mass_kg }),
+        });
     }
 
     fn take_cargo(&mut self, item: Option<ItemKind>, amount: Option<f32>) -> Vec<(ItemKind, f32)> {
@@ -1793,6 +2061,36 @@ impl World {
 
     fn complete_drop(&mut self, item: Option<ItemKind>, amount: Option<f32>, waypoint: Option<u32>, play: Option<&ActPlay>, events: &mut Vec<TimedEvent>) {
         let taken = self.take_cargo(item, amount);
+        if let Some(unit) = self.agent.carried_unit_load.take() {
+            let (k, a) = taken.first().copied().unwrap_or((ItemKind::Parcel, 1.0));
+            let pallet = unit.pallet;
+            if let Some(wid) = waypoint {
+                self.land_unit_load_at(wid, unit, k);
+                events.push(self.stamp(WorldEvent::ItemDropped { item: k, amount: a, waypoint: Some(waypoint_id(wid)), drops: vec![] }));
+            } else {
+                let ahead = (self.agent.x + DROP_AHEAD_M * self.agent.yaw.cos(), self.agent.z + DROP_AHEAD_M * self.agent.yaw.sin());
+                let on_land = self.terrain.cell_of(ahead.0, ahead.1).is_some_and(|(cx, cz)| !self.terrain.is_water(cx, cz) && !self.blocked_cells().contains(&(cx, cz)));
+                let (x, z) = if on_land { ahead } else { (self.agent.x, self.agent.z) };
+                let id = self.next_drop;
+                self.next_drop += 1;
+                self.drops.push(DropItem {
+                    id,
+                    kind: k,
+                    x,
+                    z,
+                    amount: 1.0,
+                    support: Support::Ground,
+                    y_m: 0.0,
+                    yaw_rad: unit.yaw_rad,
+                    unit_load: Some(UnitLoad { size_m: unit.size_m, mass_kg: unit.mass_kg }),
+                });
+                events.push(self.stamp(WorldEvent::ItemDropped { item: k, amount: a, waypoint: None, drops: vec![drop_id(id)] }));
+            }
+            if let Some(p) = pallet {
+                let _ = self.pallet_clear(p);
+            }
+            return;
+        }
         let mut piece_index = 0usize;
         for (k, a) in taken {
             if let Some(wid) = waypoint {
@@ -1820,7 +2118,7 @@ impl World {
                     .filter(|&(x, z)| on_land(self, x, z))
                     .unwrap_or((bx + sx * off, bz + sz * off));
                 piece_index += 1;
-                let d = DropItem { id: self.next_drop, kind: k, x: lx, z: lz, amount: *p, support: Support::Ground, y_m: 0.0 };
+                let d = DropItem { id: self.next_drop, kind: k, x: lx, z: lz, amount: *p, support: Support::Ground, y_m: 0.0, yaw_rad: 0.0, unit_load: None };
                 self.next_drop += 1;
                 ids.push(drop_id(d.id));
                 self.drops.push(d);
@@ -1836,7 +2134,7 @@ impl World {
         let (kind, left, x, z, support, y_m) = (d.kind, d.amount, d.x, d.z, d.support, d.y_m);
         let (ax, az) = (self.agent.x - x, self.agent.z - z);
         let n = ax.hypot(az).max(1e-3);
-        let new = DropItem { id: self.next_drop, kind, x: x + 0.12 * ax / n, z: z + 0.12 * az / n, amount: piece, support, y_m };
+        let new = DropItem { id: self.next_drop, kind, x: x + 0.12 * ax / n, z: z + 0.12 * az / n, amount: piece, support, y_m, yaw_rad: 0.0, unit_load: None };
         self.next_drop += 1;
         events.push(self.stamp(WorldEvent::ItemSplit { drop: drop_id(id), piece: drop_id(new.id), item: kind, amount: piece, left }));
         self.drops.push(new);
@@ -2270,6 +2568,16 @@ impl World {
     }
 
     fn pieces_to_set_down(&self, item: Option<ItemKind>, amount: Option<f32>) -> Vec<(ItemKind, f32)> {
+        if self.agent.carried_unit_load.is_some() {
+            return self
+                .agent
+                .carried
+                .iter()
+                .filter(|(k, n)| *n > AMOUNT_EPS && item.map_or(true, |i| i == *k))
+                .map(|(k, n)| (*k, amount.map_or(*n, |a| a.min(*n))))
+                .take(1)
+                .collect();
+        }
         let mut left = amount.unwrap_or(f32::INFINITY);
         let mut out = Vec::new();
         for (k, n) in &self.agent.carried {

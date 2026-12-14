@@ -191,6 +191,11 @@ def main() -> int:
     parser.add_argument("--output", default=None, help="Optional path to write signed gate_report.json")
     args = parser.parse_args()
 
+    # Rule 7: the sealed holdout split runs once, through the explicit seal path.
+    if args.split == "holdout" and not args.release_seal:
+        print("[RELEASE-SEAL] ERROR: --split holdout requires --release-seal", file=sys.stderr)
+        return 2
+
     env = serial_env()
     env["CARGO_PROFILE_DEV_DEBUG"] = "0"
     checks: list[dict] = []
@@ -284,6 +289,7 @@ def main() -> int:
                 ("cargo-test-sandbox-stage3-sds", ["cargo", "test", "--manifest-path", "apps/vision/Cargo.toml", "-p", "sandbox-runtime", "--test", "stage3_sds", "-j", "1", "--", "--test-threads", "1"]),
                 ("cargo-test-sandbox-stage5-ui", ["cargo", "test", "--manifest-path", "apps/vision/Cargo.toml", "-p", "sandbox-runtime", "--test", "stage5_ui", "-j", "1", "--", "--test-threads", "1"]),
                 ("cargo-test-sandbox-stage6-nn", ["cargo", "test", "--manifest-path", "apps/vision/Cargo.toml", "-p", "sandbox-runtime", "--test", "stage6_nn", "-j", "1", "--", "--test-threads", "1"]),
+                ("cargo-test-sandbox-indoor-collab", ["cargo", "test", "--manifest-path", "apps/vision/Cargo.toml", "-p", "sandbox-runtime", "--test", "indoor_collab", "-j", "1", "--", "--test-threads", "1"]),
                 ("node-test-shared-ui-blockies", ["node", "--test", "apps/shared-ui/tests/blockies_haring.test.mjs"]),
                 ("node-test-shared-ui-layer1", ["node", "--test", "apps/shared-ui/tests/shared_ui_layer1.test.mjs"]),
                 ("node-test-shared-ui-geom", ["node", "--test", "apps/shared-ui/tests/window_geom.test.mjs"]),

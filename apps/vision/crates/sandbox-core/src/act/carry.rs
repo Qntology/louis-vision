@@ -77,6 +77,12 @@ impl LoadSpec {
         } else {
             (s.mean, k.mean)
         };
+        Self::tines_with_friction(d, mass_kg, len_m, mu_s, mu_k)
+    }
+
+    /// A tine load with an explicit friction pair. The W03-N1 negative control uses an oil-film
+    /// pallet (`μs = 0.12`, `μk = 0.09`) that the material catalogue does not otherwise provide.
+    pub fn tines_with_friction(d: &Dims, mass_kg: f32, len_m: f32, mu_s: f32, mu_k: f32) -> LoadSpec {
         LoadSpec {
             holder: Holder::Tines,
             mass_kg,
@@ -89,6 +95,11 @@ impl LoadSpec {
             back_m: 0.0,
             tilt_back_mps2: G * MAST_TILT_DEG.to_radians().sin(),
         }
+    }
+
+    /// The W03-N1 oil-film pallet: the low-friction negative control for the interlayer slip gate.
+    pub fn oil_film_tines(d: &Dims, mass_kg: f32, len_m: f32) -> LoadSpec {
+        Self::tines_with_friction(d, mass_kg, len_m, 0.12, 0.09)
     }
 
     /// A load in two hands. `hold_n` is the friction force the hands can give at full grip on this item.
@@ -302,6 +313,20 @@ mod tests {
         assert!(!held.sliding && held.state.shift == [0.0, 0.0] && held.lost.is_none(), "{held:?}");
         let sliding = ride(&s, LoadState::default(), [-1.6 * limit, 0.0], 0.0, 0.1);
         assert!(sliding.sliding && sliding.state.shift[0] > 0.0 && sliding.use_ratio > 1.0, "{sliding:?}");
+    }
+
+    #[test]
+    fn the_oil_film_profile_is_the_w03_negative_control() {
+        let s = LoadSpec::oil_film_tines(&truck().dims, 82.0, 1.2);
+        assert!((s.mu_s - 0.12).abs() < 1e-6 && (s.mu_k - 0.09).abs() < 1e-6);
+        let mut st = LoadState::default();
+        let mut sliding = false;
+        for _ in 0..120 {
+            let r = ride(&s, st, [-2.5, 0.0], 0.0, 1.0 / 60.0);
+            st = r.state;
+            sliding |= r.sliding;
+        }
+        assert!(sliding && st.shift[0] > 0.015, "oil-film pallet must slip past 15 mm: {st:?}");
     }
 
     #[test]

@@ -235,8 +235,17 @@ enum Style {
 }
 
 #[derive(Clone, Copy)]
+struct YawBox {
+    center: [f32; 3],
+    half: [f32; 3],
+    yaw: f32,
+}
+
+#[derive(Clone, Copy)]
 struct Prim {
     aabb: Aabb,
+    /// A rotated item's true box; `aabb` stays its enclosing axis-aligned extent for cell bins.
+    obb: Option<YawBox>,
     id: u32,
     color: [u8; 3],
     style: Style,
@@ -299,10 +308,10 @@ impl<'a> Scene<'a> {
             for (k, &(y0, y1, half)) in n.kind.solids().iter().enumerate() {
                 let aabb = bx(x, z, g + y0, g + y1, half, half);
                 match n.kind {
-                    NodeKind::Tree if k > 0 => s.add_spanning(cx, cz, Prim { aabb, id, color: [58, 122, 52], style: Style::Leaves }),
-                    NodeKind::Tree | NodeKind::Boulder => s.add(cx, cz, Prim { aabb, id, color: spec.color, style: Style::Plain }),
-                    NodeKind::CoalOre => s.add(cx, cz, Prim { aabb, id, color: STONE, style: Style::Fleck([28, 28, 32]) }),
-                    NodeKind::IronOre => s.add(cx, cz, Prim { aabb, id, color: STONE, style: Style::Fleck([206, 150, 120]) }),
+                    NodeKind::Tree if k > 0 => s.add_spanning(cx, cz, Prim { aabb, obb: None, id, color: [58, 122, 52], style: Style::Leaves }),
+                    NodeKind::Tree | NodeKind::Boulder => s.add(cx, cz, Prim { aabb, obb: None, id, color: spec.color, style: Style::Plain }),
+                    NodeKind::CoalOre => s.add(cx, cz, Prim { aabb, obb: None, id, color: STONE, style: Style::Fleck([28, 28, 32]) }),
+                    NodeKind::IronOre => s.add(cx, cz, Prim { aabb, obb: None, id, color: STONE, style: Style::Fleck([206, 150, 120]) }),
                 }
             }
         }
@@ -315,9 +324,22 @@ impl<'a> Scene<'a> {
             let Some((cx, cz)) = t.cell_of(d.x, d.z) else { continue };
             let g = world.drop_base_m(d);
             let spec = d.kind.spec();
-            let size = spec.piece_size_m(d.amount);
+            let size = d.size_m();
             // Where it lies, even across a cell's edge (the tines and the hands go to that place).
-            let prim = Prim { aabb: bx(d.x, d.z, g, g + size[1], size[0] * 0.5, size[2] * 0.5), id: pack_id(ObjectClass::Drop, d.id), color: spec.color, style: item_style(d.kind) };
+            let (hx, hz) = (0.5 * size[0], 0.5 * size[2]);
+            let (ex, ez) = if d.yaw_rad.abs() > 1e-4 {
+                let (s, c) = d.yaw_rad.sin_cos();
+                (hx * c.abs() + hz * s.abs(), hx * s.abs() + hz * c.abs())
+            } else {
+                (hx, hz)
+            };
+            let prim = Prim {
+                aabb: bx(d.x, d.z, g, g + size[1], ex, ez),
+                obb: (d.yaw_rad.abs() > 1e-4).then_some(YawBox { center: [d.x, g + 0.5 * size[1], d.z], half: [hx, 0.5 * size[1], hz], yaw: d.yaw_rad }),
+                id: pack_id(ObjectClass::Drop, d.id),
+                color: spec.color,
+                style: item_style(d.kind),
+            };
             s.add_spanning(cx, cz, prim);
         }
 
@@ -327,8 +349,8 @@ impl<'a> Scene<'a> {
             let g = t.height_m(cx, cz) + t.curb_m(cx, cz);
             let id = pack_id(ObjectClass::Waypoint, w.id);
             let flag = if w.key == "warehouse" { [52, 104, 220] } else { [232, 120, 40] };
-            s.add(cx, cz, Prim { aabb: bx(x, z, g, g + 1.1, 0.04, 0.04), id, color: [210, 210, 214], style: Style::Plain });
-            s.add(cx, cz, Prim { aabb: Aabb { min: [x + 0.04, g + 0.78, z - 0.02], max: [x + 0.24, g + 1.08, z + 0.02] }, id, color: flag, style: Style::Plain });
+            s.add(cx, cz, Prim { aabb: bx(x, z, g, g + 1.1, 0.04, 0.04), obb: None, id, color: [210, 210, 214], style: Style::Plain });
+            s.add(cx, cz, Prim { aabb: Aabb { min: [x + 0.04, g + 0.78, z - 0.02], max: [x + 0.24, g + 1.08, z + 0.02] }, obb: None, id, color: flag, style: Style::Plain });
             let pieces = stock_pieces(&w.stock);
             let sid = pack_id(ObjectClass::Stock, w.id);
             let mut heights = [[0.0f32; PILE_COLUMNS.len()]; 2];
@@ -343,7 +365,7 @@ impl<'a> Scene<'a> {
                 let size = kind.spec().piece_size_m(*amount);
                 let base = pg + heights[(-cell) as usize][col];
                 heights[(-cell) as usize][col] += size[1];
-                s.add(pcx as usize, cz, Prim { aabb: bx(px + dx, pz + dz, base, base + size[1], size[0] * 0.5, size[2] * 0.5), id: sid, color: kind.spec().color, style: item_style(*kind) });
+                s.add(pcx as usize, cz, Prim { aabb: bx(px + dx, pz + dz, base, base + size[1], size[0] * 0.5, size[2] * 0.5), obb: None, id: sid, color: kind.spec().color, style: item_style(*kind) });
             }
         }
         s.add_site();
@@ -353,7 +375,7 @@ impl<'a> Scene<'a> {
     fn add_site(&mut self) {
         for b in crate::fixture::render_boxes(&self.world.fixtures, &self.world.terrain) {
             self.top_m = self.top_m.max(b.max[1] + 0.3);
-            self.add(b.cell.0, b.cell.1, Prim { aabb: Aabb { min: b.min, max: b.max }, id: pack_id(b.class, b.entity), color: b.color, style: Style::Plain });
+            self.add(b.cell.0, b.cell.1, Prim { aabb: Aabb { min: b.min, max: b.max }, obb: None, id: pack_id(b.class, b.entity), color: b.color, style: Style::Plain });
         }
     }
 
@@ -426,6 +448,18 @@ fn slab(o: [f32; 3], inv: [f32; 3], b: &Aabb) -> Option<(f32, usize, f32)> {
         return None;
     }
     Some((t_near, axis, if inv[axis] > 0.0 { -1.0 } else { 1.0 }))
+}
+
+/// The same slab test in an item's own yawed frame, so a palletised unit load's 1.2×0.8 m
+/// footprint is seen rotated rather than as its enclosing axis-aligned box.
+fn slab_obb(o: [f32; 3], d: [f32; 3], b: &YawBox) -> Option<(f32, usize, f32)> {
+    let (s, c) = b.yaw.sin_cos();
+    let rel = [o[0] - b.center[0], o[1] - b.center[1], o[2] - b.center[2]];
+    let lo = [c * rel[0] - s * rel[2], rel[1], s * rel[0] + c * rel[2]];
+    let ld = [c * d[0] - s * d[2], d[1], s * d[0] + c * d[2]];
+    let inv = [1.0 / ld[0], 1.0 / ld[1], 1.0 / ld[2]];
+    let local = Aabb { min: [-b.half[0], -b.half[1], -b.half[2]], max: [b.half[0], b.half[1], b.half[2]] };
+    slab(lo, inv, &local)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -526,45 +560,46 @@ fn trace_cut(scene: &Scene, o: [f32; 3], d: [f32; 3], max_dist: f32, cut: Option
         let ci = t.idx(ux, uz);
         let mut best: Option<Hit> = None;
         let exit = t_max_x.min(t_max_z) + 2e-3;
-        let mut consider_to = |b: &Aabb, id: u32, color: [u8; 3], style: Style, limit: f32| {
-            if let Some((tt, axis, sign)) = slab(o, inv, b) {
+        let mut take = |hit: Option<(f32, usize, f32)>, id: u32, color: [u8; 3], style: Style, limit: f32| {
+            if let Some((tt, axis, sign)) = hit {
                 if tt <= limit && best.as_ref().map_or(true, |h| tt < h.t) {
                     best = Some(Hit { t: tt, axis, sign, id, color, style });
                 }
             }
         };
-        let mut consider = |b: &Aabb, id: u32, color: [u8; 3], style: Style| consider_to(b, id, color, style, max_dist);
         let (x0, z0) = (cx as f32 * CELL_M, cz as f32 * CELL_M);
         let h = t.height_m(ux, uz);
         let curb = t.curb_m(ux, uz);
         let ground = t.ground_at(ux, uz);
         let gcol = ground.color();
-        if ground.is_water() {
-            consider(&Aabb { min: [x0, -0.4, z0], max: [x0 + CELL_M, -WATER_DROP_M, z0 + CELL_M] }, pack_id(ObjectClass::Ground, ci as u32), gcol, Style::Water);
+        let ground_box = if ground.is_water() {
+            Aabb { min: [x0, -0.4, z0], max: [x0 + CELL_M, -WATER_DROP_M, z0 + CELL_M] }
         } else if h > 0.0 {
-            consider(&Aabb { min: [x0, 0.0, z0], max: [x0 + CELL_M, h, z0 + CELL_M] }, pack_id(ObjectClass::Ground, ci as u32), gcol, Style::Plain);
+            Aabb { min: [x0, 0.0, z0], max: [x0 + CELL_M, h, z0 + CELL_M] }
         } else {
-            consider(&Aabb { min: [x0, -0.2, z0], max: [x0 + CELL_M, 0.0, z0 + CELL_M] }, pack_id(ObjectClass::Ground, ci as u32), gcol, Style::Plain);
-        }
+            Aabb { min: [x0, -0.2, z0], max: [x0 + CELL_M, 0.0, z0 + CELL_M] }
+        };
+        let ground_style = if ground.is_water() { Style::Water } else { Style::Plain };
+        take(slab(o, inv, &ground_box), pack_id(ObjectClass::Ground, ci as u32), gcol, ground_style, max_dist);
         if curb > 0.0 {
-            consider(&Aabb { min: [x0, h, z0], max: [x0 + CELL_M, h + curb, z0 + CELL_M] }, pack_id(ObjectClass::Curb, ci as u32), CURB_YELLOW, Style::Stripes);
+            let curb_box = Aabb { min: [x0, h, z0], max: [x0 + CELL_M, h + curb, z0 + CELL_M] };
+            take(slab(o, inv, &curb_box), pack_id(ObjectClass::Curb, ci as u32), CURB_YELLOW, Style::Stripes, max_dist);
         }
         for &pi in &scene.by_cell[ci] {
             let p = &scene.prims[pi];
-            match cut {
-                None => consider(&p.aabb, p.id, p.color, p.style),
-                Some(c) => {
-                    if let Some(b) = c.clip(&p.aabb) {
-                        consider(&b, p.id, p.color, p.style);
-                    }
-                }
-            }
+            let hit = match cut {
+                None => p.obb.as_ref().map_or_else(|| slab(o, inv, &p.aabb), |ob| slab_obb(o, d, ob)),
+                Some(c) => c.clip(&p.aabb).and_then(|b| slab(o, inv, &b)),
+            };
+            take(hit, p.id, p.color, p.style, max_dist);
         }
         for &pi in &scene.span_cell[ci] {
             let p = &scene.prims[pi];
-            if let Some(b) = cut.map_or(Some(p.aabb), |c| c.clip(&p.aabb)) {
-                consider_to(&b, p.id, p.color, p.style, exit.min(max_dist));
-            }
+            let hit = match cut {
+                None => p.obb.as_ref().map_or_else(|| slab(o, inv, &p.aabb), |ob| slab_obb(o, d, ob)),
+                Some(c) => c.clip(&p.aabb).and_then(|b| slab(o, inv, &b)),
+            };
+            take(hit, p.id, p.color, p.style, exit.min(max_dist));
         }
         if best.is_some() {
             return best;

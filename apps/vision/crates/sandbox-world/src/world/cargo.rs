@@ -108,9 +108,10 @@ impl World {
     pub fn load_spec(&self) -> Option<LoadSpec> {
         let pieces: Vec<(ItemKind, f32)> = self.agent.carried.iter().filter(|(_, n)| *n > AMOUNT_EPS).copied().collect();
         let (top, amount) = *pieces.last()?;
-        let mass: f32 = pieces.iter().map(|(k, n)| k.spec().mass_kg * n).sum();
-        let layers: f32 = pieces.iter().map(|(_, n)| n.ceil()).sum();
-        let size = top.spec().piece_size_m(amount.min(1.0));
+        let unit = self.agent.carried_unit_load;
+        let mass = self.carried_kg();
+        let layers: f32 = if unit.is_some() { 1.0 } else { pieces.iter().map(|(_, n)| n.ceil()).sum() };
+        let size = unit.map_or_else(|| top.spec().piece_size_m(amount.min(1.0)), |u| u.size_m);
         let spec = if sandbox_core::act::fork::applies(&self.body) {
             LoadSpec::tines(&self.body.dims, material_of(top), mass, size[0].max(size[2]), layers as usize)
         } else {
@@ -125,9 +126,10 @@ impl World {
     pub fn load_spec_nominal(&self) -> Option<LoadSpec> {
         let pieces: Vec<(ItemKind, f32)> = self.agent.carried.iter().filter(|(_, n)| *n > AMOUNT_EPS).copied().collect();
         let (top, amount) = *pieces.last()?;
-        let mass: f32 = pieces.iter().map(|(k, n)| k.spec().mass_kg * n).sum();
-        let layers: f32 = pieces.iter().map(|(_, n)| n.ceil()).sum();
-        let size = top.spec().piece_size_m(amount.min(1.0));
+        let unit = self.agent.carried_unit_load;
+        let mass = self.carried_kg();
+        let layers: f32 = if unit.is_some() { 1.0 } else { pieces.iter().map(|(_, n)| n.ceil()).sum() };
+        let size = unit.map_or_else(|| top.spec().piece_size_m(amount.min(1.0)), |u| u.size_m);
         let spec = if sandbox_core::act::fork::applies(&self.body) {
             LoadSpec::tines(&self.body.dims, material_of(top), mass, size[0].max(size[2]), layers as usize)
         } else {
@@ -153,7 +155,10 @@ impl World {
 
     /// How high the load rides off the ground under the base (m), and how far ahead of the base's centre.
     fn load_seat(&self) -> (f32, f32) {
-        let top = self.agent.carried.last().map_or([0.1; 3], |(k, n)| k.spec().piece_size_m(n.min(1.0)));
+        let top = self.agent.carried_unit_load.map_or_else(
+            || self.agent.carried.last().map_or([0.1; 3], |(k, n)| k.spec().piece_size_m(n.min(1.0))),
+            |u| u.size_m,
+        );
         if sandbox_core::act::fork::applies(&self.body) {
             (self.body.dims.fork_carry_m + self.body.dims.tine_t_m, sandbox_core::act::fork::load_x(&self.body, top[0].max(top[2])))
         } else {

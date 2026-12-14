@@ -32,6 +32,8 @@ pub struct GraspInput<'a> {
     pub mass_kg: f32,
     pub felt_mass_kg: Option<f32>,
     pub size_m: [f32; 3],
+    /// The support surface under the item (m above the agent's ground). Ground picking is 0.
+    pub surface_z_m: f32,
     pub ground: Surface,
     pub two_arms: bool,
     pub cargo_kg: f32,
@@ -46,11 +48,16 @@ pub struct GraspInput<'a> {
 
 impl<'a> GraspInput<'a> {
     pub fn front(body: &'a Body, hand: &'a Hand, material: ItemMaterial, mass_kg: f32, size_m: [f32; 3], ground: Surface, two_arms: bool, cargo_kg: f32, aim_sigma_m: f32, seed: u64) -> GraspInput<'a> {
-        GraspInput { body, hand, material, mass_kg, felt_mass_kg: None, size_m, ground, two_arms, cargo_kg, aim_sigma_m, seed, mode: ReachMode::Front, aim_offset_m: [0.0; 2], memory_sigma_m: 0.0, lead: None, look_first: false }
+        GraspInput { body, hand, material, mass_kg, felt_mass_kg: None, size_m, surface_z_m: 0.0, ground, two_arms, cargo_kg, aim_sigma_m, seed, mode: ReachMode::Front, aim_offset_m: [0.0; 2], memory_sigma_m: 0.0, lead: None, look_first: false }
     }
 
     pub fn with_felt_mass(mut self, felt_kg: f32) -> Self {
         self.felt_mass_kg = Some(felt_kg.max(0.01));
+        self
+    }
+
+    pub fn with_surface_z(mut self, surface_z_m: f32) -> Self {
+        self.surface_z_m = surface_z_m.max(0.0);
         self
     }
 }
@@ -709,14 +716,24 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
     // One arm has no second hand to call on: it tries alone, and the grip decides.
     let both_needed = inp.mode == ReachMode::Front && !inp.two_arms && planned.hands != 1 && body.arm_count() > 1;
     let two_asked = inp.two_arms || both_needed;
-    let goal = ReachGoal::ground_object(inp.size_m[1], controller_prior_kg, two_asked, inp.cargo_kg);
+    let goal = if inp.surface_z_m > 0.0 {
+        ReachGoal {
+            palm_z: inp.surface_z_m + inp.size_m[1] + reach::PALM_CLEARANCE_M,
+            half_len_m: 0.5 * inp.size_m[0].min(inp.size_m[2]),
+            load_kg: controller_prior_kg,
+            two_arms: two_asked,
+            cargo_kg: inp.cargo_kg,
+        }
+    } else {
+        ReachGoal::ground_object(inp.size_m[1], controller_prior_kg, two_asked, inp.cargo_kg)
+    };
     let plan = match inp.mode {
         ReachMode::Front => reach::plan_or_straddle(body, &goal, half[1]),
         ReachMode::Side => reach::plan_side(body, &goal, half[1]),
     };
     let stand = body.stand(inp.cargo_kg);
     if !plan.ok {
-        let at = if inp.mode == ReachMode::Side { [plan.object_x, plan.object_y, 0.5 * inp.size_m[1]] } else { [reach::min_object_x(body, half[0]), 0.0, 0.5 * inp.size_m[1]] };
+        let at = if inp.mode == ReachMode::Side { [plan.object_x, plan.object_y, inp.surface_z_m + 0.5 * inp.size_m[1]] } else { [reach::min_object_x(body, half[0]), 0.0, inp.surface_z_m + 0.5 * inp.size_m[1]] };
         s.push(body, 0.0, "reach", stand, KinLoads::default(), None, Some(at));
         let why = plan.reason_ko.clone().unwrap_or_default();
         let parts: &[Part] = if body.has_manipulator() { &[Part::Waist, Part::Hand, Part::FootJoints] } else { &[] };
@@ -742,7 +759,7 @@ pub fn grasp(inp: &GraspInput) -> ActRollout {
         metrics.push(("abduction_deg", plan.pose.shoulder_abd_deg[0]));
     }
     let ox = plan.object_x;
-    let obj_ground = [ox, plan.object_y, 0.5 * inp.size_m[1]];
+    let obj_ground = [ox, plan.object_y, inp.surface_z_m + 0.5 * inp.size_m[1]];
     let mu_act = d.lognormal(mu.mean, mu.cov);
     let aim = [inp.aim_offset_m[0] + inp.aim_sigma_m * d.normal(), inp.aim_offset_m[1] + inp.aim_sigma_m * d.normal()];
     if inp.memory_sigma_m > 0.0 || inp.aim_offset_m != [0.0; 2] {
@@ -1180,6 +1197,8 @@ pub struct ReleaseInput<'a> {
     pub surface_z_m: f32,
     pub cargo_kg: f32,
     pub aim_sigma_m: f32,
+    /// Heavy boxes need both arms on the way down; the caller knows the item's mass.
+    pub two_arms: bool,
     pub seed: u64,
 }
 
@@ -1213,7 +1232,7 @@ fn release_closed(inp: &ReleaseInput, closed: f32) -> ActRollout {
         s.events.push(ActEvent::new(0.0, "release_fail", why, &[], None, false));
         return ActRollout { kind: ActKind::Release, samples: s.samples, events: s.events, outcome: Outcome::fail("no_manipulator", why), duration_s: 0.0, metrics, notes };
     }
-    let bay = stow_pose(body, false, inp.cargo_kg).unwrap_or_else(|| hold_pose_for(body, false, inp.cargo_kg));
+    let bay = stow_pose(body, inp.two_arms, inp.cargo_kg).unwrap_or_else(|| hold_pose_for(body, inp.two_arms, inp.cargo_kg));
     let r_stand = kin::solve_fast(body, &stand, &KinLoads::default());
     let r_bay = kin::solve_fast(body, &bay, &KinLoads::default());
     let t_take = reach::move_time(&r_stand, &r_bay).max(lift_travel_s(body, &stand, &bay));
@@ -1223,18 +1242,26 @@ fn release_closed(inp: &ReleaseInput, closed: f32) -> ActRollout {
         s.push(body, i as f32 * SAMPLE_S, "take", KinPose { closure: closed * u, ..KinPose::lerp(&stand, &bay, u) }, KinLoads::default(), None, Some(stowed_at(body)));
     }
     let want = inp.surface_z_m + inp.size_m[1] + reach::PALM_CLEARANCE_M;
-    let mut plan = reach::plan(body, &ReachGoal { palm_z: want, half_len_m: 0.5 * inp.size_m[0], load_kg: inp.mass_kg, two_arms: false, cargo_kg: inp.cargo_kg });
+    let mut plan = reach::plan(body, &ReachGoal { palm_z: want, half_len_m: 0.5 * inp.size_m[0], load_kg: inp.mass_kg, two_arms: inp.two_arms, cargo_kg: inp.cargo_kg });
     if !plan.ok {
         let low = plan.lowest_palm_z.max(want) + 0.02;
-        plan = reach::plan(body, &ReachGoal { palm_z: low, half_len_m: 0.5 * inp.size_m[0], load_kg: inp.mass_kg, two_arms: false, cargo_kg: inp.cargo_kg });
+        plan = reach::plan(body, &ReachGoal { palm_z: low, half_len_m: 0.5 * inp.size_m[0], load_kg: inp.mass_kg, two_arms: inp.two_arms, cargo_kg: inp.cargo_kg });
+    }
+    if !plan.ok && inp.surface_z_m > 0.05 {
+        let why = plan.reason_ko.clone().unwrap_or_else(|| "내려놓을 곳에 팔이 닿지 않음".into());
+        metrics.push(("lowest_palm_z", plan.lowest_palm_z));
+        s.events.push(ActEvent::new(0.0, "release_fail", why.clone(), &[Part::Waist, Part::Hand, Part::FootJoints], Some(plan.lowest_palm_z), false));
+        return ActRollout { kind: ActKind::Release, samples: s.samples, events: s.events, outcome: Outcome::fail("reach_refused", why), duration_s: 0.0, metrics, notes };
     }
     let t0 = s.end();
+    // A floor release can still use the low hold: the fallback is only a ghost when the requested
+    // surface is above the floor and the planner could not reach it.
     let bottom = if plan.ok { KinPose { closure: closed, ..plan.pose } } else { KinPose { closure: closed, ..grasp_hold_low(body, inp.cargo_kg) } };
-    let held = KinLoads::holding(inp.mass_kg, false, 0.0);
+    let held = KinLoads::holding(inp.mass_kg, inp.two_arms, 0.0);
     let r_bottom = kin::solve_fast(body, &bottom, &held);
     let lower_s = reach::move_time(&r_bay, &r_bottom);
     let lower_s = if body.mast_arms() { lower_s.max(lift_travel_s(body, &bay, &bottom)) } else { lower_s };
-    let path = LiftPath::new(body, &bottom, &KinPose { closure: closed, ..bay }, false, lower_s);
+    let path = LiftPath::new(body, &bottom, &KinPose { closure: closed, ..bay }, inp.two_arms, lower_s);
     let t_down = path.duration();
     let n = (t_down / SAMPLE_S).ceil().max(1.0) as usize;
     for i in 1..=n {
@@ -1471,7 +1498,7 @@ mod tests {
     fn a_release_from_hand_height_bounces_more_than_one_set_down() {
         let (legs, _) = setup(BaseKind::HumanFoot, FingerCount::Five);
         let (wheels, _) = setup(BaseKind::Wheel, FingerCount::Five);
-        let inp = |b: &Body| release(&ReleaseInput { body: b, material: ItemMaterial::Stone, mass_kg: 2.6, size_m: [0.1; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 0.0, aim_sigma_m: 0.005, seed: 5 });
+        let inp = |b: &Body| release(&ReleaseInput { body: b, material: ItemMaterial::Stone, mass_kg: 2.6, size_m: [0.1; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 0.0, aim_sigma_m: 0.005, two_arms: false, seed: 5 });
         let a = inp(&legs);
         let b = inp(&wheels);
         let (_, hand) = setup(BaseKind::HumanFoot, FingerCount::Five);

@@ -59,7 +59,7 @@ fn the_ground_reaches_the_physics_status_and_the_sds() {
     let q = run_command(&mut rt, "원목 1개를 창고로 가져와", 40_000);
     assert_done(&rt, &q);
     let v = rt.api_call("physics_status", &Value::Null).unwrap();
-    assert_eq!(v["surfaces"].as_array().unwrap().len(), 8);
+    assert_eq!(v["surfaces"].as_array().unwrap().len(), sandbox_core::surface::SURFACES.len());
     assert_eq!(v["ground"]["id"], "gravel", "the robot ends on the warehouse pad");
     assert!(v["joints"].as_array().unwrap().iter().any(|j| j["life_used"].as_f64().unwrap() > 0.0), "{}", v["joints"]);
     assert!(v["load"]["capacity_here_kg"].as_f64().unwrap() <= v["load"]["capacity_kg"].as_f64().unwrap() + 1e-3);

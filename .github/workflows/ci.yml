@@ -30,12 +30,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: Tier 1 Pin Verification
         run: python3 .github/scripts/verify-pins.py --tier all
       - name: Tier 1 Deny Ban Audit
         run: python3 .github/scripts/check_deny_toml.py
       - name: Tier 1 Workspace Diag Gate
-        run: python3 .github/scripts/release_seal.py --split diag
+        run: python3 .github/scripts/release_seal.py --split diag --diag-apps
 
   tier2-release-seal:
     needs: tier1-pr
