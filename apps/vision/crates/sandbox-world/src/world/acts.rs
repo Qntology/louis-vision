@@ -196,6 +196,7 @@ impl World {
         let offset = [ox * ch + oz * sh, ox * sh - oz * ch];
         let mode = if side { ReachMode::Side } else { ReachMode::Front };
         let lead = self.gaze.take().filter(|g| !side && (g.x - at.0).hypot(g.z - at.1) < 0.5).map(|g| g.pose);
+        let surface_z = (self.drop_base_m(&d) - self.agent_ground_m()).max(0.0);
         let inp = agrasp::GraspInput {
             body: &self.body,
             hand: &self.hand,
@@ -203,6 +204,7 @@ impl World {
             mass_kg: d.mass_kg(),
             felt_mass_kg: None,
             size_m: size,
+            surface_z_m: surface_z,
             ground,
             two_arms,
             cargo_kg: self.carried_kg(),
@@ -216,7 +218,7 @@ impl World {
         };
         let mut rollout = agrasp::grasp(&inp);
         if matches!(rollout.outcome.code, Some("reach_ground") | Some("reach_side")) {
-            let need = size[1] + sandbox_core::act::reach::PALM_CLEARANCE_M;
+            let need = surface_z + size[1] + sandbox_core::act::reach::PALM_CLEARANCE_M;
             return Err(ActionError::CannotReach { lowest_m: rollout.metric("lowest_palm_z").unwrap_or(0.0), need_m: need, reason: rollout.outcome.reason_ko.clone().unwrap_or_default() });
         }
         let planned = rollout.samples.first().and_then(|s| s.object).map_or([0.3, 0.0, 0.0], |o| o);
@@ -275,17 +277,25 @@ impl World {
         let (dx, dz) = (x - self.agent.x, z - self.agent.z);
         let heading = dz.atan2(dx);
         let here = self.agent_ground_m();
-        let h = self
+        let near = self
             .drops
             .iter()
             .filter(|d| (d.x - x).hypot(d.z - z) < 0.35)
             .min_by(|a, b| (a.x - x).hypot(a.z - z).total_cmp(&(b.x - x).hypot(b.z - z)))
-            .map_or(0.05, |d| self.drop_base_m(d) - here + 0.5 * d.kind.spec().piece_size_m(d.amount)[1]);
+            .cloned();
+        let size = near.as_ref().map_or([0.1; 3], DropItem::size_m);
+        let h = near.as_ref().map_or(0.05, |d| self.drop_base_m(d) - here + 0.5 * size[1]);
         if fork::applies(&self.body) {
-            let size = self.drops.iter().filter(|d| (d.x - x).hypot(d.z - z) < 0.35).map(|d| d.kind.spec().piece_size_m(d.amount)).next().unwrap_or([0.1; 3]);
             let base = (h - 0.5 * size[1]).max(0.0);
             let turn_s = wrap_angle(heading - self.agent.yaw).abs() / self.fork_align_rad_s();
-            let r = fork::look(&self.body, self.fork_m_now(), dx.hypot(dz), size, base, self.carried_kg(), turn_s);
+            let entry_look = near.as_ref().is_some_and(|d| {
+                matches!(d.support, crate::site::Support::Pallet { .. }) || d.unit_load.is_some() || d.yaw_rad.abs() > 1e-4
+            });
+            let r = if let Some(d) = near.as_ref().filter(|_| entry_look) {
+                fork::look_with_entry(&self.body, self.fork_m_now(), dx.hypot(dz), size, wrap_angle(heading - d.yaw_rad), base, self.carried_kg(), turn_s)
+            } else {
+                fork::look(&self.body, self.fork_m_now(), dx.hypot(dz), size, base, self.carried_kg(), turn_s)
+            };
             let dur = r.duration_s;
             let mut play = ActPlay::new(r, self.time_s, None, (self.agent.x, self.agent.z, heading));
             play.drive = Some(ActDrive { from: (self.agent.x, self.agent.z, self.agent.yaw), yaw_to: heading, turn_s, object_x0: dx.hypot(dz) });
@@ -395,16 +405,39 @@ impl World {
     /// Picks the drop up on the tines (wheeled and tracked bases). Returns the act's length.
     pub(super) fn start_fork_pick(&mut self, drop: u32) -> Result<f32, ActionError> {
         let d = self.drop_item(drop).cloned().ok_or(ActionError::UnknownTarget)?;
-        let size = d.kind.spec().piece_size_m(d.amount);
+        let size = d.size_m();
         let (dx, dz) = (d.x - self.agent.x, d.z - self.agent.z);
         let dist = dx.hypot(dz);
         let heading = dz.atan2(dx);
         let base = (self.drop_base_m(&d) - self.agent_ground_m()).max(0.0);
+        let pallet = if let crate::site::Support::Pallet { pallet } = d.support { Some(pallet) } else { None };
+        let mut entry_yaw = 0.0;
+        if let Some(pallet) = pallet {
+            if self.pallet_state(pallet) != Some(crate::site::PalletBayState::SealedReady) {
+                return Err(ActionError::CannotReach {
+                    lowest_m: base,
+                    need_m: base,
+                    reason: format!("팔레트 {pallet} LOTO: SealedReady가 아님"),
+                });
+            }
+            entry_yaw = wrap_angle(heading - d.yaw_rad);
+            let rear = self.pallet_rear_clearance_m(pallet);
+            fork::check_pallet_entry(&self.body, d.size_m(), entry_yaw, base, rear)
+                .map_err(|why| ActionError::CannotReach { lowest_m: base, need_m: base, reason: why })?;
+        }
         let turn_s = wrap_angle(heading - self.agent.yaw).abs() / self.fork_align_rad_s();
-        let r = fork::pick(&self.body, self.fork_m_now(), dist, d.mass_kg(), size, base, self.carried_kg(), turn_s);
+        let r = if pallet.is_some() {
+            fork::pick_with_entry(&self.body, self.fork_m_now(), dist, d.mass_kg(), size, entry_yaw, base, self.carried_kg(), turn_s)
+        } else {
+            fork::pick(&self.body, self.fork_m_now(), dist, d.mass_kg(), size, base, self.carried_kg(), turn_s)
+        };
         if !r.outcome.ok {
             let why = r.outcome.reason_ko.clone().unwrap_or_default();
             return Err(ActionError::CannotReach { lowest_m: base, need_m: base, reason: why });
+        }
+        if let Some(pallet) = pallet {
+            self.pallet_engage_fork(pallet)
+                .map_err(|why| ActionError::CannotReach { lowest_m: base, need_m: base, reason: why })?;
         }
         let dur = r.duration_s;
         self.agent.grip_margin = r.metric("tip_ratio").map(|t| ((t - 1.0) / t.max(1e-3)).clamp(0.0, 1.0));
@@ -424,7 +457,15 @@ impl World {
 
     /// `fork_check` for `amount` of `kind` weighing `kg`.
     pub(crate) fn fork_check_kg(&self, kind: ItemKind, amount: f32, kg: f32) -> Result<fork::ForkFit, String> {
-        fork::check(&self.body, kg, kind.spec().piece_size_m(amount), 0.0, self.carried_kg())
+        self.fork_check_support_kg(kind, amount, kg, 0.0)
+    }
+
+    fn fork_check_support_kg(&self, kind: ItemKind, amount: f32, kg: f32, base_m: f32) -> Result<fork::ForkFit, String> {
+        fork::check(&self.body, kg, kind.spec().piece_size_m(amount), base_m, self.carried_kg())
+    }
+
+    fn fork_check_drop_kg(&self, d: &DropItem, kg: f32, base_m: f32) -> Result<fork::ForkFit, String> {
+        fork::check(&self.body, kg, d.size_m(), base_m, self.carried_kg())
     }
 
     /// Keeps the head where the look left it until the base moves again (or a pick-up starts from it).
@@ -450,14 +491,35 @@ impl World {
         near && !self.blocked_cells().contains(&to) && self.plan_route_avoiding(Goal::Cell(to), &HashSet::new()).is_some_and(|p| p.edges.len() == 1)
     }
 
-    pub(super) fn start_release(&mut self, pieces: &[(ItemKind, f32)], waypoint: Option<u32>) -> f32 {
+    pub(super) fn start_release(&mut self, pieces: &[(ItemKind, f32)], waypoint: Option<u32>) -> Result<f32, ActionError> {
+        let unit = self.agent.carried_unit_load;
+        let waypoint_pos = waypoint.and_then(|w| self.waypoint(w)).map(|w| (w.x, w.z));
+        let pallet_id = waypoint_pos.and_then(|(x, z)| self.pallet_near(x, z, 1.5));
+        let pallet_top = waypoint_pos.and_then(|(x, z)| self.pallet_top_m_near(x, z, 1.5));
+        let pallet_count = pallet_id
+            .and_then(|p| self.pallet_bays.get(&p))
+            .map_or_else(
+                || {
+                    waypoint_pos.map_or(0usize, |(x, z)| {
+                        self.drops
+                            .iter()
+                            .filter(|d| matches!(d.support, crate::site::Support::Pallet { .. }) && (d.x - x).hypot(d.z - z) <= 1.5)
+                            .count()
+                    })
+                },
+                |b| b.stack_pieces(),
+            );
         if fork::applies(&self.body) && !pieces.is_empty() {
             let pile_n = waypoint.and_then(|w| self.waypoint(w)).map_or(0usize, |w| render::stock_pieces(&w.stock).len());
-            let surface = if waypoint.is_some() { (pile_n / 4) as f32 * PILE_PIECE_H_M } else { 0.0 };
-            let mass: f32 = pieces.iter().map(|(k, a)| k.spec().mass_kg * a).sum();
+            let surface = pallet_top.unwrap_or_else(|| if waypoint.is_some() { (pile_n / 4) as f32 * PILE_PIECE_H_M } else { 0.0 });
+            let mass = unit.map_or_else(|| pieces.iter().map(|(k, a)| k.spec().mass_kg * a).sum(), |u| u.mass_kg);
             let (k0, a0) = pieces[0];
-            let size = k0.spec().piece_size_m(a0.min(1.0));
+            let size = unit.map_or_else(|| k0.spec().piece_size_m(a0.min(1.0)), |u| u.size_m);
             let mut r = fork::set_down(&self.body, self.fork_m_now(), mass, size, surface, self.carried_kg());
+            if !r.outcome.ok {
+                let why = r.outcome.reason_ko.clone().unwrap_or_default();
+                return Err(ActionError::CannotReach { lowest_m: surface, need_m: surface, reason: why });
+            }
             let lx = fork::load_x(&self.body, size[0].max(size[2]));
             for i in 0..pieces.len() {
                 r.metrics.push(("land_x", lx));
@@ -467,7 +529,7 @@ impl World {
             let mut play = ActPlay::new(r, self.time_s, Some((k0, a0)), (self.agent.x, self.agent.z, self.agent.yaw));
             play.drive = Some(ActDrive { from: (self.agent.x, self.agent.z, self.agent.yaw), yaw_to: self.agent.yaw, turn_s: 0.0, object_x0: lx });
             self.act = Some(play);
-            return dur;
+            return Ok(dur);
         }
         let mut all: Option<ActRollout> = None;
         let mut cargo = self.carried_kg();
@@ -477,11 +539,22 @@ impl World {
             None => self.ground_here().surface(),
         };
         for (i, (k, a)) in pieces.iter().enumerate() {
-            let mass = k.spec().mass_kg * a;
+            let mass = unit.map_or_else(|| k.spec().mass_kg * a, |u| u.mass_kg);
             cargo = (cargo - mass).max(0.0);
-            let surface_z = if waypoint.is_some() { ((pile_n + i) / 4) as f32 * PILE_PIECE_H_M } else { 0.0 };
-            let inp = agrasp::ReleaseInput { body: &self.body, material: material_of(*k), mass_kg: mass, size_m: k.spec().piece_size_m(*a), ground, surface_z_m: surface_z, cargo_kg: cargo, aim_sigma_m: self.aim_sigma_m(), seed: self.act_rng.next_u64() };
+            let surface_z = pallet_top
+                .map(|p| p + ((pallet_count + i) / crate::site::PALLET_LAYER_SLOTS) as f32 * PILE_PIECE_H_M)
+                .unwrap_or_else(|| if waypoint.is_some() { ((pile_n + i) / 4) as f32 * PILE_PIECE_H_M } else { 0.0 });
+            let size = unit.map_or_else(|| k.spec().piece_size_m(*a), |u| u.size_m);
+            let inp = agrasp::ReleaseInput { body: &self.body, material: material_of(*k), mass_kg: mass, size_m: size, ground, surface_z_m: surface_z, cargo_kg: cargo, aim_sigma_m: self.aim_sigma_m(), two_arms: mass >= 6.0, seed: self.act_rng.next_u64() };
             let r = agrasp::release(&inp);
+            if !r.outcome.ok {
+                let why = r.outcome.reason_ko.clone().unwrap_or_default();
+                return Err(ActionError::CannotReach {
+                    lowest_m: r.metric("lowest_palm_z").unwrap_or(0.0),
+                    need_m: surface_z + size[1] + sandbox_core::act::reach::PALM_CLEARANCE_M,
+                    reason: why,
+                });
+            }
             all = Some(match all {
                 None => r,
                 Some(mut acc) => {
@@ -500,11 +573,15 @@ impl World {
                 }
             });
         }
-        let Some(r) = all else { return DROP_TIME_S };
+        let Some(r) = all else { return Ok(DROP_TIME_S) };
+        if !r.outcome.ok {
+            let why = r.outcome.reason_ko.clone().unwrap_or_default();
+            return Err(ActionError::CannotReach { lowest_m: 0.0, need_m: 0.0, reason: why });
+        }
         let dur = r.duration_s;
         let first = pieces.first().copied();
         self.act = Some(ActPlay::new(r, self.time_s, first, (self.agent.x, self.agent.z, self.agent.yaw)));
-        dur
+        Ok(dur)
     }
 
     pub(super) fn act_advance(&mut self, dt: f32, events: &mut Vec<TimedEvent>) {
@@ -719,8 +796,25 @@ impl World {
 
     /// `reach_ground` for `amount` of `kind` weighing `kg`.
     pub(crate) fn reach_ground_kg(&self, kind: ItemKind, amount: f32, kg: f32) -> Result<(), String> {
+        self.reach_support_kg(kind, amount, kg, 0.0)
+    }
+
+    /// The reach test for a support at `surface_z` above the agent's ground. A shelf keeps the
+    /// item's own half-width (min of the two horizontal sides) so the long-log floor reach is
+    /// unchanged; the palm target is raised to the support surface.
+    fn reach_support_kg(&self, kind: ItemKind, amount: f32, kg: f32, surface_z: f32) -> Result<(), String> {
         let size = kind.spec().piece_size_m(amount);
-        let goal = sandbox_core::act::reach::ReachGoal::ground_object(size[1], kg, false, self.carried_kg());
+        let goal = if surface_z > 0.0 {
+            sandbox_core::act::reach::ReachGoal {
+                palm_z: surface_z + size[1] + sandbox_core::act::reach::PALM_CLEARANCE_M,
+                half_len_m: 0.5 * size[0].min(size[2]),
+                load_kg: kg,
+                two_arms: false,
+                cargo_kg: self.carried_kg(),
+            }
+        } else {
+            sandbox_core::act::reach::ReachGoal::ground_object(size[1], kg, false, self.carried_kg())
+        };
         let plan = sandbox_core::act::reach::plan(&self.body, &goal);
         if plan.ok {
             return Ok(());
@@ -729,7 +823,7 @@ impl World {
         if both.ok {
             Ok(())
         } else {
-            Err(plan.reason_ko.unwrap_or_else(|| "바닥에 손이 닿지 않음".into()))
+            Err(plan.reason_ko.unwrap_or_else(|| "물건에 손이 닿지 않음".into()))
         }
     }
 
@@ -780,14 +874,15 @@ impl World {
         let d = self.drop_item(d.id).ok_or(HeftError::Reach(ActionError::UnknownTarget))?;
         let forks = fork::applies(&self.body);
         let reach = if forks {
-            let size = d.kind.spec().piece_size_m(d.amount);
+            let size = d.size_m();
             PICKUP_REACH_M.max(fork::standoff_x(&self.body, size[0].max(size[2])) + 0.2)
         } else {
             PICKUP_REACH_M
         };
         self.check_reach(d.x, d.z, reach).map_err(HeftError::Reach)?;
         self.support_ok(d).map_err(HeftError::Reach)?;
-        let bears = if forks { self.fork_check_kg(d.kind, d.amount, d.mass_kg()).map(|_| ()) } else { self.reach_ground_kg(d.kind, d.amount, d.mass_kg()) };
+        let surface_z = (self.drop_base_m(d) - self.agent_ground_m()).max(0.0);
+        let bears = if forks { self.fork_check_drop_kg(d, d.mass_kg(), surface_z).map(|_| ()) } else { self.reach_support_kg(d.kind, d.amount, d.mass_kg(), surface_z) };
         bears.map_err(HeftError::Cannot)?;
         Ok(self.lift_off(d))
     }
@@ -838,7 +933,7 @@ impl World {
         }
         let cell = self.terrain.cell_of(d.x, d.z).ok_or(ActionError::UnknownTarget)?;
         let reach = if fork::applies(&self.body) {
-            let s = d.kind.spec().piece_size_m(d.amount);
+            let s = d.size_m();
             PICKUP_REACH_M.max(fork::standoff_x(&self.body, s[0].max(s[2])) + 0.2)
         } else {
             PICKUP_REACH_M

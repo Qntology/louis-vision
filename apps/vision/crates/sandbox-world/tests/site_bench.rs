@@ -235,6 +235,7 @@ fn every_raised_parcel_is_on_a_support_the_site_built() {
                 Support::Ground => false,
                 Support::Step { house, .. } => w.site.as_ref().unwrap().house(house).is_some(),
                 Support::Shelf { fixture, .. } | Support::Table { fixture } => w.fixtures.iter().any(|f| f.id == fixture),
+                Support::Pallet { .. } => false,
             };
             assert!(ok, "seed {seed}: {:?}", d.support);
         }

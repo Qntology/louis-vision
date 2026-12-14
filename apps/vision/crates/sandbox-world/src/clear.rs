@@ -23,6 +23,23 @@ use crate::nav::{self, Cell};
 use crate::terrain::{cell_center, Terrain, CELL_M};
 use crate::world::Node;
 
+/// A robot's sideways concession in a shared aisle: the two outlines split the opening they still need,
+/// so W04's two-robot pass keeps `want_gap_m` instead of one robot shouldering the whole deficit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct YieldOffset {
+    pub shift_m: f32,
+}
+
+impl YieldOffset {
+    pub fn between(current_gap_m: f32, want_gap_m: f32) -> YieldOffset {
+        YieldOffset { shift_m: ((want_gap_m - current_gap_m).max(0.0) * 0.5) }
+    }
+
+    pub fn gap_after(self, current_gap_m: f32) -> f32 {
+        current_gap_m + 2.0 * self.shift_m
+    }
+}
+
 /// The gap a route keeps between the body's side and an obstacle (m) [추정: a hand's width, more than the follower
 /// drifts off its line].
 pub const MIN_GAP_M: f32 = 0.06;

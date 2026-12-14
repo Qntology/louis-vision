@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::fixture::{self, Fixture, FixtureKind, Owner};
-use crate::kinds::Ground;
+use crate::kinds::{Ground, ItemKind};
 use crate::nav::Cell;
 use crate::rng::Rng;
 use crate::snapshot::{FixtureView, HouseView, RampView, SiteView, StairView, WarehouseView, ZoneView};
@@ -30,6 +30,8 @@ pub const RECEIVING_CELLS: i32 = 6;
 pub const AISLE_CELLS: i32 = 2;
 pub const SHELF_UNIT_CELLS: i32 = 4;
 pub const SLOT_TOP_M: f32 = 1.162;
+/// EUR-1 pallet deck height (m): the top of an empty 144 mm pallet.
+pub const PALLET_TOP_M: f32 = 0.144;
 pub const RACK_FLOOR_LX: f32 = 150.0;
 pub const PACKING_LX: f32 = 300.0;
 pub const PRIOR_PORCH: f32 = 4.0;
@@ -97,6 +99,9 @@ pub enum Support {
     Step { house: u32, level: u8 },
     Shelf { fixture: u32, level: u8 },
     Table { fixture: u32 },
+    /// A EUR-1 pallet in a receiving bay. `pallet` is the pallet/bay id; its LOTO state is kept
+    /// beside the bay, not in the support value.
+    Pallet { pallet: u32 },
 }
 
 impl Support {
@@ -111,6 +116,111 @@ impl Support {
             Support::Step { level, .. } => format!("계단 {level}단"),
             Support::Shelf { level, .. } => format!("선반 {}단", level + 1),
             Support::Table { .. } => "포장 테이블 위".into(),
+            Support::Pallet { pallet } => format!("팔레트 {pallet}"),
+        }
+    }
+}
+
+/// The spatial mutex around one receiving-bay pallet: the picker reserves it, loads under LOTO,
+/// seals the manifest, the fork engages, and the bay clears only after the truck leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PalletBayState {
+    Empty,
+    ReservedByPicker(u32),
+    LoadingLocked,
+    SealedReady,
+    ForkEngaged,
+    Cleared,
+}
+
+/// The EUR-1 pallet's envelope and tare, and how many unit-load boxes share one layer.
+pub const EUR1_SIZE_M: [f32; 3] = [1.2, 0.144, 0.8];
+pub const EUR1_TARE_KG: f32 = 22.0;
+pub const PALLET_LAYER_SLOTS: usize = 3;
+
+/// Everything the LOTO state machine needs about one receiving bay: its geometry, the stack the
+/// picker built under LOTO, and the single unit-load drop exposed when the manifest is sealed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PalletBay {
+    pub state: PalletBayState,
+    pub yaw_rad: f32,
+    pub rear_clearance_m: f32,
+    /// The manifest mass the fork's sensors may feel (the true sum stays in the bay's stack).
+    pub felt_manifest_kg: f32,
+    pub stacked: Vec<(ItemKind, f32)>,
+    /// The world drop that carries the sealed unit load, once `seal()` has run.
+    pub drop: Option<u32>,
+}
+
+impl PalletBay {
+    pub fn new(yaw_rad: f32, rear_clearance_m: f32) -> PalletBay {
+        PalletBay {
+            state: PalletBayState::Empty,
+            yaw_rad,
+            rear_clearance_m,
+            felt_manifest_kg: EUR1_TARE_KG,
+            stacked: Vec::new(),
+            drop: None,
+        }
+    }
+
+    pub fn stack_pieces(&self) -> usize {
+        self.stacked.iter().map(|(_, n)| n.ceil() as usize).sum()
+    }
+
+    pub fn stack_m(&self) -> f32 {
+        (self.stack_pieces().div_ceil(PALLET_LAYER_SLOTS)) as f32 * crate::world::PILE_PIECE_H_M
+    }
+
+    pub fn load_size_m(&self) -> [f32; 3] {
+        [EUR1_SIZE_M[0], EUR1_SIZE_M[1] + self.stack_m(), EUR1_SIZE_M[2]]
+    }
+}
+
+/// One LOTO transition, kept in a monotonic chain the interlock audit can replay.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PalletAuditEntry {
+    pub seq: u64,
+    pub at_s: f64,
+    pub pallet: u32,
+    pub from: Option<PalletBayState>,
+    pub to: PalletBayState,
+}
+
+impl PalletBayState {
+    pub fn reserve(self, picker: u32) -> Result<Self, String> {
+        match self {
+            Self::Empty => Ok(Self::ReservedByPicker(picker)),
+            other => Err(format!("pallet is {other:?}, not Empty")),
+        }
+    }
+
+    pub fn lock_loading(self, picker: u32) -> Result<Self, String> {
+        match self {
+            Self::ReservedByPicker(owner) if owner == picker => Ok(Self::LoadingLocked),
+            other => Err(format!("pallet is {other:?}, not reserved by picker {picker}")),
+        }
+    }
+
+    pub fn seal(self) -> Result<Self, String> {
+        match self {
+            Self::LoadingLocked => Ok(Self::SealedReady),
+            other => Err(format!("pallet is {other:?}, not LoadingLocked")),
+        }
+    }
+
+    pub fn engage_fork(self) -> Result<Self, String> {
+        match self {
+            Self::SealedReady => Ok(Self::ForkEngaged),
+            other => Err(format!("pallet is {other:?}, not SealedReady")),
+        }
+    }
+
+    pub fn clear(self) -> Result<Self, String> {
+        match self {
+            Self::ForkEngaged => Ok(Self::Cleared),
+            other => Err(format!("pallet is {other:?}, not ForkEngaged")),
         }
     }
 }
@@ -583,12 +693,14 @@ pub fn build(plan: &SitePlan, t: &mut Terrain, next_id: &mut u32) -> (Site, Vec<
         let receiving = Rect { x0: inner.x0, z0: inner.z0, x1: (inner.x0 + RECEIVING_CELLS - 1).min(inner.x1), z1: inner.z1 };
         let keep_free = |c: (i32, i32)| (c.1 >= w.door_z.0 - 1 && c.1 <= w.door_z.1 + 1) || c == w.waypoint || c == (w.waypoint.0 - 1, w.waypoint.1);
         let mut tables = Vec::new();
+        let mut table_cells: HashSet<Cell> = HashSet::new();
         for (zs, facing) in [((inner.z0, inner.z0 + 1), Facing::PlusZ), ((inner.z1 - 1, inner.z1), Facing::MinusZ)] {
             let rect = Rect { x0: inner.x0 + 1, z0: zs.0, x1: (inner.x0 + 3).min(receiving.x1), z1: zs.1 };
             if rect.x1 < rect.x0 || rect.cells().any(keep_free) || rect.z0 > rect.z1 {
                 continue;
             }
             let cells: Vec<Cell> = rect.cells().map(cell).collect();
+            table_cells.extend(cells.iter().copied());
             let id = push(FixtureKind::Table { top_mm: fixture::TABLE_TOP_MM }, cells.clone(), facing.yaw_deg());
             let (dx, dz) = facing.dir();
             for c in cells {
@@ -603,6 +715,20 @@ pub fn build(plan: &SitePlan, t: &mut Terrain, next_id: &mut u32) -> (Site, Vec<
                 }
             }
             tables.push(id);
+        }
+        // One EUR-1 pallet beside the receiving waypoint. The waypoint itself is the reachable
+        // interaction stand; the pallet sits one cell inside the receiving zone. The door lane is
+        // intentionally allowed here: the pallet is on the door axis for a straight fork exit.
+        let pallet_cell = (w.waypoint.0 + 1, w.waypoint.1);
+        let pc = cell(pallet_cell);
+        let stand = cell(w.waypoint);
+        if receiving.contains(pc)
+            && pallet_cell != w.waypoint
+            && !table_cells.contains(&pc)
+            && !table_cells.contains(&stand)
+        {
+            let (x, z) = cell_center(pc.0, pc.1);
+            slots.push(Slot { support: Support::Pallet { pallet: 1 }, x, z, y_m: PALLET_TOP_M, owner, stand });
         }
         let sx0 = receiving.x1 + 2;
         let sx1 = inner.x1 - 1;
@@ -670,12 +796,22 @@ pub fn choose_slots<'a>(site: &'a Site, n: usize, rng: &mut Rng) -> Vec<&'a Slot
     let mut used = vec![false; site.slots.len()];
     let mut out = Vec::new();
     while out.len() < n {
-        let open: Vec<Owner> = owners.iter().copied().filter(|o| site.slots.iter().zip(&used).any(|(s, u)| s.owner == *o && !*u)).collect();
+        let open: Vec<Owner> = owners
+            .iter()
+            .copied()
+            .filter(|o| {
+                site.slots.iter().zip(&used).any(|(s, u)| {
+                    s.owner == *o && !*u && !matches!(s.support, Support::Pallet { .. })
+                })
+            })
+            .collect();
         if open.is_empty() {
             break;
         }
         let o = open[rng.below(open.len() as u32) as usize];
-        let free: Vec<usize> = (0..site.slots.len()).filter(|&i| site.slots[i].owner == o && !used[i]).collect();
+        let free: Vec<usize> = (0..site.slots.len())
+            .filter(|&i| site.slots[i].owner == o && !used[i] && !matches!(site.slots[i].support, Support::Pallet { .. }))
+            .collect();
         let i = free[rng.below(free.len() as u32) as usize];
         used[i] = true;
         out.push(&site.slots[i]);
@@ -708,6 +844,7 @@ impl Site {
                 let f = fixture(id).filter(|f| matches!(f.kind, FixtureKind::Table { .. }))?;
                 f.support_levels_m().first().map(|l| f.base_m + l)
             }
+            Support::Pallet { .. } => Some(PALLET_TOP_M),
         }
     }
 

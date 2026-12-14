@@ -988,6 +988,17 @@ impl CanonicalForm {
         if is_rider {
             return Self::ALL_8[7];
         }
+        // `BodyPlan::named("wheel_lift")` does not use the short plan id: its id is a
+        // composed tier string. A standard 1 t truck has `Build::Standard` and no
+        // `lift` flag. Both are the canonical forklift form; the body itself keeps
+        // its real dimensions (compact wheel_lift vs. the 0.828 m / 1.15 m truck).
+        if body.base == BaseKind::Wheel
+            && body.fingers == FingerCount::Five
+            && body.morph.torso == crate::morph::Torso::Humanoid
+            && (body.plan.lift || body.plan.build == crate::dims::Build::Standard)
+        {
+            return Self::ALL_8[3];
+        }
         Self::ALL_8
             .iter()
             .copied()

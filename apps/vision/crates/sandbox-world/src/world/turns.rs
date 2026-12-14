@@ -32,7 +32,7 @@ impl World {
     /// Swaps sub-worker `i` with whoever is in the first worker's place.
     fn seat(&mut self, i: usize) {
         let w: &mut Worker = &mut self.crew[i];
-        let mut a = Agent { x: w.x, z: w.z, yaw: w.yaw, carried: std::mem::take(&mut w.carried), energy_used_j: w.energy_j, strikes: 0, speed_mps: w.speed_mps, grip_margin: None, terrain_margin: None, strike_acc: 0.0 };
+        let mut a = Agent { x: w.x, z: w.z, yaw: w.yaw, carried: std::mem::take(&mut w.carried), carried_unit_load: None, energy_used_j: w.energy_j, strikes: 0, speed_mps: w.speed_mps, grip_margin: None, terrain_margin: None, strike_acc: 0.0 };
         std::mem::swap(&mut self.agent, &mut a);
         (w.x, w.z, w.yaw, w.carried, w.energy_j, w.speed_mps) = (a.x, a.z, a.yaw, a.carried, a.energy_used_j, a.speed_mps);
         std::mem::swap(&mut self.body, &mut w.body);

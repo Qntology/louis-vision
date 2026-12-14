@@ -192,6 +192,24 @@ impl CrossCheck {
         let r = self.recheck.as_ref()?;
         Some(r.ok && r.matched && self.recheck_vs_fork.map_or(true, |(d, g)| d <= g))
     }
+
+    /// Whether a rider actually saw the item. A neckless body has no rider aim; its carriage-camera-only
+    /// pick is still a valid runtime action, but it is a hard fail for the W01-N2 cross-check gate.
+    pub fn rider_aim_ok(&self) -> bool {
+        self.rider.as_ref().is_some_and(|r| r.ok && r.matched)
+    }
+
+    /// The W01 entry gate: both eyes must agree before the tines go in. `disagree`, `fork_only`,
+    /// `rider_only` and `none` are all hard fails; a missing re-check is not judged here yet.
+    pub fn eval_gate_ok(&self) -> bool {
+        self.verdict() == "agree"
+    }
+
+    /// The W01 completion gate: the entry gate plus a successful post-blockage re-check. A missing
+    /// re-check (`None`) is a hard fail at completion, not an exemption.
+    pub fn eval_pick_complete_ok(&self) -> bool {
+        self.eval_gate_ok() && self.seated() == Some(true)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

@@ -854,7 +854,7 @@ impl World {
         let held = self.act.as_ref().and_then(|p| p.lifting);
         let mut moved = Vec::new();
         for d in self.drops.iter().filter(|d| d.support.is_ground() && Some(d.id) != held) {
-            let size = d.kind.spec().piece_size_m(d.amount);
+            let size = d.size_m();
             if size[1] <= fp.over_m {
                 continue;
             }

@@ -176,7 +176,7 @@ fn every_layer_combination_builds_in_all_three_models() {
                             let p = reach::plan(&b, &ReachGoal::ground_object(0.15, 1.0, false, 0.0));
                             assert_eq!(p.code == Some("no_manipulator"), !b.has_manipulator(), "{tag}: {:?}", p.code);
                             let g = grasp::grasp(&GraspInput::front(&b, &hand, ItemMaterial::Wood, 1.0, [0.15; 3], Surface::Firm, false, 0.0, 0.0, 5));
-                            let rel = grasp::release(&ReleaseInput { body: &b, material: ItemMaterial::Wood, mass_kg: 1.0, size_m: [0.15; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 1.0, aim_sigma_m: 0.0, seed: 5 });
+                            let rel = grasp::release(&ReleaseInput { body: &b, material: ItemMaterial::Wood, mass_kg: 1.0, size_m: [0.15; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 1.0, aim_sigma_m: 0.0, two_arms: false, seed: 5 });
                             let off_pelvis = b.cargo_geom().is_some_and(|c| !c.on_pelvis);
                             let stowable = !b.has_manipulator() || b.cargo_geom().is_none() || grasp::stow_pose(&b, false, 0.0).is_some();
                             assert_eq!(plan.validate(base).is_ok(), stowable, "{tag}: {:?}", plan.validate(base));
@@ -303,7 +303,7 @@ fn the_truck_refuses_a_pick_and_carries_more_on_its_bed() {
     assert!(!p.ok && p.code == Some("no_manipulator"), "{p:?}");
     let g = grasp::grasp(&GraspInput::front(&truck, &hand, ItemMaterial::Wood, 1.4, [0.15; 3], Surface::Firm, false, 0.0, 0.0, 1));
     assert_eq!(g.outcome.code, Some("no_manipulator"));
-    let r = grasp::release(&ReleaseInput { body: &truck, material: ItemMaterial::Wood, mass_kg: 1.4, size_m: [0.15; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 1.4, aim_sigma_m: 0.0, seed: 1 });
+    let r = grasp::release(&ReleaseInput { body: &truck, material: ItemMaterial::Wood, mass_kg: 1.4, size_m: [0.15; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 1.4, aim_sigma_m: 0.0, two_arms: false, seed: 1 });
     assert_eq!(r.outcome.code, Some("no_manipulator"));
     let (lift, two) = truck.lift(1.4, 0.0, &FeedForward::default(), 200.0);
     assert!(!lift.feasible && !two && lift.limiting.as_deref().is_some_and(|l| l.contains("no_manipulator")));
@@ -340,7 +340,7 @@ fn a_deck_arm_reaches_the_floor_and_stows_in_its_tote() {
     let two = grasp::grasp(&GraspInput::front(&deck, &hand, ItemMaterial::Wood, 1.4, [0.15; 3], Surface::Firm, true, 0.0, 0.0, 3));
     assert_eq!(two.outcome.code, Some("one_arm"));
     assert!(!deck.lift(4.0, 0.0, &FeedForward::default(), 1e3).1, "one arm never lifts with two");
-    let rel = grasp::release(&ReleaseInput { body: &deck, material: ItemMaterial::Wood, mass_kg: 1.4, size_m: [0.15; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 0.0, aim_sigma_m: 0.0, seed: 1 });
+    let rel = grasp::release(&ReleaseInput { body: &deck, material: ItemMaterial::Wood, mass_kg: 1.4, size_m: [0.15; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 0.0, aim_sigma_m: 0.0, two_arms: false, seed: 1 });
     assert!(rel.outcome.ok && rel.metric("drop_height_m").unwrap() < 0.05, "{:?} {:?}", rel.outcome, rel.metric("drop_height_m"));
     println!("[MORPH] deck_gripper    바닥 집기 {} · {:.1} s · 토트 낙하 {drop:.2} m · 내려놓기 낙하 {:.3} m", p.strategy_ko, g.duration_s, rel.metric("drop_height_m").unwrap());
 }
@@ -411,7 +411,7 @@ fn a_mast_robot_stows_in_its_tote_with_the_carriage_lowered() {
     assert!(drop > 0.0 && drop <= sandbox_core::morph::RIM_RELEASE_M + 1e-4, "{drop}");
     let at = g.samples.last().unwrap().object.unwrap();
     assert!((at[0] - sandbox_core::morph::TOTE_X_M).abs() < 1e-4, "{at:?}");
-    let rel = grasp::release(&ReleaseInput { body: &mast, material: ItemMaterial::Wood, mass_kg: 1.0, size_m: [0.10; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 0.0, aim_sigma_m: 0.0, seed: 1 });
+    let rel = grasp::release(&ReleaseInput { body: &mast, material: ItemMaterial::Wood, mass_kg: 1.0, size_m: [0.10; 3], ground: Surface::Firm, surface_z_m: 0.0, cargo_kg: 0.0, aim_sigma_m: 0.0, two_arms: false, seed: 1 });
     assert!(rel.outcome.ok && rel.metric("drop_height_m").unwrap() < 0.05, "{:?} {:?}", rel.outcome, rel.metric("drop_height_m"));
     println!("[MORPH] mast_gripper    바닥 집어 토트에: {:.1} s · 리프트 {:.2} m · 토트 낙하 {drop:.2} m · 내려놓기 {:.1} s", g.duration_s, stow.pose.lift_m, rel.duration_s);
 }

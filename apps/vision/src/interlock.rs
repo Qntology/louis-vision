@@ -216,6 +216,25 @@ impl SandboxInterlock {
         self.audit.path().map(Path::to_path_buf)
     }
 
+    /// Feeds one receiving-pallet LOTO transition into the same hash-chained audit as the
+    /// interlock gates, so a seal/fork/clear sequence is replayable beside every halt decision.
+    pub fn record_pallet_loto(&mut self, entry: &sandbox_world::site::PalletAuditEntry) {
+        self.tick = self.tick.max(entry.seq);
+        self.audit.log_with_tick(
+            "interlock",
+            Level::Info,
+            "pallet_loto_transition",
+            Some(json!({
+                "seq": entry.seq,
+                "pallet": entry.pallet,
+                "from": entry.from.map(|s| format!("{s:?}")),
+                "to": format!("{:?}", entry.to),
+                "at_s": entry.at_s,
+            })),
+            Some(self.tick),
+        );
+    }
+
     /// Evaluates Steps 1-3 cleanly, filtering self-cargo points, evaluating virtual zones,
     /// tracking asymmetric optical recovery hysteresis & decoupled rider sync, and logging to AuditLog.
     pub fn evaluate(&mut self, inputs: &InterlockInputs) -> InterlockDecision {
@@ -677,6 +696,33 @@ mod tests {
         assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 500), InterlockDecision::SensoryReweightSlowdown { .. }));
         assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 900), InterlockDecision::SensoryReweightSlowdown { .. }));
         assert!(matches!(wired_il.evaluate_at_ms(&inp_e2e, 1_600), InterlockDecision::Clear { .. }));
+    }
+
+    #[test]
+    fn pallet_loto_transitions_join_the_interlock_audit_chain() {
+        use sandbox_world::site::{PalletAuditEntry, PalletBayState};
+
+        let dir = std::env::temp_dir().join(format!("vision_pallet_loto_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut il = SandboxInterlock::new_persistent(Vec::new(), &dir, "pallet_loto", 32).unwrap();
+        il.record_pallet_loto(&PalletAuditEntry {
+            seq: 0,
+            at_s: 1.0,
+            pallet: 1,
+            from: Some(PalletBayState::Empty),
+            to: PalletBayState::ReservedByPicker(7),
+        });
+        il.record_pallet_loto(&PalletAuditEntry {
+            seq: 1,
+            at_s: 2.0,
+            pallet: 1,
+            from: Some(PalletBayState::ReservedByPicker(7)),
+            to: PalletBayState::LoadingLocked,
+        });
+        let path = il.audit_path().expect("persistent audit path");
+        assert_eq!(verify_audit_chain(&path).unwrap(), 2, "both LOTO entries must verify in the hash chain");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("pallet_loto_transition") && text.contains("\"pallet\":1"), "{text}");
     }
 }
 

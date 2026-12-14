@@ -120,31 +120,52 @@ impl ForkFit {
     }
 }
 
+/// The item's size projected onto the fork axis and across it, for an entry yaw relative to the
+/// tines (rad). `size_m` is `[x, height, z]`; yaw 0 enters along x, yaw π/2 along z.
+pub fn projected_dims(size_m: [f32; 3], entry_yaw_rad: f32) -> (f32, f32) {
+    let (s, c) = entry_yaw_rad.sin_cos();
+    let along = size_m[0] * c.abs() + size_m[2] * s.abs();
+    let across = size_m[0] * s.abs() + size_m[2] * c.abs();
+    (along, across)
+}
+
 /// Whether the tines can take an item of `mass_kg` and `size_m` (x, height, z) lying `base_m` above the ground under
-/// the base, with `load_kg` already on them.
+/// the base, with `load_kg` already on them. This keeps the conservative max/min projection: use
+/// [`check_with_entry`] when the approach direction is known.
 pub fn check(body: &Body, mass_kg: f32, size_m: [f32; 3], base_m: f32, load_kg: f32) -> Result<ForkFit, String> {
-    let len = size_m[0].max(size_m[2]);
-    let narrow = size_m[0].min(size_m[2]);
-    if narrow < body.dims.fork_min_item_m - 1e-4 {
-        return Err(format!("물건 폭 {:.0} cm가 포크 간격 {:.0} cm보다 좁아 포크 사이로 빠짐", narrow * 100.0, body.dims.fork_min_item_m * 100.0));
+    check_projected(body, mass_kg, size_m[0].max(size_m[2]), size_m[0].min(size_m[2]), base_m, load_kg)
+}
+
+/// [`check`] with the item's entry yaw relative to the tines. A 1.2 × 0.8 m pallet entered from
+/// its 0.8 m side has `along = 0.8`, not the conservative `1.2`.
+pub fn check_with_entry(body: &Body, mass_kg: f32, size_m: [f32; 3], entry_yaw_rad: f32, base_m: f32, load_kg: f32) -> Result<ForkFit, String> {
+    let (along, across) = projected_dims(size_m, entry_yaw_rad);
+    check_projected(body, mass_kg, along, across, base_m, load_kg)
+}
+
+fn check_projected(body: &Body, mass_kg: f32, along: f32, across: f32, base_m: f32, load_kg: f32) -> Result<ForkFit, String> {
+    if across < body.dims.fork_min_item_m - 1e-4 {
+        return Err(format!("물건 폭 {:.0} cm가 포크 간격 {:.0} cm보다 좁아 포크 사이로 빠짐", across * 100.0, body.dims.fork_min_item_m * 100.0));
     }
-    if len > 2.0 * body.dims.tine_len_m {
-        return Err(format!("물건 길이 {:.0} cm가 포크 길이 {:.0} cm의 2배를 넘음", len * 100.0, body.dims.tine_len_m * 100.0));
+    if along > 2.0 * body.dims.tine_len_m {
+        return Err(format!("물건 길이 {:.0} cm가 포크 길이 {:.0} cm의 2배를 넘음", along * 100.0, body.dims.tine_len_m * 100.0));
     }
     if base_m > body.dims.fork_max_m() {
         return Err(format!("물건이 {:.2} m 높이에 있어 마스트 최고 {:.2} m보다 높음", base_m, body.dims.fork_max_m()));
     }
     let axle = 0.5 * body.support_len_m;
-    let lx = load_x(body, len.min(2.0 * body.dims.tine_len_m));
+    let lx = load_x(body, along.min(2.0 * body.dims.tine_len_m));
     let com_x = kin::solve_fast(body, &KinPose::stand(body, 0.0), &KinLoads::default()).com[0];
     let restoring = body.mass_kg() * (axle - com_x).max(0.01);
     let total = mass_kg + load_kg;
     let tip_ratio = restoring / (total * (lx - axle).max(0.01)).max(1e-6);
     let tip_kg = restoring / (TIP_MIN * (lx - axle).max(0.01));
-    let capacity_kg = tip_kg.min(body.dims.mast_force_n / G);
+    let rated_kg = body.dims.payload_kg.unwrap_or(f32::INFINITY);
+    let capacity_kg = tip_kg.min(body.dims.mast_force_n / G).min(rated_kg);
     if total > capacity_kg {
+        let rated_note = body.dims.payload_kg.map(|p| format!(", 정격 {p:.0} kg")).unwrap_or_default();
         return Err(format!(
-            "포크 하중 {total:.1} kg > 한계 {capacity_kg:.1} kg (앞바퀴 축 기준 전도 여유 {tip_ratio:.2} < {TIP_MIN:.1}, 마스트 {:.0} kg)",
+            "포크 하중 {total:.1} kg > 한계 {capacity_kg:.1} kg (앞바퀴 축 기준 전도 여유 {tip_ratio:.2} < {TIP_MIN:.1}, 마스트 {:.0} kg{rated_note})",
             body.dims.mast_force_n / G
         ));
     }
@@ -215,9 +236,8 @@ fn rider_look(body: &Body, from: &KinPose, at: [f32; 3], fork_m: f32, t0: f32, p
 
 /// Where along the slide the carriage camera is blocked: the first item centre (m forward of the base centre), going
 /// from `from_x` down to `to_x`, at which the item fills `BLOCKED_SHARE` of its image, and that share.
-fn blocked_at(body: &Body, fork_m: f32, from_x: f32, to_x: f32, z: f32, size_m: [f32; 3]) -> (f32, f32) {
-    let len = size_m[0].max(size_m[2]);
-    let box_m = [len, size_m[1], size_m[0].min(size_m[2])];
+fn blocked_at_dims(body: &Body, fork_m: f32, from_x: f32, to_x: f32, z: f32, along: f32, height: f32, across: f32) -> (f32, f32) {
+    let box_m = [along, height, across];
     let steps = ((from_x - to_x) / 0.005).ceil().max(1.0) as usize;
     (0..=steps)
         .map(|i| from_x + (to_x - from_x) * i as f32 / steps as f32)
@@ -249,8 +269,20 @@ fn align(body: &Body, samples: &mut Vec<ActSample>, turn_s: f32, fork_m: f32, ca
 /// camera sees the item ("check"). `size_m` is the item's length, height and width.
 #[allow(clippy::too_many_arguments)]
 pub fn look(body: &Body, from_m: f32, dist_m: f32, size_m: [f32; 3], base_m: f32, cargo_kg: f32, turn_s: f32) -> ActRollout {
+    look_dims(body, from_m, dist_m, size_m, size_m[0].max(size_m[2]), base_m, cargo_kg, turn_s)
+}
+
+/// [`look`] with the item's entry yaw relative to the tines.
+#[allow(clippy::too_many_arguments)]
+pub fn look_with_entry(body: &Body, from_m: f32, dist_m: f32, size_m: [f32; 3], entry_yaw_rad: f32, base_m: f32, cargo_kg: f32, turn_s: f32) -> ActRollout {
+    let (along, _across) = projected_dims(size_m, entry_yaw_rad);
+    look_dims(body, from_m, dist_m, size_m, along, base_m, cargo_kg, turn_s)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn look_dims(body: &Body, from_m: f32, dist_m: f32, size_m: [f32; 3], along: f32, base_m: f32, cargo_kg: f32, turn_s: f32) -> ActRollout {
     let floor = base_m.max(FORK_FLOOR_M);
-    let x = dist_m.max(standoff_x(body, size_m[0].max(size_m[2])));
+    let x = dist_m.max(standoff_x(body, along));
     let obj = [x, 0.0, base_m + 0.5 * size_m[1]];
     let ahead = KinPose::stand(body, cargo_kg);
     let mut samples = vec![sample(body, 0.0, "align", from_m, cargo_kg, [dist_m, 0.0, obj[2]])];
@@ -282,7 +314,20 @@ pub fn look(body: &Body, from_m: f32, dist_m: f32, size_m: [f32; 3], base_m: f32
 /// item's centre in the body frame; the world drives the base so that it is.
 #[allow(clippy::too_many_arguments)]
 pub fn pick(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3], base_m: f32, load_kg: f32, turn_s: f32) -> ActRollout {
-    let fit = match check(body, mass_kg, size_m, base_m, load_kg) {
+    pick_dims(body, from_m, dist_m, mass_kg, size_m, size_m[0].max(size_m[2]), size_m[0].min(size_m[2]), base_m, load_kg, turn_s)
+}
+
+/// [`pick`] with the item's entry yaw relative to the tines. A 1.2 × 0.8 m pallet entered from
+/// its 0.8 m side uses `load_x(0.8)`, not the conservative `load_x(1.2)`.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_with_entry(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3], entry_yaw_rad: f32, base_m: f32, load_kg: f32, turn_s: f32) -> ActRollout {
+    let (along, across) = projected_dims(size_m, entry_yaw_rad);
+    pick_dims(body, from_m, dist_m, mass_kg, size_m, along, across, base_m, load_kg, turn_s)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_dims(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3], along: f32, across: f32, base_m: f32, load_kg: f32, turn_s: f32) -> ActRollout {
+    let fit = match check_projected(body, mass_kg, along, across, base_m, load_kg) {
         Ok(f) => f,
         Err(why) => {
             let s = vec![sample(body, 0.0, "lower", from_m, load_kg, [dist_m, 0.0, base_m + 0.5 * size_m[1]])];
@@ -294,7 +339,7 @@ pub fn pick(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3
     let at_rest = |x: f32| [x, 0.0, base_m + half_h];
     let ahead = KinPose::stand(body, load_kg);
     // Tines still up: back off first so they come down in front of the item, not on it.
-    let x0 = if (from_m - floor).abs() > 1e-3 { dist_m.max(standoff_x(body, size_m[0].max(size_m[2]))) } else { dist_m };
+    let x0 = if (from_m - floor).abs() > 1e-3 { dist_m.max(standoff_x(body, along)) } else { dist_m };
     let mut samples = vec![sample(body, 0.0, "align", from_m, load_kg, at_rest(dist_m))];
     let mut events = Vec::new();
     let mut t = align(body, &mut samples, turn_s, from_m, load_kg, dist_m, x0, base_m + half_h);
@@ -308,8 +353,10 @@ pub fn pick(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3
     }
     let slide = dist_m - fit.load_x_m;
     let rider = gaze::can_aim(body);
-    // In with the carriage camera on the item, as far as it still sees past it.
-    let (stop_x, share) = if slide > 0.0 && rider { blocked_at(body, floor, dist_m, fit.load_x_m, base_m + half_h, size_m) } else { (fit.load_x_m, 0.0) };
+    // In with the carriage camera on the item, as far as it still sees past it. A body without a
+    // neck still gets the carriage-camera stop: it may not skip the check just because no rider can
+    // look down at the load.
+    let (stop_x, share) = if slide > 0.0 { blocked_at_dims(body, floor, dist_m, fit.load_x_m, base_m + half_h, along, size_m[1], across) } else { (fit.load_x_m, 0.0) };
     let creep = |samples: &mut Vec<ActSample>, t0: f32, phase: &'static str, from_x: f32, to_x: f32, head: &dyn Fn(f32, f32) -> KinPose| {
         let dt = ((from_x - to_x).abs() / body.dims.insert_mps).max(SAMPLE_S);
         let n = (dt / SAMPLE_S).ceil().max(1.0) as usize;
@@ -330,8 +377,13 @@ pub fn pick(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3
         let follow = |_: f32, x: f32| KinPose { fork_m: floor, ..gaze::look_pose(body, &ahead, x, base_m + half_h) };
         t = creep(&mut samples, t_end, "seat", stop_x, fit.load_x_m, &follow);
         eyes = samples.last().map_or(eyes, |s| s.pose);
-    } else if (stop_x - fit.load_x_m).abs() > 1e-4 {
-        t = creep(&mut samples, t, "seat", stop_x, fit.load_x_m, &ahead_now);
+    } else {
+        if slide > 0.0 {
+            events.push(ActEvent::new(t, "fork_cam_blocked", format!("포크 카메라 화면 {:.0}%가 물건에 가려짐: 탑승자 없이 포크 카메라 단독 확인", share * 100.0), &[Part::Wheel, Part::Track], Some(share), true));
+        }
+        if (stop_x - fit.load_x_m).abs() > 1e-4 {
+            t = creep(&mut samples, t, "seat", stop_x, fit.load_x_m, &ahead_now);
+        }
     }
     events.push(ActEvent::new(t, "fork_in", if slide >= 0.0 { format!("{:.0} cm 전진해 포크를 물건 밑으로 넣음", slide * 100.0) } else { format!("{:.0} cm 물러나 포크 끝을 물건에 맞춤", -slide * 100.0) }, &[Part::Wheel, Part::Track], Some(slide), true));
     let carry = (floor + body.dims.fork_carry_m).min(body.dims.fork_max_m()).max(body.dims.fork_carry_m);
@@ -340,19 +392,35 @@ pub fn pick(body: &Body, from_m: f32, dist_m: f32, mass_kg: f32, size_m: [f32; 3
     let t_raise = t;
     t = travel_with(body, &mut samples, t, "raise", floor, carry, |s| head(t_raise + s), on);
     events.push(ActEvent::new(t, "fork_up", format!("마스트로 {:.1} kg를 {carry:.2} m까지 들어올림 (전도 여유 {:.2})", mass_kg, fit.tip_ratio), &[Part::Wheel, Part::Track], Some(fit.tip_ratio), true));
-    let mut metrics = vec![("fork_m", carry), ("slide_m", slide), ("tip_ratio", fit.tip_ratio), ("capacity_kg", fit.capacity_kg), ("duration_s", t)];
-    if rider && slide > 0.0 {
-        metrics.extend([("blocked_x_m", stop_x), ("blocked_share", share)]);
+    let mut metrics = vec![("fork_m", carry), ("slide_m", slide), ("load_x_m", fit.load_x_m), ("tip_ratio", fit.tip_ratio), ("capacity_kg", fit.capacity_kg), ("duration_s", t)];
+    if slide > 0.0 {
+        metrics.extend([("blocked_x_m", stop_x), ("blocked_share", share), ("rider_aim", if rider { 1.0 } else { 0.0 })]);
     }
     ActRollout { kind: ActKind::Fork, samples, events, outcome: Outcome::ok(), duration_s: t, metrics, notes: vec![] }
 }
 
 /// Sets the load down at `surface_m` (the pile top): lower, back out from under it, raise the empty tines to rest.
 pub fn set_down(body: &Body, from_m: f32, mass_kg: f32, size_m: [f32; 3], surface_m: f32, load_kg: f32) -> ActRollout {
-    let len = size_m[0].max(size_m[2]).min(2.0 * body.dims.tine_len_m);
+    set_down_dims(body, from_m, mass_kg, size_m, size_m[0].max(size_m[2]), surface_m, load_kg)
+}
+
+/// [`set_down`] with the item's entry yaw relative to the tines.
+pub fn set_down_with_entry(body: &Body, from_m: f32, mass_kg: f32, size_m: [f32; 3], entry_yaw_rad: f32, surface_m: f32, load_kg: f32) -> ActRollout {
+    let (along, _across) = projected_dims(size_m, entry_yaw_rad);
+    set_down_dims(body, from_m, mass_kg, size_m, along, surface_m, load_kg)
+}
+
+fn set_down_dims(body: &Body, from_m: f32, mass_kg: f32, size_m: [f32; 3], along: f32, surface_m: f32, load_kg: f32) -> ActRollout {
+    let len = along.min(2.0 * body.dims.tine_len_m);
     let lx = load_x(body, len);
     let half_h = 0.5 * size_m[1];
-    let floor = surface_m.max(FORK_FLOOR_M).min(body.dims.fork_max_m());
+    let max_m = body.dims.fork_max_m();
+    if surface_m > max_m + 1e-4 {
+        let why = format!("내려놓을 높이 {surface_m:.2} m가 마스트 최고 {max_m:.2} m보다 높음");
+        let s = vec![sample(body, 0.0, "lower_load", from_m, load_kg, [lx, 0.0, from_m + body.dims.tine_t_m + half_h])];
+        return ActRollout { kind: ActKind::Fork, samples: s, events: vec![], outcome: Outcome::fail("fork_too_high", why), duration_s: 0.0, metrics: vec![], notes: vec![] };
+    }
+    let floor = surface_m.max(FORK_FLOOR_M).min(max_m);
     let mut samples = vec![sample(body, 0.0, "lower_load", from_m, load_kg, [lx, 0.0, from_m + body.dims.tine_t_m + half_h])];
     let mut t = travel(body, &mut samples, 0.0, "lower_load", from_m, floor, load_kg, |h| [lx, 0.0, h + body.dims.tine_t_m + half_h]);
     let mut events = vec![ActEvent::new(t, "fork_down", format!("짐을 {floor:.2} m에 내려놓음"), &[Part::Wheel, Part::Track], Some(floor), true)];
@@ -368,8 +436,98 @@ pub fn set_down(body: &Body, from_m: f32, mass_kg: f32, size_m: [f32; 3], surfac
     events.push(ActEvent::new(t, "fork_out", format!("{:.0} cm 후진해 포크를 뺌", back * 100.0), &[Part::Wheel, Part::Track], Some(back), true));
     let end_obj = [lx + back, 0.0, floor + half_h];
     t = travel(body, &mut samples, t, "rest", floor, body.dims.fork_rest_m, left, |_| end_obj);
-    let metrics = vec![("fork_m", body.dims.fork_rest_m), ("back_m", back), ("duration_s", t)];
+    let metrics = vec![("fork_m", body.dims.fork_rest_m), ("back_m", back), ("load_x_m", lx), ("duration_s", t)];
     ActRollout { kind: ActKind::Fork, samples, events, outcome: Outcome::ok(), duration_s: t, metrics, notes: vec![] }
+}
+
+/// EUR-1 long-side entry has a 22 mm bottom deck board; the tines must ride above it.
+pub const EUR1_BOTTOM_BOARD_M: f32 = 0.022;
+/// Largest yaw error from the pallet's own axis that still fits the pocket without jamming (deg).
+pub const PALLET_YAW_MAX_DEG: f32 = 3.2;
+
+/// How far the tine tips protrude past an item entered `along` metres deep (m).
+pub fn fork_protrusion_m(body: &Body, along_m: f32) -> f32 {
+    (body.dims.tine_len_m - along_m.max(0.0)).max(0.0)
+}
+
+/// Whether a tine height clears the EUR-1 long-side bottom board.
+pub fn clears_eur1_long_side(z_tine_m: f32) -> bool {
+    z_tine_m >= EUR1_BOTTOM_BOARD_M - 1e-4
+}
+
+/// Which face of a EUR-1 pallet the tines enter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PalletEntrySide {
+    /// The 0.8 m face: the pocket is open to the floor.
+    ShortOpenFloor,
+    /// The 1.2 m face: a 22 mm bottom deck board sits under the pocket.
+    LongBottomBoard,
+}
+
+/// The entry face implied by the projected insertion depth: entering the 1.2 m face is the
+/// long-bottom-board case (`along < across`); entering the 0.8 m face is open to the floor.
+pub fn pallet_entry_side(size_m: [f32; 3], entry_yaw_rad: f32) -> PalletEntrySide {
+    let (along, across) = projected_dims(size_m, entry_yaw_rad);
+    if along < across {
+        PalletEntrySide::LongBottomBoard
+    } else {
+        PalletEntrySide::ShortOpenFloor
+    }
+}
+
+/// The pallet-entry gates: the long-side bottom board, the pocket ceiling, and the tine tips behind
+/// the pallet. `size_m` is the pallet's `[x, height, z]`; `entry_yaw_rad` is the approach relative
+/// to the tines. `rear_clearance_m` is the free space behind the pallet; a protruding tine would hit
+/// a rack post, the next pallet, or a wall.
+pub fn check_pallet_entry(
+    body: &Body,
+    size_m: [f32; 3],
+    entry_yaw_rad: f32,
+    z_tine_m: f32,
+    rear_clearance_m: f32,
+) -> Result<(), String> {
+    let (along, across) = projected_dims(size_m, entry_yaw_rad);
+    let axis_err_deg = {
+        let a = entry_yaw_rad.rem_euclid(std::f32::consts::FRAC_PI_2);
+        a.min(std::f32::consts::FRAC_PI_2 - a).to_degrees()
+    };
+    if axis_err_deg > PALLET_YAW_MAX_DEG {
+        return Err(format!(
+            "팔레트 주축 대비 진입 요 오차 {axis_err_deg:.1}° > {PALLET_YAW_MAX_DEG:.1}°"
+        ));
+    }
+    let entry = pallet_entry_side(size_m, entry_yaw_rad);
+    if entry == PalletEntrySide::LongBottomBoard && !clears_eur1_long_side(z_tine_m) {
+        return Err(format!(
+            "EUR-1 장변 하판 {:.0} mm 위로 포크를 올려야 함 (z_tine {:.3} m)",
+            EUR1_BOTTOM_BOARD_M * 1000.0,
+            z_tine_m
+        ));
+    }
+    let pocket_top = if entry == PalletEntrySide::LongBottomBoard { 0.122 } else { 0.100 };
+    if z_tine_m + body.dims.tine_t_m > pocket_top + 1e-4 {
+        return Err(format!(
+            "포크 상단 {:.3} m가 EUR-1 포켓 상단 {:.3} m를 넘음 (진입면 {:.1} m, 삽입 깊이 {:.1} m)",
+            z_tine_m + body.dims.tine_t_m,
+            pocket_top,
+            across,
+            along
+        ));
+    }
+    let face_depth = if entry == PalletEntrySide::LongBottomBoard {
+        size_m[0].min(size_m[2])
+    } else {
+        size_m[0].max(size_m[2])
+    };
+    let insertion_depth = face_depth / axis_err_deg.to_radians().cos().max(1e-3);
+    let protrusion = fork_protrusion_m(body, insertion_depth);
+    if protrusion > rear_clearance_m.max(0.0) + 1e-4 {
+        return Err(format!(
+            "포크가 팔레트 뒤로 {protrusion:.3} m 돌출 > 후방 여유 {:.3} m (삽입 깊이 {insertion_depth:.3} m)",
+            rear_clearance_m.max(0.0)
+        ));
+    }
+    Ok(())
 }
 
 /// What a wheeled or tracked base looks like as a lift truck, over its own chassis and wheels or tracks: a truck body

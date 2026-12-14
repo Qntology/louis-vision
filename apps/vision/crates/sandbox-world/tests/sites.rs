@@ -7,7 +7,7 @@ use sandbox_world::nav::{self, Goal};
 use sandbox_world::render::{self, unpack_id, View};
 use sandbox_world::site::{SiteCfg, Support};
 use sandbox_world::terrain::{cell_center, CurbKind, CELL_M};
-use sandbox_world::world::{Action, ActionError, World, WorldConfig};
+use sandbox_world::world::{Action, ActionError, HeftError, World, WorldConfig};
 use sandbox_world::{Camera, ObjectClass, TerrainKind};
 
 fn world(seed: u64, terrain: TerrainKind, base: BaseKind, site: Option<SiteCfg>) -> World {
@@ -243,6 +243,7 @@ fn parcels_rest_on_porches_shelves_and_tables_and_the_camp_parcel_stays() {
                         assert!(f.cells.contains(&c));
                         f.base_m + f.support_levels_m()[0]
                     }
+                    Support::Pallet { .. } => panic!("{terrain:?} seed {seed}: a pallet parcel in the site sweep"),
                 };
                 assert!((d.y_m - y).abs() < 1e-4 && (v.pos.y - y).abs() < 1e-4, "{:?}: {} vs {y}", d.support, d.y_m);
                 assert!(w.support_top_m(d.support).is_some_and(|top| (top - y).abs() < 1e-4), "{:?}", d.support);
@@ -279,6 +280,9 @@ fn every_parcel_slot_shows_from_where_the_robot_stands() {
         let slots = w.site.as_ref().unwrap().slots.clone();
         let mut next = 9000u32;
         for sl in slots {
+            if matches!(sl.support, Support::Pallet { .. }) {
+                continue;
+            }
             w.drops.clear();
             w.drops.push(sandbox_world::world::DropItem::on(next, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, sl.y_m));
             let (sx, sz) = cell_center(sl.stand.0, sl.stand.1);
@@ -352,8 +356,294 @@ fn a_raised_parcel_is_picked_only_from_its_own_level() {
     let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
     w.agent.x = stx;
     w.agent.z = stz;
-    assert!(matches!(w.command(Action::pick(801)), Err(ActionError::CannotReach { .. })));
+    // The shelf is no longer refused by a blanket support rule; an unreachable slot still fails honestly
+    // with a reach error instead of the old "shelf picking is not modelled" refusal.
+    let shelf_pick = w.command(Action::PickUp { drop: 801, aim: None, side: true, memory_sigma_m: 0.0 });
+    assert!(
+        matches!(shelf_pick, Err(ActionError::CannotReach { .. }) | Err(ActionError::OutOfReach { .. })),
+        "shelf pick should fail as a reach error, not a support error: {shelf_pick:?}"
+    );
     assert!(matches!(w.command(Action::Push { drop: 801, x: stx, z: stz }), Err(ActionError::CannotPush { .. })));
+}
+
+#[test]
+fn the_receiving_pallet_slot_is_real_and_at_the_pallet_top() {
+    let w = sited(4, TerrainKind::Open, BaseKind::HumanFoot);
+    assert!(w.site.as_ref().unwrap().slots.iter().any(|sl| matches!(sl.support, Support::Pallet { .. })));
+    let wp = w.waypoint_by_key("warehouse").unwrap();
+    assert_eq!(w.pallet_top_m_near(wp.x, wp.z, 1.5), Some(sandbox_world::site::PALLET_TOP_M));
+}
+
+#[test]
+fn a_pallet_pick_is_blocked_until_the_bay_is_sealed() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Pallet { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    w.agent.x = stx;
+    w.agent.z = stz;
+    w.drops.push(sandbox_world::world::DropItem::on(910, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, sl.y_m));
+    let blocked = w.command(Action::PickUp { drop: 910, aim: None, side: false, memory_sigma_m: 0.0 });
+    assert!(blocked.is_err(), "an Empty pallet must not be fork-picked: {blocked:?}");
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::Empty));
+}
+
+#[test]
+fn a_sealed_pallet_can_be_fork_picked_and_commits_fork_engaged() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Pallet { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    w.agent.x = stx;
+    w.agent.z = stz;
+    let mut unit = sandbox_world::world::DropItem::on(911, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, 0.0);
+    unit.unit_load = Some(sandbox_world::world::UnitLoad { size_m: [1.2, 0.144, 0.8], mass_kg: 22.0 });
+    w.drops.push(unit);
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.pallet_seal(1).unwrap();
+    let picked = w.command(Action::PickUp { drop: 911, aim: None, side: false, memory_sigma_m: 0.0 });
+    assert!(picked.is_ok(), "sealed short-side pallet pick failed: {picked:?}");
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::ForkEngaged));
+}
+
+#[test]
+fn w01_n2_long_side_floor_entry_hits_the_22mm_board() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Pallet { .. })).unwrap().clone();
+    // Approach from the long-side axis: the fork faces the 1.2 m face.
+    w.agent.x = sl.x;
+    w.agent.z = sl.z - 0.5;
+    let mut unit = sandbox_world::world::DropItem::on(912, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, 0.0);
+    unit.unit_load = Some(sandbox_world::world::UnitLoad { size_m: [1.2, 0.144, 0.8], mass_kg: 22.0 });
+    w.drops.push(unit);
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.pallet_seal(1).unwrap();
+    let r = w.command(Action::PickUp { drop: 912, aim: None, side: false, memory_sigma_m: 0.0 });
+    assert!(r.is_err(), "long-side floor entry must fail: {r:?}");
+    let reason = match &r {
+        Err(ActionError::CannotReach { reason, .. }) => reason.clone(),
+        _ => String::new(),
+    };
+    assert!(reason.contains("장변 하판"), "W01-N2 must fail on the 22 mm board, not another reason: {reason}");
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::SealedReady), "a failed gate must not commit ForkEngaged");
+}
+
+#[test]
+fn pallet_seal_exposes_one_floor_based_unit_load_and_a_monotonic_audit() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    assert!(w.pallet_stack(1, sandbox_world::ItemKind::Parcel, 3.0));
+    w.pallet_seal(1).unwrap();
+    let d = w.drops.iter().find(|d| matches!(d.support, Support::Pallet { pallet: 1 })).unwrap();
+    assert_eq!(d.y_m, 0.0, "the sealed pallet is based at the floor, not at the 0.144 m top");
+    let u = d.unit_load.unwrap();
+    assert!((u.mass_kg - (22.0 + 3.0 * 0.7)).abs() < 1e-3, "tare + three parcels: {u:?}");
+    assert!((u.size_m[0] - 1.2).abs() < 1e-4 && (u.size_m[2] - 0.8).abs() < 1e-4);
+    assert!((u.size_m[1] - (0.144 + 0.12)).abs() < 1e-4, "three parcels make one 0.12 m layer: {u:?}");
+    assert!((w.pallet_manifest_kg(1).unwrap() - (22.0 + 3.0 * 0.7)).abs() < 1e-3);
+    let audit = w.pallet_audit();
+    assert_eq!(audit.len(), 3, "reserve, lock, seal: {audit:?}");
+    assert!(audit.windows(2).all(|w| w[1].seq == w[0].seq + 1 && w[1].from == Some(w[0].to)));
+    assert_eq!(audit.last().unwrap().to, sandbox_world::site::PalletBayState::SealedReady);
+}
+
+#[test]
+fn a_picked_unit_load_keeps_its_mass_and_envelope_through_the_haul() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Pallet { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    w.agent.x = stx;
+    w.agent.z = stz;
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.pallet_stack(1, sandbox_world::ItemKind::Parcel, 3.0);
+    w.pallet_seal(1).unwrap();
+    let id = w.drops.iter().find(|d| matches!(d.support, Support::Pallet { pallet: 1 })).unwrap().id;
+    w.command(Action::PickUp { drop: id, aim: None, side: false, memory_sigma_m: 0.0 }).unwrap();
+    for _ in 0..400 {
+        if w.act.is_none() {
+            break;
+        }
+        w.step(0.05);
+    }
+    let u = w.carried_unit_load().expect("the unit load must survive the pick");
+    assert!((w.carried_kg() - (22.0 + 3.0 * 0.7)).abs() < 1e-3, "carried_kg must not fall back to one parcel");
+    assert!((u.size_m[0] - 1.2).abs() < 1e-4 && (u.size_m[2] - 0.8).abs() < 1e-4);
+    let spec = w.load_spec().expect("the haul sees the tine load");
+    assert!((spec.mass_kg - u.mass_kg).abs() < 1e-3);
+    assert!(spec.fwd_m < 0.6, "a 1.2 m unit load must shorten the forward slip limit: {spec:?}");
+    assert!(w.footprint().half_w_m >= 0.6, "the 1.2 m load widens the footprint for door and aisle checks");
+}
+
+#[test]
+fn deliver_to_a_reserved_pallet_stacks_under_loto_then_seal_makes_one_unit_load() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::HumanFoot);
+    let (px, pz) = w.pallet_slot(1).unwrap();
+    let wp = w.waypoints.iter().min_by(|a, b| (a.x - px).hypot(a.z - pz).total_cmp(&(b.x - px).hypot(b.z - pz))).cloned().unwrap();
+    w.agent.x = wp.x;
+    w.agent.z = wp.z;
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.agent.carried.push((sandbox_world::ItemKind::Parcel, 3.0));
+    w.command(Action::Deliver { waypoint: wp.id, item: Some(sandbox_world::ItemKind::Parcel) }).unwrap();
+    for _ in 0..400 {
+        if w.act.is_none() {
+            break;
+        }
+        w.step(0.05);
+    }
+    let bay = w.pallet_bays.get(&1).unwrap();
+    assert_eq!(bay.stack_pieces(), 3, "the picker's delivery must land in the bay, not the waypoint stock: {bay:?}");
+    assert!(w.waypoint(wp.id).unwrap().stock.is_empty(), "the receiving waypoint stock must stay empty");
+    w.pallet_seal(1).unwrap();
+    let d = w.drops.iter().find(|d| matches!(d.support, Support::Pallet { pallet: 1 })).unwrap();
+    assert!((d.unit_load.unwrap().mass_kg - (22.0 + 3.0 * 0.7)).abs() < 1e-3);
+    w.pallet_engage_fork(1).unwrap();
+    w.pallet_clear(1).unwrap();
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::Cleared));
+    assert!(!w.drops.iter().any(|d| matches!(d.support, Support::Pallet { pallet: 1 })), "clear removes the sealed drop");
+}
+
+#[test]
+fn a_forklift_delivers_the_unit_load_as_one_pallet_and_clears_the_bay() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Pallet { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    w.agent.x = stx;
+    w.agent.z = stz;
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.pallet_seal(1).unwrap();
+    let id = w.drops.iter().find(|d| matches!(d.support, Support::Pallet { pallet: 1 })).unwrap().id;
+    w.command(Action::PickUp { drop: id, aim: None, side: false, memory_sigma_m: 0.0 }).unwrap();
+    for _ in 0..400 {
+        if w.act.is_none() {
+            break;
+        }
+        w.step(0.05);
+    }
+    let out = w.waypoints.iter().find(|p| p.key != "warehouse" && !p.key.starts_with("bay")).cloned().unwrap();
+    w.agent.x = out.x;
+    w.agent.z = out.z;
+    w.command(Action::Deliver { waypoint: out.id, item: None }).unwrap();
+    for _ in 0..400 {
+        if w.act.is_none() {
+            break;
+        }
+        w.step(0.05);
+    }
+    let landed = w.drops.iter().find(|d| d.unit_load.is_some()).expect("the unit load must land as one drop");
+    assert!((landed.unit_load.unwrap().mass_kg - 22.0).abs() < 1e-3);
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::Cleared), "delivery closes the bay");
+    assert!(w.waypoint(out.id).unwrap().stock.is_empty(), "a unit load is not split into stock pieces");
+}
+
+#[test]
+fn w01_dual_run_humanoid_stages_and_forklift_hauls_the_same_unit_load() {
+    use sandbox_world::crew::{Form, Job};
+
+    let mut w = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let (px, pz) = w.pallet_slot(1).unwrap();
+    let wp = w.waypoints.iter().min_by(|a, b| (a.x - px).hypot(a.z - pz).total_cmp(&(b.x - px).hypot(b.z - pz))).cloned().unwrap();
+    let hid = w.add_crew(&[Form::Humanoid], 1)[0];
+    {
+        let h = w.crew.iter_mut().find(|x| x.id == hid).unwrap();
+        h.x = wp.x;
+        h.z = wp.z;
+        h.carried = vec![(sandbox_world::ItemKind::Parcel, 3.0)];
+    }
+    w.pallet_reserve(1, 7).unwrap();
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.crew_command(hid, Job::Deliver { waypoint: wp.id }).unwrap();
+    for _ in 0..400 {
+        w.step(0.05);
+        if w.crew.iter().find(|x| x.id == hid).is_some_and(|x| x.outcome.is_some()) {
+            break;
+        }
+    }
+    assert_eq!(w.pallet_bays.get(&1).unwrap().stack_pieces(), 3, "the humanoid's three parcels must reach the LOTO bay");
+    w.pallet_seal(1).unwrap();
+
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Pallet { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    w.agent.x = stx;
+    w.agent.z = stz;
+    let id = w.drops.iter().find(|d| matches!(d.support, Support::Pallet { pallet: 1 })).unwrap().id;
+    w.command(Action::PickUp { drop: id, aim: None, side: false, memory_sigma_m: 0.0 }).unwrap();
+    for _ in 0..400 {
+        if w.act.is_none() {
+            break;
+        }
+        w.step(0.05);
+    }
+    assert!(w.carried_unit_load().is_some(), "the forklift must take the sealed unit load the humanoid built");
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::ForkEngaged));
+}
+
+#[test]
+fn world_pallet_state_is_initialized_and_transitions_in_order() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::HumanFoot);
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::Empty));
+    w.pallet_reserve(1, 7).unwrap();
+    assert!(w.pallet_lock_loading(1, 8).is_err());
+    w.pallet_lock_loading(1, 7).unwrap();
+    w.pallet_seal(1).unwrap();
+    w.pallet_engage_fork(1).unwrap();
+    w.pallet_clear(1).unwrap();
+    assert_eq!(w.pallet_state(1), Some(sandbox_world::site::PalletBayState::Cleared));
+}
+
+#[test]
+fn pallet_loto_state_machine_is_ordered_and_owner_checked() {
+    use sandbox_world::site::PalletBayState;
+    let s = PalletBayState::Empty.reserve(7).unwrap();
+    assert_eq!(s, PalletBayState::ReservedByPicker(7));
+    assert!(s.lock_loading(8).is_err(), "another picker must not lock it");
+    let s = s.lock_loading(7).unwrap();
+    let s = s.seal().unwrap();
+    let s = s.engage_fork().unwrap();
+    let s = s.clear().unwrap();
+    assert_eq!(s, PalletBayState::Cleared);
+    assert!(s.clear().is_err(), "the cleared bay must not clear twice");
+}
+
+#[test]
+fn heft_uses_the_shelf_surface_height() {
+    let mut w = sited(4, TerrainKind::Open, BaseKind::HumanFoot);
+    let sl = w.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Shelf { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    w.agent.x = stx;
+    w.agent.z = stz;
+    w.drops.clear();
+    w.drops.push(sandbox_world::world::DropItem::on(900, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, sl.y_m));
+    assert!(w.heft(w.drop_item(900).unwrap()).is_ok(), "the shelf surface must be in the reach test");
+
+    // A 2.20 m negative-control shelf must fail the height-aware reach test, not pass on the floor.
+    let mut high = sandbox_world::world::DropItem::on(901, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, 2.20);
+    high.y_m = 2.20;
+    w.drops.push(high);
+    assert!(
+        matches!(w.heft(w.drop_item(901).unwrap()), Err(HeftError::Cannot(_))),
+        "2.20 m must be rejected by the height-aware heft"
+    );
+
+    // The fork branch must pass the shelf height as fork::check's base_m as well.
+    let mut truck = sited(4, TerrainKind::Open, BaseKind::Wheel);
+    let sl = truck.site.as_ref().unwrap().slots.iter().find(|sl| matches!(sl.support, Support::Shelf { .. })).unwrap().clone();
+    let (stx, stz) = cell_center(sl.stand.0, sl.stand.1);
+    truck.agent.x = stx;
+    truck.agent.z = stz;
+    truck.drops.clear();
+    truck.drops.push(sandbox_world::world::DropItem::on(902, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, sl.y_m));
+    assert!(truck.heft(truck.drop_item(902).unwrap()).is_ok(), "the truck must reach the shelf at its own height");
+    let mut high = sandbox_world::world::DropItem::on(903, sandbox_world::ItemKind::Parcel, sl.x, sl.z, sl.support, 2.20);
+    high.y_m = 2.20;
+    truck.drops.push(high);
+    assert!(
+        matches!(truck.heft(truck.drop_item(903).unwrap()), Err(HeftError::Cannot(_))),
+        "the truck must reject a 2.20 m shelf"
+    );
 }
 
 #[test]
