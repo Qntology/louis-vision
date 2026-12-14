@@ -9,6 +9,7 @@ pub use lv_sds::N2sfGrade;
 use serde::{Deserialize, Serialize};
 
 pub mod bridge;
+pub mod compliance_2026;
 pub mod fields;
 pub mod formats;
 pub mod gov_fin_tax_audit;
@@ -19,7 +20,9 @@ pub mod sec_eng_mro_hr;
 pub use sec_eng_mro_hr::{check_ip_patent_sec_transition, verify_n2sf_export_transition, N2sfExportDecision};
 pub mod trade_logistics;
 mod trade_helpers;
-pub(crate) use trade_helpers::{hash, json_order, logic};
+pub(crate) use trade_helpers::{hash, json_order};
+// SD-NN-02/03: apps/louis 등 외부 호스트도 단일 59종 분류·표면 분리 함수를 쓰도록 공개한다.
+pub use trade_helpers::logic;
 pub mod logistics_domain;
 pub mod lot_materializer;
 pub mod trade_code;

@@ -41,13 +41,13 @@ lv-solidcraft = { path = "../../crates/lv-solidcraft" }
 lv-physics    = { path = "../../crates/lv-physics" }
 
 # Tier 0 (Qntology/premium-discount) pinned to PD_LIB_PIN_REV
-premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756" }
-premium-discount-eval        = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756" }
-premium-discount-manifest    = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756" }
-premium-discount-nms         = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756" }
-premium-discount-quant       = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756" }
-premium-discount-sds         = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756", features = ["audit"] }
-premium-discount-distill     = { git = "https://github.com/Qntology/premium-discount", rev = "c5564f4d38643d9f7709e72b88f1025f8bf63756", features = ["candle"] }
+premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93" }
+premium-discount-eval        = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93" }
+premium-discount-manifest    = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93" }
+premium-discount-nms         = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93" }
+premium-discount-quant       = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93" }
+premium-discount-sds         = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93", features = ["audit"] }
+premium-discount-distill     = { git = "https://github.com/Qntology/premium-discount", rev = "39fa4f31d5be69d1a4aac3fa2e8a7b88b1c78d93", features = ["candle"] }
 
 # Shared runtime, image, tokenizer & compute crates (0 lancedb / 0 tauri / 0 WAN HTTP in workspace root)
 anyhow      = "1"

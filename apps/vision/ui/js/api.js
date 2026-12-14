@@ -15,13 +15,51 @@ const RT_CALL = new Set(['test_start', 'test_step', 'test_status', 'test_status_
   'video_sidecar_audit', 'peer_evict_sidecar_zero', 'stage_vace_preview_sub', 'stage_rgbad_bake_main', 'stage_obb_layer_update', 'stage_blackout_albedo_audit',
   'rig_stage_blind', 'sketch_commit', 'track_b_relief_bake', 'stage_privacy_zeroize']);
 
+async function probeHttpEngine(endpoint) {
+  try {
+    const res = await fetch(`${endpoint}/health`, { method: 'GET' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function mockFallbackAllowed() {
+  if (window.__LV_OFFLINE_MOCK__ === true) return true;
+  const host = window.location?.hostname ?? '';
+  return window.location?.protocol === 'file:' || host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
 export async function initApi() {
   const tauriInvoke = window.__TAURI__?.core?.invoke;
   if (typeof tauriInvoke === 'function') {
     backend = { invoke: tauriInvoke, mock: false };
   } else {
-    const mock = await import('./mock-backend.js');
-    backend = { invoke: mock.invoke, mock: true };
+    // 개발·평가 데몬이 있으면 실엔진을 우선 쓴다 (window.__LV_ENGINE_HTTP__ 또는 devServer).
+    const httpBase = window.__LV_ENGINE_HTTP__ ?? (window.__devServer ? '' : null);
+    if (httpBase !== null && await probeHttpEngine(httpBase)) {
+      window.__devServer = true;
+      backend = {
+        mock: false,
+        invoke: async (cmd, args = {}) => {
+          const r = await fetch(`${httpBase}/api/invoke`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cmd, args }),
+          });
+          const body = await r.json();
+          if (!r.ok || body?.ok === false) throw new Error(body?.error ?? `HTTP ${r.status}`);
+          return body.result ?? body;
+        },
+      };
+    } else if (mockFallbackAllowed()) {
+      // Gate 2(헤드리스 Chromium)와 명시적 오프라인 모드에서만 결정론적 모의 백엔드를 허용한다.
+      const mock = await import('./mock-backend.js');
+      backend = { invoke: mock.invoke, mock: true };
+    } else {
+      // 배포 웹에서 엔진 없이 mock 이 초록불을 만드는 '15/15 착시'를 막는다.
+      throw new Error('louis engine unavailable: Tauri/HTTP engine required (mock fallback disabled)');
+    }
   }
   state.mock = backend.mock;
   return backend.mock;

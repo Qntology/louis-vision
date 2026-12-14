@@ -71,14 +71,14 @@ pub fn slot_of_doc_type(doc_type: &str) -> Option<DocRequirementSlot> {
         "BL" | "HBL" | "MBL" | "SWB" | "AWB" | "MAWB" | "HAWB" | "FCR" | "DO" | "AN" | "SA" | "BC" | "BK" | "SR" | "CM" | "POD" | "WR" => {
             Some(DocRequirementSlot::TransportDoc)
         }
-        "ED" | "ID" | "CCC" | "EL" => Some(DocRequirementSlot::CustomsDeclaration),
+        "ED" | "ID" | "CCC" | "EL" | "POA" | "BIZ_LIC" => Some(DocRequirementSlot::CustomsDeclaration),
         "CO" | "CNM" => Some(DocRequirementSlot::OriginCertificate),
         "IC" | "WC" | "CA" | "COA" | "PHYTO" | "PC" | "HC" | "FC" | "BEN_CERT" | "CDR" => {
             Some(DocRequirementSlot::InspectionQuality)
         }
         "DGD" | "MSDS" => Some(DocRequirementSlot::DangerousGoods),
         "INS" | "IP" | "ICF" => Some(DocRequirementSlot::InsurancePolicy),
-        "LC" | "LLC" | "CP" | "BE" | "TR" | "LG" | "SOA" | "DN" | "CN" | "TI" | "FI" => {
+        "LC" | "LLC" | "AMD" | "CP" | "BE" | "TR" | "LG" | "SOA" | "DN" | "CN" | "TI" | "FI" => {
             Some(DocRequirementSlot::SettlementDoc)
         }
         _ => None,

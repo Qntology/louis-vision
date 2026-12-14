@@ -14,3 +14,5 @@ chrono.workspace = true
 lv-sds.workspace = true
 premium-discount-eval.workspace = true
 premium-discount-sds.workspace = true
+premium-discount-relay.workspace = true
+sha2.workspace = true

@@ -33,6 +33,9 @@ pub struct Mt707Amendment {
     pub new_pod: Option<String>,
     pub goods_amendment: Option<String>,
     pub docs_required_amendment: Option<String>,
+    /// SWIFT :43P: Partial Shipments (ALLOWED / NOT ALLOWED)
+    #[serde(default)]
+    pub partial_shipments_43p: Option<String>,
     pub additional_conditions: Option<String>,
     pub narrative: Option<String>,
 }
@@ -46,7 +49,7 @@ pub fn parse_mt707_amendment(raw: &str) -> Option<Mt707Amendment> {
     }
     let tags = [
         "20", "21", "26E", "30", "31C", "31D", "31E", "32B", "33B", "34B",
-        "44C", "44D", "44E", "44F", "45B", "46B", "47B", "79",
+        "44C", "44D", "44E", "44F", "43P", "45B", "46B", "47B", "79",
     ];
     let mut positions: Vec<(usize, &str)> = Vec::new();
     for tag in tags {
@@ -78,6 +81,7 @@ pub fn parse_mt707_amendment(raw: &str) -> Option<Mt707Amendment> {
         new_pod: None,
         goods_amendment: None,
         docs_required_amendment: None,
+        partial_shipments_43p: None,
         additional_conditions: None,
         narrative: None,
     };
@@ -115,6 +119,7 @@ pub fn parse_mt707_amendment(raw: &str) -> Option<Mt707Amendment> {
             "44F" => out.new_pod = Some(first_line.to_string()),
             "45B" => out.goods_amendment = Some(slice.trim_end_matches("-}").trim().to_string()),
             "46B" => out.docs_required_amendment = Some(slice.trim_end_matches("-}").trim().to_string()),
+            "43P" => out.partial_shipments_43p = Some(first_line.to_ascii_uppercase()),
             "47B" => out.additional_conditions = Some(slice.trim_end_matches("-}").trim().to_string()),
             "79" => out.narrative = Some(slice.trim_end_matches("-}").trim().to_string()),
             _ => {}
@@ -306,11 +311,25 @@ pub struct OperativeLcView {
     pub effective_pol: Option<String>,
     pub effective_pod: Option<String>,
     pub effective_goods_description: Option<String>,
+    /// :43P: 분할선적 허용 여부 (MT707 로 변경 가능). None 은 원본/수정 전문에 명시가 없는 상태.
+    #[serde(default)]
+    pub partial_shipments_allowed: Option<bool>,
     pub effective_docs_required: Vec<String>,
     pub applied_amendment_seqs: Vec<u32>,
     pub pending_amendments: Vec<Value>,
     pub seq_gap_detected: bool,
     pub folded_doc: Value,
+}
+
+fn parse_43p_allowed(raw: &str) -> Option<bool> {
+    let up = raw.trim().to_ascii_uppercase();
+    if up.contains("NOT ALLOWED") {
+        Some(false)
+    } else if up.contains("ALLOWED") {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// Folds a base MT700 L/C document and its sequential MT707 amendments into an `OperativeLcView`.
@@ -356,6 +375,16 @@ pub fn fold_operative_lc(base_lc: &Value, amendments: &[Value]) -> OperativeLcVi
         .or_else(|| base_lc.get("field_45a"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
+    let mut effective_partial_shipments_allowed = base_lc
+        .get("partial_shipment_allowed")
+        .and_then(|v| v.as_bool())
+        .or_else(|| {
+            base_lc
+                .get("partial_shipments_43p")
+                .or_else(|| base_lc.get("field_43p"))
+                .and_then(|v| v.as_str())
+                .and_then(parse_43p_allowed)
+        });
 
     let mut effective_docs_required: Vec<String> = Vec::new();
     if let Some(arr) = base_lc
@@ -551,6 +580,25 @@ pub fn fold_operative_lc(base_lc: &Value, amendments: &[Value]) -> OperativeLcVi
                 }
             }
         }
+        if let Some(flag) = amd_doc
+            .get("partial_shipment_allowed")
+            .and_then(|v| v.as_bool())
+            .or_else(|| {
+                amd_doc
+                    .get("partial_shipments_43p")
+                    .or_else(|| amd_doc.get("field_43p"))
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_43p_allowed)
+            })
+            .or_else(|| {
+                parsed_opt
+                    .as_ref()
+                    .and_then(|p| p.partial_shipments_43p.as_deref())
+                    .and_then(parse_43p_allowed)
+            })
+        {
+            effective_partial_shipments_allowed = Some(flag);
+        }
     }
 
     if let Some(obj) = folded.as_object_mut() {
@@ -575,6 +623,9 @@ pub fn fold_operative_lc(base_lc: &Value, amendments: &[Value]) -> OperativeLcVi
         if let Some(ref g) = effective_goods_description {
             obj.insert("description_of_goods".to_string(), json!(g));
         }
+        if let Some(flag) = effective_partial_shipments_allowed {
+            obj.insert("partial_shipment_allowed".to_string(), json!(flag));
+        }
         if !effective_docs_required.is_empty() {
             obj.insert("docs_required".to_string(), json!(effective_docs_required));
         }
@@ -591,6 +642,7 @@ pub fn fold_operative_lc(base_lc: &Value, amendments: &[Value]) -> OperativeLcVi
         effective_pol,
         effective_pod,
         effective_goods_description,
+        partial_shipments_allowed: effective_partial_shipments_allowed,
         effective_docs_required,
         applied_amendment_seqs,
         pending_amendments,
@@ -599,19 +651,135 @@ pub fn fold_operative_lc(base_lc: &Value, amendments: &[Value]) -> OperativeLcVi
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LotBlDisposition {
+    ActiveSingle,
+    SplitShipmentActive,
+    /// :43P: NOT ALLOWED 인데 복수 하우스 선적 B/L 이 존재 (UCP 600 제31조 불일치)
+    UnauthorizedSplitShipment,
+    SupersededBy(String),
+}
+
+/// SD-NN-04: MT707 조건변경으로 대체된 구버전과 :43P: ALLOWED 분할선적 B/L 공존을 구분한다.
+///
+/// 혼적(consolidated) 단건 패킷은 `MBL` 1건 + `HBL` 1건이 정상이다. 따라서 분할선적 여부는
+/// 마스터를 포함한 전체 B/L 개수가 아니라 **하우스 선적 문서(BL·HBL) 수**로 판정한다.
+pub fn classify_lot_bls_under_lc(
+    docs: &[Value],
+    partial_43p_allowed: bool,
+) -> Vec<(String, LotBlDisposition)> {
+    let mut working = docs.to_vec();
+    let _ = resolve_amendment_chain(&mut working);
+    let code_of = |d: &Value| {
+        doc_type_to_code(
+            d.get("doc_type")
+                .or_else(|| d.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        )
+    };
+    let is_active = |d: &Value| d.get("superseded_by").and_then(|v| v.as_str()).is_none();
+    let active_house_count = working
+        .iter()
+        .filter(|d| is_active(d) && matches!(code_of(d).as_str(), "BL" | "HBL"))
+        .count();
+    let split_present = active_house_count > 1;
+
+    working
+        .iter()
+        .filter_map(|d| {
+            let code = code_of(d);
+            if !matches!(code.as_str(), "BL" | "HBL" | "MBL" | "LC" | "AMD") {
+                return None;
+            }
+            let id = doc_key(d);
+            if let Some(by) = d.get("superseded_by").and_then(|v| v.as_str()) {
+                return Some((id, LotBlDisposition::SupersededBy(by.to_string())));
+            }
+            let is_house_bl = matches!(code.as_str(), "BL" | "HBL");
+            if split_present && is_house_bl {
+                return Some((
+                    id,
+                    if partial_43p_allowed {
+                        LotBlDisposition::SplitShipmentActive
+                    } else {
+                        LotBlDisposition::UnauthorizedSplitShipment
+                    },
+                ));
+            }
+            Some((id, LotBlDisposition::ActiveSingle))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_mt707_amendment_tags() {
-        let msg = ":20:LC-88492011\n:21:AMD-REF-1\n:26E:2\n:31D:2026-10-30\n:32B:USD15000\n:44C:2026-10-15\n:79:EXTEND EXPIRY AND INCREASE AMOUNT";
+        let msg = ":20:LC-88492011\n:21:AMD-REF-1\n:26E:2\n:31D:2026-10-30\n:32B:USD15000\n:44C:2026-10-15\n:43P:NOT ALLOWED\n:79:EXTEND EXPIRY AND INCREASE AMOUNT";
         let amd = parse_mt707_amendment(msg).expect("should parse MT707");
         assert_eq!(amd.lc_number, "LC-88492011");
         assert_eq!(amd.amendment_number, Some(2));
         assert_eq!(amd.new_expiry_date.as_deref(), Some("2026-10-30"));
         assert_eq!(amd.amount_increase.as_deref(), Some("USD15000"));
         assert_eq!(amd.latest_shipment_date.as_deref(), Some("2026-10-15"));
+        assert_eq!(amd.partial_shipments_43p.as_deref(), Some("NOT ALLOWED"));
+        assert_eq!(parse_43p_allowed(amd.partial_shipments_43p.as_deref().unwrap()), Some(false));
+    }
+
+    #[test]
+    fn mt707_folds_43p_and_split_shipments_stay_active() {
+        let base = json!({"doc_type": "LC", "doc_number": "LC-100", "partial_shipment_allowed": false});
+        let amd = json!({
+            "doc_type": "MT707",
+            "doc_number": "LC-100-AMD1",
+            "amendment_seq": 1,
+            "text": ":20:LC-100\n:26E:1\n:43P:ALLOWED"
+        });
+        let view = fold_operative_lc(&base, std::slice::from_ref(&amd));
+        assert_eq!(view.partial_shipments_allowed, Some(true));
+        assert_eq!(view.folded_doc["partial_shipment_allowed"], json!(true));
+
+        let docs = vec![
+            json!({"doc_type": "LC", "doc_number": "LC-100"}),
+            json!({"doc_type": "BL", "doc_number": "BL-1"}),
+            json!({"doc_type": "HBL", "doc_number": "HBL-2"}),
+        ];
+        let out = classify_lot_bls_under_lc(&docs, true);
+        assert!(out.iter().any(|(id, d)| id == "BL1" && *d == LotBlDisposition::SplitShipmentActive), "{out:?}");
+        assert!(out.iter().any(|(id, d)| id == "HBL2" && *d == LotBlDisposition::SplitShipmentActive), "{out:?}");
+        let unauthorized = classify_lot_bls_under_lc(&docs, false);
+        assert!(
+            unauthorized
+                .iter()
+                .any(|(id, d)| id == "BL1" && *d == LotBlDisposition::UnauthorizedSplitShipment),
+            "{unauthorized:?}"
+        );
+        assert!(
+            unauthorized
+                .iter()
+                .any(|(id, d)| id == "HBL2" && *d == LotBlDisposition::UnauthorizedSplitShipment),
+            "{unauthorized:?}"
+        );
+
+        // 혼적 단건: MBL 1건 + HBL 1건은 분할선적이 아니라 정상 단건 패킷이다
+        let consolidated = vec![
+            json!({"doc_type": "LC", "doc_number": "LC-100"}),
+            json!({"doc_type": "MBL", "doc_number": "MBL-1"}),
+            json!({"doc_type": "HBL", "doc_number": "HBL-1"}),
+        ];
+        for allowed in [true, false] {
+            let out = classify_lot_bls_under_lc(&consolidated, allowed);
+            assert!(
+                out.iter()
+                    .filter(|(id, _)| id == "MBL1" || id == "HBL1")
+                    .all(|(_, d)| *d == LotBlDisposition::ActiveSingle),
+                "allowed={allowed}: {out:?}"
+            );
+        }
     }
 
     #[test]
