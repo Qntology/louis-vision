@@ -2,6 +2,7 @@
 //! and optional Granite TTM-R3 Candle forecaster (`feature = "granite-ttm"`).
 
 pub use premium_discount_sds::*;
+pub use premium_discount_sds::N2sfGrade;
 
 /// Single Source of Truth (Layer 0) for internal risk, trace, and retired-model terms
 /// that must never appear in citizen-facing deliverables or outward text.
@@ -33,27 +34,6 @@ pub use audit_chain::{
     ReflectionLogWriter, ReflectionSyncPolicy, REFLECTION_MAX_LOG_BYTES,
     REFLECTION_MAX_ROTATED_FILES,
 };
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum N2sfGrade {
-    #[default]
-    Open,
-    Sensitive,
-    Classified,
-}
 
 #[cfg(feature = "granite-ttm")]
 pub mod io;

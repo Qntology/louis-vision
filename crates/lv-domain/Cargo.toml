@@ -15,4 +15,5 @@ lv-sds.workspace = true
 premium-discount-eval.workspace = true
 premium-discount-sds.workspace = true
 premium-discount-relay.workspace = true
+premium-discount-schema = { path = "../../../premium-discount/crates/premium-discount-schema" }
 sha2.workspace = true

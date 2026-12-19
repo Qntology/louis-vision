@@ -3,6 +3,7 @@
 pub mod cross_app_coord;
 pub mod residency_router;
 pub mod vault;
+pub mod wave_scheduler;
 
 pub use cross_app_coord::{
     CrossAppCoordinator, CrossAppPrivacySync, GpuLeaseState, MobileSkinKind, SidecarLeasePhase,

@@ -89,6 +89,20 @@ candle-core       = { git = "https://github.com/Qntology/candle-rocm-vulkan", re
 candle-nn         = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
 candle-flash-attn = { git = "https://github.com/Qntology/candle-rocm-vulkan", rev = "b1aca5d13a68698f9861d80acae38c16b140eefd" }
 
+# Local cross-workspace development: keep one Tier-0 instance while OrgXSD is
+# integrated. Release pins are updated after the shared contracts are frozen.
+[patch."https://github.com/Qntology/premium-discount"]
+premium-discount-cpu-kernels = { path = "../premium-discount/crates/premium-discount-cpu-kernels" }
+premium-discount-identity    = { path = "../premium-discount/crates/premium-discount-identity" }
+premium-discount-eval        = { path = "../premium-discount/crates/premium-discount-eval" }
+premium-discount-sds         = { path = "../premium-discount/crates/premium-discount-sds" }
+premium-discount-quant       = { path = "../premium-discount/crates/premium-discount-quant" }
+premium-discount-nlp         = { path = "../premium-discount/crates/premium-discount-nlp" }
+premium-discount-nms         = { path = "../premium-discount/crates/premium-discount-nms" }
+premium-discount-verdict     = { path = "../premium-discount/crates/premium-discount-verdict" }
+premium-discount-relay       = { path = "../premium-discount/crates/premium-discount-relay" }
+premium-discount-distill     = { path = "../premium-discount/crates/premium-discount-distill" }
+
 [profile.dev]
 opt-level = 0
 debug = 0
