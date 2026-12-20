@@ -16,6 +16,7 @@ pub mod ring_zeroize;
 pub mod screen;
 pub mod sensor;
 pub mod thumb;
+pub mod vision_course_nn;
 
 use std::path::{Path, PathBuf};
 

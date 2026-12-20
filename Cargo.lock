@@ -3245,6 +3245,7 @@ dependencies = [
  "premium-discount-sds",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4942,14 +4943,14 @@ dependencies = [
 ]
 
 [[patch.unused]]
-name = "candle-flash-attn"
-version = "0.11.0"
-source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=b1aca5d13a68698f9861d80acae38c16b140eefd#b1aca5d13a68698f9861d80acae38c16b140eefd"
-
-[[patch.unused]]
 name = "premium-discount-nlp"
 version = "0.1.0"
 
 [[patch.unused]]
 name = "premium-discount-verdict"
 version = "0.1.0"
+
+[[patch.unused]]
+name = "candle-flash-attn"
+version = "0.11.0"
+source = "git+https://github.com/Qntology/candle-rocm-vulkan?rev=b1aca5d13a68698f9861d80acae38c16b140eefd#b1aca5d13a68698f9861d80acae38c16b140eefd"
