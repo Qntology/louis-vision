@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Contract validator & test runner for louis-vision/contracts/vision_nn_distill_v1.json.
+"""Contract validator & cross-repo test runner for louis-vision/contracts/vision_nn_distill_v1.json.
 
 Verifies:
 1. Zero sealed holdout seed literal leakage and strict diagnostic seed (20260501).
-2. Disjoint scenario IDs across louis-vision and sibling premium-discount manifests.
-3. Full coverage across 6 UI surfaces, 5 meta-domains, DOM-01..18, and CN4 gates 0..11.
-4. Fixed wire-byte invariants and 64-aligned VocabPlan / student head parameter counts.
-5. Owner file existence and owning test presence (check_course_nn_guard_v1.py convention).
-6. Optional execution (--run-tests) of all owning Rust and Python test suites.
+2. Presence and exact values of Total-Eligible-ESS, OrgXSD deterministic gate (1e-9),
+   spherical DP k_min (5), active export cohort (3), wire bytes, and head parameter counts.
+3. Disjoint scenario IDs across louis-vision and sibling premium-discount manifests.
+4. Complete coverage across 6 UI surfaces, 5 meta-domains, DOM-01..18, and CN4 gates 0..11.
+5. Owner file existence and owning test presence across both repositories.
+6. Optional execution (--run-tests) of Tier 0 air-gap check (verify-pins.py --tier 0)
+   followed by all owning Rust and Python closed-loop test cases in causal chain order.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 SEALED_SEED_TOKENS = ("2026" + "1126", "2026_" + "1126")
 
@@ -47,56 +50,76 @@ EXPECTED_WIRE_BYTES = {
     "meta_team_baton_carry": 2368,
     "orthogonal_role_adapter_bank": 34816,
 }
+TIER2A_CRATES = {"premium-discount-vision-eval", "premium-discount-app", "premium-discount-team-coordinator"}
 
 
-def collect_existing_ids(lv_root: Path, pd_root: Path | None) -> dict[str, set[str]]:
+def _extract_ids_from_json(obj: Any, out: set[str]) -> None:
+    if isinstance(obj, dict):
+        val = obj.get("id")
+        if isinstance(val, str) and re.match(r"^[A-Z][A-Z0-9_-]*-\d+[A-Z0-9_-]*$", val):
+            out.add(val)
+        for v in obj.values():
+            _extract_ids_from_json(v, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _extract_ids_from_json(item, out)
+
+
+def collect_existing_ids(
+    this_contract: Path,
+    lv_root: Path,
+    pd_root: Path | None,
+) -> dict[str, set[str]]:
     buckets: dict[str, set[str]] = {}
-    for root in filter(None, [lv_root, pd_root]):
-        contracts_dir = root / "contracts"
-        if not contracts_dir.is_dir():
+    search_dirs: list[tuple[str, Path]] = [("louis-vision", lv_root / "contracts")]
+    if pd_root is not None:
+        search_dirs.append(("premium-discount", pd_root / "contracts"))
+
+    for repo_label, cdir in search_dirs:
+        if not cdir.is_dir():
             continue
-        for jf in sorted(contracts_dir.glob("*.json")):
-            if jf.name == "vision_nn_distill_v1.json":
+        for jf in sorted(cdir.glob("*.json")):
+            if jf.resolve() == this_contract.resolve():
                 continue
             try:
-                doc = json.loads(jf.read_text(encoding="utf-8"))
-            except Exception:
+                parsed = json.loads(jf.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
                 continue
-            cases = doc.get("cases", doc.get("scenarios", []))
-            if not isinstance(cases, list):
-                continue
-            ids = {
-                c["id"]
-                for c in cases
-                if isinstance(c, dict) and "id" in c
-            }
-            if ids:
-                buckets[f"{root.name}/{jf.name}"] = ids
+            found: set[str] = set()
+            _extract_ids_from_json(parsed, found)
+            if found:
+                buckets[f"{repo_label}/{jf.name}"] = found
     return buckets
 
 
-def verify_owners(doc: dict, lv_root: Path, pd_root: Path | None) -> None:
+def verify_owners(doc: dict[str, Any], lv_root: Path, pd_root: Path | None) -> None:
     for c in doc["cases"]:
         for owner in c["owners"]:
             repo = owner["repo"]
             if repo == "louis-vision":
                 root = lv_root
             elif repo == "premium-discount":
-                if pd_root is None or not pd_root.is_dir():
-                    raise SystemExit(f"[FAIL] --pd-root required to verify owner files for {c['id']}")
+                if pd_root is None:
+                    continue
                 root = pd_root
             else:
-                raise SystemExit(f"[FAIL] Unknown owner repo: {repo}")
+                raise SystemExit(f"[FAIL] Unknown owner repo for {c['id']}: {repo}")
+
             path = root / owner["path"]
             if not path.is_file():
                 raise SystemExit(f"[FAIL] Missing owner file for {c['id']}: {path}")
             source = path.read_text(encoding="utf-8")
             keyword = "def" if owner["path"].endswith(".py") else "fn"
             if not re.search(rf"\b{keyword}\s+{re.escape(owner['test'])}\s*\(", source):
-                raise SystemExit(f"[FAIL] Owner test not found for {c['id']}: {owner['test']} in {path}")
+                raise SystemExit(
+                    f"[FAIL] Owner test not found for {c['id']}: {owner['test']} in {path}"
+                )
 
 
-def validate_manifest(contract_path: Path, pd_root: Path | None) -> dict:
+def validate_manifest(
+    contract_path: Path,
+    pd_root: Path | None,
+) -> dict[str, Any]:
     raw = contract_path.read_text(encoding="utf-8")
     for tok in SEALED_SEED_TOKENS:
         if tok in raw:
@@ -108,6 +131,18 @@ def validate_manifest(contract_path: Path, pd_root: Path | None) -> dict:
         raise SystemExit("[FAIL] diag_seed must be exactly 20260501")
     if params.get("holdout_policy") != "sealed_external_release_only":
         raise SystemExit("[FAIL] holdout_policy must be 'sealed_external_release_only'")
+    if params.get("sign_consensus_denominator") != "total_eligible_ess":
+        raise SystemExit("[FAIL] sign_consensus_denominator must be 'total_eligible_ess'")
+    if params.get("deterministic_error_gate") != 1e-9:
+        raise SystemExit("[FAIL] deterministic_error_gate must be 1e-9")
+    if params.get("orthogonality_tol") != 1e-10:
+        raise SystemExit("[FAIL] orthogonality_tol must be 1e-10")
+    if params.get("cohort_spherical_dp_k_min") != 5:
+        raise SystemExit("[FAIL] cohort_spherical_dp_k_min must be 5")
+    if params.get("org_export_min_active_cohort") != 3:
+        raise SystemExit("[FAIL] org_export_min_active_cohort must be 3")
+    if params.get("protected_accessible_traits_hex") != "0x0003":
+        raise SystemExit("[FAIL] protected_accessible_traits_hex must be '0x0003'")
     if params.get("wire_bytes") != EXPECTED_WIRE_BYTES:
         raise SystemExit(f"[FAIL] wire_bytes mismatch: {params.get('wire_bytes')}")
     if params.get("mcdh_params") != 5916672 or params.get("mcth_params") != 2777088:
@@ -118,11 +153,12 @@ def validate_manifest(contract_path: Path, pd_root: Path | None) -> dict:
     cases = doc.get("cases", [])
     chain = doc.get("chain", [])
     case_ids = [c["id"] for c in cases]
-    if chain != case_ids or len(set(case_ids)) != 18:
-        raise SystemExit("[FAIL] chain must match the 18 unique ordered LV-VNN cases")
+    expected_chain = [f"LV-VNN-{i:02d}" for i in range(1, 19)]
+    if chain != case_ids or case_ids != expected_chain:
+        raise SystemExit("[FAIL] chain and cases must match ordered LV-VNN-01..LV-VNN-18")
 
     lv_root = contract_path.resolve().parent.parent
-    existing_buckets = collect_existing_ids(lv_root, pd_root)
+    existing_buckets = collect_existing_ids(contract_path, lv_root, pd_root)
     my_set = set(case_ids)
     for src_name, other_ids in existing_buckets.items():
         overlap = my_set & other_ids
@@ -131,56 +167,83 @@ def validate_manifest(contract_path: Path, pd_root: Path | None) -> dict:
 
     surfaces, meta_domains, doms, gates = set(), set(), set(), set()
     for c in cases:
-        if not c["id"].startswith("LV-VNN-"):
-            raise SystemExit(f"[FAIL] Invalid ID prefix: {c['id']}")
         surfaces.add(c["surface"])
         meta_domains.add(c["meta_domain"])
         doms.update(c["domain_packs"])
         gates.update(c["cn4_gate_indices"])
+        if not c.get("pass_criteria"):
+            raise SystemExit(f"[FAIL] Case {c['id']} has empty pass_criteria")
         if not c.get("owners"):
             raise SystemExit(f"[FAIL] Case {c['id']} has no owning tests")
 
     if surfaces != REQUIRED_SURFACES:
-        raise SystemExit(f"[FAIL] Missing UI surfaces: {REQUIRED_SURFACES - surfaces}")
+        raise SystemExit(f"[FAIL] Missing/extra UI surfaces: {surfaces ^ REQUIRED_SURFACES}")
     if meta_domains != REQUIRED_META_DOMAINS:
-        raise SystemExit(f"[FAIL] Missing meta-domains: {REQUIRED_META_DOMAINS - meta_domains}")
+        raise SystemExit(f"[FAIL] Missing/extra meta-domains: {meta_domains ^ REQUIRED_META_DOMAINS}")
     if doms != REQUIRED_DOM_PACKS:
-        raise SystemExit(f"[FAIL] Missing enterprise DOM packs: {REQUIRED_DOM_PACKS - doms}")
+        raise SystemExit(f"[FAIL] Missing/extra enterprise DOM packs: {doms ^ REQUIRED_DOM_PACKS}")
     if gates != REQUIRED_CN4_GATES:
-        raise SystemExit(f"[FAIL] Missing CN4 gate indices: {REQUIRED_CN4_GATES - gates}")
+        raise SystemExit(f"[FAIL] Missing/extra CN4 gate indices: {gates ^ REQUIRED_CN4_GATES}")
 
     verify_owners(doc, lv_root, pd_root)
     return doc
 
 
-def run_owning_tests(doc: dict, lv_root: Path, pd_root: Path | None) -> None:
+def run_owning_tests(doc: dict[str, Any], lv_root: Path, pd_root: Path | None) -> None:
+    if pd_root is not None:
+        verify_pins = pd_root / ".github" / "scripts" / "verify-pins.py"
+        if verify_pins.is_file():
+            pin_cmd = [sys.executable, str(verify_pins), "--tier", "0"]
+            print(f"[RUN TIER-0 AIR-GAP] {' '.join(pin_cmd)}", flush=True)
+            res = subprocess.run(pin_cmd, cwd=pd_root, check=False)
+            if res.returncode != 0:
+                raise SystemExit("[FAIL] Tier 0 air-gap check (verify-pins.py --tier 0) failed")
+
     executed: set[tuple[str, str, str]] = set()
     for c in doc["cases"]:
         for owner in c["owners"]:
             repo = owner["repo"]
+            crate = owner["crate"]
             test_name = owner["test"]
             rel_path = owner["path"]
-            key = (repo, owner["crate"], test_name)
+            key = (repo, crate, test_name)
             if key in executed:
                 continue
             executed.add(key)
+
             if rel_path.endswith(".py"):
-                cmd = [sys.executable, str(lv_root / rel_path), "--filter", test_name]
-                cwd = lv_root
+                root = lv_root if repo == "louis-vision" else pd_root
+                if root is None:
+                    raise SystemExit(f"[FAIL] --pd-root required to run {c['id']}")
+                cmd = [sys.executable, str(root / rel_path), "--filter", test_name]
+                cwd = root
             elif repo == "louis-vision":
-                cmd = ["cargo", "test", "-p", owner["crate"], test_name, "--lib"]
+                cmd = ["cargo", "test", "-p", crate, test_name, "--lib"]
                 cwd = lv_root
             elif repo == "premium-discount":
                 if pd_root is None or not pd_root.is_dir():
-                    raise SystemExit("[FAIL] --pd-root required to run premium-discount bridge tests")
-                manifest = pd_root / "apps" / "Cargo.toml"
+                    raise SystemExit(f"[FAIL] --pd-root required to run {c['id']} bridge tests")
+                manifest = (
+                    pd_root / "apps" / "Cargo.toml"
+                    if crate in TIER2A_CRATES or rel_path.startswith("apps/")
+                    else pd_root / "Cargo.toml"
+                )
                 cmd = [
-                    "cargo", "test", "--manifest-path", str(manifest),
-                    "-p", owner["crate"], test_name, "--lib",
+                    "cargo",
+                    "test",
+                    "--manifest-path",
+                    str(manifest),
+                    "-p",
+                    crate,
+                    test_name,
+                    "--lib",
+                    "--",
+                    "--test-threads=1",
                 ]
                 cwd = pd_root
             else:
                 raise SystemExit(f"[FAIL] Unknown owner repo: {repo}")
+
             print(f"[RUN {c['id']}] {' '.join(cmd)}", flush=True)
             res = subprocess.run(cmd, cwd=cwd, check=False)
             if res.returncode != 0:
@@ -199,17 +262,35 @@ def main() -> int:
         type=Path,
         default=Path(__file__).resolve().parents[2] / "premium-discount",
     )
+    ap.add_argument(
+        "--allow-single-repo",
+        action="store_true",
+        help="Allow static validation when sibling premium-discount repo is absent",
+    )
     ap.add_argument("--run-tests", action="store_true")
     args = ap.parse_args()
 
-    pd_root = args.pd_root if args.pd_root.is_dir() else None
-    doc = validate_manifest(args.contract, pd_root)
-    print(f"[PASS] {doc['contract']}: 18 cases, 6 surfaces, 5 meta-domains, DOM-01..18, CN4 0..11 verified.")
+    if args.pd_root.is_dir():
+        pd_root: Path | None = args.pd_root.resolve()
+    elif args.allow_single_repo and not args.run_tests:
+        pd_root = None
+    else:
+        raise SystemExit(
+            f"[FAIL] Sibling premium-discount root not found at {args.pd_root} "
+            "(pass --pd-root <dir> or --allow-single-repo for static louis-vision-only checks)"
+        )
+
+    doc = validate_manifest(args.contract.resolve(), pd_root)
+    print(
+        f"[PASS] {doc['contract']}: 18 cases, 6 surfaces, 5 meta-domains, "
+        "DOM-01..18, CN4 0..11, total_eligible_ess & wire invariants verified."
+    )
     if args.run_tests:
         run_owning_tests(doc, args.contract.resolve().parent.parent, pd_root)
-        print("[PASS] All owning Rust & Python closed-loop tests passed.")
+        print("[PASS] Tier 0 air-gap + all 18 owning Rust & Python closed-loop tests passed.")
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

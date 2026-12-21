@@ -1,7 +1,7 @@
 {
   "contract": "vision_nn_distill_v1",
   "scenario": "louis_vision_to_pd_synth_distill_closed_loop_v1",
-  "title": "louis-vision 6대 표면 비전 N:N 전처리에서 합성 증류 세대 개선·개인/클리크 과적합 직교 격리·카나리아 자동 복권까지 잇는 18대 계약",
+  "title": "louis-vision 6대 표면 비전 N:N 전처리에서 합성 증류 세대 개선·개인/동조 클리크 과적합 직교 격리·카나리아 자동 복권까지 잇는 18대 통합 계약",
   "params": {
     "diag_seed": 20260501,
     "holdout_policy": "sealed_external_release_only",
@@ -20,13 +20,17 @@
     "max_total_rank": 8,
     "min_shared_clique_ess": 2.0,
     "min_shared_sign_consensus": 0.67,
+    "sign_consensus_denominator": "total_eligible_ess",
     "min_retain_evidence": 2.0,
     "orthogonality_tol": 1e-10,
+    "deterministic_error_gate": 1e-9,
     "koopman_bound": 0.98,
     "cord_min_early_answer_fraction": 0.30,
     "heterogeneous_i2": 0.50,
     "canary_drift_z_max": 1.50,
     "protected_accessible_traits_hex": "0x0003",
+    "cohort_spherical_dp_k_min": 5,
+    "org_export_min_active_cohort": 3,
     "wire_bytes": {
       "q8_block": 36,
       "q8m1_256d": 288,
@@ -39,9 +43,24 @@
     }
   },
   "chain": [
-    "LV-VNN-01", "LV-VNN-02", "LV-VNN-03", "LV-VNN-04", "LV-VNN-05", "LV-VNN-06",
-    "LV-VNN-07", "LV-VNN-08", "LV-VNN-09", "LV-VNN-10", "LV-VNN-11", "LV-VNN-12",
-    "LV-VNN-13", "LV-VNN-14", "LV-VNN-15", "LV-VNN-16", "LV-VNN-17", "LV-VNN-18"
+    "LV-VNN-01",
+    "LV-VNN-02",
+    "LV-VNN-03",
+    "LV-VNN-04",
+    "LV-VNN-05",
+    "LV-VNN-06",
+    "LV-VNN-07",
+    "LV-VNN-08",
+    "LV-VNN-09",
+    "LV-VNN-10",
+    "LV-VNN-11",
+    "LV-VNN-12",
+    "LV-VNN-13",
+    "LV-VNN-14",
+    "LV-VNN-15",
+    "LV-VNN-16",
+    "LV-VNN-17",
+    "LV-VNN-18"
   ],
   "cases": [
     {
@@ -52,9 +71,19 @@
       "domain_packs": ["DOM-15", "DOM-16"],
       "cn4_gate_indices": [0, 4],
       "title": "A0 도면/아트보드 L0 1회 프로브·역순 Z-레이어 2D 정렬·0.02 표류 계승 및 증언 충돌 기권",
-      "pass_criteria": ["duplicate_l0_probes == 0", "prior_exploration_penalty == 0", "badge_flicker == 0", "conflict_terminal == abstain"],
+      "pass_criteria": [
+        "duplicate_l0_probes == 0",
+        "prior_exploration_penalty == 0",
+        "badge_flicker == 0",
+        "conflict_terminal == abstain"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_01_l0_canvas_2d_order_drift_and_abstain" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_01_l0_canvas_2d_order_drift_and_abstain"
+        }
       ]
     },
     {
@@ -64,23 +93,43 @@
       "meta_domain": "desktop_uia",
       "domain_packs": ["DOM-01", "DOM-03"],
       "cn4_gate_indices": [3, 6],
-      "title": "알약 금고 고DPI 무잘림·창 제목 로컬경로/Git 브랜치 소거 정준 체크포인트 및 키오스크 SQL 차단",
-      "pass_criteria": ["clip_px == 0", "path_branch_hash_split == 0", "kiosk_sql_blocked == true"],
+      "title": "알약 금고 고DPI 음수 좌표 무잘림·경로 선행/브랜치 창 제목 소거 정준 체크포인트 및 키오스크 SQL 차단",
+      "pass_criteria": [
+        "negative_coord_clip_px == 0",
+        "path_branch_hash_split == 0",
+        "kiosk_sql_blocked == true"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_02_window_title_scrub_and_kiosk_guard" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_02_window_title_scrub_and_kiosk_guard"
+        }
       ]
     },
     {
       "id": "LV-VNN-03",
-      "stage": "field3d_readability_zero_bleed",
+      "stage": "field3d_readability_physical_veto_zero_bleed",
       "surface": "louis_field_3d",
       "meta_domain": "pixel_embodied",
       "domain_packs": ["DOM-07"],
       "cn4_gate_indices": [8, 10],
-      "title": "Field-3D 반사광/블랙페이드 VLM 0호출 선차단·스피너 억제·게임↔현장 env_tier/ruleset 0누출",
-      "pass_criteria": ["glare_vlm_calls == 0", "reaimed_vlm_calls == 1", "cross_surface_p_bridge == 0.0", "spinner_badges == 0"],
+      "title": "Field-3D 반사광/암전 VLM 0호출 선차단·공리 A1 물리 거부권(<5N 가짜벽 복권)·스피너 억제·게임↔현장 0누출",
+      "pass_criteria": [
+        "glare_vlm_calls == 0",
+        "reaimed_vlm_calls == 1",
+        "a1_physical_veto_monotone == true",
+        "cross_surface_p_bridge == 0.0",
+        "spinner_badges == 0"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_03_readability_gate_and_scope_zero_bleed" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_03_readability_gate_and_scope_zero_bleed"
+        }
       ]
     },
     {
@@ -90,10 +139,20 @@
       "meta_domain": "pixel_embodied",
       "domain_packs": ["DOM-07", "DOM-15"],
       "cn4_gate_indices": [0, 8],
-      "title": "Sim Sight-Loop 제어경로 정답참조 0건(truth_reads==0) 및 비인접 서브루프 10스텝 정준 코스 축약",
-      "pass_criteria": ["truth_reads_on_control_path == 0", "solo_steps <= 10", "total_split_ms_preserved == true", "committed_retained == true"],
+      "title": "Sim Sight-Loop 제어경로 정답참조 0건(truth_reads==0) 및 비인접 서브루프 누적 시간 보존 10스텝 정준 축약",
+      "pass_criteria": [
+        "truth_reads_on_control_path == 0",
+        "solo_steps <= 10",
+        "total_split_and_duration_ms_preserved == true",
+        "committed_retained == true"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_04_truth_fence_and_canonical_solo_reducer" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_04_truth_fence_and_canonical_solo_reducer"
+        }
       ]
     },
     {
@@ -103,36 +162,68 @@
       "meta_domain": "non_dom_canvas",
       "domain_packs": ["DOM-16", "DOM-17"],
       "cn4_gate_indices": [0, 7],
-      "title": "Sim↔XR Stage <100ms SWITCH_CARRY 차원 전환 및 병렬 인터리빙 16스텝 배턴-DAG 정준 수렴",
-      "pass_criteria": ["switch_ms < 100", "carried_mask_exact == true", "canonical_dag_hashes == 1", "team_steps <= 16"],
+      "title": "Sim↔XR Stage <100ms SWITCH_CARRY 차원 전환 및 병렬 인터리빙 16스텝 Mazurkiewicz 배턴-DAG 정준 수렴",
+      "pass_criteria": [
+        "switch_ms < 100",
+        "carried_mask_exact == true",
+        "canonical_dag_hashes == 1",
+        "team_steps <= 16"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_05_xr_switch_carry_and_16step_team_dag" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_05_xr_switch_carry_and_16step_team_dag"
+        }
       ]
     },
     {
       "id": "LV-VNN-06",
-      "stage": "router_oov_step_predicate",
+      "stage": "router_oov_step_predicate_and_censored_pfgw",
       "surface": "shared_router",
       "meta_domain": "web_document",
       "domain_packs": ["DOM-02", "DOM-05", "DOM-06"],
       "cn4_gate_indices": [2, 9],
-      "title": "단일 (✦) 앵커 Omni-Bar·OOV 원시 더스트빈 바닥 가드·스텝 범위 논리곱(CBAM/CoA) 무누수 필터",
-      "pass_criteria": ["active_star_anchors == 1", "all_oov_false_positive == 0", "cross_step_predicate_leak == 0"],
+      "title": "단일 (✦) 앵커·OOV 원시 더스트빈 가드·스텝 논리곱(수소 0kg/철강 50t CBAM·CoA)·검열 고아 영-사이클 PFGW 브리지",
+      "pass_criteria": [
+        "active_star_anchors == 1",
+        "all_oov_false_positive == 0",
+        "cross_step_predicate_leak == 0",
+        "hydrogen_unverified_500kg_blocked == true",
+        "censored_orphan_hijack_count == 0"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_06_raw_dustbin_and_step_scoped_predicate" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_06_raw_dustbin_and_step_scoped_predicate"
+        }
       ]
     },
     {
       "id": "LV-VNN-07",
-      "stage": "causal_credit_vocab_overlay",
+      "stage": "spastic_guard_causal_credit_vocab_overlay",
       "surface": "louis_docs_studio",
       "meta_domain": "web_document",
       "domain_packs": ["DOM-04", "DOM-08"],
       "cn4_gate_indices": [2, 4],
-      "title": "시각 표 순번 편향 보정 신용 할당 및 64정렬 VocabPlan(16,384) Qwen3.5 오버레이 동적 편입",
-      "pass_criteria": ["neutral_false_promotion == 0", "vocab_size % 64 == 0", "promoted_token_retention == 1.0"],
+      "title": "80ms 경련 바운스 면책·미방문 스텝 기권(route_marks_v2)·순번 편향 보정 신용 및 64정렬 VocabPlan(16,384) 고정",
+      "pass_criteria": [
+        "spastic_80ms_false_rage == 0",
+        "unvisited_trap_bypass_mark == abstain_zero",
+        "neutral_false_promotion == 0",
+        "vocab_size % 64 == 0",
+        "promoted_token_retention == 1.0"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_07_debiased_credit_and_64aligned_vocab_plan" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_07_debiased_credit_and_64aligned_vocab_plan"
+        }
       ]
     },
     {
@@ -142,10 +233,21 @@
       "meta_domain": "pixel_embodied",
       "domain_packs": ["DOM-13", "DOM-15"],
       "cn4_gate_indices": [4, 8],
-      "title": "시각 scene_source_id/계보/옵션 변형 Fold-Atomic 분할 감사 및 오염 구기준선 A/B 비교 차단",
-      "pass_criteria": ["visual_source_fold_leaks == 0", "cross_account_lineage_dups == 0", "contaminated_baseline_rejected == true"],
+      "title": "시각 scene_source_id/계보/옵션 변형 Fold-Atomic 분할 감사, 오염 구기준선 차단 및 셔플 불변 64자 SHA-256 지문",
+      "pass_criteria": [
+        "visual_source_fold_leaks == 0",
+        "option_variant_fold_leaks == 0",
+        "cross_account_lineage_dups == 0",
+        "contaminated_baseline_rejected == true",
+        "corpus_sha256_hex_len == 64"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_08_visual_fold_atomic_and_baseline_guard" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_08_visual_fold_atomic_and_baseline_guard"
+        }
       ]
     },
     {
@@ -155,36 +257,66 @@
       "meta_domain": "pixel_embodied",
       "domain_packs": ["DOM-07", "DOM-18"],
       "cn4_gate_indices": [8, 10],
-      "title": "CORD 시각 근거 교란 반전(LOTO 생략 지름길 기각) × K-OPSD 힌트 누출 차단 이중 인과 게이트",
-      "pass_criteria": ["loto_skip_shortcut_accepted == 0", "kopsd_hint_leaks == 0", "early_answer_fraction >= 0.30"],
+      "title": "CORD 시각 근거 교란 반전(LOTO 생략 지름길 기각) × K-OPSD 정답 문서 번호 힌트 누출 차단 이중 인과 게이트",
+      "pass_criteria": [
+        "loto_skip_shortcut_accepted == 0",
+        "kopsd_hint_leaks == 0",
+        "early_answer_fraction >= 0.30"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_09_cord_kopsd_joint_causal_filter" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_09_cord_kopsd_joint_causal_filter"
+        }
       ]
     },
     {
       "id": "LV-VNN-10",
-      "stage": "tipsv2_siglino_mrl_q8m1_bridge",
+      "stage": "tipsv2_siglino_mrl_procrustes_q8m1_bridge",
       "surface": "vision_xr_stage",
       "meta_domain": "non_dom_canvas",
       "domain_packs": ["DOM-15", "DOM-16"],
       "cn4_gate_indices": [0, 4],
-      "title": "TIPSv2·SigLino 768d 패치 특징 → F64 MRL 절삭·직교 Procrustes·36B Q8M1(288B/432B/864B) 정렬",
-      "pass_criteria": ["unit_norm_error < 1e-15", "q8_max_cosine_distortion < 0.002", "wire_256d_bytes == 288"],
+      "title": "TIPSv2·SigLino 768d 패치 특징 → F64 MRL 절삭·블록 직교 Procrustes·36B Q8M1(288B/432B/864B) 무누수 정렬",
+      "pass_criteria": [
+        "unit_norm_error < 1e-15",
+        "cross_shell_procrustes_leak < 1e-12",
+        "q8_max_cosine_distortion < 0.002",
+        "wire_256d_bytes == 288"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "lv-screen", "path": "crates/lv-screen/src/vision_course_nn.rs", "test": "lv_vnn_10_mrl_q8m1_36byte_block_wire_fidelity" }
+        {
+          "repo": "louis-vision",
+          "crate": "lv-screen",
+          "path": "crates/lv-screen/src/vision_course_nn.rs",
+          "test": "lv_vnn_10_mrl_q8m1_36byte_block_wire_fidelity"
+        }
       ]
     },
     {
       "id": "LV-VNN-11",
-      "stage": "vha_ptd_mcdh_mcth_freeze",
+      "stage": "peer_echo_chamber_guard_and_zero_overhead_heads",
       "surface": "shared_router",
       "meta_domain": "web_document",
-      "domain_packs": ["DOM-04", "DOM-12"],
-      "cn4_gate_indices": [0, 9],
-      "title": "Qwen3.5/Wan2.1 VHA 배치·PTD 보조 헤드 폐기(오버헤드 0%)·MCDH(5.91M)/MCTH(2.77M) 매니페스트 동결",
-      "pass_criteria": ["ptd_inference_overhead_bytes == 0", "mcdh_params == 5916672", "mcth_params == 2777088"],
+      "domain_packs": ["DOM-01", "DOM-04", "DOM-12"],
+      "cn4_gate_indices": [0, 2, 6, 9],
+      "title": "개인 로컬 핀(WorksForMeOnly) 외부 투표 0건·동료 보조 주행(assisted run) 정족수 배제 및 PTD 보조 헤드 0B 폐기·매니페스트 동결",
+      "pass_criteria": [
+        "works_for_me_only_outbound_votes == 0",
+        "assisted_peer_runs_quorum_ess < 2.0",
+        "ptd_inference_overhead_bytes == 0",
+        "mcdh_params == 5916672",
+        "mcth_params == 2777088"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_11_student_manifest_and_ptd_zero_overhead" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_11_student_manifest_and_ptd_zero_overhead"
+        }
       ]
     },
     {
@@ -195,22 +327,41 @@
       "domain_packs": ["DOM-04", "DOM-08", "DOM-13"],
       "cn4_gate_indices": [2, 9],
       "title": "단일 파워유저 40회 비전 반복 14일 에폭 압축(ESS=1.0) 및 과다 노름(0.24>0.15) 어댑터 즉시 기각",
-      "pass_criteria": ["solo_40x_ess == 1.0", "high_norm_rejected == true", "shared_shell_drift == 0.0"],
+      "pass_criteria": [
+        "solo_40x_ess == 1.0",
+        "high_norm_rejected == true",
+        "shared_shell_drift == 0.0"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_12_solo_spam_saturation_and_norm_rejection" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_12_solo_spam_saturation_and_norm_rejection"
+        }
       ]
     },
     {
       "id": "LV-VNN-13",
-      "stage": "peer_clique_ess_knots_ties_olora",
+      "stage": "peer_clique_total_ess_knots_ties_olora",
       "surface": "shared_router",
       "meta_domain": "web_document",
       "domain_packs": ["DOM-02", "DOM-05", "DOM-06"],
       "cn4_gate_indices": [0, 2, 9],
-      "title": "노름 통과(0.13<=0.15) 3인 동조 시각 클리크(ρ=0.95) 공유 투표 박탈·부분공간 KnOTS-TIES + O-LoRA 여공간 격리",
-      "pass_criteria": ["clique_ess < 2.0", "shared_shortcut_leak < 1e-12", "max_orthogonality_error < 1e-10"],
+      "title": "총 적격 ESS 분모 부분공간 KnOTS-TIES로 3인 동조 클리크(ρ=0.95) 및 단일 분대 사적 습관 공유 누출 <1e-12 차단 + O-LoRA 여공간 분리",
+      "pass_criteria": [
+        "clique_ess < 2.0",
+        "shared_shortcut_leak < 1e-12",
+        "single_squad_quirk_leak < 1e-12",
+        "max_orthogonality_error < 1e-10"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_13_subspace_knots_ties_blocks_peer_clique" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_13_subspace_knots_ties_blocks_peer_clique"
+        }
       ]
     },
     {
@@ -221,9 +372,18 @@
       "domain_packs": ["DOM-01", "DOM-03", "DOM-17"],
       "cn4_gate_indices": [3, 6, 7],
       "title": "다분대 고이질성(Cochran I²>=0.50) 강제 평균 금지 계보 분기 및 버스트 합산 Koopman 반경 <=0.98 클램프",
-      "pass_criteria": ["cochran_i2 >= 0.50", "branch_decision == split_lineage", "clamped_koopman_radius <= 0.98"],
+      "pass_criteria": [
+        "cochran_i2 >= 0.50",
+        "branch_decision == split_lineage",
+        "clamped_koopman_radius <= 0.98"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_14_cochran_i2_split_and_koopman_clamp" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_14_cochran_i2_split_and_koopman_clamp"
+        }
       ]
     },
     {
@@ -233,10 +393,19 @@
       "meta_domain": "accessibility_privacy",
       "domain_packs": ["DOM-09", "DOM-10"],
       "cn4_gate_indices": [11],
-      "title": "P1·P2·P5 접근성 레인 Quota D(0x0003) 944B 디스크립터 Slot 1 영구 고정 및 PaceScale 원시 건강지표 0B",
-      "pass_criteria": ["quota_d_slot1_pinned == true", "raw_health_export_bytes == 0", "quota_d_survival_rate == 1.0"],
+      "title": "P1·P2·P5 접근성 레인 Quota D(0x0003) 944B 디스크립터 Slot 1 영구 고정 및 PaceScale 원시 건강지표 반출 0B",
+      "pass_criteria": [
+        "quota_d_slot1_pinned == true",
+        "raw_health_export_bytes == 0",
+        "quota_d_survival_rate == 1.0"
+      ],
       "owners": [
-        { "repo": "premium-discount", "crate": "premium-discount-vision-eval", "path": "crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs", "test": "lv_vnn_15_quota_d_slot1_pin_and_zero_health_telemetry" }
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs",
+          "test": "lv_vnn_15_quota_d_slot1_pin_and_zero_health_telemetry"
+        }
       ]
     },
     {
@@ -247,9 +416,18 @@
       "domain_packs": ["DOM-12", "DOM-14", "DOM-18"],
       "cn4_gate_indices": [1, 5, 7],
       "title": "보안창 FullLockdown 5초 소급·2,368B 배턴 전소거·Brewer-Nash 이해상충 차단·구면 코호트 DP(k>=5) 봉인",
-      "pass_criteria": ["baton_nonzero_bytes_after_lockdown == 0", "brewer_nash_conflict_export_bytes == 0", "dp_k_min >= 5"],
+      "pass_criteria": [
+        "baton_nonzero_bytes_after_lockdown == 0",
+        "brewer_nash_conflict_export_bytes == 0",
+        "dp_k_min >= 5"
+      ],
       "owners": [
-        { "repo": "premium-discount", "crate": "premium-discount-vision-eval", "path": "crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs", "test": "lv_vnn_16_lockdown_baton_zeroize_and_brewer_nash_block" }
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs",
+          "test": "lv_vnn_16_lockdown_baton_zeroize_and_brewer_nash_block"
+        }
       ]
     },
     {
@@ -259,10 +437,19 @@
       "meta_domain": "accessibility_privacy",
       "domain_packs": ["DOM-09", "DOM-10", "DOM-11"],
       "cn4_gate_indices": [0, 5, 11],
-      "title": "14일 에폭 감쇠 및 BOCPD 수축 반감기(<=5일) 만료 과적합 전문가 슬롯 퇴역·직교 랭크 예산 회수",
-      "pass_criteria": ["expired_overfit_slots_retired == 2", "reclaimed_rank == 4", "quota_d_retained == true"],
+      "title": "14일 에폭 감쇠 및 BOCPD 수축 반감기(<=5일) 만료 과적합 전문가 슬롯 퇴역·직교 랭크 예산 회수(Quota D 보존)",
+      "pass_criteria": [
+        "expired_overfit_slots_retired == 2",
+        "reclaimed_rank == 4",
+        "quota_d_retained == true"
+      ],
       "owners": [
-        { "repo": "louis-vision", "crate": "tools-distill", "path": "tools/distill/ess_guarded_knots_ties.py", "test": "test_lv_vnn_17_epoch_bocpd_retirement_and_rank_reclaim" }
+        {
+          "repo": "louis-vision",
+          "crate": "tools-distill",
+          "path": "tools/distill/ess_guarded_knots_ties.py",
+          "test": "test_lv_vnn_17_epoch_bocpd_retirement_and_rank_reclaim"
+        }
       ]
     },
     {
@@ -272,11 +459,22 @@
       "meta_domain": "web_document",
       "domain_packs": ["DOM-01", "DOM-06", "DOM-11", "DOM-18"],
       "cn4_gate_indices": [0, 1, 9, 11],
-      "title": "Gen0→Gen1→Gen2 세대 승격(P1·P2·P5 부트스트랩 비열등성) 및 오염 카나리아(Gen2b) 자동 포인터 롤백·구표준 코스 복권",
-      "pass_criteria": ["gen2_bootstrap_ci975_ms <= 0.0", "gen2b_rolled_back_to_gen == 2", "standard_course_reinstated == true"],
+      "title": "Gen0→Gen1→Gen2 세대 승격(P1·P2·P5 부트스트랩 비열등성)·오염 카나리아(Gen2b) 자동 롤백·구표준 코스 복권 및 nn-panel 실스키마 동기화",
+      "pass_criteria": [
+        "gen2_bootstrap_ci975_ms <= 0.0",
+        "gen2b_rolled_back_to_gen == 2",
+        "standard_course_reinstated == true",
+        "nn_panel_b1_b2_b3_wire_synced == true"
+      ],
       "owners": [
-        { "repo": "premium-discount", "crate": "premium-discount-vision-eval", "path": "crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs", "test": "lv_vnn_18_stateful_gen_promotion_and_poisoned_canary_reinstatement" }
+        {
+          "repo": "premium-discount",
+          "crate": "premium-discount-vision-eval",
+          "path": "crates/premium-discount-vision-eval/src/louis_vision_nn_bridge.rs",
+          "test": "lv_vnn_18_stateful_gen_promotion_and_poisoned_canary_reinstatement"
+        }
       ]
     }
   ]
 }
+
