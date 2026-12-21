@@ -3181,6 +3181,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "half",
  "rayon",
@@ -3189,6 +3190,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-distill"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3207,6 +3209,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "anyhow",
  "serde",
@@ -3216,6 +3219,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-identity"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "getrandom 0.3.4",
  "hmac 0.12.1",
@@ -3229,6 +3233,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -3236,6 +3241,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "anyhow",
  "daachorse",
@@ -3251,6 +3257,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "anyhow",
  "half",
@@ -3268,6 +3275,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "premium-discount-nms",
  "premium-discount-sds",
@@ -3277,6 +3285,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-schema"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "anyhow",
  "premium-discount-identity",
@@ -3288,6 +3297,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
+source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
 dependencies = [
  "anyhow",
  "premium-discount-schema",
@@ -4941,14 +4951,6 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
-
-[[patch.unused]]
-name = "premium-discount-nlp"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "premium-discount-verdict"
-version = "0.1.0"
 
 [[patch.unused]]
 name = "candle-flash-attn"
