@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 /// Number of rungs in the public CUA-bench Game Minecraft ladder.
 pub const LADDER_LEN: usize = 13;
 
-/// Rungs this first cut models with an executable predicate. Rungs 9..13 (combat,
-/// flint and steel, obsidian, portal, Nether) stay explicitly unsupported and never
-/// pay: an unsupported rung is reported as `reached = false` with `supported = false`.
-pub const SUPPORTED_RUNG_COUNT: usize = 8;
+/// Rungs with an executable predicate. All 13 rungs of the public ladder are
+/// modelled: the first eight by gathering/crafting/smelting, rungs 9..13 by a
+/// hostile-mob attack, flint and steel, obsidian, a 3x3 obsidian portal frame
+/// and entering the Nether.
+pub const SUPPORTED_RUNG_COUNT: usize = 13;
 
 /// Reach (m) for mining, placing and using a station. One logical block is 1 m.
 pub const REACH_M: f32 = 4.5;
@@ -35,6 +36,8 @@ pub enum BlockId {
     IronOre,
     Obsidian,
     Bedrock,
+    Gravel,
+    Portal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +58,7 @@ pub struct BlockSpec {
 }
 
 impl BlockId {
-    pub const ALL: [BlockId; 12] = [
+    pub const ALL: [BlockId; 14] = [
         BlockId::Grass,
         BlockId::Dirt,
         BlockId::Stone,
@@ -68,6 +71,8 @@ impl BlockId {
         BlockId::IronOre,
         BlockId::Obsidian,
         BlockId::Bedrock,
+        BlockId::Gravel,
+        BlockId::Portal,
     ];
 
     pub fn spec(self) -> BlockSpec {
@@ -84,6 +89,8 @@ impl BlockId {
             BlockId::IronOre => BlockSpec { block: self, id: "iron_ore", label: "iron ore", hardness_ticks: 40, required_tier: 2, drop_item: Some(ItemId::IronOre), drop_count: 1, breakable: true, places_item: None },
             BlockId::Obsidian => BlockSpec { block: self, id: "obsidian", label: "obsidian", hardness_ticks: 80, required_tier: 3, drop_item: Some(ItemId::Obsidian), drop_count: 1, breakable: true, places_item: Some(ItemId::Obsidian) },
             BlockId::Bedrock => BlockSpec { block: self, id: "bedrock", label: "bedrock", hardness_ticks: 0, required_tier: 0, drop_item: None, drop_count: 0, breakable: false, places_item: None },
+            BlockId::Gravel => BlockSpec { block: self, id: "gravel", label: "gravel", hardness_ticks: 10, required_tier: 0, drop_item: Some(ItemId::Flint), drop_count: 1, breakable: true, places_item: None },
+            BlockId::Portal => BlockSpec { block: self, id: "portal", label: "nether portal", hardness_ticks: 0, required_tier: 0, drop_item: None, drop_count: 0, breakable: false, places_item: None },
         }
     }
 
@@ -114,6 +121,7 @@ pub enum ItemId {
     FlintAndSteel,
     Obsidian,
     Dirt,
+    IronPickaxe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,7 +145,7 @@ pub struct ItemSpec {
 }
 
 impl ItemId {
-    pub const ALL: [ItemId; 15] = [
+    pub const ALL: [ItemId; 16] = [
         ItemId::Log,
         ItemId::Planks,
         ItemId::Stick,
@@ -153,6 +161,7 @@ impl ItemId {
         ItemId::FlintAndSteel,
         ItemId::Obsidian,
         ItemId::Dirt,
+        ItemId::IronPickaxe,
     ];
 
     pub fn spec(self) -> ItemSpec {
@@ -172,6 +181,7 @@ impl ItemId {
             ItemId::FlintAndSteel => ItemSpec { item: self, id: "flint_and_steel", label: "flint and steel", places: None, tool: None },
             ItemId::Obsidian => ItemSpec { item: self, id: "obsidian", label: "obsidian", places: Some(BlockId::Obsidian), tool: None },
             ItemId::Dirt => ItemSpec { item: self, id: "dirt", label: "dirt", places: Some(BlockId::Dirt), tool: None },
+            ItemId::IronPickaxe => ItemSpec { item: self, id: "iron_pickaxe", label: "iron pickaxe", places: None, tool: Some(ToolSpec { tier: 3, speed: 6.0, durability: 250 }) },
         }
     }
 
@@ -206,7 +216,7 @@ pub struct RecipeSpec {
     pub station: Station,
 }
 
-pub const RECIPES: [RecipeSpec; 7] = [
+pub const RECIPES: [RecipeSpec; 8] = [
     RecipeSpec { id: "planks", output: ItemId::Planks, output_count: 4, inputs: &[(ItemId::Log, 1)], station: Station::Hand },
     RecipeSpec { id: "sticks", output: ItemId::Stick, output_count: 4, inputs: &[(ItemId::Planks, 2)], station: Station::Hand },
     RecipeSpec { id: "crafting_table", output: ItemId::CraftingTable, output_count: 1, inputs: &[(ItemId::Planks, 4)], station: Station::Hand },
@@ -214,6 +224,7 @@ pub const RECIPES: [RecipeSpec; 7] = [
     RecipeSpec { id: "stone_pickaxe", output: ItemId::StonePickaxe, output_count: 1, inputs: &[(ItemId::Cobblestone, 3), (ItemId::Stick, 2)], station: Station::CraftingTable },
     RecipeSpec { id: "furnace", output: ItemId::Furnace, output_count: 1, inputs: &[(ItemId::Cobblestone, 8)], station: Station::CraftingTable },
     RecipeSpec { id: "flint_and_steel", output: ItemId::FlintAndSteel, output_count: 1, inputs: &[(ItemId::IronIngot, 1), (ItemId::Flint, 1)], station: Station::Hand },
+    RecipeSpec { id: "iron_pickaxe", output: ItemId::IronPickaxe, output_count: 1, inputs: &[(ItemId::IronIngot, 3), (ItemId::Stick, 2)], station: Station::CraftingTable },
 ];
 
 pub fn recipe(id: &str) -> Option<&'static RecipeSpec> {
@@ -343,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn ladder_is_the_13_public_rungs_in_order_and_only_eight_are_supported() {
+    fn ladder_is_the_13_public_rungs_in_order_and_all_are_supported() {
         let ids: Vec<&str> = MilestoneId::ALL.iter().map(|m| m.id()).collect();
         assert_eq!(
             ids,
@@ -353,9 +364,10 @@ mod tests {
             ]
         );
         assert_eq!(MilestoneId::ALL.iter().filter(|m| m.supported()).count(), SUPPORTED_RUNG_COUNT);
+        assert_eq!(SUPPORTED_RUNG_COUNT, LADDER_LEN);
         for (i, m) in MilestoneId::ALL.iter().enumerate() {
             assert_eq!(m.index(), i);
-            assert_eq!(m.supported(), i < SUPPORTED_RUNG_COUNT);
+            assert!(m.supported());
         }
     }
 

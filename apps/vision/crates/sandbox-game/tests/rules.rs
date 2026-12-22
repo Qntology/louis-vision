@@ -169,3 +169,81 @@ fn breaking_a_tool_after_its_durability_unequips_it() {
     assert_eq!(state.inventory.equipped, None);
     assert_eq!(state.inventory.count(ItemId::WoodenPickaxe), 0);
 }
+
+#[test]
+fn attack_kills_a_hostile_mob_and_sets_the_kill_evidence() {
+    let mut state = GameState::new(7, (32, 32), (16.0, 16.0));
+    assert!(!state.mobs.is_empty(), "worldgen must place hostile mobs");
+    let mob = state.mobs[0].clone();
+    stand_next_to(&mut state, mob.x, mob.z);
+    let mut hits = 0;
+    while state.mobs.iter().any(|m| m.id == mob.id) && hits < 10 {
+        state.apply(&GameAction::Attack { mob: mob.id }).unwrap();
+        hits += 1;
+    }
+    assert_eq!(state.mobs_slain, 1);
+    assert_eq!(hits, 4, "no tool: 1 damage per hit against 4 hp");
+    assert!(state.mobs.iter().all(|m| m.id != mob.id));
+    assert!(state.milestone_evidence()[8]);
+    assert_eq!(state.milestones.reached_count, 0, "kill evidence cannot pay before the earlier rungs");
+    assert!(state.events.iter().any(|r| matches!(r.event, GameEvent::MobSlain { .. })));
+    assert_eq!(state.apply(&GameAction::Attack { mob: mob.id }).unwrap_err().code(), "unknown_mob");
+}
+
+#[test]
+fn iron_pickaxe_needs_three_ingots_a_table_and_mines_obsidian() {
+    let mut state = GameState::new(7, (32, 32), (16.0, 16.0));
+    state.inventory.add(ItemId::IronIngot, 3);
+    state.inventory.add(ItemId::Stick, 2);
+    assert_eq!(state.apply(&GameAction::Craft { recipe: "iron_pickaxe".into() }).unwrap_err().code(), "missing_station");
+    let (px, pz) = (state.player.x.floor() as i32, state.player.z.floor() as i32);
+    let (nx, nz) = free_neighbor(&state, px, pz);
+    state.blocks.insert((nx, nz), BlockId::CraftingTable);
+    state.apply(&GameAction::Craft { recipe: "iron_pickaxe".into() }).unwrap();
+    state.apply(&GameAction::Equip { item: Some(ItemId::IronPickaxe) }).unwrap();
+    assert_eq!(state.inventory.tool_tier(), 3);
+
+    let (ox, oz) = *state.blocks.iter().find(|(_, b)| **b == BlockId::Obsidian).map(|(k, _)| k).unwrap();
+    stand_next_to(&mut state, ox, oz);
+    state.apply(&GameAction::MineBlock { x: ox, z: oz }).unwrap();
+    assert_eq!(state.inventory.count(ItemId::Obsidian), 1);
+    assert!(state.milestone_evidence()[10]);
+}
+
+#[test]
+fn gravel_drops_flint_for_flint_and_steel() {
+    let mut state = GameState::new(7, (32, 32), (16.0, 16.0));
+    let (gx, gz) = *state.blocks.iter().find(|(_, b)| **b == BlockId::Gravel).map(|(k, _)| k).unwrap();
+    stand_next_to(&mut state, gx, gz);
+    state.apply(&GameAction::MineBlock { x: gx, z: gz }).unwrap();
+    assert_eq!(state.inventory.count(ItemId::Flint), 1);
+    state.inventory.add(ItemId::IronIngot, 1);
+    state.apply(&GameAction::Craft { recipe: "flint_and_steel".into() }).unwrap();
+    assert_eq!(state.inventory.count(ItemId::FlintAndSteel), 1);
+    assert!(state.milestone_evidence()[9]);
+}
+
+#[test]
+fn portal_needs_a_complete_obsidian_ring_and_flint_and_steel() {
+    let mut state = GameState::new(7, (32, 32), (16.0, 16.0));
+    let (cx, cz) = (state.player.x.floor() as i32, state.player.z.floor() as i32);
+    state.inventory.add(ItemId::FlintAndSteel, 1);
+
+    // No ring yet -> not a portal frame, and nothing to enter.
+    assert_eq!(
+        state.apply(&GameAction::UseOn { item: ItemId::FlintAndSteel, x: cx, z: cz }).unwrap_err().code(),
+        "not_portal_frame"
+    );
+    assert_eq!(state.apply(&GameAction::EnterPortal).unwrap_err().code(), "no_portal_nearby");
+
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+        state.blocks.insert((cx + dx, cz + dz), BlockId::Obsidian);
+    }
+    state.apply(&GameAction::UseOn { item: ItemId::FlintAndSteel, x: cx, z: cz }).unwrap();
+    assert_eq!(state.block_at(cx, cz), Some(BlockId::Portal));
+    assert!(state.milestone_evidence()[11]);
+    state.apply(&GameAction::EnterPortal).unwrap();
+    assert!(state.entered_nether);
+    assert!(state.milestone_evidence()[12]);
+    assert!(state.events.iter().any(|r| matches!(r.event, GameEvent::EnteredNether)));
+}

@@ -28,6 +28,13 @@ pub enum GameAction {
         #[serde(default)]
         item: Option<ItemId>,
     },
+    /// Attack a hostile mob in reach. Damage is `1 + pickaxe tier` (4 hp mobs die in two hits).
+    Attack { mob: u32 },
+    /// Use an item on a block column. `flint_and_steel` on the empty centre of a
+    /// 3x3 obsidian ring lights a portal block there.
+    UseOn { item: ItemId, x: i32, z: i32 },
+    /// Step into a portal block within reach: enter the Nether.
+    EnterPortal,
     /// Respawn at the spawn point after a death. Only valid when the player is dead.
     Respawn,
     /// Record a command attempt in the audit trail. Benchmark commands are never allowed.
@@ -46,6 +53,9 @@ impl GameAction {
             GameAction::Craft { .. } => "craft",
             GameAction::Smelt { .. } => "smelt",
             GameAction::Equip { .. } => "equip",
+            GameAction::Attack { .. } => "attack",
+            GameAction::UseOn { .. } => "use_on",
+            GameAction::EnterPortal => "enter_portal",
             GameAction::Respawn => "respawn",
             GameAction::Command { .. } => "command",
             GameAction::SetGameMode { .. } => "set_game_mode",
@@ -72,6 +82,9 @@ pub enum GameError {
     MissingIngredients { recipe: String },
     MissingFuel { needed: u32, have: u32 },
     NoFurnace,
+    UnknownMob { mob: u32 },
+    NotPortalFrame { x: i32, z: i32 },
+    NoPortalNearby,
     AlreadyAlive,
     Unsupported { what: String },
 }
@@ -94,6 +107,9 @@ impl GameError {
             GameError::MissingIngredients { .. } => "missing_ingredients",
             GameError::MissingFuel { .. } => "missing_fuel",
             GameError::NoFurnace => "no_furnace",
+            GameError::UnknownMob { .. } => "unknown_mob",
+            GameError::NotPortalFrame { .. } => "not_portal_frame",
+            GameError::NoPortalNearby => "no_portal_nearby",
             GameError::AlreadyAlive => "already_alive",
             GameError::Unsupported { .. } => "unsupported",
         }
@@ -120,6 +136,9 @@ impl std::fmt::Display for GameError {
             GameError::MissingIngredients { recipe } => write!(f, "missing ingredients for {recipe}"),
             GameError::MissingFuel { needed, have } => write!(f, "missing fuel: need {needed}, have {have}"),
             GameError::NoFurnace => write!(f, "no furnace within reach"),
+            GameError::UnknownMob { mob } => write!(f, "no hostile mob with id {mob}"),
+            GameError::NotPortalFrame { x, z } => write!(f, "({x},{z}) is not the empty centre of a 3x3 obsidian ring"),
+            GameError::NoPortalNearby => write!(f, "no portal within reach"),
             GameError::AlreadyAlive => write!(f, "player is already alive"),
             GameError::Unsupported { what } => write!(f, "unsupported in this profile cut: {what}"),
         }

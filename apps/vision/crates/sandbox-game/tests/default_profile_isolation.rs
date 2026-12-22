@@ -21,7 +21,7 @@ fn game_state_builds_from_the_world_without_changing_it() {
     assert_eq!(world.snapshot(), before, "building the game state must not mutate the default world");
 
     run_supported_ladder(&mut game).expect("ladder");
-    assert_eq!(game.milestones.reached_count, 8);
+    assert_eq!(game.milestones.reached_count, 13);
     assert_eq!(world.snapshot(), before, "running game actions must not mutate the default world");
 }
 

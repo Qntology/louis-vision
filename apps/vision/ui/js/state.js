@@ -41,6 +41,7 @@ export const state = {
   toggles: { cctv: true, boxes: true, path: true, oracle: false },
 
   terrain: 'rugged',
+  profile: 'default',
   worldConfigKey: null,
   worldPlanKey: null,
   snapshot: null,
