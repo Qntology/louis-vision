@@ -294,6 +294,8 @@ pub struct Runtime {
     pub(crate) ts: crate::tshub::TsHub,
     pub(crate) clock_seq: u64,
     pub(crate) world: World,
+    /// Isolated `minecraft_like` game state. `None` for the default profile.
+    pub(crate) game: Option<sandbox_game::GameState>,
     pub(crate) cam: Camera,
     parser: Parser,
     embedder: Option<Arc<dyn PhraseEmbedder + Send + Sync>>,
@@ -380,6 +382,7 @@ impl Runtime {
         let mut rt = Runtime {
             cfg,
             world,
+            game: None,
             cam,
             parser,
             embedder: None,
@@ -453,7 +456,20 @@ impl Runtime {
             rt.recognizer.mode()
         );
         rt.log("world", Level::Info, msg, Some(json!({"seed": rt.cfg.seed, "cells": rt.cfg.cells})));
+        rt.game = rt.new_game_state();
         Ok(rt)
+    }
+
+    /// Build the game state for the configured profile, if any. `default` is `None`.
+    fn new_game_state(&self) -> Option<sandbox_game::GameState> {
+        match self.cfg.profile {
+            sandbox_game::GameProfile::Default => None,
+            sandbox_game::GameProfile::MinecraftLike => {
+                let mut game = sandbox_game::GameState::from_world(&self.world, self.cfg.seed);
+                game.tick = self.world.tick;
+                Some(game)
+            }
+        }
     }
 
     pub(crate) fn log(&mut self, cat: &str, level: Level, msg: impl Into<String>, data: Option<Value>) {
@@ -820,6 +836,15 @@ impl Runtime {
 
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
+    }
+
+    /// The `minecraft_like` game state, if the runtime is in that profile.
+    pub fn game(&self) -> Option<&sandbox_game::GameState> {
+        self.game.as_ref()
+    }
+
+    pub fn game_mut(&mut self) -> Option<&mut sandbox_game::GameState> {
+        self.game.as_mut()
     }
 
     pub fn camera(&self) -> &Camera {
@@ -1273,6 +1298,8 @@ impl Runtime {
         let world = new_world(&next)?;
         self.cfg = next;
         self.world = world;
+        let game = self.new_game_state();
+        self.game = game;
         self.felt_unit_kg.clear();
         self.felt_push.clear();
         self.nn_live.sync_run(
@@ -1325,6 +1352,8 @@ impl Runtime {
             crate::nnlive::Clock { seq: self.clock_seq, tick: self.world.tick, time_s: self.world.time_s },
         );
         self.world.reset_world_keep_body().map_err(|e| anyhow!("월드를 되돌릴 수 없습니다: {e}"))?;
+        let game = self.new_game_state();
+        self.game = game;
         self.felt_unit_kg.clear();
         self.felt_push.clear();
         let mode = self.crew.mode;
@@ -1471,6 +1500,14 @@ impl Runtime {
         }
         if self.world.tick.saturating_sub(self.last_flush_tick) >= 600 {
             self.flush_sds();
+        }
+        if self.game.is_some() {
+            let game_events = self.game.as_mut().map(|g| g.advance(1)).unwrap_or_default();
+            for record in game_events {
+                if let sandbox_game::GameEvent::MilestoneReached { id, tick } = record.event {
+                    self.log("game", Level::Info, format!("마일스톤 달성: {} ({}) @tick {tick}", id.label(), id.id()), Some(json!({"milestone": id.id(), "tick": tick})));
+                }
+            }
         }
         events
     }

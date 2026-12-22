@@ -22,7 +22,8 @@ const SHIM: &str = r#"<script>
     'units_list','unit_frame','unit_apply','rig_prompt','rig_edit','rig_params','rig_commit',
     'char_prompt','stage_cad_prompt','stage_slice_program','stage_mask_apply','stage_render_step','stage_render_abort','stage_dmx_state','stage_scenario_switch','stereo_mode_use','sensory_mode_set',
     'video_sidecar_audit','peer_evict_sidecar_zero','stage_vace_preview_sub','stage_rgbad_bake_main','stage_obb_layer_update','stage_blackout_albedo_audit',
-    'rig_stage_blind','sketch_commit','track_b_relief_bake','stage_privacy_zeroize']);
+    'rig_stage_blind','sketch_commit','track_b_relief_bake','stage_privacy_zeroize',
+    'game_action','game_snapshot','game_oracle_snapshot']);
   let mock = null;
   window.__TAURI__ = { core: { invoke: async (cmd, args) => {
     if (!WORLD.has(cmd)) {

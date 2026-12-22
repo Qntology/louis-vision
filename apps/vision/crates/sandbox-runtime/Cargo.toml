@@ -22,6 +22,7 @@ sandbox-core = { path = "../sandbox-core" }
 sandbox-search = { path = "../sandbox-search" }
 sandbox-quest = { path = "../sandbox-quest" }
 sandbox-world = { path = "../sandbox-world" }
+sandbox-game = { path = "../sandbox-game" }
 lv-kernels = { workspace = true }
 lv-sds = { workspace = true }
 lv-core = { workspace = true }
