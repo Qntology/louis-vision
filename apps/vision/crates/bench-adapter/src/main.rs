@@ -174,7 +174,8 @@ fn capabilities() -> Value {
             {"cmd": "bench_embed_image", "status": "implemented"},
             {"cmd": "bench_embed_score", "status": "implemented"},
             {"cmd": "bench_perforate_text", "status": "implemented"},
-            {"cmd": "bench_sandbox_step", "status": "implemented_probe"}
+            {"cmd": "bench_sandbox_step", "status": "implemented_probe"},
+            {"cmd": "cmd_shutdown", "status": "implemented"}
         ],
         "model_env": ["BENCH_LOUIS_VISION_MODEL", "PD_MODEL_DIR"],
         "fallback": "deterministic_768 when no model directory is set"
@@ -256,6 +257,7 @@ fn dispatch(cmd: &str, args: &Value) -> Result<Value, (String, String)> {
             }))
         }
         "bench_sandbox_step" => sandbox_step(args),
+        "cmd_shutdown" => Ok(json!({"status": "shutdown"})),
         "bench_perforate_text" => {
             let text = arg_str(args, "text")
                 .ok_or_else(|| ("invalid_input".to_string(), "text is required".to_string()))?;
@@ -310,6 +312,9 @@ fn main() {
         };
         println!("{response}");
         let _ = stdout.flush();
+        if cmd == "cmd_shutdown" {
+            break;
+        }
     }
 }
 
