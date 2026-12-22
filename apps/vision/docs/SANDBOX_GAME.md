@@ -24,6 +24,7 @@ one logical block = 2×2 terrain cells = 1 m). The default profile is untouched.
 | `game_action` | apply one `GameAction` JSON → `{ok, events, observation}` |
 | `game_snapshot` | `GameObservation` — agent-visible: player, inventory, blocks/mobs within 8 m. **No oracle fields.** |
 | `game_oracle_snapshot` | `GameOracleSnapshot` — scoring only: full blocks, mobs, milestones, events, sha256 `state_hash` |
+| `game_frame` | deterministic top-down RGB tile frame of the **observation only** (`{width,height,format:"rgb8",tile_px,rgb_base64}`) |
 | `sim_step` | advances world + game clock (1 tick = 0.1 s); response has a compact `game` summary (null in default) |
 
 `game_action` examples:
@@ -68,6 +69,15 @@ Errors are typed strings from `GameError` (e.g. `wrong_tool`, `out_of_reach`,
   `score_pct = reached_count / 13 * 100` (13/13 = 100).
 - This is our own lightweight simulator, not Minecraft; no Minecraft assets/data.
 
+## Observation frame (first pixel surface)
+
+`src/render.rs` — `render_observation(&GameObservation) -> GameFrame` draws a top-down
+tile frame (8 px per block, 17×17 blocks around the player, 136×136 px) from
+`visible_blocks` / `visible_mobs` / `player` **only** (no oracle state).
+`block_rgb(block)` / `block_for_rgb(rgb)` / `decode_blocks(frame, ...)` round-trip block
+tiles. `GameState::observation_frame()` and the `game_frame` command expose it.
+A first-person voxel renderer and a pixel-only (`vision_only`) agent are still TODO.
+
 ## Tests
 
 ```powershell
@@ -77,16 +87,17 @@ cargo test --offline -p sandbox-runtime --test minecraft_like_profile
 cargo run --offline -p sandbox-game --example ladder_baseline -- --seed 20261222
 ```
 
-- `sandbox-game`: 44 tests (registry, rules incl. attack/portal, deterministic replay,
-  milestone ordering, observation/oracle split, default-profile isolation).
-- `sandbox-runtime` `tests/minecraft_like_profile.rs`: 6 tests through `api_call`
+- `sandbox-game`: 50 tests (registry, rules incl. attack/portal, deterministic replay,
+  milestone ordering, observation/oracle split, default-profile isolation, render frame).
+- `sandbox-runtime` `tests/minecraft_like_profile.rs`: 7 tests through `api_call`
   (opt-in profile, full 13-rung ladder replay via `game_action` + `sim_step` waits,
-  oracle hash verify, switching profile back leaves the default world snapshot + `traj_digests`
-  bit-identical).
+  oracle hash verify, `game_frame`, switching profile back leaves the default world
+  snapshot + `traj_digests` bit-identical).
 
 ## Limits
 
-- CPU raycaster does not draw the block overlay yet; no pixel-only vision agent.
+- The observation frame is top-down (first cut); no first-person voxel renderer and no
+  pixel-only vision agent yet.
 - Movement checks only the destination column (no collision/height); actions are atomic.
 - No official CUA-bench Game trial (real Minecraft + native grader); local results are
   not an official score.

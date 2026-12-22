@@ -171,3 +171,17 @@ fn default_world_ticks_are_unchanged_when_minecraft_like_is_not_selected() {
     assert_eq!(a.traj_digests(), b.traj_digests());
     assert!(!a.traj_digests().is_empty());
 }
+
+#[test]
+fn game_frame_returns_a_top_down_rgb_frame_of_the_observation() {
+    let mut rt = runtime(7);
+    assert!(rt.api_call("game_frame", &json!({})).is_err(), "default profile has no game frame");
+    rt.api_call("world_new", &json!({"seed": 20261222, "size": 64, "profile": "minecraft_like"})).unwrap();
+    let frame = rt.api_call("game_frame", &json!({})).unwrap();
+    assert_eq!(frame["format"], "rgb8");
+    assert_eq!(frame["tile_px"], 8);
+    assert_eq!(frame["width"], 17 * 8);
+    assert_eq!(frame["height"], 17 * 8);
+    let b64 = frame["rgb_base64"].as_str().unwrap();
+    assert_eq!(b64.len(), (136 * 136 * 3 + 2) / 3 * 4);
+}
