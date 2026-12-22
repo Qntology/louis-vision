@@ -5,8 +5,9 @@
 //!
 //! * block / item / recipe / tool registry ([`registry`])
 //! * slot inventory, mining, placing, crafting, smelting ([`state`])
-//! * an ordered 13-rung milestone ladder with an executable predicate for the first
-//!   eight rungs ([`oracle::MilestoneState`]); rungs 9..13 are explicitly unsupported
+//! * an ordered 13-rung milestone ladder with an executable predicate for every rung
+//!   ([`oracle::MilestoneState`]): gathering, crafting, smelting, a hostile mob,
+//!   flint and steel, obsidian, a 3x3 obsidian portal frame and entering the Nether
 //! * an agent-visible [`observation::GameObservation`] and a scoring-only
 //!   [`oracle::GameOracleSnapshot`] — the two types are separate on purpose so the
 //!   control path never needs the ground truth
@@ -32,10 +33,11 @@ pub mod worldgen;
 
 pub use action::{GameAction, GameError};
 pub use event::{GameEvent, GameEventRecord};
-pub use observation::{GameObservation, InventorySlot, PlayerView, VisibleBlock};
+pub use observation::{GameObservation, InventorySlot, PlayerView, VisibleBlock, VisibleMob};
 pub use oracle::{BlockEntry, GameOracleSnapshot, MilestoneRung, MilestoneState};
 pub use registry::{BlockId, BlockSpec, ItemId, ItemSpec, MilestoneId, RecipeSpec, Station, ToolSpec, LADDER_LEN, REACH_M, RECIPES, SMELT_FUEL, SMELT_INPUT, SMELT_OUTPUT, SMELT_TICKS, SUPPORTED_RUNG_COUNT};
-pub use state::{GameState, Inventory, PlayerState, SmeltJob, PLAYER_MAX_HEALTH, VIEW_RADIUS_BLOCKS};
+pub use baseline::LadderOp;
+pub use state::{GameState, HostileMob, Inventory, PlayerState, SmeltJob, HOSTILE_MOB_HP, PLAYER_MAX_HEALTH, VIEW_RADIUS_BLOCKS};
 
 use serde::{Deserialize, Serialize};
 

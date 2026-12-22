@@ -40,19 +40,18 @@ fn tampering_with_the_oracle_breaks_its_hash() {
 }
 
 #[test]
-fn ladder_is_ordered_and_only_the_supported_eight_pay() {
+fn ladder_is_ordered_and_reaches_all_thirteen_rungs() {
     let mut state = GameState::new(20261222, (32, 32), (16.0, 16.0));
     let report = run_supported_ladder(&mut state).unwrap();
     assert_eq!(report.milestones.rungs.len(), LADDER_LEN);
-    assert_eq!(report.milestones.reached_count, 8);
-    assert_eq!(report.milestones.reached_ids().len(), 8);
-    assert!((report.milestones.score_pct - 8.0 * 100.0 / 13.0).abs() < 1e-9);
-    assert_eq!(report.milestones.next, Some(sandbox_game::MilestoneId::KillHostileMob));
-    // The five unsupported rungs must never claim success.
-    for rung in report.milestones.rungs.iter().skip(8) {
-        assert!(!rung.supported);
-        assert!(!rung.reached);
-        assert!(rung.reached_tick.is_none());
+    assert_eq!(report.milestones.reached_count, 13);
+    assert_eq!(report.milestones.reached_ids().len(), 13);
+    assert!((report.milestones.score_pct - 100.0).abs() < 1e-9);
+    assert_eq!(report.milestones.next, None);
+    for rung in &report.milestones.rungs {
+        assert!(rung.supported);
+        assert!(rung.reached, "rung {} must be reached", rung.id.id());
+        assert!(rung.reached_tick.is_some());
     }
     // The ladder is ordered: reached ticks never decrease.
     let ticks: Vec<u64> = report.milestones.rungs.iter().filter_map(|r| r.reached_tick).collect();

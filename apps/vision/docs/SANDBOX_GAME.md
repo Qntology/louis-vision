@@ -14,15 +14,17 @@ one logical block = 2×2 terrain cells = 1 m). The default profile is untouched.
 - `RuntimeConfig.profile = GameProfile::MinecraftLike` also selects it at construction.
 - `profile` omitted = keep the current profile; `"default"` removes the game state again.
 - `world_new` 응답은 기존과 같은 world snapshot이고, 게임 상태는 아래 명령으로 읽는다.
+- UI: 🌍 월드 설정의 **프로파일** select (`default` / `minecraft_like`). 월드 재생성 때 적용된다.
+  (Tauri `world_new` 명령과 dev-server `api_call` 모두 `profile` 인자를 받는다.)
 
 ## Commands (sandbox-runtime)
 
 | command | what |
 | :--- | :--- |
 | `game_action` | apply one `GameAction` JSON → `{ok, events, observation}` |
-| `game_snapshot` | `GameObservation` — agent-visible: player, inventory, blocks within 8 m. **No oracle fields.** |
-| `game_oracle_snapshot` | `GameOracleSnapshot` — scoring only: full blocks, milestones, events, sha256 `state_hash` |
-| `sim_step` | advances world + game clock; response has a compact `game` summary (null in default) |
+| `game_snapshot` | `GameObservation` — agent-visible: player, inventory, blocks/mobs within 8 m. **No oracle fields.** |
+| `game_oracle_snapshot` | `GameOracleSnapshot` — scoring only: full blocks, mobs, milestones, events, sha256 `state_hash` |
+| `sim_step` | advances world + game clock (1 tick = 0.1 s); response has a compact `game` summary (null in default) |
 
 `game_action` examples:
 
@@ -33,27 +35,37 @@ one logical block = 2×2 terrain cells = 1 m). The default profile is untouched.
 {"type":"place_block","x":12,"z":9,"block":"crafting_table"}
 {"type":"equip","item":"wooden_pickaxe"}
 {"type":"smelt","count":1}
+{"type":"attack","mob":0}
+{"type":"use_on","item":"flint_and_steel","x":16,"z":16}
+{"type":"enter_portal"}
 {"type":"command","command":"/give @s diamond_pickaxe"}
 {"type":"set_game_mode","mode":"creative"}
 ```
 
 Errors are typed strings from `GameError` (e.g. `wrong_tool`, `out_of_reach`,
-`missing_station`, `missing_ingredients`, `no_furnace`, `missing_fuel`).
+`missing_station`, `missing_ingredients`, `no_furnace`, `missing_fuel`,
+`unknown_mob`, `not_portal_frame`, `no_portal_nearby`).
 
 ## Rules in this cut
 
-- Blocks 12 · items 15 · recipes 7 · tools: wooden pickaxe (tier 1, 59), stone pickaxe (tier 2, 131).
-- Mining tier: stone / coal_ore ≥ 1, iron_ore ≥ 2, obsidian ≥ 3 (no tier-3 tool yet).
+- Blocks 14 · items 16 · recipes 8 · tools: wooden pickaxe (tier 1, 59), stone pickaxe
+  (tier 2, 131), iron pickaxe (tier 3, 250).
+- Mining tier: stone / coal_ore ≥ 1, iron_ore ≥ 2, obsidian ≥ 3.
+- Gravel drops flint; 1 iron_ingot + 1 flint → flint_and_steel; 3 iron_ingot + 2 stick
+  → iron_pickaxe (needs a placed crafting table).
 - Smelting: 1 iron_ore + 1 coal in a placed furnace → iron_ingot after 100 ticks (10 s).
+- Hostile mobs: deterministic worldgen placement (2..8, one per 256 columns), 4 hp.
+  `attack` deals `1 + pickaxe tier` damage within reach (a stone pickaxe kills in 2 hits).
+- Portal: an empty centre surrounded by 8 obsidian (3×3 ring) + `use_on flint_and_steel`
+  lights a `portal` block; `enter_portal` within reach sets `entered_nether`.
 - `Command` and non-survival `SetGameMode` are audited (`allowed:false`) and change nothing.
 - Deterministic: same seed + same actions → identical events, oracle snapshot and sha256 hash.
-- Ordered 13-rung public CUA-bench ladder; **only rungs 0..7 are executable predicates**:
+- **All 13 public CUA-bench rungs are executable predicates**:
 
-  `log → crafting_table → wooden_pickaxe → cobblestone → stone_pickaxe → furnace → iron_ore → iron_ingot`
+  `log → crafting_table → wooden_pickaxe → cobblestone → stone_pickaxe → furnace →
+  iron_ore → iron_ingot → kill_hostile_mob → flint_and_steel → obsidian → portal → enter_nether`
 
-  Rungs 8..12 (`kill_hostile_mob`, `flint_and_steel`, `obsidian`, `portal`, `enter_nether`)
-  are reported `supported:false`, `reached:false` and never pay.
-  `score_pct = reached_count / 13 * 100` (8/13 = 61.538…).
+  `score_pct = reached_count / 13 * 100` (13/13 = 100).
 - This is our own lightweight simulator, not Minecraft; no Minecraft assets/data.
 
 ## Tests
@@ -65,16 +77,16 @@ cargo test --offline -p sandbox-runtime --test minecraft_like_profile
 cargo run --offline -p sandbox-game --example ladder_baseline -- --seed 20261222
 ```
 
-- `sandbox-game`: 39 tests (registry, rules, deterministic replay, milestone ordering,
-  observation/oracle split, default-profile isolation).
+- `sandbox-game`: 44 tests (registry, rules incl. attack/portal, deterministic replay,
+  milestone ordering, observation/oracle split, default-profile isolation).
 - `sandbox-runtime` `tests/minecraft_like_profile.rs`: 6 tests through `api_call`
-  (opt-in profile, ladder replay via `game_action` + `sim_step(100)`, oracle hash verify,
-  switching profile back leaves the default world snapshot + `traj_digests` bit-identical).
+  (opt-in profile, full 13-rung ladder replay via `game_action` + `sim_step` waits,
+  oracle hash verify, switching profile back leaves the default world snapshot + `traj_digests`
+  bit-identical).
 
 ## Limits
 
-- No combat / flint-and-steel use / obsidian / portal / Nether (rungs 9..13).
-- CPU raycaster does not draw the block overlay yet; no vision_only agent.
+- CPU raycaster does not draw the block overlay yet; no pixel-only vision agent.
 - Movement checks only the destination column (no collision/height); actions are atomic.
-- No UI profile selector yet (API only).
-- A local result is **not** an official CUA-bench Game score.
+- No official CUA-bench Game trial (real Minecraft + native grader); local results are
+  not an official score.

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::observation::{InventorySlot, PlayerView};
 use crate::registry::{MilestoneId, LADDER_LEN, SUPPORTED_RUNG_COUNT};
-use crate::state::{GameState, SmeltJob};
+use crate::state::{GameState, HostileMob, SmeltJob};
 use crate::event::GameEventRecord;
 use crate::registry::BlockId;
 
@@ -110,6 +110,9 @@ pub struct GameOracleSnapshot {
     pub player: PlayerView,
     pub milestones: MilestoneState,
     pub smelts: Vec<SmeltJob>,
+    pub mobs: Vec<HostileMob>,
+    pub mobs_slain: u32,
+    pub entered_nether: bool,
     pub events: Vec<GameEventRecord>,
     pub state_hash: String,
 }
@@ -129,6 +132,9 @@ impl GameState {
             player: PlayerView { x: self.player.x, z: self.player.z, health: self.player.health, alive: self.player.alive },
             milestones: self.milestones.clone(),
             smelts: self.smelts.clone(),
+            mobs: self.mobs.clone(),
+            mobs_slain: self.mobs_slain,
+            entered_nether: self.entered_nether,
             events: self.events.clone(),
             state_hash: String::new(),
         };

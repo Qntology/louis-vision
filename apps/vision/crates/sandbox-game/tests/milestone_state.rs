@@ -37,16 +37,16 @@ fn a_later_rung_never_pays_before_the_rungs_under_it() {
 }
 
 #[test]
-fn all_evidence_true_still_stops_at_the_eight_supported_rungs() {
+fn all_evidence_true_reaches_all_thirteen_supported_rungs() {
     let mut state = MilestoneState::new();
     let evidence = [true; LADDER_LEN];
     let newly = state.refresh(&evidence, 1);
     assert_eq!(newly.len(), SUPPORTED_RUNG_COUNT);
-    assert_eq!(state.reached_count, 8);
-    assert_eq!(state.next, Some(MilestoneId::KillHostileMob));
-    assert!((state.score_pct - 61.53846153846154).abs() < 1e-9);
-    for rung in state.rungs.iter().skip(SUPPORTED_RUNG_COUNT) {
-        assert!(!rung.reached, "unsupported rung {} must not claim success", rung.id.id());
+    assert_eq!(state.reached_count, 13);
+    assert_eq!(state.next, None);
+    assert!((state.score_pct - 100.0).abs() < 1e-9);
+    for rung in &state.rungs {
+        assert!(rung.supported && rung.reached, "rung {} must be reached", rung.id.id());
     }
 }
 
@@ -68,6 +68,6 @@ fn milestone_ids_match_the_public_13_rung_ladder() {
     assert_eq!(MilestoneId::ALL[12].id(), "enter_nether");
     assert!(MilestoneId::Log.supported());
     assert!(MilestoneId::IronIngot.supported());
-    assert!(!MilestoneId::KillHostileMob.supported());
-    assert!(!MilestoneId::EnterNether.supported());
+    assert!(MilestoneId::KillHostileMob.supported());
+    assert!(MilestoneId::EnterNether.supported());
 }

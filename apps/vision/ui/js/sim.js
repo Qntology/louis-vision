@@ -47,7 +47,7 @@ export async function refreshBody() {
 export async function newWorld(seed, size, terrain = state.terrain ?? 'rugged') {
   setPlaying(false);
   try {
-    const snap = await call('world_new', { seed, size, terrain, config: state.config, base: state.config.base, body: state.bodyPlan ?? null });
+    const snap = await call('world_new', { seed, size, terrain, profile: state.profile ?? 'default', config: state.config, base: state.config.base, body: state.bodyPlan ?? null });
     state.worldConfigKey = JSON.stringify(state.config);
     state.worldPlanKey = JSON.stringify(state.bodyPlan);
     state.detections = [];

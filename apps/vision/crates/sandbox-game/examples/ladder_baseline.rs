@@ -4,7 +4,7 @@
 //!   cargo run --offline -p sandbox-game --example ladder_baseline -- --seed 20261222 --out report.json
 //!
 //! Builds the `minecraft_like` state over a real sandbox-world terrain, runs the
-//! `api_assisted` scripted baseline for the supported eight rungs and prints a JSON
+//! `api_assisted` scripted baseline for all 13 rungs and prints a JSON
 //! report. This is a LOCAL simulator result. It is NOT an official CUA-bench score
 //! and never claims one.
 
@@ -60,6 +60,10 @@ fn main() {
             GameEvent::MilestoneReached { .. } => "milestone_reached",
             GameEvent::CommandUsed { .. } => "command_used",
             GameEvent::GameModeChangeRequested { .. } => "game_mode_change_requested",
+            GameEvent::MobHit { .. } => "mob_hit",
+            GameEvent::MobSlain { .. } => "mob_slain",
+            GameEvent::PortalIgnited { .. } => "portal_ignited",
+            GameEvent::EnteredNether => "entered_nether",
         };
         *event_counts.entry(key.to_string()).or_insert(0) += 1;
     }

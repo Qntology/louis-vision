@@ -86,12 +86,14 @@ export async function resetBody() {
 
 export function initWorldPanel() {
   state.terrain = $('world-terrain').value;
+  state.profile = $('world-profile').value;
   const run = async () => {
     const btn = $('world-new');
     btn.disabled = true;
     try {
       const seed = Math.max(0, Math.floor(Number($('world-seed').value) || 0));
       state.terrain = $('world-terrain').value;
+      state.profile = $('world-profile').value;
       await newWorld(seed, Number($('world-size').value), state.terrain);
     } finally {
       btn.disabled = false;
@@ -100,6 +102,7 @@ export function initWorldPanel() {
   $('world-new').addEventListener('click', run);
   $('world-seed').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
   $('world-terrain').addEventListener('change', (e) => { state.terrain = e.target.value; });
+  $('world-profile').addEventListener('change', (e) => { state.profile = e.target.value; });
   $('world-reset').addEventListener('click', resetWorld);
   $('body-reset').addEventListener('click', resetBody);
   bus.on('snapshot', (snap) => {

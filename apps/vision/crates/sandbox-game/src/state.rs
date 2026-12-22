@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{GameAction, GameError};
 use crate::event::{GameEvent, GameEventRecord};
-use crate::observation::{GameObservation, InventorySlot, PlayerView, VisibleBlock};
+use crate::observation::{GameObservation, InventorySlot, PlayerView, VisibleBlock, VisibleMob};
 use crate::oracle::MilestoneState;
 use crate::registry::*;
 use crate::worldgen;
@@ -163,6 +163,20 @@ pub struct SmeltJob {
     pub finish_tick: u64,
 }
 
+/// A hostile mob (one per 256 columns, clamped 2..8). 4 hp; an attack deals
+/// `1 + pickaxe tier` damage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostileMob {
+    pub id: u32,
+    pub kind: String,
+    pub x: i32,
+    pub z: i32,
+    pub hp: u32,
+    pub max_hp: u32,
+}
+
+pub const HOSTILE_MOB_HP: u32 = 4;
+
 #[derive(Clone, Debug)]
 pub struct GameState {
     pub seed: u64,
@@ -176,6 +190,10 @@ pub struct GameState {
     pub milestones: MilestoneState,
     pub events: Vec<GameEventRecord>,
     pub smelts: Vec<SmeltJob>,
+    /// Hostile mobs still alive (deterministic worldgen placement).
+    pub mobs: Vec<HostileMob>,
+    pub mobs_slain: u32,
+    pub entered_nether: bool,
     /// Max count ever held for each item (milestone evidence).
     pub seen: BTreeMap<ItemId, u32>,
     /// Recipe ids crafted at least once (milestone evidence).
@@ -217,10 +235,16 @@ impl GameState {
         let bw = dims.0.max(1) as f32;
         let bd = dims.1.max(1) as f32;
         let spawn = (spawn.0.clamp(0.01, (bw - 0.01).max(0.01)), spawn.1.clamp(0.01, (bd - 0.01).max(0.01)));
+        let dims = (dims.0.max(1), dims.1.max(1));
+        let mobs: Vec<HostileMob> = worldgen::spawn_mob_positions(seed, dims, spawn, &blocks)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, z))| HostileMob { id: i as u32, kind: "zombie".to_string(), x, z, hp: HOSTILE_MOB_HP, max_hp: HOSTILE_MOB_HP })
+            .collect();
         GameState {
             seed,
             tick: 0,
-            dims: (dims.0.max(1), dims.1.max(1)),
+            dims,
             spawn,
             blocks,
             inventory: Inventory::new(),
@@ -228,6 +252,9 @@ impl GameState {
             milestones: MilestoneState::new(),
             events: Vec::new(),
             smelts: Vec::new(),
+            mobs,
+            mobs_slain: 0,
+            entered_nether: false,
             seen: BTreeMap::new(),
             crafted: BTreeSet::new(),
             smelted: BTreeMap::new(),
@@ -269,6 +296,15 @@ impl GameState {
             })
             .collect();
         visible_blocks.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m).then(a.x.cmp(&b.x)).then(a.z.cmp(&b.z)));
+        let mut visible_mobs: Vec<VisibleMob> = self
+            .mobs
+            .iter()
+            .filter_map(|m| {
+                let d = self.distance_to_block(m.x, m.z);
+                (d <= radius).then_some(VisibleMob { id: m.id, kind: m.kind.clone(), x: m.x, z: m.z, hp: m.hp, distance_m: d })
+            })
+            .collect();
+        visible_mobs.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m).then(a.id.cmp(&b.id)));
         GameObservation {
             profile: "minecraft_like".to_string(),
             tick: self.tick,
@@ -276,6 +312,7 @@ impl GameState {
             equipped: self.inventory.equipped,
             inventory: self.inventory.slots(),
             visible_blocks,
+            visible_mobs,
             view_radius: VIEW_RADIUS_BLOCKS,
         }
     }
@@ -304,6 +341,9 @@ impl GameState {
             GameAction::Craft { recipe } => self.apply_craft(recipe)?,
             GameAction::Smelt { count } => self.apply_smelt(*count)?,
             GameAction::Equip { item } => self.apply_equip(*item)?,
+            GameAction::Attack { mob } => self.apply_attack(*mob)?,
+            GameAction::UseOn { item, x, z } => self.apply_use_on(*item, *x, *z)?,
+            GameAction::EnterPortal => self.apply_enter_portal()?,
             GameAction::Respawn => self.apply_respawn()?,
             GameAction::Command { command } => {
                 self.push_event(GameEvent::CommandUsed { command: command.clone(), allowed: false });
@@ -426,6 +466,82 @@ impl GameState {
         Ok(())
     }
 
+    fn apply_attack(&mut self, mob: u32) -> Result<(), GameError> {
+        let index = self.mobs.iter().position(|m| m.id == mob).ok_or(GameError::UnknownMob { mob })?;
+        let (mx, mz) = (self.mobs[index].x, self.mobs[index].z);
+        let distance_m = self.distance_to_block(mx, mz);
+        if distance_m > REACH_M {
+            return Err(GameError::OutOfReach { distance_m, reach_m: REACH_M });
+        }
+        let damage = 1 + self.inventory.tool_tier() as u32;
+        let hp_left = self.mobs[index].hp.saturating_sub(damage);
+        self.mobs[index].hp = hp_left;
+        self.push_event(GameEvent::MobHit { id: mob, damage, hp_left });
+        if hp_left == 0 {
+            let kind = self.mobs[index].kind.clone();
+            self.mobs.remove(index);
+            self.mobs_slain += 1;
+            self.push_event(GameEvent::MobSlain { id: mob, kind });
+        }
+        Ok(())
+    }
+
+    /// True when (x,z) is empty and its eight neighbours are all obsidian.
+    pub fn has_obsidian_frame(&self, x: i32, z: i32) -> bool {
+        if self.blocks.contains_key(&(x, z)) {
+            return false;
+        }
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                if self.blocks.get(&(x + dx, z + dz)) != Some(&BlockId::Obsidian) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn apply_use_on(&mut self, item: ItemId, x: i32, z: i32) -> Result<(), GameError> {
+        if item != ItemId::FlintAndSteel {
+            return Err(GameError::Unsupported { what: format!("use_on {}", item.id()) });
+        }
+        if self.inventory.count(item) == 0 {
+            return Err(GameError::NotInInventory { item });
+        }
+        if !self.in_bounds(x, z) {
+            return Err(GameError::OutOfBounds { x, z });
+        }
+        let distance_m = self.distance_to_block(x, z);
+        if distance_m > REACH_M {
+            return Err(GameError::OutOfReach { distance_m, reach_m: REACH_M });
+        }
+        if self.blocks.contains_key(&(x, z)) {
+            return Err(GameError::Occupied { x, z });
+        }
+        if !self.has_obsidian_frame(x, z) {
+            return Err(GameError::NotPortalFrame { x, z });
+        }
+        self.blocks.insert((x, z), BlockId::Portal);
+        self.push_event(GameEvent::PortalIgnited { x, z });
+        Ok(())
+    }
+
+    fn apply_enter_portal(&mut self) -> Result<(), GameError> {
+        let near = self
+            .blocks
+            .iter()
+            .any(|((x, z), block)| *block == BlockId::Portal && self.distance_to_block(*x, *z) <= REACH_M);
+        if !near {
+            return Err(GameError::NoPortalNearby);
+        }
+        self.entered_nether = true;
+        self.push_event(GameEvent::EnteredNether);
+        Ok(())
+    }
+
     fn apply_respawn(&mut self) -> Result<(), GameError> {
         if self.player.alive {
             return Err(GameError::AlreadyAlive);
@@ -463,8 +579,9 @@ impl GameState {
         self.events[before..].to_vec()
     }
 
-    /// Milestone evidence, indexed like `MilestoneId::ALL`. Rungs 9..13 are false:
-    /// this cut has no combat / flint-and-steel / obsidian / portal / Nether predicate.
+    /// Milestone evidence, indexed like `MilestoneId::ALL`: the eight gathering /
+    /// crafting / smelting rungs plus kill_hostile_mob, flint_and_steel, obsidian,
+    /// portal and enter_nether.
     pub fn milestone_evidence(&self) -> [bool; LADDER_LEN] {
         let held = |item: ItemId| self.seen.get(&item).copied().unwrap_or(0) >= 1;
         let crafted = |id: &str| self.crafted.contains(id);
@@ -477,11 +594,11 @@ impl GameState {
             crafted("furnace"),
             held(ItemId::IronOre),
             self.smelted.get(&ItemId::IronIngot).copied().unwrap_or(0) >= 1,
-            false,
+            self.mobs_slain >= 1,
             crafted("flint_and_steel"),
-            false,
-            false,
-            false,
+            held(ItemId::Obsidian),
+            self.blocks.values().any(|b| *b == BlockId::Portal),
+            self.entered_nether,
         ]
     }
 

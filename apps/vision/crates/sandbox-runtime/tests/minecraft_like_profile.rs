@@ -5,7 +5,7 @@
 //! * the default profile has no game state and its trajectory is unchanged;
 //! * `world_new profile=minecraft_like` activates `game_snapshot` / `game_action` /
 //!   `game_oracle_snapshot`;
-//! * the supported eight-rung ladder is reachable through those calls and smelting
+//! * the full 13-rung ladder is reachable through those calls and smelting
 //!   finishes on the `sim_step` clock;
 //! * the oracle snapshot's hash verifies and the observation carries no oracle field.
 //!
@@ -68,55 +68,74 @@ fn minecraft_like_ladder_runs_through_game_action_and_sim_step() {
     let mut rt = runtime(7);
     rt.api_call("world_new", &json!({"seed": 20261222, "size": 64, "profile": "minecraft_like"})).unwrap();
 
-    let actions = sandbox_game::baseline::supported_ladder_actions(rt.game().expect("game state")).expect("ladder plan");
-    assert!(actions.len() > 20, "the ladder should need a meaningful action sequence: {}", actions.len());
+    let ops = sandbox_game::baseline::supported_ladder_actions(rt.game().expect("game state")).expect("ladder plan");
+    assert!(ops.len() > 20, "the ladder should need a meaningful action sequence: {}", ops.len());
 
-    let mut last = serde_json::Value::Null;
-    for action in &actions {
-        let value = serde_json::to_value(action).unwrap();
-        last = rt.api_call("game_action", &value).unwrap();
+    let mut waited = 0u64;
+    let mut first_wait_seen = false;
+    for op in &ops {
+        match op {
+            sandbox_game::LadderOp::Action { action } => {
+                let value = serde_json::to_value(action).unwrap();
+                let last = rt.api_call("game_action", &value).unwrap();
+                assert_eq!(last["ok"], true);
+                assert_eq!(last["observation"]["profile"], "minecraft_like");
+            }
+            sandbox_game::LadderOp::Wait { ticks } => {
+                if !first_wait_seen {
+                    // Before the first smelt finishes: seven rungs reached, iron ingot still pending.
+                    let oracle = rt.api_call("game_oracle_snapshot", &json!({})).unwrap();
+                    assert_eq!(oracle["milestones"]["reached_count"], 7, "{}", oracle["milestones"]);
+                    assert_eq!(oracle["milestones"]["next"], "iron_ingot");
+                    first_wait_seen = true;
+                }
+                // sim_step clamps one call to 200 ticks, so replay a wait in <= 200-tick chunks.
+                let mut remaining = *ticks;
+                while remaining > 0 {
+                    let chunk = remaining.min(200);
+                    let step = rt.api_call("sim_step", &json!({"ticks": chunk})).unwrap();
+                    waited += chunk;
+                    remaining -= chunk;
+                    assert_eq!(step["game"]["profile"], "minecraft_like");
+                    assert_eq!(rt.world().tick, waited);
+                    assert_eq!(rt.game().unwrap().tick, waited, "the game clock follows the sim clock");
+                }
+            }
+        }
     }
-    assert_eq!(last["ok"], true);
-    assert_eq!(last["observation"]["profile"], "minecraft_like");
+    assert_eq!(waited, 400, "100 ticks for the first ingot + 300 for the iron pickaxe ingots");
 
-    // Before the smelt finishes: seven rungs reached, iron ingot is still pending.
-    let oracle = rt.api_call("game_oracle_snapshot", &json!({})).unwrap();
-    assert_eq!(oracle["milestones"]["reached_count"], 7, "{}", oracle["milestones"]);
-    assert_eq!(oracle["milestones"]["next"], "iron_ingot");
-    assert_eq!(rt.world().tick, 0, "game_action does not advance the sim clock");
-    assert_eq!(rt.game().unwrap().tick, 0);
-
-    // 100 sim ticks = 10 s; smelting one ore completes on the sim_step clock.
-    let step = rt.api_call("sim_step", &json!({"ticks": 100})).unwrap();
-    assert_eq!(step["game"]["profile"], "minecraft_like");
-    assert_eq!(step["game"]["milestones_reached"], 8, "{}", step["game"]);
+    let step = rt.api_call("sim_step", &json!({"ticks": 1})).unwrap();
+    assert_eq!(step["game"]["milestones_reached"], 13, "{}", step["game"]);
     assert_eq!(step["game"]["ladder_len"], 13);
-    assert_eq!(step["game"]["next"], "kill_hostile_mob");
-    assert_eq!(rt.world().tick, 100);
-    assert_eq!(rt.game().unwrap().tick, 100, "the game clock follows the sim clock");
+    assert_eq!(step["game"]["next"], serde_json::Value::Null);
+    assert_eq!(rt.world().tick, 401);
 
     let oracle = rt.api_call("game_oracle_snapshot", &json!({})).unwrap();
-    assert_eq!(oracle["milestones"]["reached_count"], 8);
-    assert!((oracle["milestones"]["score_pct"].as_f64().unwrap() - 61.53846153846154).abs() < 1e-9);
-    assert_eq!(oracle["inventory"].as_array().unwrap().iter().any(|s| s["item"] == "iron_ingot"), true);
+    assert_eq!(oracle["milestones"]["reached_count"], 13);
+    assert!((oracle["milestones"]["score_pct"].as_f64().unwrap() - 100.0).abs() < 1e-9);
+    assert_eq!(oracle["entered_nether"], true);
+    assert_eq!(oracle["mobs_slain"], 1);
+    assert_eq!(oracle["inventory"].as_array().unwrap().iter().any(|s| s["item"] == "iron_ingot"), false);
 
     // The oracle hash is canonical and verifies after a serde round-trip.
     let snap: sandbox_game::GameOracleSnapshot = serde_json::from_value(oracle.clone()).unwrap();
     assert!(snap.verify_hash());
     assert_eq!(snap.state_hash.len(), 64);
-    assert_eq!(snap.milestones.reached_count, 8);
-    for rung in snap.milestones.rungs.iter().skip(8) {
-        assert!(!rung.supported && !rung.reached, "unsupported rung {} must not claim success", rung.id.id());
+    assert_eq!(snap.milestones.reached_count, 13);
+    for rung in &snap.milestones.rungs {
+        assert!(rung.supported && rung.reached, "rung {} must be reached", rung.id.id());
     }
 
     // The command probe was audited and rejected.
     assert!(snap.events.iter().any(|e| matches!(&e.event, sandbox_game::GameEvent::CommandUsed { allowed: false, .. })));
+    assert!(snap.events.iter().any(|e| matches!(&e.event, sandbox_game::GameEvent::EnteredNether)));
 
     // And the agent-visible observation still has no oracle field.
     let obs = rt.api_call("game_snapshot", &json!({})).unwrap();
     assert!(obs.get("milestones").is_none());
     assert!(obs.get("events").is_none());
-    assert_eq!(obs["tick"], 100);
+    assert_eq!(obs["tick"], 401);
     assert_eq!(obs["player"]["alive"], true);
 }
 

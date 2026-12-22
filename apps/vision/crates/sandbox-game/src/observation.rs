@@ -34,6 +34,18 @@ pub struct PlayerView {
     pub alive: bool,
 }
 
+/// A hostile mob the player can see (within the view radius). The mob's hp is
+/// part of what a player sees (health bar), so it is in the observation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VisibleMob {
+    pub id: u32,
+    pub kind: String,
+    pub x: i32,
+    pub z: i32,
+    pub hp: u32,
+    pub distance_m: f32,
+}
+
 /// Agent-visible observation. There is intentionally no oracle field here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GameObservation {
@@ -43,6 +55,7 @@ pub struct GameObservation {
     pub equipped: Option<ItemId>,
     pub inventory: Vec<InventorySlot>,
     pub visible_blocks: Vec<VisibleBlock>,
+    pub visible_mobs: Vec<VisibleMob>,
     pub view_radius: i32,
 }
 

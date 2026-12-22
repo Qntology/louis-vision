@@ -44,7 +44,7 @@ fn observation_does_not_reveal_the_milestone_or_event_state() {
         assert!(!obs_json.contains(needle), "observation JSON must not contain '{needle}'");
     }
     assert!(!state.observation().inventory.is_empty());
-    assert_eq!(state.milestones.reached_count, 8);
+    assert_eq!(state.milestones.reached_count, 13);
 }
 
 #[test]

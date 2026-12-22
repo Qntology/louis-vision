@@ -10,7 +10,7 @@ use crate::state::{bank_dir, default_store_dir, tips_dir, ttm_dir, AppState};
 type App<'a> = State<'a, Arc<AppState>>;
 
 #[tauri::command]
-pub async fn world_new(state: App<'_>, seed: u64, size: usize, config: Option<SandboxConfig>, base: Option<String>, body: Option<BodyPlan>, terrain: Option<String>) -> Result<Value, String> {
+pub async fn world_new(state: App<'_>, seed: u64, size: usize, config: Option<SandboxConfig>, base: Option<String>, body: Option<BodyPlan>, terrain: Option<String>, profile: Option<String>) -> Result<Value, String> {
     state.require_models()?;
     state.with_world(|rt| {
         if let Some(b) = body {
@@ -19,7 +19,7 @@ pub async fn world_new(state: App<'_>, seed: u64, size: usize, config: Option<Sa
         if let Some(t) = terrain.as_deref().filter(|t| !t.is_empty()) {
             rt.cfg.terrain = sandbox_runtime::world_terrain_kind(t)?;
         }
-        rt.api_world_new(seed, size, config, base.as_deref())
+        rt.api_world_new_profile(seed, size, config, base.as_deref(), profile.as_deref())
     })
 }
 
