@@ -17,6 +17,7 @@ members = [
     "crates/sandbox-search",
     "crates/sandbox-quest",
     "crates/sandbox-runtime",
+    "crates/bench-adapter",
     "src-tauri",
 ]
 default-members = ["."]
