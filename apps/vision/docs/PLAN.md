@@ -47,8 +47,10 @@
 - `modelhub.rs`: HF 가중치 다운로더(리비전 고정, 진행률). vision-sandbox는 아직 수동 다운로드.
 - UI: `index.html` 한 파일. 색상은 아연 무채색 토큰, 레이아웃은 8px 간격 카드 4개(좌·중·우·하단) + 28px 상태줄, 리사이저와 접기.
 
-### 2.3 Horizon (`ludovic111/horizon`)
-- Minecraft Java 26.3을 Rust로 다시 구현한 클라이언트/서버(약 61만 줄, 락 패키지 542개). 코드는 MIT.
+### 2.3 Horizon (`horizon-rust/horizon`, 구 `ludovic111/horizon`)
+- Minecraft Java 26.3을 Rust로 다시 구현한 클라이언트/서버(약 61만 줄, 락 패키지 542개).
+  작성 당시에는 코드가 MIT로 표기됐으나 **2026-12-22 재확인 결과 현재 LICENSE 원문은
+  LGPL-3.0**(GitHub 메타데이터 `NOASSERTION`)이다. 엄격한 MIT/Apache 전용 조건에서는 제외한다.
 - 실행에 사용자의 정품 Minecraft 26.3 원본에서 뽑은 데이터가 필수이고 번들·재배포 불가. 준비에 JDK 25, 자원 약 589 MB, 유휴 RAM 약 1.4 GB, Vulkan/Metal GPU 필요.
 - 제어는 `--control` 소켓(JSON 한 줄)으로 가능: `find-block`, `goto`, `break`, `screenshot` 등. 단 프레임은 PNG 파일로만 나오고, 결정적 스텝·라이브러리형 API가 없음.
 - 플랫폼: Linux x64, Windows x64, macOS arm64(인텔 맥·리눅스 ARM 없음).
@@ -74,7 +76,7 @@
 
 | 후보 | 라이선스 | 판단 |
 | --- | --- | --- |
-| Horizon | MIT(코드) | 정품 Minecraft 데이터 필수, 번들 불가, 무겁고 프레임이 PNG 파일뿐. 로컬 전용 선택 백엔드로만 가능 |
+| Horizon | **LGPL-3.0**(2026-12-22 LICENSE 원문) | 엄격한 MIT/Apache 조건에서는 제외. 정품 Minecraft 데이터 필수·번들 불가·무거움·PNG 파일 프레임도 그대로 |
 | Crafter / Craftax | MIT | 가볍고 헤드리스지만 2D 파이썬. 사이드카 필요, "운반" 과제는 포크 필요 |
 | bevy_voxel_world | MIT OR Apache-2.0 | 3D·Rust지만 Bevy 컴파일이 느리고 GPU 필요, 관찰·행동 API는 직접 작성해야 함 |
 | Craftium(Luanti) | 엔진 LGPL-2.1+ | 엄격한 MIT/Apache 조건 위반, 소스 빌드, Windows 지원 문서 없음(미확인 다수) |
@@ -88,7 +90,7 @@
 - 인식 정밀도를 수치로 검증하려면 프레임과 같은 시점의 정답(물체 ID·깊이 버퍼)이 필요하다. 외부 게임에서는 얻기 어렵다.
 - 플랫폼 제한(Mac Intel, Linux ARM 등)과 GPU 의존이 없다. 렌더링은 CPU 소프트웨어 레이캐스터이고, GPU는 SigLIP2 추론에 쓴다.
 
-`WorldBackend` 트레이트를 두어 Horizon 소켓 어댑터를 나중에 붙일 수 있게 한다. 이 어댑터는 사용자가 정품 Minecraft를 보유한 로컬 환경에서만 쓰는 선택 기능이며 저장소에 번들하지 않는다. 이번 단계에서는 트레이트 경계와 문서까지만 두고 어댑터 구현은 하지 않는다.
+`WorldBackend` 트레이트를 두어 외부 소켓 어댑터를 나중에 붙일 수 있게 한다(2026-12-22 현재 트레이트 미구현). 이 어댑터는 사용자가 정품 Minecraft를 보유한 로컬 환경에서만 쓰는 선택 기능이며 저장소에 번들하지 않는다. 이번 단계에서는 트레이트 경계와 문서까지만 두고 어댑터 구현은 하지 않는다.
 
 한계(정직하게): 이 월드는 Minecraft가 아니다. "자원 채취 → 아이템 줍기 → 운반" 루프의 의미만 참조했고, 지형·물리·콘텐츠는 단순화한다.
 
@@ -262,3 +264,5 @@ ui               endmill 레이아웃 + 월드 뷰 + 상태 오버레이 + 퀘�
 
 ## 13. 라이선스 메모
 이 저장소는 Apache-2.0. logis-center·endmill-sandbox 코드는 같은 작성자의 저장소이므로 로직을 이식하되, 출처 파일을 각 모듈 머리 주석에 남긴다. Crafter(MIT)는 개념 참조만 했고 코드를 복사하지 않는다. Horizon·Minecraft 자산은 포함하지 않는다.
+
+2026-12-22 재검토: Horizon은 현재 LGPL-3.0이므로 엄격한 MIT/Apache 허용 목록에서 제외한다. Valence(MIT), Azalea(MIT), Feather(Apache-2.0, inactive), bevy_voxel_world(MIT OR Apache-2.0)는 조건부 후보로 남긴다. Minecraft 이름·로고·게임 자산·추출 데이터는 코드 라이선스와 별개로 번들하지 않는다.

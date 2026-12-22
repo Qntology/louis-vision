@@ -14,7 +14,7 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 88] = [
+pub const COMMANDS: [&str; 91] = [
     "act_status",
     "sensory_mode_set",
     "stage_dmx_state",
@@ -103,6 +103,9 @@ pub const COMMANDS: [&str; 88] = [
     "nn_status",
     "physics_status",
     "world_light",
+    "game_action",
+    "game_snapshot",
+    "game_oracle_snapshot",
 ];
 
 const FORECAST_HORIZON: usize = 16;
@@ -518,6 +521,56 @@ impl Runtime {
         Ok(snapshot_json(&self.snapshot()))
     }
 
+    /// `world_new` with an optional profile switch. `profile` is `default` or
+    /// `minecraft_like`; omitted means "keep the current profile".
+    pub fn api_world_new_profile(&mut self, seed: u64, size: usize, config: Option<SandboxConfig>, base: Option<&str>, profile: Option<&str>) -> Result<Value, String> {
+        if let Some(p) = profile.filter(|p| !p.is_empty()) {
+            let parsed = sandbox_game::GameProfile::from_id(p).ok_or_else(|| format!("알 수 없는 프로파일 '{p}' (default 또는 minecraft_like)"))?;
+            self.cfg.profile = parsed;
+        }
+        self.api_world_new(seed, size, config, base)
+    }
+
+    /// Apply one `minecraft_like` game action. Returns the events it appended and the
+    /// agent-visible observation (never the oracle snapshot).
+    pub fn api_game_action(&mut self, args: &Value) -> Result<Value, String> {
+        let action: sandbox_game::GameAction = serde_json::from_value(args.clone()).map_err(|e| format!("game_action을 읽을 수 없습니다: {e}"))?;
+        let Some(game) = self.game.as_mut() else {
+            return Err("minecraft_like 프로필이 아닙니다 (world_new 에 profile=minecraft_like 필요)".into());
+        };
+        match game.apply(&action) {
+            Ok(events) => Ok(json!({"ok": true, "events": events, "observation": game.observation()})),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Agent-visible game observation (player, inventory, visible blocks only).
+    pub fn api_game_snapshot(&self) -> Result<Value, String> {
+        let game = self.game.as_ref().ok_or("minecraft_like 프로필이 아닙니다 (world_new 에 profile=minecraft_like 필요)")?;
+        serde_json::to_value(game.observation()).map_err(|e| e.to_string())
+    }
+
+    /// Scoring-only oracle snapshot. The benchmark harness reads this; the agent path must not.
+    pub fn api_game_oracle_snapshot(&self) -> Result<Value, String> {
+        let game = self.game.as_ref().ok_or("minecraft_like 프로필이 아닙니다 (world_new 에 profile=minecraft_like 필요)")?;
+        serde_json::to_value(game.oracle_snapshot()).map_err(|e| e.to_string())
+    }
+
+    /// Compact game summary for the `sim_step` response (null in the default profile).
+    fn api_game_brief(&self) -> Value {
+        match self.game.as_ref() {
+            None => Value::Null,
+            Some(g) => json!({
+                "profile": "minecraft_like",
+                "tick": g.tick,
+                "milestones_reached": g.milestones.reached_count,
+                "ladder_len": g.milestones.ladder_len,
+                "score_pct": g.milestones.score_pct,
+                "next": g.milestones.next.map(|m| m.id()),
+            }),
+        }
+    }
+
     pub fn api_sim_step(&mut self, ticks: u32) -> Result<Value, String> {
         self.api_sim_step_focus(ticks, 1)
     }
@@ -544,6 +597,7 @@ impl Runtime {
             "test": self.live_brief(),
             "progress": progress,
             "revs": self.api_rt_revs(),
+            "game": self.api_game_brief(),
         }))
     }
 
@@ -1770,8 +1824,11 @@ impl Runtime {
                 if let Some(n) = num(args, "cameras") {
                     self.set_cameras(n as u8).map_err(|e| format!("{e:#}"))?;
                 }
-                self.api_world_new(seed, size, config, text(args, "base"))
+                self.api_world_new_profile(seed, size, config, text(args, "base"), text(args, "profile"))
             }
+            "game_action" => self.api_game_action(args),
+            "game_snapshot" => self.api_game_snapshot(),
+            "game_oracle_snapshot" => self.api_game_oracle_snapshot(),
             "sim_step" => {
                 let ticks = num(args, "ticks").unwrap_or(1.0).max(1.0) as u32;
                 let focus = num(args, "focus").unwrap_or(1.0).max(1.0) as u32;

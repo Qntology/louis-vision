@@ -130,6 +130,10 @@ pub struct RuntimeConfig {
     pub lighting: sandbox_world::Lighting,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<sandbox_world::SiteCfg>,
+    /// World session profile: `default` is the existing sandbox-world robot
+    /// simulator; `minecraft_like` adds the isolated sandbox-game rule layer.
+    #[serde(default)]
+    pub profile: sandbox_game::GameProfile,
 }
 
 fn default_sandbox() -> SandboxConfig {
@@ -165,6 +169,7 @@ impl Default for RuntimeConfig {
             parcels: None,
             lighting: sandbox_world::Lighting::Flat,
             site: None,
+            profile: sandbox_game::GameProfile::Default,
         }
     }
 }

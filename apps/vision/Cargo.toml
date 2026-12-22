@@ -13,6 +13,7 @@ members = [
     "crates/sandbox-core",
     "crates/sandbox-data",
     "crates/sandbox-world",
+    "crates/sandbox-game",
     "crates/sandbox-search",
     "crates/sandbox-quest",
     "crates/sandbox-runtime",
