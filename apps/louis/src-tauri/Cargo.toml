@@ -34,8 +34,8 @@ lv-planar = { path = "../../../crates/lv-planar", optional = true, features = ["
 lv-router = { path = "../../../crates/lv-router", features = ["planar-2d"] }
 lv-domain = { path = "../../../crates/lv-domain" }
 lv-agent = { path = "../../../crates/lv-agent" }
-premium-discount-eval = { git = "https://github.com/Qntology/premium-discount", rev = "05b614817113cff5686131976e4296c8b993218d", features = ["hygiene"] }
-premium-discount-window = { git = "https://github.com/Qntology/premium-discount", rev = "05b614817113cff5686131976e4296c8b993218d" }
+premium-discount-eval = { git = "https://github.com/Qntology/premium-discount", rev = "71250282c853d83be5e2652fe231bb2fbbe95c46", features = ["hygiene"] }
+premium-discount-window = { git = "https://github.com/Qntology/premium-discount", rev = "71250282c853d83be5e2652fe231bb2fbbe95c46" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

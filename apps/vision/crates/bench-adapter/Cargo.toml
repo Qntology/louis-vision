@@ -10,6 +10,10 @@ description = "benchbridge_v1 JSONL adapter for louis-vision embeddings and perf
 name = "louis-vision-bench-adapter"
 path = "src/main.rs"
 
+[features]
+default = []
+cuda = ["lv-core/cuda", "sandbox-runtime/cuda"]
+
 [dependencies]
 anyhow = { workspace = true }
 serde_json = { workspace = true }

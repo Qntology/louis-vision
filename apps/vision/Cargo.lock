@@ -7040,7 +7040,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "premium-discount-cpu-kernels"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "half",
  "rayon",
@@ -7049,7 +7049,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-distill"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "anyhow",
  "blake3",
@@ -7068,7 +7068,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-eval"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "anyhow",
  "serde",
@@ -7078,7 +7078,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-identity"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "getrandom 0.3.4",
  "hmac",
@@ -7092,7 +7092,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -7100,7 +7100,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-nms"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "anyhow",
  "daachorse",
@@ -7116,7 +7116,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-quant"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "anyhow",
  "half",
@@ -7134,7 +7134,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-relay"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "premium-discount-nms",
  "premium-discount-sds",
@@ -7144,7 +7144,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-schema"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "anyhow",
  "premium-discount-identity",
@@ -7156,7 +7156,7 @@ dependencies = [
 [[package]]
 name = "premium-discount-sds"
 version = "0.1.0"
-source = "git+https://github.com/Qntology/premium-discount?rev=05b614817113cff5686131976e4296c8b993218d#05b614817113cff5686131976e4296c8b993218d"
+source = "git+https://github.com/Qntology/premium-discount?rev=71250282c853d83be5e2652fe231bb2fbbe95c46#71250282c853d83be5e2652fe231bb2fbbe95c46"
 dependencies = [
  "anyhow",
  "premium-discount-schema",
