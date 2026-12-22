@@ -14,7 +14,7 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 91] = [
+pub const COMMANDS: [&str; 92] = [
     "act_status",
     "sensory_mode_set",
     "stage_dmx_state",
@@ -106,6 +106,7 @@ pub const COMMANDS: [&str; 91] = [
     "game_action",
     "game_snapshot",
     "game_oracle_snapshot",
+    "game_frame",
 ];
 
 const FORECAST_HORIZON: usize = 16;
@@ -554,6 +555,20 @@ impl Runtime {
     pub fn api_game_oracle_snapshot(&self) -> Result<Value, String> {
         let game = self.game.as_ref().ok_or("minecraft_like 프로필이 아닙니다 (world_new 에 profile=minecraft_like 필요)")?;
         serde_json::to_value(game.oracle_snapshot()).map_err(|e| e.to_string())
+    }
+
+    /// Deterministic top-down RGB frame of the agent-visible observation
+    /// (`GameObservation` only — no oracle state): `{width, height, format:"rgb8", rgb_base64}`.
+    pub fn api_game_frame(&self) -> Result<Value, String> {
+        let game = self.game.as_ref().ok_or("minecraft_like 프로필이 아닙니다 (world_new 에 profile=minecraft_like 필요)")?;
+        let frame = sandbox_game::render::render_observation(&game.observation());
+        Ok(json!({
+            "width": frame.width,
+            "height": frame.height,
+            "format": "rgb8",
+            "tile_px": sandbox_game::render::TILE_PX,
+            "rgb_base64": STANDARD.encode(&frame.rgb),
+        }))
     }
 
     /// Compact game summary for the `sim_step` response (null in the default profile).
@@ -1829,6 +1844,7 @@ impl Runtime {
             "game_action" => self.api_game_action(args),
             "game_snapshot" => self.api_game_snapshot(),
             "game_oracle_snapshot" => self.api_game_oracle_snapshot(),
+            "game_frame" => self.api_game_frame(),
             "sim_step" => {
                 let ticks = num(args, "ticks").unwrap_or(1.0).max(1.0) as u32;
                 let focus = num(args, "focus").unwrap_or(1.0).max(1.0) as u32;

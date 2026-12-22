@@ -28,6 +28,7 @@ pub mod event;
 pub mod observation;
 pub mod oracle;
 pub mod registry;
+pub mod render;
 pub mod state;
 pub mod worldgen;
 
@@ -35,6 +36,7 @@ pub use action::{GameAction, GameError};
 pub use event::{GameEvent, GameEventRecord};
 pub use observation::{GameObservation, InventorySlot, PlayerView, VisibleBlock, VisibleMob};
 pub use oracle::{BlockEntry, GameOracleSnapshot, MilestoneRung, MilestoneState};
+pub use render::{decode_blocks, render_observation, GameFrame};
 pub use registry::{BlockId, BlockSpec, ItemId, ItemSpec, MilestoneId, RecipeSpec, Station, ToolSpec, LADDER_LEN, REACH_M, RECIPES, SMELT_FUEL, SMELT_INPUT, SMELT_OUTPUT, SMELT_TICKS, SUPPORTED_RUNG_COUNT};
 pub use baseline::LadderOp;
 pub use state::{GameState, HostileMob, Inventory, PlayerState, SmeltJob, HOSTILE_MOB_HP, PLAYER_MAX_HEALTH, VIEW_RADIUS_BLOCKS};
