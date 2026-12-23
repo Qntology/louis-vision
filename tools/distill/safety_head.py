@@ -137,7 +137,7 @@ def main():
                 q = np.concatenate([d.y.numpy()[r] for d, r in zip(D, dev)])
                 t = threshold(p, q)
                 print(f'{step + 1} {time.time() - t0:.0f} s loss {loss.item():.3f} dev AUC {auc(p, q):.4f} clean kept {100 * (p[q == 0] < t).mean():.1f}% insults caught {100 * (p[q == 1] >= t).mean():.1f}%', flush=True)
-        torch.save({'m': m.state_dict(), 'args': m.args, 'taps': taps, 'threshold': t, 'left_out': leave}, out)
+        torch.save({'m': m.state_dict(), 'args': m.args, 'taps': taps, 'threshold': t, 'left_out': [str(x) for x in leave]}, out)
         l = np.concatenate([x[r] for x, r in zip(langs, dev)])
         table(p, q, l, t)
         if leave and not only:
