@@ -25,11 +25,16 @@
 pub mod action;
 pub mod baseline;
 pub mod event;
+pub mod fps;
+pub mod learned_view;
 pub mod observation;
+pub mod observer;
 pub mod oracle;
 pub mod registry;
 pub mod render;
+pub mod slips;
 pub mod state;
+pub mod stereo_view;
 pub mod worldgen;
 
 pub use action::{GameAction, GameError};

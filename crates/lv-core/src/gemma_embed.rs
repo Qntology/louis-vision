@@ -1250,6 +1250,12 @@ impl GemmaTextModel {
     }
 
     pub fn forward_embeds(&self, input: &Tensor) -> candle_core::Result<Tensor> {
+        self.forward_embeds_with(input, &mut |_, _| Ok(()))
+    }
+
+    /// [`Self::forward_embeds`] that also shows the token vectors after every layer (0-based,
+    /// before the final norm): what a word looks like fades towards the last layers.
+    pub fn forward_embeds_with(&self, input: &Tensor, each: &mut dyn FnMut(usize, &Tensor) -> candle_core::Result<()>) -> candle_core::Result<Tensor> {
         let t = input.dim(1)?;
         let dev = &self.device;
         let mut h = input.clone();
@@ -1282,6 +1288,7 @@ impl GemmaTextModel {
                 GemmaAttention::Full => layer.forward(&h, &ple_i, &rope_f, mask_full.as_ref(), None)?,
                 GemmaAttention::Sliding => layer.forward(&h, &ple_i, &rope_s, mask_sliding.as_ref(), sliding_window)?,
             };
+            each(i, &h)?;
         }
         self.norm.forward(&h)
     }

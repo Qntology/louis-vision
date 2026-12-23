@@ -740,6 +740,42 @@ impl SegHead {
     }
 }
 
+/// The TIPSv2 image encoder alone: one vector per 14x14 patch, in the space it shares with
+/// TIPSv2's text encoder. The teacher when `GemmaDensePatchHead` is distilled, so that
+/// EmbeddingGemma 2 can answer per patch what TIPSv2 would have answered.
+pub struct TipsPatchEncoder {
+    cfg: TipsConfig,
+    enc: Encoder,
+    device: Device,
+}
+
+impl TipsPatchEncoder {
+    /// Reads `vision_encoder.*` from a `google/tipsv2-b14` (or `-dpt`) checkpoint.
+    pub fn from_var_builder(cfg: TipsConfig, vb: VarBuilder, device: &Device) -> Result<Self> {
+        cfg.validate()?;
+        let enc = Encoder::new(&cfg, vb.pp("vision_encoder"))?;
+        Ok(Self { cfg, enc, device: device.clone() })
+    }
+
+    /// `(frames, rows * cols, hidden)` patch vectors after the last norm. Every frame is
+    /// stretched to `cols x rows` patches, so the grid can match another encoder's grid.
+    pub fn patch_vectors(&self, frames: &[&Rgb], cols: usize, rows: usize) -> Result<Tensor> {
+        if frames.is_empty() || cols == 0 || rows == 0 {
+            bail!("patch_vectors needs at least one frame and one patch");
+        }
+        let (in_w, in_h) = (cols * self.cfg.patch_size, rows * self.cfg.patch_size);
+        let plane = 3 * in_w * in_h;
+        let mut flat = vec![0.0f32; frames.len() * plane];
+        flat.par_chunks_mut(plane)
+            .zip(frames.par_iter())
+            .try_for_each(|(dst, frame)| rgb_to_chw_f32_into(frame, in_w as u32, in_h as u32, dst))?;
+        let chw = Tensor::from_vec(flat, (frames.len(), 3, in_h, in_w), &self.device)?;
+        let last = self.cfg.layers - 1;
+        let tap = self.enc.forward_taps(&chw, rows, cols, &[last; DPT_LEVELS])?.pop().context("no layers")?;
+        Ok(tap.patches)
+    }
+}
+
 pub struct TipsDepth {
     cfg: TipsConfig,
     enc: Encoder,
@@ -952,5 +988,24 @@ impl DepthModel for TipsDepth {
 
     fn set_pyramid(&mut self, cfg: Option<&PyramidCfg>) {
         self.input_grid = cfg.map(InputGrid::pyramid).unwrap_or_default();
+    }
+}
+
+#[cfg(test)]
+mod patch_encoder_tests {
+    use super::*;
+
+    #[test]
+    fn patch_vectors_follow_the_asked_grid() {
+        let cfg = TipsConfig { hidden: 24, layers: 2, heads: 2, mlp_hidden: 48, image_size: 56, tap_blocks: [0, 0, 1, 1], ..TipsConfig::default() };
+        let vb = VarBuilder::zeros(DType::F32, &Device::Cpu);
+        let enc = TipsPatchEncoder::from_var_builder(cfg, vb, &Device::Cpu).unwrap();
+        let rgb = Rgb { width: 32, height: 24, data: vec![90; 32 * 24 * 3] };
+        // Any grid, not only the picture's own shape: it has to match the student's.
+        for (cols, rows) in [(4, 3), (5, 2)] {
+            assert_eq!(enc.patch_vectors(&[&rgb, &rgb], cols, rows).unwrap().dims(), &[2, rows * cols, 24]);
+        }
+        assert!(enc.patch_vectors(&[], 4, 3).is_err());
+        assert!(enc.patch_vectors(&[&rgb], 0, 3).is_err());
     }
 }

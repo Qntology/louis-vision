@@ -19,6 +19,14 @@ use crate::worldgen;
 /// Blocks within this many metres of the player are visible to the agent view.
 pub const VIEW_RADIUS_BLOCKS: i32 = 8;
 pub const PLAYER_MAX_HEALTH: f32 = 20.0;
+// Hunting mobs (only with `advance_live`): they notice the player at 16 m, walk 2 m/s and
+// hit for 3 once a second. The player regains 1 health every 4 seconds.
+const MOB_SIGHT_M: f32 = 16.0;
+const MOB_REACH_M: f32 = 1.6;
+const MOB_STEP_TICKS: u64 = 5;
+const MOB_HIT_TICKS: u64 = 10;
+const MOB_DAMAGE: f32 = 3.0;
+const REGEN_TICKS: u64 = 40;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Inventory {
@@ -185,6 +193,12 @@ pub struct GameState {
     pub spawn: (f32, f32),
     /// Sparse 2.5D block columns. Absent column = air.
     pub blocks: BTreeMap<(i32, i32), BlockId>,
+    /// Ground height of each column in blocks (absent = 0). Only [`GameState::raise_hills`]
+    /// fills it; the rules stay 2D and only the first-person view sees it.
+    pub heights: BTreeMap<(i32, i32), i32>,
+    /// Texture pack of the first-person view: 0 is the plain look, any other number has its
+    /// own colours and patterns. Changes no rule.
+    pub pack: u64,
     pub inventory: Inventory,
     pub player: PlayerState,
     pub milestones: MilestoneState,
@@ -247,6 +261,8 @@ impl GameState {
             dims,
             spawn,
             blocks,
+            heights: BTreeMap::new(),
+            pack: 0,
             inventory: Inventory::new(),
             player: PlayerState { x: spawn.0, z: spawn.1, health: PLAYER_MAX_HEALTH, alive: true },
             milestones: MilestoneState::new(),
@@ -269,6 +285,59 @@ impl GameState {
 
     pub fn block_at(&self, x: i32, z: i32) -> Option<BlockId> {
         self.blocks.get(&(x, z)).copied()
+    }
+
+    pub fn height_at(&self, x: i32, z: i32) -> i32 {
+        self.heights.get(&(x, z)).copied().unwrap_or(0)
+    }
+
+    /// Bring the number of mobs up to `total` (a map has eight at most): a harder world to
+    /// test in. They stand where mobs start by themselves, at least four columns off.
+    pub fn crowd(&mut self, total: usize) {
+        let mut rng = sandbox_world::rng::Rng::new(self.seed ^ 0x4352_4F57_44); // "CROWD"
+        let (sx, sz) = (self.player.x.floor() as i32, self.player.z.floor() as i32);
+        for _ in 0..total * 500 {
+            if self.mobs.len() >= total {
+                break;
+            }
+            let (x, z) = (rng.below(self.dims.0.max(1) as u32) as i32, rng.below(self.dims.1.max(1) as u32) as i32);
+            let near = (x - sx).abs() <= 3 && (z - sz).abs() <= 3;
+            if near || self.blocks.contains_key(&(x, z)) || self.mobs.iter().any(|m| (m.x, m.z) == (x, z)) {
+                continue;
+            }
+            let id = self.mobs.iter().map(|m| m.id + 1).max().unwrap_or(0);
+            self.mobs.push(HostileMob { id, kind: "zombie".to_string(), x, z, hp: HOSTILE_MOB_HP, max_hp: HOSTILE_MOB_HP });
+        }
+    }
+
+    /// Give the world hills of up to `max` blocks. Neighbouring columns differ by at most
+    /// one block, so every slope can be walked (the game's one-block jump).
+    pub fn raise_hills(&mut self, max: i32) {
+        use sandbox_world::rng::value_noise;
+        let (w, d) = self.dims;
+        let seed = self.seed ^ 0x4849_4C4C; // "HILL"
+        for x in 0..w {
+            for z in 0..d {
+                let wave = 0.7 * value_noise(seed, x as f32 / 9.0, z as f32 / 9.0) + 0.3 * value_noise(seed + 1, x as f32 / 4.0, z as f32 / 4.0);
+                self.heights.insert((x, z), (wave.clamp(0.0, 0.999) * (max + 1) as f32) as i32);
+            }
+        }
+        loop {
+            let mut changed = false;
+            for x in 0..w {
+                for z in 0..d {
+                    let around = [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)];
+                    let lowest = around.iter().filter(|c| self.in_bounds(c.0, c.1)).map(|c| self.height_at(c.0, c.1)).min().unwrap_or(0);
+                    if self.height_at(x, z) > lowest + 1 {
+                        self.heights.insert((x, z), lowest + 1);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 
     pub fn block_center(x: i32, z: i32) -> (f32, f32) {
@@ -577,6 +646,119 @@ impl GameState {
         }
         self.refresh_milestones();
         self.events[before..].to_vec()
+    }
+
+    /// Like [`GameState::advance`], with hostile mobs that hunt the player. Opt-in: the
+    /// plain clock leaves mobs standing, so existing replays and hashes do not change.
+    pub fn advance_live(&mut self, ticks: u64) -> Vec<GameEventRecord> {
+        let before = self.events.len();
+        for _ in 0..ticks {
+            self.advance(1);
+            if self.player.alive {
+                self.mob_turn();
+            }
+        }
+        self.events[before..].to_vec()
+    }
+
+    fn mob_turn(&mut self) {
+        if self.tick % REGEN_TICKS == 0 {
+            self.player.health = (self.player.health + 1.0).min(PLAYER_MAX_HEALTH);
+        }
+        let here = (self.player.x.floor() as i32, self.player.z.floor() as i32);
+        for i in 0..self.mobs.len() {
+            let (id, x, z) = (self.mobs[i].id as u64, self.mobs[i].x, self.mobs[i].z);
+            let distance = self.distance_to_block(x, z);
+            if distance <= MOB_REACH_M {
+                if (self.tick + id) % MOB_HIT_TICKS == 0 {
+                    self.player.health -= MOB_DAMAGE;
+                }
+            } else if distance <= MOB_SIGHT_M && (self.tick + id) % MOB_STEP_TICKS == 0 {
+                let (dx, dz) = (here.0 - x, here.1 - z);
+                let (along_x, along_z) = ((x + dx.signum(), z), (x, z + dz.signum()));
+                let order = if dx.abs() >= dz.abs() { [along_x, along_z] } else { [along_z, along_x] };
+                let free = |c: &(i32, i32)| {
+                    *c != (x, z)
+                        && *c != here
+                        && self.in_bounds(c.0, c.1)
+                        && !self.blocks.contains_key(c)
+                        && !self.mobs.iter().any(|m| (m.x, m.z) == *c)
+                };
+                if let Some(to) = order.into_iter().find(free) {
+                    (self.mobs[i].x, self.mobs[i].z) = to;
+                }
+            }
+        }
+        if self.player.health <= 0.0 {
+            // Survival default: what the player carried is gone.
+            self.player.health = 0.0;
+            self.player.alive = false;
+            self.inventory = Inventory::new();
+            self.push_event(GameEvent::PlayerDied { cause: "hostile mob".to_string() });
+        }
+    }
+
+    /// Do an action in real time: the clock runs while it is under way, and a walking
+    /// player really is on the way, not standing at the start. A refused move takes no time.
+    pub fn apply_live(&mut self, action: &GameAction) -> Result<Vec<GameEventRecord>, GameError> {
+        self.apply_live_watching(action, &mut |_, _| {})
+    }
+
+    /// [`Self::apply_live`] with `each` called after every tick, with the ticks that are left:
+    /// the head is free to turn on the way somewhere, and while the arm recovers from a blow.
+    pub fn apply_live_watching(&mut self, action: &GameAction, each: &mut dyn FnMut(&GameState, u64)) -> Result<Vec<GameEventRecord>, GameError> {
+        self.apply_live_while(action, &mut |game, left| {
+            each(game, left);
+            true
+        })
+    }
+
+    /// [`Self::apply_live_watching`] for a player who may let go: when `on` says no, what was
+    /// begun standing is given up. The time is gone and nothing has come of it. A walk goes on
+    /// to its end.
+    pub fn apply_live_while(&mut self, action: &GameAction, on: &mut dyn FnMut(&GameState, u64) -> bool) -> Result<Vec<GameEventRecord>, GameError> {
+        let ticks = self.action_ticks(action);
+        if let GameAction::MoveTo { x, z } = action {
+            let (bx, bz) = (x.floor() as i32, z.floor() as i32);
+            if self.in_bounds(bx, bz) && !self.blocks.contains_key(&(bx, bz)) {
+                let from = (self.player.x, self.player.z);
+                for i in 1..=ticks {
+                    let part = i as f32 / ticks as f32;
+                    self.player.x = from.0 + (x - from.0) * part;
+                    self.player.z = from.1 + (z - from.1) * part;
+                    self.advance_live(1);
+                    if !self.player.alive {
+                        return Ok(Vec::new());
+                    }
+                    on(self, ticks - i);
+                }
+            }
+        } else {
+            for i in 1..=ticks {
+                self.advance_live(1);
+                if self.player.alive && !on(self, ticks - i) && i < ticks {
+                    return Err(GameError::GivenUp);
+                }
+            }
+        }
+        if self.player.alive { self.apply(action) } else { Ok(Vec::new()) }
+    }
+
+    /// How long an action takes on the 0.1 s clock: walking at 4.3 m/s, mining by block
+    /// hardness and tool speed, and short hand movements for the rest.
+    pub fn action_ticks(&self, action: &GameAction) -> u64 {
+        match action {
+            GameAction::MoveTo { x, z } => (((x - self.player.x).hypot(z - self.player.z)) / 0.43).ceil() as u64,
+            GameAction::MineBlock { x, z } => self.block_at(*x, *z).map_or(1, |block| {
+                let spec = block.spec();
+                let speed = self.inventory.equipped.and_then(|i| i.tool()).filter(|t| t.tier >= spec.required_tier).map_or(1.0, |t| t.speed);
+                (spec.hardness_ticks as f32 / speed).ceil().max(1.0) as u64
+            }),
+            GameAction::Attack { .. } => 6,
+            GameAction::Craft { .. } | GameAction::Smelt { .. } => 5,
+            GameAction::EnterPortal => 40,
+            _ => 2,
+        }
     }
 
     /// Milestone evidence, indexed like `MilestoneId::ALL`: the eight gathering /

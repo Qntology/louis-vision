@@ -592,6 +592,17 @@ impl VisionTower {
         &self.device
     }
 
+    /// 앞 `layers`개 층만 남긴다. 조밀 탭(`h_tap`)이 그 층의 출력이 되어 그만큼 빨라지고, 뒤 층의 메모리는
+    /// 해제된다. 그 층에 맞춰 증류한 조밀 헤드와만 함께 쓴다: 소프트 토큰(`embed_vision`)은 마지막 층의
+    /// 출력으로 학습됐으므로 줄인 타워의 전역 임베딩은 의미가 없다.
+    pub fn keep_layers(&mut self, layers: usize) -> Result<()> {
+        if layers == 0 || layers > self.blocks.len() {
+            return Err(candle_core::Error::Msg(format!("keep_layers({layers}) with {} layers", self.blocks.len())));
+        }
+        self.blocks.truncate(layers);
+        Ok(())
+    }
+
     /// 테스트용 초경량 합성 `VisionTower` (`layers` 층, zero-checkpoint 단위 시험용).
     pub fn synthetic_for_tests(layers: usize, device: &Device) -> Result<Self> {
         let mut rng = 0x9E37_79B9_7F4A_7C15u64;
@@ -1678,6 +1689,25 @@ mod tests {
         assert_eq!(vecs[0].len(), 768);
         assert!((vecs[0][0] - 1.0).abs() < 1e-5);
         assert!((vecs[1][1] - 1.0).abs() < 1e-5);
+    }
+
+    /// The first layers alone give what they give inside the whole tower, whole picture or
+    /// perforated.
+    #[test]
+    fn keeping_fewer_layers_gives_the_output_of_the_last_one_kept() {
+        let prep = preprocess_dense(&formula(64, 48), 12).unwrap();
+        let values = |t: &Tensor| t.flatten_all().unwrap().to_vec1::<f32>().unwrap();
+        let mut two = VisionTower::synthetic_for_tests(2, &Device::Cpu).unwrap();
+        assert!(two.keep_layers(0).is_err() && two.keep_layers(3).is_err());
+        let whole = values(&two.forward_dense_tap(&prep, false, None).unwrap().h_tap);
+        two.keep_layers(1).unwrap();
+        let kept = values(&two.forward_dense_tap(&prep, false, None).unwrap().h_tap);
+        assert_eq!(kept.len(), whole.len());
+        assert_ne!(kept, whole);
+        let sparse = two.forward_dense_sparse(&prep, &(0..prep.positions.len()).collect::<Vec<_>>(), None).unwrap();
+        for (a, b) in kept.iter().zip(values(&sparse.h_tap)) {
+            assert!((a - b).abs() < 1e-3, "{a} {b}");
+        }
     }
 
     #[test]

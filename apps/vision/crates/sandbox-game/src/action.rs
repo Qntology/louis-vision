@@ -86,6 +86,8 @@ pub enum GameError {
     NotPortalFrame { x: i32, z: i32 },
     NoPortalNearby,
     AlreadyAlive,
+    /// The player let go before it was done (`GameState::apply_live_while`).
+    GivenUp,
     Unsupported { what: String },
 }
 
@@ -111,6 +113,7 @@ impl GameError {
             GameError::NotPortalFrame { .. } => "not_portal_frame",
             GameError::NoPortalNearby => "no_portal_nearby",
             GameError::AlreadyAlive => "already_alive",
+            GameError::GivenUp => "given_up",
             GameError::Unsupported { .. } => "unsupported",
         }
     }
@@ -140,6 +143,7 @@ impl std::fmt::Display for GameError {
             GameError::NotPortalFrame { x, z } => write!(f, "({x},{z}) is not the empty centre of a 3x3 obsidian ring"),
             GameError::NoPortalNearby => write!(f, "no portal within reach"),
             GameError::AlreadyAlive => write!(f, "player is already alive"),
+            GameError::GivenUp => write!(f, "given up before it was done"),
             GameError::Unsupported { what } => write!(f, "unsupported in this profile cut: {what}"),
         }
     }

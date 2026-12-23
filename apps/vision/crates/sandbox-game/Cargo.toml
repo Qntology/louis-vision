@@ -5,7 +5,19 @@ edition.workspace = true
 license.workspace = true
 description = "Deterministic game-rule layer over sandbox-world: the isolated minecraft_like profile, block/item/recipe registry, milestone state oracle and audit events"
 
+[features]
+default = []
+rocm = ["lv-core/rocm", "lv-spatial/rocm"]
+vulkan = ["lv-core/vulkan", "lv-spatial/vulkan"]
+cuda = ["lv-core/cuda", "lv-spatial/cuda"]
+
 [dependencies]
+lv-core = { workspace = true }
+lv-spatial = { workspace = true }
+premium-discount-distill = { workspace = true }
+candle-core = { workspace = true }
+candle-nn = { workspace = true }
+anyhow = { workspace = true }
 sandbox-world = { path = "../sandbox-world" }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -24,14 +24,48 @@ pub fn mark_rocm_used() {
 }
 
 /// Immediately exits without triggering broken atexit HIP teardown when fast-exit is requested.
+///
+/// A tool that used the GPU should call this as its last statement. On Windows the HIP runtime
+/// can hang for good while the process shuts down, after all work is done and written (seen on
+/// an RX 6600 with HIP 7.2). `std::process::exit` runs that very shutdown, so the process is
+/// ended without it. Output is flushed first; destructors do not run.
 pub fn rocm_exit_now_if_used(code: i32) {
     if ROCM_USED.load(Ordering::Acquire)
         && std::env::var(FAST_EXIT_ENV)
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
             .unwrap_or(true)
     {
-        std::process::exit(code);
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        end_process(code);
     }
+}
+
+#[cfg(windows)]
+fn end_process(code: i32) -> ! {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+    }
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code)
+}
+
+#[cfg(unix)]
+fn end_process(code: i32) -> ! {
+    extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    unsafe { _exit(code) }
+}
+
+#[cfg(not(any(windows, unix)))]
+fn end_process(code: i32) -> ! {
+    std::process::exit(code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

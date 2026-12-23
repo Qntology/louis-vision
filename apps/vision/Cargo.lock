@@ -8116,6 +8116,12 @@ dependencies = [
 name = "sandbox-game"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "candle-core",
+ "candle-nn",
+ "lv-core",
+ "lv-spatial",
+ "premium-discount-distill",
  "sandbox-core",
  "sandbox-world",
  "serde",
