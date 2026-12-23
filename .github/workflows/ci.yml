@@ -37,6 +37,13 @@ jobs:
         run: python3 .github/scripts/verify-pins.py --tier all
       - name: Tier 1 Deny Ban Audit
         run: python3 .github/scripts/check_deny_toml.py
+      # shared-ui's window tests read premium-discount's test cases from the folder next to this one
+      - name: premium-discount at the pinned revision
+        run: |
+          rev="$(sed -n 's/^EXPECTED_PD_REV = "\(.*\)"$/\1/p' .github/scripts/verify-pins.py | tr -d '\r')"
+          git init -q ../premium-discount
+          git -C ../premium-discount fetch -q --depth 1 https://github.com/Qntology/premium-discount "$rev"
+          git -C ../premium-discount checkout -q FETCH_HEAD
       - name: Tier 1 Workspace Diag Gate
         run: python3 .github/scripts/release_seal.py --split diag --diag-apps
 
