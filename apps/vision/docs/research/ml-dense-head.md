@@ -160,6 +160,16 @@ EmbeddingGemma 2의 비전 타워는 이미 이 스택에 올라가 있지만 3�
 
 아래 두 줄의 규칙은 그럴듯했지만 이득이 없어서 지웠다. 몹 8마리에 실수 1배인 개발 맵 300판에서는 91.9 → 100이고, 하나씩 빼면 놓기(97.3), 자리 뜨기(98.7), 짧은 조준(99.2) 순으로 손해가 컸다.
 
+**채택(`IL-029`, 2026-12-24).** 낮은 땅의 몹을 배운 판독기와 `--alert`를 함께, 규칙을 먼저 적어 두고 한 번도 쓰지 않은 맵에서 한 번 판정했다. 비공식이고, 진짜 Minecraft가 아니라 `sandbox-game`의 점수다.
+
+| 맵 | 전(`IL-026`) | 후 | 사망 |
+|---|---|---|---|
+| 언덕, 몹 16마리 80판 (28001~) · 주 판정 | 79.7 | **95.7** | 18 → 4 |
+| 언덕, 몹 8마리 150판 (26001~) · 보호 | 98.1 | 99.4 | 3 → 0 |
+| 평지 100판 (27001~) · 보호 | 98.8 | 100.0 | |
+
+주 판정의 이득은 +16.0점(95% 구간 6.5~26.0)이고, 18판이 나아지고 4판이 나빠졌다.
+
 ## 7. 재현
 
 채택본(증류 없음). `raw`로 시작하는 이름은 도구가 "헤드 없음"으로 읽는다.
@@ -172,7 +182,7 @@ column_reader.py shorten raw8 raw8_basis.npz open522.txt d/m1
 column_reader.py train   raw8 7000 reader.pt open522.txt d/m1 ... --basis raw8_basis.npz
 column_reader.py export  reader.pt reader.safetensors 8
 ladder_learned --gemma GEMMA --reader reader.safetensors --hills 3 --size 48 --think 1 \
-  --look-behind --natural --persist --track --rove --wary --from SEED --count N
+  --look-behind --natural --persist --track --rove --wary --alert --from SEED --count N
 ```
 
 증류 헤드를 붙이려면 앞에 이것을 더하고, 뒤 명령의 `raw8`을 `s8`로, 놀이에 `--head head.safetensors`를 쓴다.
