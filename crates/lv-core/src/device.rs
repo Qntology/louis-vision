@@ -808,6 +808,9 @@ fn probe_accel_op(device: &Device, op: AccelOp) -> Result<(Vec<f32>, Vec<f32>)> 
 mod tests {
     use super::*;
 
+    /// The verdict cache and the fault flags belong to the whole process: tests that reset them take turns.
+    static ACCEL_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn device_pref_parses_all_backends() {
         assert_eq!(DevicePref::parse("").unwrap(), DevicePref::Auto);
@@ -819,6 +822,7 @@ mod tests {
 
     #[test]
     fn fault_injection_returns_false_without_panic_and_caches_negative_verdict() {
+        let _turn = ACCEL_STATE.lock().unwrap_or_else(|e| e.into_inner());
         reset_accel_cache();
         assert!(trusted_with_cache("sim:0", AccelOp::DecoderOps, ToleranceTier::F32Compute, || {
             Ok((vec![1.0, 2.0, 3.0], vec![1.0, 2.0, 3.0]))
@@ -877,6 +881,7 @@ mod tests {
 
     #[test]
     fn nlp_nms_probe_validates_and_isolates_faults() {
+        let _turn = ACCEL_STATE.lock().unwrap_or_else(|e| e.into_inner());
         reset_accel_cache();
         assert!(accel_op_ok(&Device::Cpu, AccelOp::NlpNms));
         set_accel_fault(AccelOp::NlpNms, true);
