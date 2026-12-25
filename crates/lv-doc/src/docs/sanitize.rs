@@ -121,19 +121,43 @@ fn is_exfil_or_beacon_url(url_lower: &str) -> bool {
         || url_lower.contains("?key=")
 }
 
+/// How long the head of a `data:` address is, up to its comma or first parameter; `None` when no address follows the word.
+///
+/// "Data: 15/09/2026" is how an Italian or a Portuguese paper gives its date, and "metadata:" is a heading. An address has a media type and a
+/// comma or a parameter behind it (`data:text/html,…`, `data: image/png;base64,…`), or one of the two at once (`data:,…`, `data:;base64,…`).
+fn data_uri_head(rest: &str) -> Option<usize> {
+    let blanks = rest.len() - rest.trim_start().len();
+    let head = rest[blanks..].find([',', ';'])?;
+    let media = rest[blanks..blanks + head].trim_end();
+    const KINDS: [&str; 9] = ["application", "audio", "font", "image", "message", "model", "multipart", "text", "video"];
+    let of_a_type = |c: char| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c);
+    let is_media = media.split_once('/').is_some_and(|(kind, sub)| {
+        let kind = kind.to_ascii_lowercase();
+        (KINDS.contains(&kind.as_str()) || kind.starts_with("x-")) && !sub.is_empty() && sub.chars().all(of_a_type)
+    });
+    (is_media || media.is_empty() && blanks == 0).then_some(blanks + head)
+}
+
 fn strip_external_beacons(s: &str) -> (String, usize) {
     let mut out = s.to_string();
     let mut count = 0usize;
 
     // Strip dangerous javascript: and data: URIs unconditionally.
     for scheme in ["javascript:", "data:"] {
-        loop {
-            let lower = out.to_ascii_lowercase();
-            let Some(pos) = lower.find(scheme) else { break };
-            let end = out[pos..]
+        let mut search_from = 0usize;
+        while let Some(rel) = out[search_from..].to_ascii_lowercase().find(scheme) {
+            let pos = search_from + rel;
+            let after = pos + scheme.len();
+            let head = if scheme == "data:" { data_uri_head(&out[after..]) } else { Some(0) };
+            let Some(head) = head else {
+                search_from = after;
+                continue;
+            };
+            let end = out[after + head..]
                 .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>'))
-                .map_or(out.len(), |d| pos + d);
+                .map_or(out.len(), |d| after + head + d);
             out.replace_range(pos..end, "[BLOCKED_UNSAFE_URI]");
+            search_from = pos + "[BLOCKED_UNSAFE_URI]".len();
             count += 1;
         }
     }
@@ -306,5 +330,23 @@ mod tests {
         assert!(!out.doc.plain_text.contains("data:"));
         assert!(!out.doc.plain_text.contains("/beacon"));
         assert!(out.doc.plain_text.contains("https://docs.example.org/spec.pdf"));
+    }
+
+    /// The date of every Italian and Portuguese invoice was taken for an address and struck out together with its label.
+    #[test]
+    fn the_word_data_before_a_date_is_a_label_and_before_a_media_type_an_address() {
+        for label in ["Data: 15/09/2026", "Data:15/09/2026", "Data: 15/09/2026, Milano", "Data: gg/mm/aaaa, luogo", "metadata: none", "Data: Roma, 15/09/2026", "Luogo e data: Roma/Milano, 15/09/2026", "Data: ; Luogo: ;", "data:"] {
+            assert_eq!(strip_external_beacons(label), (label.to_string(), 0), "{label}");
+        }
+        for (text, left) in [
+            ("see data:text/html,hi now", "see [BLOCKED_UNSAFE_URI] now"),
+            ("DATA:text/html;base64,PHM+ x", "[BLOCKED_UNSAFE_URI] x"),
+            ("data: image/svg+xml;utf8,<svg>", "[BLOCKED_UNSAFE_URI]>"),
+            ("(data:;base64,AAAA)", "([BLOCKED_UNSAFE_URI])"),
+            ("data:,hello Data: 1/2/2026 data:application/x-sh,rm", "[BLOCKED_UNSAFE_URI] Data: 1/2/2026 [BLOCKED_UNSAFE_URI]"),
+            ("javascript:alert(1) javascript: void", "[BLOCKED_UNSAFE_URI]) [BLOCKED_UNSAFE_URI] void"),
+        ] {
+            assert_eq!(strip_external_beacons(text).0, left, "{text}");
+        }
     }
 }

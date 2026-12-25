@@ -80,6 +80,27 @@ pub fn repair_hangul_false_kerning(input: &str) -> String {
     out
 }
 
+/// What a cell says. A sheet keeps a date as the number of days since 1900, and that number says nothing to anybody: "Date | 46270".
+fn cell_text(cell: &Data) -> String {
+    match cell {
+        Data::Empty => String::new(),
+        Data::String(s) => s.trim().to_string(),
+        Data::Int(v) => v.to_string(),
+        Data::Float(v) => format!("{v}"),
+        Data::Bool(b) => b.to_string(),
+        Data::DateTime(at) if at.is_datetime() => {
+            let (year, month, day, hour, minute, second, _) = at.to_ymd_hms_milli();
+            let clock = if second > 0 { format!("{hour:02}:{minute:02}:{second:02}") } else { format!("{hour:02}:{minute:02}") };
+            match (at.as_f64() < 1.0, hour + minute + second > 0) {
+                (true, _) => clock,
+                (false, true) => format!("{year:04}-{month:02}-{day:02} {clock}"),
+                (false, false) => format!("{year:04}-{month:02}-{day:02}"),
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
 pub fn parse_xlsx(bytes: &[u8]) -> Result<DocIr> {
     let hidden_sheets = detect_xlsx_hidden_sheets(bytes).unwrap_or_default();
     let mut wb: Xlsx<_> = open_workbook_from_rs(Cursor::new(bytes)).context("cannot open XLSX workbook")?;
@@ -96,14 +117,7 @@ pub fn parse_xlsx(bytes: &[u8]) -> Result<DocIr> {
         let mut cells = Vec::new();
         for (r, row) in range.rows().enumerate() {
             for (c, val) in row.iter().enumerate() {
-                let txt = match val {
-                    Data::Empty => String::new(),
-                    Data::String(s) => s.trim().to_string(),
-                    Data::Int(v) => v.to_string(),
-                    Data::Float(v) => format!("{v}"),
-                    Data::Bool(b) => b.to_string(),
-                    other => other.to_string(),
-                };
+                let txt = cell_text(val);
                 if !txt.is_empty() {
                     cells.push(CellIr { row: r, col: c, row_span: 1, col_span: 1, text: txt });
                 }
@@ -341,6 +355,45 @@ mod tests {
         }
         let found = detect_xlsx_very_hidden_sheets(&cur.into_inner()).unwrap();
         assert_eq!(found, vec!["SecretRecipe".to_string()]);
+    }
+
+    /// A workbook with one sheet, whose rows are given as the XML of their cells. Style 1 is a date, style 2 a clock, style 3 a date with one.
+    fn workbook(rows: &[&str]) -> Vec<u8> {
+        let main = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main""#;
+        let sheet: String = rows.iter().enumerate().map(|(r, cells)| format!(r#"<row r="{}">{cells}</row>"#, r + 1)).collect();
+        let files = [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#.to_string()),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_string()),
+            ("xl/workbook.xml", format!(r#"<workbook {main} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Invoice" sheetId="1" r:id="r1"/></sheets></workbook>"#)),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_string()),
+            ("xl/styles.xml", format!(r#"<styleSheet {main}><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/><xf numFmtId="22"/></cellXfs></styleSheet>"#)),
+            ("xl/worksheets/sheet1.xml", format!("<worksheet {main}><sheetData>{sheet}</sheetData></worksheet>")),
+        ];
+        let mut out = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(&mut out);
+        for (name, text) in files {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        out.into_inner()
+    }
+
+    /// The invoice of a customer had "Date | 46270". No field for a date took it, and nobody could tell the day.
+    #[test]
+    fn a_date_in_a_sheet_is_read_as_a_date() {
+        let label = |at: &str, text: &str| format!(r#"<c r="{at}" t="inlineStr"><is><t>{text}</t></is></c>"#);
+        let rows = [
+            label("A1", "Date") + r#"<c r="B1" s="1"><v>46270</v></c>"#,
+            label("A2", "Pickup") + r#"<c r="B2" s="3"><v>46270.604166666664</v></c>"#,
+            label("A3", "Opens") + r#"<c r="B3" s="2"><v>0.3541666666666667</v></c>"#,
+            label("A4", "Quantity") + r#"<c r="B4"><v>46270</v></c>"#,
+            label("A5", "Price") + r#"<c r="B5"><v>12.5</v></c>"#,
+        ];
+        let ir = parse_xlsx(&workbook(&rows.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+        let DocBlock::Table(table) = &ir.blocks[1] else { panic!("{:?}", ir.blocks) };
+        let said: Vec<&str> = table.cells.iter().filter(|cell| cell.col == 1).map(|cell| cell.text.as_str()).collect();
+        assert_eq!(said, ["2026-09-05", "2026-09-05 14:30", "08:30", "46270", "12.5"]);
     }
 
     /// A PDF with these lines on each of its pages.
