@@ -1,5 +1,5 @@
 //! For every document: its text, and which texts stand next to each other in its structure (a cell and the one to its
-//! right or below, a name and what follows its colon, a tag and its text). Argument: a file with one path per line.
+//! right or below, a name and what follows its colon, a tag and its text), and the text of every page. Argument: a file with one path per line.
 use lv_doc::docs::{parse_docs_file, sanitize_doc_ir, DocBlock};
 
 fn main() -> anyhow::Result<()> {
@@ -29,9 +29,18 @@ fn main() -> anyhow::Result<()> {
             }
         }
         let pairs: Vec<_> = pairs.into_iter().map(|(label, value)| serde_json::json!({"label": label, "value": value})).collect();
-        println!("{}", serde_json::json!({"path": path, "text": doc.plain_text, "pairs": pairs}));
+        let pages: Vec<String> = doc.pages().into_iter().map(text_of).collect();
+        println!("{}", serde_json::json!({"path": path, "text": doc.plain_text, "pairs": pairs, "pages": pages}));
     }
     Ok(())
+}
+
+fn text_of(blocks: &[DocBlock]) -> String {
+    let texts = blocks.iter().flat_map(|block| match block {
+        DocBlock::Table(table) => table.to_plain_rows(),
+        DocBlock::Paragraph { text, .. } | DocBlock::Heading { text, .. } => vec![text.clone()],
+    });
+    texts.collect::<Vec<_>>().join("\n")
 }
 
 /// `NetMassTonnes` -> `Net Mass Tonnes`

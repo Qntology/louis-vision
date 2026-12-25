@@ -196,9 +196,9 @@ fn join_line(text: &mut String, line: &str) {
     text.push_str(line);
 }
 
-/// The text as it was drawn, line by line.
-fn plain_lines(pieces: &[Piece]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The text as it was drawn, line by line, each with its page.
+fn plain_lines(pieces: &[Piece]) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new();
     let mut last: Option<&Piece> = None;
     for piece in pieces {
         let same = last.is_some_and(|last| {
@@ -206,15 +206,15 @@ fn plain_lines(pieces: &[Piece]) -> Vec<String> {
             (last.page, last.turn) == (piece.page, piece.turn) && down <= 1.5 && !(piece.left < last.right && down > 0.5)
         });
         match out.last_mut().filter(|_| same) {
-            Some(line) => {
+            Some((_, line)) => {
                 line.push(' ');
                 line.push_str(piece.text.trim());
             }
-            None => out.push(piece.text.trim().to_string()),
+            None => out.push((piece.page, piece.text.trim().to_string())),
         }
         last = Some(piece);
     }
-    out.iter().map(|line| clean(line)).collect()
+    out.into_iter().map(|(page, line)| (page, clean(&line))).collect()
 }
 
 /// The lines of the pages from top to bottom, each from left to right. It does not matter in which order they were drawn.
@@ -341,8 +341,8 @@ fn table_height(lines: &[Vec<Piece>]) -> usize {
     if rows >= 2 { height } else { 0 }
 }
 
-/// The blocks of the pages from top to bottom, or `None` when no table shows.
-fn blocks_of(mut pieces: Vec<Piece>, rules: &[Rule]) -> Option<Vec<DocBlock>> {
+/// The blocks of the pages from top to bottom, each with its page, or `None` when no table shows.
+fn blocks_of(mut pieces: Vec<Piece>, rules: &[Rule]) -> Option<Vec<(u32, DocBlock)>> {
     let mut out = ruled_tables(&mut pieces, rules);
     let ruled = out.len();
     let lines = lines(pieces);
@@ -368,14 +368,16 @@ fn blocks_of(mut pieces: Vec<Piece>, rules: &[Rule]) -> Option<Vec<DocBlock>> {
         return None;
     }
     out.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
-    Some(out.into_iter().map(|(_, _, block)| block).collect())
+    Some(out.into_iter().map(|(page, _, block)| (page, block)).collect())
 }
 
 #[derive(Debug, Default)]
 pub struct PdfText {
-    pub lines: Vec<String>,
-    /// All blocks of the file when it shows a table; the plain lines say everything otherwise.
-    pub blocks: Option<Vec<DocBlock>>,
+    pub pages: u32,
+    /// Every line with its page, counted from 1.
+    pub lines: Vec<(u32, String)>,
+    /// All blocks of the file with their pages when it shows a table; the plain lines say everything otherwise.
+    pub blocks: Option<Vec<(u32, DocBlock)>>,
 }
 
 /// Reads a PDF. A file that cannot be read has no lines.
@@ -385,11 +387,10 @@ pub fn read_pdf(bytes: &[u8]) -> PdfText {
         if doc.is_encrypted() {
             doc.decrypt("").ok()?;
         }
-        output_doc(&doc, &mut sheet).ok()
+        output_doc(&doc, &mut sheet).ok()?;
+        u32::try_from(doc.get_pages().len()).ok()
     });
-    if read.is_none() {
-        return PdfText::default();
-    }
+    let Some(pages) = read else { return PdfText::default() };
     let pieces = pieces(sheet.letters, &sheet.rules);
     let mut lines = plain_lines(&pieces);
     let blocks = blocks_of(pieces, &sheet.rules);
@@ -397,13 +398,13 @@ pub fn read_pdf(bytes: &[u8]) -> PdfText {
         // A cell of several lines was drawn as such; row by row the text reads as it is meant.
         lines = blocks
             .iter()
-            .flat_map(|block| match block {
-                DocBlock::Table(table) => table.to_plain_rows().iter().map(|row| row.replace(" | ", " ")).collect(),
-                DocBlock::Paragraph { text, .. } | DocBlock::Heading { text, .. } => vec![text.clone()],
+            .flat_map(|(page, block)| match block {
+                DocBlock::Table(table) => table.to_plain_rows().iter().map(|row| (*page, row.replace(" | ", " "))).collect(),
+                DocBlock::Paragraph { text, .. } | DocBlock::Heading { text, .. } => vec![(*page, text.clone())],
             })
             .collect();
     }
-    PdfText { lines, blocks }
+    PdfText { pages, lines, blocks }
 }
 
 #[cfg(test)]
@@ -426,10 +427,10 @@ mod tests {
             .collect()
     }
 
-    fn show(blocks: &[DocBlock]) -> Vec<String> {
+    fn show(blocks: &[(u32, DocBlock)]) -> Vec<String> {
         blocks
             .iter()
-            .flat_map(|block| match block {
+            .flat_map(|(_, block)| match block {
                 DocBlock::Table(table) => table.to_plain_rows(),
                 DocBlock::Paragraph { text, .. } | DocBlock::Heading { text, .. } => vec![format!("# {text}")],
             })
@@ -469,15 +470,15 @@ mod tests {
     fn a_table_with_other_columns_is_another_table() {
         let blocks = blocks_of(vec![at(90.0, 56.0, "No."), at(90.0, 250.0, "7"), at(80.0, 56.0, "Date"), at(80.0, 250.0, "May"),
                                     at(70.0, 56.0, "Creditor"), at(70.0, 276.0, "Claim"), at(60.0, 56.0, "Oak Ltd."), at(60.0, 276.0, "900")], &[]).unwrap();
-        assert_eq!(blocks.iter().filter(|b| matches!(b, DocBlock::Table(t) if t.rows == 2 && t.cols == 2)).count(), 2);
+        assert_eq!(blocks.iter().filter(|(_, b)| matches!(b, DocBlock::Table(t) if t.rows == 2 && t.cols == 2)).count(), 2);
     }
 
     #[test]
     fn running_text_in_two_columns_is_left_alone() {
         let long = "a line of running text that goes on over the whole column of the page";
         let prose: Vec<Piece> = (0..8).flat_map(|n| [at(700.0 - 12.0 * n as f64, 56.0, long), at(700.0 - 12.0 * n as f64, 420.0, long)]).collect();
-        assert_eq!(blocks_of(prose, &[]), None);
-        assert_eq!(blocks_of(vec![at(90.0, 56.0, "One line"), at(80.0, 56.0, "and another")], &[]), None);
+        assert!(blocks_of(prose, &[]).is_none());
+        assert!(blocks_of(vec![at(90.0, 56.0, "One line"), at(80.0, 56.0, "and another")], &[]).is_none());
         assert!(read_pdf(b"not a pdf").lines.is_empty());
     }
 
@@ -495,7 +496,7 @@ mod tests {
         let mut rules = grid(&[50.0, 120.0, 200.0], &[600.0, 620.0, 640.0]);
         rules.retain(|r| !(r.upright && (r.at - 120.4).abs() < 1.0 && r.from > 610.0));  // no border between the upper cells
         let blocks = blocks_of(pieces([typed(625.0, 55.0, "Certificate"), typed(605.0, 55.0, "No."), typed(605.0, 125.0, "7")].concat(), &rules), &rules).unwrap();
-        let DocBlock::Table(table) = &blocks[0] else { panic!("{blocks:?}") };
+        let (_, DocBlock::Table(table)) = &blocks[0] else { panic!("{blocks:?}") };
         assert_eq!((table.rows, table.cols, table.cells[0].col_span, table.cells[1].col_span), (2, 2, 2, 1));
     }
 }

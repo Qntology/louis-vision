@@ -36,7 +36,7 @@
 
 | 단계 | 코드 | 앱이 닿는 길 |
 |---|---|---|
-| 형식 풀기 | `crates/lv-doc/src/docs/mod.rs::parse_docs_bytes` | `docs_open`. `logis-center`의 `document_html`도 이것을 부른다. 숨은 HTML 글은 여기서(`html_native.rs`) 빠진다 |
+| 형식 풀기 | `crates/lv-doc/src/docs/mod.rs::parse_docs_bytes` | `docs_open`. `logis-center`의 `document_html`도 이것을 부른다. 숨은 HTML 글은 여기서(`html_native.rs`) 빠진다. PDF의 글과 표는 몇 쪽의 것인지 지켜 `DocIr::pages`가 쪽마다 나눠 준다. `logis-center`의 무역 서류 길이 이것으로 읽는다 |
 | 정리와 가림 | `crates/lv-doc/src/docs/sanitize.rs::sanitize_doc_ir` | 위와 같다. 숨은 글자, 닮은 글자, 위험한 주소, 지갑 문구를 없앤다. 주민번호는 앱이 화면에 내보내기 직전에 가린다 |
 | 서식 알기 | `crates/lv-domain/src/formats.rs::classify_domain_2depth` | `docs_open` |
 | 라벨을 필드로 | `crates/lv-domain/src/formats.rs::extract_domain_facts` | `docs_open`. 사전에 없는 라벨은 이어서 `labels.rs`가 뜻으로 읽고 `premium-discount`의 배정에 맡긴다 |
@@ -149,5 +149,5 @@
 | act의 정직함 | `truth_reads`가 0이라는 것은 증거가 되지 못한다. 그 수를 올리는 제품 코드가 없어 늘 0이다. 정답과 본 것을 타입으로 가른 시험(`observation_oracle_split.rs`)이 진짜 울타리다. 세는 자리를 제어 길에 넣거나 증거를 바꾼다 |
 | documents · 정리와 가림 | 검사가 하나뿐이고, 그 시험(`nn_04_security_d10_reverse_cdr_and_covert`)은 이 단계의 함수를 부르지 않는다. 숨은 글의 세계가 있어야 한다 |
 | documents · 값의 근거 | 어느 앱도 쓰지 않는다. `logis-center`의 사본과 하나로 합친다 |
-| 스캔한 문서 | 글이 없는 PDF를 못 읽었다고 말하지 않고 빈 문서로 넘긴다 |
+| 스캔한 문서 | 글이 없는 쪽을 `page_fallbacks`가 이제 쪽마다 짚지만, 그 쪽을 그림으로 읽게 보내는 앱이 아직 없다. 글이 하나도 없는 PDF는 빈 문서로 넘긴다 |
 | 길 찾기 | 하네스의 자동 길 찾기는 이름으로 찾아 값의 근거와 find의 길을 틀리게 낸다. 2장의 표가 맞다 |

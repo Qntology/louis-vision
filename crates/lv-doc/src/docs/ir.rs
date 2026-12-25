@@ -117,6 +117,9 @@ pub struct DocIr {
     /// Per-page vision fallback classification for multi-page formats such as PDF (D-09).
     #[serde(default)]
     pub page_fallbacks: Vec<VisionFallbackNeed>,
+    /// The block every page begins with, for formats that have pages. One file often holds several documents, page by page.
+    #[serde(default)]
+    pub page_starts: Vec<usize>,
 }
 
 /// Contextual unit-scale parser (D-07):
@@ -173,7 +176,17 @@ impl DocIr {
             hidden_sheets: Vec::new(),
             hidden_run_count: 0,
             page_fallbacks: Vec::new(),
+            page_starts: Vec::new(),
         }
+    }
+
+    /// The blocks page by page; an empty page has none. A format without pages is one page.
+    pub fn pages(&self) -> Vec<&[DocBlock]> {
+        if self.page_starts.is_empty() {
+            return vec![&self.blocks];
+        }
+        let ends = self.page_starts.iter().skip(1).copied().chain([self.blocks.len()]);
+        self.page_starts.iter().zip(ends).map(|(from, to)| &self.blocks[*from..to]).collect()
     }
 
     /// Populates `track_changes`, `tables`, and multi-page `TableScaleCarry` unit inheritance.
