@@ -1,6 +1,6 @@
 # 하네스: 자식 — 보는 눈 (louis-vision)
 
-부모는 [benchmark/HARNESS.md](https://github.com/Qntology/benchmark/blob/main/HARNESS.md)다. 부모는 벤치마크를 세 프로젝트의 이어달리기로 풀어 처음 깨진 마디를 찾고, 이 저장소는 맡은 마디의 실패를 **제 N:N 세계에서 되살려 고친 뒤** 올려 보낸다. 이 문서는 그 자리와 규칙을 정한다. 형제는 [premium-discount](https://github.com/Qntology/premium-discount/blob/main/HARNESS.md)와 [logis-center](https://github.com/Qntology/logis-center/blob/main/HARNESS.md)다.
+부모는 [benchmark/HARNESS.md](https://github.com/Qntology/benchmark/blob/main/HARNESS.md)다. 부모는 문항마다 세 프로젝트에서 알맞은 조합을 골라 풀고 처음 깨진 마디를 찾는다. 이 저장소는 맡은 마디의 실패를 **제 N:N 세계에서 되살려 고친 뒤** 올려 보낸다. 부모와 자식은 같은 일곱 걸음을 걷고, 세 프로젝트는 서로를 쓰는 고리다. 이 문서는 그 자리와 규칙을 정한다. 형제는 [premium-discount](https://github.com/Qntology/premium-discount/blob/main/HARNESS.md)와 [logis-center](https://github.com/Qntology/logis-center/blob/main/HARNESS.md)다.
 
 `loop.py` 명령은 모두 benchmark 저장소의 폴더에서 돌린다. 갈래의 정의와 배운 것은 그곳의 `projects/louis-vision.json`이, 지금 상태는 `python scripts/loop.py show louis-vision.<갈래>`가 답한다.
 
@@ -8,8 +8,9 @@
 
 **보는 눈.** 화면, 문서, 공간을 보고 어디에 무엇이 있는지를 근거와 함께 답하며, 읽을 수 없으면 읽지 않는다.
 
-- **가운데 층이다.** 아래로는 `premium-discount`의 계산을 쓰고, 위로는 `logis-center`가 이 저장소의 문서 읽기를 쓴다.
-- **글 인코더(`lv-core`)는 세 앱이 함께 쓴다.** `premium-discount`의 앱과 `logis-center`의 모든 갈래가 여기서 나온 벡터 위에 선다. 그런데 어느 갈래의 단계도 아니어서, 바뀌어도 위에 "다시 재기"가 붙지 않는다. `lv-core`를 고쳤으면 [올리는 쪽지](#up)에 반드시 적는다.
+- **고리의 가운데, 층 1이다.** 아래로는 `premium-discount`의 라이브러리(층 0)를 쓰고, 위로는 `logis-center`와 `premium-discount`의 앱 · 눈 평가기(층 2)가 이 저장소를 쓴다. **`premium-discount`와는 서로를 쓴다:** 이 저장소는 그쪽의 자로 재고, 그쪽은 이 저장소의 눈을 빌려 재고 견준다.
+- **글 인코더(`lv-core`)는 세 앱이 함께 쓴다.** `premium-discount`의 뜻과 `logis-center`의 모든 갈래가 여기서 나온 벡터 위에 선다. 오래 어느 갈래의 단계도 아니어서 바뀌어도 아무도 다시 재지 않았다. 이제 갈래 `encode`가 맡는다.
+- **빌려준 것의 주인.** 위에서 직접 쓰는 크레이트 가운데 제 갈래가 없는 `lv-kernels`와 `lv-router`는 `encode`에서, `lv-sds`는 `logis-center.fields`에서, `lv-agent`는 `logis-center.search`에서 고장이 드러난다(benchmark의 `projects/louis-vision.json`의 `lends`). 고쳤으면 그 갈래의 세계를 다시 돌린다.
 - **두 앱이 서로 만나지 않는다.** `apps/louis`는 문서를, `apps/vision`은 공간과 놀이를 맡는다. `apps/vision`에는 문서 판독기를 넣을 수 없다. 문서와 화면이 함께 필요한 마디는 `apps/louis`나 `logis-center`에서 잇는다.
 
 하지 않는 것: 업무 자료를 저장하고 잇는 일(`logis-center`), 통계와 판정 규칙을 새로 만드는 일(`premium-discount`), 정답을 엿보고 움직이는 일, 그림이나 글을 바깥으로 보내는 일.
@@ -17,6 +18,17 @@
 ## 2. 갈래와 단계
 
 실패는 앞 단계부터 본다. "앱이 닿는 길"은 2026-12-25에 소스를 읽어 확인했다.
+
+### 글과 그림을 벡터로 — `louis-vision.encode`
+
+받는 것은 글이나 그림, 내는 것은 768차원 벡터다. 같은 글은 어느 앱이, 어느 정밀도로, 몇 개를 묶어 물어도 같은 자리에 와야 한다.
+
+| 단계 | 코드 | 앱이 닿는 길 |
+|---|---|---|
+| 모델 열기 | `crates/lv-core/src/gemma_embed.rs::load_with_config_on` | 세 앱이 모두 켤 때 |
+| 정밀도 바꾸기 | `crates/lv-core/src/quant.rs::cache_key` | 위와 같다. 만든 방법이 다르면 다른 이름으로 보관한다 |
+| 글을 벡터로 | `crates/lv-core/src/gemma_embed.rs::embed_batch_parts` | 세 앱의 저장과 찾기 |
+| 그림을 벡터로 | `crates/lv-core/src/gemma_embed.rs::embed_dense_grid` | `logis-center`의 그림 쪽 읽기(`extract_from_image`)만. 이 저장소의 앱은 아직 부르지 않는다 |
 
 ### 문서를 값으로 — `louis-vision.documents`
 
@@ -64,6 +76,7 @@
 | 문서의 세계: 회사 4곳의 업무 문서 200건, 질문 168개 | documents | 같은 번호로 엮인 서식 16가지, 여덟 형식, 네 언어의 글, 열두 언어의 질문 | 찾기는 앱의 함수(`docs_open`, `docs_search`의 바로 뒤). 읽기는 시험 프로그램이 같은 라이브러리를 부른다 | `scripts/count_documents.py`, `scripts/count_fields.py search` |
 | 라벨을 바꾼 세계: 같은 문서 × 라벨 다섯 벌 | documents | 처음 보는 라벨, 뜻이 가까운 두 금액, 문서에 없는 필드 | 시험 프로그램이 앱의 라이브러리를 부른다 | `scripts/count_fields.py draw`, `count` |
 | 놀이의 세계: 앱이 만드는 맵, 13단 사다리 | act | 지형, 몹, 밤, 제가 놓은 것, 기억 | 화면의 명령 둘(`world_new`, `game_play`)만 | `scripts/run_play_world.py` |
+| **벡터의 세계: 없다** | encode | 만들 것: 열두 언어의 같은 글을 세 앱, 여러 정밀도, 하나씩과 묶어서로 벡터로 바꾸고, 서로와 원본(F32)에 견준다. 짧은 글과 긴 글을 섞어 묶는다 | – | 앱마다 벡터를 내보내는 길은 있다: 이 저장소는 `bench_embed_text`, `logis-center`는 `synthetic_eval::embed_dump`, `premium-discount`는 서버로 보내는 글 |
 | **찾기의 세계: 없다** | find | 만들 것: 같은 글자가 여러 곳에 있는 화면, 열두 언어의 이름, 글자 없는 아이콘, 찾는 것이 없는 화면 | – | 가장 가까운 것은 `apps/vision/crates/sandbox-runtime/tests/ml_ab.rs`다. 이름, 닮은 방해물, 없는 장면을 알지만 옛 모델로만 돈다 |
 
 문서의 세계는 `logis-center.fields`도 함께 쓴다. 같은 1,576쌍을 두 저장소가 각각 세므로 **배턴이 건너갈 때 잃는 것**이 드러난다.
@@ -95,6 +108,7 @@
 
 | 받는 갈래 | 넘기는 명령 |
 |---|---|
+| encode | `python scripts/loop.py hand premium-discount.meaning --to louis-vision.encode --why "…"` (`logis-center`의 세 갈래와 이 저장소의 `documents`, `find`, `act` 어디서나) |
 | documents | `python scripts/loop.py hand logis-center.fields --to louis-vision.documents --why "one-world.1: …"` |
 | find | `python scripts/loop.py hand louis-vision.act --to louis-vision.find --why "screenspot.3: …"` |
 | act | `python scripts/loop.py hand louis-vision.find --to louis-vision.act --why "minecraft-like.2: …"` |
@@ -102,16 +116,16 @@
 1. 넘어온 말에 벤치마크의 과제가 들어 있으면 받지 않는다. 종류로 다시 적어 달라고 한다.
 2. 그 종류를 세계에 넣는다. 다른 회사, 다른 언어, 다른 형식으로도 되살아나야 한다.
 3. 되살아나면 `python scripts/loop.py take louis-vision.<갈래> --check "<기록에 남는 새 검사의 말>"`. 예전 기록에 이미 있던 말을 대지 않는다.
-4. **원인이 견주기나 배정의 계산이면 아래로 넘긴다:** `python scripts/loop.py hand louis-vision.documents --to premium-discount.relative --why "…"`. 같은 계산을 여기서 새로 짜지 않는다.
+4. **원인이 견주기나 배정의 계산이면 아래로 넘긴다:** `python scripts/loop.py hand louis-vision.documents --to premium-discount.relative --about one-world.1 --why "…"`. 같은 계산을 여기서 새로 짜지 않는다. `--about`은 무엇 때문인지를 잇는다. 실패는 지나온 자리로 되돌아가지 못한다.
 5. 되살아나지 않으면 돌려보낸다. 까닭을 적는다: 이미 맞는 단계인가, 배턴을 받은 쪽이 떨어뜨렸는가.
 
 <a id="up"></a>
 ## 6. 고친 것을 올리는 법
 
 1. `premium-discount`의 고침이 먼저 들어왔는지 본다. 고정을 올렸으면 `.github/scripts/verify-pins.py`의 기대값도 함께 올린다.
-2. 합친 뒤 `logis-center`와 `premium-discount`의 `apps/`가 이 저장소의 새 버전으로 고정을 올린다. 둘이 같은 버전을 가리켜야 한다.
+2. 합친 뒤 `logis-center`와 `premium-discount`의 앱 · 눈 평가기가 이 저장소의 새 버전으로 고정을 올린다. 둘이 같은 버전을 가리켜야 한다. 뒤처진 쪽은 `python scripts/loop.py ring`이 알려 준다.
 3. `python .github/scripts/verify-pins.py --tier all`이 통과해야 한다. 버전은 이 문서에 적지 않는다. `Cargo.toml`이 답이다.
-4. 부모에 [올리는 쪽지](https://github.com/Qntology/benchmark/blob/main/HARNESS.md#notes)를 보낸다. **`lv-core`를 고쳤으면 그렇게 적는다.** 부모가 `belebele`와 `one-world`를 다시 잰다.
+4. 바퀴를 닫으면 위 갈래와 부탁한 이어달리기에 "다시 재기"가 붙는다([올리는 쪽지](https://github.com/Qntology/benchmark/blob/main/HARNESS.md#notes)). `lv-core`를 고쳤으면 `encode`의 바퀴로 닫는다. 그 위에 선 일곱 갈래가 모두 다시 잰다.
 5. `logis-center`가 사본을 들고 있는 것(값의 근거 확인, 읽을 수 있는 자리의 지도, 배치 캐시)은 여기를 고쳐도 위로 가지 않는다. 사본을 이 저장소의 것으로 바꾸는 일을 위 갈래에 넘긴다.
 
 나아지지 않았으면 되돌린다. 부모가 나빠졌다고 하면 이 저장소만 앞 버전으로 되돌린다.
@@ -129,6 +143,7 @@
 
 | 곳 | 무엇이 문제인가 |
 |---|---|
+| encode 전체 | 세계가 없다. 세 프로젝트가 함께 서 있는 바닥인데 한 번도 재지 않았다. 2026-12-24에 두 앱이 다르게 양자화한 모델에 같은 이름을 붙인 일도 우연히 찾았다 |
 | find 전체 | **사용자를 기다린다.** 눈이 쓰는 헤드 파일(`gemma_dense_patch_head.safetensors`, 23.7MB)을 내려받을 허락이 필요하다. 그 뒤에도 바깥 그림을 받는 명령, 찾기의 세계, "없다"고 말하는 문턱을 만들어야 한다 |
 | act · 몹 보기 | 이 갈래에서 가장 약한 단계다. 가까운 몹을 890번 중 620번만 바로 본다 |
 | act의 정직함 | `truth_reads`가 0이라는 것은 증거가 되지 못한다. 그 수를 올리는 제품 코드가 없어 늘 0이다. 정답과 본 것을 타입으로 가른 시험(`observation_oracle_split.rs`)이 진짜 울타리다. 세는 자리를 제어 길에 넣거나 증거를 바꾼다 |
