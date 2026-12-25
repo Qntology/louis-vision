@@ -14,7 +14,7 @@ const RT_CALL = new Set(['test_start', 'test_step', 'test_status', 'test_status_
   'char_prompt', 'stage_cad_prompt', 'stage_slice_program', 'stage_mask_apply', 'stage_render_step', 'stage_render_abort', 'stage_dmx_state', 'stage_scenario_switch', 'stereo_mode_use', 'sensory_mode_set',
   'video_sidecar_audit', 'peer_evict_sidecar_zero', 'stage_vace_preview_sub', 'stage_rgbad_bake_main', 'stage_obb_layer_update', 'stage_blackout_albedo_audit',
   'rig_stage_blind', 'sketch_commit', 'track_b_relief_bake', 'stage_privacy_zeroize',
-  'game_action', 'game_snapshot', 'game_oracle_snapshot', 'game_frame']);
+  'game_action', 'game_play', 'game_snapshot', 'game_oracle_snapshot', 'game_frame']);
 
 async function probeHttpEngine(endpoint) {
   try {

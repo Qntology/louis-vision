@@ -29,6 +29,8 @@ pub trait LookReader {
     /// The columns it can make out, and how many tenths of a second pass before the answer
     /// is there, counted from the last picture.
     fn read(&mut self, shots: &[(GameFrame, Pose)]) -> (Vec<StereoColumn>, u64);
+    /// Called once before the first look of all.
+    fn warm_up(&mut self) {}
 }
 
 const LINES: usize = 4;
@@ -333,6 +335,17 @@ impl LearnedView {
             out.push(StereoColumn { cell, seen, level: best(&level[i * 7..(i + 1) * 7]) as i32 - 3 });
         }
         Ok(out)
+    }
+
+    /// The first pictures take seconds, because the device puts its programs together then. One look at nothing takes that time,
+    /// so that it is not charged to the first game as thinking.
+    pub fn warm_up(&mut self) -> Result<()> {
+        let shots: Vec<_> = (0..4)
+            .map(|i| (GameFrame { width: 320, height: 240, rgb: vec![128; 320 * 240 * 3] }, Pose { x: 0.5, z: 0.5, yaw: i as f32 * std::f32::consts::FRAC_PI_2, pitch: -0.45 }))
+            .collect();
+        self.columns(&shots)?;
+        (self.last_ms, self.pictures, self.total_ms) = (0.0, 0, 0.0);
+        Ok(())
     }
 
     /// Read pictures taken from one column: a whole look, or some of its directions. The

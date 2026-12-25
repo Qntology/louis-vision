@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use anyhow::Result;
+
 use serde::{Deserialize, Serialize};
 
 use crate::registry::DomainPackRegistry;
@@ -226,12 +228,14 @@ pub fn extract_domain_facts(pack_code: &str, text: &str) -> ExtractedDomainFacts
     };
 
     for line in text.lines() {
+        // `<?xml version="1.0"?>`: what stands inside a tag belongs to the format, not to the document.
+        let tagged = line.trim_start().starts_with('<');
         for tok in line.split(|c: char| c.is_whitespace() || c == '|' || c == ';') {
             let t = tok.trim();
             if t.is_empty() {
                 continue;
             }
-            if let Some((k, v)) = t.split_once('=') {
+            if let Some((k, v)) = t.split_once('=').filter(|_| !tagged) {
                 let key = k.trim().to_ascii_lowercase();
                 let val = v.trim();
                 if !key.is_empty() && !val.is_empty() {
@@ -284,33 +288,54 @@ pub fn extract_domain_facts(pack_code: &str, text: &str) -> ExtractedDomainFacts
     // Labeled fields (table rows, `label: value` lines, header rows, XML elements, PDF lines) under canonical names.
     // `key=value` tokens read above keep priority; labeled values only fill what is still missing.
     if let Some((kind, labeled)) = crate::fields::read_fields(text) {
-        facts.key_values.entry("doc_kind".into()).or_insert_with(|| kind.to_string());
-        if facts.primary_id.is_none() {
-            facts.primary_id = crate::fields::own_number_field(kind).and_then(|f| labeled.get(f).cloned());
-        }
-        if facts.amount_krw.is_none() {
-            facts.amount_krw = crate::fields::main_amount_field(kind)
-                .and_then(|f| labeled.get(f))
-                .and_then(|v| v.parse::<f64>().ok())
-                .map(|v| v.round() as i64);
-        }
-        for (alias_kind, field, required) in crate::fields::REQUIRED_ALIASES {
-            if *alias_kind == kind {
-                if let Some(v) = labeled.get(*field) {
-                    facts.key_values.entry((*required).to_string()).or_insert_with(|| v.clone());
-                }
-            }
-        }
-        for (k, v) in labeled {
-            facts.key_values.entry(k).or_insert(v);
-        }
+        add_labeled(&mut facts, kind, labeled);
     }
     facts
+}
+
+/// Labels the lexicon does not know, read by their meaning: `embed` turns texts into unit vectors. Without anything
+/// left to read the model is not asked. What is there already stays.
+pub fn complete_facts(facts: &mut ExtractedDomainFacts, text: &str, embed: impl FnOnce(&[String]) -> Result<Vec<Vec<f32>>>) -> Result<()> {
+    if let Some(open) = crate::meaning::open_labels(text) {
+        let found = open.settle(&embed(&open.texts())?);
+        add_labeled(facts, open.kind, found);
+    }
+    Ok(())
+}
+
+/// Labeled values under their canonical names; a value that is there already stays.
+fn add_labeled(facts: &mut ExtractedDomainFacts, kind: &str, labeled: BTreeMap<String, String>) {
+    facts.key_values.entry("doc_kind".into()).or_insert_with(|| kind.to_string());
+    if facts.primary_id.is_none() {
+        facts.primary_id = crate::fields::own_number_field(kind).and_then(|f| labeled.get(f).cloned());
+    }
+    if facts.amount_krw.is_none() {
+        facts.amount_krw = crate::fields::main_amount_field(kind)
+            .and_then(|f| labeled.get(f))
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v.round() as i64);
+    }
+    for (alias_kind, field, required) in crate::fields::REQUIRED_ALIASES {
+        if *alias_kind == kind {
+            if let Some(v) = labeled.get(*field) {
+                facts.key_values.entry((*required).to_string()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    for (k, v) in labeled {
+        facts.key_values.entry(k).or_insert(v);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_of_the_format_are_no_facts() {
+        let facts = extract_domain_facts("DOM-04", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<TaxInvoice lang=\"ko\">\n<Title>전자세금계산서</Title>\n<InvoiceNumber>INV-1</InvoiceNumber>\n</TaxInvoice>\nround=3");
+        assert_eq!(facts.key_values.keys().collect::<Vec<_>>(), ["doc_kind", "invoice_no", "round"]);
+    }
 
     #[test]
     fn two_depth_classification_checksums_and_fact_extraction_work_in_tier1() {

@@ -106,6 +106,7 @@ const handlers = {
   dataset_summary: hand.datasetSummary,
   world_new: worldNew,
   game_action: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
+  game_play: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   game_snapshot: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   game_oracle_snapshot: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   game_frame: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },

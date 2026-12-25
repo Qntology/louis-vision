@@ -14,7 +14,7 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 92] = [
+pub const COMMANDS: [&str; 93] = [
     "act_status",
     "sensory_mode_set",
     "stage_dmx_state",
@@ -104,6 +104,7 @@ pub const COMMANDS: [&str; 92] = [
     "physics_status",
     "world_light",
     "game_action",
+    "game_play",
     "game_snapshot",
     "game_oracle_snapshot",
     "game_frame",
@@ -466,7 +467,7 @@ pub fn device_json(sel: &crate::ml_bridge::Selection) -> Value {
 }
 
 impl Runtime {
-    fn refuse_during_test(&self) -> Result<(), String> {
+    pub(crate) fn refuse_during_test(&self) -> Result<(), String> {
         match self.test_session().filter(|t| !t.live).map(|t| t.phase) {
             Some(crate::TestPhase::Game) | Some(crate::TestPhase::Perceive) | Some(crate::TestPhase::Decide) => {
                 Err("통합 테스트가 진행 중입니다. 끝나거나 중지한 뒤에 진행하세요".into())
@@ -1842,6 +1843,7 @@ impl Runtime {
                 self.api_world_new_profile(seed, size, config, text(args, "base"), text(args, "profile"))
             }
             "game_action" => self.api_game_action(args),
+            "game_play" => self.api_game_play(args),
             "game_snapshot" => self.api_game_snapshot(),
             "game_oracle_snapshot" => self.api_game_oracle_snapshot(),
             "game_frame" => self.api_game_frame(),

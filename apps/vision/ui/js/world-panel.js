@@ -84,6 +84,33 @@ export async function resetBody() {
   }
 }
 
+const STOP_KO = { budget: '시간이 다 됨', died: '쓰러짐', not_found: '찾지 못함', rejected: '할 수 없는 행동' };
+
+/** 놀이꾼에게 10분(놀이 시간)을 맡긴다. 결과는 마일스톤과 멈춘 까닭이다. */
+async function playGame() {
+  const btn = $('game-play');
+  btn.disabled = true;
+  setStatus('놀이꾼이 놀고 있습니다…');
+  try {
+    const r = await call('game_play', { ticks: 6000 });
+    const why = r.agent.stop ? ` · ${STOP_KO[r.agent.stop.stop] ?? r.agent.stop.stop}${r.agent.stop.what ? ` (${r.agent.stop.what})` : ''}` : '';
+    const text = `${r.ladder_len}단 중 ${r.milestones_reached}단${r.next ? `, 다음은 ${r.next}` : ''}${why} · ${r.eyes === 'learned' ? '배운 눈' : '색 규칙'} · 행동 ${r.agent.actions}번`;
+    const box = $('game-play-result');
+    box.textContent = text;
+    box.hidden = false;
+    setStatus(text);
+  } catch {
+    /* api-error 가 표시 */
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** 단추는 지금 세계가 게임일 때만 보인다. */
+function showGame() {
+  $('game-play-row').hidden = state.profile !== 'minecraft_like';
+}
+
 export function initWorldPanel() {
   state.terrain = $('world-terrain').value;
   state.profile = $('world-profile').value;
@@ -95,6 +122,8 @@ export function initWorldPanel() {
       state.terrain = $('world-terrain').value;
       state.profile = $('world-profile').value;
       await newWorld(seed, Number($('world-size').value), state.terrain);
+      $('game-play-result').hidden = true;
+      showGame();
     } finally {
       btn.disabled = false;
     }
@@ -103,6 +132,7 @@ export function initWorldPanel() {
   $('world-seed').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
   $('world-terrain').addEventListener('change', (e) => { state.terrain = e.target.value; });
   $('world-profile').addEventListener('change', (e) => { state.profile = e.target.value; });
+  $('game-play').addEventListener('click', playGame);
   $('world-reset').addEventListener('click', resetWorld);
   $('body-reset').addEventListener('click', resetBody);
   bus.on('snapshot', (snap) => {

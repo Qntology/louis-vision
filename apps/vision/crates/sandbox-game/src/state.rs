@@ -193,8 +193,8 @@ pub struct GameState {
     pub spawn: (f32, f32),
     /// Sparse 2.5D block columns. Absent column = air.
     pub blocks: BTreeMap<(i32, i32), BlockId>,
-    /// Ground height of each column in blocks (absent = 0). Only [`GameState::raise_hills`]
-    /// fills it; the rules stay 2D and only the first-person view sees it.
+    /// Ground height of each column in blocks (absent = 0), from the terrain of the world or from
+    /// [`GameState::raise_hills`]. The rules stay 2D; only the first-person view sees it.
     pub heights: BTreeMap<(i32, i32), i32>,
     /// Texture pack of the first-person view: 0 is the plain look, any other number has its
     /// own colours and patterns. Changes no rule.
@@ -242,7 +242,20 @@ impl GameState {
             !cells.iter().any(|(cx, cz)| world.terrain.ground_at(*cx as usize, *cz as usize).is_water())
         };
         let blocks = worldgen::generate_with(seed, dims, spawn, &allow);
-        Self::assemble(seed, dims, spawn, blocks)
+        let mut game = Self::assemble(seed, dims, spawn, blocks);
+        // What the player sees rises and falls like the world the other views show: one block is one metre.
+        for x in 0..game.dims.0 {
+            for z in 0..game.dims.1 {
+                let cells = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| (x * 2 + dx, z * 2 + dz));
+                let inside: Vec<i32> = cells.iter().filter(|(cx, cz)| world.terrain.in_bounds(*cx, *cz)).map(|(cx, cz)| world.terrain.height_cm(*cx as usize, *cz as usize)).collect();
+                let level = (inside.iter().sum::<i32>() as f32 / inside.len().max(1) as f32 / 100.0).round() as i32;
+                if level != 0 {
+                    game.heights.insert((x, z), level);
+                }
+            }
+        }
+        game.soften_slopes();
+        game
     }
 
     fn assemble(seed: u64, dims: (i32, i32), spawn: (f32, f32), blocks: BTreeMap<(i32, i32), BlockId>) -> Self {
@@ -322,6 +335,12 @@ impl GameState {
                 self.heights.insert((x, z), (wave.clamp(0.0, 0.999) * (max + 1) as f32) as i32);
             }
         }
+        self.soften_slopes();
+    }
+
+    /// Lower what stands more than one block above a neighbour, so that every slope can be walked.
+    fn soften_slopes(&mut self) {
+        let (w, d) = self.dims;
         loop {
             let mut changed = false;
             for x in 0..w {

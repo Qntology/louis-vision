@@ -30,6 +30,18 @@
     <div class="studio-grid">
       <!-- Left Pane: Crop + Forensic Overlays + Multi-page Scale + L1~L3 Comparison -->
       <section class="pane-glass" id="left-pane" aria-label="원문 크롭 및 포렌식 레이어">
+        <div id="doc-open-card" class="lv-banner">
+          <label for="doc-open-input"><strong>문서 열기</strong> (이 기기 안에서만 읽습니다)</label>
+          <input id="doc-open-input" class="inp" type="file" style="margin-top:6px;"
+                 accept=".docx,.hwp,.hwpx,.xlsx,.xls,.csv,.pdf,.html,.mhtml,.xml" />
+          <div id="doc-open-result" role="status" style="margin-top:6px;font-size:12px;">열어 본 문서가 없습니다</div>
+          <form id="doc-search-form" role="search" style="margin-top:8px;">
+            <label for="doc-search-input"><strong>연 문서에서 찾기</strong> (열두 언어의 말로)</label>
+            <input id="doc-search-input" class="inp" type="search" style="margin-top:6px;" autocomplete="off"
+                   placeholder="예: 기성 청구 PC-26-104의 지급확인서" />
+          </form>
+          <div id="doc-search-result" role="status" style="margin-top:6px;font-size:12px;"></div>
+        </div>
         <h2 style="margin:0;font-size:14px;">원문 크롭 · 포렌식 레이어</h2>
         <div class="studio-nav">
           <button id="tog-del" type="button" class="lv-btn">&lt;w:del&gt; 추적</button>

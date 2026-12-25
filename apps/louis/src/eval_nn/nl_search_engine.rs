@@ -2261,24 +2261,19 @@ mod tests {
         let q256 = &idx.docs()[42].mrl_256_vec;
         let d768 = &idx.docs()[7].dense_vec;
         let d256 = &idx.docs()[7].mrl_256_vec;
-        let iters = 20_000;
-        let t0 = std::time::Instant::now();
-        let mut acc768 = 0.0f64;
-        for _ in 0..iters {
-            acc768 += cosine(q768, d768) as f64;
-        }
-        let elapsed_768 = t0.elapsed();
-        let t1 = std::time::Instant::now();
-        let mut acc256 = 0.0f64;
-        for _ in 0..iters {
-            acc256 += dot_unit_fast(q256, d256) as f64;
-        }
-        let elapsed_256 = t1.elapsed();
-        assert!(acc768.is_finite() && acc256.is_finite());
-        println!(
-            "[MRL-256-BENCH] {iters}x: cosine_768={:?} vs dot_unit_fast_256={:?}",
-            elapsed_768, elapsed_256
-        );
+        // The fastest of several short turns: what else the machine is doing must not decide which of the two is quicker.
+        let fastest = |work: &dyn Fn() -> f32| {
+            let turn = |_| {
+                let start = std::time::Instant::now();
+                assert!((0..2_000).map(|_| f64::from(work())).sum::<f64>().is_finite());
+                start.elapsed()
+            };
+            (0..20).map(turn).min().unwrap()
+        };
+        use std::hint::black_box;
+        let elapsed_768 = fastest(&|| cosine(black_box(q768), black_box(d768)));
+        let elapsed_256 = fastest(&|| dot_unit_fast(black_box(q256), black_box(d256)));
+        println!("[MRL-256-BENCH] 2000x: cosine_768={elapsed_768:?} vs dot_unit_fast_256={elapsed_256:?}");
         assert!(elapsed_256 <= elapsed_768);
     }
 

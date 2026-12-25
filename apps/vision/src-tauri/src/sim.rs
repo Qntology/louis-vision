@@ -59,6 +59,9 @@ pub async fn rt_call(state: App<'_>, cmd: String, args: Option<Value>) -> Result
     }
     let shared: Arc<AppState> = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if cmd == "game_play" {
+            shared.show_game_eyes()?;
+        }
         shared.with_world(|rt| {
             let out = rt.api_call(&cmd, &a);
             // The eye's camera count decides which models are needed: keep the app's copy in step with the runtime.

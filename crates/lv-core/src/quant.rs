@@ -422,6 +422,19 @@ impl QuantRecipe {
         Some(format!("eg2_{component}_custom-{}_v1", digest.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>()))
     }
 
+    /// 텍스트 캐시 지문의 이름: 레시피와 **인코더**. 같은 레시피라도 인코더가 다르면 비트가 다르다 (premium-discount 의 피라미드는
+    /// `KQuantWeightedLs`, logis-center 의 피라미드는 `CandleFast`). 모델 폴더를 함께 쓰므로 이름이 같으면 한 앱이 다른 앱의 결과를
+    /// 조용히 읽는다. 예전 이름 `eg2_text_tiered_v1` 은 어느 인코더인지 알 수 없어 더 쓰지 않는다.
+    pub fn cache_key(&self, component: &str, encoder: QuantEncoder) -> Option<String> {
+        let key = self.key(component)?;
+        let base = key.trim_end_matches("_v1");
+        Some(match encoder {
+            QuantEncoder::KQuantWeightedLs => format!("{base}-wls_v1"),
+            QuantEncoder::CandleFast if *self == Self::tiered_text_pyramid() => format!("{base}-fast_v1"),
+            QuantEncoder::CandleFast => key,
+        })
+    }
+
     pub fn is_off(&self) -> bool {
         match self {
             Self::Off => true,
@@ -1429,6 +1442,18 @@ mod tests {
         assert_eq!(QuantSetting::Auto.recipe("android").bits(7, Proj::Gate), Some(Bits::Q8_0));
         assert_eq!(QuantSetting::Off.recipe("ios"), QuantRecipe::Off);
         assert_eq!(QuantSetting::Q8_0.recipe("desktop").bits(23, Proj::PleProj), Some(Bits::Q8_0));
+    }
+
+    #[test]
+    fn apps_that_share_a_model_folder_never_read_each_others_encoding() {
+        let tiered = QuantRecipe::tiered_text_pyramid();
+        let q8 = QuantSetting::Q8_0.recipe("windows");
+        let (fast, wls) = (QuantEncoder::CandleFast, QuantEncoder::KQuantWeightedLs);
+        let keys = [tiered.cache_key("text", fast), tiered.cache_key("text", wls), q8.cache_key("text", fast), q8.cache_key("text", wls)];
+        assert_eq!(keys.iter().flatten().collect::<std::collections::BTreeSet<_>>().len(), 4, "{keys:?}");
+        assert!(!keys.contains(&Some("eg2_text_tiered_v1".into())), "어느 인코더인지 알 수 없는 예전 이름");
+        assert_eq!(QuantRecipe::Off.cache_key("text", fast), None);
+        assert!(crate::qcache::MAX_RECIPE_SLOTS > 3, "세 앱의 레시피가 서로 지우지 않아야 한다");
     }
 
     #[test]

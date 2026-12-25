@@ -2,8 +2,10 @@
 
 pub mod audit;
 pub mod eval_nn;
+pub mod labels;
 pub mod nl_query;
 pub mod overlay;
+pub mod search;
 pub mod sql_guard;
 pub mod vault_lan;
 pub mod watcher;

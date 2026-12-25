@@ -27,6 +27,7 @@ pub(crate) use trade_helpers::{hash, json_order};
 pub use trade_helpers::logic;
 pub mod logistics_domain;
 pub mod lot_materializer;
+pub mod meaning;
 pub mod trade_code;
 pub mod trade_scope;
 pub mod trade_supersede;
