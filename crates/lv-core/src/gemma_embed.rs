@@ -2317,7 +2317,7 @@ fn load_text_slot_model(
     encoder: QuantEncoder,
 ) -> Result<(GemmaTextModel, GemmaQuantCache)> {
     let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[weights], DType::F32, device)? };
-    let fp = quant.key("text").and_then(|k| Fingerprint::of(weights, "text", &k).ok());
+    let fp = quant.cache_key("text", encoder).and_then(|k| Fingerprint::of(weights, "text", &k).ok());
     let mut cache = fp
         .as_ref()
         .and_then(|f| QCache::load(&cache_path(weights, f), f, device));

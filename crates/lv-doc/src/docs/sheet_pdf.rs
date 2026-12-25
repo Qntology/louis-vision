@@ -255,7 +255,8 @@ fn scan_pdf_stream_signals(bytes: &[u8]) -> (bool, usize, usize) {
 }
 
 pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
-    let extracted = pdf_extract::extract_text_from_mem(bytes).unwrap_or_default();
+    let read = super::pdf_text::read_pdf(bytes);
+    let extracted = read.lines.join("\n");
     let (has_image_xobj, vector_ops, hidden_runs) = scan_pdf_stream_signals(bytes);
 
     // D-09: Classify PDF OCR fallback per page using Unicode non-whitespace char count (4-factor composite gate).
@@ -308,10 +309,9 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
         VisionFallbackNeed::None
     };
 
-    let blocks = repaired
-        .iter()
-        .map(|text| DocBlock::Paragraph { text: text.clone(), track_changes: Vec::new() })
-        .collect();
+    let blocks = read.blocks.unwrap_or_else(|| {
+        repaired.iter().map(|text| DocBlock::Paragraph { text: text.clone(), track_changes: Vec::new() }).collect()
+    });
     let mut ir = DocIr::new("pdf", fallback);
     ir.blocks = blocks;
     ir.plain_text = repaired.join("\n");

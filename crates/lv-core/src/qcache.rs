@@ -20,12 +20,14 @@ use sha2::{Digest, Sha256};
 pub const CACHE_DIR: &str = ".pd-cache";
 /// 캐시 파일 형식·양자화 코드의 판. 양자화 방식이 바뀌면 올린다 (옛 캐시는 지문이 달라 버려진다)
 pub const FORMAT: u32 = 1;
-/// 컴포넌트당 공존 가능한 기본 최대 레시피 슬롯 수 (`q8_0` + `tiered` 동시 공존, 초과 시 가장 오래된 슬롯부터 정리).
-pub const MAX_RECIPE_SLOTS: usize = 2;
+/// 컴포넌트당 공존 가능한 기본 최대 레시피 슬롯 수. 초과 시 가장 오래된 슬롯부터 정리한다.
+/// 세 앱이 모델 폴더를 함께 쓰며 텍스트만 세 가지를 쓴다: `q8_0`, `tiered-fast`(logis-center GPU), `tiered-wls`(premium-discount).
+/// 하나는 바꿔 보는 레시피의 자리다. 적으면 앱을 바꿀 때마다 서로 지우고 다시 만든다.
+pub const MAX_RECIPE_SLOTS: usize = 4;
 /// 모바일/저용량 환경에서 디스크 상주 슬롯 상한을 1로 줄일 때 쓰는 환경변수 (`PD_QCACHE_SLOTS=1`).
 pub const QCACHE_SLOTS_ENV: &str = "PD_QCACHE_SLOTS";
 
-/// 현재 프로세스의 유효 레시피 슬롯 상한 (`PD_QCACHE_SLOTS` 환경변수 지정 시 `1..=8` 클램프, 미지정 시 `MAX_RECIPE_SLOTS = 2`).
+/// 현재 프로세스의 유효 레시피 슬롯 상한 (`PD_QCACHE_SLOTS` 환경변수 지정 시 `1..=8` 클램프, 미지정 시 [`MAX_RECIPE_SLOTS`]).
 pub fn effective_recipe_slots() -> usize {
     std::env::var(QCACHE_SLOTS_ENV)
         .ok()
@@ -146,7 +148,7 @@ impl QCache {
     }
 
     /// 텐서들을 캐시로 쓴다 (고유 임시 파일 → fsync → 원자적 교체).
-    /// 기본 `MAX_RECIPE_SLOTS = 2` (또는 `PD_QCACHE_SLOTS` 환경변수) 슬롯을 유지하고 초과한 가장 오래된 레시피만 정리한다.
+    /// 기본 [`MAX_RECIPE_SLOTS`] (또는 `PD_QCACHE_SLOTS` 환경변수) 슬롯을 유지하고 초과한 가장 오래된 레시피만 정리한다.
     pub fn save(path: &Path, fp: &Fingerprint, tensors: &[(String, &QTensor)]) -> std::io::Result<()> {
         Self::save_with_slots(path, fp, tensors, effective_recipe_slots())
     }
@@ -174,7 +176,7 @@ impl QCache {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        // 컴포넌트당 최대 `max_slots`개 레시피(기본 2: `q8_0` + `tiered`, 모바일 `PD_QCACHE_SLOTS=1`: 1)를 공존시키고,
+        // 컴포넌트당 최대 `max_slots`개 레시피(기본 [`MAX_RECIPE_SLOTS`], 모바일 `PD_QCACHE_SLOTS=1`: 1)를 공존시키고,
         // 슬롯을 초과한 가장 오래된 캐시만 정리한다.
         let keep = path.file_name().map(|n| n.to_os_string());
         let prefix = format!("{}-", fp.component);
@@ -278,9 +280,9 @@ mod tests {
         assert!(cache_path(&weights, &b).exists(), "tiered slot must exist");
         assert!(cache_path(&weights, &v).exists(), "other component must remain untouched");
 
-        // 3rd recipe exceeds MAX_RECIPE_SLOTS=2 -> oldest text cache is evicted
+        // 3rd recipe exceeds 2 slots -> oldest text cache is evicted
         std::thread::sleep(std::time::Duration::from_millis(20));
-        QCache::save(&cache_path(&weights, &c), &c, &[("x".into(), &t)]).unwrap();
+        QCache::save_with_slots(&cache_path(&weights, &c), &c, &[("x".into(), &t)], 2).unwrap();
         let text_present = [
             cache_path(&weights, &a).exists(),
             cache_path(&weights, &b).exists(),
@@ -289,7 +291,7 @@ mod tests {
         .into_iter()
         .filter(|&ok| ok)
         .count();
-        assert_eq!(text_present, MAX_RECIPE_SLOTS);
+        assert_eq!(text_present, 2);
         assert!(cache_path(&weights, &c).exists());
         assert!(cache_path(&weights, &v).exists());
 

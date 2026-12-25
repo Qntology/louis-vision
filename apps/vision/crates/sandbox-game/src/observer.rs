@@ -510,6 +510,12 @@ impl<'a> Agent<'a> {
                     columns.push(crate::stereo_view::StereoColumn { level: c.level + level - own, ..c });
                 }
             }
+            // What the player has set up it knows without looking: a furnace is made of stone and looks like one.
+            for column in columns.iter_mut().filter(|c| c.seen != Some(Seen::Mob)) {
+                if let Some((block, _)) = self.stations.iter().find(|(_, at)| **at == column.cell) {
+                    column.seen = Some(Seen::Block(*block));
+                }
+            }
             if self.tactics.trace {
                 self.print_reading(&columns, shots.len());
                 if let Some(dir) = std::env::var_os("TRACE_DIR") {
@@ -528,7 +534,11 @@ impl<'a> Agent<'a> {
             return columns.into_iter().map(|c| (c.cell, c.seen)).collect();
         }
         if !self.tactics.stereo {
-            return read_view(shots, SIGHT as f32);
+            let named = read_view(shots, SIGHT as f32);
+            if self.tactics.trace {
+                self.print_look(named.iter().map(|(cell, seen)| (*cell, *seen, None)));
+            }
+            return named;
         }
         if !self.measuring {
             let here = self.here();
@@ -657,8 +667,30 @@ impl<'a> Agent<'a> {
         })
     }
 
+    /// Diagnosis: one look in numbers, as `right/all`. All are the columns within 5 m (mobs: 7 m) where
+    /// something stands or was taken to stand, and for the ground every column with a level (blocks, right to one block).
+    fn print_look(&self, columns: impl Iterator<Item = (Cell, Option<Seen>, Option<i32>)>) {
+        let (here, own) = (self.here(), self.own_level());
+        let (mut blocks, mut mobs, mut ground) = ((0, 0), (0, 0), (0, 0));
+        for (cell, seen, level) in columns {
+            let far = dist2(here, cell);
+            let mob = self.game.mobs.iter().any(|m| (m.x, m.z) == cell);
+            let block = self.game.block_at(cell.0, cell.1).map(Seen::Block);
+            if far <= 49 && (mob || seen == Some(Seen::Mob)) {
+                mobs = (mobs.0 + u32::from(mob && seen == Some(Seen::Mob)), mobs.1 + 1);
+            } else if far <= 25 && (block.is_some() || seen.is_some()) {
+                blocks = (blocks.0 + u32::from(block == seen), blocks.1 + 1);
+            }
+            if let (true, Some(level)) = (far <= 25, level) {
+                ground = (ground.0 + u32::from(own + level == self.game.height_at(cell.0, cell.1)), ground.1 + 1);
+            }
+        }
+        eprintln!("[PLAY LOOK] t{} blocks {}/{} mobs {}/{} ground {}/{}", self.game.tick, blocks.0, blocks.1, mobs.0, mobs.1, ground.0, ground.1);
+    }
+
     /// Diagnosis: mobs within 7 m and blocks within 5 m, as they are and as they were read.
     fn print_reading(&self, columns: &[crate::stereo_view::StereoColumn], shots: usize) {
+        self.print_look(columns.iter().map(|c| (c.cell, c.seen, Some(c.level))));
         let here = self.here();
         let near = |c: &Cell, m: i64| dist2(here, *c) <= m * m;
         let at = |c: &Cell| (c.0 - here.0, c.1 - here.1);
@@ -2116,6 +2148,27 @@ mod tests {
         assert_eq!(a.step_to((-1, 25)), Ok(true));
         assert_eq!((a.edge.0, a.edge.3), (-1, i32::MAX));
         assert_eq!(a.here(), (4, 25));
+    }
+
+    #[test]
+    fn what_it_has_set_up_itself_it_knows_without_looking() {
+        struct AllStone;
+        impl LookReader for AllStone {
+            fn read(&mut self, _: &[(crate::render::GameFrame, Pose)]) -> (Vec<crate::stereo_view::StereoColumn>, u64) {
+                let stone = |cell: Cell| crate::stereo_view::StereoColumn { cell, level: 0, seen: Some(Seen::Block(BlockId::Stone)) };
+                let mob = crate::stereo_view::StereoColumn { cell: (22, 24), level: 0, seen: Some(Seen::Mob) };
+                (vec![stone((25, 24)), stone((26, 24)), mob], 0)
+            }
+        }
+        let mut g = empty();
+        let (mut reader, light) = (AllStone, Light { seed: 1, min_level: 1.0, noise: 0 });
+        let mut a = Agent::new(&mut g, u32::MAX, Eyes::FirstPerson(light), Some(&mut reader));
+        a.stations = BTreeMap::from([(BlockId::Furnace, (25, 24)), (BlockId::CraftingTable, (22, 24))]);
+        let pose = Pose { x: 24.5, z: 24.5, yaw: 0.0, pitch: 0.0 };
+        let frame = render_from(a.game, &pose, 0.0, &light, 1);
+        let seen: BTreeMap<Cell, Option<Seen>> = a.read(&[(frame, pose)], &light).into_iter().collect();
+        assert_eq!(seen[&(25, 24)], Some(Seen::Block(BlockId::Furnace)), "a furnace is made of stone and looks like one");
+        assert_eq!((seen[&(26, 24)], seen[&(22, 24)]), (Some(Seen::Block(BlockId::Stone)), Some(Seen::Mob)), "a stone stays a stone, and a mob in the way is a mob");
     }
 
     #[test]

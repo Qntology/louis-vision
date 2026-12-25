@@ -15,26 +15,22 @@
 //! search 는 질의 글만 받습니다 — 서식 · 금액 · 상태 필터와 연결 홉을 정답에서 넣지 않습니다. 색인의 store 팔은 정답 필드로
 //! 검색만 따로 재고, extract 팔은 추출 결과로 E2E 를 잽니다.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use louis_docs::eval_nn::nl_search_engine::{
-    tokenize_for_search, DenseTextEmbedder, IndexedDoc, InMemoryHybridIndex, OfflineHybridEmbedder, SearchIndexBackend,
-    SearchRequest,
-};
-use louis_docs::nl_query::{read_query, relation_rank, DocFacts};
+use louis_docs::eval_nn::nl_search_engine::{tokenize_for_search, DenseTextEmbedder, GemmaDenseEmbedderAdapter, OfflineHybridEmbedder};
+use louis_docs::labels::LabelReader;
+use louis_docs::nl_query::DocFacts;
+use louis_docs::search::{DocumentIndex, Entry};
 use lv_doc::docs::{parse_docs_bytes, sanitize_doc_ir};
-use lv_doc::writer::guard::N2sfGrade;
-use lv_domain::formats::{classify_domain_2depth, extract_domain_facts};
+use lv_domain::formats::{classify_domain_2depth, extract_domain_facts, DomainClassification, ExtractedDomainFacts};
 use lv_domain::logic::{doc_type_to_code, ALL_59_TRADE_DOC_CODES};
-use lv_router::vault::DeviceRole;
 use premium_discount_sds::{Ledger, Scope};
 use serde_json::{json, Value};
 
-const VAULT: &str = "vault-nn-eval";
 const TOP_K: usize = 50;
 
 fn now_ms() -> i64 {
@@ -106,6 +102,9 @@ fn run_extract(args: &Args) -> Result<()> {
     let mut out = appender(&out_path)?;
     let mut trace = appender(&args.need("--trace")?)?;
     let mut ledger = Ledger::open(&args.need("--sds")?, "extract")?;
+    // 앱처럼, 사전에 없는 라벨은 임베딩 모델로 읽습니다. `--lexicon-only` 는 사전만 쓴 결과를 냅니다
+    let labels = if args.0.iter().any(|a| a == "--lexicon-only") { LabelReader::without_model() } else { local_model().map_or_else(LabelReader::without_model, LabelReader::with_model_in) };
+    let mut by_meaning = 0usize;
     let total = plan.len();
     for (n, line) in plan.iter().enumerate() {
         let id = s(line, "id");
@@ -128,7 +127,8 @@ fn run_extract(args: &Args) -> Result<()> {
             let doc = &san.doc;
             let text = doc.plain_text.clone();
             let cls = classify_domain_2depth(&text, None);
-            let facts = extract_domain_facts(&cls.pack_code, &text);
+            let mut facts = extract_domain_facts(&cls.pack_code, &text);
+            by_meaning += usize::from(labels.complete(&text, &mut facts)?);
             let scope = Scope::new("extract", &ext, &cls.pack_code);
             // classify_domain_2depth 의 신뢰도는 0.55 + 0.09 · min(적중 수, 5) (적중 0 이면 0.25) — 적중 수로 되돌려 둡니다.
             let hits = if cls.confidence <= 0.26 { 0.0 } else { ((cls.confidence as f64 - 0.55) / 0.09).round().max(0.0) };
@@ -185,7 +185,16 @@ fn run_extract(args: &Args) -> Result<()> {
         println!("@@EVAL END {id} ({}/{total}) ok={}", n + 1, row["ok"]);
     }
     ledger.close()?;
+    println!("[NN-EXTRACT] {by_meaning} of {total} documents had labels the lexicon does not know, read by {}", if by_meaning > 0 { "embeddinggemma-2" } else { "nobody" });
     Ok(())
+}
+
+/// 앱과 같은 로컬 모델: `EMBEDDINGGEMMA_DIR`(빈 값이면 없음), 없으면 세 앱이 함께 쓰는 모델 폴더
+fn local_model() -> Option<PathBuf> {
+    match std::env::var("EMBEDDINGGEMMA_DIR") {
+        Ok(dir) => Some(PathBuf::from(dir)).filter(|dir| !dir.as_os_str().is_empty()),
+        Err(_) => premium_discount_manifest::models::Store::open().find(&["embeddinggemma-2"], |dir| lv_core::gemma_embed::weights_file(dir).is_some()),
+    }
 }
 
 fn flatten(v: &Value) -> String {
@@ -195,68 +204,6 @@ fn flatten(v: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
-}
-
-fn indexed(embedder: &dyn DenseTextEmbedder, d: IndexFields) -> Result<IndexedDoc> {
-    let dense_vec = embedder.embed_document(Some(&d.title), &d.text)?;
-    let tokens = tokenize_for_search(&format!("{} {}", d.title, d.text));
-    Ok(IndexedDoc {
-        doc_id: d.doc_id,
-        domain_id: d.domain_id,
-        pack_id: d.pack_id,
-        form_code: d.form_code,
-        doc_lang: d.doc_lang,
-        vault_id: VAULT.to_string(),
-        n2sf_grade: N2sfGrade::Open,
-        revision: 1,
-        entity_group_key: String::new(),
-        supersedes: None,
-        superseded_by: None,
-        title: d.title,
-        text: d.text,
-        primary_id: d.primary_id,
-        checksum_code: String::new(),
-        link_keys: d.link_keys,
-        counterparty: d.counterparty,
-        subject_item: String::new(),
-        governing_statute: String::new(),
-        clause_excerpts: Vec::new(),
-        revision_note: String::new(),
-        line_item_count: 0,
-        line_item_sum_krw: 0,
-        media_count: 0,
-        amount_krw: d.amount,
-        doc_date: d.doc_date,
-        status: String::new(),
-        is_covert_role: false,
-        audio_spans_ms: Vec::new(),
-        dense_vec,
-        sanitized_covert_count: 0,
-        tokens,
-        term_freqs: HashMap::new(),
-        sparse_vec: Vec::new(),
-        mrl_256_vec: Vec::new(),
-        dense_is_unit: false,
-        primary_id_low: String::new(),
-        checksum_low: String::new(),
-        norm_checksum_low: String::new(),
-        link_keys_low: Vec::new(),
-    })
-}
-
-struct IndexFields {
-    doc_id: String,
-    domain_id: String,
-    pack_id: String,
-    form_code: String,
-    doc_lang: String,
-    title: String,
-    text: String,
-    primary_id: String,
-    link_keys: Vec<String>,
-    counterparty: String,
-    amount: i64,
-    doc_date: String,
 }
 
 const KIND_OF_TYPE: &[(&str, &str)] = &[
@@ -293,9 +240,8 @@ fn facts_of(doc_id: &str, kind: &str, fields: &serde_json::Map<String, Value>) -
 }
 
 /// store 팔: 정답 필드를 '키 값' 글로 (logis seed2 처럼 추출 오류와 떼어 검색만 잼).
-fn store_docs(path: &Path, embedder: &dyn DenseTextEmbedder) -> Result<(Vec<IndexedDoc>, Vec<DocFacts>)> {
+fn store_docs(path: &Path) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
-    let mut facts = Vec::new();
     for line in read_jsonl(path)? {
         let fields = line.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
         let mut keys: Vec<&String> = fields.keys().collect();
@@ -323,9 +269,8 @@ fn store_docs(path: &Path, embedder: &dyn DenseTextEmbedder) -> Result<(Vec<Inde
             .to_string();
         let doc_type = s(&line, "doc_type");
         let kind = query_kind_of(&doc_type);
-        facts.push(facts_of(&s(&line, "id"), &kind, &fields));
-        out.push(indexed(embedder, IndexFields {
-            doc_id: s(&line, "id"),
+        out.push(Entry {
+            facts: facts_of(&s(&line, "id"), &kind, &fields),
             domain_id: s(&line, "pack"),
             pack_id: s(&line, "pack"),
             form_code: canonical_form_code(&doc_type),
@@ -337,74 +282,62 @@ fn store_docs(path: &Path, embedder: &dyn DenseTextEmbedder) -> Result<(Vec<Inde
             counterparty,
             amount,
             doc_date: fields.get("doc_date").and_then(Value::as_str).unwrap_or("").to_string(),
-        })?);
+        });
     }
-    Ok((out, facts))
+    Ok(out)
 }
 
-/// extract 팔: 추출 결과(본문 · 분류 · 사실)만으로. 연결 키는 추출된 연결 칸(계약 · 현장 · 발주 · 과제 · 사건 · 배치 …)의 값.
-fn extract_docs(path: &Path, embedder: &dyn DenseTextEmbedder) -> Result<(Vec<IndexedDoc>, Vec<DocFacts>)> {
+/// extract 팔: 추출 결과(본문 · 분류 · 사실)만으로. 앱이 연 문서와 같은 길([`Entry::read`])로 색인에 넣습니다.
+fn extract_docs(path: &Path) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
-    let mut all_facts = Vec::new();
-    for row in read_jsonl(path)? {
-        if !row.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        let cls = &row["classification"];
-        let facts = &row["facts"];
-        let kv = facts["key_values"].as_object().cloned().unwrap_or_default();
-        let get = |k: &str| kv.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let mut link_keys: Vec<String> = facts["verified_checksums"]
-            .as_object()
-            .map(|m| m.values().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default();
-        for f in lv_domain::fields::LINK_FIELDS {
-            link_keys.extend(get(f).split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string));
-        }
-        let primary_id = facts["primary_id"].as_str().unwrap_or("").to_string();
-        if !primary_id.is_empty() {
-            link_keys.push(primary_id.clone());
-        }
-        let kind = get("doc_kind");
-        let counterparty = ["supplier", "contractor", "debtor_name", "insured", "worker"]
-            .iter()
-            .map(|k| get(k))
-            .find(|v| !v.is_empty())
-            .unwrap_or_default();
-        all_facts.push(facts_of(&s(&row, "id"), &kind, &kv));
-        out.push(indexed(embedder, IndexFields {
-            doc_id: s(&row, "id"),
-            domain_id: s(cls, "pack_code"),
-            pack_id: s(cls, "pack_id"),
-            form_code: if kind.is_empty() { s(cls, "depth2_form") } else { kind.clone() },
-            doc_lang: String::new(),
-            title: s(&row, "title"),
-            text: s(&row, "text"),
-            primary_id,
-            link_keys,
-            counterparty,
-            amount: facts["amount_krw"].as_i64().unwrap_or(0),
-            doc_date: get("doc_date"),
-        })?);
+    for row in read_jsonl(path)?.into_iter().filter(|row| row.get("ok").and_then(Value::as_bool).unwrap_or(false)) {
+        let (class, facts) = (&row["classification"], &row["facts"]);
+        let texts = |values: &Value| values.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        let class = DomainClassification {
+            pack_code: s(class, "pack_code"),
+            pack_id: s(class, "pack_id"),
+            depth1_sector: s(class, "depth1_sector"),
+            depth2_form: s(class, "depth2_form"),
+            confidence: 1.0,
+            high_impact: false,
+            retention_days: 0,
+        };
+        let facts = ExtractedDomainFacts {
+            pack_code: class.pack_code.clone(),
+            primary_id: facts["primary_id"].as_str().map(str::to_string),
+            amount_krw: facts["amount_krw"].as_i64(),
+            verified_checksums: texts(&facts["verified_checksums"]),
+            raw_gov_id_detected: false,
+            key_values: texts(&facts["key_values"]),
+        };
+        out.push(Entry::read(&s(&row, "id"), &s(&row, "title"), &s(&row, "text"), &class, &facts));
     }
-    Ok((out, all_facts))
+    Ok(out)
 }
 
 fn run_search(args: &Args) -> Result<()> {
     let plan = read_jsonl(&args.need("--plan")?)?;
     let out_path = args.need("--out")?;
     let done = done_ids(&out_path);
-    let embedder = OfflineHybridEmbedder::new();
-    let (arm, (docs, doc_facts)) = match (args.get("--index-store"), args.get("--index-extract")) {
-        (Some(p), None) => ("store", store_docs(&p, &embedder)?),
-        (None, Some(p)) => ("extract", extract_docs(&p, &embedder)?),
+    // 앱과 같은 로컬 모델로 잽니다: `EMBEDDINGGEMMA_DIR`, 없으면 세 앱이 함께 쓰는 모델 폴더. 못 읽으면 대체 임베더로 넘어가지
+    // 않고 멈춥니다. 가중치 없는 대체 임베더로 재려면 `EMBEDDINGGEMMA_DIR` 을 빈 값으로 줍니다. 어느 쪽인지는 `embedder=` 에 남습니다.
+    let gemma = local_model().map(|dir| lv_core::gemma_embed::GemmaEmbedder::load(&dir).with_context(|| format!("load {}", dir.display()))).transpose()?;
+    let adapter = gemma.as_ref().map(GemmaDenseEmbedderAdapter);
+    let offline = OfflineHybridEmbedder::new();
+    let embedder: &dyn DenseTextEmbedder = match &adapter {
+        Some(a) => a,
+        None => &offline,
+    };
+    let (arm, docs) = match (args.get("--index-store"), args.get("--index-extract")) {
+        (Some(p), None) => ("store", store_docs(&p)?),
+        (None, Some(p)) => ("extract", extract_docs(&p)?),
         _ => bail!("give exactly one of --index-store / --index-extract"),
     };
     // `--no-relation`: the engine ranking alone (the r0 baseline had no query reading).
     let relation = !args.0.iter().any(|a| a == "--no-relation");
-    let mut index = InMemoryHybridIndex::new_empty();
+    let mut index = DocumentIndex::default();
     let n_docs = docs.len();
-    index.upsert_batch(docs)?;
+    index.insert(docs, embedder)?;
     println!("[NN-SEARCH] arm={arm} indexed={n_docs} embedder={}", embedder.model_id());
     let mut out = appender(&out_path)?;
     let mut trace = appender(&args.need("--trace")?)?;
@@ -417,48 +350,24 @@ fn run_search(args: &Args) -> Result<()> {
         }
         let (t0, started) = (now_ms(), Instant::now());
         let query = s(line, "query");
-        let req = SearchRequest {
-            query_text: query.clone(),
-            caller_role: DeviceRole::PersonalPhone,
-            caller_vault_id: VAULT.to_string(),
-            caller_max_grade: N2sfGrade::Classified,
-            scope_forms: Vec::new(),
-            min_amount_krw: None,
-            status_filter: None,
-            require_relay_hops: if relation { 2 } else { 0 },
-            include_superseded: true,
-            sql_probe: None,
-            top_k: TOP_K,
-        };
         let mut row = json!({"id": id, "kind": "search", "arm": arm, "t0": t0});
         let mut axes = serde_json::Map::new();
         let scope = Scope::new("search", arm, "-");
         let q_tokens = tokenize_for_search(&query);
         let q_id_tokens = q_tokens.iter().filter(|t| t.contains('-') && t.chars().any(|c| c.is_ascii_digit())).count();
-        match index.search(&req, &embedder) {
-            Ok(resp) => {
-                let score: HashMap<&str, f64> = resp.hits.iter().map(|h| (h.doc_id.as_str(), h.score)).collect();
-                let base: Vec<String> = resp.hits.iter().map(|h| h.doc_id.clone()).collect();
-                let plan = read_query(&query);
-                let ranked = if relation {
-                    relation_rank(&plan, &query, &doc_facts, &base)
-                } else {
-                    base.iter().map(|d| (d.clone(), u8::MAX)).collect()
-                };
-                let hits: Vec<Value> = ranked
-                    .iter()
-                    .take(TOP_K)
-                    .map(|(d, hop)| json!({"doc_id": d, "score": score.get(d.as_str()), "rel_hop": (*hop != u8::MAX).then_some(*hop)}))
-                    .collect();
-                let linked = ranked.iter().take(10).filter(|(_, h)| *h != u8::MAX).count();
+        match index.answer(&query, embedder, TOP_K, relation) {
+            Ok(answer) => {
+                let (plan, by_index) = (answer.plan, answer.by_index);
+                let hits: Vec<Value> = answer.found.iter().map(|d| json!({"doc_id": d.doc_id, "score": d.score, "rel_hop": d.steps})).collect();
+                let linked = answer.found.iter().take(10).filter(|d| d.steps.is_some()).count();
                 record(&mut ledger, &scope, &mut axes, "query.kinds", plan.kinds.len() as f64);
                 record(&mut ledger, &scope, &mut axes, "query.ids", plan.ids.len() as f64);
                 record(&mut ledger, &scope, &mut axes, "query.month", f64::from(u8::from(plan.month.is_some())));
                 record(&mut ledger, &scope, &mut axes, "relation.linked_top10", linked as f64);
                 row["plan"] = json!({"kinds": plan.kinds, "ids": plan.ids, "month": plan.month});
-                let top1 = resp.hits.first().map_or(0.0, |h| h.score);
-                let top2 = resp.hits.get(1).map_or(0.0, |h| h.score);
-                record(&mut ledger, &scope, &mut axes, "search.hits", resp.hits.len() as f64);
+                let top1 = by_index.first().map_or(0.0, |h| h.score);
+                let top2 = by_index.get(1).map_or(0.0, |h| h.score);
+                record(&mut ledger, &scope, &mut axes, "search.hits", by_index.len() as f64);
                 record(&mut ledger, &scope, &mut axes, "search.top1", top1);
                 record(&mut ledger, &scope, &mut axes, "search.margin12", top1 - top2);
                 record(&mut ledger, &scope, &mut axes, "search.q_tokens", q_tokens.len() as f64);

@@ -74,6 +74,68 @@ function forceFormForVerdict(verdict, requested) {
   return { form: required, overridden: requested !== required };
 }
 
+// Values come out of a file somebody sent: they are only ever set as text.
+function renderOpenedDocument(host, doc) {
+  const line = (text, bold) => {
+    const div = document.createElement('div');
+    div.textContent = text;
+    if (bold) div.style.fontWeight = '700';
+    return div;
+  };
+  const table = document.createElement('table');
+  for (const [name, value] of Object.entries(doc.fields)) {
+    const row = table.insertRow();
+    const head = document.createElement('th');
+    head.scope = 'row';
+    head.style.textAlign = 'left';
+    head.textContent = name;
+    row.appendChild(head);
+    row.insertCell().textContent = value;
+  }
+  host.replaceChildren(line(`${doc.name} · ${doc.packCode} ${doc.form}`, true));
+  if (doc.personalIdFound) host.append(line('주민등록번호처럼 보이는 번호가 있어 가렸습니다', true));
+  host.append(table.rows.length ? table : line('필드를 찾지 못했습니다'));
+  host.append(line(doc.related.length ? `이어진 문서: ${doc.related.join(', ')}` : '이어진 문서가 없습니다'));
+}
+
+async function openPickedDocument(input, host) {
+  const file = input.files?.[0];
+  if (!file) return;
+  host.textContent = `${file.name} 읽는 중`;
+  try {
+    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+    const doc = await invokeDual('docs_open', { name: file.name, bytes });
+    if (!doc?.fields) throw new Error('데스크톱 앱에서만 문서를 읽을 수 있습니다');
+    renderOpenedDocument(host, doc);
+  } catch (error) {
+    host.textContent = `열지 못했습니다. ${error?.message || error}`;
+  }
+  input.value = '';
+}
+
+const FOUND_BECAUSE = ['물은 문서', '번호로 이어진 문서', '한 다리 건너 이어진 문서'];
+
+async function searchOpenedDocuments(question, host) {
+  if (!question.trim()) {
+    host.replaceChildren();
+    return;
+  }
+  host.textContent = '찾는 중';
+  try {
+    const found = await invokeDual('docs_search', { question });
+    if (!Array.isArray(found)) throw new Error('데스크톱 앱에서만 찾을 수 있습니다');
+    const rows = found.map((doc) => {
+      const div = document.createElement('div');
+      div.textContent = `${doc.name} · ${doc.packCode} ${doc.form}${doc.steps == null ? '' : ` · ${FOUND_BECAUSE[doc.steps] ?? FOUND_BECAUSE[2]}`}`;
+      return div;
+    });
+    if (rows.length) host.replaceChildren(...rows);
+    else host.textContent = '열어 본 문서 가운데에는 없습니다';
+  } catch (error) {
+    host.textContent = `찾지 못했습니다. ${error?.message || error}`;
+  }
+}
+
 function renderA0Minimap(dirtyTiles = new Set(['B3', 'B4'])) {
   const host = document.getElementById('a0-minimap');
   if (!host) return;
@@ -152,6 +214,16 @@ window.addEventListener('DOMContentLoaded', () => {
         ? '판정: PendingOfficer (쌍둥이 gap = 0.40 < 1.0 — 자동 확정 기권 100%)'
         : '판정: Identified 10LAB10AP001 (gap = 1.65 >= 1.0, score >= 2.5)';
     }
+  });
+
+  const docInput = document.getElementById('doc-open-input');
+  const docResult = document.getElementById('doc-open-result');
+  if (docInput && docResult) docInput.addEventListener('change', () => openPickedDocument(docInput, docResult));
+  const findInput = document.getElementById('doc-search-input');
+  const findResult = document.getElementById('doc-search-result');
+  document.getElementById('doc-search-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (findInput && findResult) searchOpenedDocuments(findInput.value, findResult);
   });
 
   renderA0Minimap();

@@ -24,6 +24,7 @@ pub mod nnlive;
 pub mod perception;
 #[cfg(feature = "planar-xr")]
 pub mod planar_read;
+mod play;
 pub mod precision;
 pub mod progress;
 pub mod realspec_nn;

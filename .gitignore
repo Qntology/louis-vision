@@ -11,11 +11,10 @@ Thumbs.db
 # Synthetic data run outputs and the label-shift probe (regenerate; see SyntheticData/README.md)
 SyntheticData/*/runs/
 SyntheticData/diag-shift/
-SyntheticData/relational/__pycache__/
 
 # Local large 3D sculpt caches (>100 MB) and raw capture frames
 apps/vision/ui/assets/haring_360_sculpt_*.bin.gz
 apps/vision/ui/assets/haring_360_sculpt_meta.json
 artifacts/v21_verify_capture/
 artifacts/haring_fit/
-scripts/__pycache__/
+**/__pycache__/

@@ -109,6 +109,19 @@ impl AppState {
         }
     }
 
+    /// 칸 판독기의 가중치(`column_reader.safetensors`)가 헤드 폴더에 있으면 놀이꾼에게 배운 눈의 자리를 알려 줍니다. 없으면 색 규칙으로 봅니다.
+    pub fn show_game_eyes(&self) -> Result<(), String> {
+        let reader = dense_head_dir().join("column_reader.safetensors");
+        if !reader.is_file() {
+            return Ok(());
+        }
+        let device = self.device().map_err(|e| format!("{e:#}"))?;
+        self.with_world(|rt| {
+            rt.game_eyes_at(gemma_dir(), reader, device);
+            Ok(())
+        })
+    }
+
     pub fn refresh_read_cache(&self, rt: &Runtime) {
         let revs = rt.api_rt_revs();
         let sds_rev = rt.sds().rev();
@@ -377,6 +390,16 @@ fn build_runtime() -> Result<Runtime, String> {
     }
 }
 
+/// 모델 폴더. 소스 폴더(`apps/vision/models`)에 받아 둔 것이 있으면 그것을, 없으면 세 앱이 함께 쓰는 폴더를 쓴다
+/// (`premium_discount_manifest::models`). `file` 은 모델이 다 있다고 볼 파일. 기록 · DB · 뱅크는 [`runtime_dir`] 에 그대로 있다.
+fn shared_model(name: &str, file: &str) -> PathBuf {
+    let own = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(name);
+    if own.join(file).is_file() {
+        return own;
+    }
+    premium_discount_manifest::models::Store::open().place(&[name], |dir| dir.join(file).is_file())
+}
+
 pub fn gemma_dir() -> PathBuf {
     if let Ok(p) = std::env::var("EMBEDDINGGEMMA_DIR") {
         return PathBuf::from(p);
@@ -384,14 +407,14 @@ pub fn gemma_dir() -> PathBuf {
     if let Ok(p) = std::env::var("GEMMA2_DIR") {
         return PathBuf::from(p);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(GEMMA2_FOLDER)
+    shared_model(GEMMA2_FOLDER, "model.safetensors")
 }
 
 pub fn dense_head_dir() -> PathBuf {
     if let Ok(p) = std::env::var("GEMMA2_DENSE_HEAD_DIR") {
         return PathBuf::from(p);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(DENSE_HEAD_FOLDER)
+    shared_model(DENSE_HEAD_FOLDER, "gemma_dense_patch_head.safetensors")
 }
 
 pub fn model_dir() -> Result<PathBuf> {
@@ -401,11 +424,20 @@ pub fn model_dir() -> Result<PathBuf> {
     Ok(gemma_dir())
 }
 
+fn ttm_base() -> PathBuf {
+    let own = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(TTM_FOLDER);
+    let has = |dir: &std::path::Path| dir.join("config.json").is_file() || dir.join(TTM_SUBFOLDER).join("config.json").is_file();
+    if has(&own) {
+        return own;
+    }
+    premium_discount_manifest::models::Store::open().place(&[TTM_FOLDER], has)
+}
+
 pub fn ttm_dir() -> PathBuf {
     if let Ok(p) = std::env::var("TTM_DIR") {
         return PathBuf::from(p);
     }
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(TTM_FOLDER);
+    let base = ttm_base();
     let nested = base.join(TTM_SUBFOLDER);
     if !base.join("config.json").is_file() && nested.join("config.json").is_file() {
         return nested;
@@ -417,7 +449,7 @@ pub fn ttm_download_dir() -> PathBuf {
     if let Ok(p) = std::env::var("TTM_DIR") {
         return PathBuf::from(p);
     }
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("models").join(TTM_FOLDER);
+    let base = ttm_base();
     if base.join("config.json").is_file() {
         base
     } else {
@@ -429,7 +461,7 @@ pub fn tips_dir() -> PathBuf {
     if let Ok(p) = std::env::var(lv_spatial::tips::DIR_ENV) {
         return PathBuf::from(p);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(lv_spatial::tips::DEFAULT_DIR)
+    shared_model(lv_spatial::tips::DEFAULT_DIR.trim_start_matches("models/"), "model.safetensors")
 }
 
 pub fn bank_dir() -> PathBuf {
@@ -449,6 +481,16 @@ pub fn default_store_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_come_from_the_folder_the_apps_share_and_records_do_not() {
+        let shared = premium_discount_manifest::models::Store::open();
+        let gemma = gemma_dir();
+        assert!(gemma.ends_with(GEMMA2_FOLDER) || std::env::var_os("EMBEDDINGGEMMA_DIR").is_some() || std::env::var_os("GEMMA2_DIR").is_some());
+        for dir in [runtime_dir(), bank_dir(), default_store_dir()] {
+            assert!(!dir.starts_with(shared.root()), "{}", dir.display());
+        }
+    }
 
     #[test]
     fn dictionary_constant_parses() {

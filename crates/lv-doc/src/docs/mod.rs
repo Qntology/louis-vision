@@ -5,6 +5,7 @@ pub mod docx_native;
 pub mod html_native;
 pub mod hwp_native;
 pub mod ir;
+mod pdf_text;
 pub mod sanitize;
 pub mod sheet_pdf;
 

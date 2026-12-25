@@ -233,13 +233,13 @@ pub const REQUIRED_ALIASES: &[(&str, &str, &str)] = &[("medical_claim", "med_cla
 /// Fields that point at other documents (relation keys for search).
 pub const LINK_FIELDS: &[&str] = &["contract_no", "claim_no", "site_id", "grant_id", "invoice_refs", "debtor_id", "po_no", "batch_no",
                                    "incident_site"];
-const MONEY: &[&str] = &["contract_sum", "claimed_amount", "approved_amount", "budget", "invoice_total", "card_ledger_total",
+pub(crate) const MONEY: &[&str] = &["contract_sum", "claimed_amount", "approved_amount", "budget", "invoice_total", "card_ledger_total",
                          "principal_krw", "total_principal", "unit_price", "amount", "claimed", "policy_limit", "assessed_amount"];
-const NUMBER: &[&str] = &["round", "progress_pct", "qty", "gr_qty", "invoice_qty", "creditor_count", "work_hours_week", "tonnes",
+pub(crate) const NUMBER: &[&str] = &["round", "progress_pct", "qty", "gr_qty", "invoice_qty", "creditor_count", "work_hours_week", "tonnes",
                           "cbam_embedded_co2"];
-const DATES: &[&str] = &["doc_date", "work_date"];
-const RANGES: &[&str] = &["period", "week"];
-const BOOLS: &[(&str, bool)] = &[
+pub(crate) const DATES: &[&str] = &["doc_date", "work_date"];
+pub(crate) const RANGES: &[&str] = &["period", "week"];
+pub(crate) const BOOLS: &[(&str, bool)] = &[
     ("합격", true), ("불합격", false), ("pass", true), ("fail", false), ("合格", true), ("不合格", false), ("bestanden", true),
     ("nicht bestanden", false), ("서명 완료", true), ("미서명", false), ("signed", true), ("not signed", false), ("署名済", true),
     ("未署名", false), ("unterschrieben", true), ("nicht unterschrieben", false), ("true", true), ("false", false),
@@ -291,7 +291,7 @@ fn strip_tags(line: &str) -> String {
     out
 }
 
-fn field_for(kind: &str, label: &str) -> Option<&'static str> {
+pub(crate) fn field_for(kind: &str, label: &str) -> Option<&'static str> {
     let n = norm_label(label);
     if n.is_empty() {
         return None;
@@ -312,13 +312,23 @@ fn field_for(kind: &str, label: &str) -> Option<&'static str> {
     COMMON.iter().find(|(_, terms)| hit(terms)).map(|(f, _)| *f)
 }
 
-fn all_labels(kind: &str) -> Vec<&'static str> {
-    let mut v: Vec<&str> = KIND_FIELDS.iter().filter(|(k, _, _)| *k == kind).flat_map(|(_, _, t)| t.iter().copied()).collect();
+/// The fields a kind can have, each with all its words.
+pub(crate) fn words_of(kind: &str) -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut out: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    let mut add = |field: &'static str, words: &'static [&'static str]| match out.iter_mut().find(|(known, _)| *known == field) {
+        Some((_, known)) => known.extend(words),
+        None => out.push((field, words.to_vec())),
+    };
+    KIND_FIELDS.iter().filter(|(k, _, _)| *k == kind).for_each(|(_, field, words)| add(field, words));
     if SITE_KINDS.contains(&kind) {
-        v.extend(SITE.iter().flat_map(|(_, t)| t.iter().copied()));
+        SITE.iter().for_each(|(field, words)| add(field, words));
     }
-    v.extend(COMMON.iter().flat_map(|(_, t)| t.iter().copied()));
-    v
+    COMMON.iter().for_each(|(field, words)| add(field, words));
+    out
+}
+
+fn all_labels(kind: &str) -> Vec<&'static str> {
+    words_of(kind).into_iter().flat_map(|(_, words)| words).collect()
 }
 
 /// Label–value pairs in reading order (see the module doc for the shapes).
@@ -348,7 +358,7 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         }
         if cells.len() > 2 {
             let known = cells.iter().filter(|c| field_for(kind, c).is_some()).count();
-            if known * 2 >= cells.len() {
+            if known * 2 >= cells.len() || heads_a_table(&cells, lines.get(i + 1)) {
                 let mut j = i + 1;
                 while j < lines.len() {
                     let vals: Vec<&str> = lines[j].split('|').map(str::trim).collect();
@@ -392,6 +402,13 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         i += 1;
     }
     out
+}
+
+/// A row of names without a digit over a row that has some: a header, whatever its words are.
+fn heads_a_table(cells: &[&str], next: Option<&&str>) -> bool {
+    let digit = |text: &str| text.chars().any(|c| c.is_ascii_digit());
+    let below: Vec<&str> = next.map(|line| line.split('|').map(str::trim).collect()).unwrap_or_default();
+    cells.iter().all(|c| !c.is_empty() && !digit(c) && c.chars().count() <= 40) && below.len() * 2 >= cells.len() && below.len() <= cells.len() && below.iter().any(|c| digit(c))
 }
 
 fn xml_element(line: &str) -> Option<(String, String)> {
@@ -474,6 +491,18 @@ pub fn parse_date(raw: &str) -> Option<String> {
         _ => return None,
     };
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// A year and a month without a day: `2026년 8월` · `August 2026` · `2026-08`. `RS-2026-1` is a number.
+pub(crate) fn is_month(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    let named = MONTHS.iter().any(|(month, _)| lower.contains(month));
+    let year = |y: u32| (1900..2100).contains(&y);
+    match digits_groups(raw).as_slice() {
+        [y] => named && year(*y),
+        [a, b] => !raw.chars().any(|c| c.is_ascii_alphabetic()) && (year(*a) && (1..=12).contains(b) || year(*b) && (1..=12).contains(a)),
+        _ => false,
+    }
 }
 
 /// Normalised value for a canonical field (numbers as plain decimals, dates ISO, ranges `a~b`, booleans `true`/`false`).

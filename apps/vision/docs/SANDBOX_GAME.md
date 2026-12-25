@@ -22,6 +22,7 @@ one logical block = 2×2 terrain cells = 1 m). The default profile is untouched.
 | command | what |
 | :--- | :--- |
 | `game_action` | apply one `GameAction` JSON → `{ok, events, observation}` |
+| `game_play` | the player plays on by itself → `{eyes, milestones_reached, ladder_len, next, score_pct, truth_reads, agent}` (see below) |
 | `game_snapshot` | `GameObservation` — agent-visible: player, inventory, blocks/mobs within 8 m. **No oracle fields.** |
 | `game_oracle_snapshot` | `GameOracleSnapshot` — scoring only: full blocks, mobs, milestones, events, sha256 `state_hash` |
 | `game_frame` | deterministic top-down RGB tile frame of the **observation only** (`{width,height,format:"rgb8",tile_px,rgb_base64}`) |
@@ -46,6 +47,24 @@ one logical block = 2×2 terrain cells = 1 m). The default profile is untouched.
 Errors are typed strings from `GameError` (e.g. `wrong_tool`, `out_of_reach`,
 `missing_station`, `missing_ingredients`, `no_furnace`, `missing_fuel`,
 `unknown_mob`, `not_portal_frame`, `no_portal_nearby`).
+
+## Playing by itself
+
+`game_play { ticks }` hands the running game to the player (`src/observer.rs`) for `ticks` tenths of a second (default 6000,
+at most 36000). It walks, digs, builds, fights and flees with what it sees in first person, and never asks the world:
+`truth_reads` in the answer is 0. A second call goes on with the same game. On the screen it is the button
+**🎮 스스로 놀기** below the profile select, shown while the world is a `minecraft_like` one.
+
+It sees with one of two pairs of eyes, and says which:
+
+- `learned`: the front layers of EmbeddingGemma 2 and the column reader, if `column_reader.safetensors` lies in the folder
+  of the distilled heads. Reading a picture takes game time.
+- `rules`: the colour rules inside `sandbox-game`, when the weights are not there.
+
+What it has set up itself (crafting table, furnace) it knows without looking: a furnace is made of stone and is easily
+read as one. The ground it walks on rises and falls like the terrain of the world, one block for a metre; a step is never
+higher than one block, so every slope can be walked. The rules of the game do not change with the height. The colour
+rules expect flat ground, so on a rugged world the learned eyes are the ones to use.
 
 ## Rules in this cut
 
@@ -76,7 +95,7 @@ tile frame (8 px per block, 17×17 blocks around the player, 136×136 px) from
 `visible_blocks` / `visible_mobs` / `player` **only** (no oracle state).
 `block_rgb(block)` / `block_for_rgb(rgb)` / `decode_blocks(frame, ...)` round-trip block
 tiles. `GameState::observation_frame()` and the `game_frame` command expose it.
-A first-person voxel renderer and a pixel-only (`vision_only`) agent are still TODO.
+The player of `game_play` does not use this frame. It gets first-person pictures from two eyes (`src/fps.rs`).
 
 ## Tests
 
@@ -84,11 +103,14 @@ A first-person voxel renderer and a pixel-only (`vision_only`) agent are still T
 cd apps/vision
 cargo test --offline -p sandbox-game
 cargo test --offline -p sandbox-runtime --test minecraft_like_profile
+cargo test --offline -p sandbox-runtime --lib -- play::
 cargo run --offline -p sandbox-game --example ladder_baseline -- --seed 20261222
 ```
 
-- `sandbox-game`: 50 tests (registry, rules incl. attack/portal, deterministic replay,
-  milestone ordering, observation/oracle split, default-profile isolation, render frame).
+- `sandbox-game`: 87 tests (registry, rules incl. attack/portal, deterministic replay,
+  milestone ordering, observation/oracle split, default-profile isolation, render frame,
+  first-person pictures, columns, moving things, the player and what it remembers).
+- `sandbox-runtime` `src/play.rs`: 5 tests of the player behind `game_play`.
 - `sandbox-runtime` `tests/minecraft_like_profile.rs`: 7 tests through `api_call`
   (opt-in profile, full 13-rung ladder replay via `game_action` + `sim_step` waits,
   oracle hash verify, `game_frame`, switching profile back leaves the default world
@@ -96,8 +118,7 @@ cargo run --offline -p sandbox-game --example ladder_baseline -- --seed 20261222
 
 ## Limits
 
-- The observation frame is top-down (first cut); no first-person voxel renderer and no
-  pixel-only vision agent yet.
+- `game_frame` is top-down; the first-person pictures of the player are not shown on the screen yet.
 - Movement checks only the destination column (no collision/height); actions are atomic.
 - No official CUA-bench Game trial (real Minecraft + native grader); local results are
   not an official score.
