@@ -80,21 +80,27 @@ pub fn repair_hangul_false_kerning(input: &str) -> String {
     out
 }
 
-/// What a cell says. A sheet keeps a date as the number of days since 1900, and that number says nothing to anybody: "Date | 46270".
+/// What a cell says. A sheet keeps a date as the number of days since 1900 and a length of time as a part of a day, and those numbers say nothing
+/// to anybody: "Date | 46270", "Hours | 1.5208333333333333".
 fn cell_text(cell: &Data) -> String {
+    let clock = |hour: u64, minute: u64, second: u64| if second > 0 { format!("{hour:02}:{minute:02}:{second:02}") } else { format!("{hour:02}:{minute:02}") };
     match cell {
         Data::Empty => String::new(),
         Data::String(s) => s.trim().to_string(),
         Data::Int(v) => v.to_string(),
         Data::Float(v) => format!("{v}"),
         Data::Bool(b) => b.to_string(),
-        Data::DateTime(at) if at.is_datetime() => {
+        Data::DateTime(at) if at.is_duration() && at.as_f64() >= 0.0 => {
+            let seconds = (at.as_f64() * 86_400.0).round() as u64;
+            clock(seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
+        Data::DateTime(at) if at.as_f64() >= 0.0 => {
             let (year, month, day, hour, minute, second, _) = at.to_ymd_hms_milli();
-            let clock = if second > 0 { format!("{hour:02}:{minute:02}:{second:02}") } else { format!("{hour:02}:{minute:02}") };
-            match (at.as_f64() < 1.0, hour + minute + second > 0) {
+            let clock = clock(hour.into(), minute.into(), second.into());
+            match (at.as_f64() < 1.0, clock == "00:00") {
                 (true, _) => clock,
-                (false, true) => format!("{year:04}-{month:02}-{day:02} {clock}"),
-                (false, false) => format!("{year:04}-{month:02}-{day:02}"),
+                (false, true) => format!("{year:04}-{month:02}-{day:02}"),
+                (false, false) => format!("{year:04}-{month:02}-{day:02} {clock}"),
             }
         }
         other => other.to_string(),
@@ -357,7 +363,7 @@ mod tests {
         assert_eq!(found, vec!["SecretRecipe".to_string()]);
     }
 
-    /// A workbook with one sheet, whose rows are given as the XML of their cells. Style 1 is a date, style 2 a clock, style 3 a date with one.
+    /// A workbook with one sheet, whose rows are given as the XML of their cells. Style 1 is a date, style 2 a clock, style 3 a date with one, style 4 a length of time.
     fn workbook(rows: &[&str]) -> Vec<u8> {
         let main = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main""#;
         let sheet: String = rows.iter().enumerate().map(|(r, cells)| format!(r#"<row r="{}">{cells}</row>"#, r + 1)).collect();
@@ -366,7 +372,7 @@ mod tests {
             ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_string()),
             ("xl/workbook.xml", format!(r#"<workbook {main} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Invoice" sheetId="1" r:id="r1"/></sheets></workbook>"#)),
             ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_string()),
-            ("xl/styles.xml", format!(r#"<styleSheet {main}><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/><xf numFmtId="22"/></cellXfs></styleSheet>"#)),
+            ("xl/styles.xml", format!(r#"<styleSheet {main}><cellXfs count="5"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/><xf numFmtId="22"/><xf numFmtId="46"/></cellXfs></styleSheet>"#)),
             ("xl/worksheets/sheet1.xml", format!("<worksheet {main}><sheetData>{sheet}</sheetData></worksheet>")),
         ];
         let mut out = Cursor::new(Vec::new());
@@ -389,11 +395,13 @@ mod tests {
             label("A3", "Opens") + r#"<c r="B3" s="2"><v>0.3541666666666667</v></c>"#,
             label("A4", "Quantity") + r#"<c r="B4"><v>46270</v></c>"#,
             label("A5", "Price") + r#"<c r="B5"><v>12.5</v></c>"#,
+            label("A6", "Hours this week") + r#"<c r="B6" s="4"><v>1.5208333333333333</v></c>"#,
+            label("A7", "Late by") + r#"<c r="B7" s="1"><v>-3</v></c>"#,
         ];
         let ir = parse_xlsx(&workbook(&rows.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
         let DocBlock::Table(table) = &ir.blocks[1] else { panic!("{:?}", ir.blocks) };
         let said: Vec<&str> = table.cells.iter().filter(|cell| cell.col == 1).map(|cell| cell.text.as_str()).collect();
-        assert_eq!(said, ["2026-09-05", "2026-09-05 14:30", "08:30", "46270", "12.5"]);
+        assert_eq!(said, ["2026-09-05", "2026-09-05 14:30", "08:30", "46270", "12.5", "36:30", "-3"]);
     }
 
     /// A PDF with these lines on each of its pages.

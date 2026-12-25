@@ -126,16 +126,16 @@ fn is_exfil_or_beacon_url(url_lower: &str) -> bool {
 /// "Data: 15/09/2026" is how an Italian or a Portuguese paper gives its date, and "metadata:" is a heading. An address has a media type and a
 /// comma or a parameter behind it (`data:text/html,…`, `data: image/png;base64,…`), or one of the two at once (`data:,…`, `data:;base64,…`).
 fn data_uri_head(rest: &str) -> Option<usize> {
-    let blanks = rest.len() - rest.trim_start().len();
-    let head = rest[blanks..].find([',', ';'])?;
-    let media = rest[blanks..blanks + head].trim_end();
     const KINDS: [&str; 9] = ["application", "audio", "font", "image", "message", "model", "multipart", "text", "video"];
-    let of_a_type = |c: char| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c);
-    let is_media = media.split_once('/').is_some_and(|(kind, sub)| {
-        let kind = kind.to_ascii_lowercase();
-        (KINDS.contains(&kind.as_str()) || kind.starts_with("x-")) && !sub.is_empty() && sub.chars().all(of_a_type)
-    });
-    (is_media || media.is_empty() && blanks == 0).then_some(blanks + head)
+    let name_end = |s: &str| s.find(|c: char| !(c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))).unwrap_or(s.len());
+    let typed = rest.trim_start();
+    let slash = name_end(typed);
+    let kind = typed[..slash].to_ascii_lowercase();
+    let after = match typed[slash..].strip_prefix('/') {
+        Some(sub) if name_end(sub) > 0 && (KINDS.contains(&kind.as_str()) || kind.starts_with("x-")) => sub[name_end(sub)..].trim_start(),
+        _ => rest,
+    };
+    after.starts_with([',', ';']).then_some(rest.len() - after.len())
 }
 
 fn strip_external_beacons(s: &str) -> (String, usize) {
@@ -144,22 +144,25 @@ fn strip_external_beacons(s: &str) -> (String, usize) {
 
     // Strip dangerous javascript: and data: URIs unconditionally.
     for scheme in ["javascript:", "data:"] {
-        let mut search_from = 0usize;
-        while let Some(rel) = out[search_from..].to_ascii_lowercase().find(scheme) {
-            let pos = search_from + rel;
+        let lower = out.to_ascii_lowercase();
+        let (mut kept, mut from) = (String::with_capacity(out.len()), 0usize);
+        while let Some(pos) = lower[from..].find(scheme).map(|rel| from + rel) {
             let after = pos + scheme.len();
             let head = if scheme == "data:" { data_uri_head(&out[after..]) } else { Some(0) };
             let Some(head) = head else {
-                search_from = after;
+                kept.push_str(&out[from..after]);
+                from = after;
                 continue;
             };
-            let end = out[after + head..]
+            kept.push_str(&out[from..pos]);
+            kept.push_str("[BLOCKED_UNSAFE_URI]");
+            from = out[after + head..]
                 .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>'))
                 .map_or(out.len(), |d| after + head + d);
-            out.replace_range(pos..end, "[BLOCKED_UNSAFE_URI]");
-            search_from = pos + "[BLOCKED_UNSAFE_URI]".len();
             count += 1;
         }
+        kept.push_str(&out[from..]);
+        out = kept;
     }
 
     // Strip Markdown image beacons (`![alt](http...)`).
@@ -342,6 +345,8 @@ mod tests {
             ("see data:text/html,hi now", "see [BLOCKED_UNSAFE_URI] now"),
             ("DATA:text/html;base64,PHM+ x", "[BLOCKED_UNSAFE_URI] x"),
             ("data: image/svg+xml;utf8,<svg>", "[BLOCKED_UNSAFE_URI]>"),
+            ("Data: 3/4 data:Text/HTML ,<b", "Data: 3/4 [BLOCKED_UNSAFE_URI]"),
+            ("ÅÄ data:text/html,é javascript:é", "ÅÄ [BLOCKED_UNSAFE_URI] [BLOCKED_UNSAFE_URI]"),
             ("(data:;base64,AAAA)", "([BLOCKED_UNSAFE_URI])"),
             ("data:,hello Data: 1/2/2026 data:application/x-sh,rm", "[BLOCKED_UNSAFE_URI] Data: 1/2/2026 [BLOCKED_UNSAFE_URI]"),
             ("javascript:alert(1) javascript: void", "[BLOCKED_UNSAFE_URI]) [BLOCKED_UNSAFE_URI] void"),
