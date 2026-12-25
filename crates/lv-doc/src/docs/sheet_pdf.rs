@@ -256,19 +256,18 @@ fn scan_pdf_stream_signals(bytes: &[u8]) -> (bool, usize, usize) {
 
 pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
     let read = super::pdf_text::read_pdf(bytes);
-    let extracted = read.lines.join("\n");
     let (has_image_xobj, vector_ops, hidden_runs) = scan_pdf_stream_signals(bytes);
 
     // D-09: Classify PDF OCR fallback per page using Unicode non-whitespace char count (4-factor composite gate).
-    let raw_pages: Vec<&str> = extracted.split('\x0c').collect();
-    let mut page_fallbacks = Vec::with_capacity(raw_pages.len().max(1));
-    let mut repaired = Vec::new();
+    let pages = read.pages.max(1);
+    let mut page_fallbacks = Vec::with_capacity(pages as usize);
+    let mut repaired: Vec<(u32, String)> = Vec::new();
     let mut repaired_changed_lines = 0usize;
     let mut total_non_empty_lines = 0usize;
 
-    for page in &raw_pages {
+    for page in 1..=pages {
         let mut page_non_ws = 0usize;
-        for raw_line in page.lines() {
+        for raw_line in read.lines.iter().filter(|(own, _)| *own == page).flat_map(|(_, line)| line.lines()) {
             let trimmed = raw_line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -279,7 +278,7 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
                 repaired_changed_lines += 1;
             }
             page_non_ws += non_ws_chars(&fixed);
-            repaired.push(fixed);
+            repaired.push((page, fixed));
         }
         let page_fb = if page_non_ws < 16 {
             VisionFallbackNeed::FullPage
@@ -291,7 +290,7 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
         page_fallbacks.push(page_fb);
     }
 
-    let total_non_ws: usize = repaired.iter().map(|s| non_ws_chars(s)).sum();
+    let total_non_ws: usize = repaired.iter().map(|(_, s)| non_ws_chars(s)).sum();
     let kerning_repair_heavy = total_non_empty_lines > 0
         && repaired_changed_lines * 100 >= total_non_empty_lines * 40
         && total_non_ws < 64;
@@ -310,11 +309,12 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<DocIr> {
     };
 
     let blocks = read.blocks.unwrap_or_else(|| {
-        repaired.iter().map(|text| DocBlock::Paragraph { text: text.clone(), track_changes: Vec::new() }).collect()
+        repaired.iter().map(|(page, text)| (*page, DocBlock::Paragraph { text: text.clone(), track_changes: Vec::new() })).collect()
     });
     let mut ir = DocIr::new("pdf", fallback);
-    ir.blocks = blocks;
-    ir.plain_text = repaired.join("\n");
+    ir.page_starts = (1..=pages).map(|page| blocks.partition_point(|(own, _)| *own < page)).collect();
+    ir.blocks = blocks.into_iter().map(|(_, block)| block).collect();
+    ir.plain_text = repaired.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     ir.page_fallbacks = page_fallbacks;
     ir.hidden_run_count = hidden_runs;
     Ok(ir.finalize())
@@ -341,6 +341,46 @@ mod tests {
         }
         let found = detect_xlsx_very_hidden_sheets(&cur.into_inner()).unwrap();
         assert_eq!(found, vec!["SecretRecipe".to_string()]);
+    }
+
+    /// A PDF with these lines on each of its pages.
+    fn pdf(pages: &[&[&str]]) -> Vec<u8> {
+        let kids: Vec<String> = (0..pages.len()).map(|n| format!("{} 0 R", 4 + 2 * n)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        ];
+        for (n, lines) in pages.iter().enumerate() {
+            let text: String = lines.iter().enumerate().map(|(i, line)| format!("BT /F1 12 Tf 56 {} Td ({line}) Tj ET\n", 760 - 20 * i)).collect();
+            objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * n));
+            objects.push(format!("<< /Length {} >>\nstream\n{text}endstream", text.len()));
+        }
+        let (mut out, mut places) = (b"%PDF-1.4\n".to_vec(), Vec::new());
+        for (n, object) in objects.iter().enumerate() {
+            places.push(out.len());
+            out.extend(format!("{} 0 obj\n{object}\nendobj\n", n + 1).bytes());
+        }
+        let table = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        places.iter().for_each(|at| out.extend(format!("{at:010} 00000 n \n").bytes()));
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF", objects.len() + 1).bytes());
+        out
+    }
+
+    /// An invoice and a packing list are often sent as one file. Who reads them has to know where one ends, and an empty page
+    /// between them needs an eye, not the whole file.
+    #[test]
+    fn a_file_is_read_page_by_page() {
+        let ir = parse_pdf(&pdf(&[&["Commercial Invoice CI-26-001", "Total 48,000 USD"], &[], &["Packing List PL-26-001", "Forty cartons"]])).unwrap();
+        let said = |blocks: &[DocBlock]| -> Vec<String> {
+            blocks.iter().map(|block| if let DocBlock::Paragraph { text, .. } = block { text.clone() } else { panic!("{block:?}") }).collect()
+        };
+        assert_eq!(ir.pages().into_iter().map(said).collect::<Vec<_>>(), [vec!["Commercial Invoice CI-26-001", "Total 48,000 USD"], vec![], vec!["Packing List PL-26-001", "Forty cartons"]]);
+        assert_eq!(ir.page_fallbacks, [VisionFallbackNeed::None, VisionFallbackNeed::FullPage, VisionFallbackNeed::None]);
+        assert_eq!(ir.plain_text.lines().count(), 4);
+        let one = DocIr { blocks: ir.blocks.clone(), ..DocIr::new("docx", VisionFallbackNeed::None) };
+        assert_eq!(one.pages().len(), 1, "a format without pages is one page");
     }
 
     #[test]
