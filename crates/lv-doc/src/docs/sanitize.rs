@@ -170,7 +170,15 @@ fn read_on(text: &str, at: &mut usize) -> Option<(char, usize)> {
 fn data_uri_head(rest: &str) -> Option<usize> {
     const KINDS: [&str; 9] = ["application", "audio", "font", "image", "message", "model", "multipart", "text", "video"];
     const RUN: [&str; 5] = ["html", "xml", "javascript", "ecmascript", "x-javascript"];
-    let is_date = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_digit() || "./-:".contains(c));
+    let ends = |text: &str| text.chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ';'));
+    // Looks no further than the first sign that is of no date: the word behind it may be a megabyte long
+    let begins_with_a_date = |text: &str| {
+        let date = text.find(|c: char| !(c.is_ascii_digit() || "./-:".contains(c))).unwrap_or(text.len());
+        date > 0 && ends(&text[date..])
+    };
+    if begins_with_a_date(rest.trim_start()) {
+        return None; // the lines below it would be read on as one type: "Data:15/09/2026", "Ora:14:30", "Luogo:Milano,via Roma 5"
+    }
     let (mut at, mut media, mut ended) = (0usize, String::new(), false);
     let sign = loop {
         match read_on(rest, &mut at)?.0 {
@@ -180,18 +188,18 @@ fn data_uri_head(rest: &str) -> Option<usize> {
             c => media.push(c.to_ascii_lowercase()),
         }
         if media.len() > 200 {
-            return Some(at); // no label is as long, and what is hidden in it goes
+            return None; // no type is as long: it is the list of numbers below "Sensor data:"
         }
     };
     let (kind, sub) = media.split_once('/').unwrap_or((&media, ""));
     let typed = !sub.is_empty() && (KINDS.contains(&kind) || kind.starts_with("x-"));
-    let next = rest[at..].split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')).next().unwrap_or_default();
+    let goes_on = !ends(&rest[at..]) && !begins_with_a_date(&rest[at..]);
     let is_address = if rest.starts_with(char::is_whitespace) {
-        let parameter = rest[at..].trim_start().split([',', ';']).next().unwrap_or_default().trim_end();
+        let parameter = rest[at..].trim_start().split([',', ';', '\n']).next().unwrap_or_default().trim_end();
         let base64 = sign == ';' && parameter.eq_ignore_ascii_case("base64");
-        base64 || typed && (RUN.contains(&sub) || sub.ends_with("+xml") || sign == ';' && parameter.contains('=') || !next.is_empty() && !is_date(next))
+        base64 || typed && (RUN.contains(&sub) || sub.ends_with("+xml") || sign == ';' && parameter.contains('=') || goes_on)
     } else {
-        typed || !is_date(&media) && !next.is_empty() && !is_date(next)
+        typed || goes_on
     };
     is_address.then_some(at)
 }
@@ -434,7 +442,14 @@ mod tests {
             let (left, count) = strip_external_beacons(address);
             assert!(count == 1 && left.starts_with(BLOCKED), "{address:?} left {left:?}");
         }
-        let long = format!("data:{}", "data:".repeat(200_000));
-        assert_eq!(strip_external_beacons(&long).0, BLOCKED);
+        // What stands below a label is not read on as one long type
+        for page in [
+            format!("Documento di trasporto\nData: 15/09/2026\nIMEI\n{}", "356938035643809\n".repeat(30)), format!("Sensor data:\n{}", "23.79\n".repeat(60)), format!("Device data:\n{}", "SN-4711-A\n".repeat(30)),
+            "Verbale\nData:15/09/2026\nOra:14:30\nLuogo:Milano,via Roma 5".to_string(),
+        ] {
+            assert_eq!(strip_external_beacons(&page), (page.clone(), 0));
+        }
+        let long = "data:".repeat(200_000);
+        assert_eq!(strip_external_beacons(&long), (long.clone(), 0), "and it costs nothing");
     }
 }

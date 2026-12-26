@@ -101,9 +101,9 @@ fn cell_text(cell: &Data, since_1904: bool) -> String {
             let (day, rest) = (seconds / 86_400, seconds % 86_400);
             match (at.is_duration(), day) {
                 (true, _) => clock(seconds),
-                // Nobody writes a day of early 1900. It is a clock that ran over midnight: 22:00 and eight hours
+                // Nobody writes a day of early 1900. It is a sum of hours, or a clock that ran over midnight (22:00 and eight hours are 30:00)
                 (false, 1..60) if at.as_f64().fract() == 0.0 => at.to_string(),
-                (false, 0..60) => clock(rest),
+                (false, 0..60) => clock(seconds),
                 _ => {
                     let (year, month, day, ..) = ExcelDateTime::new(day as f64, ExcelDateTimeType::DateTime, since_1904).to_ymd_hms_milli();
                     let date = format!("{year:04}-{month:02}-{day:02}");
@@ -232,10 +232,15 @@ pub fn parse_xlsx(bytes: &[u8]) -> Result<DocIr> {
 
 /// The sign between the cells of a CSV file. Excel writes a semicolon wherever a comma stands inside numbers: Germany, France, Italy, Spain, Portugal,
 /// the Netherlands, Czechia. Read with commas, "Totale;1.234,56" fell apart in the middle of the number.
+///
+/// The sign is the one that gives most lines the same number of cells: a list of sizes in one column ("S;M;L;XL") does not, as the names above it have
+/// none. When two are level, the one that stands more often outside numbers.
 fn cell_sign(bytes: &[u8]) -> u8 {
     const SIGNS: [u8; 3] = [b',', b';', b'\t'];
     let digit = |at: Option<usize>| at.and_then(|at| bytes.get(at)).is_some_and(u8::is_ascii_digit);
     let (mut found, mut here, mut lines, mut quoted) = ([(0usize, 0usize); 3], [0usize; 3], 0usize, false);
+    let mut widths: [Vec<usize>; 3] = Default::default(); // of every line, how often each sign stands in it
+    let mut width = [0usize; 3];
     for (at, &b) in bytes.iter().chain(b"\n").enumerate() {
         if b == b'"' {
             quoted = !quoted;
@@ -243,6 +248,7 @@ fn cell_sign(bytes: &[u8]) -> u8 {
             for (sum, count) in found.iter_mut().zip(std::mem::take(&mut here)) {
                 *sum = (sum.0 + usize::from(count > 0), sum.1 + count);
             }
+            widths.iter_mut().zip(std::mem::take(&mut width)).for_each(|(of, count)| of.push(count));
             lines += 1;
             if lines == 20 {
                 break;
@@ -250,10 +256,13 @@ fn cell_sign(bytes: &[u8]) -> u8 {
         } else if let Some(sign) = SIGNS.iter().position(|sign| *sign == b).filter(|_| !quoted) {
             let of_a_number = b == b',' && digit(at.checked_sub(1)) && digit(Some(at + 1));
             here[sign] += usize::from(!of_a_number);
+            width[sign] += 1;
         }
     }
-    // On most lines, and more often than a comma that stands in no number
-    let best = (1..SIGNS.len()).filter(|&sign| found[sign].0 * 2 >= lines && found[sign].1 > found[0].1).max_by_key(|&sign| found[sign].1);
+    let alike = |sign: usize| widths[sign].iter().filter(|&&n| n > 0).map(|n| widths[sign].iter().filter(|&m| m == n).count()).max().unwrap_or(0);
+    let commas = alike(0);
+    let rather = |sign: usize| alike(sign) > commas || alike(sign) == commas && found[sign].1 > found[0].1;
+    let best = (1..SIGNS.len()).filter(|&sign| found[sign].0 * 2 >= lines && rather(sign)).max_by_key(|&sign| (alike(sign), found[sign].1));
     SIGNS[best.unwrap_or(0)]
 }
 
@@ -456,7 +465,7 @@ mod tests {
         let ir = parse_xlsx(&workbook(&rows.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
         let DocBlock::Table(table) = &ir.blocks[1] else { panic!("{:?}", ir.blocks) };
         let said: Vec<&str> = table.cells.iter().filter(|cell| cell.col == 1).map(|cell| cell.text.as_str()).collect();
-        assert_eq!(said, ["2026-09-05", "2026-09-05 14:30", "08:30", "46270", "12.5", "36:30", "-3", "2026-09-05", "08:30", "2026-09-05", "2026-09-06", "20260905", "06:00", "9999-12-31", "1"]);
+        assert_eq!(said, ["2026-09-05", "2026-09-05 14:30", "08:30", "46270", "12.5", "36:30", "-3", "2026-09-05", "08:30", "2026-09-05", "2026-09-06", "20260905", "30:00", "9999-12-31", "1"]);
     }
 
     /// Everything behind an empty cell stood one column too far to the left: the supplier became the order number.
@@ -477,7 +486,8 @@ mod tests {
         assert_eq!(rows("Data:;15/09/2026;Totale:;1.234,56\n"), ["Data: | 15/09/2026 | Totale: | 1.234,56"]);
         assert_eq!(rows("Artikel;Menge;Preis, netto\nBecher;40;2,50\n\"Teller; tief\";12;3,10\n"), ["Artikel | Menge | Preis, netto", "Becher | 40 | 2,50", "Teller; tief | 12 | 3,10"]);
         assert_eq!(rows("Name\tQty\nMug\t4\n"), ["Name | Qty", "Mug | 4"]);
-        for with_commas in ["Name,Note\nMug,red; large\n", "1,2,3\n4,5,6\n", "Buyer,\"1,234.50\"\n", "One column; and a remark\nplain\nplain\nplain\n"] {
+        for with_commas in ["Name,Note\nMug,red; large\n", "1,2,3\n4,5,6\n", "Buyer,\"1,234.50\"\n", "One column; and a remark\nplain\nplain\nplain\n",
+            "SKU,Price,Stock,Weight,Sizes\n1001,19.90,12,250,S;M;L;XL\n1002,24.90,7,310,S;M;L;XL\n1003,9.90,40,120,S;M;L;XL\n"] {
             assert_eq!(cell_sign(with_commas.as_bytes()), b',', "{with_commas}");
         }
     }

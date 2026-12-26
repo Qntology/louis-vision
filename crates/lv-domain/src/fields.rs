@@ -393,7 +393,7 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         }
         if let Some((_, l)) = best {
             if let (Some(head), Some(tail)) = (line.get(..l.len()), line.get(l.len()..)) {
-                let value = tail.trim_start_matches([' ', ':', '：', '.']).trim();
+                let value = tail.trim_start_matches(|c: char| c.is_whitespace() || ":：.".contains(c)).trim();
                 if !value.is_empty() {
                     out.push((head.to_string(), value.to_string()));
                 }
@@ -575,7 +575,8 @@ pub fn read_fields(text: &str) -> Option<(&'static str, BTreeMap<String, String>
     let mult = unit_multiplier(text);
     let mut out = BTreeMap::new();
     for (label, value) in labeled_pairs(kind, text) {
-        if let Some(field) = field_for(kind, &label) {
+        // The empty cell of the first row says nothing, and would keep the value of a later one out
+        if let Some(field) = field_for(kind, &label).filter(|_| !value.is_empty()) {
             out.entry(field.to_string()).or_insert_with(|| normalize_value(field, &value, mult));
         }
     }
@@ -595,6 +596,15 @@ pub fn main_amount_field(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lump sum has no unit price in its row, and the total stands below. Colons set between two tabs belong to no value.
+    #[test]
+    fn an_empty_cell_and_a_tab_say_nothing() {
+        let (_, f) = read_fields("Rechnung\nRechnungsnummer | RE-2026-17\nPos | Bezeichnung | Rechnungsmenge | Einzelpreis | Gesamtbetrag\n1 | Montage laut Angebot | 1 |  | \nSumme | 12.000,00 €").unwrap();
+        assert_eq!((f["invoice_no"].as_str(), f["amount"].as_str()), ("RE-2026-17", "12000"));
+        let (_, f) = read_fields("COMMERCIAL INVOICE\nInvoice No.\t:\tCI-26-001\nPO No\t:\tPO-7").unwrap();
+        assert_eq!((f["invoice_no"].as_str(), f["po_no"].as_str()), ("CI-26-001", "PO-7"));
+    }
 
     #[test]
     fn reads_table_rows_label_lines_grids_xml_and_pdf_lines() {

@@ -59,6 +59,14 @@ pub(crate) fn said_by_reference(reference: &BytesRef) -> String {
     quick_xml::escape::resolve_xml_entity(&name).map_or_else(|| format!("&{name};"), str::to_string)
 }
 
+/// The soft line breaks of a paragraph. Lines that each say "label: value" stay lines. A letterhead, an address and a label above its value are one
+/// text: whoever reads the fields goes by lines, and looks for the title among the first.
+pub(crate) fn soft_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect();
+    let says_both = |line: &&&str| line.split_once([':', '：']).is_some_and(|(label, value)| !label.trim().is_empty() && !value.trim().is_empty());
+    lines.join(if lines.iter().filter(says_both).count() * 2 > lines.len() { "\n" } else { " " })
+}
+
 pub fn parse_docs_file(path: &Path) -> Result<DocIr> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let bytes = std::fs::read(path)?;

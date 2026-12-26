@@ -8,7 +8,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
-use super::said_by_reference;
+use super::{said_by_reference, soft_lines};
 use super::ir::{
     CellIr, CellTrackChange, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange,
     VisionFallbackNeed,
@@ -178,7 +178,8 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                     }
                     // Outside a run `tab` is a stop of the ruler
                     b"tab" if in_run && !in_vanish => put!("\t"),
-                    b"br" | b"cr" if in_run && !in_vanish => put!("\n"),
+                    // A row of a table is one line of the text
+                    b"br" | b"cr" if in_run && !in_vanish => put!(if in_tc { " " } else { "\n" }),
                     b"vanish" => {
                         let off = w_val(&e).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
                         if !off {
@@ -290,7 +291,7 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                         }
                     } else if in_p {
                         in_p = false;
-                        let txt = p_text.trim().to_string();
+                        let txt = soft_lines(&p_text);
                         if !txt.is_empty() {
                             if let Some(lvl) = outline_lvl {
                                 while heading_stack.last().is_some_and(|(l, _)| *l >= lvl) {
@@ -413,13 +414,14 @@ mod tests {
 <w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Johnson &amp; Johnson, R&amp;D &lt; 4 bar &#8364; 5</w:t></w:r></w:p>
 <w:p><w:r><w:t>Oak Ltd.</w:t><w:br/><w:t>1 Dock Rd</w:t></w:r><w:r><w:t>Invoice no.</w:t><w:tab/><w:t>CI-1</w:t></w:r></w:p>
 <w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>a&amp;b</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>x &amp; y</w:t><w:br/></w:r></w:p>
-<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Buyer</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Smith &amp; Sons</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p><w:r><w:t>Name: Oak Ltd.</w:t><w:br/><w:t>City: Hull</w:t></w:r></w:p><w:p><w:r><w:t>Invoice No.:</w:t><w:br/><w:t>CI-1</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Buyer</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Smith &amp; Sons</w:t><w:br/><w:t>Hull</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 </w:body></w:document>"#;
         let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
         zw.start_file("word/document.xml", SimpleFileOptions::default()).unwrap();
         zw.write_all(doc_xml.as_bytes()).unwrap();
         let ir = parse_docx(&zw.finish().unwrap().into_inner()).unwrap();
-        assert_eq!(ir.plain_text, "Johnson & Johnson, R&D < 4 bar € 5\nOak Ltd.\n1 Dock RdInvoice no.\tCI-1\n^a&b\nBuyer | Smith & Sons");
+        assert_eq!(ir.plain_text, "Johnson & Johnson, R&D < 4 bar € 5\nOak Ltd. 1 Dock RdInvoice no.\tCI-1\n^a&b\nName: Oak Ltd.\nCity: Hull\nInvoice No.: CI-1\nBuyer | Smith & Sons Hull");
         assert_eq!(ir.hidden_run_count, 1);
     }
 }

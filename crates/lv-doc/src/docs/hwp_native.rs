@@ -9,7 +9,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
-use super::said_by_reference;
+use super::{said_by_reference, soft_lines};
 use super::ir::{
     CellIr, CellTrackChange, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange,
     VisionFallbackNeed,
@@ -309,12 +309,13 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                             };
                         }
                     }
-                    b"t" => {
+                    // The script of an equation is what it says; the remark beside it ("수식입니다.") is not
+                    b"t" | b"script" => {
                         in_t = true;
                         said.clear();
                     }
                     b"tab" if in_t => said.push('\t'),
-                    b"lineBreak" if in_t => said.push('\n'),
+                    b"lineBreak" if in_t => said.push(if in_tc { ' ' } else { '\n' }),
                     b"nbSpace" | b"fwSpace" if in_t => said.push(' '),
                     b"hyphen" if in_t => said.push('-'),
                     _ => {}
@@ -322,7 +323,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
             }
             Ok(Event::Text(e)) if in_t => said.push_str(&String::from_utf8_lossy(e.as_ref())),
             Ok(Event::GeneralRef(e)) if in_t => said.push_str(&said_by_reference(&e)),
-            Ok(Event::End(e)) if e.local_name().as_ref() == b"t" => {
+            Ok(Event::End(e)) if matches!(e.local_name().as_ref(), b"t" | b"script") => {
                 in_t = false;
                 let raw = std::mem::take(&mut said);
                 let s = match run_vert {
@@ -366,7 +367,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                         }
                     } else if !para_text.trim().is_empty() || !para_struck.is_empty() {
                         blocks.push(DocBlock::Paragraph {
-                            text: para_text.trim().to_string(),
+                            text: soft_lines(&para_text),
                             track_changes: std::mem::take(&mut para_struck),
                         });
                         para_text.clear();
@@ -472,12 +473,13 @@ mod tests {
 <hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
   <hp:p><hp:run><hp:t>(주)새벽 &amp; 공방, R&amp;D &lt; 4</hp:t></hp:run></hp:p>
   <hp:p><hp:run><hp:t>송하인<hp:tab width="4000"/>Oak Ltd.<hp:lineBreak/>1 Dock<hp:nbSpace/>Rd</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:t/><hp:equation><hp:shapeComment>수식입니다.</hp:shapeComment><hp:script>E=mc^2</hp:script></hp:equation><hp:t/></hp:run></hp:p>
 </hs:sec>"#;
         let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
         zw.start_file("Contents/section0.xml", SimpleFileOptions::default()).unwrap();
         zw.write_all(sec.as_bytes()).unwrap();
         let ir = parse_hwpx(&zw.finish().unwrap().into_inner()).unwrap();
-        assert_eq!(ir.plain_text, "(주)새벽 & 공방, R&D < 4\n송하인\tOak Ltd.\n1 Dock Rd");
+        assert_eq!(ir.plain_text, "(주)새벽 & 공방, R&D < 4\n송하인\tOak Ltd. 1 Dock Rd\nE=mc^2");
     }
 
     #[test]
