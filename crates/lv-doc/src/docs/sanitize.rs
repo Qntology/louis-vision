@@ -121,49 +121,113 @@ fn is_exfil_or_beacon_url(url_lower: &str) -> bool {
         || url_lower.contains("?key=")
 }
 
-/// How long the head of a `data:` address is, up to its comma or first parameter; `None` when no address follows the word.
+const BLOCKED: &str = "[BLOCKED_UNSAFE_URI]";
+
+/// The next character as a browser or a renderer of Markdown sees it, and how many bytes it takes: `&#47;`, `&sol;` and `\/` are a slash.
+fn seen_char(rest: &str) -> Option<(char, usize)> {
+    let c = rest.chars().next()?;
+    let other = match c {
+        '&' => entity(rest),
+        '\\' => rest[1..].chars().next().filter(char::is_ascii_punctuation).map(|next| (next, 2)),
+        _ => None,
+    };
+    Some(other.unwrap_or((c, c.len_utf8())))
+}
+
+fn entity(rest: &str) -> Option<(char, usize)> {
+    const NAMES: [(&str, char); 13] = [
+        ("&Tab;", '\t'), ("&NewLine;", '\n'), ("&nbsp;", ' '), ("&sol;", '/'), ("&comma;", ','), ("&semi;", ';'), ("&colon;", ':'), ("&plus;", '+'), ("&amp;", '&'), ("&lt;", '<'),
+        ("&gt;", '>'), ("&quot;", '"'), ("&apos;", '\''),
+    ];
+    if let Some((name, c)) = NAMES.iter().find(|(name, _)| rest.starts_with(name)) {
+        return Some((*c, name.len()));
+    }
+    let number = rest.strip_prefix("&#")?;
+    let (radix, digits) = number.strip_prefix(['x', 'X']).map_or((10, number), |hex| (16, hex));
+    let len = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
+    let c = char::from_u32(u32::from_str_radix(&digits[..len], radix).ok()?)?;
+    Some((c, rest.len() - digits.len() + len + usize::from(digits[len..].starts_with(';'))))
+}
+
+/// Reads on in an address: the next character and where it begins. A browser drops the tabs and line breaks in one, so they hide nothing here.
+fn read_on(text: &str, at: &mut usize) -> Option<(char, usize)> {
+    loop {
+        let from = *at;
+        let (c, len) = seen_char(&text[from..])?;
+        *at += len;
+        if !matches!(c, '\t' | '\r' | '\n') {
+            return Some((c, from));
+        }
+    }
+}
+
+/// How long the head of a `data:` address is, up to the comma or semicolon behind its media type; `None` when `data:` is only a word.
 ///
-/// "Data: 15/09/2026" is how an Italian or a Portuguese paper gives its date, and "metadata:" is a heading. An address has a media type and a
-/// comma or a parameter behind it (`data:text/html,…`, `data: image/png;base64,…`), or one of the two at once (`data:,…`, `data:;base64,…`).
+/// "Data: 15/09/2026" is how an Italian or a Portuguese paper gives its date, and "metadata:" is a heading. Behind the colon of an address comes a
+/// media type or nothing, then a comma or a semicolon, and then what it holds. Behind a label comes a blank, a date or a sentence. With a blank it
+/// is an address only if it could run (`data: text/html,…`) or has a parameter (`data: image/png;base64,…`).
 fn data_uri_head(rest: &str) -> Option<usize> {
     const KINDS: [&str; 9] = ["application", "audio", "font", "image", "message", "model", "multipart", "text", "video"];
-    let name_end = |s: &str| s.find(|c: char| !(c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))).unwrap_or(s.len());
-    let typed = rest.trim_start();
-    let slash = name_end(typed);
-    let kind = typed[..slash].to_ascii_lowercase();
-    let after = match typed[slash..].strip_prefix('/') {
-        Some(sub) if name_end(sub) > 0 && (KINDS.contains(&kind.as_str()) || kind.starts_with("x-")) => sub[name_end(sub)..].trim_start(),
-        _ => rest,
+    const RUN: [&str; 5] = ["html", "xml", "javascript", "ecmascript", "x-javascript"];
+    let is_date = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_digit() || "./-:".contains(c));
+    let (mut at, mut media, mut ended) = (0usize, String::new(), false);
+    let sign = loop {
+        match read_on(rest, &mut at)?.0 {
+            c @ (',' | ';') => break c,
+            c if c.is_whitespace() => ended = !media.is_empty(),
+            c if ended || "()<>[]\"'".contains(c) => return None,
+            c => media.push(c.to_ascii_lowercase()),
+        }
+        if media.len() > 200 {
+            return Some(at); // no label is as long, and what is hidden in it goes
+        }
     };
-    after.starts_with([',', ';']).then_some(rest.len() - after.len())
+    let (kind, sub) = media.split_once('/').unwrap_or((&media, ""));
+    let typed = !sub.is_empty() && (KINDS.contains(&kind) || kind.starts_with("x-"));
+    let next = rest[at..].split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')).next().unwrap_or_default();
+    let is_address = if rest.starts_with(char::is_whitespace) {
+        let parameter = rest[at..].trim_start().split([',', ';']).next().is_some_and(|word| word.trim_end().eq_ignore_ascii_case("base64") || word.contains('='));
+        typed && (RUN.contains(&sub) || sub.ends_with("+xml") || sign == ';' && parameter)
+    } else {
+        typed || !is_date(&media) && !next.is_empty() && !is_date(next)
+    };
+    is_address.then_some(at)
+}
+
+/// Takes `javascript:` addresses out without any condition, and `data:` addresses as [`data_uri_head`] knows them.
+fn strike_unsafe_uris(text: &str) -> (String, usize) {
+    let (mut kept, mut from, mut at, mut count) = (String::with_capacity(text.len()), 0usize, 0usize, 0usize);
+    let mut word: std::collections::VecDeque<(char, usize)> = std::collections::VecDeque::new(); // the last letters, and where each stands
+    while let Some((c, place)) = read_on(text, &mut at) {
+        if c.is_ascii_alphabetic() {
+            word.push_back((c.to_ascii_lowercase(), place));
+            if word.len() > "javascript".len() {
+                word.pop_front();
+            }
+            continue;
+        }
+        let spelled = std::mem::take(&mut word);
+        let begins = |scheme: &str| {
+            let first = spelled.len().checked_sub(scheme.len())?;
+            spelled.iter().skip(first).map(|(c, _)| *c).eq(scheme.chars()).then(|| spelled[first].1)
+        };
+        if c != ':' {
+            continue;
+        }
+        let Some((start, head)) = begins("javascript").map(|start| (start, 0)).or_else(|| begins("data").and_then(|start| Some((start, data_uri_head(&text[at..])?)))) else { continue };
+        let behind = at + head;
+        kept.push_str(&text[from..start]);
+        kept.push_str(BLOCKED);
+        from = text[behind..].find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>')).map_or(text.len(), |d| behind + d);
+        at = from;
+        count += 1;
+    }
+    kept.push_str(&text[from..]);
+    (kept, count)
 }
 
 fn strip_external_beacons(s: &str) -> (String, usize) {
-    let mut out = s.to_string();
-    let mut count = 0usize;
-
-    // Strip dangerous javascript: and data: URIs unconditionally.
-    for scheme in ["javascript:", "data:"] {
-        let lower = out.to_ascii_lowercase();
-        let (mut kept, mut from) = (String::with_capacity(out.len()), 0usize);
-        while let Some(pos) = lower[from..].find(scheme).map(|rel| from + rel) {
-            let after = pos + scheme.len();
-            let head = if scheme == "data:" { data_uri_head(&out[after..]) } else { Some(0) };
-            let Some(head) = head else {
-                kept.push_str(&out[from..after]);
-                from = after;
-                continue;
-            };
-            kept.push_str(&out[from..pos]);
-            kept.push_str("[BLOCKED_UNSAFE_URI]");
-            from = out[after + head..]
-                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>'))
-                .map_or(out.len(), |d| after + head + d);
-            count += 1;
-        }
-        kept.push_str(&out[from..]);
-        out = kept;
-    }
+    let (mut out, mut count) = strike_unsafe_uris(s);
 
     // Strip Markdown image beacons (`![alt](http...)`).
     let mut img_from = 0usize;
@@ -338,20 +402,37 @@ mod tests {
     /// The date of every Italian and Portuguese invoice was taken for an address and struck out together with its label.
     #[test]
     fn the_word_data_before_a_date_is_a_label_and_before_a_media_type_an_address() {
-        for label in ["Data: 15/09/2026", "Data:15/09/2026", "Data: 15/09/2026, Milano", "Data: gg/mm/aaaa, luogo", "metadata: none", "Data: Roma, 15/09/2026", "Luogo e data: Roma/Milano, 15/09/2026", "Data: ; Luogo: ;", "data:"] {
+        for label in [
+            "Data: 15/09/2026", "Data:15/09/2026", "Data: 15/09/2026, Milano", "Data: gg/mm/aaaa, luogo", "metadata: none", "Data: Roma, 15/09/2026", "Data:Roma,15/09/2026", "Data: ; Luogo: ;", "data:",
+            "Luogo e data: Roma/Milano, 15/09/2026", "Data:;15/09/2026;Totale:;1.234,56", "Data:, luogo:, firma:", "Accepted data: image/png, image/jpeg", "Nameplate data: Model/Serial, 230 V",
+            "Data:\nText/Image, 40 pairs", "Data: R&amp;D; Luogo: Roma", "Data:R&amp;D", "Data: text/csv; UTF-8", "DATA: 15 SET 2026; ORA: 10:00", "R&D | data | C:\\data\\x", "Data: 50 %, netto",
+        ] {
             assert_eq!(strip_external_beacons(label), (label.to_string(), 0), "{label}");
         }
         for (text, left) in [
             ("see data:text/html,hi now", "see [BLOCKED_UNSAFE_URI] now"),
             ("DATA:text/html;base64,PHM+ x", "[BLOCKED_UNSAFE_URI] x"),
             ("data: image/svg+xml;utf8,<svg>", "[BLOCKED_UNSAFE_URI]>"),
-            ("Data: 3/4 data:Text/HTML ,<b", "Data: 3/4 [BLOCKED_UNSAFE_URI]"),
-            ("ÅÄ data:text/html,é javascript:é", "ÅÄ [BLOCKED_UNSAFE_URI] [BLOCKED_UNSAFE_URI]"),
             ("(data:;base64,AAAA)", "([BLOCKED_UNSAFE_URI])"),
             ("data:,hello Data: 1/2/2026 data:application/x-sh,rm", "[BLOCKED_UNSAFE_URI] Data: 1/2/2026 [BLOCKED_UNSAFE_URI]"),
             ("javascript:alert(1) javascript: void", "[BLOCKED_UNSAFE_URI]) [BLOCKED_UNSAFE_URI] void"),
+            ("Data: 3/4 data:Text/HTML ,<b", "Data: 3/4 [BLOCKED_UNSAFE_URI]"),
+            ("ÅÄ data:text/html,é javascript:é", "ÅÄ [BLOCKED_UNSAFE_URI] [BLOCKED_UNSAFE_URI]"),
+            ("a\tdata:binary/octet-stream;base64,TVqQ\tb", "a\t[BLOCKED_UNSAFE_URI]\tb"),
+            ("data:data:text/html,x", "[BLOCKED_UNSAFE_URI]"),
         ] {
             assert_eq!(strip_external_beacons(text).0, left, "{text}");
         }
+        // However it is written, a browser or a renderer opens it: tabs and line breaks are dropped, entities and backslashes are resolved
+        for address in [
+            "data:te\txt/html,x", "data:text/\nhtml,x", "data:\ttext/html,x", "data:text&#47;html,x", "data:text&#x2F;html,x", "data:text&sol;html;base64,x", "data:&#116;ext/html,x", "data:te&Tab;xt/html,x",
+            "data:text\\/html,x", "data: text\\/html,x", "data: text&sol;html,x", "data: te\txt/html,x", "data:image;base64,iVBO", "data:x,alert(1)", "data:;1=2,<script", "data: text/html;charset=utf-8,x",
+            "data: image/png;base64,iVBO", "da\tta:text/html,x", "java\tscript:alert(1", "javascript&#58;alert(1", "data&colon;text/html,x", "&#106;avascript:x",
+        ] {
+            let (left, count) = strip_external_beacons(address);
+            assert!(count == 1 && left.starts_with(BLOCKED), "{address:?} left {left:?}");
+        }
+        let long = format!("data:{}", "data:".repeat(200_000));
+        assert_eq!(strip_external_beacons(&long).0, BLOCKED);
     }
 }

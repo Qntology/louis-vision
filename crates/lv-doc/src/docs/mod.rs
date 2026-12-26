@@ -12,6 +12,7 @@ pub mod sheet_pdf;
 use std::path::Path;
 
 use anyhow::{bail, Result};
+use quick_xml::events::BytesRef;
 
 pub use ir::{CellIr, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange, VisionFallbackNeed};
 pub use sanitize::{sanitize_doc_ir, CovertArtifactKind, SanitizedDocIr, UntrustedDocSpan};
@@ -46,6 +47,16 @@ pub fn parse_docs_bytes(ext: &str, bytes: &[u8]) -> Result<DocIr> {
         }
         other => bail!("unsupported docs format: {other}"),
     }
+}
+
+/// What a reference in an XML text stands for: `&amp;`, `&#13;`. The XML library hands it over apart from the text around it. Nobody took it, and
+/// "Johnson & Johnson, R&D" arrived as "Johnson  Johnson, RD".
+pub(crate) fn said_by_reference(reference: &BytesRef) -> String {
+    if let Ok(Some(c)) = reference.resolve_char_ref() {
+        return c.to_string();
+    }
+    let name = reference.decode().unwrap_or_default();
+    quick_xml::escape::resolve_xml_entity(&name).map_or_else(|| format!("&{name};"), str::to_string)
 }
 
 pub fn parse_docs_file(path: &Path) -> Result<DocIr> {

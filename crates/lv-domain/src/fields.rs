@@ -435,8 +435,18 @@ pub fn unit_multiplier(text: &str) -> f64 {
     }
 }
 
-/// Number in local notation: `1,293,900` · `$274.07` · `1.482.300,00 €` · `42.3%` · `42,3 %` → `f64`.
+/// A length of time as a sheet writes it, in hours: `36:30` and `36:30:00` → 36.5.
+pub(crate) fn hours(raw: &str) -> Option<f64> {
+    let of = |part: &str| (1..=5).contains(&part.len()).then(|| part.parse::<u32>().ok().filter(|_| !part.starts_with('+'))).flatten().map(f64::from);
+    let parts: Vec<f64> = raw.trim().trim_end_matches(['h', 'H']).trim_end().split(':').map(of).collect::<Option<_>>()?;
+    matches!(parts.len(), 2 | 3).then(|| parts.iter().rev().fold(0.0, |rest, part| rest / 60.0 + part))
+}
+
+/// Number in local notation: `1,293,900` · `$274.07` · `1.482.300,00 €` · `42.3%` · `42,3 %` → `f64`. `14:30` is no number.
 pub fn parse_number(raw: &str) -> Option<f64> {
+    if raw.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b':' && w[2].is_ascii_digit()) {
+        return None;
+    }
     let s: String = raw.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')).collect();
     if !s.chars().any(|c| c.is_ascii_digit()) {
         return None;
@@ -530,6 +540,9 @@ pub fn normalize_value(field: &str, raw: &str, multiplier: f64) -> String {
         };
     }
     if MONEY.contains(&field) || NUMBER.contains(&field) {
+        if let Some(v) = hours(raw).filter(|_| field == "work_hours_week") {
+            return format_number(v);
+        }
         if let Some(v) = parse_number(raw) {
             let v = if MONEY.contains(&field) { v * multiplier } else { v };
             return format_number(v);
@@ -626,6 +639,8 @@ mod tests {
         assert_eq!(parse_number("1.482.300,00 €"), Some(1_482_300.0));
         assert_eq!(parse_number("42,3 %"), Some(42.3));
         assert_eq!(parse_number("¥15,820,000"), Some(15_820_000.0));
+        assert_eq!((parse_number("14:30"), hours("36:30"), hours("46:00:00 h"), hours("14.30"), hours("1:2:3:4")), (None, Some(36.5), Some(46.0), None, None));
+        assert_eq!((normalize_value("work_hours_week", "46:00", 1.0), normalize_value("work_hours_week", "41.5", 1.0), normalize_value("qty", "14:30", 1.0)), ("46".into(), "41.5".into(), "14:30".into()));
         assert_eq!(parse_date("2026年9月28日"), Some("2026-09-28".into()));
         assert_eq!(parse_date("26/04/2026"), Some("2026-04-26".into()));
         assert_eq!(parse_date("20.10.2026"), Some("2026-10-20".into()));

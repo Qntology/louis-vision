@@ -8,6 +8,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
+use super::said_by_reference;
 use super::ir::{
     CellIr, CellTrackChange, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange,
     VisionFallbackNeed,
@@ -76,6 +77,8 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
     let mut in_vanish = false;
     let mut run_vert: u8 = 0; // 0 = normal, 1 = superscript, 2 = subscript
     let mut in_text_el = false;
+    let mut in_run = false;
+    let mut said = String::new();
     let mut ins_buf = String::new();
     let mut del_buf = String::new();
     let mut struck_buf = String::new();
@@ -91,6 +94,29 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
         }
         None
     };
+
+    // What a run says goes where the run stands: struck or deleted text, a cell, a paragraph
+    macro_rules! put {
+        ($text:expr) => {{
+            let text: &str = $text;
+            if in_strike {
+                struck_buf.push_str(text);
+            } else if in_del {
+                // D-06: Preserve <w:del> inside BOTH paragraphs and table cells!
+                del_buf.push_str(text);
+            } else if in_tc {
+                if in_ins {
+                    ins_buf.push_str(text);
+                }
+                tc_text.push_str(text);
+            } else if in_ins {
+                ins_buf.push_str(text);
+                p_text.push_str(text);
+            } else if in_p {
+                p_text.push_str(text);
+            }
+        }};
+    }
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -145,10 +171,14 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                         }
                     }
                     b"r" => {
+                        in_run = true;
                         in_strike = false;
                         in_vanish = false;
                         run_vert = 0;
                     }
+                    // Outside a run `tab` is a stop of the ruler
+                    b"tab" if in_run && !in_vanish => put!("\t"),
+                    b"br" | b"cr" if in_run && !in_vanish => put!("\n"),
                     b"vanish" => {
                         let off = w_val(&e).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
                         if !off {
@@ -184,43 +214,28 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                         in_del = true;
                         del_buf.clear();
                     }
-                    b"t" | b"delText" => in_text_el = true,
+                    b"t" | b"delText" => {
+                        in_text_el = true;
+                        said.clear();
+                    }
                     _ => {}
                 }
             }
-            Ok(Event::Text(e)) if in_text_el => {
-                if in_vanish {
-                    if !String::from_utf8_lossy(e.as_ref()).trim().is_empty() {
-                        hidden_run_count += 1;
-                    }
-                    continue;
-                }
-                let s = String::from_utf8_lossy(e.as_ref());
-                let formatted = match run_vert {
-                    1 if !s.trim().is_empty() => format!("^{}", s.trim()),
-                    2 if !s.trim().is_empty() => format!("_{}", s.trim()),
-                    _ => s.into_owned(),
-                };
-                if in_strike {
-                    struck_buf.push_str(&formatted);
-                } else if in_del {
-                    // D-06: Preserve <w:del> inside BOTH paragraphs and table cells!
-                    del_buf.push_str(&formatted);
-                } else if in_tc {
-                    if in_ins {
-                        ins_buf.push_str(&formatted);
-                    }
-                    tc_text.push_str(&formatted);
-                } else if in_ins {
-                    ins_buf.push_str(&formatted);
-                    p_text.push_str(&formatted);
-                } else if in_p {
-                    p_text.push_str(&formatted);
-                }
-            }
+            Ok(Event::Text(e)) if in_text_el => said.push_str(&String::from_utf8_lossy(e.as_ref())),
+            Ok(Event::GeneralRef(e)) if in_text_el => said.push_str(&said_by_reference(&e)),
             Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"t" | b"delText" => in_text_el = false,
+                b"t" | b"delText" => {
+                    in_text_el = false;
+                    let s = std::mem::take(&mut said);
+                    let mark = [None, Some('^'), Some('_')][usize::from(run_vert)].filter(|_| !s.trim().is_empty());
+                    match mark {
+                        _ if in_vanish => hidden_run_count += usize::from(!s.trim().is_empty()),
+                        Some(mark) => put!(&format!("{mark}{}", s.trim())),
+                        None => put!(&s),
+                    }
+                }
                 b"r" => {
+                    in_run = false;
                     if in_strike && !struck_buf.trim().is_empty() {
                         let st = TrackChange::Struck(struck_buf.trim().to_string());
                         if in_tc {
@@ -388,5 +403,23 @@ mod tests {
         assert!(ir.plain_text.contains("Visible Inserted Clause"));
         assert!(!ir.plain_text.contains("COVERT_VANISH_TOKEN"));
         assert!(!ir.plain_text.contains("COVERT_1PT_TOKEN"));
+    }
+
+    /// "Johnson & Johnson, R&D" arrived as "Johnson  Johnson, RD", and the name of a company stood without a space before its street.
+    #[test]
+    fn signs_line_breaks_and_tabs_of_a_word_file_are_read() {
+        let doc_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Johnson &amp; Johnson, R&amp;D &lt; 4 bar &#8364; 5</w:t></w:r></w:p>
+<w:p><w:r><w:t>Oak Ltd.</w:t><w:br/><w:t>1 Dock Rd</w:t></w:r><w:r><w:t>Invoice no.</w:t><w:tab/><w:t>CI-1</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>a&amp;b</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>x &amp; y</w:t><w:br/></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Buyer</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Smith &amp; Sons</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>"#;
+        let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
+        zw.start_file("word/document.xml", SimpleFileOptions::default()).unwrap();
+        zw.write_all(doc_xml.as_bytes()).unwrap();
+        let ir = parse_docx(&zw.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(ir.plain_text, "Johnson & Johnson, R&D < 4 bar € 5\nOak Ltd.\n1 Dock RdInvoice no.\tCI-1\n^a&b\nBuyer | Smith & Sons");
+        assert_eq!(ir.hidden_run_count, 1);
     }
 }
