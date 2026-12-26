@@ -188,7 +188,8 @@ fn data_uri_head(rest: &str) -> Option<usize> {
             c => media.push(c.to_ascii_lowercase()),
         }
         if media.len() > 200 {
-            return None; // no type is as long: it is the list of numbers below "Sensor data:"
+            // No type is as long. With a blank in it, it is the list of numbers below "Sensor data:"; without one something may be hidden in it, and it goes
+            return (!rest[..at].contains(char::is_whitespace)).then_some(at);
         }
     };
     let (kind, sub) = media.split_once('/').unwrap_or((&media, ""));
@@ -445,11 +446,11 @@ mod tests {
         // What stands below a label is not read on as one long type
         for page in [
             format!("Documento di trasporto\nData: 15/09/2026\nIMEI\n{}", "356938035643809\n".repeat(30)), format!("Sensor data:\n{}", "23.79\n".repeat(60)), format!("Device data:\n{}", "SN-4711-A\n".repeat(30)),
-            "Verbale\nData:15/09/2026\nOra:14:30\nLuogo:Milano,via Roma 5".to_string(),
+            "Verbale\nData:15/09/2026\nOra:14:30\nLuogo:Milano,via Roma 5".to_string(), format!("Raw data: {}", "この装置が測った値をそのまま並べたもので単位は摂氏です".repeat(4)),
         ] {
             assert_eq!(strip_external_beacons(&page), (page.clone(), 0));
         }
-        let long = "data:".repeat(200_000);
-        assert_eq!(strip_external_beacons(&long), (long.clone(), 0), "and it costs nothing");
+        let long = format!("data:{}", "data:".repeat(200_000));
+        assert_eq!(strip_external_beacons(&long).0, BLOCKED, "and it costs nothing");
     }
 }
