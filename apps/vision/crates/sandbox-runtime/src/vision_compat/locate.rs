@@ -368,8 +368,26 @@ impl SemanticLocator for SiglipLocator {
     }
 }
 
-/// EmbeddingGemma-2 Slot-V + `GemmaDensePatchHead` semantic locator consuming uncompressed `Rgb` directly
-/// with cached `Role::Query` anchor embeddings so `Slot T` stays unloaded during vision ticks.
+/// Where the vectors of the pieces of a picture come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pieces {
+    /// `GemmaDensePatchHead` on the vision tower, 16 x 16 pixels each, every picture squeezed to 288 x 192. The text model stays unloaded.
+    Head,
+    /// The encoder's own tokens, at most this many, 48 x 48 pixels each, in the shape of the picture. They know far more names.
+    Tokens(usize),
+}
+
+/// What the robot looks with. On an RX 6600 a picture takes 98 ms with these, 37 with the head, 225 with 140 and 657 with 280, and the robot
+/// gives the pictures of a step 160 (`TestCfg::perceive_budget_ms`).
+pub const ROBOT_TOKENS: usize = 70;
+
+/// Ordinary sentences of ours that name nothing in particular. Some pieces are close to whatever is said; the mean of these sentences is
+/// what they are close to, and it is taken away from a name before it is looked for.
+const ORDINARY: &str = include_str!("../../../../data/ordinary_sentences.json");
+/// Sentences that become vectors in one go
+const TOGETHER: usize = 32;
+
+/// EmbeddingGemma-2 semantic locator consuming uncompressed `Rgb` directly with cached `Role::Query` anchor embeddings.
 pub struct Gemma2Locator {
     pub embedder: Arc<lv_core::gemma_embed::GemmaEmbedder>,
     pub head: Arc<premium_discount_distill::heads::GemmaDensePatchHead>,
@@ -379,6 +397,9 @@ pub struct Gemma2Locator {
     pub budget: lv_spatial::perforate::ExpansionBudgetGuard,
     pub anchor_cache: HashMap<String, Vec<f32>>,
     pub background: Vec<Vec<f32>>,
+    pub pieces: Pieces,
+    /// The mean of the ordinary sentences, made when the encoder's tokens are first asked.
+    usual: Option<Vec<f32>>,
 }
 
 impl Gemma2Locator {
@@ -396,7 +417,45 @@ impl Gemma2Locator {
             budget: lv_spatial::perforate::ExpansionBudgetGuard::default(),
             anchor_cache: HashMap::new(),
             background: Vec::new(),
+            pieces: Pieces::Tokens(ROBOT_TOKENS),
+            usual: None,
         }
+    }
+
+    /// What is close to every sentence.
+    fn usual(&mut self) -> Result<&[f32]> {
+        if self.usual.is_none() {
+            let ordinary: Vec<String> = serde_json::from_str(ORDINARY)?;
+            let mut mean = vec![0.0f32; self.embedder.output_dim()];
+            for some in ordinary.chunks(TOGETHER) {
+                for vector in self.queries(some)? {
+                    mean.iter_mut().zip(vector).for_each(|(m, x)| *m += x / ordinary.len() as f32);
+                }
+            }
+            self.usual = Some(mean);
+        }
+        Ok(self.usual.as_deref().unwrap_or_default())
+    }
+
+    fn queries(&self, says: &[String]) -> Result<Vec<Vec<f32>>> {
+        use lv_core::gemma_embed::{with_prompt, EmbedMode, GemmaPart, Role};
+        let says: Vec<String> = says.iter().map(|say| with_prompt(Role::Query, say)).collect();
+        let parts: Vec<[GemmaPart<'_>; 1]> = says.iter().map(|say| [GemmaPart::Text(say)]).collect();
+        self.embedder.embed_batch_parts(&parts.iter().map(|part| part.as_slice()).collect::<Vec<_>>(), EmbedMode::CanonicalFull, None)
+    }
+
+    /// [`Pieces::Tokens`]: the names are compared with each other as before; what is close to every sentence is taken away first, so that a
+    /// name that is asked alone is found too.
+    fn locate_by_tokens(&mut self, rgb: &Rgb, labels: &[LabelPrompt], most: usize) -> Result<Vec<SemanticPoint>> {
+        let usual = self.usual()?.to_vec();
+        self.warm_labels(labels)?;
+        let picture = lv_core::gemma_vision::RgbImage::new(rgb.width as usize, rgb.height as usize, rgb.data.clone())?;
+        let ((rows, columns), vectors) = self.embedder.embed_image_tokens(&picture, most)?;
+        let own = |id: &str| self.anchor_cache[id].iter().zip(&usual).map(|(x, u)| x - u).collect::<Vec<f32>>();
+        let texts = LabelTexts { labels: labels.iter().map(|label| (label.id.clone(), own(&label.id), None)).collect(), background: self.background.clone() };
+        let sizes: Vec<usize> = labels.iter().map(|label| label.prompts.len().max(1)).collect();
+        let heats = lv_spatial::locate::label_heats_bank_neutral(&vectors, columns as u32, rows as u32, &texts, &sizes, &vec![0.0; labels.len()], 0.5);
+        Ok(points_with_presence(rgb.width, rgb.height, heats))
     }
 
     pub fn warm_labels(&mut self, labels: &[LabelPrompt]) -> Result<()> {
@@ -427,7 +486,9 @@ impl Gemma2Locator {
             for (id, v) in missing_ids.into_iter().zip(vecs) {
                 self.anchor_cache.insert(id, v);
             }
-            self.embedder.unload_text_slot();
+            if self.pieces == Pieces::Head {
+                self.embedder.unload_text_slot();
+            }
         }
         Ok(())
     }
@@ -435,7 +496,11 @@ impl Gemma2Locator {
 
 impl SemanticLocator for Gemma2Locator {
     fn mode(&self) -> &str {
-        "gemma2-dense-bank-neutral"
+        // Scores of the two are not alike: whatever is kept of them is kept apart by this name.
+        match self.pieces {
+            Pieces::Head => "gemma2-dense-bank-neutral",
+            Pieces::Tokens(_) => "gemma2-tokens-bank-neutral",
+        }
     }
 
     fn device(&self) -> String {
@@ -443,6 +508,9 @@ impl SemanticLocator for Gemma2Locator {
     }
 
     fn locate(&mut self, rgb: &Rgb, labels: &[LabelPrompt]) -> Result<Vec<SemanticPoint>> {
+        if let Pieces::Tokens(most) = self.pieces {
+            return self.locate_by_tokens(rgb, labels, most);
+        }
         self.warm_labels(labels)?;
         let gemma_rgb = lv_core::gemma_vision::RgbImage::new(
             rgb.width as usize,
@@ -572,6 +640,44 @@ mod tests {
         assert!(p.px > 220.0 && p.px < 240.0, "{}", p.px);
         assert!((p.py - 60.0).abs() < 1e-3);
         assert!((p.score - 0.9).abs() < 1e-5);
+    }
+
+    fn eyes(pieces: Pieces) -> Gemma2Locator {
+        use premium_discount_distill::heads::{DensePatchHeadConfig, GemmaDensePatchHead};
+        let head = GemmaDensePatchHead::synthetic_for_tests(DensePatchHeadConfig::default(), 55, &candle_core::Device::Cpu).unwrap();
+        let mut eyes = Gemma2Locator::new(Arc::new(lv_core::gemma_embed::GemmaEmbedder::deterministic_for_tests(20260501)), Arc::new(head), "cpu");
+        eyes.pieces = pieces;
+        eyes
+    }
+
+    fn picture(width: u32, height: u32) -> Rgb {
+        Rgb::new(width, height, (0..width * height).flat_map(|i| [(i % width) as u8, (i / width) as u8, (i * 7 % 251) as u8]).collect())
+    }
+
+    fn name(id: &str) -> LabelPrompt {
+        LabelPrompt { id: id.into(), prompts: vec![id.into()], negatives: Vec::new() }
+    }
+
+    #[test]
+    fn a_tall_picture_keeps_its_shape_with_the_encoders_own_pieces() {
+        let tall = eyes(Pieces::Tokens(60)).locate(&picture(120, 480), &[name("close")]).unwrap();
+        assert!(tall[0].heat.rows > tall[0].heat.cols, "{} x {}", tall[0].heat.cols, tall[0].heat.rows);
+    }
+
+    #[test]
+    fn what_is_close_to_every_sentence_is_taken_away_from_a_name() {
+        let mut eyes = eyes(Pieces::Tokens(60));
+        let usual = eyes.usual().unwrap().to_vec();
+        let length = usual.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!(length > 0.0 && length < 1.0, "the mean of different sentences is shorter than each of them: {length}");
+        let ordinary: Vec<String> = serde_json::from_str(ORDINARY).unwrap();
+        assert!(ordinary.len() > 100 && ordinary.iter().collect::<std::collections::HashSet<_>>().len() == ordinary.len());
+    }
+
+    #[test]
+    fn scores_of_the_two_eyes_are_kept_apart() {
+        assert_ne!(eyes(Pieces::Head).mode(), eyes(Pieces::Tokens(ROBOT_TOKENS)).mode());
+        assert_eq!(eyes(Pieces::Tokens(ROBOT_TOKENS)).locate(&picture(96, 64), &[name("tree"), name("log")]).unwrap().len(), 2);
     }
 
     fn unit(v: &[f32]) -> Vec<f32> {

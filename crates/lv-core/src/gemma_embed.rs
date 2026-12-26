@@ -1737,6 +1737,44 @@ impl GemmaEmbedder {
         }
     }
 
+    /// Loads or returns `Slot T` without evicting `Slot V`.
+    fn text_model_arc(&self) -> Result<Option<Arc<GemmaTextModel>>> {
+        let EmbedderBackend::Model { slot_t, weights, device, text_cfg, slot0_tokens, quant_recipe, kernel, encoder, stats, .. } = &self.backend else { return Ok(None) };
+        let mut guard = slot_t.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(model) = guard.as_ref() {
+            return Ok(Some(Arc::clone(model)));
+        }
+        let (loaded, _) = load_text_slot_model(weights, device, *text_cfg, Arc::clone(slot0_tokens), quant_recipe, *kernel, *encoder)?;
+        let model = Arc::new(loaded);
+        stats.lock().unwrap_or_else(|p| p.into_inner()).text_loads += 1;
+        *guard = Some(Arc::clone(&model));
+        Ok(Some(model))
+    }
+
+    /// One unit vector for every token of a picture, row by row, in the space of the text vectors: the picture goes through the vision tower and,
+    /// framed as in an ordinary embedding, through the text model, and every token of the last layer is projected on its own. No head is needed.
+    /// A token covers 48 x 48 pixels of the picture as it was resized to at most `max_tokens` of them; the shape of the picture is kept.
+    /// Both models stay loaded, whatever the switching policy says: whoever asks picture after picture would load the text model every time.
+    pub fn embed_image_tokens(&self, image: &RgbImage, max_tokens: usize) -> Result<((usize, usize), Vec<Vec<f32>>)> {
+        let (Some(eyes), Some(text)) = (self.vision_tower_arc()?, self.text_model_arc()?) else {
+            let grid = self.embed_dense_grid(image, max_tokens, None, None)?;
+            return Ok((grid.grid, grid.patch_embeds.chunks_exact(OUTPUT_DIM).map(<[f32]>::to_vec).collect()));
+        };
+        let (height, width) = crate::gemma_vision::target_size(image.height, image.width, max_tokens)?;
+        let side = crate::gemma_vision::SIDE_MULTIPLE;
+        let (rows, columns) = (height / side, width / side);
+        let soft = eyes.encode_image(image, max_tokens)?;
+        if soft.dim(0)? != rows * columns {
+            bail!("{} tokens for {rows} x {columns}", soft.dim(0)?);
+        }
+        let (open, close) = (text.token_embeddings(&[BOS_ID, BOI_ID])?, text.token_embeddings(&[EOI_ID, EOS_ID])?);
+        let input = Tensor::cat(&[&open, &soft.to_dtype(open.dtype())?, &close], 0)?.unsqueeze(0)?;
+        let last = text.forward_embeds(&input)?.narrow(1, 2, rows * columns)?.squeeze(0)?.to_dtype(DType::F32)?;
+        let mut vectors = last.matmul(&text.embedding_projection_weight().to_dtype(DType::F32)?.t()?)?.to_vec2::<f32>()?;
+        vectors.iter_mut().for_each(|vector| normalize_l2(vector));
+        Ok(((rows, columns), vectors))
+    }
+
     /// Vision Fast-Path directly on `Slot V` without thrashing or reloading `Slot T`.
     pub fn encode_vision_dense_fast(
         &self,
@@ -1969,15 +2007,11 @@ impl GemmaEmbedder {
             }
             EmbedderBackend::Model {
                 tokenizer,
-                text_cfg,
-                slot0_tokens,
                 slot_a,
                 slot_v,
                 slot_t,
                 weights,
                 device,
-                quant_recipe,
-                encoder,
                 vision_plan,
                 audio_plan,
                 kernel,
@@ -2114,26 +2148,7 @@ impl GemmaEmbedder {
                 if strict {
                     evict_other(true, true, false);
                 }
-                let text_model = {
-                    let mut guard = slot_t.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(m) = guard.as_ref() {
-                        Arc::clone(m)
-                    } else {
-                        let (loaded, _) = load_text_slot_model(
-                            weights,
-                            device,
-                            *text_cfg,
-                            Arc::clone(slot0_tokens),
-                            quant_recipe,
-                            *kernel,
-                            *encoder,
-                        )?;
-                        let arc = Arc::new(loaded);
-                        stats.lock().unwrap_or_else(|p| p.into_inner()).text_loads += 1;
-                        *guard = Some(Arc::clone(&arc));
-                        arc
-                    }
-                };
+                let text_model = self.text_model_arc()?.ok_or_else(|| anyhow!("no text model"))?;
 
                 let mut item_tensors = Vec::with_capacity(batch.len());
                 for (bi, (parts, modes)) in batch.iter().zip(batch_modes).enumerate() {

@@ -3,8 +3,8 @@
 //!   locate_screens MODEL_DIR HEAD_DIR ASKED.jsonl BESIDE.jsonl FOUND.jsonl [PIECES…]
 //!
 //! A line of ASKED holds `id`, `picture` (a file) and `say`. It holds no truth: whoever counts keeps that. For every line and every number of
-//! pieces FOUND gets the point as shares of the picture and how well every piece fits, row by row. PIECES is `app` (the grid the app looks with)
-//! or the most pieces a picture may be cut into. Every sentence is asked alone, so no other question of the same picture helps it.
+//! pieces FOUND gets the point as shares of the picture and how well every piece fits, row by row. PIECES is `app` (the dense patch head on
+//! its grid of 288 x 192), a number (the head with at most so many pieces) or `tokens280` (the encoder's own, at most so many). Every sentence is asked alone, so no other question of the same picture helps it.
 //! With `+beside` behind it (`app+beside`) the sentences of BESIDE, ordinary ones that belong to no picture, are asked with it: the locator
 //! compares names with each other, as it does for the robot, and a piece that is close to every sentence no longer wins.
 
@@ -16,7 +16,7 @@ use std::time::Instant;
 use anyhow::{anyhow, Context, Result};
 use lv_core::gemma_embed::{GemmaEmbedder, GemmaLoadOptions, SwitchingPolicy};
 use premium_discount_distill::heads::{DensePatchHeadConfig, GemmaDensePatchHead};
-use sandbox_runtime::vision_compat::{Gemma2Locator, LabelPrompt, Rgb, SemanticLocator};
+use sandbox_runtime::vision_compat::{Gemma2Locator, LabelPrompt, Pieces, Rgb, SemanticLocator};
 use serde_json::{json, Value};
 
 /// Sentences that become vectors in one go
@@ -51,7 +51,8 @@ fn main() -> Result<()> {
     let settings: Vec<String> = if pieces.is_empty() { vec!["app".into()] } else { pieces.to_vec() };
     for setting in &settings {
         let (grid, company) = setting.strip_suffix("+beside").map_or((setting.as_str(), &[][..]), |grid| (grid, &beside[..]));
-        eyes.max_patches = if grid == "app" { own } else { grid.parse()? };
+        eyes.pieces = grid.strip_prefix("tokens").map_or(Ok(Pieces::Head), |most| most.parse().map(Pieces::Tokens))?;
+        eyes.max_patches = if grid == "app" || eyes.pieces != Pieces::Head { own } else { grid.parse()? };
         let (started, mut seen, mut last) = (Instant::now(), 0usize, None::<(String, Rgb)>);
         for ask in &asked {
             let (picture, say) = (word(ask, "picture")?, word(ask, "say")?);
