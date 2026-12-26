@@ -9,7 +9,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
-use super::{said_by_reference, soft_lines};
+use super::{cell_lines, said_by_reference, soft_lines, SOFT};
 use super::ir::{
     CellIr, CellTrackChange, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange,
     VisionFallbackNeed,
@@ -315,7 +315,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                         said.clear();
                     }
                     b"tab" if in_t => said.push('\t'),
-                    b"lineBreak" if in_t => said.push(if in_tc { ' ' } else { '\n' }),
+                    b"lineBreak" if in_t => said.push_str(if in_tc { SOFT } else { "\n" }),
                     b"nbSpace" | b"fwSpace" if in_t => said.push(' '),
                     b"hyphen" if in_t => said.push('-'),
                     _ => {}
@@ -387,16 +387,18 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                 }
                 b"tbl" => {
                     in_table = false;
+                    cells.iter_mut().for_each(|cell| cell.text = cell_lines(&cell.text, tbl_cols));
                     // Flatten 1x1 decorative framing box into regular paragraphs.
                     if tbl_rows == 1 && tbl_cols == 1 && cells.len() == 1 {
                         let flat_changes: Vec<TrackChange> =
                             std::mem::take(&mut cell_struck).into_iter().map(|c| c.change).collect();
-                        let lines: Vec<String> = cells[0]
-                            .text
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                            .map(|l| l.trim().to_string())
-                            .collect();
+                        let mut lines: Vec<String> = Vec::new();
+                        for line in cells[0].text.lines().filter(|line| !line.trim().is_empty()) {
+                            match lines.last_mut().filter(|_| line.starts_with('\t')) {
+                                Some(paragraph) => *paragraph = format!("{paragraph}\n\t{}", line.trim()),
+                                None => lines.push(line.trim().to_string()),
+                            }
+                        }
                         if lines.is_empty() && !flat_changes.is_empty() {
                             blocks.push(DocBlock::Paragraph {
                                 text: String::new(),

@@ -253,25 +253,36 @@ pub fn norm_label(s: &str) -> String {
         .collect()
 }
 
-/// `(kind, pack code)` from the title lines (the first non-empty lines, XML tags stripped); the longest term wins.
+/// `(kind, pack code)` from the title lines (the first three paragraphs, XML tags stripped); the longest term wins.
 pub fn document_kind(text: &str) -> Option<(&'static str, &'static str)> {
-    let head: String = text
-        .lines()
-        .map(strip_tags)
-        .filter(|l| !l.trim().is_empty())
-        .take(3)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+    // A line that begins with a tab goes on in the paragraph before it: "Tel: …" and "E-mail: …" of a letterhead
+    let mut heads: Vec<String> = Vec::new();
+    for line in text.lines().filter(|line| !strip_tags(line).trim().is_empty()).take(12) {
+        if let (true, Some(head)) = (line.starts_with('\t'), heads.last_mut()) {
+            *head = format!("{head} {}", strip_tags(line));
+        } else if heads.len() == 3 {
+            break;
+        } else {
+            heads.push(strip_tags(line));
+        }
+    }
+    let head = heads.join(" ").to_lowercase();
+    // "医療保険金 / 請求書" over two lines is one title: scripts without spaces are compared without them
+    let solid: String = head.chars().filter(|c| !c.is_whitespace()).collect();
+    let names = |term: &str| head.contains(term) || !is_latin(term) && solid.contains(&term.replace(' ', ""));
     let mut best: Option<(&str, &str, usize)> = None;
     for (kind, pack, terms) in KINDS {
         for t in *terms {
-            if head.contains(t) && best.is_none_or(|b| t.chars().count() > b.2) {
+            if names(t) && best.is_none_or(|b| t.chars().count() > b.2) {
                 best = Some((kind, pack, t.chars().count()));
             }
         }
     }
     best.map(|(k, p, _)| (k, p))
+}
+
+fn is_latin(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphabetic()).all(|c| c < '\u{2E80}')
 }
 
 fn strip_tags(line: &str) -> String {
@@ -340,7 +351,8 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         lines.remove(0);
     }
     let labels = all_labels(kind);
-    let mut out = Vec::new();
+    // A label with nothing but a gap behind it is the weakest reading and speaks last: "Contract price<tab>3" stands in the contents of a contract
+    let (mut out, mut weak) = (Vec::new(), Vec::new());
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -359,7 +371,7 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         if cells.len() > 2 {
             let known = cells.iter().filter(|c| field_for(kind, c).is_some()).count();
             if known * 2 >= cells.len() || heads_a_table(&cells, lines.get(i + 1)) {
-                let mut j = i + 1;
+                let (mut j, mut reached) = (i + 1, 0);
                 while j < lines.len() {
                     let vals: Vec<&str> = lines[j].split('|').map(str::trim).collect();
                     // Spreadsheets drop trailing empty cells, so a value row may be shorter than its header row:
@@ -367,7 +379,10 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
                     if vals.len() < 2 || vals.len() > cells.len() || vals.len() * 2 < cells.len() {
                         break;
                     }
-                    out.extend(cells.iter().zip(vals.iter()).map(|(a, b)| (a.to_string(), b.to_string())));
+                    // One row is one record. A later one speaks only for the columns that those above it did not reach: a blank in the first line of a
+                    // list is not the order of the second
+                    out.extend(cells.iter().zip(vals.iter()).skip(reached).map(|(a, b)| (a.to_string(), b.to_string())));
+                    reached = reached.max(vals.len());
                     j += 1;
                 }
                 i = j;
@@ -395,12 +410,13 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
             if let (Some(head), Some(tail)) = (line.get(..l.len()), line.get(l.len()..)) {
                 let value = tail.trim_start_matches(|c: char| c.is_whitespace() || ":：.".contains(c)).trim();
                 if !value.is_empty() {
-                    out.push((head.to_string(), value.to_string()));
+                    weak.push((head.to_string(), value.to_string()));
                 }
             }
         }
         i += 1;
     }
+    out.extend(weak);
     out
 }
 
@@ -575,9 +591,12 @@ pub fn read_fields(text: &str) -> Option<(&'static str, BTreeMap<String, String>
     let mult = unit_multiplier(text);
     let mut out = BTreeMap::new();
     for (label, value) in labeled_pairs(kind, text) {
-        // The empty cell of the first row says nothing, and would keep the value of a later one out
-        if let Some(field) = field_for(kind, &label).filter(|_| !value.is_empty()) {
-            out.entry(field.to_string()).or_insert_with(|| normalize_value(field, &value, mult));
+        // A blank gives way to a later value, and stays if none comes: nobody has signed a permit whose cell is empty
+        if let Some(field) = field_for(kind, &label) {
+            let said: &mut String = out.entry(field.to_string()).or_default();
+            if said.is_empty() && !value.is_empty() {
+                *said = normalize_value(field, &value, mult);
+            }
         }
     }
     Some((kind, out))
@@ -604,6 +623,27 @@ mod tests {
         assert_eq!((f["invoice_no"].as_str(), f["amount"].as_str()), ("RE-2026-17", "12000"));
         let (_, f) = read_fields("COMMERCIAL INVOICE\nInvoice No.\t:\tCI-26-001\nPO No\t:\tPO-7").unwrap();
         assert_eq!((f["invoice_no"].as_str(), f["po_no"].as_str()), ("CI-26-001", "PO-7"));
+    }
+
+    /// An unsigned permit was stored as signed: its blank cell counted as nothing, and the next free word that could be a signature was "Pass" of the gas test.
+    /// The first line of a list took the order of the second.
+    #[test]
+    fn a_blank_stays_blank_and_a_row_is_one_record() {
+        let (_, f) = read_fields("Permit to Work\nPermit no | PTW-26-118\nGas test | Pass\nAuthorising signature | ").unwrap();
+        assert_eq!((f["permit_no"].as_str(), f["permit_signed"].as_str()), ("PTW-26-118", ""));
+        let (_, f) = read_fields("Supplier Invoice\nInvoice No. | PO No. | Supplier | Date | Total\nINV-1 |  | Rossi Srl | 2026-09-05 | 500.00\nINV-2 | PO-7 | Oak Ltd. | 2026-09-06 | 80.00").unwrap();
+        assert_eq!((f["invoice_no"].as_str(), f["po_no"].as_str(), f["amount"].as_str()), ("INV-1", "", "500"));
+    }
+
+    /// The contents of a contract gave its page numbers for the sum and the period, and two lines of a letterhead pushed the title out of sight
+    #[test]
+    fn the_contents_and_the_letterhead_are_not_the_paper() {
+        let (_, f) = read_fields("Construction Contract\nContents\nContract price\t3\nConstruction period\t4\nContract no.: CT-7\nContract price: $5,700,000\nConstruction period: 2026-02-02 ~ 2026-11-29").unwrap();
+        assert_eq!((f["contract_sum"].as_str(), f["period"].as_str()), ("5700000", "2026-02-02~2026-11-29"));
+        let (kind, f) = read_fields("Kestrel Steel Supply Ltd.\nTel: +44 114 496 0100\n\tE-mail: sales@kestrel.example\nSUPPLIER INVOICE\nInvoice No. | INV-NG-1").unwrap();
+        assert_eq!((kind, f["invoice_no"].as_str()), ("invoice", "INV-NG-1"));
+        assert_eq!(document_kind("医療保険金 請求書\n請求番号 | MC-7").unwrap().0, "medical_claim");
+        assert_eq!(document_kind("공사도급 계약서\n계약번호 | CT-7").unwrap().0, "contract");
     }
 
     #[test]

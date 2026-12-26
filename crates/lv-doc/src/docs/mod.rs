@@ -59,16 +59,60 @@ pub(crate) fn said_by_reference(reference: &BytesRef) -> String {
     quick_xml::escape::resolve_xml_entity(&name).map_or_else(|| format!("&{name};"), str::to_string)
 }
 
-/// The soft line breaks of a paragraph. Lines that each say "label: value" stay lines. A letterhead, an address and a label above its value are one
-/// text: whoever reads the fields goes by lines, and looks for the title among the first.
+/// The soft line breaks of a paragraph. A line that says "label: value" stays a line, and so does what stands behind an empty one. It begins with a tab, as it is
+/// still the same paragraph, and whoever looks for the title of a paper counts those. Any other break is a blank: in an address, in a letterhead, between a
+/// label and its value, and before the rest of a value.
 pub(crate) fn soft_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect();
-    let says_both = |line: &&&str| line.split_once([':', '：']).is_some_and(|(label, value)| !label.trim().is_empty() && !value.trim().is_empty());
-    lines.join(if lines.iter().filter(says_both).count() * 2 > lines.len() { "\n" } else { " " })
+    let says_both = |line: &str| line.split_once([':', '：', '\t']).is_some_and(|(label, value)| !label.trim().is_empty() && !value.trim().is_empty());
+    let (mut out, mut gap) = (String::new(), false);
+    for line in text.split('\n').map(str::trim) {
+        if line.is_empty() {
+            gap = true;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if gap || says_both(line) { "\n\t" } else { " " });
+        }
+        out.push_str(line);
+        gap = false;
+    }
+    out
+}
+
+/// How a soft line break is kept inside a cell until the table is known
+pub(crate) const SOFT: &str = "\u{b}";
+
+/// The text of a cell. Its paragraphs are lines. A soft break inside one is a line only in a frame and in a form of two columns: a row of goods is one line of
+/// the text, whatever its cells hold.
+pub(crate) fn cell_lines(text: &str, cols: usize) -> String {
+    let said = |paragraph: &str| if cols > 2 { paragraph.replace(SOFT, " ") } else { soft_lines(&paragraph.replace(SOFT, "\n")) };
+    text.trim().split('\n').map(said).collect::<Vec<_>>().join("\n")
 }
 
 pub fn parse_docs_file(path: &Path) -> Result<DocIr> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let bytes = std::fs::read(path)?;
     parse_docs_bytes(ext, &bytes)
+}
+
+#[cfg(test)]
+mod soft_break_tests {
+    use super::{cell_lines, soft_lines, SOFT};
+
+    #[test]
+    fn a_soft_break_is_a_line_only_before_a_label() {
+        for (text, lines) in [
+            ("GreenTech GmbH\nHauptstr. 5\n10115 Berlin", "GreenTech GmbH Hauptstr. 5 10115 Berlin"),
+            ("Invoice No.:\nCI-26-001", "Invoice No.: CI-26-001"),
+            ("Shipper\tOak Ltd.\n1 Dock Rd", "Shipper\tOak Ltd. 1 Dock Rd"),
+            ("Invoice No.: CI-1\nDate: 26 April 2026", "Invoice No.: CI-1\n\tDate: 26 April 2026"),
+            ("Bill to:\nOak Ltd.\nHull HU1 2AB\n\nInvoice No.: CI-1\nTotal: 500\n\nThank you", "Bill to: Oak Ltd. Hull HU1 2AB\n\tInvoice No.: CI-1\n\tTotal: 500\n\tThank you"),
+        ] {
+            assert_eq!(soft_lines(text), lines);
+        }
+        // A frame and a form of two columns hold such lines too; a row of goods is one line
+        let cell = ["Colour: white", "Size: L"].join(SOFT);
+        assert_eq!((cell_lines(&cell, 1), cell_lines(&cell, 4)), ("Colour: white\n\tSize: L".to_string(), "Colour: white Size: L".to_string()));
+        assert_eq!(cell_lines(&format!("Mug{SOFT}Art. 4711\nSecond paragraph"), 4), "Mug Art. 4711\nSecond paragraph");
+    }
 }

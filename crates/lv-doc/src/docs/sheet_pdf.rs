@@ -260,10 +260,14 @@ fn cell_sign(bytes: &[u8]) -> u8 {
             width[sign] += 1;
         }
     }
-    let alike = |sign: usize| widths[sign].iter().filter(|&&n| n > 0).map(|n| widths[sign].iter().filter(|&m| m == n).count()).max().unwrap_or(0);
+    // How many lines a sign gives the same number of cells, and that number
+    let alike = |sign: usize| widths[sign].iter().filter(|&&n| n > 0).map(|n| (widths[sign].iter().filter(|&m| m == n).count(), *n)).max().unwrap_or((0, 0));
     // On most lines, and more often than a comma that stands in no number
     let best = (1..SIGNS.len()).filter(|&sign| found[sign].0 * 2 >= lines && found[sign].1 > found[0].1).max_by_key(|&sign| found[sign].1);
-    SIGNS[best.filter(|&sign| found[0].1 == 0 || alike(0) <= alike(sign)).unwrap_or(0)]
+    // One of the lines that the comma makes alike has to be without the other sign, as the names above such a list are. A bank statement has none: its lines
+    // differ in length, and every amount has a comma
+    let names_have_commas_only = |sign: usize| widths[0].iter().zip(&widths[sign]).any(|(&commas, &others)| commas == alike(0).1 && others == 0);
+    SIGNS[best.filter(|&sign| found[0].1 == 0 || alike(0).0 <= alike(sign).0 || !names_have_commas_only(sign)).unwrap_or(0)]
 }
 
 pub fn parse_csv(bytes: &[u8]) -> Result<DocIr> {
@@ -491,6 +495,9 @@ mod tests {
             "SKU,Price,Stock,Weight,Sizes\n1001,19.90,12,250,S;M;L;XL\n1002,24.90,7,310,S;M;L;XL\n1003,9.90,40,120,S;M;L;XL\n"] {
             assert_eq!(cell_sign(with_commas.as_bytes()), b',', "{with_commas}");
         }
+        // The head of a bank statement has lines of other lengths, and a name with a comma; every amount has one
+        let statement = "Konto;Girokonto\nInhaber;Rossi, Anna\nSaldo;1.234,56 EUR\n\nDatum;Empfänger;Betrag\n14.09.2026;REWE;-45,90\n13.09.2026;Stadtwerke;-80,00\n12.09.2026;Oak Ltd.;250,00\n";
+        assert_eq!(cell_sign(statement.as_bytes()), b';');
     }
 
     /// "P&L" is `P&amp;L` in the file. Under that name nobody found the hidden sheet, and its prices were read out.

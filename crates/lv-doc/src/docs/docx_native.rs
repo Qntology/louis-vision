@@ -8,7 +8,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
-use super::{said_by_reference, soft_lines};
+use super::{cell_lines, said_by_reference, soft_lines, SOFT};
 use super::ir::{
     CellIr, CellTrackChange, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange,
     VisionFallbackNeed,
@@ -178,8 +178,7 @@ fn parse_docx_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                     }
                     // Outside a run `tab` is a stop of the ruler
                     b"tab" if in_run && !in_vanish => put!("\t"),
-                    // A row of a table is one line of the text
-                    b"br" | b"cr" if in_run && !in_vanish => put!(if in_tc { " " } else { "\n" }),
+                    b"br" | b"cr" if in_run && !in_vanish => put!(if in_tc { SOFT } else { "\n" }),
                     b"vanish" => {
                         let off = w_val(&e).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
                         if !off {
@@ -345,6 +344,7 @@ fn normalize_docx_table(col_widths: &[u32], raw_rows: &[Vec<(usize, Option<&'sta
             .unwrap_or(0),
     );
     let mut cells: Vec<CellIr> = Vec::new();
+    let raw_rows: Vec<Vec<_>> = raw_rows.iter().map(|row| row.iter().map(|(span, merge, text)| (*span, *merge, cell_lines(text, cols))).collect()).collect();
     for (r, raw) in raw_rows.iter().enumerate() {
         let mut c = 0usize;
         for (cspan, vmerge, text) in raw {
@@ -421,7 +421,7 @@ mod tests {
         zw.start_file("word/document.xml", SimpleFileOptions::default()).unwrap();
         zw.write_all(doc_xml.as_bytes()).unwrap();
         let ir = parse_docx(&zw.finish().unwrap().into_inner()).unwrap();
-        assert_eq!(ir.plain_text, "Johnson & Johnson, R&D < 4 bar € 5\nOak Ltd. 1 Dock RdInvoice no.\tCI-1\n^a&b\nName: Oak Ltd.\nCity: Hull\nInvoice No.: CI-1\nBuyer | Smith & Sons Hull");
+        assert_eq!(ir.plain_text, "Johnson & Johnson, R&D < 4 bar € 5\nOak Ltd.\n\t1 Dock RdInvoice no.\tCI-1\n^a&b\nName: Oak Ltd.\n\tCity: Hull\nInvoice No.: CI-1\nBuyer | Smith & Sons Hull");
         assert_eq!(ir.hidden_run_count, 1);
     }
 }

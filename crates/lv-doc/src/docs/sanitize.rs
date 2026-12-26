@@ -176,6 +176,13 @@ fn data_uri_head(rest: &str) -> Option<usize> {
         let date = text.find(|c: char| !(c.is_ascii_digit() || "./-:".contains(c))).unwrap_or(text.len());
         date > 0 && ends(&text[date..])
     };
+    // Whatever stands where its type should: what is given as base64 is an address ("data:1;base64,…")
+    const HOLDS: &str = ";base64,";
+    let line = rest.split('\n').next().unwrap_or_default();
+    let near = line.char_indices().map(|(at, _)| at).take_while(|at| *at <= 200).last().unwrap_or(0);
+    if let Some(at) = line[..near].to_ascii_lowercase().find(HOLDS) {
+        return Some(at + HOLDS.len());
+    }
     if begins_with_a_date(rest.trim_start()) {
         return None; // the lines below it would be read on as one type: "Data:15/09/2026", "Ora:14:30", "Luogo:Milano,via Roma 5"
     }
@@ -439,6 +446,7 @@ mod tests {
             "data:te\txt/html,x", "data:text/\nhtml,x", "data:\ttext/html,x", "data:text&#47;html,x", "data:text&#x2F;html,x", "data:text&sol;html;base64,x", "data:&#116;ext/html,x", "data:te&Tab;xt/html,x",
             "data:text\\/html,x", "data: text\\/html,x", "data: text&sol;html,x", "data: te\txt/html,x", "data:image;base64,iVBO", "data:x,alert(1)", "data:;1=2,<script", "data: text/html;charset=utf-8,x",
             "data: image/png;base64,iVBO", "data: ;base64,PHNjcmlwdD4", "data: application/x-sh,rm", "da\tta:text/html,x", "java\tscript:alert(1", "javascript&#58;alert(1", "data&colon;text/html,x", "&#106;avascript:x",
+            "data:1;base64,iVBORw0KGgo", "data: 1;base64,iVBORw0KGgo", "data:(x);base64,iVBO", "data:a b;base64,iVBO",
         ] {
             let (left, count) = strip_external_beacons(address);
             assert!(count == 1 && left.starts_with(BLOCKED), "{address:?} left {left:?}");
