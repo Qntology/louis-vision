@@ -253,25 +253,39 @@ pub fn norm_label(s: &str) -> String {
         .collect()
 }
 
-/// `(kind, pack code)` from the title lines (the first non-empty lines, XML tags stripped); the longest term wins.
+/// `(kind, pack code)` from the title: the first three lines, XML tags stripped, or the first three paragraphs if those lines name no kind. A line that begins
+/// with a tab goes on in the paragraph before it, and "Tel: …" and "E-mail: …" of a letterhead push the title out of sight. The lines come first: "Purchase
+/// order: PO-7" in the paragraph below the title "INVOICE" is no title, and an XML file indented with tabs has no paragraphs.
 pub fn document_kind(text: &str) -> Option<(&'static str, &'static str)> {
-    let head: String = text
-        .lines()
-        .map(strip_tags)
-        .filter(|l| !l.trim().is_empty())
-        .take(3)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+    let lines: Vec<(bool, String)> = text.lines().map(|line| (line.starts_with('\t'), strip_tags(line))).filter(|(_, line)| !line.trim().is_empty()).take(12).collect();
+    let first: Vec<&str> = lines.iter().take(3).map(|(_, line)| line.as_str()).collect();
+    kind_of_title(&first).or_else(|| {
+        let mut starts = lines.iter().enumerate().filter(|(at, (goes_on, _))| *at == 0 || !goes_on).map(|(at, _)| at);
+        let end = starts.nth(3).unwrap_or(lines.len());
+        let head: Vec<&str> = lines[..end].iter().map(|(_, line)| line.as_str()).collect();
+        (end > 3 && !text.trim_start().starts_with('<')).then(|| kind_of_title(&head)).flatten()
+    })
+}
+
+/// The kind that these lines name; the longest term wins.
+fn kind_of_title(lines: &[&str]) -> Option<(&'static str, &'static str)> {
+    let head = lines.join(" ").to_lowercase();
+    // "医療保険金 / 請求書" over two lines is one title. A line has to end with it: "비용 계산 / 서울 본사" holds the letters of an invoice too
+    let cells: Vec<String> = lines.iter().flat_map(|line| line.split('|')).map(norm_label).collect();
+    let names = |term: &str| head.contains(term) || !is_latin(term) && cells.iter().any(|cell| cell.ends_with(&norm_label(term)));
     let mut best: Option<(&str, &str, usize)> = None;
     for (kind, pack, terms) in KINDS {
         for t in *terms {
-            if head.contains(t) && best.is_none_or(|b| t.chars().count() > b.2) {
+            if names(t) && best.is_none_or(|b| t.chars().count() > b.2) {
                 best = Some((kind, pack, t.chars().count()));
             }
         }
     }
     best.map(|(k, p, _)| (k, p))
+}
+
+fn is_latin(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphabetic()).all(|c| c < '\u{2E80}')
 }
 
 fn strip_tags(line: &str) -> String {
@@ -340,10 +354,17 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         lines.remove(0);
     }
     let labels = all_labels(kind);
+    // "Contract price<tab>3" over "Construction period<tab>4" are the contents of a contract, and their numbers are pages
+    let to_a_page = |line: &&str| line.rsplit_once('\t').is_some_and(|(_, page)| (1..=3).contains(&page.trim().len()) && page.trim().bytes().all(|b| b.is_ascii_digit()));
+    let contents: Vec<bool> = lines.iter().map(to_a_page).collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
+        if contents[i] && (contents.get(i + 1) == Some(&true) || i > 0 && contents[i - 1]) {
+            i += 1;
+            continue;
+        }
         if let Some((tag, value)) = xml_element(line) {
             out.push((tag, value));
             i += 1;
@@ -359,7 +380,7 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         if cells.len() > 2 {
             let known = cells.iter().filter(|c| field_for(kind, c).is_some()).count();
             if known * 2 >= cells.len() || heads_a_table(&cells, lines.get(i + 1)) {
-                let mut j = i + 1;
+                let (mut j, mut reached) = (i + 1, 0);
                 while j < lines.len() {
                     let vals: Vec<&str> = lines[j].split('|').map(str::trim).collect();
                     // Spreadsheets drop trailing empty cells, so a value row may be shorter than its header row:
@@ -367,7 +388,11 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
                     if vals.len() < 2 || vals.len() > cells.len() || vals.len() * 2 < cells.len() {
                         break;
                     }
-                    out.extend(cells.iter().zip(vals.iter()).map(|(a, b)| (a.to_string(), b.to_string())));
+                    // One row is one record. A later one speaks only for the columns that those above it did not reach: a blank in the first line of a
+                    // list is not the order of the second. A row that is mostly empty is no record but the total of those above it
+                    let is_a_total = vals.iter().filter(|value| !value.is_empty()).count() * 2 <= cells.len();
+                    out.extend(cells.iter().zip(vals.iter()).skip(if is_a_total { 0 } else { reached }).map(|(a, b)| (a.to_string(), b.to_string())));
+                    reached = reached.max(vals.len());
                     j += 1;
                 }
                 i = j;
@@ -393,7 +418,7 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         }
         if let Some((_, l)) = best {
             if let (Some(head), Some(tail)) = (line.get(..l.len()), line.get(l.len()..)) {
-                let value = tail.trim_start_matches([' ', ':', '：', '.']).trim();
+                let value = tail.trim_start_matches(|c: char| c.is_whitespace() || ":：.".contains(c)).trim();
                 if !value.is_empty() {
                     out.push((head.to_string(), value.to_string()));
                 }
@@ -435,8 +460,18 @@ pub fn unit_multiplier(text: &str) -> f64 {
     }
 }
 
-/// Number in local notation: `1,293,900` · `$274.07` · `1.482.300,00 €` · `42.3%` · `42,3 %` → `f64`.
+/// A length of time as a sheet writes it, in hours: `36:30` and `36:30:00` → 36.5.
+pub(crate) fn hours(raw: &str) -> Option<f64> {
+    let of = |part: &str| (1..=5).contains(&part.len()).then(|| part.parse::<u32>().ok().filter(|_| !part.starts_with('+'))).flatten().map(f64::from);
+    let parts: Vec<f64> = raw.trim().trim_end_matches(['h', 'H']).trim_end().split(':').map(of).collect::<Option<_>>()?;
+    matches!(parts.len(), 2 | 3).then(|| parts.iter().rev().fold(0.0, |rest, part| rest / 60.0 + part))
+}
+
+/// Number in local notation: `1,293,900` · `$274.07` · `1.482.300,00 €` · `42.3%` · `42,3 %` → `f64`. `14:30` is no number.
 pub fn parse_number(raw: &str) -> Option<f64> {
+    if raw.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b':' && w[2].is_ascii_digit()) {
+        return None;
+    }
     let s: String = raw.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')).collect();
     if !s.chars().any(|c| c.is_ascii_digit()) {
         return None;
@@ -530,6 +565,9 @@ pub fn normalize_value(field: &str, raw: &str, multiplier: f64) -> String {
         };
     }
     if MONEY.contains(&field) || NUMBER.contains(&field) {
+        if let Some(v) = hours(raw).filter(|_| field == "work_hours_week") {
+            return format_number(v);
+        }
         if let Some(v) = parse_number(raw) {
             let v = if MONEY.contains(&field) { v * multiplier } else { v };
             return format_number(v);
@@ -562,8 +600,12 @@ pub fn read_fields(text: &str) -> Option<(&'static str, BTreeMap<String, String>
     let mult = unit_multiplier(text);
     let mut out = BTreeMap::new();
     for (label, value) in labeled_pairs(kind, text) {
+        // A blank gives way to a later value, and stays if none comes: nobody has signed a permit whose cell is empty
         if let Some(field) = field_for(kind, &label) {
-            out.entry(field.to_string()).or_insert_with(|| normalize_value(field, &value, mult));
+            let said: &mut String = out.entry(field.to_string()).or_default();
+            if said.is_empty() && !value.is_empty() {
+                *said = normalize_value(field, &value, mult);
+            }
         }
     }
     Some((kind, out))
@@ -582,6 +624,46 @@ pub fn main_amount_field(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lump sum has no unit price in its row, and the total stands below. Colons set between two tabs belong to no value.
+    #[test]
+    fn an_empty_cell_and_a_tab_say_nothing() {
+        let (_, f) = read_fields("Rechnung\nRechnungsnummer | RE-2026-17\nPos | Bezeichnung | Rechnungsmenge | Einzelpreis | Gesamtbetrag\n1 | Montage laut Angebot | 1 |  | \nSumme | 12.000,00 €").unwrap();
+        assert_eq!((f["invoice_no"].as_str(), f["amount"].as_str()), ("RE-2026-17", "12000"));
+        let (_, f) = read_fields("COMMERCIAL INVOICE\nInvoice No.\t:\tCI-26-001\nPO No\t:\tPO-7").unwrap();
+        assert_eq!((f["invoice_no"].as_str(), f["po_no"].as_str()), ("CI-26-001", "PO-7"));
+    }
+
+    /// An unsigned permit was stored as signed: its blank cell counted as nothing, and the next free word that could be a signature was "Pass" of the gas test.
+    /// The first line of a list took the order of the second.
+    #[test]
+    fn a_blank_stays_blank_and_a_row_is_one_record() {
+        let (_, f) = read_fields("Permit to Work\nPermit no | PTW-26-118\nGas test | Pass\nAuthorising signature | ").unwrap();
+        assert_eq!((f["permit_no"].as_str(), f["permit_signed"].as_str()), ("PTW-26-118", ""));
+        let (_, f) = read_fields("Supplier Invoice\nInvoice No. | PO No. | Supplier | Date | Total\nINV-1 |  | Rossi Srl | 2026-09-05 | 500.00\nINV-2 | PO-7 | Oak Ltd. | 2026-09-06 | 80.00").unwrap();
+        assert_eq!((f["invoice_no"].as_str(), f["po_no"].as_str(), f["amount"].as_str()), ("INV-1", "", "500"));
+        let (_, f) = read_fields("Supplier Invoice\nInvoice No.: INV-1\nPos. | Description | Quantity | Unit price | Amount\n1 | Montage | 1 |  | \nSumme |  |  |  | 12.000,00 €").unwrap();
+        assert_eq!(f.get("amount").map(String::as_str), Some("12000"), "a lump sum stands in the last row of the same table: {f:?}");
+    }
+
+    /// The contents of a contract gave its page numbers for the sum and the period, and two lines of a letterhead pushed the title out of sight
+    #[test]
+    fn the_contents_and_the_letterhead_are_not_the_paper() {
+        let (_, f) = read_fields("Construction Contract\nContents\nContract price\t3\nConstruction period\t4\nContract no.: CT-7\nContract price: $5,700,000\nConstruction period: 2026-02-02 ~ 2026-11-29").unwrap();
+        assert_eq!((f["contract_sum"].as_str(), f["period"].as_str()), ("5700000", "2026-02-02~2026-11-29"));
+        let (_, f) = read_fields("Supplier Invoice\nInvoice no:\tINV-7\nDate:\t5 September 2026\nTotal:\t$1,200.00\nDate | Description | Amount\n1 August 2026 | Pump | 800.00\n2 August 2026 | Seal kit | 400.00").unwrap();
+        assert_eq!((f["doc_date"].as_str(), f["amount"].as_str()), ("2026-09-05", "1200"), "the head of an invoice typed with tabs comes before its goods");
+        let (kind, f) = read_fields("Kestrel Steel Supply Ltd.\n\tTel: +44 114 496 0100\n\tE-mail: sales@kestrel.example\nSUPPLIER INVOICE\nInvoice No. | INV-NG-1").unwrap();
+        assert_eq!((kind, f["invoice_no"].as_str()), ("invoice", "INV-NG-1"));
+        for (text, kind) in [
+            ("医療保険金 請求書\n請求番号 | MC-7", Some("medical_claim")), ("공사도급 계약서\n계약번호 | CT-7", Some("contract")),
+            ("비용 계산\n서울 본사 2026", None), ("원가 계산 서식 안내", None), ("업무협약\n서울특별시 - 한빛", None), ("주문 서비스 이용 안내", None),
+            ("INVOICE\nOak Ltd.\nInvoice No.: INV-1\n\tPurchase order: PO-7", Some("invoice")),
+            ("<Invoice>\n\t<Title>Supplier invoice</Title>\n\t<No>INV-1</No>\n\t<Date>2026-09-05</Date>\n\t<Note>for our construction contract CT-7</Note>\n</Invoice>", Some("invoice")),
+        ] {
+            assert_eq!(document_kind(text).map(|found| found.0), kind, "{text}");
+        }
+    }
 
     #[test]
     fn reads_table_rows_label_lines_grids_xml_and_pdf_lines() {
@@ -626,6 +708,8 @@ mod tests {
         assert_eq!(parse_number("1.482.300,00 €"), Some(1_482_300.0));
         assert_eq!(parse_number("42,3 %"), Some(42.3));
         assert_eq!(parse_number("¥15,820,000"), Some(15_820_000.0));
+        assert_eq!((parse_number("14:30"), hours("36:30"), hours("46:00:00 h"), hours("14.30"), hours("1:2:3:4")), (None, Some(36.5), Some(46.0), None, None));
+        assert_eq!((normalize_value("work_hours_week", "46:00", 1.0), normalize_value("work_hours_week", "41.5", 1.0), normalize_value("qty", "14:30", 1.0)), ("46".into(), "41.5".into(), "14:30".into()));
         assert_eq!(parse_date("2026年9月28日"), Some("2026-09-28".into()));
         assert_eq!(parse_date("26/04/2026"), Some("2026-04-26".into()));
         assert_eq!(parse_date("20.10.2026"), Some("2026-10-20".into()));

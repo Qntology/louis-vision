@@ -1,6 +1,5 @@
 //! Native HWP 5.0 OLE2 (`cfb`) and OWPML `.hwpx` (`zip` + `quick-xml`) AST parsers.
 
-use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
 use anyhow::{bail, Context, Result};
@@ -10,6 +9,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
+use super::{cell_lines, said_by_reference, soft_lines, SOFT};
 use super::ir::{
     CellIr, CellTrackChange, DocBlock, DocIr, EmbeddedMedia, TableIr, TrackChange,
     VisionFallbackNeed,
@@ -204,6 +204,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
     let mut cell_text = String::new();
 
     let mut in_t = false;
+    let mut said = String::new();
     let mut in_strike = false;
     let mut run_hidden = false;
     let mut hidden_run_count = 0usize;
@@ -308,24 +309,31 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                             };
                         }
                     }
-                    b"t" => in_t = true,
+                    // The script of an equation is what it says; the remark beside it ("수식입니다.") is not
+                    b"t" | b"script" => {
+                        in_t = true;
+                        said.clear();
+                    }
+                    b"tab" if in_t => said.push('\t'),
+                    b"lineBreak" if in_t => said.push_str(if in_tc { SOFT } else { "\n" }),
+                    b"nbSpace" | b"fwSpace" if in_t => said.push(' '),
+                    b"hyphen" if in_t => said.push('-'),
                     _ => {}
                 }
             }
-            Ok(Event::Text(e)) if in_t => {
-                let raw = String::from_utf8_lossy(e.as_ref());
-                if run_hidden {
-                    if !raw.trim().is_empty() {
-                        hidden_run_count += 1;
-                    }
-                    continue;
-                }
-                let s: Cow<'_, str> = match run_vert {
-                    1 if !raw.trim().is_empty() => Cow::Owned(format!("^{}", raw.trim())),
-                    2 if !raw.trim().is_empty() => Cow::Owned(format!("_{}", raw.trim())),
+            Ok(Event::Text(e)) if in_t => said.push_str(&String::from_utf8_lossy(e.as_ref())),
+            Ok(Event::GeneralRef(e)) if in_t => said.push_str(&said_by_reference(&e)),
+            Ok(Event::End(e)) if matches!(e.local_name().as_ref(), b"t" | b"script") => {
+                in_t = false;
+                let raw = std::mem::take(&mut said);
+                let s = match run_vert {
+                    1 if !raw.trim().is_empty() => format!("^{}", raw.trim()),
+                    2 if !raw.trim().is_empty() => format!("_{}", raw.trim()),
                     _ => raw,
                 };
-                if in_strike {
+                if run_hidden {
+                    hidden_run_count += usize::from(!s.trim().is_empty());
+                } else if in_strike {
                     let t = s.trim();
                     if !t.is_empty() {
                         if in_tc {
@@ -345,7 +353,6 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                 }
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"t" => in_t = false,
                 b"strikeout" | b"strike" => in_strike = false,
                 b"supscript" | b"subscript" | b"charPr" => run_vert = 0,
                 b"run" => {
@@ -360,7 +367,7 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                         }
                     } else if !para_text.trim().is_empty() || !para_struck.is_empty() {
                         blocks.push(DocBlock::Paragraph {
-                            text: para_text.trim().to_string(),
+                            text: soft_lines(&para_text),
                             track_changes: std::mem::take(&mut para_struck),
                         });
                         para_text.clear();
@@ -380,16 +387,18 @@ fn parse_hwpx_section_xml(xml: &str) -> Result<(Vec<DocBlock>, usize)> {
                 }
                 b"tbl" => {
                     in_table = false;
+                    cells.iter_mut().for_each(|cell| cell.text = cell_lines(&cell.text, tbl_cols));
                     // Flatten 1x1 decorative framing box into regular paragraphs.
                     if tbl_rows == 1 && tbl_cols == 1 && cells.len() == 1 {
                         let flat_changes: Vec<TrackChange> =
                             std::mem::take(&mut cell_struck).into_iter().map(|c| c.change).collect();
-                        let lines: Vec<String> = cells[0]
-                            .text
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                            .map(|l| l.trim().to_string())
-                            .collect();
+                        let mut lines: Vec<String> = Vec::new();
+                        for line in cells[0].text.lines().filter(|line| !line.trim().is_empty()) {
+                            match lines.last_mut().filter(|_| line.starts_with('\t')) {
+                                Some(paragraph) => *paragraph = format!("{paragraph}\n\t{}", line.trim()),
+                                None => lines.push(line.trim().to_string()),
+                            }
+                        }
                         if lines.is_empty() && !flat_changes.is_empty() {
                             blocks.push(DocBlock::Paragraph {
                                 text: String::new(),
@@ -457,6 +466,22 @@ mod tests {
         assert!(ir.plain_text.contains("10^4"));
         assert_eq!(ir.tables.len(), 1);
         assert_eq!(ir.tables[0].cells[0].col_span, 2);
+    }
+
+    /// The same signs that a Word file lost, and the line breaks and tabs inside a text.
+    #[test]
+    fn signs_line_breaks_and_tabs_of_a_hangul_file_are_read() {
+        let sec = r#"<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p><hp:run><hp:t>(주)새벽 &amp; 공방, R&amp;D &lt; 4</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:t>송하인<hp:tab width="4000"/>Oak Ltd.<hp:lineBreak/>1 Dock<hp:nbSpace/>Rd</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:t/><hp:equation><hp:shapeComment>수식입니다.</hp:shapeComment><hp:script>E=mc^2</hp:script></hp:equation><hp:t/></hp:run></hp:p>
+</hs:sec>"#;
+        let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
+        zw.start_file("Contents/section0.xml", SimpleFileOptions::default()).unwrap();
+        zw.write_all(sec.as_bytes()).unwrap();
+        let ir = parse_hwpx(&zw.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(ir.plain_text, "(주)새벽 & 공방, R&D < 4\n송하인\tOak Ltd. 1 Dock Rd\nE=mc^2");
     }
 
     #[test]

@@ -154,7 +154,7 @@ fn fits(field: &str, value: &str) -> bool {
     } else if MONEY.contains(&field) {
         number && !v.contains('%')
     } else if NUMBER.contains(&field) {
-        number && !money && !v.contains('%')
+        (number || field == "work_hours_week" && fields::hours(v).is_some()) && !money && !v.contains('%')
     } else if field == "gov_id" {
         v.contains("REDACTED") // the number itself was taken out before; anything else is something else
     } else if field.ends_with("_no") || field.ends_with("_id") || field.ends_with("_refs") {

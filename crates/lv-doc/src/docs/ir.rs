@@ -62,18 +62,24 @@ impl TableIr {
         self.cells.iter().find(|c| row >= c.row && row < c.row + c.row_span && col >= c.col && col < c.col + c.col_span)
     }
 
+    /// One line for each row. A cell stands where it begins, unless one before it in the list covers that place. The cells are gone through once:
+    /// asking [`Self::cell_at`] for every place took 24 seconds for a sheet of 16,000 rows.
     pub fn to_plain_rows(&self) -> Vec<String> {
-        (0..self.rows)
-            .map(|r| {
-                (0..self.cols)
-                    .filter_map(|c| {
-                        let cell = self.cell_at(r, c)?;
-                        (cell.row == r && cell.col == c).then_some(cell.text.trim().to_string())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            })
-            .collect()
+        let mut rows: Vec<Vec<(usize, &str)>> = vec![Vec::new(); self.rows];
+        let mut begun = std::collections::HashSet::new();
+        let mut merged: Vec<&CellIr> = Vec::new();
+        for cell in &self.cells {
+            let covers = |other: &&CellIr| (other.row..other.row + other.row_span).contains(&cell.row) && (other.col..other.col + other.col_span).contains(&cell.col);
+            let free = begun.insert((cell.row, cell.col)) && !merged.iter().any(covers);
+            if free && cell.row < self.rows && cell.col < self.cols {
+                rows[cell.row].push((cell.col, cell.text.trim()));
+            }
+            if cell.row_span > 1 || cell.col_span > 1 {
+                merged.push(cell);
+            }
+        }
+        rows.iter_mut().for_each(|row| row.sort_by_key(|(col, _)| *col));
+        rows.iter().map(|row| row.iter().map(|(_, text)| *text).collect::<Vec<_>>().join(" | ")).collect()
     }
 }
 
@@ -266,6 +272,24 @@ impl DocIr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Going through the cells once says the same as asking for every place, also when cells are merged, overlap or lie outside.
+    #[test]
+    fn the_lines_of_a_table_are_what_stands_at_every_place() {
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % n) as usize
+        };
+        for _ in 0..500 {
+            let (rows, cols) = (1 + next(5), 1 + next(5));
+            let cells = (0..next(20)).map(|n| CellIr { row: next(6), col: next(6), row_span: 1 + next(4) / 2, col_span: 1 + next(4) / 2, text: format!(" {n} ") }).collect();
+            let table = TableIr { rows, cols, col_widths: Vec::new(), cells, unit_multiplier: 1, carried_scale_from_prev: false, headers: Vec::new(), cell_changes: Vec::new() };
+            let stands = |r: usize, c: usize| table.cell_at(r, c).filter(|cell| (cell.row, cell.col) == (r, c)).map(|cell| cell.text.trim());
+            let asked: Vec<String> = (0..rows).map(|r| (0..cols).filter_map(|c| stands(r, c)).collect::<Vec<_>>().join(" | ")).collect();
+            assert_eq!(table.to_plain_rows(), asked);
+        }
+    }
 
     #[test]
     fn d07_scale_multiplier_ignores_plain_numbers_and_resets_at_headings_and_won() {
