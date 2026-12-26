@@ -165,7 +165,8 @@ fn read_on(text: &str, at: &mut usize) -> Option<(char, usize)> {
 ///
 /// "Data: 15/09/2026" is how an Italian or a Portuguese paper gives its date, and "metadata:" is a heading. Behind the colon of an address comes a
 /// media type or nothing, then a comma or a semicolon, and then what it holds. Behind a label comes a blank, a date or a sentence. With a blank it
-/// is an address only if it could run (`data: text/html,…`) or has a parameter (`data: image/png;base64,…`).
+/// is an address only if it could run (`data: text/html,…`), has a parameter (`data: image/png;base64,…`) or goes on without a blank; a list of types
+/// ("Accepted data: image/png, image/jpeg") stays.
 fn data_uri_head(rest: &str) -> Option<usize> {
     const KINDS: [&str; 9] = ["application", "audio", "font", "image", "message", "model", "multipart", "text", "video"];
     const RUN: [&str; 5] = ["html", "xml", "javascript", "ecmascript", "x-javascript"];
@@ -186,8 +187,9 @@ fn data_uri_head(rest: &str) -> Option<usize> {
     let typed = !sub.is_empty() && (KINDS.contains(&kind) || kind.starts_with("x-"));
     let next = rest[at..].split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')).next().unwrap_or_default();
     let is_address = if rest.starts_with(char::is_whitespace) {
-        let parameter = rest[at..].trim_start().split([',', ';']).next().is_some_and(|word| word.trim_end().eq_ignore_ascii_case("base64") || word.contains('='));
-        typed && (RUN.contains(&sub) || sub.ends_with("+xml") || sign == ';' && parameter)
+        let parameter = rest[at..].trim_start().split([',', ';']).next().unwrap_or_default().trim_end();
+        let base64 = sign == ';' && parameter.eq_ignore_ascii_case("base64");
+        base64 || typed && (RUN.contains(&sub) || sub.ends_with("+xml") || sign == ';' && parameter.contains('=') || !next.is_empty() && !is_date(next))
     } else {
         typed || !is_date(&media) && !next.is_empty() && !is_date(next)
     };
@@ -427,7 +429,7 @@ mod tests {
         for address in [
             "data:te\txt/html,x", "data:text/\nhtml,x", "data:\ttext/html,x", "data:text&#47;html,x", "data:text&#x2F;html,x", "data:text&sol;html;base64,x", "data:&#116;ext/html,x", "data:te&Tab;xt/html,x",
             "data:text\\/html,x", "data: text\\/html,x", "data: text&sol;html,x", "data: te\txt/html,x", "data:image;base64,iVBO", "data:x,alert(1)", "data:;1=2,<script", "data: text/html;charset=utf-8,x",
-            "data: image/png;base64,iVBO", "da\tta:text/html,x", "java\tscript:alert(1", "javascript&#58;alert(1", "data&colon;text/html,x", "&#106;avascript:x",
+            "data: image/png;base64,iVBO", "data: ;base64,PHNjcmlwdD4", "data: application/x-sh,rm", "da\tta:text/html,x", "java\tscript:alert(1", "javascript&#58;alert(1", "data&colon;text/html,x", "&#106;avascript:x",
         ] {
             let (left, count) = strip_external_beacons(address);
             assert!(count == 1 && left.starts_with(BLOCKED), "{address:?} left {left:?}");
