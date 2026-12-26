@@ -178,9 +178,8 @@ fn data_uri_head(rest: &str) -> Option<usize> {
     };
     // Whatever stands where its type should: what is given as base64 is an address ("data:1;base64,…")
     const HOLDS: &str = ";base64,";
-    let line = rest.split('\n').next().unwrap_or_default();
-    let near = line.char_indices().map(|(at, _)| at).take_while(|at| *at <= 200).last().unwrap_or(0);
-    if let Some(at) = line[..near].to_ascii_lowercase().find(HOLDS) {
+    let near = rest.char_indices().map(|(at, _)| at).take_while(|at| *at <= 200).last().unwrap_or(0);
+    if let Some(at) = rest[..near].split('\n').next().and_then(|line| line.to_ascii_lowercase().find(HOLDS)) {
         return Some(at + HOLDS.len());
     }
     if begins_with_a_date(rest.trim_start()) {

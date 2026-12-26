@@ -264,10 +264,11 @@ fn cell_sign(bytes: &[u8]) -> u8 {
     let alike = |sign: usize| widths[sign].iter().filter(|&&n| n > 0).map(|n| (widths[sign].iter().filter(|&m| m == n).count(), *n)).max().unwrap_or((0, 0));
     // On most lines, and more often than a comma that stands in no number
     let best = (1..SIGNS.len()).filter(|&sign| found[sign].0 * 2 >= lines && found[sign].1 > found[0].1).max_by_key(|&sign| found[sign].1);
-    // One of the lines that the comma makes alike has to be without the other sign, as the names above such a list are. A bank statement has none: its lines
-    // differ in length, and every amount has a comma
+    // One of the lines that the comma makes alike has to be without the other sign, as the names above such a list are, or the comma makes all lines alike. A
+    // bank statement has neither: its lines differ in length, and every amount has a comma
     let names_have_commas_only = |sign: usize| widths[0].iter().zip(&widths[sign]).any(|(&commas, &others)| commas == alike(0).1 && others == 0);
-    SIGNS[best.filter(|&sign| found[0].1 == 0 || alike(0).0 <= alike(sign).0 || !names_have_commas_only(sign)).unwrap_or(0)]
+    let commas_everywhere = (0..widths[0].len()).filter(|&line| widths.iter().any(|of| of[line] > 0)).all(|line| widths[0][line] == alike(0).1);
+    SIGNS[best.filter(|&sign| found[0].1 == 0 || alike(0).0 <= alike(sign).0 || !names_have_commas_only(sign) && !commas_everywhere).unwrap_or(0)]
 }
 
 pub fn parse_csv(bytes: &[u8]) -> Result<DocIr> {
@@ -492,7 +493,8 @@ mod tests {
         assert_eq!(rows("Name\tQty\nMug\t4\n"), ["Name | Qty", "Mug | 4"]);
         assert_eq!(rows("Rechnung;RE-7\nSumme;100,00\nVersand;DHL;Express;5,90\nGesamt;105,90\n")[1..3], ["Summe | 100,00", "Versand | DHL | Express | 5,90"], "lines of different lengths");
         for with_commas in ["Name,Note\nMug,red; large\n", "1,2,3\n4,5,6\n", "Buyer,\"1,234.50\"\n", "One column; and a remark\nplain\nplain\nplain\n",
-            "SKU,Price,Stock,Weight,Sizes\n1001,19.90,12,250,S;M;L;XL\n1002,24.90,7,310,S;M;L;XL\n1003,9.90,40,120,S;M;L;XL\n"] {
+            "SKU,Price,Stock,Weight,Sizes\n1001,19.90,12,250,S;M;L;XL\n1002,24.90,7,310,S;M;L;XL\n1003,9.90,40,120,S;M;L;XL\n",
+            "1,3.50,red;blue;green\n2,4.00,black;white\n3,1.20,S;M;L;XL\n"] {
             assert_eq!(cell_sign(with_commas.as_bytes()), b',', "{with_commas}");
         }
         // The head of a bank statement has lines of other lengths, and a name with a comma; every amount has one

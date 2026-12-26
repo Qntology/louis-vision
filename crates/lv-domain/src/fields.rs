@@ -253,23 +253,26 @@ pub fn norm_label(s: &str) -> String {
         .collect()
 }
 
-/// `(kind, pack code)` from the title lines (the first three paragraphs, XML tags stripped); the longest term wins.
+/// `(kind, pack code)` from the title: the first three lines, XML tags stripped, or the first three paragraphs if those lines name no kind. A line that begins
+/// with a tab goes on in the paragraph before it, and "Tel: …" and "E-mail: …" of a letterhead push the title out of sight. The lines come first: "Purchase
+/// order: PO-7" in the paragraph below the title "INVOICE" is no title, and an XML file indented with tabs has no paragraphs.
 pub fn document_kind(text: &str) -> Option<(&'static str, &'static str)> {
-    // A line that begins with a tab goes on in the paragraph before it: "Tel: …" and "E-mail: …" of a letterhead
-    let mut heads: Vec<String> = Vec::new();
-    for line in text.lines().filter(|line| !strip_tags(line).trim().is_empty()).take(12) {
-        if let (true, Some(head)) = (line.starts_with('\t'), heads.last_mut()) {
-            *head = format!("{head} {}", strip_tags(line));
-        } else if heads.len() == 3 {
-            break;
-        } else {
-            heads.push(strip_tags(line));
-        }
-    }
-    let head = heads.join(" ").to_lowercase();
-    // "医療保険金 / 請求書" over two lines is one title: scripts without spaces are compared without them
-    let solid: String = head.chars().filter(|c| !c.is_whitespace()).collect();
-    let names = |term: &str| head.contains(term) || !is_latin(term) && solid.contains(&term.replace(' ', ""));
+    let lines: Vec<(bool, String)> = text.lines().map(|line| (line.starts_with('\t'), strip_tags(line))).filter(|(_, line)| !line.trim().is_empty()).take(12).collect();
+    let first: Vec<&str> = lines.iter().take(3).map(|(_, line)| line.as_str()).collect();
+    kind_of_title(&first).or_else(|| {
+        let mut starts = lines.iter().enumerate().filter(|(at, (goes_on, _))| *at == 0 || !goes_on).map(|(at, _)| at);
+        let end = starts.nth(3).unwrap_or(lines.len());
+        let head: Vec<&str> = lines[..end].iter().map(|(_, line)| line.as_str()).collect();
+        (end > 3 && !text.trim_start().starts_with('<')).then(|| kind_of_title(&head)).flatten()
+    })
+}
+
+/// The kind that these lines name; the longest term wins.
+fn kind_of_title(lines: &[&str]) -> Option<(&'static str, &'static str)> {
+    let head = lines.join(" ").to_lowercase();
+    // "医療保険金 / 請求書" over two lines is one title. A line has to end with it: "비용 계산 / 서울 본사" holds the letters of an invoice too
+    let cells: Vec<String> = lines.iter().flat_map(|line| line.split('|')).map(norm_label).collect();
+    let names = |term: &str| head.contains(term) || !is_latin(term) && cells.iter().any(|cell| cell.ends_with(&norm_label(term)));
     let mut best: Option<(&str, &str, usize)> = None;
     for (kind, pack, terms) in KINDS {
         for t in *terms {
@@ -351,11 +354,17 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
         lines.remove(0);
     }
     let labels = all_labels(kind);
-    // A label with nothing but a gap behind it is the weakest reading and speaks last: "Contract price<tab>3" stands in the contents of a contract
-    let (mut out, mut weak) = (Vec::new(), Vec::new());
+    // "Contract price<tab>3" over "Construction period<tab>4" are the contents of a contract, and their numbers are pages
+    let to_a_page = |line: &&str| line.rsplit_once('\t').is_some_and(|(_, page)| (1..=3).contains(&page.trim().len()) && page.trim().bytes().all(|b| b.is_ascii_digit()));
+    let contents: Vec<bool> = lines.iter().map(to_a_page).collect();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
+        if contents[i] && (contents.get(i + 1) == Some(&true) || i > 0 && contents[i - 1]) {
+            i += 1;
+            continue;
+        }
         if let Some((tag, value)) = xml_element(line) {
             out.push((tag, value));
             i += 1;
@@ -380,8 +389,9 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
                         break;
                     }
                     // One row is one record. A later one speaks only for the columns that those above it did not reach: a blank in the first line of a
-                    // list is not the order of the second
-                    out.extend(cells.iter().zip(vals.iter()).skip(reached).map(|(a, b)| (a.to_string(), b.to_string())));
+                    // list is not the order of the second. A row that is mostly empty is no record but the total of those above it
+                    let is_a_total = vals.iter().filter(|value| !value.is_empty()).count() * 2 <= cells.len();
+                    out.extend(cells.iter().zip(vals.iter()).skip(if is_a_total { 0 } else { reached }).map(|(a, b)| (a.to_string(), b.to_string())));
                     reached = reached.max(vals.len());
                     j += 1;
                 }
@@ -410,13 +420,12 @@ pub fn labeled_pairs(kind: &str, text: &str) -> Vec<(String, String)> {
             if let (Some(head), Some(tail)) = (line.get(..l.len()), line.get(l.len()..)) {
                 let value = tail.trim_start_matches(|c: char| c.is_whitespace() || ":：.".contains(c)).trim();
                 if !value.is_empty() {
-                    weak.push((head.to_string(), value.to_string()));
+                    out.push((head.to_string(), value.to_string()));
                 }
             }
         }
         i += 1;
     }
-    out.extend(weak);
     out
 }
 
@@ -633,6 +642,8 @@ mod tests {
         assert_eq!((f["permit_no"].as_str(), f["permit_signed"].as_str()), ("PTW-26-118", ""));
         let (_, f) = read_fields("Supplier Invoice\nInvoice No. | PO No. | Supplier | Date | Total\nINV-1 |  | Rossi Srl | 2026-09-05 | 500.00\nINV-2 | PO-7 | Oak Ltd. | 2026-09-06 | 80.00").unwrap();
         assert_eq!((f["invoice_no"].as_str(), f["po_no"].as_str(), f["amount"].as_str()), ("INV-1", "", "500"));
+        let (_, f) = read_fields("Supplier Invoice\nInvoice No.: INV-1\nPos. | Description | Quantity | Unit price | Amount\n1 | Montage | 1 |  | \nSumme |  |  |  | 12.000,00 €").unwrap();
+        assert_eq!(f.get("amount").map(String::as_str), Some("12000"), "a lump sum stands in the last row of the same table: {f:?}");
     }
 
     /// The contents of a contract gave its page numbers for the sum and the period, and two lines of a letterhead pushed the title out of sight
@@ -640,10 +651,18 @@ mod tests {
     fn the_contents_and_the_letterhead_are_not_the_paper() {
         let (_, f) = read_fields("Construction Contract\nContents\nContract price\t3\nConstruction period\t4\nContract no.: CT-7\nContract price: $5,700,000\nConstruction period: 2026-02-02 ~ 2026-11-29").unwrap();
         assert_eq!((f["contract_sum"].as_str(), f["period"].as_str()), ("5700000", "2026-02-02~2026-11-29"));
-        let (kind, f) = read_fields("Kestrel Steel Supply Ltd.\nTel: +44 114 496 0100\n\tE-mail: sales@kestrel.example\nSUPPLIER INVOICE\nInvoice No. | INV-NG-1").unwrap();
+        let (_, f) = read_fields("Supplier Invoice\nInvoice no:\tINV-7\nDate:\t5 September 2026\nTotal:\t$1,200.00\nDate | Description | Amount\n1 August 2026 | Pump | 800.00\n2 August 2026 | Seal kit | 400.00").unwrap();
+        assert_eq!((f["doc_date"].as_str(), f["amount"].as_str()), ("2026-09-05", "1200"), "the head of an invoice typed with tabs comes before its goods");
+        let (kind, f) = read_fields("Kestrel Steel Supply Ltd.\n\tTel: +44 114 496 0100\n\tE-mail: sales@kestrel.example\nSUPPLIER INVOICE\nInvoice No. | INV-NG-1").unwrap();
         assert_eq!((kind, f["invoice_no"].as_str()), ("invoice", "INV-NG-1"));
-        assert_eq!(document_kind("医療保険金 請求書\n請求番号 | MC-7").unwrap().0, "medical_claim");
-        assert_eq!(document_kind("공사도급 계약서\n계약번호 | CT-7").unwrap().0, "contract");
+        for (text, kind) in [
+            ("医療保険金 請求書\n請求番号 | MC-7", Some("medical_claim")), ("공사도급 계약서\n계약번호 | CT-7", Some("contract")),
+            ("비용 계산\n서울 본사 2026", None), ("원가 계산 서식 안내", None), ("업무협약\n서울특별시 - 한빛", None), ("주문 서비스 이용 안내", None),
+            ("INVOICE\nOak Ltd.\nInvoice No.: INV-1\n\tPurchase order: PO-7", Some("invoice")),
+            ("<Invoice>\n\t<Title>Supplier invoice</Title>\n\t<No>INV-1</No>\n\t<Date>2026-09-05</Date>\n\t<Note>for our construction contract CT-7</Note>\n</Invoice>", Some("invoice")),
+        ] {
+            assert_eq!(document_kind(text).map(|found| found.0), kind, "{text}");
+        }
     }
 
     #[test]
