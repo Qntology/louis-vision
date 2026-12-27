@@ -1,0 +1,220 @@
+//! The ground of the island: hills, a sea around it, rivers with bridges, villages on level ground, a big camp in the
+//! middle, forests, and roads between the villages. Made anew from every seed; no real or published map is copied.
+
+use sandbox_world::rng::{fbm, Rng};
+use serde::Serialize;
+
+/// The sea and the rivers stand at height 0.
+pub const WATER: f32 = 0.0;
+/// Deeper than this one swims.
+pub const SWIM_DEPTH: f32 = 1.2;
+const CELL: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cover {
+    Field,
+    Forest,
+    Sand,
+    Road,
+    Village,
+}
+
+/// A place with houses.
+#[derive(Clone, Copy, Debug)]
+pub struct Village {
+    pub x: f32,
+    pub z: f32,
+    pub r: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Land {
+    pub size: f32,
+    n: usize,
+    heights: Vec<f32>,
+    cover: Vec<Cover>,
+    pub villages: Vec<Village>,
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Distance from a point to the way between two others, and how far along it.
+fn beside(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / (dx * dx + dz * dz).max(1e-6)).clamp(0.0, 1.0);
+    ((p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dz * t), t)
+}
+
+impl Land {
+    pub fn flat(size: f32) -> Self {
+        let n = (size / CELL).ceil() as usize + 1;
+        Land { size, n, heights: vec![1.0; n * n], cover: vec![Cover::Field; n * n], villages: Vec::new() }
+    }
+
+    pub fn new(seed: u64, size: f32, rng: &mut Rng) -> Self {
+        let mut land = Land::flat(size);
+        let n = land.n;
+        let scale = size / 800.0;
+        let river: Vec<(f32, f32)> = {
+            // From one side to the other, with bends.
+            let (across, bend, shift) = (rng.below(2) == 0, rng.range_f32(0.08, 0.16), rng.range_f32(0.0, 6.0));
+            let middle = if rng.below(2) == 0 { rng.range_f32(0.27, 0.36) } else { rng.range_f32(0.64, 0.73) };
+            (0..=40).map(|i| i as f32 / 40.0).map(|t| (t * size, (middle + bend * (t * 7.0 + shift).sin()) * size)).map(|(a, b)| if across { (a, b) } else { (b, a) }).collect()
+        };
+        let river_width = 11.0 * scale.max(0.5);
+        for j in 0..n {
+            for i in 0..n {
+                let (x, z) = (i as f32 * CELL, j as f32 * CELL);
+                let hills = fbm(seed ^ 0x68, x / (150.0 * scale.max(0.4)), z / (150.0 * scale.max(0.4)), 4);
+                let shore = x.min(z).min(size - x).min(size - z) / size;
+                let mut h = 2.5 + ((hills - 0.42) * 95.0 * scale.min(1.0)).max(-1.0);
+                h = -5.0 + (h + 5.0) * smooth(shore / 0.09 + (hills - 0.5) * 0.7) * smooth(shore / 0.035);
+                let off = river.windows(2).map(|w| beside((x, z), w[0], w[1]).0).fold(f32::INFINITY, f32::min);
+                h = -2.6 + (h + 2.6) * smooth((off - river_width * 0.5) / (river_width * 2.2));
+                land.heights[j * n + i] = h;
+            }
+        }
+        // The camp in the middle and villages apart from each other, on dry ground.
+        let wanted = 1 + (size * size / 42_000.0) as usize;
+        for tries in 0..600 {
+            if land.villages.len() >= wanted {
+                break;
+            }
+            let camp = land.villages.is_empty();
+            let near = if camp { 0.5 - 0.0004 * tries as f32 } else { 0.1 };
+            let (x, z) = (rng.range_f32(near * size, (1.0 - near) * size), rng.range_f32(near * size, (1.0 - near) * size));
+            let r = if camp { 58.0 } else { rng.range_f32(22.0, 38.0) } * scale.clamp(0.4, 1.0);
+            let dry = [(0.0, 0.0), (r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)].iter().all(|(a, b)| land.height(x + a * 0.8, z + b * 0.8) > 1.2);
+            if dry && land.villages.iter().all(|v| (v.x - x).hypot(v.z - z) > v.r + r + 25.0 * scale) {
+                land.villages.push(Village { x, z, r });
+            }
+        }
+        for v in land.villages.clone() {
+            let level = land.height(v.x, v.z).clamp(1.5, 14.0);
+            land.each(|x, z, h, cover| {
+                let far = (x - v.x).hypot(z - v.z) - v.r;
+                *h = level + (*h - level) * smooth(far / 28.0);
+                if far < 0.0 {
+                    *cover = Cover::Village;
+                }
+            });
+        }
+        // Every village has a road to the nearest one named before it; where water is in the way it is a bridge.
+        for (i, v) in land.villages.clone().iter().enumerate().skip(1) {
+            let to = land.villages[..i].iter().min_by(|a, b| (a.x - v.x).hypot(a.z - v.z).total_cmp(&(b.x - v.x).hypot(b.z - v.z))).copied().expect("one came before");
+            let (h0, h1) = (land.height(v.x, v.z), land.height(to.x, to.z));
+            land.each(|x, z, h, cover| {
+                let (off, t) = beside((x, z), (v.x, v.z), (to.x, to.z));
+                let even = h0 + (h1 - h0) * t;
+                if off < 4.5 {
+                    *h = (*h * 0.5 + even * 0.5).max(1.0);
+                    *cover = if *cover == Cover::Village { Cover::Village } else { Cover::Road };
+                }
+            });
+        }
+        land.each(|x, z, h, cover| {
+            if *cover == Cover::Field {
+                if *h < 1.1 {
+                    *cover = Cover::Sand;
+                } else if fbm(seed ^ 0x77, x / 70.0, z / 70.0, 2) > 0.53 {
+                    *cover = Cover::Forest;
+                }
+            }
+        });
+        land
+    }
+
+    fn each(&mut self, mut change: impl FnMut(f32, f32, &mut f32, &mut Cover)) {
+        for j in 0..self.n {
+            for i in 0..self.n {
+                let k = j * self.n + i;
+                change(i as f32 * CELL, j as f32 * CELL, &mut self.heights[k], &mut self.cover[k]);
+            }
+        }
+    }
+
+    /// Height of the ground, under water too. Outside the island the sea bed.
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let last = (self.n - 1) as f32 - 1e-3;
+        if x < -40.0 || z < -40.0 || x > self.size + 40.0 || z > self.size + 40.0 {
+            return -5.0;
+        }
+        let (a, b) = ((x / CELL).clamp(0.0, last), (z / CELL).clamp(0.0, last));
+        let (i, j) = (a as usize, b as usize);
+        let (u, v) = (a - i as f32, b - j as f32);
+        let k = j * self.n + i;
+        let h = &self.heights;
+        (h[k] * (1.0 - u) + h[k + 1] * u) * (1.0 - v) + (h[k + self.n] * (1.0 - u) + h[k + self.n + 1] * u) * v
+    }
+
+    /// What one sees from above: the ground or the water over it.
+    pub fn surface(&self, x: f32, z: f32) -> f32 {
+        self.height(x, z).max(WATER)
+    }
+
+    pub fn cover(&self, x: f32, z: f32) -> Cover {
+        let at = |v: f32| ((v / CELL).round().max(0.0) as usize).min(self.n - 1);
+        self.cover[at(z) * self.n + at(x)]
+    }
+
+    pub fn swims(&self, x: f32, z: f32) -> bool {
+        self.height(x, z) < WATER - SWIM_DEPTH
+    }
+
+    /// Distance at which a ray goes into the ground or the water, at most `reach`.
+    pub fn first_ground(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
+        let (mut t, mut before) = (0.6f32, 0.0f32);
+        loop {
+            let at = t.min(reach);
+            if o[1] + d[1] * at < self.surface(o[0] + d[0] * at, o[2] + d[2] * at) {
+                return (before + at) / 2.0;
+            }
+            if t >= reach {
+                return reach;
+            }
+            before = at;
+            t += 1.0 + t * 0.01;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_island_has_hills_water_villages_and_dry_roads() {
+        for seed in 0..12 {
+            let land = Land::new(seed, 800.0, &mut Rng::new(seed));
+            let heights: Vec<f32> = (0..200).flat_map(|i| (0..200).map(move |j| (i as f32 * 4.0, j as f32 * 4.0))).map(|(x, z)| land.height(x, z)).collect();
+            let part = |f: &dyn Fn(&f32) -> bool| heights.iter().filter(|h| f(h)).count() as f32 / heights.len() as f32;
+            assert!(part(&|h| *h < 0.0) > 0.08 && part(&|h| *h < 0.0) < 0.5, "seed {seed}: {} under water", part(&|h| *h < 0.0));
+            assert!(part(&|h| *h > 10.0) > 0.05, "seed {seed}: no hills");
+            assert!(land.villages.len() >= 6, "seed {seed}: {} villages", land.villages.len());
+            assert!(land.villages.iter().all(|v| land.height(v.x, v.z) > 1.0));
+            assert!([(2.0, 2.0), (798.0, 400.0)].iter().all(|(x, z)| land.height(*x, *z) < 0.0), "seed {seed}: no sea at the edge");
+            // One can walk from every village to another without swimming.
+            for (i, v) in land.villages.iter().enumerate().skip(1) {
+                let to = land.villages[..i].iter().min_by(|a, b| (a.x - v.x).hypot(a.z - v.z).total_cmp(&(b.x - v.x).hypot(b.z - v.z))).unwrap();
+                for k in 0..=100 {
+                    let t = k as f32 / 100.0;
+                    let (x, z) = (v.x + (to.x - v.x) * t, v.z + (to.z - v.z) * t);
+                    assert!(!land.swims(x, z), "seed {seed}: the road from village {i} is under water");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_look_down_meets_the_ground_and_a_hill_hides_what_is_behind() {
+        let mut land = Land::flat(200.0);
+        let t = land.first_ground([50.0, 3.0, 50.0], [0.0, -0.6, 0.8], 100.0);
+        assert!((t - 2.0 / 0.6).abs() < 1.0, "{t}");
+        land.each(|_, z, h, _| *h = if (90.0..110.0).contains(&z) { 9.0 } else { 1.0 });
+        assert!(land.first_ground([50.0, 2.6, 50.0], [0.0, 0.0, 1.0], 100.0) < 45.0);
+    }
+}

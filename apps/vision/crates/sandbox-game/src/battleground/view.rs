@@ -3,14 +3,15 @@
 
 use sandbox_world::rng::hash2;
 
-use super::world::{turn_between, Battle, Fighter, LootKind, Solid, EYE, HEAD_H, TALL};
+use super::land::Cover;
+use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, TALL};
 use crate::render::GameFrame;
 
 pub const FRAME_W: u32 = 1024;
 pub const FRAME_H: u32 = 576;
 const W: usize = FRAME_W as usize;
 const H: usize = FRAME_H as usize;
-const FAR: f32 = 260.0;
+const FAR: f32 = 320.0;
 const SKY: [f32; 3] = [150.0, 186.0, 220.0];
 const BLUE: [f32; 3] = [40.0, 90.0, 235.0];
 const SHIRTS: [[f32; 3]; 8] = [
@@ -28,6 +29,13 @@ const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79e
 pub const HEADING_AT: (usize, usize, usize) = (W / 2 + 24, 12, 4);
 pub const ALIVE_AT: (usize, usize, usize) = (W - 14, 14, 4);
 pub const MEDKITS_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 40, HEALTH_BAR.1 - 4, 3);
+/// Rounds in the rifle and rounds carried. Nothing stands there without a rifle.
+pub const MAG_AT: (usize, usize, usize) = (W / 2 - 8, HEALTH_BAR.1 - 30, 4);
+pub const SPARE_AT: (usize, usize, usize) = (W / 2 + 60, HEALTH_BAR.1 - 26, 3);
+/// Pixels per unit of tangent when not aiming.
+pub fn focal() -> f32 {
+    W as f32 / 2.0 / 40f32.to_radians().tan()
+}
 /// The sign that something can be picked up.
 pub const PICK_AT: (usize, usize) = (W / 2 + 40, H / 2 + 40);
 
@@ -48,6 +56,8 @@ pub fn read_number(frame: &GameFrame, (right, top, px): (usize, usize, usize), i
 /// A person or thing drawn facing the eye.
 struct Card<'a> {
     x: f32,
+    /// Height of its foot.
+    y: f32,
     z: f32,
     half: f32,
     what: What<'a>,
@@ -81,7 +91,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = W as f32 / 2.0 / half_view.to_radians().tan();
-        View { game, eye: [me.x, EYE[me.stance], me.z], yaw: me.yaw, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
+        View { game, eye: me.eye(), yaw: me.yaw, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -136,9 +146,9 @@ impl<'a> View<'a> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         let people = game.fighters.iter().enumerate().skip(1).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
-        let people = people.map(|(i, f)| Card { x: f.x, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
+        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
-        people.chain(things.map(|l| Card { x: l.x, z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        people.chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
     fn column(&mut self, x: usize, cards: &[Card], seen: &[(f32, u32)], hits: &mut Vec<(f32, f32, u32)>) {
@@ -157,24 +167,27 @@ impl<'a> View<'a> {
         };
         let (horizon, focal) = (self.horizon, self.focal);
         let row_of = |h: f32, far: f32| horizon - focal * (h - ey) / (far * square);
-        for y in 0..H {
+        // The ground from the feet to the horizon: every step fills the rows it rises above the ones before.
+        let mut depth = [f32::INFINITY; H];
+        let (mut filled, mut far) = (H, 0.35f32);
+        while far < FAR * 1.4 && filled > 0 {
+            let (gx, gz) = (ex + dx * far, ez + dz * far);
+            let bed = game.land.height(gx, gz);
+            let row = (row_of(bed.max(0.0), far) + 0.5).clamp(0.0, H as f32) as usize;
+            if row < filled {
+                let c = self.lit(ground(game, gx, gz, bed, far), far, curtain);
+                for y in row..filled {
+                    self.put(x, y, c);
+                    depth[y] = far;
+                }
+                filled = row;
+            }
+            far += 0.03 + far * 0.011;
+        }
+        for y in 0..filled {
             let below = y as f32 + 0.5 - horizon;
-            let far = if below > 0.0 { ey * focal / (below * square) } else { f32::INFINITY };
-            let c = if far < FAR * 3.0 {
-                let (gx, gz) = (ex + dx * far, ez + dz * far);
-                let s = game.config.size_m;
-                let ground = if gx < 0.0 || gz < 0.0 || gx > s || gz > s {
-                    [58.0, 104.0, 138.0]
-                } else {
-                    let fine = if far < 25.0 { grain(1, gx * 6.0, gz * 6.0) } else { 0.5 };
-                    mix([84.0, 108.0, 58.0], [126.0, 124.0, 78.0], 0.6 * grain(2, gx / 3.0, gz / 3.0) + 0.4 * fine)
-                };
-                self.lit(ground, far, curtain)
-            } else {
-                let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
-                if (y as f32) > row_of(60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky }
-            };
-            self.put(x, y, c);
+            let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
+            self.put(x, y, if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
         }
         hits.clear();
         game.along(ex, ez, dx, dz, FAR, |ids, _| {
@@ -192,8 +205,8 @@ impl<'a> View<'a> {
                     near = near.max(p.min(q));
                     far = far.min(p.max(q));
                 }
-                if near <= far && near > 0.02 {
-                    hits.push((near, far, i));
+                if near <= far {
+                    hits.push((near.max(0.02), far, i));
                 }
             }
             false
@@ -205,7 +218,7 @@ impl<'a> View<'a> {
         let mut cards_left = cards_left.into_iter().peekable();
         for &(near, far, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(x, slope, &cards[*c as usize], *at, curtain);
+                self.card(x, slope, &cards[*c as usize], *at, curtain, &depth);
             }
             let b = &game.blocks[i as usize];
             let (hx, hz) = (ex + dx * near, ez + dz * near);
@@ -214,11 +227,13 @@ impl<'a> View<'a> {
             let along = if facing_x { hz } else { hx };
             let base = match b.solid {
                 Solid::Wall => mix([176.0, 160.0, 132.0], [140.0, 120.0, 98.0], grain(3, b.lo[0], b.lo[1])),
+                Solid::Roof => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
+                Solid::Leaves => mix([52.0, 88.0, 40.0], [78.0, 112.0, 50.0], grain(6, b.lo[0], b.lo[1])),
                 Solid::Rock => [128.0, 128.0, 132.0],
                 Solid::Trunk => [92.0, 68.0, 44.0],
             };
             let (top, bottom) = (row_of(b.y[1], near), row_of(b.y[0], near));
-            for y in rows(top, bottom) {
+            for y in rows(top, bottom).filter(|y| depth[*y] >= near) {
                 let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
                 let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);
                 self.put(x, y, self.lit(base.map(|v| v * shade * mark), near, curtain));
@@ -226,17 +241,17 @@ impl<'a> View<'a> {
             // The upper side when looked down on, the lower side of a lintel when looked up at.
             let flat = if ey > b.y[1] { Some((row_of(b.y[1], far), top, 1.08)) } else if ey < b.y[0] { Some((bottom, row_of(b.y[0], far), 0.55)) } else { None };
             if let Some((a, z, light)) = flat {
-                for y in rows(a, z) {
+                for y in rows(a, z).filter(|y| depth[*y] >= near) {
                     self.put(x, y, self.lit(base.map(|v| v * light), near, curtain));
                 }
             }
         }
         for (at, c) in cards_left {
-            self.card(x, slope, &cards[*c as usize], *at, curtain);
+            self.card(x, slope, &cards[*c as usize], *at, curtain, &depth);
         }
     }
 
-    fn card(&mut self, x: usize, slope: f32, card: &Card, far: f32, curtain: f32) {
+    fn card(&mut self, x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -245,9 +260,12 @@ impl<'a> View<'a> {
             What::Person(f, _) => TALL[f.stance] + 0.1,
             What::Thing(_) => 0.4,
         };
-        let row = |h: f32| self.horizon - self.focal * (h - self.eye[1]) / depth;
+        let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
         for y in rows(row(tall), row(0.0)) {
-            let h = self.eye[1] + (self.horizon - y as f32 - 0.5) * depth / self.focal;
+            if depth_of[y] < far - 0.4 {
+                continue;
+            }
+            let h = self.eye[1] - card.y + (self.horizon - y as f32 - 0.5) * depth / self.focal;
             let c = match card.what {
                 What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Thing(kind) => thing(kind, u, h),
@@ -294,8 +312,8 @@ impl<'a> View<'a> {
         let part = (me.health / 100.0 * w as f32).round() as usize;
         self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
         if me.armed {
-            self.number(W / 2 - 8, y - 30, me.mag, 4, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
-            self.number(W / 2 + 60, y - 26, me.spare, 3, [190.0; 3]);
+            self.number(MAG_AT.0, MAG_AT.1, me.mag, MAG_AT.2, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
+            self.number(SPARE_AT.0, SPARE_AT.1, me.spare, SPARE_AT.2, [190.0; 3]);
         }
         for (n, on, c) in [(0, me.vest, [90.0, 110.0, 140.0]), (1, me.helmet, [80.0, 120.0, 70.0])] {
             if on {
@@ -332,12 +350,16 @@ impl<'a> View<'a> {
         let scale = game.config.size_m / MAP_PX as f32;
         // North is up: the map's rows count down from the far side.
         let at = |x: f32, z: f32| (x / scale, MAP_PX as f32 - z / scale);
-        let mut plan = vec![[88.0, 112.0, 72.0]; MAP_PX * MAP_PX];
-        for b in game.blocks.iter().filter(|b| b.solid == Solid::Wall) {
+        let mut plan: Vec<[f32; 3]> = (0..MAP_PX * MAP_PX)
+            .map(|i| ((i % MAP_PX) as f32 * scale + scale / 2.0, (MAP_PX - 1 - i / MAP_PX) as f32 * scale + scale / 2.0))
+            .map(|(x, z)| ground(game, x, z, game.land.height(x, z), FAR))
+            .map(|c| c.map(|v| v * 0.92))
+            .collect();
+        for b in game.blocks.iter().filter(|b| b.solid == Solid::Roof) {
             let ((x0, y1), (x1, y0)) = (at(b.lo[0], b.lo[1]), at(b.hi[0], b.hi[1]));
             for y in y0 as usize..=(y1 as usize).min(MAP_PX - 1) {
                 for x in x0 as usize..=(x1 as usize).min(MAP_PX - 1) {
-                    plan[y * MAP_PX + x] = [176.0, 168.0, 150.0];
+                    plan[y * MAP_PX + x] = [212.0, 204.0, 190.0];
                 }
             }
         }
@@ -378,6 +400,23 @@ impl<'a> View<'a> {
         let (shrinking, left) = game.zone_clock_s();
         self.number(MAP_AT.0 + MAP_PX, MAP_AT.1 - 24, left.ceil() as u32, 3, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
     }
+}
+
+/// The colour of the ground at a place, with the light from one side.
+fn ground(game: &Battle, x: f32, z: f32, bed: f32, far: f32) -> [f32; 3] {
+    if bed < 0.0 {
+        return mix([92.0, 150.0, 160.0], [40.0, 86.0, 122.0], (-bed / 2.5).min(1.0)).map(|v| v * (0.94 + 0.12 * grain(7, x * 0.7, z * 0.7)));
+    }
+    let fine = if far < 25.0 { grain(1, x * 6.0, z * 6.0) } else { 0.5 };
+    let (a, b) = match game.land.cover(x, z) {
+        Cover::Field => ([84.0, 108.0, 58.0], [126.0, 124.0, 78.0]),
+        Cover::Forest => ([62.0, 86.0, 44.0], [92.0, 100.0, 60.0]),
+        Cover::Sand => ([190.0, 176.0, 136.0], [206.0, 192.0, 152.0]),
+        Cover::Road => ([138.0, 122.0, 98.0], [152.0, 136.0, 110.0]),
+        Cover::Village => ([120.0, 116.0, 88.0], [142.0, 134.0, 104.0]),
+    };
+    let slope = game.land.height(x + 1.5, z) - game.land.height(x - 1.5, z) + 0.5 * (game.land.height(x, z + 1.5) - game.land.height(x, z - 1.5));
+    mix(a, b, 0.6 * grain(2, x / 3.0, z / 3.0) + 0.4 * fine).map(|v| v * (1.0 - slope * 0.16).clamp(0.6, 1.3))
 }
 
 fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {

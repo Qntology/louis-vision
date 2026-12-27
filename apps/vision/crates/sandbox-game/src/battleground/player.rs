@@ -3,7 +3,7 @@
 
 use std::f32::consts::TAU;
 
-use super::view::{read_number, HEADING_AT, HEALTH_BAR, MAP_AT, MAP_PX, MEDKITS_AT, PICK_AT};
+use super::view::{read_number, HEADING_AT, HEALTH_BAR, MAG_AT, MAP_AT, MAP_PX, MEDKITS_AT, PICK_AT, SPARE_AT};
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -19,6 +19,9 @@ pub struct Signs {
     pub health: f32,
     pub medkits: u32,
     pub can_pick: bool,
+    /// Rounds in the rifle; none without a rifle.
+    pub mag: Option<u32>,
+    pub spare: u32,
 }
 
 const WHITE: [u8; 3] = [240; 3];
@@ -57,6 +60,83 @@ pub fn read_signs(frame: &GameFrame) -> Signs {
         health: full as f32 / w as f32 * 100.0,
         medkits: read_number(frame, MEDKITS_AT, [230, 90, 90]).unwrap_or(0),
         can_pick: frame.pixel(PICK_AT.0 as u32 + 1, PICK_AT.1 as u32 + 1) == WHITE && frame.pixel(PICK_AT.0 as u32 + 9, PICK_AT.1 as u32 + 6) == [20; 3],
+        mag: read_number(frame, MAG_AT, WHITE).or_else(|| read_number(frame, MAG_AT, [230, 60, 50])),
+        spare: read_number(frame, SPARE_AT, [190; 3]).unwrap_or(0),
+    }
+}
+
+/// Houses on the small map, and places where the player came no further.
+#[derive(Clone, Debug, Default)]
+pub struct Chart {
+    walls: Vec<bool>,
+    bumps: Vec<u8>,
+}
+
+impl Chart {
+    /// Reads the houses once: they do not move. The blue over the map outside the zone is allowed for.
+    pub fn read(&mut self, frame: &GameFrame) {
+        if self.walls.is_empty() {
+            let close = |p: [u8; 3], c: [i32; 3]| (0..3).all(|k| (i32::from(p[k]) - c[k]).abs() < 10);
+            let house = |x: usize, y: usize| {
+                let p = frame.pixel((MAP_AT.0 + x) as u32, (MAP_AT.1 + MAP_PX - 1 - y) as u32);
+                close(p, [212, 204, 190]) || close(p, [134, 152, 210])
+            };
+            self.walls = (0..MAP_PX * MAP_PX).map(|i| house(i % MAP_PX, i / MAP_PX)).collect();
+            self.bumps = vec![0; MAP_PX * MAP_PX];
+        }
+    }
+
+    pub fn bump(&mut self, x: f32, y: f32) {
+        if x >= 0.0 && y >= 0.0 && (x as usize) < MAP_PX && (y as usize) < MAP_PX && !self.bumps.is_empty() {
+            let b = &mut self.bumps[y as usize * MAP_PX + x as usize];
+            *b = b.saturating_add(1);
+        }
+    }
+
+    /// The cheapest way round houses and bumps: the place on it a few map pixels ahead.
+    pub fn ahead(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        let cell = |p: (f32, f32)| ((p.0.max(0.0) as usize).min(MAP_PX - 1), (p.1.max(0.0) as usize).min(MAP_PX - 1));
+        let ((x0, y0), goal) = (cell(from), cell(to));
+        if self.walls.is_empty() || (x0, y0) == goal {
+            return to;
+        }
+        // From the goal outwards, so that every cell knows its next one.
+        let mut cost = vec![u32::MAX; MAP_PX * MAP_PX];
+        let mut next = vec![0usize; MAP_PX * MAP_PX];
+        let mut open = std::collections::BinaryHeap::new();
+        let id = |x: usize, y: usize| y * MAP_PX + x;
+        cost[id(goal.0, goal.1)] = 0;
+        open.push(std::cmp::Reverse((0u32, id(goal.0, goal.1))));
+        while let Some(std::cmp::Reverse((c, i))) = open.pop() {
+            if i == id(x0, y0) {
+                break;
+            }
+            if c > cost[i] {
+                continue;
+            }
+            let (x, y) = ((i % MAP_PX) as i32, (i / MAP_PX) as i32);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let (a, b) = (x + dx, y + dy);
+                if a < 0 || b < 0 || a >= MAP_PX as i32 || b >= MAP_PX as i32 {
+                    continue;
+                }
+                let j = id(a as usize, b as usize);
+                let step = if dx != 0 && dy != 0 { 14 } else { 10 };
+                let c = c + step * (1 + if self.walls[i] { 12 } else { 0 } + 6 * u32::from(self.bumps[i]));
+                if c < cost[j] {
+                    (cost[j], next[j]) = (c, i);
+                    open.push(std::cmp::Reverse((c, j)));
+                }
+            }
+        }
+        let mut at = id(x0, y0);
+        for _ in 0..3 {
+            if at == id(goal.0, goal.1) {
+                return to;
+            }
+            at = next[at];
+        }
+        ((at % MAP_PX) as f32 + 0.5, (at / MAP_PX) as f32 + 0.5)
     }
 }
 
@@ -137,6 +217,27 @@ mod tests {
             assert!((signs.health - me.health).abs() < 1.0);
             assert_eq!(signs.medkits, seed as u32);
         }
+    }
+
+    #[test]
+    fn the_way_goes_round_houses_and_places_where_it_was_stuck() {
+        let mut chart = Chart { walls: vec![false; MAP_PX * MAP_PX], bumps: vec![0; MAP_PX * MAP_PX] };
+        assert_eq!(chart.ahead((50.5, 50.5), (60.5, 50.5)), (53.5, 50.5));
+        for y in 45..=53 {
+            chart.walls[y * MAP_PX + 52] = true;
+        }
+        let walk = |chart: &Chart| {
+            let (mut at, mut through) = ((50.5, 50.5), false);
+            for _ in 0..12 {
+                at = chart.ahead(at, (60.5, 50.5));
+                through |= at.0 as usize == 52 && (45..=53).contains(&(at.1 as usize));
+            }
+            (at, through)
+        };
+        assert_eq!(walk(&chart), ((60.5, 50.5), false));
+        chart.walls.fill(false);
+        chart.bump(51.5, 50.5);
+        assert_ne!(chart.ahead((50.5, 50.5), (60.5, 50.5)).1, 0.0);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use sandbox_world::rng::Rng;
 use serde::{Deserialize, Serialize};
 
+use super::land::{Cover, Land, WATER};
 use super::sound::{Mixer, SoundKind};
 use super::view::View;
 use super::{check_act, placement_points, Shown, StepInput, RAD_PER_COUNT, STEP_S};
@@ -10,10 +11,15 @@ use super::{check_act, placement_points, Shown, StepInput, RAD_PER_COUNT, STEP_S
 pub const EYE: [f32; 3] = [1.62, 1.05, 0.35];
 pub const TALL: [f32; 3] = [1.78, 1.2, 0.5];
 pub const BODY_R: f32 = 0.3;
+/// How deep the feet of a swimmer hang.
+const SWIMS_LOW: f32 = 1.35;
 pub const HEAD_H: f32 = 0.27;
 const SPEED: [f32; 3] = [4.3, 2.4, 0.9];
 const SPRINT: f32 = 6.2;
 const WALK_SLOWLY: f32 = 1.9;
+const SWIM: f32 = 1.8;
+/// Steeper than this nobody climbs.
+const TOO_STEEP: f32 = 1.3;
 const MAG: u32 = 30;
 const SHOT_EVERY: u32 = 3;
 const RELOAD_STEPS: u32 = 66;
@@ -36,7 +42,7 @@ pub struct BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 640.0, bots: 99, first_wait_s: 60.0, voices: 0 }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0 }
     }
 }
 
@@ -44,8 +50,10 @@ impl Default for BattleConfig {
 #[serde(rename_all = "snake_case")]
 pub enum Solid {
     Wall,
+    Roof,
     Rock,
     Trunk,
+    Leaves,
 }
 
 /// A box that stops walkers and shots.
@@ -89,6 +97,8 @@ pub enum DeathCause {
 #[derive(Clone, Debug)]
 pub struct Fighter {
     pub x: f32,
+    /// Height of the feet.
+    pub y: f32,
     pub z: f32,
     pub yaw: f32,
     pub pitch: f32,
@@ -112,6 +122,7 @@ pub struct Fighter {
     recoil: f32,
     stride: f32,
     pub moving: bool,
+    pub swims: bool,
     goal: (f32, f32),
     target: Option<usize>,
     seen_for: u32,
@@ -119,11 +130,20 @@ pub struct Fighter {
 }
 
 impl Fighter {
+    pub fn eye(&self) -> [f32; 3] {
+        [self.x, self.y + EYE[self.stance], self.z]
+    }
+
+    /// The middle of the chest.
+    pub fn chest(&self) -> [f32; 3] {
+        [self.x, self.y + TALL[self.stance] * 0.66, self.z]
+    }
+
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
-            x, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
+            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
             medkits: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0,
-            stride: 0.0, moving: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0,
+            stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0,
         }
     }
 }
@@ -180,6 +200,7 @@ pub struct Battle {
     pub seed: u64,
     pub config: BattleConfig,
     pub step: u64,
+    pub land: Land,
     pub blocks: Vec<Block>,
     pub loot: Vec<Loot>,
     /// Number 0 is the player.
@@ -235,7 +256,8 @@ impl Battle {
         let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
-        let (blocks, loot) = lay_out(size, &mut rng);
+        let land = Land::new(seed, size, &mut rng);
+        let (blocks, loot) = lay_out(&land, &mut rng);
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -247,16 +269,18 @@ impl Battle {
         }
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
         let mut battle = Battle {
-            seed, config, step: 0, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            seed, config, step: 0, land, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, aiming: false, grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
             let near_player = battle.fighters.first().is_some_and(|p| (p.x - x).hypot(p.z - z) < 25.0f32.min(size / 8.0));
-            if battle.is_free(x, z) && !near_player {
+            if battle.is_free(x, z) && battle.land.height(x, z) > 0.4 && !near_player {
                 let yaw = battle.rng.range_f32(-3.1, 3.1);
-                battle.fighters.push(Fighter::at(x, z, yaw));
+                let mut f = Fighter::at(x, z, yaw);
+                f.y = battle.land.height(x, z);
+                battle.fighters.push(f);
             }
         }
         battle.next_zone = battle.smaller_zone();
@@ -302,7 +326,7 @@ impl Battle {
 
     fn mix(&mut self, audio: &mut Vec<i16>) {
         let me = &self.fighters[0];
-        let ear = [me.x, EYE[me.stance], me.z];
+        let ear = me.eye();
         // Taken out for the call: the mixer asks the island what stands between a sound and the ear.
         let mut mixer = std::mem::take(&mut self.mixer);
         mixer.step(self.step, ear, me.yaw, &|from| self.blocked(ear, from), audio);
@@ -374,7 +398,7 @@ impl Battle {
             }
             best * flat <= leaves
         });
-        best
+        self.land.first_ground(o, d, best)
     }
 
     pub fn blocked(&self, a: [f32; 3], b: [f32; 3]) -> bool {
@@ -388,10 +412,11 @@ impl Battle {
         if x < BODY_R || z < BODY_R || x > s - BODY_R || z > s - BODY_R {
             return false;
         }
+        let feet = self.land.height(x, z);
         let touches = |i: &u32| {
             let b = &self.blocks[*i as usize];
             let (nx, nz) = (x.clamp(b.lo[0], b.hi[0]), z.clamp(b.lo[1], b.hi[1]));
-            (nx - x).hypot(nz - z) < BODY_R && b.y[0] < 1.7
+            (nx - x).hypot(nz - z) < BODY_R && b.y[0] < feet + 1.7 && b.y[1] > feet + 0.3
         };
         [(-BODY_R, -BODY_R), (BODY_R, -BODY_R), (-BODY_R, BODY_R), (BODY_R, BODY_R)]
             .iter()
@@ -403,10 +428,10 @@ impl Battle {
         let z = self.zone;
         let r = if self.phase == 0 { self.config.size_m * 0.3 } else if z.r < 4.0 { 0.0 } else { z.r * 0.55 };
         let s = self.config.size_m;
-        for _ in 0..200 {
+        for tries in 0..200 {
             let (a, d) = (self.rng.range_f32(0.0, std::f32::consts::TAU), self.rng.next_f32().sqrt() * (z.r - r).max(0.0));
             let (x, zz) = (z.x + a.cos() * d, z.z + a.sin() * d);
-            if x > r.min(s / 2.0) && zz > r.min(s / 2.0) && x < s - r.min(s / 2.0) && zz < s - r.min(s / 2.0) {
+            if x > r.min(s / 2.0) && zz > r.min(s / 2.0) && x < s - r.min(s / 2.0) && zz < s - r.min(s / 2.0) && (tries > 150 || self.land.height(x, zz) > 0.8) {
                 return Zone { x, z: zz, r };
             }
         }
@@ -575,11 +600,11 @@ impl Battle {
         let f = &mut self.fighters[i];
         if f.armed && f.reload_left == 0 && f.mag < MAG && f.spare > 0 {
             f.reload_left = RELOAD_STEPS;
-            let (x, z, empty) = (f.x, f.z, f.mag == 0);
+            let ([x, y, z], empty) = (f.chest(), f.mag == 0);
             if i == 0 {
                 self.tally.reloads += u32::from(empty);
             }
-            self.mixer.make(SoundKind::Reload, i, [x, 1.2, z], self.step);
+            self.mixer.make(SoundKind::Reload, i, [x, y, z], self.step);
         }
     }
 
@@ -602,20 +627,28 @@ impl Battle {
     }
 
     fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
+        let speed = if self.fighters[i].swims { speed.min(SWIM) } else { speed };
         let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
-        let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free(*x, *z));
+        let here = self.land.height(x, z);
+        let climbs = |a: f32, b: f32| self.land.height(a, b) - here < TOO_STEEP * (a - x).hypot(b - z).max(1e-4) || self.land.swims(x, z);
+        let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free(*x, *z) && climbs(*x, *z));
+        let swims = to.is_some_and(|(x, z)| self.land.swims(x, z));
+        let height = to.map_or(here, |(x, z)| if swims { WATER - SWIMS_LOW } else { self.land.height(x, z) });
         let f = &mut self.fighters[i];
         f.moving = to.is_some();
         let Some((nx, nz)) = to else { return false };
-        (f.x, f.z) = (nx, nz);
+        (f.x, f.y, f.z, f.swims) = (nx, height, nz, swims);
+        if swims {
+            (f.stance, f.reload_left) = (0, 0);
+        }
         f.stride += (nx - x).hypot(nz - z);
         // Running feet are heard from far, crouched and slow ones hardly.
         let (reach, kind) = if speed > 5.0 { (2.1, SoundKind::Run) } else { (1.5, SoundKind::Walk) };
         if f.stride > reach {
             f.stride = 0.0;
-            if speed > 2.0 {
-                self.mixer.make(kind, i, [nx, 0.05, nz], self.step);
+            if speed > 2.0 && !swims {
+                self.mixer.make(kind, i, [nx, height + 0.05, nz], self.step);
             }
         }
         true
@@ -623,10 +656,10 @@ impl Battle {
 
     fn fire(&mut self, i: usize, spread: f32) {
         let f = &self.fighters[i];
-        if !f.armed || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 {
+        if !f.armed || f.swims || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 {
             return;
         }
-        let o = [f.x, EYE[f.stance], f.z];
+        let o = f.eye();
         let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
         let f = &mut self.fighters[i];
         let d = heading(f.yaw + a * spread, f.pitch + f.recoil + b * spread);
@@ -671,7 +704,7 @@ impl Battle {
         let (dx, dz) = (b.x - a.x, b.z - a.z);
         dx.hypot(dz) < reach * [1.0, 0.75, 0.4][b.stance]
             && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
-            && !self.blocked([a.x, EYE[a.stance], a.z], [b.x, TALL[b.stance] * 0.8, b.z])
+            && !self.blocked(a.eye(), b.chest())
     }
 
     /// A bot: loots until it has a rifle, keeps inside the zone, shoots at whom it sees after a moment.
@@ -680,12 +713,12 @@ impl Battle {
             self.look(i);
         }
         if let Some(j) = self.fighters[i].target.filter(|_| self.fighters[i].armed) {
-            let (tx, ty, tz) = { let t = &self.fighters[j]; (t.x, TALL[t.stance] * 0.62, t.z) };
+            let [tx, ty, tz] = self.fighters[j].chest();
             let f = &mut self.fighters[i];
             let (dx, dz) = (tx - f.x, tz - f.z);
             let far = dx.hypot(dz).max(0.5);
             f.yaw += turn_between(f.yaw, dx.atan2(dz)).clamp(-0.12, 0.12);
-            f.pitch = ((ty - EYE[f.stance]) / far).atan();
+            f.pitch = ((ty - f.eye()[1]) / far).atan();
             f.moving = false;
             f.seen_for += 1;
             let facing = turn_between(f.yaw, dx.atan2(dz)).abs() < 0.03;
@@ -768,7 +801,7 @@ impl Battle {
 fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
     let tall = TALL[f.stance];
     let half = if f.stance == 2 { 0.5 } else { BODY_R };
-    let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [y0, y1], solid: Solid::Wall });
+    let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [f.y + y0, f.y + y1], solid: Solid::Wall });
     let (head, body) = (part(tall - HEAD_H, tall, 0.13), part(0.0, tall - HEAD_H, half));
     match (head, body) {
         (Some(h), Some(b)) => Some((h.min(b), h < b)),
@@ -777,48 +810,80 @@ fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
     }
 }
 
-/// Houses with a door on two sides and loot inside, rocks and trees between them.
-fn lay_out(size: f32, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
+/// Houses in the villages and a few alone, trees thick in the forests and thin elsewhere, rocks on the slopes.
+fn lay_out(land: &Land, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
+    let size = land.size;
     let (mut blocks, mut loot, mut taken) = (Vec::new(), Vec::new(), Vec::<([f32; 2], f32)>::new());
-    let mut place = |rng: &mut Rng, r: f32| {
-        for _ in 0..40 {
-            let at = [rng.range_f32(r + 3.0, size - r - 3.0), rng.range_f32(r + 3.0, size - r - 3.0)];
-            if taken.iter().all(|(o, q)| (o[0] - at[0]).hypot(o[1] - at[1]) > r + q + 1.5) {
-                taken.push((at, r));
-                return Some(at);
+    let mut homes: Vec<([f32; 2], f32, f32)> = Vec::new();
+    let sides = |rng: &mut Rng| (rng.range_f32(6.0, 11.0), rng.range_f32(6.0, 11.0));
+    for v in &land.villages {
+        for _ in 0..(v.r * v.r / 95.0) as usize {
+            let (w, d) = sides(rng);
+            for _ in 0..12 {
+                let (a, far) = (rng.range_f32(0.0, std::f32::consts::TAU), rng.next_f32().sqrt() * (v.r - 4.0));
+                homes.push(([v.x + a.cos() * far, v.z + a.sin() * far], w, d));
+                let last = homes[homes.len() - 1];
+                if homes[..homes.len() - 1].iter().any(|h| (h.0[0] - last.0[0]).hypot(h.0[1] - last.0[1]) < (h.1.hypot(h.2) + w.hypot(d)) / 2.0 + 1.6) {
+                    homes.pop();
+                } else {
+                    break;
+                }
             }
         }
-        None
-    };
-    let area = size * size;
-    for _ in 0..(area / 2600.0) as usize {
-        let (w, d) = (rng.range_f32(6.0, 11.0), rng.range_f32(6.0, 11.0));
-        let Some([x, z]) = place(rng, w.hypot(d) / 2.0) else { continue };
-        house(&mut blocks, rng, x, z, w, d);
+    }
+    for _ in 0..(size * size / 30_000.0) as usize {
+        let (w, d) = sides(rng);
+        let at = [rng.range_f32(20.0, size - 20.0), rng.range_f32(20.0, size - 20.0)];
+        let ground: Vec<f32> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().map(|(a, b)| land.height(at[0] + a * w / 2.0, at[1] + b * d / 2.0)).collect();
+        let (low, high) = ground.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, h| (a.0.min(*h), a.1.max(*h)));
+        if low > 1.0 && high - low < 0.9 && homes.iter().all(|h| (h.0[0] - at[0]).hypot(h.0[1] - at[1]) > 20.0) {
+            homes.push((at, w, d));
+        }
+    }
+    for (at, w, d) in homes {
+        taken.push((at, w.hypot(d) / 2.0));
+        house(&mut blocks, rng, at[0], land.height(at[0], at[1]), at[1], w, d);
         for _ in 0..2 + rng.below(3) {
             let kind = LootKind::ALL[[0, 0, 1, 1, 2, 3, 4][rng.below(7) as usize]];
-            loot.push(Loot { kind, x: x + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: z + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false });
+            loot.push(Loot { kind, x: at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false });
         }
     }
-    for _ in 0..(area / 900.0) as usize {
-        let r = rng.range_f32(0.5, 1.6);
-        if let Some([x, z]) = place(rng, r * 1.4) {
-            blocks.push(Block { lo: [x - r, z - r * 0.8], hi: [x + r, z + r * 0.8], y: [0.0, rng.range_f32(0.7, 1.9)], solid: Solid::Rock });
+    let homes = taken.len();
+    for _ in 0..(size * size / 80.0) as usize {
+        let (x, z) = (rng.range_f32(3.0, size - 3.0), rng.range_f32(3.0, size - 3.0));
+        let (ground, cover) = (land.height(x, z), land.cover(x, z));
+        let steep = (land.height(x + 2.0, z) - land.height(x - 2.0, z)).hypot(land.height(x, z + 2.0) - land.height(x, z - 2.0)) / 4.0;
+        let (tree, rock) = match cover {
+            _ if ground < 0.4 => (0.0, 0.0),
+            Cover::Forest => (0.62, 0.05),
+            Cover::Field => (0.1, if steep > 0.35 { 0.3 } else { 0.07 }),
+            Cover::Sand => (0.05, 0.05),
+            Cover::Village => (0.06, 0.0),
+            Cover::Road => (0.0, 0.0),
+        };
+        let what = rng.next_f32();
+        let r = if what < tree { rng.range_f32(0.16, 0.34) } else { rng.range_f32(0.5, 1.8) };
+        let spot = taken.iter().enumerate().all(|(i, (o, q))| (o[0] - x).abs() > 14.0 || (o[0] - x).hypot(o[1] - z) > r + q + if i < homes { 0.8 } else { 1.0 });
+        if what >= tree + rock || !spot {
+            continue;
         }
-    }
-    for _ in 0..(area / 260.0) as usize {
-        if let Some([x, z]) = place(rng, 0.9) {
-            let r = rng.range_f32(0.16, 0.32);
-            blocks.push(Block { lo: [x - r, z - r], hi: [x + r, z + r], y: [0.0, rng.range_f32(5.0, 9.0)], solid: Solid::Trunk });
+        taken.push(([x, z], r));
+        if what < tree {
+            let high = rng.range_f32(5.0, 9.5);
+            let wide = rng.range_f32(1.0, 2.1);
+            blocks.push(Block { lo: [x - r, z - r], hi: [x + r, z + r], y: [ground - 0.6, ground + high * 0.7], solid: Solid::Trunk });
+            blocks.push(Block { lo: [x - wide, z - wide], hi: [x + wide, z + wide], y: [ground + high * 0.45, ground + high], solid: Solid::Leaves });
+        } else {
+            blocks.push(Block { lo: [x - r, z - r * 0.8], hi: [x + r, z + r * 0.8], y: [ground - 1.0, ground + r * rng.range_f32(0.8, 1.3)], solid: Solid::Rock });
         }
     }
     (blocks, loot)
 }
 
-fn house(blocks: &mut Vec<Block>, rng: &mut Rng, x: f32, z: f32, w: f32, d: f32) {
+fn house(blocks: &mut Vec<Block>, rng: &mut Rng, x: f32, floor: f32, z: f32, w: f32, d: f32) {
     const THICK: f32 = 0.2;
     const HIGH: f32 = 3.0;
-    let mut wall = |lo: [f32; 2], hi: [f32; 2], y: [f32; 2]| blocks.push(Block { lo, hi, y, solid: Solid::Wall });
+    let mut wall = |lo: [f32; 2], hi: [f32; 2], y: [f32; 2]| blocks.push(Block { lo, hi, y: [floor + y[0], floor + y[1]], solid: Solid::Wall });
     let first_door = rng.below(4);
     for side in 0..4u32 {
         let alongx = side % 2 == 0;
@@ -832,13 +897,14 @@ fn house(blocks: &mut Vec<Block>, rng: &mut Rng, x: f32, z: f32, w: f32, d: f32)
             let (lo, hi) = if alongx { ([x + a, z + off - THICK / 2.0], [x + b, z + off + THICK / 2.0]) } else { ([x + off - THICK / 2.0, z + a], [x + off + THICK / 2.0, z + b]) };
             wall(lo, hi, y);
         };
-        piece(-long / 2.0, at, [0.0, HIGH]);
-        piece(at + gap, long / 2.0, [0.0, HIGH]);
+        piece(-long / 2.0, at, [-1.0, HIGH]);
+        piece(at + gap, long / 2.0, [-1.0, HIGH]);
         piece(at, at + gap, [2.2, HIGH]);
         if !door {
-            piece(at, at + gap, [0.0, 1.0]);
+            piece(at, at + gap, [-1.0, 1.0]);
         }
     }
+    blocks.push(Block { lo: [x - w / 2.0 - 0.3, z - d / 2.0 - 0.3], hi: [x + w / 2.0 + 0.3, z + d / 2.0 + 0.3], y: [floor + HIGH, floor + HIGH + 0.25], solid: Solid::Roof });
 }
 
 #[cfg(test)]
@@ -852,10 +918,13 @@ mod tests {
     /// Two alone on a bare field, the other one straight ahead.
     fn field(far: f32) -> Battle {
         let mut b = small(1, 1);
+        b.land = Land::flat(160.0);
         b.blocks.clear();
         b.grid.iter_mut().for_each(Vec::clear);
         (b.fighters[0].x, b.fighters[0].z, b.fighters[0].yaw) = (80.0, 60.0, 0.0);
         (b.fighters[1].x, b.fighters[1].z) = (80.0, 60.0 + far);
+        (b.fighters[0].y, b.fighters[1].y) = (1.0, 1.0);
+        (b.fighters[0].swims, b.fighters[1].swims) = (false, false);
         b
     }
 
@@ -890,7 +959,7 @@ mod tests {
         assert_eq!((b.truth().shots, b.truth().hits), (1, 1));
         let mut b = field(20.0);
         armed(&mut b.fighters[0]);
-        b.blocks.push(Block { lo: [78.0, 70.0], hi: [82.0, 70.5], y: [0.0, 3.0], solid: Solid::Wall });
+        b.blocks.push(Block { lo: [78.0, 70.0], hi: [82.0, 70.5], y: [0.0, 4.0], solid: Solid::Wall });
         for x in [79.0, 81.0] {
             let cell = b.cell_of(x, 70.2).unwrap();
             b.grid[cell].push(0);

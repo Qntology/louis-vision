@@ -6,10 +6,13 @@
 //! What is really there ([`Battle::truth`], [`sound::Heard`]) is for scoring and teaching, never for the player.
 //!
 //! This is our own small game. It holds no picture, sound, map or number taken from another game, and it cannot
-//! connect to one. It leaves out the flight and the parachute, vehicles, hills and swimming.
+//! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
+pub mod land;
 pub mod player;
+pub mod senses;
 pub mod sound;
+pub mod survivor;
 pub mod view;
 pub mod world;
 
