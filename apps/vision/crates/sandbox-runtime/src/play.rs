@@ -1,6 +1,6 @@
 //! 스스로 놀기: `minecraft_like` 세계에서 놀이꾼이 일인칭 그림만 보고 13단 사다리를 오릅니다.
 //!
-//! 놀이꾼은 세계에 정답을 묻지 않습니다. 그림을 읽는 눈은 둘입니다: 배운 눈([`Runtime::game_eyes_at`])이 있으면 그것이고, 없으면
+//! 놀이꾼은 세계에 정답을 묻지 않습니다. 그림을 읽는 눈은 둘입니다: EmbeddingGemma 2 가 있으면 프로그램에 든 배운 눈([`Runtime::game_eyes_at`])이고, 없으면
 //! sandbox-game 안의 색 규칙입니다. 새 전술은 걷는 중의 그림도 잘 읽는 배운 눈에서만 이득이라, 색 규칙은 처음 전술로 놉니다.
 use std::path::PathBuf;
 
@@ -30,7 +30,7 @@ pub(crate) enum GameEyes {
     #[default]
     Rules,
     /// 여기 있는 배운 눈을 첫 놀이 때 엽니다
-    At { gemma: PathBuf, reader: PathBuf, device: Device },
+    At { gemma: PathBuf, reader: Option<PathBuf>, device: Device },
     Learned(Box<dyn LookReader + Send>),
 }
 
@@ -61,8 +61,8 @@ fn opened(mut eyes: Box<dyn LookReader + Send>) -> GameEyes {
 }
 
 impl Runtime {
-    /// 배운 눈의 자리: `gemma` 폴더와 칸 판독기 `reader`. 이미 열었으면 그대로 둡니다
-    pub fn game_eyes_at(&mut self, gemma: PathBuf, reader: PathBuf, device: Device) {
+    /// 배운 눈의 자리: `gemma` 폴더와, 프로그램에 든 것 대신 쓸 칸 판독기 `reader`. 이미 열었으면 그대로 둡니다
+    pub fn game_eyes_at(&mut self, gemma: PathBuf, reader: Option<PathBuf>, device: Device) {
         if !matches!(self.game_eyes, GameEyes::Learned(_)) {
             self.game_eyes = GameEyes::At { gemma, reader, device };
         }
@@ -77,7 +77,7 @@ impl Runtime {
             return Err("minecraft_like 프로필이 아닙니다 (world_new 에 profile=minecraft_like 필요)".into());
         }
         if let GameEyes::At { gemma, reader, device } = &self.game_eyes {
-            self.game_eyes = match LearnedView::load(gemma, None, reader, device) {
+            self.game_eyes = match reader.as_ref().map_or_else(|| LearnedView::own(gemma, device), |reader| LearnedView::load(gemma, None, reader, device)) {
                 Ok(view) => opened(Box::new(LearnedEyes(view))),
                 Err(e) => {
                     eprintln!("[PLAY EYES] 배운 눈을 열지 못해 색 규칙으로 봅니다: {e:#}");
@@ -139,7 +139,7 @@ mod tests {
         let looks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let mut rt = runtime("minecraft_like");
         rt.game_eyes = GameEyes::Learned(Box::new(Blind(looks.clone())));
-        rt.game_eyes_at("elsewhere".into(), "elsewhere".into(), Device::Cpu);
+        rt.game_eyes_at("elsewhere".into(), None, Device::Cpu);
         let told = rt.api_call("game_play", &json!({"ticks": 200})).expect("play");
         assert_eq!(told["eyes"], "learned");
         assert!(looks.load(std::sync::atomic::Ordering::Relaxed) > 0, "그림은 배운 눈에게 간다");
@@ -170,9 +170,11 @@ mod tests {
 
     #[test]
     fn eyes_that_cannot_be_opened_leave_the_rules() {
-        let mut rt = runtime("minecraft_like");
-        rt.game_eyes_at("nowhere".into(), "nowhere/column_reader.safetensors".into(), Device::Cpu);
-        assert_eq!(rt.api_call("game_play", &json!({"ticks": 50})).expect("play")["eyes"], "rules");
+        for reader in [None, Some("nowhere/column_reader.safetensors".into())] {
+            let mut rt = runtime("minecraft_like");
+            rt.game_eyes_at("nowhere".into(), reader, Device::Cpu);
+            assert_eq!(rt.api_call("game_play", &json!({"ticks": 50})).expect("play")["eyes"], "rules");
+        }
     }
 
     #[test]
