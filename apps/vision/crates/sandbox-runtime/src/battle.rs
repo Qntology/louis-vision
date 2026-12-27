@@ -1,8 +1,12 @@
 //! `battleground` 프로필: 한 사람이 봇들과 겨룹니다. 놀이꾼이 받는 것은 화면과 소리뿐이고, 답은 키와 마우스입니다.
 //! 정답(`battle_truth`)은 재는 쪽만 읽습니다.
 
+use std::path::PathBuf;
+
+use candle_core::Device;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use sandbox_game::battleground::battle_eyes::Learned;
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
 use sandbox_game::battleground::{Battle, BattleConfig, Shown, StepInput, AUDIO_RATE};
@@ -18,7 +22,17 @@ const NOT_HERE: &str = "battleground 프로필이 아닙니다 (world_new 에 pr
 pub(crate) struct Match {
     game: Battle,
     player: Survivor,
-    senses: Box<dyn Senses + Send>,
+}
+
+/// 놀이꾼의 눈과 귀. 판이 바뀌어도 그대로 씁니다
+#[derive(Default)]
+pub(crate) enum BattleSenses {
+    /// 지도와 화면의 글자만 봅니다
+    #[default]
+    MapOnly,
+    /// 여기 있는 EmbeddingGemma 2 를 첫 판 때 엽니다
+    At(PathBuf, Device),
+    Learned(Box<Learned>),
 }
 
 fn shown_json(shown: &Shown) -> Value {
@@ -32,7 +46,7 @@ fn shown_json(shown: &Shown) -> Value {
 
 impl Runtime {
     pub(crate) fn new_battle(&self) -> Option<Match> {
-        (self.cfg.profile == GameProfile::Battleground).then(|| Match { game: Battle::new(self.cfg.seed, BattleConfig::default()), player: Survivor::default(), senses: Box::new(Numb) })
+        (self.cfg.profile == GameProfile::Battleground).then(|| Match { game: Battle::new(self.cfg.seed, BattleConfig::default()), player: Survivor::default() })
     }
 
     /// `battle_act { chunk: [{keys, buttons, dx, dy, scroll, repeat}] }`: 한 번에 1~300걸음(한 걸음 1/30초). 끝난 뒤의 화면과 그동안의 소리를 돌려줍니다.
@@ -59,9 +73,26 @@ impl Runtime {
         let trace = args.get("trace").and_then(Value::as_bool).unwrap_or(false);
         let asked: Vec<&str> = args.get("told").and_then(Value::as_array).map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         let told = Told::of(asked).ok_or("told 에는 people, things, ways, sounds 만 적습니다")?;
-        let Match { game, player, senses } = self.battle.as_mut().ok_or(NOT_HERE)?;
+        if self.battle.is_none() {
+            return Err(NOT_HERE.into());
+        }
+        if let BattleSenses::At(gemma, device) = &self.battle_senses {
+            self.battle_senses = match Learned::own(gemma, device) {
+                Ok(learned) => BattleSenses::Learned(Box::new(learned)),
+                Err(e) => {
+                    eprintln!("[BATTLE EYES] 배운 눈과 귀를 열지 못해 지도만 봅니다: {e:#}");
+                    BattleSenses::MapOnly
+                }
+            };
+        }
+        let mut numb = Numb;
+        let senses: &mut dyn Senses = match &mut self.battle_senses {
+            BattleSenses::Learned(learned) => learned.as_mut(),
+            _ => &mut numb,
+        };
+        let Match { game, player } = self.battle.as_mut().expect("checked above");
         let until = game.step + steps;
-        let acts = play_on(game, player, senses.as_mut(), until, told, trace)?;
+        let acts = play_on(game, player, senses, until, told, trace)?;
         let (truth, runs) = (game.truth(), player.looks.runs);
         eprintln!(
             "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points{}",

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use sandbox_game::battleground::battle_eyes::{patch_vectors, tower};
 use sandbox_game::battleground::senses::{in_picture, told_ways, SightKind};
+use sandbox_game::battleground::world::LootKind;
 use sandbox_game::battleground::{Battle, BattleConfig, Repeat, StepInput};
 use sandbox_world::rng::Rng;
 
@@ -16,7 +17,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let number = |i: usize| args[i].parse::<u64>().expect("MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT");
     let (layers, seed, pictures, light, out) = (number(2) as usize, number(3), number(4), number(5), &args[6]);
-    let tower = tower(Path::new(&args[1]), layers, &candle_core::Device::Cpu)?;
+    let tower = tower(Path::new(&args[1]), layers, &lv_core::device::select_device()?)?;
     let make = |end: &str| std::fs::File::create(format!("{out}.{end}")).map(std::io::BufWriter::new);
     let (mut rgb, mut vec, mut told) = (make("rgb")?, make("vec")?, make("jsonl")?);
     let mut rng = Rng::new(seed);
@@ -61,6 +62,16 @@ fn main() -> anyhow::Result<()> {
                     f.armed = rng.below(3) > 0;
                     f.moving = rng.below(2) == 0;
                 }
+            }
+        }
+        // And things to take lie on the ground before the player.
+        for k in 0..rng.below(4) as usize {
+            let (way, far) = (game.fighters[0].yaw + rng.range_f32(-0.6, 0.6), 1.2 + rng.next_f32().powi(2) * 20.0);
+            let (a, b) = (x + way.sin() * far, z + way.cos() * far);
+            if game.free(a, b) {
+                let n = game.loot.len();
+                let one = &mut game.loot[(done as usize * 7 + k) % n];
+                (one.x, one.z, one.taken, one.kind) = (a, b, false, LootKind::ALL[rng.below(5) as usize]);
             }
         }
         let mut frame = game.frame();

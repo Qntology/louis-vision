@@ -59,7 +59,7 @@ pub async fn rt_call(state: App<'_>, cmd: String, args: Option<Value>) -> Result
     }
     let shared: Arc<AppState> = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if cmd == "game_play" {
+        if cmd == "game_play" || cmd == "battle_play" {
             shared.show_game_eyes()?;
         }
         shared.with_world(|rt| {

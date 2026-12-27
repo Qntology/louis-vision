@@ -14,7 +14,7 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 93] = [
+pub const COMMANDS: [&str; 96] = [
     "act_status",
     "sensory_mode_set",
     "stage_dmx_state",

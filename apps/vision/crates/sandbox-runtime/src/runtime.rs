@@ -298,6 +298,7 @@ pub struct Runtime {
     pub(crate) game: Option<sandbox_game::GameState>,
     /// The match of the `battleground` profile and its player.
     pub(crate) battle: Option<crate::battle::Match>,
+    pub(crate) battle_senses: crate::battle::BattleSenses,
     /// 스스로 놀 때 그림을 읽는 눈 (`play.rs`)
     pub(crate) game_eyes: crate::play::GameEyes,
     pub(crate) cam: Camera,
@@ -388,6 +389,7 @@ impl Runtime {
             world,
             game: None,
             battle: None,
+            battle_senses: Default::default(),
             game_eyes: Default::default(),
             cam,
             parser,
