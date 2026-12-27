@@ -1349,7 +1349,7 @@ mod tests {
         assert!(b.sees(1, 0, 90.0));
         b.act(&[StepInput { dy: -90, repeat: super::super::Repeat(8), ..Default::default() }, StepInput::hold(&["8"], 1), StepInput::wait(88)]).unwrap();
         back(&mut b);
-        b.act(&[StepInput::wait(6)]).unwrap();
+        b.act(&[StepInput::wait(12)]).unwrap();
         assert!(b.fighters[1].blind > 20 && !b.sees(1, 0, 90.0), "blind for {}", b.fighters[1].blind);
     }
 
@@ -1360,15 +1360,14 @@ mod tests {
             .map(|pitch| {
                 let mut b = field(75.0);
                 (b.fighters[0].pitch, b.fighters[0].grenades) = (*pitch, 1);
-                let from = b.fighters[0].x.hypot(b.fighters[0].z);
                 b.act(&[StepInput::hold(&["5"], 1), StepInput::wait(128)]).unwrap();
                 let at = b.flying[0].at;
-                let _ = from;
                 (at[0] - b.fighters[0].x).hypot(at[2] - b.fighters[0].z)
             })
             .collect();
-        println!("{far:?}");
-        assert!(far.windows(2).all(|w| w[1] > w[0] - 0.5));
+        assert!(far.windows(2).all(|w| w[1] > w[0] - 0.5), "{far:?}");
+        // By these the player reckons how high to throw.
+        assert!((far[3] - 12.0).abs() < 1.0 && (far[6] - 23.0).abs() < 1.0, "{far:?}");
     }
 
     #[test]
