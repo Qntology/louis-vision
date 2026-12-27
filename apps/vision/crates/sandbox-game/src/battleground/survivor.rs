@@ -348,7 +348,7 @@ impl Survivor {
     /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
     pub fn turn_of(&mut self, game: &mut Battle, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], known: usize, told: Told, trace: bool) -> Result<super::Shown, String> {
         let signs = read_signs(frame);
-        let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look(frame) };
+        let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
         // Nobody is told what the open map hides.
         for (on, kind) in [(told.people, SightKind::Person), (told.things, SightKind::Thing)] {
             if on && !signs.map_open {
@@ -359,7 +359,7 @@ impl Survivor {
         if told.ways {
             look.ways = told_ways(game);
         }
-        let noises = if told.sounds { told_noises(&game.mixer.heard[known..]) } else { senses.listen(audio) };
+        let noises = if told.sounds { told_noises(&game.mixer.heard[known..]) } else { senses.listen_to_piece(audio) };
         if trace {
             self.count(game, frame, &signs, &look, &noises, known);
         }

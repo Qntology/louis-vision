@@ -86,7 +86,7 @@ impl Reader {
         })
     }
 
-    fn read(&self, vectors: Vec<f32>) -> Result<Said> {
+    fn said_and_ways(&self, vectors: Vec<f32>) -> Result<Said> {
         let x = Tensor::from_vec(vectors, (1, ROWS, COLS, WIDE), &Device::Cpu)?.permute((0, 3, 1, 2))?.contiguous()?;
         let x = (x * (WIDE as f64).sqrt())?;
         let h = self.narrow.forward(&x)?.gelu_erf()?;
@@ -116,8 +116,8 @@ impl Learned {
         Ok(Learned { tower: tower(gemma, LAYERS, device)?, reader: Reader::load(OWN_READER)?, ears: Ears::own()? })
     }
 
-    fn see(&self, frame: &GameFrame) -> Result<Look> {
-        let said = self.reader.read(patch_vectors(&self.tower, frame)?)?;
+    fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
+        let said = self.reader.said_and_ways(patch_vectors(&self.tower, frame)?)?;
         let mut sights = Vec::new();
         for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], self.reader.limits[0]), (SightKind::Thing, &said.sure[1], self.reader.limits[1])] {
             for i in peaks(sure, limit) {
@@ -146,15 +146,15 @@ impl Senses for Learned {
         "learned"
     }
 
-    fn look(&mut self, frame: &GameFrame) -> Look {
-        self.see(frame).unwrap_or_else(|e| {
+    fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
+        self.people_and_things(frame).unwrap_or_else(|e| {
             eprintln!("[BATTLE EYES] the picture could not be read: {e:#}");
             Look::default()
         })
     }
 
-    fn listen(&mut self, audio: &[i16]) -> Vec<Noise> {
-        self.ears.hear(audio).unwrap_or_else(|e| {
+    fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
+        self.ears.hear_piece(audio).unwrap_or_else(|e| {
             eprintln!("[BATTLE EARS] the sound could not be read: {e:#}");
             Vec::new()
         })

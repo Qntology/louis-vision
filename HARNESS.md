@@ -74,9 +74,9 @@
 | 단계 | 코드 | 앱에서 |
 |---|---|---|
 | 화면의 글자와 지도 | `apps/vision/crates/sandbox-game/src/battleground/player.rs::read_signs`, `read_map` | `battle_play` |
-| 사람과 물건 보기 | `…/battleground/battle_eyes.rs::see` | EmbeddingGemma 2가 있을 때. 없으면 보지 않는다 |
-| 걸어갈 쪽 보기 | `…/battleground/battle_eyes.rs::read` | 위와 같다 |
-| 소리 듣기 | `…/battleground/ears.rs::hear` | 위와 같다 |
+| 사람과 물건 보기 | `…/battleground/battle_eyes.rs::people_and_things` | EmbeddingGemma 2가 있을 때. 없으면 보지 않는다 |
+| 걸어갈 쪽 보기 | `…/battleground/battle_eyes.rs::said_and_ways` | 위와 같다 |
+| 소리 듣기 | `…/battleground/ears.rs::hear_piece` | 위와 같다 |
 | 길 찾아 가기 | `…/battleground/survivor.rs::plan`, `go` | `battle_play` |
 | 싸우고 살아남기 | `…/battleground/survivor.rs::decide` | `battle_play` |
 

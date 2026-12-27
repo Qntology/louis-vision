@@ -54,9 +54,9 @@ pub struct Look {
 
 pub trait Senses {
     fn name(&self) -> &str;
-    fn look(&mut self, frame: &GameFrame) -> Look;
+    fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
     /// `audio`: what sounded since the last look, left and right in turn.
-    fn listen(&mut self, audio: &[i16]) -> Vec<Noise>;
+    fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;
 }
 
 /// Neither sees people and things nor hears.
@@ -66,10 +66,10 @@ impl Senses for Numb {
     fn name(&self) -> &str {
         "none"
     }
-    fn look(&mut self, _: &GameFrame) -> Look {
+    fn look_at_picture(&mut self, _: &GameFrame) -> Look {
         Look::default()
     }
-    fn listen(&mut self, _: &[i16]) -> Vec<Noise> {
+    fn listen_to_piece(&mut self, _: &[i16]) -> Vec<Noise> {
         Vec::new()
     }
 }

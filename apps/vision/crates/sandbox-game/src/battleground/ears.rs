@@ -159,7 +159,7 @@ impl Ears {
         Ok([0, 1].map(|k| (said[k][0], said[k][1].atan2(said[k][2]))))
     }
 
-    pub fn hear(&mut self, audio: &[i16]) -> Result<Vec<Noise>> {
+    pub fn hear_piece(&mut self, audio: &[i16]) -> Result<Vec<Noise>> {
         let second = AUDIO_RATE as usize * 2;
         let mut all = std::mem::take(&mut self.before);
         let new = audio.len();
@@ -234,11 +234,11 @@ mod tests {
         for seed in 0..20u64 {
             let side = if seed % 2 == 0 { 1.0 } else { -1.0 };
             let far = 15.0 + 10.0 * (seed % 7) as f32;
-            let heard = Ears::own().unwrap().hear(&second_of(SoundKind::Shot, [side * far, 1.6, 5.0], seed)).unwrap();
+            let heard = Ears::own().unwrap().hear_piece(&second_of(SoundKind::Shot, [side * far, 1.6, 5.0], seed)).unwrap();
             right += usize::from(heard.iter().any(|n| n.shot && n.right * side > 0.4));
         }
         assert!(right >= 17, "{right} of 20 shots");
-        let quiet = (0..10).filter(|seed| Ears::own().unwrap().hear(&second_of(SoundKind::Walk, [0.0, 0.0, 400.0], *seed)).unwrap().is_empty()).count();
+        let quiet = (0..10).filter(|seed| Ears::own().unwrap().hear_piece(&second_of(SoundKind::Walk, [0.0, 0.0, 400.0], *seed)).unwrap().is_empty()).count();
         assert!(quiet >= 9, "{quiet} of 10 quiet seconds");
     }
 
@@ -247,12 +247,12 @@ mod tests {
         use super::super::SoundKind;
         let mut long = second_of(SoundKind::Shot, [30.0, 1.6, 0.0], 3);
         long.extend(second_of(SoundKind::Walk, [0.0, 0.0, 400.0], 4));
-        assert!(Ears::own().unwrap().hear(&long).unwrap().iter().any(|n| n.shot), "a shot in the first of two seconds");
+        assert!(Ears::own().unwrap().hear_piece(&long).unwrap().iter().any(|n| n.shot), "a shot in the first of two seconds");
         let mut ears = Ears::own().unwrap();
-        ears.hear(&long[..20_000]).unwrap();
+        ears.hear_piece(&long[..20_000]).unwrap();
         assert_eq!(ears.before.len(), 20_000);
-        ears.hear(&long[20_000..]).unwrap();
+        ears.hear_piece(&long[20_000..]).unwrap();
         assert_eq!(ears.before.len(), AUDIO_RATE as usize * 2);
-        assert!(ears.hear(&[]).unwrap().is_empty());
+        assert!(ears.hear_piece(&[]).unwrap().is_empty());
     }
 }
