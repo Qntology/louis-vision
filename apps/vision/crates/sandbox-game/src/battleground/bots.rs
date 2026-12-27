@@ -46,6 +46,51 @@ impl Level {
     }
 }
 
+/// What a bot does with what it knows, in numbers that duels can choose. Health, harm, reaction and aim are not among them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Habits {
+    /// Below this health it breaks the line first.
+    pub hides_below: f32,
+    /// How far it goes for cover.
+    pub cover_m: f32,
+    /// Rounds after which it takes the other's rifle for empty.
+    pub counts_to: f32,
+    /// From how near it comes when the other loads.
+    pub comes_within: f32,
+    /// Steps it keeps its rifle on the place where the other went.
+    pub waits: f32,
+    /// Side steps in a fight, metres a second.
+    pub sways: f32,
+    /// Loads in a pause when fewer rounds are left.
+    pub loads_below: f32,
+}
+
+impl Default for Habits {
+    fn default() -> Self {
+        Habits { hides_below: 40.0, cover_m: 22.0, counts_to: 26.0, comes_within: 30.0, waits: 100.0, sways: 2.4, loads_below: 12.0 }
+    }
+}
+
+/// What the high bots chose for themselves in duels against the written high and middle ones (examples/battle_habits.rs, 2026-12-27). In 600 duels
+/// nobody had seen they won 56.4 % against the written habits, 83.9 % against the middle ones (written: 78.3 %).
+pub const LEARNED: Habits = Habits { hides_below: 19.2, cover_m: 17.2, counts_to: 23.6, comes_within: 33.9, waits: 127.0, sways: 1.9, loads_below: 11.1 };
+
+impl Habits {
+    pub const COUNT: usize = 7;
+    /// The least and the most of every number, in the order of the fields.
+    pub const SPAN: [(f32, f32); Self::COUNT] = [(0.0, 80.0), (3.0, 30.0), (12.0, 31.0), (0.0, 60.0), (10.0, 260.0), (0.0, 4.3), (2.0, 24.0)];
+
+    pub fn to_array(self) -> [f32; Self::COUNT] {
+        [self.hides_below, self.cover_m, self.counts_to, self.comes_within, self.waits, self.sways, self.loads_below]
+    }
+
+    pub fn from_array(v: [f32; Self::COUNT]) -> Self {
+        let v: [f32; Self::COUNT] = std::array::from_fn(|i| v[i].clamp(Self::SPAN[i].0, Self::SPAN[i].1));
+        Habits { hides_below: v[0], cover_m: v[1], counts_to: v[2], comes_within: v[3], waits: v[4], sways: v[5], loads_below: v[6] }
+    }
+}
+
 struct Skill {
     /// Steps from the first sight to the first shot, at least and at most.
     react: (u32, u32),
@@ -70,6 +115,10 @@ const MIDDLE: Skill = Skill { react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.
 const HIGH: Skill = Skill { react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
 
 impl Level {
+    pub fn habits(self) -> Habits {
+        if self == Level::High { LEARNED } else { Habits::default() }
+    }
+
     fn skill(self) -> &'static Skill {
         match self {
             Level::Middle => &MIDDLE,
@@ -92,6 +141,7 @@ struct Known {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Mind {
     pub level: Level,
+    pub habits: Habits,
     known: Option<Known>,
     react_left: u32,
     aim_size: f32,
@@ -223,7 +273,7 @@ impl Battle {
     fn fight(&mut self, i: usize, known: Known, far: f32, skill: &Skill) {
         let (mut mind, mag, health) = (self.fighters[i].mind, self.fighters[i].mag, self.fighters[i].health);
         // Empty or badly hurt it breaks the line first, if it knows how.
-        if skill.cover > 0.0 && (mag == 0 || self.fighters[i].reload_left > 0 || health < 40.0) {
+        if skill.cover > 0.0 && (mag == 0 || self.fighters[i].reload_left > 0 || health < mind.habits.hides_below) {
             if self.take_cover(i, known.at, skill) {
                 return;
             }
@@ -264,7 +314,7 @@ impl Battle {
                 mind.side = -mind.side;
             }
             let yaw = self.fighters[i].yaw;
-            self.walk(i, yaw + mind.side * 1.57, 2.4);
+            self.walk(i, yaw + mind.side * 1.57, mind.habits.sways);
         }
         self.fighters[i].mind = mind;
     }
@@ -274,7 +324,7 @@ impl Battle {
         let (mag, health, medkits, grenades, mut mind) = (f.mag, f.health, f.medkits, f.grenades, f.mind);
         let way = (known.at.0 - f.x).atan2(known.at.1 - f.z);
         if skill.cover > 0.0 {
-            let needs = mag < 12 && f.spare > 0 || health < 60.0 && medkits > 0;
+            let needs = (mag as f32) < mind.habits.loads_below && f.spare > 0 || health < 60.0 && medkits > 0;
             if needs && self.take_cover(i, known.at, skill) {
                 return;
             }
@@ -287,8 +337,8 @@ impl Battle {
             self.reload(i);
         }
         if skill.clever {
-            let empty = mind.rounds >= 26 && now - mind.round_at < 55;
-            if empty && far < 30.0 && health > 45.0 && now > mind.pushed + 150 || (now < mind.pushed + 45 && mind.pushed > 0) {
+            let empty = mind.rounds as f32 >= mind.habits.counts_to && now - mind.round_at < 55;
+            if empty && far < mind.habits.comes_within && health > 45.0 && now > mind.pushed + 150 || (now < mind.pushed + 45 && mind.pushed > 0) {
                 if now > mind.pushed + 150 {
                     mind.pushed = now;
                     self.fighters[i].mind = mind;
@@ -305,7 +355,7 @@ impl Battle {
             }
         }
         // It keeps its rifle on the place where he went; then it goes and looks, or goes its own way.
-        let waits = if skill.cover > 0.0 { 100 } else { 20 };
+        let waits = if skill.cover > 0.0 { mind.habits.waits as u64 } else { 20 };
         if now - known.step < waits || far > 70.0 {
             self.turn_to(i, way, skill);
             self.fighters[i].pitch = 0.0;
@@ -340,7 +390,7 @@ impl Battle {
             return true;
         }
         let known = self.fighters[i].mind.cover.filter(|c| self.hides(*c, from));
-        let Some(to) = known.or_else(|| self.nearest_cover(here, from, skill.cover)) else { return false };
+        let Some(to) = known.or_else(|| self.nearest_cover(here, from, skill.cover.min(self.fighters[i].mind.habits.cover_m))) else { return false };
         self.fighters[i].mind.cover = Some(to);
         self.go(i, (to.0 - here.0).atan2(to.1 - here.1), 6.2);
         true
@@ -364,11 +414,36 @@ impl Battle {
             let deep = ((b.hi[0] - b.lo[0]) * way.sin().abs() + (b.hi[1] - b.lo[1]) * way.cos().abs()) / 2.0 + 0.55;
             let spot = (middle.0 + way.sin() * deep, middle.1 + way.cos() * deep);
             let far = (spot.0 - here.0).hypot(spot.1 - here.1);
-            if far < reach && best.is_none_or(|(d, _)| far < d) && self.free(spot.0, spot.1) && self.hides(spot, from) {
+            if far < reach && best.is_none_or(|(d, _)| far < d) && self.free(spot.0, spot.1) && self.hides(spot, from) && self.straight(here, spot) {
                 best = Some((far, spot));
             }
         });
         best.map(|(_, spot)| spot)
+    }
+
+    /// Whether one can walk there without turning. Behind a wall there may be a room, and its door elsewhere.
+    fn straight(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+        let steps = ((from.0 - to.0).hypot(from.1 - to.1) / 0.4).ceil().max(1.0);
+        (1..=steps as u32).all(|k| {
+            let t = k as f32 / steps;
+            self.free(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+        })
+    }
+
+    /// Hit from where it does not look: it knows about where from, as well as it can tell directions.
+    pub(super) fn feels_hit(&mut self, i: usize, by: usize) {
+        let mind = self.fighters[i].mind;
+        if mind.level == Level::Old || mind.known.is_some_and(|k| k.seen) {
+            return;
+        }
+        let (dx, dz) = (self.fighters[by].x - self.fighters[i].x, self.fighters[by].z - self.fighters[i].z);
+        let way = dx.atan2(dz) + self.rng.range_f32(-1.0, 1.0) * mind.level.skill().hears.2;
+        let far = dx.hypot(dz) * self.rng.range_f32(0.7, 1.4);
+        let at = (self.fighters[i].x + way.sin() * far, self.fighters[i].z + way.cos() * far);
+        let step = self.step;
+        let mind = &mut self.fighters[i].mind;
+        mind.rounds = if mind.known.is_some_and(|k| k.who == by) { mind.rounds } else { 1 };
+        mind.known = Some(Known { who: by, at, step, seen: false });
     }
 
     fn go(&mut self, i: usize, way: f32, speed: f32) {

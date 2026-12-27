@@ -21,7 +21,7 @@ fn main() -> std::io::Result<()> {
         round += 1;
         // Two of three pieces come from the island matches are played on, where most shots are far away.
         let whole = rng.below(3) > 0;
-        let config = if whole { BattleConfig { voices, ..BattleConfig::default() } } else { BattleConfig { size_m: rng.range_f32(90.0, 260.0), bots: 24, first_wait_s: 40.0, voices } };
+        let config = if whole { BattleConfig { voices, ..BattleConfig::default() } } else { BattleConfig { size_m: rng.range_f32(90.0, 260.0), bots: 24, first_wait_s: 40.0, voices, ..BattleConfig::default() } };
         let mut game = Battle::new(seed * 10_007 + round, config);
         if whole {
             game.act(&[StepInput { repeat: Repeat(rng.below(300) + 1), ..Default::default() }]).expect("a lawful act");
@@ -35,7 +35,7 @@ fn main() -> std::io::Result<()> {
             // Loading, pins and steps close by are rare in a match and matter most: some are put in.
             let me = (game.fighters[0].x, game.fighters[0].y, game.fighters[0].z);
             let put = |rng: &mut Rng, far: f32| { let (a, d) = (rng.range_f32(-3.14, 3.14), rng.range_f32(1.5, far)); [me.0 + a.sin() * d, me.1 + 1.0, me.2 + a.cos() * d] };
-            match rng.below(9) {
+            match rng.below(12) {
                 0 | 1 => { let (at, step) = (put(&mut rng, 21.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Reload, 1, at, step); }
                 2 | 3 => { let (at, step) = (put(&mut rng, 19.0), game.step + 1 + u64::from(rng.below(24))); game.mixer.make(SoundKind::Pin, 1, at, step); }
                 4 | 5 => {
@@ -44,6 +44,11 @@ fn main() -> std::io::Result<()> {
                     (0..3).for_each(|i| game.mixer.make(kind, 1, at, first + i * every));
                 }
                 6 => { let (at, step) = (put(&mut rng, 120.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Blast, 1, at, step); }
+                // One round, or a few with a pause between, as people shoot and bots do not.
+                7 | 8 | 9 => {
+                    let (at, first, every) = (put(&mut rng, 150.0), game.step + 1 + u64::from(rng.below(16)), 3 + u64::from(rng.below(9)));
+                    (0..1 + u64::from(rng.below(4))).for_each(|i| game.mixer.make(SoundKind::Shot, 1, at, first + i * every));
+                }
                 _ => {}
             }
             let shown = game.act(&[StepInput { dx: turn, repeat: Repeat(30), ..StepInput::hold(keys, 1) }]).expect("a lawful act");

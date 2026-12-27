@@ -23,7 +23,7 @@ pub mod world;
 
 use serde::{Deserialize, Serialize};
 
-pub use bots::Level;
+pub use bots::{Habits, Level};
 pub use sound::{Heard, SoundKind, AUDIO_RATE};
 pub use view::{FRAME_H, FRAME_W};
 pub use world::{Battle, BattleConfig, BattleTruth, DeathCause};

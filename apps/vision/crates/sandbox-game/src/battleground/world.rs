@@ -3,7 +3,7 @@
 use sandbox_world::rng::Rng;
 use serde::{Deserialize, Serialize};
 
-use super::bots::{Level, Mind};
+use super::bots::{Habits, Level, Mind};
 use super::land::{Cover, Land, WATER};
 use super::sound::{Mixer, SoundKind};
 use super::view::View;
@@ -330,6 +330,7 @@ impl Battle {
                 let mut f = Fighter::at(x, z, yaw);
                 f.y = battle.land.height(x, z);
                 f.mind.level = config.bots_play.of_bot(if config.bots_play == Level::Mixed { battle.rng.next_f32() } else { 0.0 });
+                f.mind.habits = f.mind.level.habits();
                 battle.fighters.push(f);
             }
         }
@@ -517,6 +518,11 @@ impl Battle {
 
     /// Two bots alone, both armed, `far` metres apart and not facing each other: who is left? Neither in four minutes: nobody.
     pub fn duel(&mut self, a: Level, b: Level, far: f32) -> Option<usize> {
+        self.duel_of((a, a.habits()), (b, b.habits()), far)
+    }
+
+    /// The same with habits of their own.
+    pub fn duel_of(&mut self, a: (Level, Habits), b: (Level, Habits), far: f32) -> Option<usize> {
         for _ in 0..400 {
             let (x, z, way) = (self.rng.range_f32(40.0, self.config.size_m - 40.0), self.rng.range_f32(40.0, self.config.size_m - 40.0), self.rng.range_f32(-3.1, 3.1));
             let to = (x + way.sin() * far, z + way.cos() * far);
@@ -524,7 +530,8 @@ impl Battle {
                 for (i, (px, pz), level) in [(1, (x, z), a), (2, to, b)] {
                     let yaw = self.rng.range_f32(-3.1, 3.1);
                     let mut f = Fighter::at(px, pz, yaw);
-                    (f.y, f.armed, f.mag, f.spare, f.medkits, f.grenades, f.mind.level) = (self.land.height(px, pz), true, MAG, 90, 1, 1, level);
+                    (f.y, f.armed, f.mag, f.spare, f.medkits, f.grenades) = (self.land.height(px, pz), true, MAG, 90, 1, 1);
+                    (f.mind.level, f.mind.habits) = level;
                     self.fighters[i] = f;
                 }
                 break;
@@ -931,6 +938,7 @@ impl Battle {
         let harm = harm.min(v.health);
         self.fighters[j].health -= harm;
         self.fighters[j].heal_left = 0;
+        self.feels_hit(j, i);
         if i == 0 {
             self.tally.hits += 1;
             self.tally.damage += harm;

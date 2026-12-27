@@ -139,7 +139,7 @@ impl Ears {
     }
 
     /// For each kind what the net says. `audio` is a second long.
-    fn answer(&self, audio: &[i16]) -> Result<Vec<Vec<f32>>> {
+    pub fn answer(&self, audio: &[i16]) -> Result<Vec<Vec<f32>>> {
         let ear = |e: usize| audio.iter().skip(e).step_by(2).map(|v| f32::from(*v) / 32_768.0).collect::<Vec<_>>();
         let (x, frames) = features(&ear(0), &ear(1), &self.bands);
         let mut h = Tensor::from_vec(x, (1, 3, BANDS, frames), &Device::Cpu)?.broadcast_sub(&self.mean)?.broadcast_div(&self.spread)?;
