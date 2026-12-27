@@ -4,7 +4,7 @@
     python battle_ears.py SOUNDS OUT.safetensors
 
 Names in SOUNDS: train, dev (chooses the limits), test and other (only asked). Every sound is made by our own mixer.
-The ears of 2026-12-27: train 121 (2,118 pieces), dev 222, test 323, other 424 (600 each).
+The ears of 2026-12-27: train 131 and 132 (1,500 pieces each), dev 232, test 333, other 434 (600 each).
 """
 import json, sys, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F

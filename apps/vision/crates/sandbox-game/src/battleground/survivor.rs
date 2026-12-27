@@ -79,6 +79,7 @@ pub struct Survivor {
     last_way: Option<f32>,
     want: Option<f32>,
     scan: Option<Scan>,
+    sees_ways: bool,
     /// Turns left to look round a house.
     search: u32,
     /// Turns left to lie still before the map is looked at again.
@@ -248,10 +249,12 @@ impl Survivor {
     }
 
     pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look, noises: &[Noise]) -> Vec<StepInput> {
+        // The open map hides the ways: whether it has eyes for them is known from the looks before.
+        self.sees_ways |= !look.ways.is_empty();
         self.meant = 0.0;
         self.alarm = self.alarm.saturating_sub(1);
         if signs.map_open {
-            return self.plan(signs, frame, !look.ways.is_empty());
+            return self.plan(signs, frame, self.sees_ways);
         }
         let armed = signs.mag.is_some();
         let of = |kind: SightKind| look.sights.iter().filter(move |s| s.kind == kind).copied();
@@ -479,6 +482,22 @@ mod tests {
         assert!((act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT + 2.0).abs() < 1e-3);
         let unarmed = Signs { mag: None, ..signs };
         assert!(Survivor::default().decide(&blank, &unarmed, &there, &[]).iter().all(|s| !s.presses("0")));
+    }
+
+    #[test]
+    fn with_eyes_for_the_ways_it_looks_before_it_runs_also_after_the_map() {
+        let mut game = Battle::new(2, BattleConfig::default());
+        game.map_open = true;
+        let open = game.frame();
+        let signs = read_signs(&open);
+        let mut player = Survivor::default();
+        let scene = Look { sights: Vec::new(), ways: vec![9.0; WAYS] };
+        player.decide(&open, &Signs { map_open: false, ..signs }, &scene, &[]);
+        player.decide(&open, &signs, &Look::default(), &[]);
+        assert!(player.meant == 0.0 && player.want.is_some(), "it ran with closed eyes");
+        let mut blind = Survivor::default();
+        blind.decide(&open, &signs, &Look::default(), &[]);
+        assert!(blind.meant > 0.0);
     }
 
     #[test]

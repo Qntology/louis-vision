@@ -1,8 +1,7 @@
 //! One-second pieces of what a player of the `battleground` hears, with what really sounded:
 //! `battle_sounds SEED PIECES VOICES OUT` writes `OUT.pcm` (32 kHz, 16 bit, left and right in turn) and `OUT.jsonl`.
 //!
-//! The player walks about in a crowded little island and cannot die, so that near and far, own and foreign sounds mix
-//! as they do in a match.
+//! The player walks about and cannot die, so that near and far, own and foreign sounds mix as they do in a match.
 
 use std::io::Write;
 
@@ -20,8 +19,14 @@ fn main() -> std::io::Result<()> {
     let mut round = 0;
     while written < pieces {
         round += 1;
-        let size_m = rng.range_f32(90.0, 260.0);
-        let mut game = Battle::new(seed * 10_007 + round, BattleConfig { size_m, bots: 24, first_wait_s: 40.0, voices });
+        // Two of three pieces come from the island matches are played on, where most shots are far away.
+        let whole = rng.below(3) > 0;
+        let config = if whole { BattleConfig { voices, ..BattleConfig::default() } } else { BattleConfig { size_m: rng.range_f32(90.0, 260.0), bots: 24, first_wait_s: 40.0, voices } };
+        let mut game = Battle::new(seed * 10_007 + round, config);
+        if whole {
+            game.act(&[StepInput { repeat: Repeat(rng.below(300) + 1), ..Default::default() }]).expect("a lawful act");
+            game.fighters[0].health = 100.0;
+        }
         for _ in 0..40 {
             let keys: &[&str] = [&["w", "LeftShift"][..], &["w"], &[], &[], &["LeftControl", "w"]][rng.below(5) as usize];
             let begun = game.step * u64::from(AUDIO_RATE) / 30;
