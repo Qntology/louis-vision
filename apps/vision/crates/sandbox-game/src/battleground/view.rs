@@ -37,6 +37,8 @@ const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79e
 /// Where a number ends on the right, its top and the size of its dots.
 pub const HEADING_AT: (usize, usize, usize) = (W / 2 + 24, 12, 4);
 pub const ALIVE_AT: (usize, usize, usize) = (W - 14, 14, 4);
+pub const SMOKES_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 88, HEALTH_BAR.1 - 4, 3);
+pub const STUNS_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 112, HEALTH_BAR.1 - 4, 3);
 pub const MEDKITS_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 40, HEALTH_BAR.1 - 4, 3);
 pub const GRENADES_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 64, HEALTH_BAR.1 - 4, 3);
 /// Rounds in the rifle and rounds carried. Nothing stands there without a rifle.
@@ -76,6 +78,8 @@ struct Card<'a> {
 enum What<'a> {
     Person(&'a Fighter, usize),
     Thing(LootKind),
+    /// Of this radius.
+    Smoke(f32),
 }
 
 pub struct View<'a> {
@@ -132,6 +136,13 @@ impl<'a> View<'a> {
             self.signs();
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
+        if self.game.player().blind > 0 || self.game.clouds.iter().any(|c| (c.at[0] - self.eye[0]).hypot(c.at[2] - self.eye[2]).hypot(c.at[1] - self.eye[1]) < c.radius() * 0.85) {
+            // White after a stun grenade, grey inside of smoke.
+            let shade = if self.game.player().blind > 0 { 250 } else { 196 };
+            self.rgb.fill(shade);
+            self.signs();
+            return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
+        }
         let cards = self.cards();
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
         for (i, card) in cards.iter().enumerate() {
@@ -166,8 +177,9 @@ impl<'a> View<'a> {
         let people = game.fighters.iter().enumerate().skip(1).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
-        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(LootKind::Grenade) });
-        people.chain(flying).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind) });
+        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()) });
+        people.chain(flying).chain(clouds).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
     /// One upright line of the picture, from the top.
@@ -281,6 +293,7 @@ impl<'a> View<'a> {
         let tall = match card.what {
             What::Person(f, _) => TALL[f.stance] + 0.1,
             What::Thing(_) => 0.4,
+            What::Smoke(r) => 2.0 * r,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
         for y in rows(row(tall), row(0.0)) {
@@ -291,6 +304,7 @@ impl<'a> View<'a> {
             let c = match card.what {
                 What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Thing(kind) => thing(kind, u, h),
+                What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };
             if let Some((c, glows)) = c {
                 out[y] = ink(if glows { c } else { self.lit(c, far, curtain) });
@@ -344,6 +358,10 @@ impl<'a> View<'a> {
             }
         }
         self.number(GRENADES_AT.0, GRENADES_AT.1, me.grenades, GRENADES_AT.2, [150.0, 180.0, 90.0]);
+        if game.config.throwables {
+            self.number(SMOKES_AT.0, SMOKES_AT.1, me.smokes, SMOKES_AT.2, [200.0; 3]);
+            self.number(STUNS_AT.0, STUNS_AT.1, me.stuns, STUNS_AT.2, [110.0, 150.0, 220.0]);
+        }
         self.number(MEDKITS_AT.0, MEDKITS_AT.1, me.medkits, MEDKITS_AT.2, [230.0, 90.0, 90.0]);
         self.fill(W - 84, 10, 74, 28, [30.0; 3]);
         self.number(ALIVE_AT.0, ALIVE_AT.1, game.alive(), ALIVE_AT.2, white);
@@ -510,6 +528,8 @@ fn thing(kind: LootKind, u: f32, h: f32) -> Option<([f32; 3], bool)> {
         LootKind::Helmet if (u / 0.17).hypot(h / 0.22) < 1.0 && h >= 0.0 => [74.0, 104.0, 60.0],
         LootKind::Grenade if (u / 0.09).hypot((h - 0.1) / 0.11) < 1.0 => [58.0, 70.0, 40.0],
         LootKind::Grenade if inside(0.03, 0.27) => [180.0, 180.0, 170.0],
+        LootKind::Smoke if inside(0.07, 0.27) => if h > 0.18 { [214.0, 214.0, 206.0] } else { [92.0, 112.0, 96.0] },
+        LootKind::Stun if inside(0.07, 0.27) => if h > 0.18 { [60.0, 92.0, 150.0] } else { [70.0, 74.0, 80.0] },
         LootKind::Medkit if inside(0.19, 0.24) => if u.abs() < 0.03 || (h - 0.12).abs() < 0.03 { [210.0, 40.0, 40.0] } else { [236.0; 3] },
         _ => return None,
     };

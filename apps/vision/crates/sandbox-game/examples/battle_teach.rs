@@ -1,11 +1,11 @@
-//! The teacher from above: `battle_teach FIRST TIMES FUTURES OUT.jsonl duels|matches [ADVICE.json]`.
+//! The teacher from above: `battle_teach FIRST TIMES FUTURES OUT.jsonl duels|crowds|matches [ADVICE.json]`.
 //! Plays duels, or whole matches against 99, of every level, stops at choices of the player, copies the whole island and tries every order in the
 //! copies with other dice. A line for every choice: what the PLAYER knew, and the mean worth of every order.
 
 use std::io::Write;
 
 use sandbox_game::battleground::advice::{Advice, Order};
-use sandbox_game::battleground::drills::duel;
+use sandbox_game::battleground::drills::{among, duel};
 use sandbox_game::battleground::senses::Numb;
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
 use sandbox_game::battleground::{Battle, BattleConfig, Level};
@@ -15,13 +15,13 @@ const TOLD: Told = Told { people: true, things: true, ways: true, sounds: true }
 const AHEAD: [u64; 2] = [30 * 12, 30 * 25];
 
 fn over(game: &Battle, whole: bool) -> bool {
-    !game.player().alive || if whole { game.over() } else { !game.fighters[1].alive }
+    !game.player().alive || if whole { game.over() } else { game.fighters[1..].iter().all(|f| !f.alive) }
 }
 
 fn worth(game: &Battle, whole: bool) -> f32 {
     let (me, he) = (game.player(), &game.fighters[1]);
     let mine = if me.alive { 0.7 + 0.3 * me.health / 100.0 } else { 0.0 };
-    if whole {
+    if whole || game.fighters.len() > 2 {
         // A kill is a point; to be alive when others fall is worth more than one.
         return mine + 0.5 * me.kills as f32;
     }
@@ -46,7 +46,7 @@ fn main() -> anyhow::Result<()> {
     };
     for seed in first..first + times {
         for level in [Level::Low, Level::Middle, Level::High] {
-            let made = if whole { Ok(Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() })) } else { duel(seed, level) };
+            let made = if whole { Ok(Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() })) } else if args[5] == "crowds" { among(seed, level, 2 + (seed % 3) as u32) } else { duel(seed, level) };
             let Ok(mut game) = made else { continue };
             let mut player = Survivor::advised(advice.clone());
             while game.step < longest && !over(&game, whole) {
@@ -67,7 +67,7 @@ fn main() -> anyhow::Result<()> {
                                 while g.step < game.step + ahead && !over(&g, whole) {
                                     step(&mut g, &mut p)?;
                                 }
-                                ends.push(worth(&g, whole) - if whole { 0.5 * game.player().kills as f32 } else { 0.0 });
+                                ends.push(worth(&g, whole) - if whole || game.fighters.len() > 2 { 0.5 * game.player().kills as f32 } else { 0.0 });
                             }
                             worths.push(ends.iter().sum::<f32>() / futures as f32);
                             each.push(ends);
@@ -76,7 +76,7 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 // Now and then something else is done, so that the pupil also learns from where that leads.
-                player.told_to = (roll(5) == 0).then(|| Order::ALL[roll(9) as usize]);
+                player.told_to = (roll(5) == 0).then(|| Order::ALL[roll(12) as usize]);
                 step(&mut game, &mut player)?;
                 player.told_to = None;
             }

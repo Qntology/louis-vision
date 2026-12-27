@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::hearing::NoiseKind;
 use super::senses::kind_of;
-use super::world::{turn_between, Battle, Solid, TALL};
+use super::world::{turn_between, Battle, LootKind, Solid, TALL};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -279,6 +279,13 @@ impl Battle {
             if self.take_cover(i, known.at, skill) {
                 return;
             }
+            // Nothing to stand behind: smoke at its own feet, and then to the side.
+            if self.fighters[i].smokes > 0 && far > 10.0 {
+                self.fighters[i].pitch = -1.0;
+                self.fighters[i].throw_hard = 0.35;
+                self.pull_pin(i, LootKind::Smoke);
+                return;
+            }
         }
         if mag == 0 {
             self.reload(i);
@@ -349,11 +356,20 @@ impl Battle {
                 self.go(i, way, 6.2);
                 return;
             }
+            // Blinds him first, then goes in.
+            if self.fighters[i].stuns > 0 && (7.0..17.0).contains(&far) && now - known.step > 20 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
+                self.fighters[i].throw_hard = (far / 29.0).sqrt().clamp(0.4, 1.0);
+                self.fighters[i].pitch = 0.3;
+                self.pull_pin(i, LootKind::Stun);
+                mind.pushed = now + 40;
+                self.fighters[i].mind = mind;
+                return;
+            }
             // Somebody behind something at the length of a throw, and still there.
             if grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
                 self.fighters[i].throw_hard = (far / 29.0).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
-                self.pull_pin(i);
+                self.pull_pin(i, LootKind::Grenade);
                 return;
             }
         }

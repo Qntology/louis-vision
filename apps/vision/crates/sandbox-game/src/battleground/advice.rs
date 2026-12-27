@@ -26,10 +26,14 @@ pub enum Order {
     Watch,
     /// Lies down.
     Down,
+    /// Throws at the place where he is believed to be, or smoke before its own feet.
+    Frag,
+    Smoke,
+    Stun,
 }
 
 impl Order {
-    pub const ALL: [Order; 9] = [Order::Usual, Order::Left, Order::Right, Order::Back, Order::On, Order::StepLeft, Order::StepRight, Order::Watch, Order::Down];
+    pub const ALL: [Order; 12] = [Order::Usual, Order::Left, Order::Right, Order::Back, Order::On, Order::StepLeft, Order::StepRight, Order::Watch, Order::Down, Order::Frag, Order::Smoke, Order::Stun];
 }
 
 pub const FACTS: usize = 39;

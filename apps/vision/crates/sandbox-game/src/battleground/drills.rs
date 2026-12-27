@@ -104,6 +104,97 @@ fn set_duel(game: &mut Battle, seed: u64, at: (f32, f32)) -> Result<(), String> 
     Ok(())
 }
 
+/// What happened to the player among several, who also fight each other.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CrowdEnd {
+    pub foes: u32,
+    pub seed: u64,
+    pub alive: bool,
+    pub kills: u32,
+    pub seconds: f32,
+    /// Seconds in which an armed foe within 60 m had it in view, and of these: no shot, no step and no turn from it.
+    pub in_view_s: f32,
+    pub idle_s: f32,
+    pub longest_idle_s: f32,
+    /// Looks at which two or more could be shot at, and how often it then went for the one who had it in view while another did not,
+    /// and how often for one who had not while another did.
+    pub several: u32,
+    pub right_one: u32,
+    pub wrong_one: u32,
+    /// When it fell: the one who had it in view was not in its picture.
+    pub unseen_killer: bool,
+}
+
+/// `foes` round the player at 25 to 60 m, all armed, everybody against everybody.
+pub fn among(seed: u64, level: Level, foes: u32) -> Result<Battle, String> {
+    let mut game = empty_island(seed, level, foes);
+    let at = place_player(&mut game)?;
+    set_duel(&mut game, seed, at)?;
+    for i in 2..=foes as usize {
+        let spot = game.spot(at, (25.0, 60.0)).ok_or("no place for another")?;
+        let yaw = game.rng.range_f32(-3.14, 3.14);
+        game.put(i, spot, yaw);
+        game.arm(i, 60);
+        game.fighters[i].goal = at;
+    }
+    // Everybody has two of what CROWD_HAS names, to ask what each is good for.
+    let has = std::env::var("CROWD_HAS").unwrap_or_default();
+    for f in game.fighters.iter_mut() {
+        (f.grenades, f.smokes, f.stuns) = (2 * u32::from(has.contains("frag")), 2 * u32::from(has.contains("smoke")), 2 * u32::from(has.contains("stun")));
+        f.medkits = u32::from(has.contains("kit"));
+    }
+    game.config.throwables = true;
+    Ok(game)
+}
+
+/// Ninety seconds at most of [`among`], and what happened.
+pub fn crowd(seed: u64, level: Level, foes: u32, player: &mut Survivor, senses: &mut dyn Senses, told: Told) -> Result<CrowdEnd, String> {
+    let mut game = among(seed, level, foes)?;
+    let mut end = CrowdEnd { foes, seed, ..Default::default() };
+    let mut idle = 0;
+    while game.step < 30 * 90 && game.player().alive && game.fighters[1..].iter().any(|f| f.alive) {
+        let watching = |g: &Battle| (1..=foes as usize).filter(|i| g.fighters[*i].alive && g.sees(*i, 0, 60.0)).collect::<Vec<_>>();
+        let seen: Vec<usize> = (1..=foes as usize).filter(|i| game.fighters[*i].alive && game.sees(0, *i, 100.0)).collect();
+        let before = watching(&game);
+        let (step, place, yaw, shots) = (game.step, (game.player().x, game.player().z), game.player().yaw, game.truth().shots);
+        let mag = game.player().mag;
+        let until = game.step + 1;
+        play_on(&mut game, player, senses, until, told, false)?;
+        let me = game.player();
+        let went = game.step - step;
+        if seen.len() > 1 && game.truth().shots > shots && mag > 0 {
+            end.several += 1;
+            let aimed = seen.iter().copied().min_by(|a, b| {
+                let off = |i: usize| turn_between(me.yaw, (game.fighters[i].x - me.x).atan2(game.fighters[i].z - me.z)).abs();
+                off(*a).total_cmp(&off(*b))
+            });
+            let watched: Vec<_> = seen.iter().filter(|i| before.contains(i)).collect();
+            if !watched.is_empty() && watched.len() < seen.len() {
+                let right = aimed.is_some_and(|a| before.contains(&a));
+                (end.right_one, end.wrong_one) = (end.right_one + u32::from(right), end.wrong_one + u32::from(!right));
+            }
+        }
+        let acted = game.truth().shots > shots || (me.x - place.0).hypot(me.z - place.1) > 0.3 || turn_between(yaw, me.yaw).abs() > 0.1;
+        if !before.is_empty() {
+            end.in_view_s += went as f32 / 30.0;
+            if !acted && std::env::var_os("BATTLE_IDLE").is_some() {
+                let why = if me.reload_left > 0 { "loads" } else if me.heal_left > 0 { "heals" } else if game.map_open || went <= 3 { "map or a short look" } else { "waits and watches" };
+                eprintln!("[IDLE] {why} {went} in its picture {}", before.iter().any(|i| seen.contains(i)));
+            }
+            idle = if acted { 0 } else { idle + went };
+            end.idle_s += if acted { 0.0 } else { went as f32 / 30.0 };
+            end.longest_idle_s = end.longest_idle_s.max(idle as f32 / 30.0);
+        } else {
+            idle = 0;
+        }
+        if !me.alive {
+            end.unseen_killer = !before.iter().any(|i| seen.contains(i));
+        }
+    }
+    (end.alive, end.kills, end.seconds) = (game.player().alive, game.player().kills, game.step as f32 / 30.0);
+    Ok(end)
+}
+
 fn empty_island(seed: u64, level: Level, bots: u32) -> Battle {
     let mut game = Battle::new(seed ^ 0x6472_696c_6c00, BattleConfig { bots, bots_play: level, ..BattleConfig::default() });
     game.goes_on = true;

@@ -383,6 +383,15 @@ impl Survivor {
                 act.push(StepInput::wait(4));
                 return Some(act);
             }
+            Order::Frag | Order::Smoke | Order::Stun => {
+                let (key, has, metres) = match order {
+                    Order::Frag => ("5", signs.grenades, None),
+                    Order::Smoke => ("6", signs.smokes, Some(3.0)),
+                    _ => ("8", signs.stuns, None),
+                };
+                let near = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().filter_map(|k| self.sounds.belief(k, self.now)).filter(|b| b.age < 6.0).map(|b| b.metres).min_by(f32::total_cmp);
+                return (has > 0).then(|| self.throw(key, off, metres.or(near).unwrap_or(20.0)));
+            }
             Order::Down if self.lies => return None,
             Order::Down => {
                 self.lies = true;
@@ -412,6 +421,17 @@ impl Survivor {
         self.last_way = None;
         act.extend(turn(-side, &[]));
         Some(act)
+    }
+
+    /// Throws what is on `key` to `metres` in the direction `off`, and looks straight on again.
+    fn throw(&mut self, key: &str, off: f32, metres: f32) -> Vec<StepInput> {
+        let up = if metres < 5.0 { -0.75 } else { ((metres - 23.0) / 37.0).clamp(-0.5, 0.25) };
+        let mut act = Vec::new();
+        self.stand(&mut act);
+        act.extend(self.aim(off, up - self.pitch));
+        act.extend(press(key, 20));
+        act.extend(self.aim(0.0, -self.pitch));
+        act
     }
 
     pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {

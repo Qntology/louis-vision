@@ -51,11 +51,14 @@ pub struct BattleConfig {
     /// How well the bots play.
     #[serde(default)]
     pub bots_play: Level,
+    /// Smoke and stun grenades lie about too, and more of the others.
+    #[serde(default)]
+    pub throwables: bool,
 }
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false }
     }
 }
 
@@ -87,10 +90,12 @@ pub enum LootKind {
     Helmet,
     Medkit,
     Grenade,
+    Smoke,
+    Stun,
 }
 
 impl LootKind {
-    pub const ALL: [LootKind; 6] = [LootKind::Rifle, LootKind::Ammo, LootKind::Vest, LootKind::Helmet, LootKind::Medkit, LootKind::Grenade];
+    pub const ALL: [LootKind; 8] = [LootKind::Rifle, LootKind::Ammo, LootKind::Vest, LootKind::Helmet, LootKind::Medkit, LootKind::Grenade, LootKind::Smoke, LootKind::Stun];
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +132,11 @@ pub struct Fighter {
     pub helmet: bool,
     pub medkits: u32,
     pub grenades: u32,
+    pub smokes: u32,
+    pub stuns: u32,
+    /// Steps for which it sees nothing after a stun grenade.
+    pub blind: u32,
+    in_hand: LootKind,
     /// Steps until the grenade in the hand leaves it; it lives already.
     throw_left: u32,
     pub kills: u32,
@@ -178,7 +188,7 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
-            medkits: 0, grenades: 0, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
+            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
             stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
@@ -200,10 +210,27 @@ impl Zone {
 /// A grenade on its way.
 #[derive(Clone, Copy, Debug)]
 pub struct Flying {
+    pub kind: LootKind,
     pub at: [f32; 3],
     speed: [f32; 3],
     left: u32,
     by: usize,
+}
+
+/// Smoke that hides who stands in or behind it. Nobody publishes how long and how wide it is on the PC: both are assumed.
+#[derive(Clone, Copy, Debug)]
+pub struct Cloud {
+    pub at: [f32; 3],
+    pub age: u32,
+}
+
+const CLOUD_M: f32 = 5.0;
+const CLOUD_STEPS: u32 = 30 * 28;
+
+impl Cloud {
+    pub fn radius(&self) -> f32 {
+        CLOUD_M * (self.age as f32 / 45.0).min(1.0) * ((CLOUD_STEPS - self.age.min(CLOUD_STEPS)) as f32 / 90.0).min(1.0)
+    }
 }
 
 /// A sound as the bots know it.
@@ -275,6 +302,7 @@ pub struct Battle {
     /// How far the head is turned from the body while LeftAlt is held.
     pub looks_aside: f32,
     pub flying: Vec<Flying>,
+    pub clouds: Vec<Cloud>,
     /// Sounds of the last moments, for the bots: each hears by its own distance.
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
@@ -323,11 +351,22 @@ pub fn turn_between(from: f32, to: f32) -> f32 {
 impl Battle {
     pub fn new(seed: u64, config: BattleConfig) -> Self {
         let size = config.size_m.clamp(80.0, 2000.0);
-        let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, bots_play: config.bots_play };
+        let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, ..config };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
         let land = Land::new(seed, size, &mut rng);
-        let (blocks, loot) = lay_out(&land, &mut rng);
+        let (blocks, mut loot) = lay_out(&land, &mut rng);
+        if config.throwables {
+            // With dice of their own: the island itself and what lay on it stay as they were.
+            let mut dice = Rng::new(seed ^ 0x7468_726f_77);
+            for b in blocks.iter().filter(|b| b.solid == Solid::Roof) {
+                for (kind, chance) in [(LootKind::Smoke, 0.45), (LootKind::Stun, 0.2), (LootKind::Grenade, 0.25)] {
+                    if dice.next_f32() < chance {
+                        loot.push(Loot { kind, x: dice.range_f32(b.lo[0] + 1.2, b.hi[0] - 1.2), z: dice.range_f32(b.lo[1] + 1.2, b.hi[1] - 1.2), taken: false });
+                    }
+                }
+            }
+        }
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -340,7 +379,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
+            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), clouds: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(),
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -681,6 +720,7 @@ impl Battle {
         }
         f.cooldown = f.cooldown.saturating_sub(1);
         f.flash_left = f.flash_left.saturating_sub(1);
+        f.blind = f.blind.saturating_sub(1);
         f.recoil *= 0.85;
         let throws = f.throw_left == 1;
         f.throw_left = f.throw_left.saturating_sub(1);
@@ -781,8 +821,10 @@ impl Battle {
         if pick {
             self.pick_up(0);
         }
-        if self.pressed(input, "5") {
-            self.pull_pin(0);
+        for (key, kind) in [("5", LootKind::Grenade), ("6", LootKind::Smoke), ("8", LootKind::Stun)] {
+            if self.pressed(input, key) {
+                self.pull_pin(0, kind);
+            }
         }
         if input.presses("0") {
             let spread = if input.presses("1") { 0.002 } else { 0.012 };
@@ -791,10 +833,16 @@ impl Battle {
     }
 
     /// The pin is heard, the grenade leaves the hand a moment later and bursts four and a half seconds after the pin.
-    pub(super) fn pull_pin(&mut self, i: usize) {
+    pub(super) fn pull_pin(&mut self, i: usize, kind: LootKind) {
         let f = &mut self.fighters[i];
-        if f.grenades > 0 && f.throw_left == 0 && !f.swims {
-            (f.grenades, f.throw_left, f.heal_left) = (f.grenades - 1, THROW_AFTER, 0);
+        let has = match kind {
+            LootKind::Smoke => &mut f.smokes,
+            LootKind::Stun => &mut f.stuns,
+            _ => &mut f.grenades,
+        };
+        if *has > 0 && f.throw_left == 0 && !f.swims {
+            *has -= 1;
+            (f.in_hand, f.throw_left, f.heal_left) = (kind, THROW_AFTER, 0);
             let at = f.chest();
             self.sound(SoundKind::Pin, i, at);
         }
@@ -804,7 +852,13 @@ impl Battle {
         let f = &self.fighters[i];
         let d = heading(f.yaw, (f.pitch + 0.35).min(1.2));
         let force = 17.0 * f.throw_hard;
-        self.flying.push(Flying { at: f.eye(), speed: d.map(|v| v * force), left: FUSE - THROW_AFTER, by: i });
+        // Smoke comes a second after it left the hand, a stun grenade after two and a half.
+        let left = match f.in_hand {
+            LootKind::Smoke => 36,
+            LootKind::Stun => 75,
+            _ => FUSE - THROW_AFTER,
+        };
+        self.flying.push(Flying { kind: f.in_hand, at: f.eye(), speed: d.map(|v| v * force), left, by: i });
     }
 
     fn fly(&mut self) {
@@ -834,11 +888,31 @@ impl Battle {
             g.left > 0
         });
         self.flying = flying;
+        self.clouds.iter_mut().for_each(|c| c.age += 1);
+        self.clouds.retain(|c| c.age < CLOUD_STEPS);
     }
 
     fn burst(&mut self, g: Flying) {
         let at = [g.at[0], g.at[1] + 0.3, g.at[2]];
+        if g.kind == LootKind::Smoke {
+            self.clouds.push(Cloud { at: [at[0], at[1] + 1.2, at[2]], age: 0 });
+            return;
+        }
         self.sound(SoundKind::Blast, g.by, at);
+        if g.kind == LootKind::Stun {
+            for j in 0..self.fighters.len() {
+                let v = &self.fighters[j];
+                let far = (v.x - at[0]).hypot(v.z - at[2]);
+                if !v.alive || far > 20.0 || self.blocked(at, v.eye()) {
+                    continue;
+                }
+                // Within a hundred degrees of where it looks 5.5 s close by and one second at twenty metres; else at most three, near by.
+                let before = turn_between(v.yaw, (at[0] - v.x).atan2(at[2] - v.z)).abs() < 0.873;
+                let s = if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { 3.0 * (1.0 - far / 6.5) } else { 0.0 };
+                self.fighters[j].blind = self.fighters[j].blind.max((s * 30.0) as u32);
+            }
+            return;
+        }
         for j in 0..self.fighters.len() {
             let v = &self.fighters[j];
             let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
@@ -900,6 +974,8 @@ impl Battle {
             LootKind::Helmet => f.helmet = true,
             LootKind::Medkit => f.medkits += 1,
             LootKind::Grenade => f.grenades += 1,
+            LootKind::Smoke => f.smokes += 1,
+            LootKind::Stun => f.stuns += 1,
         }
         if i == 0 {
             self.tally.picked += 1;
@@ -988,7 +1064,20 @@ impl Battle {
         let (dx, dz) = (b.x - a.x, b.z - a.z);
         dx.hypot(dz) < reach * [1.0, 0.75, 0.4][b.stance]
             && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
+            && a.blind == 0
             && !self.blocked(a.eye(), b.chest())
+            && !self.smoked(a.eye(), b.chest())
+    }
+
+    /// Whether smoke hangs between two places, or about one of them.
+    pub fn smoked(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+        self.clouds.iter().any(|c| {
+            let (d, m) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c.at[0] - a[0], c.at[1] - a[1], c.at[2] - a[2]]);
+            let long = d.iter().map(|v| v * v).sum::<f32>().max(1e-6);
+            let t = (d.iter().zip(&m).map(|(p, q)| p * q).sum::<f32>() / long).clamp(0.0, 1.0);
+            let off = (0..3).map(|k| (m[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
+            off < c.radius() * 0.85
+        })
     }
 
     /// A bot: loots until it has a rifle, keeps inside the zone, shoots at whom it sees after a moment.
@@ -1242,6 +1331,44 @@ mod tests {
             (shown.frame, shown.audio, format!("{:?}", b.truth()))
         };
         assert_eq!(play(), play());
+    }
+
+    #[test]
+    fn smoke_hides_and_a_stun_grenade_blinds_who_looks_at_it() {
+        let mut b = field(14.0);
+        b.fighters[1].yaw = 3.14;
+        assert!(b.sees(0, 1, 90.0) && b.sees(1, 0, 90.0));
+        (b.fighters[0].smokes, b.fighters[0].stuns) = (1, 1);
+        b.act(&[StepInput { dy: 90, repeat: super::super::Repeat(8), ..Default::default() }, StepInput::hold(&["6"], 1), StepInput::wait(110)]).unwrap();
+        assert_eq!((b.clouds.len(), b.player().smokes), (1, 0));
+        assert!(!b.sees(1, 0, 90.0), "smoke at its feet hides it");
+        b.clouds.clear();
+        // It walked about meanwhile.
+        let back = |b: &mut Battle| (b.fighters[1].x, b.fighters[1].z, b.fighters[1].yaw) = (80.0, 74.0, 3.14);
+        back(&mut b);
+        assert!(b.sees(1, 0, 90.0));
+        b.act(&[StepInput { dy: -90, repeat: super::super::Repeat(8), ..Default::default() }, StepInput::hold(&["8"], 1), StepInput::wait(88)]).unwrap();
+        back(&mut b);
+        b.act(&[StepInput::wait(6)]).unwrap();
+        assert!(b.fighters[1].blind > 20 && !b.sees(1, 0, 90.0), "blind for {}", b.fighters[1].blind);
+    }
+
+    #[test]
+    fn how_far_a_grenade_goes() {
+        let far: Vec<f32> = [-1.2f32, -0.9, -0.6, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4]
+            .iter()
+            .map(|pitch| {
+                let mut b = field(75.0);
+                (b.fighters[0].pitch, b.fighters[0].grenades) = (*pitch, 1);
+                let from = b.fighters[0].x.hypot(b.fighters[0].z);
+                b.act(&[StepInput::hold(&["5"], 1), StepInput::wait(128)]).unwrap();
+                let at = b.flying[0].at;
+                let _ = from;
+                (at[0] - b.fighters[0].x).hypot(at[2] - b.fighters[0].z)
+            })
+            .collect();
+        println!("{far:?}");
+        assert!(far.windows(2).all(|w| w[1] > w[0] - 0.5));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use super::view::{read_number, BIG_AT, BIG_PX, CLOCK_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, PICK_AT, SPARE_AT};
+use super::view::{read_number, BIG_AT, BIG_PX, CLOCK_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, PICK_AT, SMOKES_AT, SPARE_AT, STUNS_AT};
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -13,6 +13,9 @@ pub struct Signs {
     pub heading: Option<f32>,
     pub health: f32,
     pub medkits: u32,
+    pub grenades: u32,
+    pub smokes: u32,
+    pub stuns: u32,
     pub can_pick: bool,
     /// Rounds in the rifle; none without a rifle.
     pub mag: Option<u32>,
@@ -35,6 +38,9 @@ pub fn read_signs(frame: &GameFrame) -> Signs {
         heading: read_number(frame, HEADING_AT, WHITE).map(|d| (d as f32).to_radians()),
         health: full as f32 / w as f32 * 100.0,
         medkits: read_number(frame, MEDKITS_AT, [230, 90, 90]).unwrap_or(0),
+        grenades: read_number(frame, GRENADES_AT, [150, 180, 90]).unwrap_or(0),
+        smokes: read_number(frame, SMOKES_AT, [200; 3]).unwrap_or(0),
+        stuns: read_number(frame, STUNS_AT, [110, 150, 220]).unwrap_or(0),
         can_pick: frame.pixel(PICK_AT.0 as u32 + 1, PICK_AT.1 as u32 + 1) == WHITE && frame.pixel(PICK_AT.0 as u32 + 9, PICK_AT.1 as u32 + 6) == [20; 3],
         mag: read_number(frame, MAG_AT, WHITE).or_else(|| read_number(frame, MAG_AT, [230, 60, 50])),
         spare: read_number(frame, SPARE_AT, [190; 3]).unwrap_or(0),

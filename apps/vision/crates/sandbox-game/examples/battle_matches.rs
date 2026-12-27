@@ -21,7 +21,7 @@ fn main() {
     };
     let level = args.get(4).map_or(Level::Old, |id| Level::from_id(id).expect("old, low, middle, high, mixed"));
     for seed in first..first + matches {
-        let mut game = Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() });
+        let mut game = Battle::new(seed, BattleConfig { bots_play: level, throwables: std::env::var_os("THROWABLES").is_some(), ..BattleConfig::default() });
         let mut looks = None;
         match player {
             "waits" => while !game.over() { game.act(&[StepInput::wait(60)]).expect("a lawful act"); },
