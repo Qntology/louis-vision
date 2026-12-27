@@ -70,6 +70,8 @@ pub struct Looks {
 #[derive(Clone, Copy, Debug)]
 struct Scan {
     left: u32,
+    /// In the middle of a room: what matters is where it is open, not where it wants to go.
+    for_door: bool,
     /// Its worth, the direction and how far it is open.
     best: Option<(f32, f32, f32)>,
 }
@@ -107,6 +109,9 @@ pub struct Survivor {
     loud: bool,
     /// Looks spent on a place where somebody was heard.
     watched: u32,
+    /// By the map it is in a house, and how often it found the way shut since it came in.
+    indoors: bool,
+    boxed: u32,
     /// Metres to the middle of the house it wants to get into, and the looks spent on getting in.
     door: Option<f32>,
     door_tries: u32,
@@ -201,7 +206,7 @@ impl Survivor {
             all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("there are ways")
         };
         if let Some(mut scan) = self.scan.take() {
-            let here = best(self, 1.5);
+            let here = best(self, if scan.for_door { 0.3 } else { 1.5 });
             if scan.best.is_none_or(|b| here.0 > b.0) {
                 scan.best = Some(here);
             }
@@ -233,7 +238,8 @@ impl Survivor {
         }
         let (_, way, open) = best(self, 6.0);
         if open < 3.0 {
-            self.scan = Some(Scan { left: 5, best: None });
+            self.boxed += u32::from(self.indoors);
+            self.scan = Some(Scan { left: 5, for_door: false, best: None });
             act.extend(turn(0.0, &[]));
             return act;
         }
@@ -294,6 +300,28 @@ impl Survivor {
                 self.hold = 6;
             }
             return act;
+        }
+        self.indoors = self.chart.in_house(at);
+        self.boxed *= u32::from(self.indoors);
+        if self.boxed > 0 && ways_known {
+            // Shut in: from corner to corner it does not find the door. From the middle of the room only the door is open far.
+            if let Some(middle) = self.chart.houses.iter().min_by(near).copied() {
+                self.ran = None;
+                self.last_way = None;
+                let far = apart(middle, at) * metres;
+                let to = (middle.0 - at.0).atan2(middle.1 - at.1);
+                if far > 1.6 && self.boxed < 4 {
+                    self.boxed += 1;
+                    self.run(&mut act, turn_between(heading, to), to, far);
+                    self.last_way = None;
+                } else {
+                    self.boxed = 1;
+                    self.want = Some((goal.0 - at.0).atan2(goal.1 - at.1));
+                    self.scan = Some(Scan { left: 6, for_door: true, best: None });
+                    act.extend(turn(0.0, &[]));
+                }
+                return act;
+            }
         }
         let next = self.chart.ahead(at, goal);
         let want = want.unwrap_or_else(|| (next.0 - at.0).atan2(next.1 - at.1));
@@ -563,6 +591,8 @@ impl Survivor {
         if std::env::var_os("BATTLE_ACTS").is_some() {
             let me = game.player();
             let say = |kind| self.sounds.belief(kind, self.now).map(|b| format!("{:.0} deg {:.2} {:.0} m {:.1} s", turn_between(me.yaw, b.at).to_degrees(), b.sure, b.metres, b.age));
+            let short = look.ways.iter().step_by(4).map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(",");
+            eprintln!("[BATTLE WAY] t{} at {:.0},{:.0} height {:.1} yaw {:.0} next zone {:.0},{:.0} r {:.0} ways {short} want {:?} scan {:?}", game.step, me.x, me.z, me.y, me.yaw.to_degrees().rem_euclid(360.0), game.next_zone.x, game.next_zone.z, game.next_zone.r, self.want.map(|w| w.to_degrees() as i32), self.scan.map(|s| s.left));
             eprintln!(
                 "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?}",
                 game.step, me.yaw.to_degrees(), signs.map_open, look.sights.iter().filter(|s| s.kind == SightKind::Thing).count(), say(NoiseKind::Shot), say(NoiseKind::Steps), self.rounds.fired, self.search,
@@ -814,6 +844,15 @@ mod tests {
         let mut game = Battle::new(940_102, BattleConfig { bots_play: Level::Low, ..BattleConfig::default() });
         play_on(&mut game, &mut Survivor::default(), &mut Numb, 30 * 90, all, false).unwrap();
         assert!(game.truth().picked_up > 0, "{:?}", game.truth());
+    }
+
+    #[test]
+    fn shut_in_a_house_it_finds_the_door_from_the_middle_of_the_room() {
+        // Seed 930113: from corner to corner for ninety seconds, looking at the wall towards the zone, until the zone killed it.
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        let mut game = Battle::new(930_113, BattleConfig { bots_play: Level::Middle, ..BattleConfig::default() });
+        play_on(&mut game, &mut Survivor::default(), &mut Numb, 7_000, all, false).unwrap();
+        assert!(game.truth().outside_zone_s < 20.0, "{:?}", game.truth());
     }
 
     #[test]
