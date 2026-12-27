@@ -1,0 +1,410 @@
+//! What the player sees: walls, trees, people and things in the right size and place, the blue wall of the zone, and
+//! the signs a screen shows (health, rounds, map, how many are left).
+
+use sandbox_world::rng::hash2;
+
+use super::world::{turn_between, Battle, Fighter, LootKind, Solid, EYE, HEAD_H, TALL};
+use crate::render::GameFrame;
+
+pub const FRAME_W: u32 = 1024;
+pub const FRAME_H: u32 = 576;
+const W: usize = FRAME_W as usize;
+const H: usize = FRAME_H as usize;
+const FAR: f32 = 260.0;
+const SKY: [f32; 3] = [150.0, 186.0, 220.0];
+const BLUE: [f32; 3] = [40.0, 90.0, 235.0];
+const SHIRTS: [[f32; 3]; 8] = [
+    [92.0, 74.0, 58.0], [70.0, 84.0, 60.0], [120.0, 52.0, 48.0], [54.0, 62.0, 92.0], [150.0, 140.0, 120.0], [44.0, 44.0, 48.0], [128.0, 108.0, 60.0], [86.0, 96.0, 104.0],
+];
+/// Side of the small map and where it stands.
+pub const MAP_PX: usize = 144;
+pub const MAP_AT: (usize, usize) = (W - MAP_PX - 12, H - MAP_PX - 12);
+/// The health bar: left, top, width, height.
+pub const HEALTH_BAR: (usize, usize, usize, usize) = (392, 544, 240, 10);
+
+/// A person or thing drawn facing the eye.
+struct Card<'a> {
+    x: f32,
+    z: f32,
+    half: f32,
+    what: What<'a>,
+}
+
+enum What<'a> {
+    Person(&'a Fighter, usize),
+    Thing(LootKind),
+}
+
+pub struct View<'a> {
+    game: &'a Battle,
+    eye: [f32; 3],
+    yaw: f32,
+    /// Pixels per unit of tangent, and the row of the horizon.
+    focal: f32,
+    horizon: f32,
+    rgb: Vec<u8>,
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn grain(seed: u64, x: f32, z: f32) -> f32 {
+    (hash2(seed, x.floor() as i32, z.floor() as i32) & 255) as f32 / 255.0
+}
+
+impl<'a> View<'a> {
+    pub fn of(game: &'a Battle) -> Self {
+        let me = game.player();
+        let half_view = if game.aiming { 22.0f32 } else { 40.0 };
+        let focal = W as f32 / 2.0 / half_view.to_radians().tan();
+        View { game, eye: [me.x, EYE[me.stance], me.z], yaw: me.yaw, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
+    }
+
+    fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
+        let i = (y * W + x) * 3;
+        for k in 0..3 {
+            self.rgb[i + k] = c[k].clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: [f32; 3]) {
+        for yy in y..(y + h).min(H) {
+            for xx in x..(x + w).min(W) {
+                self.put(xx, yy, c);
+            }
+        }
+    }
+
+    /// Haze, the light, and the blue of the zone's wall for what lies beyond it.
+    fn lit(&self, c: [f32; 3], far: f32, curtain: f32) -> [f32; 3] {
+        let c = mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75);
+        if far > curtain { mix(c, BLUE, 0.4) } else { c }
+    }
+
+    pub fn draw(mut self) -> GameFrame {
+        let cards = self.cards();
+        let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
+        for (i, card) in cards.iter().enumerate() {
+            let (dx, dz) = (card.x - self.eye[0], card.z - self.eye[2]);
+            let far = dx.hypot(dz).max(0.05);
+            let off = turn_between(self.yaw, dx.atan2(dz));
+            if off.abs() > 1.2 {
+                continue;
+            }
+            let depth = far * off.cos();
+            let (mid, half) = (W as f32 / 2.0 + self.focal * off.tan(), self.focal * card.half / depth.max(0.05));
+            let (a, b) = ((mid - half).max(0.0), (mid + half).min(W as f32 - 1.0));
+            if a <= b {
+                for column in &mut by_column[a as usize..=b as usize] {
+                    column.push((far, i as u32));
+                }
+            }
+        }
+        let mut hits: Vec<(f32, f32, u32)> = Vec::new();
+        for (x, column) in by_column.iter().enumerate() {
+            self.column(x, &cards, column, &mut hits);
+        }
+        self.signs();
+        GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb }
+    }
+
+    fn cards(&self) -> Vec<Card<'a>> {
+        let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
+        let game = self.game;
+        let people = game.fighters.iter().enumerate().skip(1).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
+        let people = people.map(|(i, f)| Card { x: f.x, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
+        let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
+        people.chain(things.map(|l| Card { x: l.x, z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+    }
+
+    fn column(&mut self, x: usize, cards: &[Card], seen: &[(f32, u32)], hits: &mut Vec<(f32, f32, u32)>) {
+        let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
+        let aside = slope.atan();
+        let (dx, dz) = ((self.yaw + aside).sin(), (self.yaw + aside).cos());
+        let square = aside.cos();
+        let game = self.game;
+        let (ex, ey, ez) = (self.eye[0], self.eye[1], self.eye[2]);
+        // Where the way leaves the zone, or enters it when the player stands outside.
+        let curtain = {
+            let (px, pz) = (ex - game.zone.x, ez - game.zone.z);
+            let (b, c) = (px * dx + pz * dz, px * px + pz * pz - game.zone.r * game.zone.r);
+            let d = b * b - c;
+            if c > 0.0 { 0.0 } else { -b + d.max(0.0).sqrt() }
+        };
+        let (horizon, focal) = (self.horizon, self.focal);
+        let row_of = |h: f32, far: f32| horizon - focal * (h - ey) / (far * square);
+        for y in 0..H {
+            let below = y as f32 + 0.5 - horizon;
+            let far = if below > 0.0 { ey * focal / (below * square) } else { f32::INFINITY };
+            let c = if far < FAR * 3.0 {
+                let (gx, gz) = (ex + dx * far, ez + dz * far);
+                let s = game.config.size_m;
+                let ground = if gx < 0.0 || gz < 0.0 || gx > s || gz > s {
+                    [58.0, 104.0, 138.0]
+                } else {
+                    let fine = if far < 25.0 { grain(1, gx * 6.0, gz * 6.0) } else { 0.5 };
+                    mix([84.0, 108.0, 58.0], [126.0, 124.0, 78.0], 0.6 * grain(2, gx / 3.0, gz / 3.0) + 0.4 * fine)
+                };
+                self.lit(ground, far, curtain)
+            } else {
+                let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
+                if (y as f32) > row_of(60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky }
+            };
+            self.put(x, y, c);
+        }
+        hits.clear();
+        game.along(ex, ez, dx, dz, FAR, |ids, _| {
+            for &i in ids {
+                let b = &game.blocks[i as usize];
+                let (mut near, mut far) = (0.0f32, f32::INFINITY);
+                for (o, d, lo, hi) in [(ex, dx, b.lo[0], b.hi[0]), (ez, dz, b.lo[1], b.hi[1])] {
+                    if d.abs() < 1e-7 {
+                        if o < lo || o > hi {
+                            far = -1.0;
+                        }
+                        continue;
+                    }
+                    let (p, q) = ((lo - o) / d, (hi - o) / d);
+                    near = near.max(p.min(q));
+                    far = far.min(p.max(q));
+                }
+                if near <= far && near > 0.02 {
+                    hits.push((near, far, i));
+                }
+            }
+            false
+        });
+        hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
+        hits.dedup_by_key(|h| h.2);
+        let mut cards_left: Vec<&(f32, u32)> = seen.iter().collect();
+        cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let mut cards_left = cards_left.into_iter().peekable();
+        for &(near, far, i) in hits.iter() {
+            while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
+                self.card(x, slope, &cards[*c as usize], *at, curtain);
+            }
+            let b = &game.blocks[i as usize];
+            let (hx, hz) = (ex + dx * near, ez + dz * near);
+            let facing_x = (hx - b.lo[0]).abs().min((hx - b.hi[0]).abs()) < (hz - b.lo[1]).abs().min((hz - b.hi[1]).abs());
+            let shade = if facing_x { 0.78 } else { 1.0 };
+            let along = if facing_x { hz } else { hx };
+            let base = match b.solid {
+                Solid::Wall => mix([176.0, 160.0, 132.0], [140.0, 120.0, 98.0], grain(3, b.lo[0], b.lo[1])),
+                Solid::Rock => [128.0, 128.0, 132.0],
+                Solid::Trunk => [92.0, 68.0, 44.0],
+            };
+            let (top, bottom) = (row_of(b.y[1], near), row_of(b.y[0], near));
+            for y in rows(top, bottom) {
+                let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
+                let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);
+                self.put(x, y, self.lit(base.map(|v| v * shade * mark), near, curtain));
+            }
+            // The upper side when looked down on, the lower side of a lintel when looked up at.
+            let flat = if ey > b.y[1] { Some((row_of(b.y[1], far), top, 1.08)) } else if ey < b.y[0] { Some((bottom, row_of(b.y[0], far), 0.55)) } else { None };
+            if let Some((a, z, light)) = flat {
+                for y in rows(a, z) {
+                    self.put(x, y, self.lit(base.map(|v| v * light), near, curtain));
+                }
+            }
+        }
+        for (at, c) in cards_left {
+            self.card(x, slope, &cards[*c as usize], *at, curtain);
+        }
+    }
+
+    fn card(&mut self, x: usize, slope: f32, card: &Card, far: f32, curtain: f32) {
+        let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
+        let depth = far * off.cos();
+        // Metres to the right of the middle of the card.
+        let u = (slope - off.tan()) * depth;
+        let tall = match card.what {
+            What::Person(f, _) => TALL[f.stance] + 0.1,
+            What::Thing(_) => 0.4,
+        };
+        let row = |h: f32| self.horizon - self.focal * (h - self.eye[1]) / depth;
+        for y in rows(row(tall), row(0.0)) {
+            let h = self.eye[1] + (self.horizon - y as f32 - 0.5) * depth / self.focal;
+            let c = match card.what {
+                What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
+                What::Thing(kind) => thing(kind, u, h),
+            };
+            if let Some((c, glows)) = c {
+                self.put(x, y, if glows { c } else { self.lit(c, far, curtain) });
+            }
+        }
+    }
+
+    fn number(&mut self, right: usize, top: usize, n: u32, px: usize, c: [f32; 3]) {
+        const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf];
+        for (k, d) in n.to_string().bytes().rev().enumerate() {
+            let left = right.saturating_sub((k + 1) * 4 * px);
+            for bit in 0..15 {
+                if DIGITS[(d - b'0') as usize] >> (14 - bit) & 1 == 1 {
+                    self.fill(left + bit % 3 * px, top + bit / 3 * px, px, px, c);
+                }
+            }
+        }
+    }
+
+    fn signs(&mut self) {
+        let game = self.game;
+        let me = game.player();
+        let white = [240.0; 3];
+        // The cross in the middle, a red one over it when a shot told, red edges when hurt.
+        for k in 5..13 {
+            for (x, y) in [(W / 2 + k, H / 2), (W / 2 - k, H / 2), (W / 2, H / 2 + k), (W / 2, H / 2 - k)] {
+                self.put(x, y, white);
+            }
+            if game.hit_mark < 6 {
+                for (sx, sy) in [(1i32, 1i32), (1, -1), (-1, 1), (-1, -1)] {
+                    self.put((W as i32 / 2 + sx * k as i32) as usize, (H as i32 / 2 + sy * k as i32) as usize, [255.0, 40.0, 40.0]);
+                }
+            }
+        }
+        if game.hurt_mark < 15 {
+            for (x, y, w, h) in [(0, 0, W, 14), (0, H - 14, W, 14), (0, 0, 14, H), (W - 14, 0, 14, H)] {
+                self.fill(x, y, w, h, [190.0, 20.0, 20.0]);
+            }
+        }
+        let (x, y, w, h) = HEALTH_BAR;
+        self.fill(x - 2, y - 2, w + 4, h + 4, [30.0; 3]);
+        let part = (me.health / 100.0 * w as f32).round() as usize;
+        self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
+        if me.armed {
+            self.number(W / 2 - 8, y - 30, me.mag, 4, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
+            self.number(W / 2 + 60, y - 26, me.spare, 3, [190.0; 3]);
+        }
+        for (n, on, c) in [(0, me.vest, [90.0, 110.0, 140.0]), (1, me.helmet, [80.0, 120.0, 70.0])] {
+            if on {
+                self.fill(x - 26, y - 14 + n * 14, 12, 12, c);
+            }
+        }
+        self.number(x - 40, y - 4, me.medkits, 3, [230.0, 90.0, 90.0]);
+        self.fill(W - 84, 10, 74, 28, [30.0; 3]);
+        self.number(W - 14, 14, game.alive(), 4, white);
+        self.number(W - 100, 14, me.kills, 4, [230.0, 90.0, 70.0]);
+        let degrees = me.yaw.to_degrees().rem_euclid(360.0).round() as u32 % 360;
+        self.number(W / 2 + 24, 12, degrees, 4, white);
+        // Something to pick up lies at the feet.
+        let near = game.loot.iter().filter(|l| !l.taken).map(|l| (l, (l.x - me.x).hypot(l.z - me.z))).filter(|(_, d)| *d < 1.8);
+        if let Some((loot, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            self.fill(W / 2 + 40, H / 2 + 40, 26, 26, white);
+            for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
+                self.fill(W / 2 + 40 + a, H / 2 + 40 + b, c, d, [20.0; 3]);
+            }
+            for yy in 0..26 {
+                for xx in 0..52 {
+                    if let Some((c, _)) = thing(loot.kind, (xx as f32 - 26.0) / 60.0, (26.0 - yy as f32) / 60.0) {
+                        self.put(W / 2 + 72 + xx, H / 2 + 40 + yy, c);
+                    }
+                }
+            }
+        }
+        self.map();
+    }
+
+    fn map(&mut self) {
+        let game = self.game;
+        let me = game.player();
+        let scale = game.config.size_m / MAP_PX as f32;
+        // North is up: the map's rows count down from the far side.
+        let at = |x: f32, z: f32| (x / scale, MAP_PX as f32 - z / scale);
+        let mut plan = vec![[88.0, 112.0, 72.0]; MAP_PX * MAP_PX];
+        for b in game.blocks.iter().filter(|b| b.solid == Solid::Wall) {
+            let ((x0, y1), (x1, y0)) = (at(b.lo[0], b.lo[1]), at(b.hi[0], b.hi[1]));
+            for y in y0 as usize..=(y1 as usize).min(MAP_PX - 1) {
+                for x in x0 as usize..=(x1 as usize).min(MAP_PX - 1) {
+                    plan[y * MAP_PX + x] = [176.0, 168.0, 150.0];
+                }
+            }
+        }
+        for y in 0..MAP_PX {
+            for x in 0..MAP_PX {
+                let (wx, wz) = ((x as f32 + 0.5) * scale, (MAP_PX as f32 - y as f32 - 0.5) * scale);
+                let c = &mut plan[y * MAP_PX + x];
+                let edge = |z: &super::world::Zone| ((wx - z.x).hypot(wz - z.z) - z.r).abs() < scale * 0.75;
+                if game.zone.outside(wx, wz) > 0.0 {
+                    *c = mix(*c, BLUE, 0.45);
+                }
+                if edge(&game.zone) {
+                    *c = BLUE;
+                }
+                if edge(&game.next_zone) {
+                    *c = [255.0; 3];
+                }
+            }
+        }
+        for y in 0..MAP_PX {
+            for x in 0..MAP_PX {
+                self.put(MAP_AT.0 + x, MAP_AT.1 + y, plan[y * MAP_PX + x]);
+            }
+        }
+        // The player: a dot and a short line the way it looks.
+        let (px, py) = at(me.x, me.z);
+        for k in 0..24 {
+            let far = k as f32 * 0.5;
+            let (x, y) = (px + me.yaw.sin() * far, py - me.yaw.cos() * far);
+            let wide = if k < 6 { 2 } else { 1 };
+            for (ox, oy) in (0..wide).flat_map(|a| (0..wide).map(move |b| (a, b))) {
+                let (x, y) = (x as i32 + ox, y as i32 + oy);
+                if (0..MAP_PX as i32).contains(&x) && (0..MAP_PX as i32).contains(&y) {
+                    self.put(MAP_AT.0 + x as usize, MAP_AT.1 + y as usize, [250.0, 220.0, 40.0]);
+                }
+            }
+        }
+        let (shrinking, left) = game.zone_clock_s();
+        self.number(MAP_AT.0 + MAP_PX, MAP_AT.1 - 24, left.ceil() as u32, 3, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
+    }
+}
+
+fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
+    let clip = |v: f32| (v + 0.5).clamp(0.0, H as f32) as usize;
+    clip(top)..clip(bottom)
+}
+
+/// The colour of a person `u` metres aside and `h` metres up, seen from an angle, and whether it shines by itself.
+fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3], bool)> {
+    let tall = TALL[f.stance];
+    let shirt = SHIRTS[i % SHIRTS.len()];
+    let trousers = SHIRTS[(i / SHIRTS.len() + 3) % SHIRTS.len()].map(|v| v * 0.7);
+    // A rifle points where its owner looks: along the picture when seen from the side.
+    let gun_y = if f.stance == 2 { 0.3 } else { tall - 0.42 };
+    let reach = turned.sin() * 0.75;
+    if f.flash_left > 0 && (u - reach).hypot(h - gun_y) < 0.16 {
+        return Some(([255.0, 226.0, 120.0], true));
+    }
+    if f.armed && (h - gun_y).abs() < 0.045 && u * reach > 0.0 && u.abs() < reach.abs().max(0.1) {
+        return Some(([34.0, 34.0, 36.0], false));
+    }
+    if f.stance == 2 {
+        let long = 0.25 + 0.6 * turned.sin().abs();
+        return (h < 0.42 && u.abs() < long).then(|| (if h > 0.2 { shirt } else { trousers }, false));
+    }
+    let head = tall - HEAD_H;
+    if h > head {
+        let round = (u / 0.12).hypot((h - head - 0.13) / 0.15);
+        return (round < 1.0).then(|| (if f.helmet && h > head + 0.1 { [66.0, 78.0, 58.0] } else { [206.0, 164.0, 132.0] }, false));
+    }
+    let hip = head * 0.52;
+    if h > hip {
+        let wide = 0.17 + 0.08 * turned.cos().abs();
+        return (u.abs() < wide).then(|| (if f.vest && h < head - 0.1 { [58.0, 66.0, 78.0] } else { shirt }, false));
+    }
+    let swing = if f.moving { ((f.x + f.z) * 3.0).sin() * 0.14 } else { 0.03 };
+    let spread = 0.07 + swing.abs() * (1.0 - h / hip);
+    ((u - spread).abs() < 0.075 || (u + spread).abs() < 0.075).then_some((trousers, false))
+}
+
+fn thing(kind: LootKind, u: f32, h: f32) -> Option<([f32; 3], bool)> {
+    let inside = |w: f32, t: f32| u.abs() < w && (0.0..t).contains(&h);
+    let c = match kind {
+        LootKind::Rifle if inside(0.42, 0.1) || (inside(0.42, 0.2) && u < -0.2) => [40.0, 40.0, 44.0],
+        LootKind::Ammo if inside(0.14, 0.16) => if h > 0.1 { [214.0, 176.0, 70.0] } else { [96.0, 100.0, 52.0] },
+        LootKind::Vest if inside(0.2, 0.34) && (h < 0.26 || u.abs() > 0.08) => [70.0, 84.0, 110.0],
+        LootKind::Helmet if (u / 0.17).hypot(h / 0.22) < 1.0 && h >= 0.0 => [74.0, 104.0, 60.0],
+        LootKind::Medkit if inside(0.19, 0.24) => if u.abs() < 0.03 || (h - 0.12).abs() < 0.03 { [210.0, 40.0, 40.0] } else { [236.0; 3] },
+        _ => return None,
+    };
+    Some((c, false))
+}

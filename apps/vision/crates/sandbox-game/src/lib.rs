@@ -14,6 +14,9 @@
 //! * an append-only, tick-stamped [`event::GameEvent`] audit trail (commands and
 //!   game-mode switches included)
 //!
+//! Second profile: **`battleground`** ([`battleground`]): one player against bots on an island with a shrinking
+//! zone. The player gets a picture and stereo sound and answers with keys and the mouse.
+//!
 //! Boundaries:
 //! * `default` profile behaviour is untouched: the runtime only creates a
 //!   `GameState` when the profile is explicitly `minecraft_like`.
@@ -24,6 +27,7 @@
 
 pub mod action;
 pub mod baseline;
+pub mod battleground;
 pub mod event;
 pub mod fps;
 pub mod learned_view;
@@ -49,13 +53,14 @@ pub use state::{GameState, HostileMob, Inventory, PlayerState, SmeltJob, HOSTILE
 use serde::{Deserialize, Serialize};
 
 /// Which world session a runtime runs. `Default` is the existing sandbox-world
-/// robot simulator; `MinecraftLike` adds the sandbox-game rule layer.
+/// robot simulator; `MinecraftLike` and `Battleground` add a sandbox-game rule layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GameProfile {
     #[default]
     Default,
     MinecraftLike,
+    Battleground,
 }
 
 impl GameProfile {
@@ -63,6 +68,7 @@ impl GameProfile {
         match self {
             GameProfile::Default => "default",
             GameProfile::MinecraftLike => "minecraft_like",
+            GameProfile::Battleground => "battleground",
         }
     }
 
@@ -70,6 +76,7 @@ impl GameProfile {
         match id {
             "default" | "" => Some(GameProfile::Default),
             "minecraft_like" => Some(GameProfile::MinecraftLike),
+            "battleground" => Some(GameProfile::Battleground),
             _ => None,
         }
     }
@@ -81,7 +88,7 @@ mod tests {
 
     #[test]
     fn profile_ids_round_trip_and_default_serializes_as_default() {
-        for p in [GameProfile::Default, GameProfile::MinecraftLike] {
+        for p in [GameProfile::Default, GameProfile::MinecraftLike, GameProfile::Battleground] {
             assert_eq!(GameProfile::from_id(p.id()), Some(p));
         }
         assert_eq!(GameProfile::default(), GameProfile::Default);

@@ -1,0 +1,958 @@
+//! The island, the fighters on it and the rules, 30 steps a second.
+
+use sandbox_world::rng::Rng;
+use serde::{Deserialize, Serialize};
+
+use super::sound::{Mixer, SoundKind};
+use super::view::View;
+use super::{check_act, placement_points, Shown, StepInput, RAD_PER_COUNT, STEP_S};
+
+pub const EYE: [f32; 3] = [1.62, 1.05, 0.35];
+pub const TALL: [f32; 3] = [1.78, 1.2, 0.5];
+pub const BODY_R: f32 = 0.3;
+pub const HEAD_H: f32 = 0.27;
+const SPEED: [f32; 3] = [4.3, 2.4, 0.9];
+const SPRINT: f32 = 6.2;
+const WALK_SLOWLY: f32 = 1.9;
+const MAG: u32 = 30;
+const SHOT_EVERY: u32 = 3;
+const RELOAD_STEPS: u32 = 66;
+const HEAL_STEPS: u32 = 120;
+const BODY_DAMAGE: f32 = 34.0;
+const HEAD_TIMES: f32 = 2.2;
+const CELL: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BattleConfig {
+    /// Side of the square island in metres.
+    pub size_m: f32,
+    pub bots: u32,
+    /// Seconds until the zone first shrinks. Every later wait and shrink follows from it.
+    pub first_wait_s: f32,
+    /// Which family of made voices sounds: 0 to learn from, 1 to ask whether that was learned by heart.
+    #[serde(default)]
+    pub voices: u32,
+}
+
+impl Default for BattleConfig {
+    fn default() -> Self {
+        BattleConfig { size_m: 640.0, bots: 99, first_wait_s: 60.0, voices: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Solid {
+    Wall,
+    Rock,
+    Trunk,
+}
+
+/// A box that stops walkers and shots.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+    pub y: [f32; 2],
+    pub solid: Solid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LootKind {
+    Rifle,
+    Ammo,
+    Vest,
+    Helmet,
+    Medkit,
+}
+
+impl LootKind {
+    pub const ALL: [LootKind; 5] = [LootKind::Rifle, LootKind::Ammo, LootKind::Vest, LootKind::Helmet, LootKind::Medkit];
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Loot {
+    pub kind: LootKind,
+    pub x: f32,
+    pub z: f32,
+    pub taken: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeathCause {
+    Shot,
+    Zone,
+}
+
+#[derive(Clone, Debug)]
+pub struct Fighter {
+    pub x: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// 0 standing, 1 crouched, 2 prone.
+    pub stance: usize,
+    pub health: f32,
+    pub alive: bool,
+    pub armed: bool,
+    pub mag: u32,
+    pub spare: u32,
+    pub vest: bool,
+    pub helmet: bool,
+    pub medkits: u32,
+    pub kills: u32,
+    pub place: u32,
+    pub died_of: Option<DeathCause>,
+    pub reload_left: u32,
+    pub heal_left: u32,
+    pub flash_left: u32,
+    cooldown: u32,
+    recoil: f32,
+    stride: f32,
+    pub moving: bool,
+    goal: (f32, f32),
+    target: Option<usize>,
+    seen_for: u32,
+    turn_side: f32,
+}
+
+impl Fighter {
+    fn at(x: f32, z: f32, yaw: f32) -> Self {
+        Fighter {
+            x, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
+            medkits: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0,
+            stride: 0.0, moving: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Zone {
+    pub x: f32,
+    pub z: f32,
+    pub r: f32,
+}
+
+impl Zone {
+    pub fn outside(&self, x: f32, z: f32) -> f32 {
+        ((x - self.x).hypot(z - self.z) - self.r).max(0.0)
+    }
+}
+
+/// What a scorer may read after or beside the match. The player never gets it.
+#[derive(Clone, Debug, Serialize)]
+pub struct BattleTruth {
+    pub step: u64,
+    pub alive: u32,
+    pub place: u32,
+    pub kills: u32,
+    pub points: u32,
+    pub survival_s: f32,
+    pub died_of: Option<DeathCause>,
+    pub health: f32,
+    pub armed: bool,
+    pub damage: f32,
+    pub shots: u32,
+    pub hits: u32,
+    pub reloads_when_empty: u32,
+    pub picked_up: u32,
+    pub outside_zone_s: f32,
+    pub walked_m: f32,
+    pub stuck_s: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Tally {
+    damage: f32,
+    shots: u32,
+    hits: u32,
+    reloads: u32,
+    picked: u32,
+    outside: u32,
+    walked: f32,
+    stuck: u32,
+    survived: u64,
+}
+
+pub struct Battle {
+    pub seed: u64,
+    pub config: BattleConfig,
+    pub step: u64,
+    pub blocks: Vec<Block>,
+    pub loot: Vec<Loot>,
+    /// Number 0 is the player.
+    pub fighters: Vec<Fighter>,
+    pub zone: Zone,
+    pub next_zone: Zone,
+    pub mixer: Mixer,
+    /// Steps since a shot of the player last hit someone, and since the player was last hit.
+    pub hit_mark: u32,
+    pub hurt_mark: u32,
+    pub aiming: bool,
+    grid: Vec<Vec<u32>>,
+    cells: usize,
+    phase: u32,
+    phase_left: u32,
+    shrinking: bool,
+    from_zone: Zone,
+    rng: Rng,
+    held: Vec<String>,
+    tally: Tally,
+    over: bool,
+}
+
+/// Distance at which a ray from `o` along `d` enters a box, if it does.
+pub fn ray_box(o: [f32; 3], d: [f32; 3], b: &Block) -> Option<f32> {
+    let (mut near, mut far) = (0.0f32, f32::INFINITY);
+    for (o, d, lo, hi) in [(o[0], d[0], b.lo[0], b.hi[0]), (o[1], d[1], b.y[0], b.y[1]), (o[2], d[2], b.lo[1], b.hi[1])] {
+        if d.abs() < 1e-9 {
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let (a, c) = ((lo - o) / d, (hi - o) / d);
+        near = near.max(a.min(c));
+        far = far.min(a.max(c));
+    }
+    (near <= far).then_some(near)
+}
+
+pub fn heading(yaw: f32, pitch: f32) -> [f32; 3] {
+    [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()]
+}
+
+pub fn turn_between(from: f32, to: f32) -> f32 {
+    let t = std::f32::consts::TAU;
+    (to - from + t / 2.0).rem_euclid(t) - t / 2.0
+}
+
+impl Battle {
+    pub fn new(seed: u64, config: BattleConfig) -> Self {
+        let size = config.size_m.clamp(80.0, 2000.0);
+        let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices };
+        let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
+        let cells = (size / CELL).ceil() as usize;
+        let (blocks, loot) = lay_out(size, &mut rng);
+        let mut grid = vec![Vec::new(); cells * cells];
+        for (i, b) in blocks.iter().enumerate() {
+            let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
+            for cz in cell(b.lo[1])..=cell(b.hi[1]) {
+                for cx in cell(b.lo[0])..=cell(b.hi[0]) {
+                    grid[cz * cells + cx].push(i as u32);
+                }
+            }
+        }
+        let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
+        let mut battle = Battle {
+            seed, config, step: 0, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            hurt_mark: 999, aiming: false, grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
+            rng, held: Vec::new(), tally: Tally::default(), over: false,
+        };
+        while battle.fighters.len() < config.bots as usize + 1 {
+            let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
+            let near_player = battle.fighters.first().is_some_and(|p| (p.x - x).hypot(p.z - z) < 25.0f32.min(size / 8.0));
+            if battle.is_free(x, z) && !near_player {
+                let yaw = battle.rng.range_f32(-3.1, 3.1);
+                battle.fighters.push(Fighter::at(x, z, yaw));
+            }
+        }
+        battle.next_zone = battle.smaller_zone();
+        battle
+    }
+
+    pub fn player(&self) -> &Fighter {
+        &self.fighters[0]
+    }
+
+    pub fn alive(&self) -> u32 {
+        self.fighters.iter().filter(|f| f.alive).count() as u32
+    }
+
+    pub fn over(&self) -> bool {
+        self.over
+    }
+
+    /// Seconds until the zone starts or stops shrinking. The screen shows it.
+    pub fn zone_clock_s(&self) -> (bool, f32) {
+        (self.shrinking, self.phase_left as f32 * STEP_S)
+    }
+
+    /// Plays one act and shows what the player sees at its end and heard meanwhile.
+    pub fn act(&mut self, chunk: &[StepInput]) -> Result<Shown, String> {
+        check_act(chunk)?;
+        let mut audio = Vec::new();
+        'act: for entry in chunk {
+            for _ in 0..entry.repeat.0 {
+                if self.over {
+                    break 'act;
+                }
+                self.advance(entry);
+                self.mix(&mut audio);
+            }
+        }
+        Ok(Shown { step: self.step, frame: self.frame(), audio, over: self.over })
+    }
+
+    pub fn frame(&self) -> crate::render::GameFrame {
+        View::of(self).draw()
+    }
+
+    fn mix(&mut self, audio: &mut Vec<i16>) {
+        let me = &self.fighters[0];
+        let ear = [me.x, EYE[me.stance], me.z];
+        // Taken out for the call: the mixer asks the island what stands between a sound and the ear.
+        let mut mixer = std::mem::take(&mut self.mixer);
+        mixer.step(self.step, ear, me.yaw, &|from| self.blocked(ear, from), audio);
+        self.mixer = mixer;
+    }
+
+    pub fn truth(&self) -> BattleTruth {
+        let (me, t) = (&self.fighters[0], &self.tally);
+        let place = if me.alive { self.alive() } else { me.place };
+        BattleTruth {
+            step: self.step, alive: self.alive(), place, kills: me.kills, points: placement_points(place) + me.kills,
+            survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots,
+            hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
+            stuck_s: t.stuck as f32 * STEP_S,
+        }
+    }
+
+    fn cell_of(&self, x: f32, z: f32) -> Option<usize> {
+        let (cx, cz) = ((x / CELL).floor(), (z / CELL).floor());
+        let n = self.cells as f32;
+        (cx >= 0.0 && cz >= 0.0 && cx < n && cz < n).then(|| cz as usize * self.cells + cx as usize)
+    }
+
+    /// Calls `each` with the blocks of every cell the ray passes, nearest cells first, until it returns true.
+    pub fn along(&self, x: f32, z: f32, dx: f32, dz: f32, reach: f32, mut each: impl FnMut(&[u32], f32) -> bool) {
+        let flat = dx.hypot(dz);
+        if flat < 1e-6 {
+            if let Some(c) = self.cell_of(x, z) {
+                each(&self.grid[c], reach);
+            }
+            return;
+        }
+        let (dx, dz) = (dx / flat, dz / flat);
+        let (mut cx, mut cz) = ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
+        let (sx, sz) = (if dx >= 0.0 { 1 } else { -1 }, if dz >= 0.0 { 1 } else { -1 });
+        let edge = |c: i32, s: i32| (c + i32::from(s > 0)) as f32 * CELL;
+        let gap = |d: f32| if d.abs() < 1e-9 { f32::INFINITY } else { CELL / d.abs() };
+        let first = |at: f32, c: i32, s: i32, d: f32| if d.abs() < 1e-9 { f32::INFINITY } else { (edge(c, s) - at) / d };
+        let (mut tx, mut tz) = (first(x, cx, sx, dx), first(z, cz, sz, dz));
+        let (gx, gz) = (gap(dx), gap(dz));
+        let n = self.cells as i32;
+        loop {
+            if cx < 0 || cz < 0 || cx >= n || cz >= n {
+                return;
+            }
+            let leaves = tx.min(tz);
+            if each(&self.grid[(cz * n + cx) as usize], leaves) || leaves > reach {
+                return;
+            }
+            if tx < tz {
+                cx += sx;
+                tx += gx;
+            } else {
+                cz += sz;
+                tz += gz;
+            }
+        }
+    }
+
+    /// Distance to the first block on the way, at most `reach`.
+    pub fn first_block(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
+        let flat = d[0].hypot(d[2]).max(1e-6);
+        let mut best = reach;
+        self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
+            for &i in ids {
+                if let Some(t) = ray_box(o, d, &self.blocks[i as usize]) {
+                    best = best.min(t);
+                }
+            }
+            best * flat <= leaves
+        });
+        best
+    }
+
+    pub fn blocked(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        far > 1e-3 && self.first_block(a, d.map(|v| v / far), far) < far - 1e-3
+    }
+
+    fn is_free(&self, x: f32, z: f32) -> bool {
+        let s = self.config.size_m;
+        if x < BODY_R || z < BODY_R || x > s - BODY_R || z > s - BODY_R {
+            return false;
+        }
+        let touches = |i: &u32| {
+            let b = &self.blocks[*i as usize];
+            let (nx, nz) = (x.clamp(b.lo[0], b.hi[0]), z.clamp(b.lo[1], b.hi[1]));
+            (nx - x).hypot(nz - z) < BODY_R && b.y[0] < 1.7
+        };
+        [(-BODY_R, -BODY_R), (BODY_R, -BODY_R), (-BODY_R, BODY_R), (BODY_R, BODY_R)]
+            .iter()
+            .filter_map(|(ox, oz)| self.cell_of(x + ox, z + oz))
+            .all(|c| !self.grid[c].iter().any(touches))
+    }
+
+    fn smaller_zone(&mut self) -> Zone {
+        let z = self.zone;
+        let r = if self.phase == 0 { self.config.size_m * 0.3 } else if z.r < 4.0 { 0.0 } else { z.r * 0.55 };
+        let s = self.config.size_m;
+        for _ in 0..200 {
+            let (a, d) = (self.rng.range_f32(0.0, std::f32::consts::TAU), self.rng.next_f32().sqrt() * (z.r - r).max(0.0));
+            let (x, zz) = (z.x + a.cos() * d, z.z + a.sin() * d);
+            if x > r.min(s / 2.0) && zz > r.min(s / 2.0) && x < s - r.min(s / 2.0) && zz < s - r.min(s / 2.0) {
+                return Zone { x, z: zz, r };
+            }
+        }
+        Zone { r, ..z }
+    }
+
+    fn advance(&mut self, input: &StepInput) {
+        self.step += 1;
+        self.hit_mark = self.hit_mark.saturating_add(1);
+        self.hurt_mark = self.hurt_mark.saturating_add(1);
+        self.move_zone();
+        if self.fighters[0].alive {
+            self.play(input);
+        }
+        self.held = input.keys.clone();
+        for i in 1..self.fighters.len() {
+            if self.fighters[i].alive {
+                self.think(i);
+            }
+        }
+        for i in 0..self.fighters.len() {
+            self.wear(i);
+        }
+        if self.fighters[0].alive {
+            self.tally.survived += 1;
+            let me = &self.fighters[0];
+            self.tally.outside += u32::from(self.zone.outside(me.x, me.z) > 0.0);
+        }
+        if !self.fighters[0].alive || self.alive() <= 1 {
+            self.over = true;
+            if self.fighters[0].alive {
+                self.fighters[0].place = 1;
+            }
+        }
+    }
+
+    fn move_zone(&mut self) {
+        if self.phase_left > 0 {
+            self.phase_left -= 1;
+            if self.shrinking {
+                let part = 1.0 - self.phase_left as f32 / self.shrink_steps() as f32;
+                let mix = |a: f32, b: f32| a + (b - a) * part;
+                let (a, b) = (self.from_zone, self.next_zone);
+                self.zone = Zone { x: mix(a.x, b.x), z: mix(a.z, b.z), r: mix(a.r, b.r) };
+            }
+            return;
+        }
+        if self.shrinking {
+            self.zone = self.next_zone;
+            self.phase += 1;
+            self.shrinking = false;
+            self.phase_left = (self.config.first_wait_s * 0.6 / STEP_S) as u32;
+            self.next_zone = self.smaller_zone();
+        } else {
+            self.from_zone = self.zone;
+            self.shrinking = true;
+            self.phase_left = self.shrink_steps();
+        }
+    }
+
+    fn shrink_steps(&self) -> u32 {
+        (self.config.first_wait_s * 0.8 / STEP_S) as u32
+    }
+
+    /// What passes by itself for everyone: the zone's harm, reloading, healing, recoil.
+    fn wear(&mut self, i: usize) {
+        let harm = [0.6, 1.0, 2.0, 4.0, 7.0, 11.0][(self.phase as usize).min(5)] * STEP_S;
+        let f = &mut self.fighters[i];
+        if !f.alive {
+            return;
+        }
+        f.cooldown = f.cooldown.saturating_sub(1);
+        f.flash_left = f.flash_left.saturating_sub(1);
+        f.recoil *= 0.85;
+        if f.reload_left > 0 {
+            f.reload_left -= 1;
+            if f.reload_left == 0 {
+                let taken = (MAG - f.mag).min(f.spare);
+                f.mag += taken;
+                f.spare -= taken;
+            }
+        }
+        if f.heal_left > 0 {
+            f.heal_left -= 1;
+            if f.heal_left == 0 && f.medkits > 0 {
+                f.medkits -= 1;
+                f.health = f.health.max(80.0);
+            }
+        }
+        if self.zone.outside(f.x, f.z) > 0.0 {
+            f.health -= harm;
+            if f.health <= 0.0 {
+                self.fall(i, DeathCause::Zone);
+            }
+        }
+    }
+
+    fn fall(&mut self, i: usize, cause: DeathCause) {
+        let place = self.alive();
+        let f = &mut self.fighters[i];
+        (f.alive, f.health, f.place, f.died_of) = (false, 0.0, place, Some(cause));
+        let (x, z, armed, spare) = (f.x, f.z, f.armed, f.spare);
+        if armed {
+            self.loot.push(Loot { kind: LootKind::Rifle, x, z, taken: false });
+        }
+        if spare > 0 {
+            self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, z, taken: false });
+        }
+    }
+
+    fn pressed(&self, input: &StepInput, key: &str) -> bool {
+        input.has(key) && !self.held.iter().any(|k| k == key)
+    }
+
+    fn play(&mut self, input: &StepInput) {
+        let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
+        let (reload, pick, heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
+        let me = &mut self.fighters[0];
+        let zoom = if input.presses("1") { 0.5 } else { 1.0 };
+        self.aiming = input.presses("1");
+        me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
+        me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
+        if crouch {
+            me.stance = if me.stance == 1 { 0 } else { 1 };
+        }
+        if prone {
+            me.stance = if me.stance == 2 { 0 } else { 2 };
+        }
+        let along = f32::from(input.has("w")) - f32::from(input.has("s"));
+        let aside = f32::from(input.has("d")) - f32::from(input.has("a"));
+        let speed = if input.has("LeftControl") {
+            WALK_SLOWLY.min(SPEED[me.stance])
+        } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !input.presses("1") {
+            SPRINT
+        } else {
+            SPEED[me.stance]
+        };
+        let before = (me.x, me.z);
+        if along != 0.0 || aside != 0.0 {
+            let way = me.yaw + aside.atan2(along);
+            me.heal_left = 0;
+            self.walk(0, way, speed);
+            let me = &self.fighters[0];
+            let gone = (me.x - before.0).hypot(me.z - before.1);
+            self.tally.walked += gone;
+            self.tally.stuck += u32::from(gone < speed * STEP_S * 0.2);
+        } else {
+            me.moving = false;
+        }
+        if reload {
+            self.reload(0);
+        }
+        if heal && self.fighters[0].medkits > 0 && self.fighters[0].health < 80.0 && self.fighters[0].heal_left == 0 {
+            self.fighters[0].heal_left = HEAL_STEPS;
+        }
+        if pick {
+            self.pick_up(0);
+        }
+        if input.presses("0") {
+            let spread = if input.presses("1") { 0.002 } else { 0.012 };
+            self.fire(0, spread);
+        }
+    }
+
+    fn reload(&mut self, i: usize) {
+        let f = &mut self.fighters[i];
+        if f.armed && f.reload_left == 0 && f.mag < MAG && f.spare > 0 {
+            f.reload_left = RELOAD_STEPS;
+            let (x, z, empty) = (f.x, f.z, f.mag == 0);
+            if i == 0 {
+                self.tally.reloads += u32::from(empty);
+            }
+            self.mixer.make(SoundKind::Reload, i, [x, 1.2, z], self.step);
+        }
+    }
+
+    fn pick_up(&mut self, i: usize) {
+        let (x, z) = (self.fighters[i].x, self.fighters[i].z);
+        let near = self.loot.iter().enumerate().filter(|(_, l)| !l.taken).map(|(n, l)| (n, (l.x - x).hypot(l.z - z))).filter(|(_, d)| *d < 1.8);
+        let Some((n, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+        self.loot[n].taken = true;
+        let f = &mut self.fighters[i];
+        match self.loot[n].kind {
+            LootKind::Rifle if !f.armed => (f.armed, f.mag) = (true, MAG),
+            LootKind::Rifle | LootKind::Ammo => f.spare += MAG,
+            LootKind::Vest => f.vest = true,
+            LootKind::Helmet => f.helmet = true,
+            LootKind::Medkit => f.medkits += 1,
+        }
+        if i == 0 {
+            self.tally.picked += 1;
+        }
+    }
+
+    fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
+        let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
+        let (x, z) = (self.fighters[i].x, self.fighters[i].z);
+        let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free(*x, *z));
+        let f = &mut self.fighters[i];
+        f.moving = to.is_some();
+        let Some((nx, nz)) = to else { return false };
+        (f.x, f.z) = (nx, nz);
+        f.stride += (nx - x).hypot(nz - z);
+        // Running feet are heard from far, crouched and slow ones hardly.
+        let (reach, kind) = if speed > 5.0 { (2.1, SoundKind::Run) } else { (1.5, SoundKind::Walk) };
+        if f.stride > reach {
+            f.stride = 0.0;
+            if speed > 2.0 {
+                self.mixer.make(kind, i, [nx, 0.05, nz], self.step);
+            }
+        }
+        true
+    }
+
+    fn fire(&mut self, i: usize, spread: f32) {
+        let f = &self.fighters[i];
+        if !f.armed || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 {
+            return;
+        }
+        let o = [f.x, EYE[f.stance], f.z];
+        let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
+        let f = &mut self.fighters[i];
+        let d = heading(f.yaw + a * spread, f.pitch + f.recoil + b * spread);
+        (f.cooldown, f.flash_left, f.heal_left) = (SHOT_EVERY, 2, 0);
+        f.mag -= 1;
+        f.recoil += 0.008;
+        let muzzle = [o[0] + d[0] * 0.6, o[1], o[2] + d[2] * 0.6];
+        self.mixer.make(SoundKind::Shot, i, muzzle, self.step);
+        if i == 0 {
+            self.tally.shots += 1;
+        }
+        let wall = self.first_block(o, d, 400.0);
+        let struck = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive).filter_map(|j| hits(o, d, &self.fighters[j]).map(|(t, head)| (t, j, head)));
+        let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
+        if t >= wall {
+            return;
+        }
+        let v = &self.fighters[j];
+        let mut harm = BODY_DAMAGE * (1.0 - (t / 600.0).min(0.5));
+        harm *= if head { HEAD_TIMES * if v.helmet { 0.6 } else { 1.0 } } else if v.vest { 0.65 } else { 1.0 };
+        let harm = harm.min(v.health);
+        self.fighters[j].health -= harm;
+        self.fighters[j].heal_left = 0;
+        if i == 0 {
+            self.tally.hits += 1;
+            self.tally.damage += harm;
+            self.hit_mark = 0;
+        }
+        if j == 0 {
+            self.hurt_mark = 0;
+        } else if self.fighters[j].target.is_none() {
+            (self.fighters[j].target, self.fighters[j].seen_for) = (Some(i), 0);
+        }
+        if self.fighters[j].health <= 0.0 {
+            self.fighters[i].kills += 1;
+            self.fall(j, DeathCause::Shot);
+        }
+    }
+
+    fn sees(&self, i: usize, j: usize, reach: f32) -> bool {
+        let (a, b) = (&self.fighters[i], &self.fighters[j]);
+        let (dx, dz) = (b.x - a.x, b.z - a.z);
+        dx.hypot(dz) < reach * [1.0, 0.75, 0.4][b.stance]
+            && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
+            && !self.blocked([a.x, EYE[a.stance], a.z], [b.x, TALL[b.stance] * 0.8, b.z])
+    }
+
+    /// A bot: loots until it has a rifle, keeps inside the zone, shoots at whom it sees after a moment.
+    fn think(&mut self, i: usize) {
+        if (self.step + i as u64) % 10 == 0 {
+            self.look(i);
+        }
+        if let Some(j) = self.fighters[i].target.filter(|_| self.fighters[i].armed) {
+            let (tx, ty, tz) = { let t = &self.fighters[j]; (t.x, TALL[t.stance] * 0.62, t.z) };
+            let f = &mut self.fighters[i];
+            let (dx, dz) = (tx - f.x, tz - f.z);
+            let far = dx.hypot(dz).max(0.5);
+            f.yaw += turn_between(f.yaw, dx.atan2(dz)).clamp(-0.12, 0.12);
+            f.pitch = ((ty - EYE[f.stance]) / far).atan();
+            f.moving = false;
+            f.seen_for += 1;
+            let facing = turn_between(f.yaw, dx.atan2(dz)).abs() < 0.03;
+            if f.mag == 0 {
+                self.reload(i);
+            } else if facing && f.seen_for > 24 && self.step % 6 < 3 {
+                self.fire(i, 0.035);
+            }
+            return;
+        }
+        let f = &self.fighters[i];
+        let (dx, dz) = (f.goal.0 - f.x, f.goal.1 - f.z);
+        if dx.hypot(dz) < 0.7 {
+            self.pick_up(i);
+            self.choose_goal(i);
+            return;
+        }
+        let hurry = self.zone.outside(f.x, f.z) > 0.0;
+        let way = dx.atan2(dz);
+        let side = f.turn_side;
+        self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.15, 0.15);
+        let speed = if hurry { SPRINT } else { SPEED[0] };
+        if self.walk(i, way, speed) {
+            let f = &self.fighters[i];
+            if (f.goal.0 - f.x).hypot(f.goal.1 - f.z) < dx.hypot(dz) - speed * STEP_S * 0.2 {
+                return;
+            }
+        }
+        // Along the wall, and sometimes the other way round.
+        self.walk(i, way + side * 1.7, speed);
+        if self.rng.below(90) == 0 {
+            self.fighters[i].turn_side = -side;
+        }
+        if self.rng.below(240) == 0 {
+            self.choose_goal(i);
+        }
+    }
+
+    fn look(&mut self, i: usize) {
+        let f = &self.fighters[i];
+        let near = |j: &usize| (self.fighters[*j].x - f.x).hypot(self.fighters[*j].z - f.z);
+        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(&j) < 90.0 && self.sees(i, j, 90.0));
+        let target = seen.min_by(|a, b| near(a).total_cmp(&near(b)));
+        let f = &mut self.fighters[i];
+        if f.target != target {
+            (f.target, f.seen_for) = (target, 0);
+        }
+        // Someone who fights beside it is looked at.
+        if target.is_none() {
+            if let Some((x, z)) = self.mixer.loudest_shot_near(self.fighters[i].x, self.fighters[i].z, i, self.step, 60.0) {
+                let f = &mut self.fighters[i];
+                f.yaw += turn_between(f.yaw, (x - f.x).atan2(z - f.z)).clamp(-0.8, 0.8);
+            }
+        }
+        if (self.step + i as u64) % 150 == 0 {
+            let f = &self.fighters[i];
+            if self.next_zone.outside(f.goal.0, f.goal.1) > 0.0 && self.zone_clock_s().1 < self.config.first_wait_s * 0.5 {
+                self.choose_goal(i);
+            }
+        }
+    }
+
+    fn choose_goal(&mut self, i: usize) {
+        let (x, z, armed) = { let f = &self.fighters[i]; (f.x, f.z, f.armed) };
+        let safe = |l: &&Loot| !l.taken && self.next_zone.outside(l.x, l.z) == 0.0;
+        let wanted = |l: &&Loot| if armed { l.kind != LootKind::Rifle } else { l.kind == LootKind::Rifle };
+        let found = self.loot.iter().filter(safe).filter(wanted).map(|l| (l, (l.x - x).hypot(l.z - z))).filter(|(_, d)| *d < 120.0).min_by(|a, b| a.1.total_cmp(&b.1));
+        let goal = match found {
+            Some((l, _)) if self.next_zone.outside(x, z) == 0.0 || !armed => (l.x, l.z),
+            _ => {
+                let (a, d) = (self.rng.range_f32(0.0, std::f32::consts::TAU), self.rng.next_f32().sqrt() * self.next_zone.r * 0.9);
+                (self.next_zone.x + a.cos() * d, self.next_zone.z + a.sin() * d)
+            }
+        };
+        self.fighters[i].goal = goal;
+    }
+}
+
+/// Where a shot enters a fighter, and whether at the head.
+fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
+    let tall = TALL[f.stance];
+    let half = if f.stance == 2 { 0.5 } else { BODY_R };
+    let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [y0, y1], solid: Solid::Wall });
+    let (head, body) = (part(tall - HEAD_H, tall, 0.13), part(0.0, tall - HEAD_H, half));
+    match (head, body) {
+        (Some(h), Some(b)) => Some((h.min(b), h < b)),
+        (Some(h), None) => Some((h, true)),
+        (None, b) => b.map(|b| (b, false)),
+    }
+}
+
+/// Houses with a door on two sides and loot inside, rocks and trees between them.
+fn lay_out(size: f32, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
+    let (mut blocks, mut loot, mut taken) = (Vec::new(), Vec::new(), Vec::<([f32; 2], f32)>::new());
+    let mut place = |rng: &mut Rng, r: f32| {
+        for _ in 0..40 {
+            let at = [rng.range_f32(r + 3.0, size - r - 3.0), rng.range_f32(r + 3.0, size - r - 3.0)];
+            if taken.iter().all(|(o, q)| (o[0] - at[0]).hypot(o[1] - at[1]) > r + q + 1.5) {
+                taken.push((at, r));
+                return Some(at);
+            }
+        }
+        None
+    };
+    let area = size * size;
+    for _ in 0..(area / 2600.0) as usize {
+        let (w, d) = (rng.range_f32(6.0, 11.0), rng.range_f32(6.0, 11.0));
+        let Some([x, z]) = place(rng, w.hypot(d) / 2.0) else { continue };
+        house(&mut blocks, rng, x, z, w, d);
+        for _ in 0..2 + rng.below(3) {
+            let kind = LootKind::ALL[[0, 0, 1, 1, 2, 3, 4][rng.below(7) as usize]];
+            loot.push(Loot { kind, x: x + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: z + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false });
+        }
+    }
+    for _ in 0..(area / 900.0) as usize {
+        let r = rng.range_f32(0.5, 1.6);
+        if let Some([x, z]) = place(rng, r * 1.4) {
+            blocks.push(Block { lo: [x - r, z - r * 0.8], hi: [x + r, z + r * 0.8], y: [0.0, rng.range_f32(0.7, 1.9)], solid: Solid::Rock });
+        }
+    }
+    for _ in 0..(area / 260.0) as usize {
+        if let Some([x, z]) = place(rng, 0.9) {
+            let r = rng.range_f32(0.16, 0.32);
+            blocks.push(Block { lo: [x - r, z - r], hi: [x + r, z + r], y: [0.0, rng.range_f32(5.0, 9.0)], solid: Solid::Trunk });
+        }
+    }
+    (blocks, loot)
+}
+
+fn house(blocks: &mut Vec<Block>, rng: &mut Rng, x: f32, z: f32, w: f32, d: f32) {
+    const THICK: f32 = 0.2;
+    const HIGH: f32 = 3.0;
+    let mut wall = |lo: [f32; 2], hi: [f32; 2], y: [f32; 2]| blocks.push(Block { lo, hi, y, solid: Solid::Wall });
+    let first_door = rng.below(4);
+    for side in 0..4u32 {
+        let alongx = side % 2 == 0;
+        let (long, off) = if alongx { (w, d / 2.0) } else { (d, w / 2.0) };
+        let off = if side < 2 { off } else { -off };
+        // From end to end along the wall: solid, a door or a window, solid.
+        let door = side == first_door || side == (first_door + 2) % 4;
+        let gap = if door { 1.5 } else { 1.2 };
+        let at = rng.range_f32(-long / 2.0 + 1.0, long / 2.0 - 1.0 - gap);
+        let mut piece = |a: f32, b: f32, y: [f32; 2]| {
+            let (lo, hi) = if alongx { ([x + a, z + off - THICK / 2.0], [x + b, z + off + THICK / 2.0]) } else { ([x + off - THICK / 2.0, z + a], [x + off + THICK / 2.0, z + b]) };
+            wall(lo, hi, y);
+        };
+        piece(-long / 2.0, at, [0.0, HIGH]);
+        piece(at + gap, long / 2.0, [0.0, HIGH]);
+        piece(at, at + gap, [2.2, HIGH]);
+        if !door {
+            piece(at, at + gap, [0.0, 1.0]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small(seed: u64, bots: u32) -> Battle {
+        Battle::new(seed, BattleConfig { size_m: 160.0, bots, first_wait_s: 20.0, voices: 0 })
+    }
+
+    /// Two alone on a bare field, the other one straight ahead.
+    fn field(far: f32) -> Battle {
+        let mut b = small(1, 1);
+        b.blocks.clear();
+        b.grid.iter_mut().for_each(Vec::clear);
+        (b.fighters[0].x, b.fighters[0].z, b.fighters[0].yaw) = (80.0, 60.0, 0.0);
+        (b.fighters[1].x, b.fighters[1].z) = (80.0, 60.0 + far);
+        b
+    }
+
+    fn armed(f: &mut Fighter) {
+        (f.armed, f.mag, f.spare) = (true, 30, 60);
+    }
+
+    #[test]
+    fn the_same_seed_plays_the_same_match() {
+        let play = || {
+            let mut b = small(7, 20);
+            let shown = b.act(&[StepInput::hold(&["w"], 90), StepInput { dx: 100, repeat: super::super::Repeat(5), ..Default::default() }]).unwrap();
+            (shown.frame, shown.audio, format!("{:?}", b.truth()))
+        };
+        assert_eq!(play(), play());
+    }
+
+    #[test]
+    fn two_thousand_counts_turn_a_quarter() {
+        let mut b = field(50.0);
+        b.fighters[1].health = 100.0;
+        b.act(&[StepInput { dx: 500, repeat: super::super::Repeat(4), ..Default::default() }]).unwrap();
+        assert!((b.fighters[0].yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_shot_at_the_middle_of_the_screen_hits_and_a_wall_stops_it() {
+        let fire = StepInput { buttons: vec!["0".into(), "1".into()], ..Default::default() };
+        let mut b = field(20.0);
+        armed(&mut b.fighters[0]);
+        b.act(&[fire.clone()]).unwrap();
+        assert_eq!((b.truth().shots, b.truth().hits), (1, 1));
+        let mut b = field(20.0);
+        armed(&mut b.fighters[0]);
+        b.blocks.push(Block { lo: [78.0, 70.0], hi: [82.0, 70.5], y: [0.0, 3.0], solid: Solid::Wall });
+        for x in [79.0, 81.0] {
+            let cell = b.cell_of(x, 70.2).unwrap();
+            b.grid[cell].push(0);
+        }
+        b.act(&[fire]).unwrap();
+        assert_eq!((b.truth().shots, b.truth().hits), (1, 0));
+    }
+
+    #[test]
+    fn walls_stop_feet_and_the_zone_harms_who_stays_out() {
+        for seed in 0..4 {
+            let mut b = small(seed, 0);
+            b.over = false;
+            for _ in 0..40 {
+                b.over = false;
+                let yaw = b.rng.range_f32(-3.0, 3.0);
+                b.fighters[0].yaw = yaw;
+                b.fighters[0].health = 100.0;
+                for _ in 0..60 {
+                    b.over = false;
+                    b.advance(&StepInput::hold(&["w", "LeftShift"], 1));
+                }
+                assert!(b.is_free(b.fighters[0].x, b.fighters[0].z), "seed {seed}: inside a wall");
+            }
+        }
+        let mut b = field(10.0);
+        b.zone = Zone { x: 10.0, z: 10.0, r: 5.0 };
+        let before = b.fighters[0].health;
+        b.advance(&StepInput::wait(1));
+        assert!(b.fighters[0].health < before);
+    }
+
+    #[test]
+    fn a_match_ends_and_every_place_is_given_once() {
+        let mut b = small(3, 30);
+        // The player waits: the match must still come to its end by itself.
+        for _ in 0..400 {
+            if b.act(&[StepInput::wait(60)]).unwrap().over {
+                break;
+            }
+        }
+        assert!(b.over() && !b.player().alive);
+        assert_eq!(b.truth().place, b.player().place);
+        let mut places: Vec<u32> = b.fighters.iter().filter(|f| !f.alive).map(|f| f.place).collect();
+        places.sort_unstable();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+        assert_eq!(*places.last().unwrap(), 31);
+    }
+
+    #[test]
+    fn a_rifle_is_picked_up_emptied_and_loaded_again() {
+        let mut b = field(70.0);
+        b.fighters[1].yaw = 0.0;
+        b.loot = vec![Loot { kind: LootKind::Rifle, x: 80.5, z: 60.0, taken: false }, Loot { kind: LootKind::Ammo, x: 80.0, z: 60.6, taken: false }];
+        b.act(&[StepInput::hold(&["f"], 1), StepInput::wait(1), StepInput::hold(&["f"], 1)]).unwrap();
+        let me = b.player();
+        assert!(me.armed && me.mag == 30 && me.spare == 30);
+        let up = StepInput { dy: -128, repeat: super::super::Repeat(8), ..Default::default() };
+        let hold = StepInput { buttons: vec!["0".into()], repeat: super::super::Repeat(120), ..Default::default() };
+        b.act(&[up, hold]).unwrap();
+        assert_eq!(b.player().mag, 0);
+        b.act(&[StepInput::hold(&["r"], 1), StepInput::wait(80)]).unwrap();
+        assert_eq!((b.player().mag, b.player().spare, b.truth().reloads_when_empty), (30, 0, 1));
+    }
+}
