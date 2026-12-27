@@ -35,6 +35,7 @@ pub fn run() {
             commands::devices,
             commands::select_device,
             commands::classify_image,
+            commands::find_on_picture,
             commands::default_paths,
             commands::synthesize,
             commands::load_dictionary,

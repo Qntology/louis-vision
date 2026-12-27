@@ -5,6 +5,7 @@ pub mod calib;
 pub mod camera;
 pub mod decide;
 pub mod depth;
+pub mod drawn;
 pub mod egoexo;
 pub mod fit3;
 pub mod frame;

@@ -100,6 +100,7 @@ const handlers = {
     await sleep(350);
     return hand.classifyImage(a);
   },
+  find_on_picture: async () => { throw '그림에서 찾기는 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   default_paths: hand.paths,
   synthesize: async (a) => { await sleep(500); return hand.synthesize(a); },
   load_dictionary: async () => { await sleep(150); return hand.loadDictionary(); },

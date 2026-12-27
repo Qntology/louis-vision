@@ -869,7 +869,13 @@
             <ul class="lg-list" id="lg-list"></ul>
             <div class="ct-sec">이미지 분류 (SigLIP2)</div>
             <input type="file" id="image-file" accept="image/*" aria-label="분류할 이미지 선택" />
-            <div class="preview-wrap" id="preview-wrap" hidden><img id="preview" alt="입력 이미지 미리보기" /></div>
+            <div class="preview-wrap" id="preview-wrap" hidden>
+              <div class="find-on"><img id="preview" alt="입력 이미지 미리보기" /><span class="find-mark" id="find-mark" hidden></span></div>
+              <div class="row">
+                <input type="text" id="find-say" placeholder="그림에서 찾을 것 (예: 저장 단추)" aria-label="그림에서 찾을 것" />
+                <button type="button" class="btn btn-sm btn-outline" id="find-go">찾기</button>
+              </div>
+            </div>
             <ol class="score-list" id="scores"></ol>
             <button type="button" class="btn btn-sm btn-outline" id="use-top" disabled>최상위 라벨을 물체로 설정</button>
           </div>

@@ -381,6 +381,21 @@ pub enum Pieces {
 /// gives the pictures of a step 160 (`TestCfg::perceive_budget_ms`).
 pub const ROBOT_TOKENS: usize = 70;
 
+/// What a person's question about a screen is looked for with. Nobody waits for the next step there, and the names on a screen are small:
+/// of 1,272 questions 425 are right with 560 tokens, 339 with 280 and 192 with 70 (before the things that are drawn were asked).
+pub const SCREEN_TOKENS: usize = 560;
+
+/// Where a sentence lies on a flat picture, as shares of its width and height.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OnScreen {
+    pub x: f32,
+    pub y: f32,
+    /// The thing that was chosen: left, top, right, bottom. `None` when nothing is drawn there and the encoder's own place is given.
+    pub thing: Option<lv_spatial::drawn::Drawn>,
+    pub score: f32,
+    pub heat: Heat,
+}
+
 /// Ordinary sentences of ours that name nothing in particular. Some pieces are close to whatever is said; the mean of these sentences is
 /// what they are close to, and it is taken away from a name before it is looked for.
 const ORDINARY: &str = include_str!("../../../../data/ordinary_sentences.json");
@@ -400,6 +415,16 @@ pub struct Gemma2Locator {
     pub pieces: Pieces,
     /// The mean of the ordinary sentences, made when the encoder's tokens are first asked.
     usual: Option<Vec<f32>>,
+    /// The picture that [`Gemma2Locator::on_screen`] looked at last: a person asks for several things on one screen.
+    looked_at: Option<Looked>,
+}
+
+struct Looked {
+    picture: Rgb,
+    most: usize,
+    grid: (usize, usize),
+    vectors: Vec<Vec<f32>>,
+    things: Vec<lv_spatial::drawn::Drawn>,
 }
 
 impl Gemma2Locator {
@@ -419,6 +444,7 @@ impl Gemma2Locator {
             background: Vec::new(),
             pieces: Pieces::Tokens(ROBOT_TOKENS),
             usual: None,
+            looked_at: None,
         }
     }
 
@@ -447,15 +473,45 @@ impl Gemma2Locator {
     /// [`Pieces::Tokens`]: the names are compared with each other as before; what is close to every sentence is taken away first, so that a
     /// name that is asked alone is found too.
     fn locate_by_tokens(&mut self, rgb: &Rgb, labels: &[LabelPrompt], most: usize) -> Result<Vec<SemanticPoint>> {
-        let usual = self.usual()?.to_vec();
+        self.usual()?;
         self.warm_labels(labels)?;
         let picture = lv_core::gemma_vision::RgbImage::new(rgb.width as usize, rgb.height as usize, rgb.data.clone())?;
-        let ((rows, columns), vectors) = self.embedder.embed_image_tokens(&picture, most)?;
-        let own = |id: &str| self.anchor_cache[id].iter().zip(&usual).map(|(x, u)| x - u).collect::<Vec<f32>>();
+        let (grid, vectors) = self.embedder.embed_image_tokens(&picture, most)?;
+        Ok(self.fits(rgb, labels, grid, &vectors))
+    }
+
+    /// How well the names fit the pieces of a picture. The names and the ordinary sentences are vectors already.
+    fn fits(&self, rgb: &Rgb, labels: &[LabelPrompt], (rows, columns): (usize, usize), vectors: &[Vec<f32>]) -> Vec<SemanticPoint> {
+        let usual = self.usual.as_deref().unwrap_or_default();
+        let own = |id: &str| self.anchor_cache[id].iter().zip(usual).map(|(x, u)| x - u).collect::<Vec<f32>>();
         let texts = LabelTexts { labels: labels.iter().map(|label| (label.id.clone(), own(&label.id), None)).collect(), background: self.background.clone() };
         let sizes: Vec<usize> = labels.iter().map(|label| label.prompts.len().max(1)).collect();
-        let heats = lv_spatial::locate::label_heats_bank_neutral(&vectors, columns as u32, rows as u32, &texts, &sizes, &vec![0.0; labels.len()], 0.5);
-        Ok(points_with_presence(rgb.width, rgb.height, heats))
+        let heats = lv_spatial::locate::label_heats_bank_neutral(vectors, columns as u32, rows as u32, &texts, &sizes, &vec![0.0; labels.len()], 0.5);
+        points_with_presence(rgb.width, rgb.height, heats)
+    }
+
+    /// One sentence on a screen or another flat picture: the encoder says how well every place fits, and the middle of the drawn thing that
+    /// fits best is the answer. `None` only when the encoder sees nothing of it anywhere.
+    pub fn on_screen(&mut self, rgb: &Rgb, say: &str, most: usize) -> Result<Option<OnScreen>> {
+        let label = LabelPrompt { id: say.to_owned(), prompts: vec![say.to_owned()], negatives: Vec::new() };
+        self.usual()?;
+        self.warm_labels(std::slice::from_ref(&label))?;
+        let looked = match self.looked_at.take().filter(|last| last.most == most && last.picture == *rgb) {
+            Some(last) => last,
+            None => {
+                let picture = lv_core::gemma_vision::RgbImage::new(rgb.width as usize, rgb.height as usize, rgb.data.clone())?;
+                let (grid, vectors) = self.embedder.embed_image_tokens(&picture, most)?;
+                Looked { picture: rgb.clone(), most, grid, vectors, things: lv_spatial::drawn::drawn(rgb) }
+            }
+        };
+        let point = self.fits(rgb, &[label], looked.grid, &looked.vectors).into_iter().next();
+        let best = point.as_ref().and_then(|point| lv_spatial::drawn::best_drawn(&looked.things, &point.heat));
+        self.looked_at = Some(looked);
+        let Some(point) = point else { return Ok(None) };
+        Ok(Some(match best {
+            Some((thing, score)) => OnScreen { x: (thing[0] + thing[2]) / 2.0, y: (thing[1] + thing[3]) / 2.0, thing: Some(thing), score, heat: point.heat },
+            None => OnScreen { x: point.px / rgb.width as f32, y: point.py / rgb.height as f32, thing: None, score: point.score, heat: point.heat },
+        }))
     }
 
     pub fn warm_labels(&mut self, labels: &[LabelPrompt]) -> Result<()> {
@@ -662,6 +718,24 @@ mod tests {
     fn a_tall_picture_keeps_its_shape_with_the_encoders_own_pieces() {
         let tall = eyes(Pieces::Tokens(60)).locate(&picture(120, 480), &[name("close")]).unwrap();
         assert!(tall[0].heat.rows > tall[0].heat.cols, "{} x {}", tall[0].heat.cols, tall[0].heat.rows);
+    }
+
+    #[test]
+    fn on_a_screen_the_answer_is_the_middle_of_something_that_is_drawn() {
+        let mut data = vec![250u8; 640 * 400 * 3];
+        for (x0, y0) in [(40usize, 40usize), (400, 300)] {
+            for y in y0..y0 + 30 {
+                data[3 * (y * 640 + x0)..3 * (y * 640 + x0 + 80)].fill(20);
+            }
+        }
+        let mut eyes = eyes(Pieces::Tokens(60));
+        let found = eyes.on_screen(&Rgb::new(640, 400, data), "save", 60).unwrap().unwrap();
+        let near = |x: f32, y: f32| (found.x - x).abs() < 0.01 && (found.y - y).abs() < 0.01;
+        assert!(found.thing.is_some() && (near(80.0 / 640.0, 55.0 / 400.0) || near(440.0 / 640.0, 315.0 / 400.0)), "{} {}", found.x, found.y);
+        let again = eyes.on_screen(&eyes.looked_at.as_ref().unwrap().picture.clone(), "save", 60).unwrap().unwrap();
+        assert_eq!(again, found, "the picture it remembers gives the same answer");
+        let blank = eyes.on_screen(&Rgb::new(640, 400, vec![250; 640 * 400 * 3]), "save", 60).unwrap();
+        assert!(blank.is_none_or(|point| point.thing.is_none()));
     }
 
     #[test]
