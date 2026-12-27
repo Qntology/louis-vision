@@ -6,6 +6,8 @@
 //! copy a choice whose reason it cannot see; told what every order is worth, it learns the mean over all that may be so.
 //! An order is only given when it is foretold to be clearly better; else the rules go on.
 
+use std::sync::{Arc, OnceLock};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +49,12 @@ pub struct Advice {
 }
 
 impl Advice {
+    /// Learned on 2,707 choices in duels of our own island (tools/distill/battle_advice.py, 2026-12-28).
+    pub fn own() -> Arc<Advice> {
+        static OWN: OnceLock<Arc<Advice>> = OnceLock::new();
+        OWN.get_or_init(|| Arc::new(serde_json::from_str(include_str!("../../assets/battle_advice.json")).expect("the advice inside the program can be read"))).clone()
+    }
+
     pub fn worth(&self, facts: &[f32; FACTS]) -> Vec<f32> {
         let layer = |rows: &[Vec<f32>], x: &[f32]| -> Vec<f32> { rows.iter().map(|r| r.iter().zip(x).map(|(w, v)| w * v).sum::<f32>() + r[r.len() - 1]).collect() };
         let x: Vec<f32> = facts.iter().zip(&self.mean).zip(&self.spread).map(|((v, m), s)| (v - m) / s).collect();
@@ -64,6 +72,14 @@ impl Advice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_advice_inside_the_program_fits_the_facts_and_the_orders() {
+        let own = Advice::own();
+        assert_eq!((own.mean.len(), own.spread.len(), own.second.len()), (FACTS, FACTS, Order::ALL.len()));
+        assert!(own.first.iter().all(|r| r.len() == FACTS + 1) && own.second.iter().all(|r| r.len() == own.first.len() + 1));
+        assert!(own.worth(&[0.5; FACTS]).iter().all(|v| v.is_finite()));
+    }
 
     #[test]
     fn advice_is_given_only_when_it_is_clearly_better() {

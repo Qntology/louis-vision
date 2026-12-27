@@ -56,7 +56,7 @@ fn shown_json(shown: &Shown) -> Value {
 
 impl Runtime {
     pub(crate) fn new_battle(&self) -> Option<Match> {
-        (self.cfg.profile == GameProfile::Battleground).then(|| Match { game: Battle::new(self.cfg.seed, BattleConfig::default()), player: Survivor::default() })
+        (self.cfg.profile == GameProfile::Battleground).then(|| Match { game: Battle::new(self.cfg.seed, BattleConfig::default()), player: Survivor::trained() })
     }
 
     /// `battle_act { chunk: [{keys, buttons, dx, dy, scroll, repeat}] }`: 한 번에 1~300걸음(한 걸음 1/30초). 끝난 뒤의 화면과 그동안의 소리를 돌려줍니다.
@@ -102,7 +102,7 @@ impl Runtime {
             if battle.game.step > 0 {
                 return Err("이미 시작한 판의 봇은 바꿀 수 없습니다 (world_new 로 새로 시작)".into());
             }
-            *battle = Match { game: Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() }), player: Survivor::default() };
+            *battle = Match { game: Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() }), player: Survivor::trained() };
         }
         self.open_battle_senses();
         let mut numb = Numb;
@@ -136,7 +136,7 @@ impl Runtime {
             BattleSenses::Learned(learned) => learned.as_mut(),
             _ => &mut numb,
         };
-        let end = drills::run(drill, seed, level, &mut Survivor::default(), senses, told, args.get("trace").and_then(Value::as_bool).unwrap_or(false))?;
+        let end = drills::run(drill, seed, level, &mut Survivor::trained(), senses, told, args.get("trace").and_then(Value::as_bool).unwrap_or(false))?;
         eprintln!("[BATTLE DRILL] {} senses, {} {level:?} {seed}: {}, {}{}", senses.name(), drill.id(), if end.passed { "passed" } else { "failed" }, end.how, if told.any() { ", told" } else { "" });
         Ok(json!({"ok": true, "senses": senses.name(), "told": told.any(), "end": end}))
     }

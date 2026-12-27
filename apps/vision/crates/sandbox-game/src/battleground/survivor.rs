@@ -134,6 +134,11 @@ fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 impl Survivor {
+    /// The player of the app: the rules, and what it learned about fights.
+    pub fn trained() -> Self {
+        Self::advised(Some(Advice::own()))
+    }
+
     pub fn advised(advice: Option<std::sync::Arc<Advice>>) -> Self {
         Survivor { advice, ..Survivor::default() }
     }
@@ -545,6 +550,9 @@ impl Survivor {
         }
         let act = self.decide(frame, &signs, &look);
         self.went = heads(&act);
+        if trace && self.knew.is_some() {
+            eprintln!("[BATTLE ADVICE] t{} {:?}", game.step, self.chose);
+        }
         if std::env::var_os("BATTLE_ACTS").is_some() {
             let me = game.player();
             let say = |kind| self.sounds.belief(kind, self.now).map(|b| format!("{:.0} deg {:.2} {:.0} m {:.1} s", turn_between(me.yaw, b.at).to_degrees(), b.sure, b.metres, b.age));
