@@ -1,6 +1,7 @@
 //! What the player sees: walls, trees, people and things in the right size and place, the blue wall of the zone, and
 //! the signs a screen shows (health, rounds, map, how many are left).
 
+use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
 use super::land::Cover;
@@ -20,6 +21,14 @@ const SHIRTS: [[f32; 3]; 8] = [
 /// Side of the small map and where it stands.
 pub const MAP_PX: usize = 144;
 pub const MAP_AT: (usize, usize) = (W - MAP_PX - 12, H - MAP_PX - 12);
+/// How many metres of the ground around the player the small map shows from side to side.
+pub const MAP_SHOWS_M: f32 = 300.0;
+/// The whole island, when the player opens it.
+pub const BIG_PX: usize = 480;
+pub const BIG_AT: (usize, usize) = ((W - BIG_PX) / 2, (H - BIG_PX) / 2);
+pub const ROOF_INK: [f32; 3] = [212.0, 204.0, 190.0];
+/// Seconds until the zone stops or begins to shrink.
+pub const CLOCK_AT: (usize, usize, usize) = (MAP_AT.0 + MAP_PX, MAP_AT.1 - 24, 3);
 /// The health bar: left, top, width, height.
 pub const HEALTH_BAR: (usize, usize, usize, usize) = (392, 544, 240, 10);
 
@@ -78,6 +87,10 @@ pub struct View<'a> {
     rgb: Vec<u8>,
 }
 
+fn ink(c: [f32; 3]) -> [u8; 3] {
+    c.map(|v| v.clamp(0.0, 255.0) as u8)
+}
+
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
@@ -96,9 +109,7 @@ impl<'a> View<'a> {
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
         let i = (y * W + x) * 3;
-        for k in 0..3 {
-            self.rgb[i + k] = c[k].clamp(0.0, 255.0) as u8;
-        }
+        self.rgb[i..i + 3].copy_from_slice(&ink(c));
     }
 
     fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: [f32; 3]) {
@@ -116,6 +127,10 @@ impl<'a> View<'a> {
     }
 
     pub fn draw(mut self) -> GameFrame {
+        if self.game.signs_only {
+            self.signs();
+            return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
+        }
         let cards = self.cards();
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
         for (i, card) in cards.iter().enumerate() {
@@ -134,9 +149,11 @@ impl<'a> View<'a> {
                 }
             }
         }
-        let mut hits: Vec<(f32, f32, u32)> = Vec::new();
-        for (x, column) in by_column.iter().enumerate() {
-            self.column(x, &cards, column, &mut hits);
+        let columns: Vec<[[u8; 3]; H]> = by_column.par_iter().enumerate().map(|(x, seen)| self.column(x, &cards, seen)).collect();
+        for (y, row) in self.rgb.chunks_exact_mut(W * 3).enumerate() {
+            for (pixel, column) in row.chunks_exact_mut(3).zip(&columns) {
+                pixel.copy_from_slice(&column[y]);
+            }
         }
         self.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb }
@@ -151,7 +168,10 @@ impl<'a> View<'a> {
         people.chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
-    fn column(&mut self, x: usize, cards: &[Card], seen: &[(f32, u32)], hits: &mut Vec<(f32, f32, u32)>) {
+    /// One upright line of the picture, from the top.
+    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)]) -> [[u8; 3]; H] {
+        let mut out = [[0u8; 3]; H];
+        let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
         let aside = slope.atan();
         let (dx, dz) = ((self.yaw + aside).sin(), (self.yaw + aside).cos());
@@ -177,7 +197,7 @@ impl<'a> View<'a> {
             if row < filled {
                 let c = self.lit(ground(game, gx, gz, bed, far), far, curtain);
                 for y in row..filled {
-                    self.put(x, y, c);
+                    out[y] = ink(c);
                     depth[y] = far;
                 }
                 filled = row;
@@ -187,9 +207,8 @@ impl<'a> View<'a> {
         for y in 0..filled {
             let below = y as f32 + 0.5 - horizon;
             let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
-            self.put(x, y, if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
+            out[y] = ink(if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
         }
-        hits.clear();
         game.along(ex, ez, dx, dz, FAR, |ids, _| {
             for &i in ids {
                 let b = &game.blocks[i as usize];
@@ -218,7 +237,7 @@ impl<'a> View<'a> {
         let mut cards_left = cards_left.into_iter().peekable();
         for &(near, far, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(x, slope, &cards[*c as usize], *at, curtain, &depth);
+                self.card(&mut out, slope, &cards[*c as usize], *at, curtain, &depth);
             }
             let b = &game.blocks[i as usize];
             let (hx, hz) = (ex + dx * near, ez + dz * near);
@@ -236,22 +255,23 @@ impl<'a> View<'a> {
             for y in rows(top, bottom).filter(|y| depth[*y] >= near) {
                 let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
                 let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);
-                self.put(x, y, self.lit(base.map(|v| v * shade * mark), near, curtain));
+                out[y] = ink(self.lit(base.map(|v| v * shade * mark), near, curtain));
             }
             // The upper side when looked down on, the lower side of a lintel when looked up at.
             let flat = if ey > b.y[1] { Some((row_of(b.y[1], far), top, 1.08)) } else if ey < b.y[0] { Some((bottom, row_of(b.y[0], far), 0.55)) } else { None };
             if let Some((a, z, light)) = flat {
                 for y in rows(a, z).filter(|y| depth[*y] >= near) {
-                    self.put(x, y, self.lit(base.map(|v| v * light), near, curtain));
+                    out[y] = ink(self.lit(base.map(|v| v * light), near, curtain));
                 }
             }
         }
         for (at, c) in cards_left {
-            self.card(x, slope, &cards[*c as usize], *at, curtain, &depth);
+            self.card(&mut out, slope, &cards[*c as usize], *at, curtain, &depth);
         }
+        out
     }
 
-    fn card(&mut self, x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
+    fn card(&self, out: &mut [[u8; 3]; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -271,7 +291,7 @@ impl<'a> View<'a> {
                 What::Thing(kind) => thing(kind, u, h),
             };
             if let Some((c, glows)) = c {
-                self.put(x, y, if glows { c } else { self.lit(c, far, curtain) });
+                out[y] = ink(if glows { c } else { self.lit(c, far, curtain) });
             }
         }
     }
@@ -307,6 +327,7 @@ impl<'a> View<'a> {
                 self.fill(x, y, w, h, [190.0, 20.0, 20.0]);
             }
         }
+        self.map();
         let (x, y, w, h) = HEALTH_BAR;
         self.fill(x - 2, y - 2, w + 4, h + 4, [30.0; 3]);
         let part = (me.health / 100.0 * w as f32).round() as usize;
@@ -341,65 +362,85 @@ impl<'a> View<'a> {
                 }
             }
         }
-        self.map();
     }
 
+    /// The ground around the player, or the whole island when the map is open.
     fn map(&mut self) {
         let game = self.game;
         let me = game.player();
-        let scale = game.config.size_m / MAP_PX as f32;
-        // North is up: the map's rows count down from the far side.
-        let at = |x: f32, z: f32| (x / scale, MAP_PX as f32 - z / scale);
-        let mut plan: Vec<[f32; 3]> = (0..MAP_PX * MAP_PX)
-            .map(|i| ((i % MAP_PX) as f32 * scale + scale / 2.0, (MAP_PX - 1 - i / MAP_PX) as f32 * scale + scale / 2.0))
-            .map(|(x, z)| ground(game, x, z, game.land.height(x, z), FAR))
-            .map(|c| c.map(|v| v * 0.92))
+        let size = game.config.size_m;
+        self.chart(MAP_AT, MAP_PX, (me.x, me.z), MAP_SHOWS_M / MAP_PX as f32);
+        let (shrinking, left) = game.zone_clock_s();
+        self.number(CLOCK_AT.0, CLOCK_AT.1, left.ceil() as u32, CLOCK_AT.2, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
+        if game.map_open {
+            self.fill(BIG_AT.0 - 4, BIG_AT.1 - 4, BIG_PX + 8, BIG_PX + 8, [252.0; 3]);
+            self.chart(BIG_AT, BIG_PX, (size / 2.0, size / 2.0), size / BIG_PX as f32);
+        }
+    }
+
+    /// Land, roofs, zones and the player on a square of `px` pixels at `corner`; north is up.
+    fn chart(&mut self, corner: (usize, usize), px: usize, middle: (f32, f32), scale: f32) {
+        let game = self.game;
+        let me = game.player();
+        let half = px as f32 / 2.0;
+        let at = |x: f32, z: f32| ((x - middle.0) / scale + half, half - (z - middle.1) / scale);
+        let place = |x: usize, y: usize| (middle.0 + (x as f32 + 0.5 - half) * scale, middle.1 + (half - y as f32 - 0.5) * scale);
+        let land = game.from_above.get_or_init(|| from_above(game));
+        let whole = game.config.size_m / BIG_PX as f32;
+        let mut plan: Vec<[f32; 3]> = (0..px * px)
+            .map(|i| place(i % px, i / px))
+            .map(|(x, z)| ((x / whole).floor(), BIG_PX as f32 - 1.0 - (z / whole).floor()))
+            .map(|(a, b)| if a >= 0.0 && b >= 0.0 && a < BIG_PX as f32 && b < BIG_PX as f32 { land[b as usize * BIG_PX + a as usize] } else { DEEP })
             .collect();
-        for b in game.blocks.iter().filter(|b| b.solid == Solid::Roof) {
-            let ((x0, y1), (x1, y0)) = (at(b.lo[0], b.lo[1]), at(b.hi[0], b.hi[1]));
-            for y in y0 as usize..=(y1 as usize).min(MAP_PX - 1) {
-                for x in x0 as usize..=(x1 as usize).min(MAP_PX - 1) {
-                    plan[y * MAP_PX + x] = [212.0, 204.0, 190.0];
-                }
+        for (i, c) in plan.iter_mut().enumerate() {
+            let (wx, wz) = place(i % px, i / px);
+            let edge = |z: &super::world::Zone| ((wx - z.x).hypot(wz - z.z) - z.r).abs() < scale * 0.8;
+            if game.zone.outside(wx, wz) > 0.0 {
+                *c = mix(*c, BLUE, 0.45);
+            }
+            if edge(&game.zone) {
+                *c = BLUE;
+            }
+            if edge(&game.next_zone) {
+                *c = [255.0; 3];
             }
         }
-        for y in 0..MAP_PX {
-            for x in 0..MAP_PX {
-                let (wx, wz) = ((x as f32 + 0.5) * scale, (MAP_PX as f32 - y as f32 - 0.5) * scale);
-                let c = &mut plan[y * MAP_PX + x];
-                let edge = |z: &super::world::Zone| ((wx - z.x).hypot(wz - z.z) - z.r).abs() < scale * 0.75;
-                if game.zone.outside(wx, wz) > 0.0 {
-                    *c = mix(*c, BLUE, 0.45);
-                }
-                if edge(&game.zone) {
-                    *c = BLUE;
-                }
-                if edge(&game.next_zone) {
-                    *c = [255.0; 3];
-                }
-            }
-        }
-        for y in 0..MAP_PX {
-            for x in 0..MAP_PX {
-                self.put(MAP_AT.0 + x, MAP_AT.1 + y, plan[y * MAP_PX + x]);
-            }
+        for (i, c) in plan.into_iter().enumerate() {
+            self.put(corner.0 + i % px, corner.1 + i / px, c);
         }
         // The player: a dot and a short line the way it looks.
-        let (px, py) = at(me.x, me.z);
+        let (x0, y0) = at(me.x, me.z);
         for k in 0..24 {
             let far = k as f32 * 0.5;
-            let (x, y) = (px + me.yaw.sin() * far, py - me.yaw.cos() * far);
+            let (x, y) = (x0 + me.yaw.sin() * far, y0 - me.yaw.cos() * far);
             let wide = if k < 6 { 2 } else { 1 };
             for (ox, oy) in (0..wide).flat_map(|a| (0..wide).map(move |b| (a, b))) {
                 let (x, y) = (x as i32 + ox, y as i32 + oy);
-                if (0..MAP_PX as i32).contains(&x) && (0..MAP_PX as i32).contains(&y) {
-                    self.put(MAP_AT.0 + x as usize, MAP_AT.1 + y as usize, [250.0, 220.0, 40.0]);
+                if (0..px as i32).contains(&x) && (0..px as i32).contains(&y) {
+                    self.put(corner.0 + x as usize, corner.1 + y as usize, [250.0, 220.0, 40.0]);
                 }
             }
         }
-        let (shrinking, left) = game.zone_clock_s();
-        self.number(MAP_AT.0 + MAP_PX, MAP_AT.1 - 24, left.ceil() as u32, 3, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
     }
+}
+
+/// The sea beyond the island on the map.
+const DEEP: [f32; 3] = [38.0, 80.0, 114.0];
+
+/// The whole island on `BIG_PX` by `BIG_PX` points, the far side first.
+fn from_above(game: &Battle) -> Vec<[f32; 3]> {
+    let scale = game.config.size_m / BIG_PX as f32;
+    let place = |i: usize| (((i % BIG_PX) as f32 + 0.5) * scale, ((BIG_PX - 1 - i / BIG_PX) as f32 + 0.5) * scale);
+    let mut plan: Vec<[f32; 3]> = (0..BIG_PX * BIG_PX).into_par_iter().map(place).map(|(x, z)| ground(game, x, z, game.land.height(x, z), FAR).map(|v| v * 0.92)).collect();
+    let cell = |v: f32| ((v / scale).round().max(0.0) as usize).min(BIG_PX);
+    for b in game.blocks.iter().filter(|b| b.solid == Solid::Roof) {
+        for z in cell(b.lo[1])..cell(b.hi[1]) {
+            for x in cell(b.lo[0])..cell(b.hi[0]) {
+                plan[(BIG_PX - 1 - z) * BIG_PX + x] = ROOF_INK;
+            }
+        }
+    }
+    plan
 }
 
 /// The colour of the ground at a place, with the light from one side.

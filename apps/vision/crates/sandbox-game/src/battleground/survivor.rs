@@ -1,26 +1,47 @@
-//! A player that uses its senses: takes what lies near, keeps inside the next zone, shoots at whom it sees, turns to
-//! what it hears, heals behind the front. It knows the world only through the screen's signs and its [`Senses`].
+//! A player that uses its senses, playing as people were seen to play: first into the houses near by for a rifle, then
+//! from house to house into the next zone, holding out inside; it shoots at whom it sees, turns to what it hears,
+//! reloads and heals between fights. It knows the world only through the screen's signs, the map and its [`Senses`].
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use serde::Serialize;
 
-use super::player::{read_signs, turn, Chart, Signs};
-use super::senses::{matched, same_noise, same_sight, told_noises, told_sights, Noise, Senses, Sight, SightKind};
-use super::view::MAP_PX;
+use super::player::{read_map, read_signs, turn, Chart, Signs, GRID};
+use super::senses::{matched, same_noise, same_sight, same_way, told_noises, told_sights, told_ways, way_at, Look, Noise, Senses, Sight, SightKind, WAYS};
 use super::world::{turn_between, Battle};
-use super::{Repeat, StepInput, MAX_DY, RAD_PER_COUNT};
+use super::{Repeat, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
 use crate::render::GameFrame;
+
+const RUN_M_PER_S: f32 = 6.2;
+const WALK_M_PER_S: f32 = 4.3;
+/// The longest run between two looks, in steps.
+const RUN_STEPS: u32 = 42;
 
 /// Diagnosis only: which senses are exchanged for the truth. Shows where a match is lost; never a score.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Told {
     pub people: bool,
     pub things: bool,
+    pub ways: bool,
     pub sounds: bool,
 }
 
 impl Told {
+    /// `people`, `things`, `ways`, `sounds`; none for another word.
+    pub fn of<'a>(words: impl IntoIterator<Item = &'a str>) -> Option<Told> {
+        let mut told = Told::default();
+        for word in words {
+            match word {
+                "people" => told.people = true,
+                "things" => told.things = true,
+                "ways" => told.ways = true,
+                "sounds" => told.sounds = true,
+                _ => return None,
+            }
+        }
+        Some(told)
+    }
+
     pub fn any(self) -> bool {
         self != Told::default()
     }
@@ -32,41 +53,53 @@ pub struct Looks {
     pub signs: (u32, u32),
     pub people: (u32, u32),
     pub things: (u32, u32),
+    /// Directions known to be open or closed.
+    pub open: (u32, u32),
     pub sounds: (u32, u32),
-    /// Runs that brought the player nearer to where it wanted to go.
-    pub ways: (u32, u32),
+    /// Runs that came at least half as far as they were meant to.
+    pub runs: (u32, u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Doing {
-    Nothing,
-    Running { to: f32, from: (f32, f32) },
+/// Turning round once to find the best way out.
+#[derive(Clone, Copy, Debug)]
+struct Scan {
+    left: u32,
+    /// Its worth, the direction and how far it is open.
+    best: Option<(f32, f32, f32)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Survivor {
     lies: bool,
     pitch: f32,
-    doing: Doing,
-    side: f32,
-    stuck: u32,
     chart: Chart,
-    /// Goes round something: this way for so many more runs.
-    detour: Option<(f32, u32)>,
-    /// Looks since something to take was last run to, so that one thing out of reach does not hold it for ever.
+    searched: Vec<(f32, f32)>,
+    /// Where it was on the map, and the way it ran from there.
+    ran: Option<((f32, f32), f32)>,
+    last_way: Option<f32>,
+    want: Option<f32>,
+    scan: Option<Scan>,
+    /// Turns left to look round a house.
+    search: u32,
+    /// Turns left to lie still before the map is looked at again.
+    hold: u32,
+    stuck: u32,
+    /// The zone does not wait: nothing else is done until it is inside the next one.
+    hurry: bool,
+    left_side: bool,
     after_thing: u32,
     alarm: u32,
+    /// Metres the last act was meant to bring it on, for the count.
+    meant: f32,
     pub looks: Looks,
-}
-
-impl Default for Survivor {
-    fn default() -> Self {
-        Survivor { lies: false, pitch: 0.0, doing: Doing::Nothing, side: 1.0, stuck: 0, chart: Chart::default(), detour: None, after_thing: 0, alarm: 0, looks: Looks::default() }
-    }
 }
 
 fn press(key: &str, wait: u32) -> Vec<StepInput> {
     vec![StepInput::hold(&[key], 1), StepInput::wait(wait)]
+}
+
+fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
+    (a.0 - b.0).hypot(a.1 - b.1)
 }
 
 impl Survivor {
@@ -96,12 +129,134 @@ impl Survivor {
         }
     }
 
-    pub fn decide(&mut self, signs: &Signs, sights: &[Sight], noises: &[Noise]) -> Vec<StepInput> {
+    fn run(&mut self, act: &mut Vec<StepInput>, turn_by: f32, way: f32, metres: f32) {
+        self.stand(act);
+        act.extend(turn(turn_by, &[]));
+        let steps = ((metres / RUN_M_PER_S * STEPS_PER_S as f32) as u32).clamp(4, RUN_STEPS);
+        act.push(StepInput { repeat: Repeat(steps), ..StepInput::hold(&["w", "LeftShift"], 1) });
+        self.meant = steps as f32 / STEPS_PER_S as f32 * RUN_M_PER_S;
+        self.last_way = Some(way);
+        self.want = None;
+    }
+
+    /// What a way is worth: open, towards where it wants to go, not back where it came from.
+    fn worth(&self, way: f32, open: f32, want: f32, pull: f32) -> f32 {
+        let back = self.last_way.is_some_and(|last| turn_between(last + PI, way).abs() < 0.6);
+        open - pull * turn_between(way, want).abs() - if back { 3.0 } else { 0.0 }
+    }
+
+    fn go(&mut self, heading: f32, want: f32, ways: &[f32]) -> Vec<StepInput> {
+        let mut act = Vec::new();
+        let off = turn_between(heading, want);
+        if ways.is_empty() {
+            self.run(&mut act, off, want, 9.0);
+            return act;
+        }
+        let best = |player: &Self, pull: f32| {
+            let all = ways.iter().enumerate().map(|(i, open)| (player.worth(heading + way_at(i), *open, want, pull), heading + way_at(i), *open));
+            all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("there are ways")
+        };
+        if let Some(mut scan) = self.scan.take() {
+            let here = best(self, 1.5);
+            if scan.best.is_none_or(|b| here.0 > b.0) {
+                scan.best = Some(here);
+            }
+            if scan.left > 0 {
+                scan.left -= 1;
+                self.scan = Some(scan);
+                act.extend(turn(1.2, &[]));
+                return act;
+            }
+            let (_, way, open) = scan.best.expect("one look at least");
+            self.run(&mut act, turn_between(heading, way), way, open + 0.6);
+            return act;
+        }
+        if off.abs() > 0.45 {
+            act.extend(turn(off, &[]));
+            return act; // looks before it runs; the want stays
+        }
+        let (_, way, open) = best(self, 6.0);
+        if open < 3.0 {
+            self.scan = Some(Scan { left: 5, best: None });
+            act.extend(turn(0.0, &[]));
+            return act;
+        }
+        self.run(&mut act, turn_between(heading, way), way, open - 0.3);
+        act
+    }
+
+    /// The map lies open: where to now?
+    fn plan(&mut self, signs: &Signs, frame: &GameFrame, ways_known: bool) -> Vec<StepInput> {
+        let mut act = press("m", 1);
+        let heading = signs.heading.unwrap_or(0.0).rem_euclid(TAU);
+        self.chart.read(frame);
+        let Some(whole) = read_map(frame, heading) else { return act };
+        let (at, (zx, zy, r)) = (whole.place, whole.next_zone);
+        let mut want = None;
+        if let Some((from, way)) = self.ran.take() {
+            if apart(from, at) < 0.7 {
+                self.stuck += 1;
+                self.chart.bump(at.0 + way.sin() * 1.2, at.1 + way.cos() * 1.2);
+                // Wider and wider to one side, then to the other.
+                if self.stuck % 5 == 0 {
+                    self.left_side = !self.left_side;
+                }
+                let side = if self.left_side { -1.0 } else { 1.0 };
+                want = Some(way + side * (0.8 + 0.3 * (self.stuck % 5) as f32));
+            } else {
+                self.stuck = self.stuck.saturating_sub(1);
+            }
+        }
+        let metres = 800.0 / GRID as f32; // the size of the island is always the same, as in the real game
+        let in_zone = |p: (f32, f32), part: f32| apart(p, (zx, zy)) < (r * part).max(0.6);
+        let ready = signs.mag.is_some() && signs.spare >= 60;
+        // While the zone stands still there may be time for a house outside the next one.
+        let seconds = signs.clock.map_or(0.0, |(s, shrinks)| if shrinks { 0.0 } else { s as f32 });
+        let in_time = |h: (f32, f32)| (apart(at, h) + (apart(h, (zx, zy)) - r).max(0.0)) * metres / 4.0 < seconds;
+        let to_go = (apart(at, (zx, zy)) - r * 0.9).max(0.0) * metres;
+        self.hurry = to_go > 0.0 && to_go / 4.0 + 12.0 > seconds;
+        let near = |a: &&(f32, f32), b: &&(f32, f32)| apart(**a, at).total_cmp(&apart(**b, at));
+        let new = |h: &&(f32, f32)| !self.searched.iter().any(|s| apart(*s, **h) < 1.5);
+        let house = if ready || self.hurry { None } else { self.chart.houses.iter().filter(new).filter(|h| in_zone(**h, 0.85) || in_time(**h)).filter(|h| apart(**h, at) < 60.0).min_by(near) };
+        let shelter = || self.chart.houses.iter().filter(|h| in_zone(**h, 0.8)).min_by(near);
+        let (goal, to_search) = match house {
+            Some(h) => (*h, true),
+            None if in_zone(at, 0.8) && self.chart.in_house(at) => (at, false),
+            None => (shelter().copied().unwrap_or((zx, zy)), false),
+        };
+        let there = apart(goal, at) < 1.6 || (!to_search && !self.chart.in_house(goal) && in_zone(at, 0.35));
+        if there && want.is_none() {
+            if to_search {
+                self.searched.push(goal);
+                self.search = 6;
+            } else {
+                self.hold = 6;
+            }
+            return act;
+        }
+        let next = self.chart.ahead(at, goal);
+        let want = want.unwrap_or_else(|| (next.0 - at.0).atan2(next.1 - at.1));
+        self.ran = Some((at, want));
+        self.want = Some(want);
+        self.scan = None;
+        if ways_known {
+            act.extend(turn(turn_between(heading, want), &[]));
+        } else {
+            act.extend(self.go(heading, want, &[]));
+        }
+        act
+    }
+
+    pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look, noises: &[Noise]) -> Vec<StepInput> {
+        self.meant = 0.0;
         self.alarm = self.alarm.saturating_sub(1);
+        if signs.map_open {
+            return self.plan(signs, frame, !look.ways.is_empty());
+        }
         let armed = signs.mag.is_some();
-        let nearest = |kind: SightKind| sights.iter().filter(move |s| s.kind == kind).copied();
-        if let (Some(mag), Some(foe)) = (signs.mag, nearest(SightKind::Person).min_by(|a, b| a.right.abs().total_cmp(&b.right.abs()))) {
-            self.doing = Doing::Nothing;
+        let of = |kind: SightKind| look.sights.iter().filter(move |s| s.kind == kind).copied();
+        let foe = of(SightKind::Person).min_by(|a, b| a.right.abs().total_cmp(&b.right.abs()));
+        if let (Some(mag), Some(foe)) = (signs.mag, foe) {
             if mag > 0 {
                 self.alarm = 6;
                 let mut act = self.aim(foe.right, foe.up);
@@ -109,148 +264,158 @@ impl Survivor {
                 return act;
             }
         }
-        if signs.mag.is_some_and(|m| m < 10) && signs.spare > 0 {
-            self.doing = Doing::Nothing;
+        if let Some(want) = self.want.filter(|_| self.hurry && !signs.hurt) {
+            return self.go(signs.heading.unwrap_or(0.0).rem_euclid(TAU), want, &look.ways);
+        }
+        if self.hurry && !signs.hurt {
+            return press("m", 1);
+        }
+        if signs.hurt && foe.is_none() {
+            // Someone shoots from where it does not look: towards the shot with a rifle, away from it without.
+            if let Some(shot) = noises.iter().find(|n| n.shot) {
+                if armed && shot.right.abs() > 0.3 {
+                    return self.aim(shot.right, -self.pitch);
+                }
+                if !armed {
+                    let mut act = Vec::new();
+                    self.run(&mut act, turn_between(0.0, shot.right + PI), signs.heading.unwrap_or(0.0) + shot.right + PI, 8.0);
+                    return act;
+                }
+            }
+        }
+        if let Some(foe) = foe.filter(|_| !armed && self.alarm == 0 && self.search == 0) {
+            // Nothing to shoot with: out of sight, to the side that is open.
+            self.alarm = 3;
+            let side = if foe.right > 0.0 { -1.9 } else { 1.9 };
+            let mut act = Vec::new();
+            self.run(&mut act, side, signs.heading.unwrap_or(0.0) + side, 8.0);
+            return act;
+        }
+        if signs.mag.is_some_and(|m| m < 12) && signs.spare > 0 {
             return press("r", 68);
         }
         if signs.can_pick && self.after_thing < 40 {
-            self.doing = Doing::Nothing;
             self.after_thing += 4;
             return press("f", 1);
         }
-        let (Some(heading), Some(at), Some((zx, zy, r))) = (signs.heading, signs.place, signs.next_zone) else { return vec![StepInput::wait(20)] };
-        let heading = heading.rem_euclid(TAU);
-        if let Some(noise) = noises.iter().filter(|n| armed && self.alarm == 0 && (n.shot || self.lies)).max_by_key(|n| n.shot) {
+        let Some(heading) = signs.heading.map(|h| h.rem_euclid(TAU)) else { return vec![StepInput::wait(20)] };
+        if let Some(noise) = noises.iter().filter(|n| armed && self.alarm == 0 && (n.shot || self.hold > 0)).max_by_key(|n| n.shot) {
             // Whoever shoots or walks near is looked for.
             if noise.right.abs() > 0.5 {
                 self.alarm = 3;
-                self.doing = Doing::Nothing;
                 return self.aim(noise.right, -self.pitch);
             }
         }
-        let mut act = Vec::new();
         if self.pitch.abs() > 0.02 {
-            act.extend(self.aim(0.0, -self.pitch));
+            return self.aim(0.0, -self.pitch);
         }
-        let (dx, dy) = (zx - at.0, zy - at.1);
-        let (far, inside) = (dx.hypot(dy), dx.hypot(dy) < r * 0.8);
-        // Things are worth a way while the zone is not far.
         self.after_thing = self.after_thing.saturating_sub(1);
-        let thing = nearest(SightKind::Thing).filter(|_| (inside || far < r + MAP_PX as f32 * 0.12) && self.after_thing < 25).max_by(|a, b| (-a.up).total_cmp(&-b.up));
-        if let Some(thing) = thing {
-            self.stand(&mut act);
+        // The lower in the picture, the nearer it lies.
+        let far = |s: &Sight| (1.5 / (-s.up).max(0.05).tan()).clamp(0.4, 25.0);
+        let open = |s: &Sight| look.ways.is_empty() || (0..WAYS).min_by(|a, b| (way_at(*a) - s.right).abs().total_cmp(&(way_at(*b) - s.right).abs())).is_some_and(|i| look.ways[i] + 0.6 > far(s).min(9.0));
+        if let Some(thing) = of(SightKind::Thing).filter(|s| self.after_thing < 25 && open(s) && far(s) < 18.0).min_by(|a, b| far(a).total_cmp(&far(b))) {
             self.after_thing += 2;
-            self.doing = Doing::Nothing;
-            // The lower in the picture, the nearer it lies.
-            let metres = (1.5 / (-thing.up).max(0.05).tan()).clamp(0.4, 12.0);
+            let mut act = Vec::new();
+            self.stand(&mut act);
             act.extend(turn(thing.right, &[]));
-            act.push(StepInput::hold(&["w"], (metres / 4.3 * 30.0) as u32 + 1));
+            act.push(StepInput::hold(&["w"], ((far(&thing).min(9.0) / WALK_M_PER_S * STEPS_PER_S as f32) as u32 + 1).min(60)));
+            self.last_way = None;
             return act;
         }
-        if far < (r * if armed { 0.55 } else { 0.35 }).max(1.5) {
-            self.doing = Doing::Nothing;
-            if signs.health < 75.0 && signs.medkits > 0 {
-                act.extend([StepInput::hold(&["7"], 1), StepInput::wait(125)]);
-            } else if !self.lies {
+        if signs.health < 75.0 && signs.medkits > 0 {
+            return vec![StepInput::hold(&["7"], 1), StepInput::wait(125)];
+        }
+        if self.search > 0 {
+            self.search -= 1;
+            return turn(1.1, &[]);
+        }
+        if let Some(want) = self.want {
+            return self.go(heading, want, &look.ways);
+        }
+        if self.hold > 0 {
+            self.hold -= 1;
+            if !self.lies {
                 self.lies = true;
-                act.extend(press("z", 2));
-            } else {
-                // Looks about while it lies.
-                act.extend(turn(0.9 * self.side, &[]));
-                act.push(StepInput::wait(20));
+                return press("z", 2);
             }
+            let mut act = turn(1.0, &[]);
+            act.push(StepInput::wait(20));
             return act;
         }
-        self.stand(&mut act);
-        let stopped = match self.doing {
-            Doing::Running { to, from } if (from.0 - at.0).hypot(from.1 - at.1) < 0.45 => Some(to),
-            _ => None,
-        };
-        if let Some(to) = stopped {
-            if self.stuck == 0 {
-                self.chart.bump(at.0 + to.sin(), at.1 + to.cos());
-            }
-            self.stuck += 1;
-            // Wider and wider to one side, then to the other: out of corners and through doors.
-            if self.stuck % 5 == 0 {
-                self.side = -self.side;
-            }
-            self.detour = Some((to + self.side * 0.8, 2));
-        } else {
-            self.stuck = self.stuck.saturating_sub(1);
-        }
-        let way = match self.detour.take() {
-            Some((way, left)) => {
-                self.detour = (left > 1).then_some((way, left - 1));
-                way
-            }
-            None => {
-                let next = self.chart.ahead(at, (zx, zy));
-                (next.0 - at.0).atan2(next.1 - at.1)
-            }
-        };
-        let stuck = stopped.is_some();
-        act.extend(turn(turn_between(heading, way), &[]));
-        act.push(StepInput { repeat: Repeat(if stuck { 30 } else { 40 }), ..StepInput::hold(&["w", "LeftShift"], 1) });
-        self.doing = Doing::Running { to: way, from: at };
-        act
+        press("m", 1)
     }
 
     /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
     pub fn turn_of(&mut self, game: &mut Battle, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], known: usize, told: Told, trace: bool) -> Result<super::Shown, String> {
         let signs = read_signs(frame);
-        self.chart.read(frame);
-        let mut sights = if told.people && told.things { Vec::new() } else { senses.look(frame) };
+        let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look(frame) };
+        // Nobody is told what the open map hides.
         for (on, kind) in [(told.people, SightKind::Person), (told.things, SightKind::Thing)] {
-            if on {
-                sights.retain(|s| s.kind != kind);
-                sights.extend(told_sights(game, kind));
+            if on && !signs.map_open {
+                look.sights.retain(|s| s.kind != kind);
+                look.sights.extend(told_sights(game, kind));
             }
+        }
+        if told.ways {
+            look.ways = told_ways(game);
         }
         let noises = if told.sounds { told_noises(&game.mixer.heard[known..]) } else { senses.listen(audio) };
         if trace {
-            self.count(game, &signs, &sights, &noises, known);
+            self.count(game, frame, &signs, &look, &noises, known);
         }
-        let act = self.decide(&signs, &sights, &noises);
+        let act = self.decide(frame, &signs, &look, &noises);
         let before = (game.player().x, game.player().z);
         let shown = game.act(&act)?;
-        if let Doing::Running { to, .. } = self.doing {
+        if trace && game.zone.outside(game.player().x, game.player().z) > 0.0 {
             let me = game.player();
-            let gone = (me.x - before.0) * to.sin() + (me.z - before.1) * to.cos();
-            self.looks.ways.0 += u32::from(gone > 3.0);
-            self.looks.ways.1 += 1;
+            eprintln!(
+                "[BATTLE OUT] t{} {:.0} m outside, health {:.0}, want {:?}, scan {}, search {}, hold {}, stuck {}, map {}, meant {:.0} m, came {:.0} m, swims {}, keys {:?}",
+                game.step, game.zone.outside(me.x, me.z), me.health, self.want.map(|w| (w * 57.3) as i32), self.scan.is_some(), self.search, self.hold, self.stuck, signs.map_open, self.meant,
+                (me.x - before.0).hypot(me.z - before.1), me.swims, act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>()
+            );
+        }
+        if self.meant > 0.0 {
+            let me = game.player();
+            self.looks.runs.0 += u32::from((me.x - before.0).hypot(me.z - before.1) > self.meant * 0.5);
+            self.looks.runs.1 += 1;
         }
         Ok(shown)
     }
 
-    fn count(&mut self, game: &Battle, signs: &Signs, sights: &[Sight], noises: &[Noise], known: usize) {
-        let (me, scale) = (game.player(), game.config.size_m / MAP_PX as f32);
-        let near = |a: Option<(f32, f32)>, x: f32, z: f32| a.is_some_and(|(p, q)| (p * scale - x).hypot(q * scale - z) < 3.0 * scale);
-        let said = [
+    fn count(&mut self, game: &Battle, frame: &GameFrame, signs: &Signs, look: &Look, noises: &[Noise], known: usize) {
+        let me = game.player();
+        let mut said = vec![
             signs.heading.is_some_and(|h| turn_between(h, me.yaw).abs() < 0.02),
-            near(signs.place, me.x, me.z),
-            near(signs.next_zone.map(|z| (z.0, z.1)), game.next_zone.x, game.next_zone.z),
             (signs.health - me.health).abs() < 1.5,
             signs.medkits == me.medkits,
             signs.mag == me.armed.then_some(me.mag),
         ];
+        if signs.map_open {
+            let scale = game.config.size_m / GRID as f32;
+            let whole = super::player::Whole { place: (me.x / scale, me.z / scale), next_zone: (game.next_zone.x / scale, game.next_zone.z / scale, 0.0) };
+            let near = |a: (f32, f32), b: (f32, f32)| apart(a, b) < 1.5;
+            let seen = read_map(frame, signs.heading.unwrap_or(0.0));
+            said.push(seen.is_some_and(|m| near(m.place, whole.place)));
+            said.push(seen.is_some_and(|m| near((m.next_zone.0, m.next_zone.1), (whole.next_zone.0, whole.next_zone.1))));
+        }
         let part = |kind: SightKind| {
-            let there = told_sights(game, kind);
-            let sensed: Vec<Sight> = sights.iter().filter(|s| s.kind == kind).copied().collect();
-            matched(&there, &sensed, same_sight)
+            let sensed: Vec<Sight> = look.sights.iter().filter(|s| s.kind == kind).copied().collect();
+            matched(&told_sights(game, kind), &sensed, same_sight)
         };
-        let now = Looks {
-            signs: (said.iter().filter(|s| **s).count() as u32, said.len() as u32),
-            people: part(SightKind::Person),
-            things: part(SightKind::Thing),
-            sounds: matched(&told_noises(&game.mixer.heard[known..]), noises, same_noise),
-            ways: (0, 0),
-        };
+        let mut now = Looks { signs: (said.iter().filter(|s| **s).count() as u32, said.len() as u32), ..Looks::default() };
+        now.sounds = matched(&told_noises(&game.mixer.heard[known..]), noises, same_noise);
+        if !signs.map_open {
+            let ways = told_ways(game);
+            now.people = part(SightKind::Person);
+            now.things = part(SightKind::Thing);
+            now.open = (ways.iter().zip(&look.ways).filter(|(a, b)| same_way(**a, **b)).count() as u32, WAYS as u32);
+        }
         eprintln!(
-            "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} sounds {}/{}",
-            game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.sounds.0, now.sounds.1
+            "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{}",
+            game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1
         );
-        for (all, one) in [(&mut self.looks.signs, now.signs), (&mut self.looks.people, now.people), (&mut self.looks.things, now.things), (&mut self.looks.sounds, now.sounds)] {
+        let all = &mut self.looks;
+        for (all, one) in [(&mut all.signs, now.signs), (&mut all.people, now.people), (&mut all.things, now.things), (&mut all.open, now.open), (&mut all.sounds, now.sounds)] {
             all.0 += one.0;
             all.1 += one.1;
         }
@@ -259,12 +424,14 @@ impl Survivor {
 
 /// Plays a match on until it ends or `until` steps have gone.
 pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses, until: u64, told: Told, trace: bool) -> Result<u32, String> {
+    game.signs_only = told.people && told.things && told.ways;
     let (mut frame, mut audio, mut known, mut acts) = (game.frame(), Vec::new(), game.mixer.heard.len(), 0);
     while !game.over() && game.step < until {
         let now = game.mixer.heard.len();
         let shown = player.turn_of(game, senses, &frame, &audio, known, told, trace)?;
         (frame, audio, known, acts) = (shown.frame, shown.audio, now, acts + 1);
     }
+    game.signs_only = false;
     Ok(acts)
 }
 
@@ -275,7 +442,7 @@ mod tests {
     use super::*;
 
     fn play(seed: u64, told: Told) -> (Battle, Survivor) {
-        let mut game = Battle::new(seed, BattleConfig { size_m: 300.0, bots: 20, first_wait_s: 30.0, voices: 0 });
+        let mut game = Battle::new(seed, BattleConfig { bots: 60, first_wait_s: 30.0, ..BattleConfig::default() });
         let mut player = Survivor::default();
         play_on(&mut game, &mut player, &mut Numb, u64::MAX, told, true).unwrap();
         (game, player)
@@ -283,9 +450,9 @@ mod tests {
 
     #[test]
     fn being_told_everything_is_counted_as_all_right() {
-        let (game, player) = play(2, Told { people: true, things: true, sounds: true });
+        let (game, player) = play(2, Told { people: true, things: true, ways: true, sounds: true });
         assert!(game.over());
-        for (right, asked) in [player.looks.people, player.looks.things, player.looks.sounds] {
+        for (right, asked) in [player.looks.people, player.looks.things, player.looks.open, player.looks.sounds] {
             assert_eq!(right, asked);
         }
         assert!(player.looks.signs.0 as f32 > 0.98 * player.looks.signs.1 as f32, "{:?}", player.looks.signs);
@@ -300,15 +467,35 @@ mod tests {
 
     #[test]
     fn it_shoots_at_whom_it_sees_and_looks_where_it_hears() {
-        let signs = Signs { heading: Some(1.0), place: Some((50.0, 50.0)), next_zone: Some((50.0, 50.0, 40.0)), health: 100.0, medkits: 0, can_pick: false, mag: Some(30), spare: 30 };
+        let signs = Signs { heading: Some(1.0), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
         let foe = Sight { kind: SightKind::Person, right: 0.3, up: -0.05 };
-        let act = Survivor::default().decide(&signs, &[foe], &[]);
+        let there = Look { sights: vec![foe], ways: Vec::new() };
+        let act = Survivor::default().decide(&blank, &signs, &there, &[]);
         check_act(&act).unwrap();
         assert!((act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT - 0.3).abs() < 1e-3);
         assert!(act.iter().map(|s| s.dy).sum::<i32>() > 0 && act.last().unwrap().presses("0"));
-        let act = Survivor::default().decide(&signs, &[], &[Noise { shot: true, right: -2.0 }]);
+        let act = Survivor::default().decide(&blank, &signs, &Look::default(), &[Noise { shot: true, right: -2.0 }]);
         assert!((act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT + 2.0).abs() < 1e-3);
         let unarmed = Signs { mag: None, ..signs };
-        assert!(Survivor::default().decide(&unarmed, &[foe], &[]).iter().all(|s| !s.presses("0")));
+        assert!(Survivor::default().decide(&blank, &unarmed, &there, &[]).iter().all(|s| !s.presses("0")));
+    }
+
+    #[test]
+    fn it_leaves_a_room_through_its_door() {
+        // Walls at 2 m all round but for one opening behind it.
+        let mut player = Survivor { want: Some(0.0), ..Survivor::default() };
+        let mut heading = 0.0f32;
+        for _ in 0..12 {
+            let open = |way: f32| if turn_between(way, 2.6).abs() < 0.25 { 9.0 } else { 2.0 };
+            let ways: Vec<f32> = (0..WAYS).map(|i| open(heading + way_at(i))).collect();
+            let act = player.go(heading, 0.0, &ways);
+            heading += act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT;
+            if player.meant > 0.0 {
+                assert!(turn_between(heading, 2.6).abs() < 0.3, "ran at a wall: {heading}");
+                return;
+            }
+        }
+        panic!("it never ran");
     }
 }

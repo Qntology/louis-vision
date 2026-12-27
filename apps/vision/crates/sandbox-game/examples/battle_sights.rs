@@ -1,97 +1,83 @@
-//! Pictures of the `battleground` in which someone stands, what the first layers of EmbeddingGemma 2 say of every
-//! patch, and on which patches people really are:
-//! `battle_sights MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT`. LIGHT 1 changes the colours and adds noise, to ask
-//! whether the colours were learned by heart.
+//! Looks at the `battleground` to teach and ask the eyes: what the first layers of EmbeddingGemma 2 say of every patch
+//! of a picture, and what is really there: `battle_sights MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT [DEVICE]`.
+//! LIGHT 1 changes the colours and adds noise, to ask whether the colours were learned by heart.
 //!
-//! `OUT.rgb`: the middle band 1024x256. `OUT.vec`: 16x64 vectors of 768 numbers. `OUT.jsonl`: per picture the patches
-//! with people (`people`), those of the one looked at (`one`) and how far that one is.
+//! `OUT.rgb`: the pictures, 1024x576. `OUT.vec`: 28x64 vectors, from the ninth row on, of 768 numbers each. `OUT.jsonl`: people, things and open ways.
 
 use std::io::Write;
 use std::path::Path;
 
-use candle_core::{DType, Device};
-use candle_nn::VarBuilder;
-use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
+use sandbox_game::battleground::battle_eyes::{patch_vectors, tower};
+use sandbox_game::battleground::senses::{in_picture, told_ways, SightKind};
 use sandbox_game::battleground::{Battle, BattleConfig, Repeat, StepInput};
 use sandbox_world::rng::Rng;
-
-const W: usize = 1024;
-const TOP: usize = 160;
-const H: usize = 256;
-
-fn band(game: &Battle) -> Vec<u8> {
-    game.frame().rgb[TOP * W * 3..(TOP + H) * W * 3].to_vec()
-}
-
-/// Patches of 16x16 in which at least `least` pixels differ.
-fn patches(a: &[u8], b: &[u8], least: u32) -> Vec<usize> {
-    let mut n = vec![0u32; (W / 16) * (H / 16)];
-    for (i, (p, q)) in a.chunks_exact(3).zip(b.chunks_exact(3)).enumerate() {
-        n[i / W / 16 * (W / 16) + i % W / 16] += u32::from(p != q);
-    }
-    n.iter().enumerate().filter(|(_, n)| **n >= least).map(|(i, _)| i).collect()
-}
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let number = |i: usize| args[i].parse::<u64>().expect("MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT");
-    let (layers, seed, pictures, light, out) = (number(2), number(3), number(4), number(5), &args[6]);
-    let weights = Path::new(&args[1]).join("model.safetensors");
-    let device = Device::Cpu;
-    // SAFETY: the model file is not written while this runs.
-    let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[&weights], DType::F32, &device)? };
-    let mut tower = VisionTower::load(&vb, &device)?;
-    if layers > 0 {
-        tower.keep_layers(layers as usize)?;
-    }
+    let (layers, seed, pictures, light, out) = (number(2) as usize, number(3), number(4), number(5), &args[6]);
+    let tower = tower(Path::new(&args[1]), layers, &candle_core::Device::Cpu)?;
     let make = |end: &str| std::fs::File::create(format!("{out}.{end}")).map(std::io::BufWriter::new);
     let (mut rgb, mut vec, mut told) = (make("rgb")?, make("vec")?, make("jsonl")?);
     let mut rng = Rng::new(seed);
-    let (mut done, mut round, mut ms) = (0, 0u64, 0.0);
+    let (mut done, mut round) = (0, 0u64);
+    let mut game = Battle::new(seed, BattleConfig::default());
     while done < pictures {
-        round += 1;
-        let mut game = Battle::new(seed * 10_007 + round, BattleConfig { size_m: 220.0, bots: 30, ..BattleConfig::default() });
-        game.act(&[StepInput { repeat: Repeat(60 + rng.below(240)), ..Default::default() }]).map_err(anyhow::Error::msg)?;
-        for f in &mut game.fighters {
-            f.armed |= rng.below(2) == 0;
+        if done % 12 == 0 {
+            round += 1;
+            game = Battle::new(seed * 10_007 + round, BattleConfig::default());
+            game.act(&[StepInput { repeat: Repeat(30 + rng.below(240)), ..Default::default() }]).map_err(anyhow::Error::msg)?;
+            game.fighters[0].health = 100.0;
         }
-        let (x, z) = (game.fighters[0].x, game.fighters[0].z);
-        let far = |i: usize| (game.fighters[i].x - x).hypot(game.fighters[i].z - z);
-        let near: Vec<usize> = (1..game.fighters.len()).filter(|&i| game.fighters[i].alive && (5.0..95.0).contains(&far(i))).collect();
-        if near.is_empty() {
-            continue;
+        // Half of the looks are from inside or beside a house, where most of a match is spent.
+        let homes: Vec<(f32, f32)> = game.blocks.iter().filter(|b| b.solid == sandbox_game::battleground::world::Solid::Roof).map(|b| ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0)).collect();
+        let size = game.config.size_m;
+        let spot = (0..200).find_map(|_| {
+            let (x, z) = if rng.below(2) == 0 {
+                let h = homes[rng.below(homes.len() as u32) as usize];
+                (h.0 + rng.range_f32(-9.0, 9.0), h.1 + rng.range_f32(-9.0, 9.0))
+            } else {
+                (rng.range_f32(20.0, size - 20.0), rng.range_f32(20.0, size - 20.0))
+            };
+            (game.free(x, z) && game.land.height(x, z) > 0.3).then_some((x, z))
+        });
+        let Some((x, z)) = spot else { continue };
+        let me = &mut game.fighters[0];
+        (me.x, me.y, me.z, me.swims) = (x, game.land.height(x, z), z, false);
+        me.yaw = rng.range_f32(-3.14, 3.14);
+        me.pitch = if rng.below(4) == 0 { rng.range_f32(-0.25, 0.2) } else { 0.0 };
+        me.stance = [0, 0, 0, 2][rng.below(4) as usize];
+        // Someone stands in most pictures: brought there from elsewhere on the island.
+        for k in 1..=2usize {
+            let i = 1 + (rng.below(98) as usize + k) % 99;
+            if rng.below(4) > 0 {
+                let (way, far) = (game.fighters[0].yaw + rng.range_f32(-0.6, 0.6), 3.0 + rng.next_f32().powi(2) * 80.0);
+                let (a, b) = (x + way.sin() * far, z + way.cos() * far);
+                if game.free(a, b) && game.land.height(a, b) > 0.3 {
+                    let y = game.land.height(a, b);
+                    let f = &mut game.fighters[i];
+                    (f.x, f.y, f.z, f.yaw, f.alive, f.swims) = (a, y, b, rng.range_f32(-3.0, 3.0), true, false);
+                    f.stance = [0, 0, 0, 1, 2][rng.below(5) as usize];
+                    f.armed = rng.below(3) > 0;
+                    f.moving = rng.below(2) == 0;
+                }
+            }
         }
-        let one = near[rng.below(near.len() as u32) as usize];
-        let one_far = far(one);
-        game.fighters[0].yaw = (game.fighters[one].x - x).atan2(game.fighters[one].z - z) + rng.range_f32(-0.55, 0.55);
-        let mut full = band(&game);
-        game.fighters[one].alive = false;
-        let of_one = patches(&full, &band(&game), 6);
-        if of_one.is_empty() {
-            continue;
-        }
-        game.fighters.iter_mut().skip(1).for_each(|f| f.alive = false);
-        let people = patches(&full, &band(&game), 6);
+        let mut frame = game.frame();
         if light > 0 {
             let gain: Vec<f32> = (0..3).map(|_| rng.range_f32(0.55, 1.35)).collect();
             let lift = rng.range_f32(-25.0, 25.0);
-            for (i, v) in full.iter_mut().enumerate() {
+            for (i, v) in frame.rgb.iter_mut().enumerate() {
                 *v = (f32::from(*v) * gain[i % 3] + lift + rng.range_f32(-14.0, 14.0)).clamp(0.0, 255.0) as u8;
             }
         }
-        let prep = preprocess_dense(&RgbImage::new(W, H, full.clone())?, W * H / 256)?;
-        let begun = std::time::Instant::now();
-        let mut v = tower.forward_dense_tap(&prep, false, None)?.h_tap.flatten_all()?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
-        ms += begun.elapsed().as_secs_f64() * 1000.0;
-        for patch in v.chunks_exact_mut(768) {
-            let n = patch.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
-            patch.iter_mut().for_each(|x| *x /= n);
-        }
-        rgb.write_all(&full)?;
-        vec.write_all(&v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
-        writeln!(told, "{}", serde_json::json!({"people": people, "one": of_one, "far": one_far}))?;
+        let there = in_picture(&game);
+        let of = |kind: SightKind| there.iter().filter(|s| s.0 == kind).map(|s| [s.1, s.2, s.3]).collect::<Vec<_>>();
+        rgb.write_all(&frame.rgb)?;
+        // Halves are enough to teach from and need half the room.
+        vec.write_all(&patch_vectors(&tower, &frame)?.iter().flat_map(|x| half::f16::from_f32(*x).to_le_bytes()).collect::<Vec<u8>>())?;
+        writeln!(told, "{}", serde_json::json!({"people": of(SightKind::Person), "things": of(SightKind::Thing), "ways": told_ways(&game), "stance": game.fighters[0].stance}))?;
         done += 1;
     }
-    println!("{pictures} pictures, {:.0} ms each through {layers} layers", ms / pictures as f64);
     Ok(())
 }

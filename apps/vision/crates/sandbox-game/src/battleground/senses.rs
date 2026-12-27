@@ -34,9 +34,27 @@ pub struct Noise {
     pub right: f32,
 }
 
+/// Directions across the picture in which it is asked how far one can walk.
+pub const WAYS: usize = 32;
+/// Farther than this is far enough.
+pub const WAY_M: f32 = 10.0;
+
+/// How far to the right the middle of a way lies.
+pub fn way_at(i: usize) -> f32 {
+    (((i as f32 + 0.5) / WAYS as f32 - 0.5) * FRAME_W as f32 / focal()).atan()
+}
+
+/// What one look at the picture gave.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub sights: Vec<Sight>,
+    /// Metres one can walk in each of the [`WAYS`]; empty when not sensed.
+    pub ways: Vec<f32>,
+}
+
 pub trait Senses {
     fn name(&self) -> &str;
-    fn look(&mut self, frame: &GameFrame) -> Vec<Sight>;
+    fn look(&mut self, frame: &GameFrame) -> Look;
     /// `audio`: what sounded since the last look, left and right in turn.
     fn listen(&mut self, audio: &[i16]) -> Vec<Noise>;
 }
@@ -48,8 +66,8 @@ impl Senses for Numb {
     fn name(&self) -> &str {
         "none"
     }
-    fn look(&mut self, _: &GameFrame) -> Vec<Sight> {
-        Vec::new()
+    fn look(&mut self, _: &GameFrame) -> Look {
+        Look::default()
     }
     fn listen(&mut self, _: &[i16]) -> Vec<Noise> {
         Vec::new()
@@ -90,6 +108,23 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
 pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
     let pitch = game.player().pitch;
     in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_to_pixel(x, y, pitch); Sight { kind, right, up } }).collect()
+}
+
+/// Truth: how far a body as wide as the player can go in each of the ways.
+pub fn told_ways(game: &Battle) -> Vec<f32> {
+    let me = game.player();
+    let free = |i: usize| {
+        let way = me.yaw + way_at(i);
+        let (sx, sz) = (way.sin(), way.cos());
+        let from = |aside: f32| [me.x + sz * aside, me.y + 0.6, me.z - sx * aside];
+        [-0.34, 0.0, 0.34].into_iter().map(|a| game.first_solid(from(a), [sx, 0.0, sz], WAY_M)).fold(WAY_M, f32::min)
+    };
+    (0..WAYS).map(free).collect()
+}
+
+/// A way counts as right when it is known to be open far enough to matter, or closed.
+pub fn same_way(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.8 + 0.2 * a.min(b)
 }
 
 /// The loudest foreign shot and the loudest foreign steps among what arrived since `known`.

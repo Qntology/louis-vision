@@ -212,6 +212,12 @@ pub struct Battle {
     pub hit_mark: u32,
     pub hurt_mark: u32,
     pub aiming: bool,
+    /// The whole island lies open over the picture.
+    pub map_open: bool,
+    /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
+    pub signs_only: bool,
+    /// The land and the roofs from above, drawn once: they do not change.
+    pub(super) from_above: std::sync::OnceLock<Vec<[f32; 3]>>,
     grid: Vec<Vec<u32>>,
     cells: usize,
     phase: u32,
@@ -270,7 +276,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
         let mut battle = Battle {
             seed, config, step: 0, land, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
+            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, from_above: Default::default(), grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -386,8 +392,13 @@ impl Battle {
         }
     }
 
-    /// Distance to the first block on the way, at most `reach`.
+    /// Distance to the first wall, rock or tree, or to the ground, at most `reach`.
     pub fn first_block(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
+        self.land.first_ground(o, d, self.first_solid(o, d, reach))
+    }
+
+    /// The same without the ground.
+    pub fn first_solid(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
         let flat = d[0].hypot(d[2]).max(1e-6);
         let mut best = reach;
         self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
@@ -398,7 +409,7 @@ impl Battle {
             }
             best * flat <= leaves
         });
-        self.land.first_ground(o, d, best)
+        best
     }
 
     pub fn blocked(&self, a: [f32; 3], b: [f32; 3]) -> bool {
@@ -422,6 +433,11 @@ impl Battle {
             .iter()
             .filter_map(|(ox, oz)| self.cell_of(x + ox, z + oz))
             .all(|c| !self.grid[c].iter().any(touches))
+    }
+
+    /// Whether someone could stand there.
+    pub fn free(&self, x: f32, z: f32) -> bool {
+        self.is_free(x, z)
     }
 
     fn smaller_zone(&mut self) -> Zone {
@@ -548,6 +564,7 @@ impl Battle {
 
     fn play(&mut self, input: &StepInput) {
         let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
+        self.map_open ^= self.pressed(input, "m");
         let (reload, pick, heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
         let me = &mut self.fighters[0];
         let zoom = if input.presses("1") { 0.5 } else { 1.0 };
@@ -815,9 +832,9 @@ fn lay_out(land: &Land, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
     let size = land.size;
     let (mut blocks, mut loot, mut taken) = (Vec::new(), Vec::new(), Vec::<([f32; 2], f32)>::new());
     let mut homes: Vec<([f32; 2], f32, f32)> = Vec::new();
-    let sides = |rng: &mut Rng| (rng.range_f32(6.0, 11.0), rng.range_f32(6.0, 11.0));
+    let sides = |rng: &mut Rng| (rng.range_f32(8.0, 14.0), rng.range_f32(8.0, 14.0));
     for v in &land.villages {
-        for _ in 0..(v.r * v.r / 95.0) as usize {
+        for _ in 0..(v.r * v.r / 120.0) as usize {
             let (w, d) = sides(rng);
             for _ in 0..12 {
                 let (a, far) = (rng.range_f32(0.0, std::f32::consts::TAU), rng.next_f32().sqrt() * (v.r - 4.0));
@@ -843,8 +860,8 @@ fn lay_out(land: &Land, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
     for (at, w, d) in homes {
         taken.push((at, w.hypot(d) / 2.0));
         house(&mut blocks, rng, at[0], land.height(at[0], at[1]), at[1], w, d);
-        for _ in 0..2 + rng.below(3) {
-            let kind = LootKind::ALL[[0, 0, 1, 1, 2, 3, 4][rng.below(7) as usize]];
+        for _ in 0..4 + rng.below(4) {
+            let kind = LootKind::ALL[[0, 0, 0, 1, 1, 1, 2, 3, 4][rng.below(9) as usize]];
             loot.push(Loot { kind, x: at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false });
         }
     }
@@ -891,7 +908,7 @@ fn house(blocks: &mut Vec<Block>, rng: &mut Rng, x: f32, floor: f32, z: f32, w: 
         let off = if side < 2 { off } else { -off };
         // From end to end along the wall: solid, a door or a window, solid.
         let door = side == first_door || side == (first_door + 2) % 4;
-        let gap = if door { 1.5 } else { 1.2 };
+        let gap = if door { 2.2 } else { 1.8 };
         let at = rng.range_f32(-long / 2.0 + 1.0, long / 2.0 - 1.0 - gap);
         let mut piece = |a: f32, b: f32, y: [f32; 2]| {
             let (lo, hi) = if alongx { ([x + a, z + off - THICK / 2.0], [x + b, z + off + THICK / 2.0]) } else { ([x + off - THICK / 2.0, z + a], [x + off + THICK / 2.0, z + b]) };

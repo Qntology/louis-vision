@@ -3,7 +3,8 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use sandbox_game::battleground::player::Walker;
+use sandbox_game::battleground::senses::{Numb, Senses};
+use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
 use sandbox_game::battleground::{Battle, BattleConfig, Shown, StepInput, AUDIO_RATE};
 use sandbox_game::GameProfile;
 use serde_json::{json, Value};
@@ -16,7 +17,8 @@ const NOT_HERE: &str = "battleground 프로필이 아닙니다 (world_new 에 pr
 
 pub(crate) struct Match {
     game: Battle,
-    walker: Walker,
+    player: Survivor,
+    senses: Box<dyn Senses + Send>,
 }
 
 fn shown_json(shown: &Shown) -> Value {
@@ -30,7 +32,7 @@ fn shown_json(shown: &Shown) -> Value {
 
 impl Runtime {
     pub(crate) fn new_battle(&self) -> Option<Match> {
-        (self.cfg.profile == GameProfile::Battleground).then(|| Match { game: Battle::new(self.cfg.seed, BattleConfig::default()), walker: Walker::default() })
+        (self.cfg.profile == GameProfile::Battleground).then(|| Match { game: Battle::new(self.cfg.seed, BattleConfig::default()), player: Survivor::default(), senses: Box::new(Numb) })
     }
 
     /// `battle_act { chunk: [{keys, buttons, dx, dy, scroll, repeat}] }`: 한 번에 1~300걸음(한 걸음 1/30초). 끝난 뒤의 화면과 그동안의 소리를 돌려줍니다.
@@ -48,20 +50,24 @@ impl Runtime {
         battle.game.act(&chunk).map(|shown| shown_json(&shown))
     }
 
-    /// `battle_play { steps }`: 지금 판을 이어서 스스로 놉니다.
+    /// `battle_play { steps, trace, told }`: 지금 판을 이어서 스스로 놉니다.
+    /// `trace` 는 느낀 것과 실제로 있던 것을 나란히 적습니다(재기 위한 기록이고, 놀이꾼은 읽지 않습니다).
+    /// `told` 는 진단입니다: `["people", "things", "ways", "sounds"]` 가운데 적은 감각을 정답으로 바꿉니다. 점수가 아닙니다.
     pub fn api_battle_play(&mut self, args: &Value) -> Result<Value, String> {
         self.refuse_during_test()?;
         let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(MOST_STEPS).clamp(1, MOST_STEPS);
-        let Match { game, walker } = self.battle.as_mut().ok_or(NOT_HERE)?;
-        let (until, mut acts) = (game.step + steps, 0u64);
-        while !game.over() && game.step < until {
-            let act = walker.decide(&game.frame());
-            game.act(&act)?;
-            acts += 1;
-        }
-        let truth = game.truth();
-        eprintln!("[BATTLE] walker, step {}, {acts} acts, place {}, {} kills, {} points", game.step, truth.place, truth.kills, truth.points);
-        Ok(json!({"ok": true, "player": "walker", "acts": acts, "over": game.over(), "result": truth}))
+        let trace = args.get("trace").and_then(Value::as_bool).unwrap_or(false);
+        let asked: Vec<&str> = args.get("told").and_then(Value::as_array).map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let told = Told::of(asked).ok_or("told 에는 people, things, ways, sounds 만 적습니다")?;
+        let Match { game, player, senses } = self.battle.as_mut().ok_or(NOT_HERE)?;
+        let until = game.step + steps;
+        let acts = play_on(game, player, senses.as_mut(), until, told, trace)?;
+        let (truth, runs) = (game.truth(), player.looks.runs);
+        eprintln!(
+            "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points{}",
+            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }
+        );
+        Ok(json!({"ok": true, "senses": senses.name(), "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks}))
     }
 
     /// 재기 위한 정답. 놀이꾼의 길에서는 읽지 않습니다.
@@ -99,6 +105,8 @@ mod tests {
         let mut rt = runtime("battleground");
         let played = rt.api_call("battle_play", &json!({})).unwrap();
         assert_eq!(played["over"], true);
+        assert_eq!(played["told"], false);
+        assert!(rt.api_call("battle_play", &json!({"told": ["zone"]})).is_err());
         assert_eq!(played["result"], rt.api_call("battle_truth", &json!({})).unwrap());
         assert!(runtime("minecraft_like").api_call("battle_play", &json!({})).unwrap_err().contains("battleground"));
     }

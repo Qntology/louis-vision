@@ -8,6 +8,7 @@
 //! This is our own small game. It holds no picture, sound, map or number taken from another game, and it cannot
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
+pub mod battle_eyes;
 pub mod land;
 pub mod player;
 pub mod senses;
