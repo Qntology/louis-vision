@@ -97,7 +97,15 @@ pub struct Survivor {
     listens: u32,
     /// How the head went during the last act, step by step, and whether the rifle was fired.
     went: Vec<f32>,
-    shot: bool,
+    /// The sound of the last act, and how many sounds were known before it.
+    in_ears: (Vec<i16>, usize),
+    /// Its own shots or feet were in its ears.
+    loud: bool,
+    /// Looks spent on a place where somebody was heard.
+    watched: u32,
+    /// Metres to the middle of the house it wants to get into, and the looks spent on getting in.
+    door: Option<f32>,
+    door_tries: u32,
     /// Steps of the match, as the player counts its own.
     now: u64,
     pushed_at: u64,
@@ -187,6 +195,18 @@ impl Survivor {
             act.extend(turn(off, &[]));
             return act; // looks before it runs; the want stays
         }
+        if let Some(middle) = self.door.take() {
+            // Open nearly as far as the middle of the house: that is a door. Else on, round the house.
+            let into = ways.iter().enumerate().map(|(i, open)| (heading + way_at(i), *open)).filter(|(way, open)| turn_between(*way, want).abs() < 0.6 && *open >= (middle * 0.8).min(9.0));
+            if let Some((way, open)) = into.min_by(|a, b| turn_between(a.0, want).abs().total_cmp(&turn_between(b.0, want).abs())) {
+                self.run(&mut act, turn_between(heading, way), way, open.min(middle));
+            } else {
+                let side = if self.left_side { -1.0 } else { 1.0 };
+                let way = want + side * if middle < 8.0 { 1.75 } else { 1.3 };
+                self.run(&mut act, turn_between(heading, way), way, 5.0);
+            }
+            return act;
+        }
         let (_, way, open) = best(self, 6.0);
         if open < 3.0 {
             self.scan = Some(Scan { left: 5, best: None });
@@ -236,8 +256,10 @@ impl Survivor {
             None if in_zone(at, 0.8) && self.chart.in_house(at) => (at, false),
             None => (shelter().copied().unwrap_or((zx, zy)), false),
         };
-        let there = apart(goal, at) < 1.6 || (!to_search && !self.chart.in_house(goal) && in_zone(at, 0.35));
+        self.door_tries = if to_search && apart(goal, at) < 6.0 { self.door_tries + 1 } else { 0 };
+        let there = to_search && ((self.chart.in_house(at) && apart(goal, at) < 2.4) || self.door_tries > 16) || !to_search && apart(goal, at) < 1.6 || (!to_search && !self.chart.in_house(goal) && in_zone(at, 0.35));
         if there && want.is_none() {
+            self.door_tries = 0;
             if to_search {
                 self.searched.push(goal);
                 self.search = 6;
@@ -251,6 +273,12 @@ impl Survivor {
         self.ran = Some((at, want));
         self.want = Some(want);
         self.scan = None;
+        // Close to a house it wants into: round it until a door shows.
+        self.door = (to_search && !self.chart.in_house(at) && apart(goal, at) * metres < 14.0).then(|| apart(goal, at) * metres);
+        if self.door.is_some() {
+            self.want = Some((goal.0 - at.0).atan2(goal.1 - at.1));
+        }
+        let want = self.want.unwrap_or(want);
         if ways_known {
             act.extend(turn(turn_between(heading, want), &[]));
         } else {
@@ -331,6 +359,7 @@ impl Survivor {
                 }
                 if off.abs() > 0.3 {
                     self.listens = 0;
+                    self.want = None;
                     return self.aim(off, -self.pitch);
                 }
                 // He has nothing in the rifle now: closer, while it lasts.
@@ -341,9 +370,17 @@ impl Survivor {
                     self.run(&mut act, off, noise.at, 8.0);
                     return act;
                 }
-            } else {
-                self.listens = 0;
+                // It looks there for a while: he may show himself, or shoot again.
+                if self.watched < 6 {
+                    self.watched += 1;
+                    self.want = None;
+                    return vec![StepInput::wait(14)];
+                }
+                for kind in [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload] {
+                    self.sounds.forget(kind);
+                }
             }
+            (self.listens, self.watched) = (0, 0);
         }
         if signs.can_pick && self.after_thing < 40 {
             self.after_thing += 4;
@@ -409,7 +446,16 @@ impl Survivor {
         }
         let act = self.decide(frame, &signs, &look);
         self.went = heads(&act);
-        self.shot = act.iter().any(|s| s.presses("0"));
+        if std::env::var_os("BATTLE_ACTS").is_some() {
+            let me = game.player();
+            let say = |kind| self.sounds.belief(kind, self.now).map(|b| format!("{:.0} deg {:.2} {:.0} m {:.1} s", turn_between(me.yaw, b.at).to_degrees(), b.sure, b.metres, b.age));
+            eprintln!(
+                "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?}",
+                game.step, me.yaw.to_degrees(), signs.map_open, look.sights.iter().filter(|s| s.kind == SightKind::Thing).count(), say(NoiseKind::Shot), say(NoiseKind::Steps), self.rounds.fired, self.search,
+                self.hold, self.want.map(|w| w.to_degrees() as i32), self.listens, self.went.len(), self.went.last().copied().unwrap_or(0.0).to_degrees(), act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>()
+            );
+        }
+        self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
         let before = (game.player().x, game.player().z);
         let shown = game.act(&act)?;
         if trace && game.zone.outside(game.player().x, game.player().z) > 0.0 {
@@ -447,7 +493,8 @@ impl Survivor {
                 self.sounds.add(&noise, yaw, begun + (from + n) as u64);
             }
         }
-        if !self.shot {
+        // Its own feet sound like shots to a rule that only knows loudness; only standing still it counts, and only while somebody near shoots.
+        if !self.loud && self.sounds.belief(NoiseKind::Shot, self.now).is_some_and(|b| b.metres < SHOTS_M && b.age < 3.0) {
             self.rounds.listen(audio, begun);
         }
     }
@@ -519,13 +566,17 @@ fn heads(act: &[StepInput]) -> Vec<f32> {
 /// Plays a match on until it ends or `until` steps have gone.
 pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses, until: u64, told: Told, trace: bool) -> Result<u32, String> {
     game.signs_only = told.people && told.things && told.ways;
-    let (mut frame, mut audio, mut known, mut acts) = (game.frame(), Vec::new(), game.mixer.heard.len(), 0);
+    // What sounded during its last act is still in its ears when it goes on.
+    let (mut audio, before) = std::mem::take(&mut player.in_ears);
+    let mut known = if audio.is_empty() { game.mixer.heard.len() } else { before };
+    let (mut frame, mut acts) = (game.frame(), 0);
     while !game.over() && game.step < until {
         let now = game.mixer.heard.len();
         let shown = player.turn_of(game, senses, &frame, &audio, known, told, trace)?;
         (frame, audio, known, acts) = (shown.frame, shown.audio, now, acts + 1);
     }
     game.signs_only = false;
+    player.in_ears = (audio, known);
     Ok(acts)
 }
 

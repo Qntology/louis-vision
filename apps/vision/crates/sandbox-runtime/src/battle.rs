@@ -9,7 +9,8 @@ use base64::Engine;
 use sandbox_game::battleground::battle_eyes::Learned;
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
-use sandbox_game::battleground::{Battle, BattleConfig, Shown, StepInput, AUDIO_RATE};
+use sandbox_game::battleground::drills::{self, Drill};
+use sandbox_game::battleground::{Battle, BattleConfig, Level, Shown, StepInput, AUDIO_RATE};
 use sandbox_game::GameProfile;
 use serde_json::{json, Value};
 
@@ -17,6 +18,15 @@ use crate::runtime::Runtime;
 
 /// 놀이의 상한: 게임 시간 40분
 const MOST_STEPS: u64 = 40 * 60 * 30;
+fn told_of(args: &Value) -> Result<Told, String> {
+    let words: Vec<&str> = args.get("told").and_then(Value::as_array).map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    Told::of(words).ok_or_else(|| "told 에는 people, things, ways, sounds 만 적습니다".into())
+}
+
+fn level_of(args: &Value, name: &str) -> Result<Level, String> {
+    args.get(name).and_then(Value::as_str).map_or(Ok(Level::Old), |id| Level::from_id(id).ok_or_else(|| format!("{name} 은 old, low, middle, high, mixed 가운데 하나입니다")))
+}
+
 const NOT_HERE: &str = "battleground 프로필이 아닙니다 (world_new 에 profile=battleground 필요)";
 
 pub(crate) struct Match {
@@ -64,18 +74,8 @@ impl Runtime {
         battle.game.act(&chunk).map(|shown| shown_json(&shown))
     }
 
-    /// `battle_play { steps, trace, told }`: 지금 판을 이어서 스스로 놉니다.
-    /// `trace` 는 느낀 것과 실제로 있던 것을 나란히 적습니다(재기 위한 기록이고, 놀이꾼은 읽지 않습니다).
-    /// `told` 는 진단입니다: `["people", "things", "ways", "sounds"]` 가운데 적은 감각을 정답으로 바꿉니다. 점수가 아닙니다.
-    pub fn api_battle_play(&mut self, args: &Value) -> Result<Value, String> {
-        self.refuse_during_test()?;
-        let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(MOST_STEPS).clamp(1, MOST_STEPS);
-        let trace = args.get("trace").and_then(Value::as_bool).unwrap_or(false);
-        let asked: Vec<&str> = args.get("told").and_then(Value::as_array).map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let told = Told::of(asked).ok_or("told 에는 people, things, ways, sounds 만 적습니다")?;
-        if self.battle.is_none() {
-            return Err(NOT_HERE.into());
-        }
+    /// 놀이꾼의 눈과 귀. 모델이 있으면 첫 판 때 열어 둡니다
+    fn open_battle_senses(&mut self) {
         if let BattleSenses::At(gemma, device) = &self.battle_senses {
             self.battle_senses = match Learned::own(gemma, device) {
                 Ok(learned) => BattleSenses::Learned(Box::new(learned)),
@@ -85,20 +85,60 @@ impl Runtime {
                 }
             };
         }
+    }
+
+    /// `battle_play { steps, trace, told, bots }`: 지금 판을 이어서 스스로 놉니다.
+    /// `bots` 는 봇의 난이도입니다(old, low, middle, high, mixed). 아직 시작하지 않은 판에서만 바꿀 수 있습니다.
+    /// `trace` 는 느낀 것과 실제로 있던 것을 나란히 적습니다(재기 위한 기록이고, 놀이꾼은 읽지 않습니다).
+    /// `told` 는 진단입니다: `["people", "things", "ways", "sounds"]` 가운데 적은 감각을 정답으로 바꿉니다. 점수가 아닙니다.
+    pub fn api_battle_play(&mut self, args: &Value) -> Result<Value, String> {
+        self.refuse_during_test()?;
+        let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(MOST_STEPS).clamp(1, MOST_STEPS);
+        let trace = args.get("trace").and_then(Value::as_bool).unwrap_or(false);
+        let (told, level) = (told_of(args)?, level_of(args, "bots")?);
+        let seed = self.cfg.seed;
+        let battle = self.battle.as_mut().ok_or(NOT_HERE)?;
+        if level != battle.game.config.bots_play {
+            if battle.game.step > 0 {
+                return Err("이미 시작한 판의 봇은 바꿀 수 없습니다 (world_new 로 새로 시작)".into());
+            }
+            *battle = Match { game: Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() }), player: Survivor::default() };
+        }
+        self.open_battle_senses();
         let mut numb = Numb;
         let senses: &mut dyn Senses = match &mut self.battle_senses {
             BattleSenses::Learned(learned) => learned.as_mut(),
             _ => &mut numb,
         };
-        let Match { game, player } = self.battle.as_mut().expect("checked above");
+        let Match { game, player } = self.battle.as_mut().ok_or(NOT_HERE)?;
         let until = game.step + steps;
         let acts = play_on(game, player, senses, until, told, trace)?;
         let (truth, runs) = (game.truth(), player.looks.runs);
         eprintln!(
-            "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points{}",
+            "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}",
             senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }
         );
-        Ok(json!({"ok": true, "senses": senses.name(), "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks}))
+        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks}))
+    }
+
+    /// `battle_drill { drill, level, seed, trace, told }`: 한 가지 기술만 떼어 재는 짧은 훈련(source, duel, house, zone)을 난이도(low, middle, high)에 맞춰 한 번 합니다.
+    pub fn api_battle_drill(&mut self, args: &Value) -> Result<Value, String> {
+        self.refuse_during_test()?;
+        if self.battle.is_none() {
+            return Err(NOT_HERE.into());
+        }
+        let drill = args.get("drill").and_then(Value::as_str).and_then(Drill::from_id).ok_or("drill 은 source, duel, house, zone 가운데 하나입니다")?;
+        let seed = args.get("seed").and_then(Value::as_u64).ok_or("seed 가 필요합니다")?;
+        let (told, level) = (told_of(args)?, level_of(args, "level")?);
+        self.open_battle_senses();
+        let mut numb = Numb;
+        let senses: &mut dyn Senses = match &mut self.battle_senses {
+            BattleSenses::Learned(learned) => learned.as_mut(),
+            _ => &mut numb,
+        };
+        let end = drills::run(drill, seed, level, &mut Survivor::default(), senses, told, args.get("trace").and_then(Value::as_bool).unwrap_or(false))?;
+        eprintln!("[BATTLE DRILL] {} senses, {} {level:?} {seed}: {}, {}{}", senses.name(), drill.id(), if end.passed { "passed" } else { "failed" }, end.how, if told.any() { ", told" } else { "" });
+        Ok(json!({"ok": true, "senses": senses.name(), "told": told.any(), "end": end}))
     }
 
     /// 재기 위한 정답. 놀이꾼의 길에서는 읽지 않습니다.
@@ -139,6 +179,10 @@ mod tests {
         assert_eq!(played["told"], false);
         assert!(rt.api_call("battle_play", &json!({"told": ["zone"]})).is_err());
         assert_eq!(played["result"], rt.api_call("battle_truth", &json!({})).unwrap());
+        assert!(rt.api_call("battle_play", &json!({"bots": "high"})).unwrap_err().contains("world_new"), "a match that has begun keeps its bots");
+        let drill = rt.api_call("battle_drill", &json!({"drill": "zone", "level": "low", "seed": 4})).unwrap();
+        assert!(drill["end"]["passed"].is_boolean() && drill["end"]["level"] == "low");
+        assert!(rt.api_call("battle_drill", &json!({"drill": "dance", "seed": 4})).is_err());
         assert!(runtime("minecraft_like").api_call("battle_play", &json!({})).unwrap_err().contains("battleground"));
     }
 }

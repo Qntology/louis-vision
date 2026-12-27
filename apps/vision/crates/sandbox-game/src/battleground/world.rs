@@ -139,7 +139,7 @@ pub struct Fighter {
     stride: f32,
     pub moving: bool,
     pub swims: bool,
-    goal: (f32, f32),
+    pub(super) goal: (f32, f32),
     target: Option<usize>,
     seen_for: u32,
     pub(super) turn_side: f32,
@@ -261,13 +261,16 @@ pub struct Battle {
     grid: Vec<Vec<u32>>,
     cells: usize,
     phase: u32,
-    phase_left: u32,
+    pub(super) phase_left: u32,
     shrinking: bool,
     from_zone: Zone,
     pub(super) rng: Rng,
     held: Vec<String>,
     tally: Tally,
     over: bool,
+    /// In a drill nobody has to be left for it to go on, and sounds may be given beforehand.
+    pub(super) goes_on: bool,
+    pub(super) script: Vec<(u64, SoundKind, [f32; 3])>,
 }
 
 /// Distance at which a ray from `o` along `d` enters a box, if it does.
@@ -317,7 +320,7 @@ impl Battle {
         let mut battle = Battle {
             seed, config, step: 0, land, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
-            rng, held: Vec::new(), tally: Tally::default(), over: false,
+            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(),
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
@@ -546,6 +549,10 @@ impl Battle {
         None
     }
 
+    pub(super) fn lay(&mut self, kind: LootKind, at: (f32, f32)) {
+        self.loot.push(Loot { kind, x: at.0, z: at.1, taken: false });
+    }
+
     /// Whether someone could stand there.
     pub fn free(&self, x: f32, z: f32) -> bool {
         self.is_free(x, z)
@@ -569,6 +576,10 @@ impl Battle {
         self.step += 1;
         self.hit_mark = self.hit_mark.saturating_add(1);
         self.hurt_mark = self.hurt_mark.saturating_add(1);
+        let due: Vec<_> = self.script.iter().filter(|s| s.0 == self.step).copied().collect();
+        for (_, kind, at) in due {
+            self.sound(kind, usize::MAX, at);
+        }
         self.move_zone();
         if self.fighters[0].alive {
             self.play(input);
@@ -590,7 +601,7 @@ impl Battle {
             let me = &self.fighters[0];
             self.tally.outside += u32::from(self.zone.outside(me.x, me.z) > 0.0);
         }
-        if !self.fighters[0].alive || self.alive() <= 1 {
+        if !self.fighters[0].alive || (self.alive() <= 1 && !self.goes_on) {
             self.over = true;
             if self.fighters[0].alive {
                 self.fighters[0].place = 1;
@@ -622,7 +633,7 @@ impl Battle {
         }
     }
 
-    fn shrink_steps(&self) -> u32 {
+    pub(super) fn shrink_steps(&self) -> u32 {
         (self.config.first_wait_s * 0.8 / STEP_S) as u32
     }
 

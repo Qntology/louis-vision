@@ -100,7 +100,7 @@ async function playGame() {
   setStatus('놀이꾼이 놀고 있습니다…');
   try {
     if (state.profile === 'battleground') {
-      const { result: end } = await call('battle_play', {});
+      const { result: end } = await call('battle_play', { bots: $('battle-bots').value });
       showPlayed(`100명 중 ${end.place}위 · ${end.kills}명 쓰러뜨림 · ${end.points}점 · ${Math.round(end.survival_s)}초 생존`);
       return;
     }
@@ -116,6 +116,7 @@ async function playGame() {
 
 /** 단추는 지금 세계가 게임일 때만 보인다. */
 function showGame() {
+  $('battle-bots').hidden = state.profile !== 'battleground';
   $('game-play-row').hidden = !['minecraft_like', 'battleground'].includes(state.profile);
 }
 

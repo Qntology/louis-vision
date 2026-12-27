@@ -10,6 +10,7 @@
 
 pub mod battle_eyes;
 pub mod bots;
+pub mod drills;
 pub mod ears;
 pub mod hearing;
 pub mod land;
