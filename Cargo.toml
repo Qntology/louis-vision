@@ -46,17 +46,17 @@ lv-solidcraft = { path = "crates/lv-solidcraft" }
 lv-physics    = { path = "crates/lv-physics" }
 
 # Tier 0 (Qntology/premium-discount) pure eval / stats / kernels pinned to <PD_LIB_PIN_REV>
-premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-identity    = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-eval        = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-schema      = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-sds         = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-quant       = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-nlp         = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8", default-features = false }
-premium-discount-nms         = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-verdict     = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-relay       = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8" }
-premium-discount-distill     = { git = "https://github.com/Qntology/premium-discount", rev = "d8b84a52c46fdd3f83db2149125f157bc7d870f8", features = ["candle"] }
+premium-discount-cpu-kernels = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-identity    = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-eval        = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-schema      = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-sds         = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-quant       = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-nlp         = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d", default-features = false }
+premium-discount-nms         = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-verdict     = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-relay       = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d" }
+premium-discount-distill     = { git = "https://github.com/Qntology/premium-discount", rev = "e153760bcf681fdf55b4e59f555132c9e8334b3d", features = ["candle"] }
 
 # Shared ecosystem crate versions aligned with existing lockfiles
 anyhow      = "1"
