@@ -8,6 +8,7 @@
 //! This is our own small game. It holds no picture, sound, map or number taken from another game, and it cannot
 //! connect to one. It leaves out the flight and the parachute, vehicles, hills and swimming.
 
+pub mod player;
 pub mod sound;
 pub mod view;
 pub mod world;

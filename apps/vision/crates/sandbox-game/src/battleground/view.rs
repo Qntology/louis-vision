@@ -22,6 +22,29 @@ pub const MAP_AT: (usize, usize) = (W - MAP_PX - 12, H - MAP_PX - 12);
 /// The health bar: left, top, width, height.
 pub const HEALTH_BAR: (usize, usize, usize, usize) = (392, 544, 240, 10);
 
+/// Three by five dots each, the first row in the highest bits.
+const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf];
+/// Where a number ends on the right, its top and the size of its dots.
+pub const HEADING_AT: (usize, usize, usize) = (W / 2 + 24, 12, 4);
+pub const ALIVE_AT: (usize, usize, usize) = (W - 14, 14, 4);
+pub const MEDKITS_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 40, HEALTH_BAR.1 - 4, 3);
+/// The sign that something can be picked up.
+pub const PICK_AT: (usize, usize) = (W / 2 + 40, H / 2 + 40);
+
+/// Reads a number off the picture by its ink, as [`View::signs`] writes it.
+pub fn read_number(frame: &GameFrame, (right, top, px): (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
+    let lit = |x: usize, y: usize| frame.pixel((x + px / 2) as u32, (y + px / 2) as u32) == ink;
+    let (mut n, mut digits) = (0, 0);
+    for k in 0..4 {
+        let left = right.checked_sub((k + 1) * 4 * px)?;
+        let dots = (0..15).fold(0u16, |a, bit| a << 1 | u16::from(lit(left + bit % 3 * px, top + bit / 3 * px)));
+        let Some(d) = DIGITS.iter().position(|w| *w == dots) else { break };
+        n += d as u32 * 10u32.pow(k as u32);
+        digits += 1;
+    }
+    (digits > 0).then_some(n)
+}
+
 /// A person or thing drawn facing the eye.
 struct Card<'a> {
     x: f32,
@@ -236,7 +259,6 @@ impl<'a> View<'a> {
     }
 
     fn number(&mut self, right: usize, top: usize, n: u32, px: usize, c: [f32; 3]) {
-        const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf];
         for (k, d) in n.to_string().bytes().rev().enumerate() {
             let left = right.saturating_sub((k + 1) * 4 * px);
             for bit in 0..15 {
@@ -280,23 +302,23 @@ impl<'a> View<'a> {
                 self.fill(x - 26, y - 14 + n * 14, 12, 12, c);
             }
         }
-        self.number(x - 40, y - 4, me.medkits, 3, [230.0, 90.0, 90.0]);
+        self.number(MEDKITS_AT.0, MEDKITS_AT.1, me.medkits, MEDKITS_AT.2, [230.0, 90.0, 90.0]);
         self.fill(W - 84, 10, 74, 28, [30.0; 3]);
-        self.number(W - 14, 14, game.alive(), 4, white);
+        self.number(ALIVE_AT.0, ALIVE_AT.1, game.alive(), ALIVE_AT.2, white);
         self.number(W - 100, 14, me.kills, 4, [230.0, 90.0, 70.0]);
         let degrees = me.yaw.to_degrees().rem_euclid(360.0).round() as u32 % 360;
-        self.number(W / 2 + 24, 12, degrees, 4, white);
+        self.number(HEADING_AT.0, HEADING_AT.1, degrees, HEADING_AT.2, white);
         // Something to pick up lies at the feet.
         let near = game.loot.iter().filter(|l| !l.taken).map(|l| (l, (l.x - me.x).hypot(l.z - me.z))).filter(|(_, d)| *d < 1.8);
         if let Some((loot, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
-            self.fill(W / 2 + 40, H / 2 + 40, 26, 26, white);
+            self.fill(PICK_AT.0, PICK_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
-                self.fill(W / 2 + 40 + a, H / 2 + 40 + b, c, d, [20.0; 3]);
+                self.fill(PICK_AT.0 + a, PICK_AT.1 + b, c, d, [20.0; 3]);
             }
             for yy in 0..26 {
                 for xx in 0..52 {
                     if let Some((c, _)) = thing(loot.kind, (xx as f32 - 26.0) / 60.0, (26.0 - yy as f32) / 60.0) {
-                        self.put(W / 2 + 72 + xx, H / 2 + 40 + yy, c);
+                        self.put(PICK_AT.0 + 32 + xx, PICK_AT.1 + yy, c);
                     }
                 }
             }

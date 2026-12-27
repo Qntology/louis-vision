@@ -108,6 +108,9 @@ pub const COMMANDS: [&str; 93] = [
     "game_snapshot",
     "game_oracle_snapshot",
     "game_frame",
+    "battle_act",
+    "battle_play",
+    "battle_truth",
 ];
 
 const FORECAST_HORIZON: usize = 16;
@@ -527,7 +530,7 @@ impl Runtime {
     /// `minecraft_like`; omitted means "keep the current profile".
     pub fn api_world_new_profile(&mut self, seed: u64, size: usize, config: Option<SandboxConfig>, base: Option<&str>, profile: Option<&str>) -> Result<Value, String> {
         if let Some(p) = profile.filter(|p| !p.is_empty()) {
-            let parsed = sandbox_game::GameProfile::from_id(p).ok_or_else(|| format!("알 수 없는 프로파일 '{p}' (default 또는 minecraft_like)"))?;
+            let parsed = sandbox_game::GameProfile::from_id(p).ok_or_else(|| format!("알 수 없는 프로파일 '{p}' (default, minecraft_like 또는 battleground)"))?;
             self.cfg.profile = parsed;
         }
         self.api_world_new(seed, size, config, base)
@@ -1847,6 +1850,9 @@ impl Runtime {
             "game_snapshot" => self.api_game_snapshot(),
             "game_oracle_snapshot" => self.api_game_oracle_snapshot(),
             "game_frame" => self.api_game_frame(),
+            "battle_act" => self.api_battle_act(args),
+            "battle_play" => self.api_battle_play(args),
+            "battle_truth" => self.api_battle_truth(),
             "sim_step" => {
                 let ticks = num(args, "ticks").unwrap_or(1.0).max(1.0) as u32;
                 let focus = num(args, "focus").unwrap_or(1.0).max(1.0) as u32;
