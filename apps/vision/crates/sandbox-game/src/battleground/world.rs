@@ -1,5 +1,7 @@
 //! The island, the fighters on it and the rules, 30 steps a second.
 
+use std::sync::Arc;
+
 use sandbox_world::rng::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +30,7 @@ const THROW_AFTER: u32 = 18;
 const FUSE: u32 = 135;
 const BLAST_M: f32 = 9.0;
 /// The player's view rises with every shot and has to be brought down again.
+const TRAIL: usize = 16;
 const KICK: f32 = 0.0045;
 const RELOAD_STEPS: u32 = 66;
 const HEAL_STEPS: u32 = 120;
@@ -144,6 +147,8 @@ pub struct Fighter {
     seen_for: u32,
     pub(super) turn_side: f32,
     pub(super) mind: Mind,
+    /// Where it was in the last steps: an eye is never quite where the other is now.
+    trail: [(f32, f32); TRAIL],
 }
 
 impl Fighter {
@@ -156,11 +161,25 @@ impl Fighter {
         [self.x, self.y + TALL[self.stance] * 0.66, self.z]
     }
 
+    /// Set down somewhere else, it was there before.
+    pub(super) fn stays_put(&mut self) {
+        self.trail = [(self.x, self.z); TRAIL];
+    }
+
+    /// Where one who sees everything `late` steps late takes it to be, carrying on by `lead` of the way it was going. Who
+    /// changes sides is not there.
+    pub(super) fn taken_to_be(&self, step: u64, late: u64, lead: f32) -> (f32, f32) {
+        let at = |ago: u64| self.trail[(step.saturating_sub(ago) % TRAIL as u64) as usize];
+        let (then, before) = (at(late), at(late + 3));
+        let on = late as f32 * lead / 3.0;
+        (then.0 + (then.0 - before.0) * on, then.1 + (then.1 - before.1) * on)
+    }
+
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
             medkits: 0, grenades: 0, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
-            stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(),
+            stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -231,12 +250,14 @@ struct Tally {
     survived: u64,
 }
 
+#[derive(Clone)]
 pub struct Battle {
     pub seed: u64,
     pub config: BattleConfig,
     pub step: u64,
-    pub land: Land,
-    pub blocks: Vec<Block>,
+    /// Land, blocks and grid never change: copies of a game share them.
+    pub land: Arc<Land>,
+    pub blocks: Arc<Vec<Block>>,
     pub loot: Vec<Loot>,
     /// Number 0 is the player.
     pub fighters: Vec<Fighter>,
@@ -257,8 +278,8 @@ pub struct Battle {
     /// Sounds of the last moments, for the bots: each hears by its own distance.
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
-    pub(super) from_above: std::sync::OnceLock<Vec<[f32; 3]>>,
-    grid: Vec<Vec<u32>>,
+    pub(super) from_above: Arc<std::sync::OnceLock<Vec<[f32; 3]>>>,
+    grid: Arc<Vec<Vec<u32>>>,
     cells: usize,
     phase: u32,
     pub(super) phase_left: u32,
@@ -318,8 +339,8 @@ impl Battle {
         }
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
         let mut battle = Battle {
-            seed, config, step: 0, land, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(),
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -336,6 +357,11 @@ impl Battle {
         }
         battle.next_zone = battle.smaller_zone();
         battle
+    }
+
+    /// Teaching only: from here on chance falls otherwise, so that a copy does not foretell what the game itself will do.
+    pub fn other_dice(&mut self, seed: u64) {
+        self.rng = Rng::new(seed ^ 0x6469_6365);
     }
 
     pub fn player(&self) -> &Fighter {
@@ -591,6 +617,8 @@ impl Battle {
         if self.fighters[0].alive {
             self.play(input);
         }
+        let slot = (self.step % TRAIL as u64) as usize;
+        self.fighters.iter_mut().for_each(|f| f.trail[slot] = (f.x, f.z));
         self.held = input.keys.clone();
         for i in 1..self.fighters.len() {
             if self.fighters[i].alive {
@@ -1192,9 +1220,9 @@ mod tests {
     /// Two alone on a bare field, the other one straight ahead.
     fn field(far: f32) -> Battle {
         let mut b = small(1, 1);
-        b.land = Land::flat(160.0);
-        b.blocks.clear();
-        b.grid.iter_mut().for_each(Vec::clear);
+        b.land = Arc::new(Land::flat(160.0));
+        Arc::make_mut(&mut b.blocks).clear();
+        Arc::make_mut(&mut b.grid).iter_mut().for_each(Vec::clear);
         (b.fighters[0].x, b.fighters[0].z, b.fighters[0].yaw) = (80.0, 60.0, 0.0);
         (b.fighters[1].x, b.fighters[1].z) = (80.0, 60.0 + far);
         (b.fighters[0].y, b.fighters[1].y) = (1.0, 1.0);
@@ -1217,6 +1245,39 @@ mod tests {
     }
 
     #[test]
+    fn who_goes_straight_on_is_led_and_who_changes_sides_is_not_there() {
+        let mut b = field(20.0);
+        for step in 1..=40u64 {
+            b.step = step;
+            // To the right, and back from step 36 on.
+            b.fighters[1].x += if step < 36 { 0.14 } else { -0.14 };
+            let at = (b.fighters[1].x, b.fighters[1].z);
+            b.fighters[1].trail[(step % TRAIL as u64) as usize] = at;
+            let off = (b.fighters[1].taken_to_be(step, 4, 1.0).0 - at.0).abs();
+            if step == 35 {
+                assert!(off < 0.01, "straight on: {off}");
+            }
+            if step == 39 {
+                assert!(off > 1.0, "after the turn: {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_plays_on_as_the_game_does_until_other_dice_are_thrown() {
+        let mut one = small(5, 12);
+        one.act(&[StepInput::wait(200)]).unwrap();
+        let (mut same, mut other) = (one.clone(), one.clone());
+        other.other_dice(9);
+        for g in [&mut one, &mut same, &mut other] {
+            g.act(&[StepInput::wait(200)]).unwrap();
+        }
+        let places = |g: &Battle| g.fighters.iter().map(|f| (f.x, f.z)).collect::<Vec<_>>();
+        assert_eq!(places(&one), places(&same));
+        assert_ne!(places(&one), places(&other));
+    }
+
+    #[test]
     fn two_thousand_counts_turn_a_quarter() {
         let mut b = field(50.0);
         b.fighters[1].health = 100.0;
@@ -1233,10 +1294,10 @@ mod tests {
         assert_eq!((b.truth().shots, b.truth().hits), (1, 1));
         let mut b = field(20.0);
         armed(&mut b.fighters[0]);
-        b.blocks.push(Block { lo: [78.0, 70.0], hi: [82.0, 70.5], y: [0.0, 4.0], solid: Solid::Wall });
+        Arc::make_mut(&mut b.blocks).push(Block { lo: [78.0, 70.0], hi: [82.0, 70.5], y: [0.0, 4.0], solid: Solid::Wall });
         for x in [79.0, 81.0] {
             let cell = b.cell_of(x, 70.2).unwrap();
-            b.grid[cell].push(0);
+            Arc::make_mut(&mut b.grid)[cell].push(0);
         }
         b.act(&[fire]).unwrap();
         assert_eq!((b.truth().shots, b.truth().hits), (1, 0));

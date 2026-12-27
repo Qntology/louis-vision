@@ -74,6 +74,7 @@ impl Battle {
         let y = self.land.height(at.0, at.1);
         let f = &mut self.fighters[i];
         (f.x, f.y, f.z, f.yaw, f.pitch, f.swims, f.alive, f.health) = (at.0, y, at.1, yaw, 0.0, false, true, 100.0);
+        f.stays_put();
     }
 
     fn arm(&mut self, i: usize, spare: u32) {
@@ -82,21 +83,53 @@ impl Battle {
     }
 }
 
+/// One against one, both armed, before the first step: a third of the time the player sees him first, a third he sees it first, else neither.
+pub fn duel(seed: u64, level: Level) -> Result<Battle, String> {
+    let mut game = empty_island(seed, level, 1);
+    let at = place_player(&mut game)?;
+    set_duel(&mut game, seed, at)?;
+    Ok(game)
+}
+
+fn set_duel(game: &mut Battle, seed: u64, at: (f32, f32)) -> Result<(), String> {
+    game.loot.clear();
+    game.arm(0, 60);
+    let foe = game.spot(at, (25.0, 60.0)).ok_or("no place for the other")?;
+    let to = (foe.0 - at.0).atan2(foe.1 - at.1);
+    let (mine, his) = [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize];
+    game.fighters[0].yaw = to + mine;
+    game.put(1, foe, to + 3.14 + his);
+    game.arm(1, 60);
+    game.fighters[1].goal = at;
+    Ok(())
+}
+
+fn empty_island(seed: u64, level: Level, bots: u32) -> Battle {
+    let mut game = Battle::new(seed ^ 0x6472_696c_6c00, BattleConfig { bots, bots_play: level, ..BattleConfig::default() });
+    game.goes_on = true;
+    let whole = Zone { x: game.config.size_m / 2.0, z: game.config.size_m / 2.0, r: game.config.size_m * 0.47 };
+    // Only the zone drill has a zone that matters.
+    (game.zone, game.next_zone, game.phase_left) = (whole, whole, 30 * 600);
+    game
+}
+
+fn place_player(game: &mut Battle) -> Result<(f32, f32), String> {
+    let at = game.spot((game.config.size_m / 2.0, game.config.size_m / 2.0), (20.0, 260.0)).ok_or("no place on the island")?;
+    let yaw = game.rng.range_f32(-3.14, 3.14);
+    game.put(0, at, yaw);
+    Ok(at)
+}
+
 pub fn run(drill: Drill, seed: u64, level: Level, player: &mut Survivor, senses: &mut dyn Senses, told: Told, trace: bool) -> Result<DrillEnd, String> {
     let bots = match drill {
         Drill::Source | Drill::House => 1,
         Drill::Duel => 1,
         Drill::Zone => [1, 6, 6][rank(level)],
     };
-    let mut game = Battle::new(seed ^ 0x6472_696c_6c00, BattleConfig { bots, bots_play: level, ..BattleConfig::default() });
-    game.goes_on = true;
+    let mut game = empty_island(seed, level, bots);
     let middle = (game.config.size_m / 2.0, game.config.size_m / 2.0);
-    let whole = Zone { x: middle.0, z: middle.1, r: game.config.size_m * 0.47 };
-    // Only the zone drill has a zone that matters.
-    (game.zone, game.next_zone, game.phase_left) = (whole, whole, 30 * 600);
-    let at = game.spot(middle, (20.0, 260.0)).ok_or("no place on the island")?;
-    let yaw = game.rng.range_f32(-3.14, 3.14);
-    game.put(0, at, yaw);
+    let at = place_player(&mut game)?;
+    let yaw = game.player().yaw;
     let end = |passed: bool, game: &Battle, how: String| Ok(DrillEnd { drill, level, seed, passed, seconds: game.step as f32 / 30.0, how });
     match drill {
         Drill::Source => {
@@ -134,22 +167,13 @@ pub fn run(drill: Drill, seed: u64, level: Level, player: &mut Survivor, senses:
             end(false, &game, format!("at best {:.0} degrees off", best.to_degrees()))
         }
         Drill::Duel => {
-            game.loot.clear();
-            game.arm(0, 60);
-            let foe = game.spot(at, (25.0, 60.0)).ok_or("no place for the other")?;
-            let to = (foe.0 - at.0).atan2(foe.1 - at.1);
-            // A third of the time it sees him first, a third he sees it first, else neither.
-            let (mine, his) = [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize];
-            game.fighters[0].yaw = to + mine;
-            game.put(1, foe, to + 3.14 + his);
-            game.arm(1, 60);
-            game.fighters[1].goal = at;
+            set_duel(&mut game, seed, at)?;
             while game.step < 30 * 90 && game.fighters[1].alive && game.player().alive {
                 let until = game.step + 30;
                 play_on(&mut game, player, senses, until, told, trace)?;
             }
             let (me, he) = (game.player().health, game.fighters[1].health);
-            end(!game.fighters[1].alive && game.player().alive, &game, format!("{me:.0} health against {he:.0}"))
+            end(!game.fighters[1].alive && game.player().alive, &game, format!("{me:.0} health against {he:.0}, {} of {} shots hit", game.truth().hits, game.truth().shots))
         }
         Drill::House => {
             game.fighters[1].alive = false;

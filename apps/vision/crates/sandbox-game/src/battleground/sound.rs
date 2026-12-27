@@ -79,7 +79,7 @@ struct Voice {
 
 #[derive(Clone)]
 pub struct Mixer {
-    voices: Vec<Voice>,
+    voices: std::sync::Arc<Vec<Voice>>,
     made: Vec<Made>,
     pub heard: Vec<Heard>,
     rng: Rng,
@@ -89,7 +89,7 @@ pub struct Mixer {
 
 impl Default for Mixer {
     fn default() -> Self {
-        Mixer { voices: Vec::new(), made: Vec::new(), heard: Vec::new(), rng: Rng::new(0), wind: [0.0; 2], gust: 0.0 }
+        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), rng: Rng::new(0), wind: [0.0; 2], gust: 0.0 }
     }
 }
 
@@ -101,7 +101,7 @@ impl Mixer {
     pub fn new(seed: u64, family: u32) -> Self {
         let mut rng = Rng::new(0x766f_6963_6573 ^ u64::from(family) << 32);
         let voices = SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |_| *k)).map(|k| voice(k, family, &mut rng)).collect();
-        Mixer { voices, rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
+        Mixer { voices: std::sync::Arc::new(voices), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
 
     pub fn make(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64) {

@@ -7,6 +7,7 @@ use std::f32::consts::{PI, TAU};
 use serde::Serialize;
 
 use super::player::{read_map, read_signs, turn, Chart, Signs, GRID};
+use super::advice::{Advice, Order, FACTS};
 use super::hearing::{held, NoiseKind, Rounds, SoundMap};
 use super::senses::{kind_of, matched, same_sight, same_way, told_noises, told_sights, told_ways, way_at, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
 use super::sound::AUDIO_RATE;
@@ -112,6 +113,16 @@ pub struct Survivor {
     /// Metres the last act was meant to bring it on, for the count.
     meant: f32,
     pub looks: Looks,
+    /// The direction the last one it saw or heard was in, and when that was.
+    threat: Option<(f32, u64)>,
+    seen_at: Option<u64>,
+    /// What it knew at its last choice in a fight, and what it chose. Only what it sensed itself.
+    pub knew: Option<[f32; FACTS]>,
+    pub chose: Order,
+    /// Says what to do in a fight; without it, or when it is not sure, the rules do.
+    pub advice: Option<std::sync::Arc<Advice>>,
+    /// Teaching only: the next choice is made for it.
+    pub told_to: Option<Order>,
 }
 
 fn press(key: &str, wait: u32) -> Vec<StepInput> {
@@ -123,6 +134,10 @@ fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 impl Survivor {
+    pub fn advised(advice: Option<std::sync::Arc<Advice>>) -> Self {
+        Survivor { advice, ..Survivor::default() }
+    }
+
     /// Turns and looks up or down at once.
     fn aim(&mut self, right: f32, up: f32) -> Vec<StepInput> {
         let mut steps = turn(right, &[]);
@@ -287,6 +302,78 @@ impl Survivor {
         act
     }
 
+    /// In a fight: what it senses and remembers, in numbers, and the direction of the other. Nothing here comes from the island itself.
+    fn facts(&mut self, signs: &Signs, look: &Look, foe: Option<Sight>, yaw: f32) -> Option<([f32; FACTS], f32)> {
+        let heard = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].map(|k| self.sounds.belief(k, self.now).filter(|b| b.metres < 90.0 && b.age < 5.0));
+        if let Some(foe) = foe {
+            (self.threat, self.seen_at) = (Some((yaw + foe.right, self.now)), Some(self.now));
+        } else if let Some(b) = heard.iter().flatten().filter(|b| b.sure > 0.5 && b.age < 0.6).min_by(|a, b| a.age.total_cmp(&b.age)) {
+            self.threat = Some((b.at, self.now));
+        }
+        let (threat, since) = self.threat.filter(|(_, at)| self.now < at + 240)?;
+        let ago = |at: u64| ((self.now - at) as f32 / STEPS_PER_S as f32 / 8.0).min(1.0);
+        let off = turn_between(yaw, threat);
+        let mut v = vec![
+            signs.health / 100.0, signs.mag.unwrap_or(0) as f32 / 30.0, f32::from(signs.spare > 0), f32::from(signs.hurt), f32::from(foe.is_some()), foe.map_or(0.0, |f| f.right),
+            foe.map_or(0.0, |f| f.up * 4.0), off.sin(), off.cos(), ago(since), self.seen_at.map_or(1.0, ago), f32::from(self.lies), self.pitch, (self.rounds.fired as f32 / 30.0).min(1.5),
+            f32::from(self.rounds.is_empty(self.now)), f32::from(signs.medkits > 0),
+        ];
+        for b in heard {
+            v.extend(b.map_or([0.0; 6], |b| [1.0, b.age / 5.0, b.sure, b.metres / 60.0, turn_between(yaw, b.at).sin(), turn_between(yaw, b.at).cos()]));
+        }
+        for part in 0..4 {
+            let some = look.ways.iter().skip(part * WAYS / 4).take(WAYS / 4);
+            v.push(if look.ways.is_empty() { 0.5 } else { some.sum::<f32>() / (WAYS / 4) as f32 / 10.0 });
+        }
+        v.push(self.chose as usize as f32 / Order::ALL.len() as f32);
+        Some((v.try_into().expect("as many facts as are written down"), threat))
+    }
+
+    /// `off`: how far to the right the other is. None: the rules go on, also where an order makes no sense.
+    fn obey(&mut self, order: Order, signs: &Signs, foe: Option<Sight>, off: f32) -> Option<Vec<StepInput>> {
+        let mut act = Vec::new();
+        let side = match order {
+            Order::Usual => return None,
+            Order::Left | Order::StepLeft => -PI / 2.0,
+            Order::Right | Order::StepRight => PI / 2.0,
+            Order::Back => PI,
+            Order::On => 0.0,
+            Order::Watch => {
+                act = self.aim(off, -self.pitch);
+                act.push(StepInput::wait(4));
+                return Some(act);
+            }
+            Order::Down if self.lies => return None,
+            Order::Down => {
+                self.lies = true;
+                return Some(press("z", 1));
+            }
+        };
+        if matches!(order, Order::StepLeft | Order::StepRight) {
+            self.stand(&mut act);
+            let key = if side < 0.0 { "a" } else { "d" };
+            if let Some(foe) = foe.filter(|_| signs.mag.is_some_and(|m| m > 0)) {
+                act.extend(self.aim(foe.right, foe.up));
+                act.push(StepInput { keys: vec![key.into()], buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
+                act.push(StepInput::wait(1));
+            } else {
+                act.extend(self.aim(off, -self.pitch));
+                act.push(StepInput { repeat: Repeat(8), ..StepInput::hold(&[key], 1) });
+            }
+            return Some(act);
+        }
+        // Loads on the way, and looks to where he was at the end.
+        if signs.mag.is_some_and(|m| m < 20) && signs.spare > 0 {
+            act.push(StepInput::hold(&["r"], 1));
+        }
+        let level = self.aim(0.0, -self.pitch);
+        act.extend(level);
+        self.run(&mut act, off + side, 0.0, 4.5);
+        self.last_way = None;
+        act.extend(turn(-side, &[]));
+        Some(act)
+    }
+
     pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {
         // The open map hides the ways: whether it has eyes for them is known from the looks before.
         self.sees_ways |= !look.ways.is_empty();
@@ -307,11 +394,23 @@ impl Survivor {
             self.run(&mut act, turn_between(yaw, away), away, 8.5);
             return act;
         }
+        self.knew = None;
+        if armed && !self.hurry {
+            if let Some((facts, threat)) = self.facts(signs, look, foe, yaw) {
+                let order = self.told_to.take().or_else(|| self.advice.as_ref().map(|a| a.choose(&facts))).unwrap_or(Order::Usual);
+                (self.knew, self.chose) = (Some(facts), order);
+                if let Some(act) = self.obey(order, signs, foe, turn_between(yaw, threat)) {
+                    self.want = None;
+                    return act;
+                }
+            }
+        }
         if let (Some(mag), Some(foe)) = (signs.mag, foe) {
             if mag > 0 {
                 self.listens = 0;
                 let mut act = self.aim(foe.right, foe.up);
                 // The rifle climbs: it is drawn down as it fires. The last step lets the sight go, so that the next look is not magnified.
+                // Standing: shooting while it steps aside, or stepping aside between bursts, lost more duels than it won (288 told duels, 2026-12-28).
                 act.push(StepInput { buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
                 act.push(StepInput::wait(1));
                 return act;

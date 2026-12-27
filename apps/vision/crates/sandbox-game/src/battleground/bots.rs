@@ -98,6 +98,8 @@ struct Skill {
     turn: f32,
     /// Error of the aim at first sight and after it has settled, and the part that is left after a step.
     aim: (f32, f32, f32),
+    /// Steps by which its aim comes after one who moves, and how well it leads him.
+    late: (u64, f32),
     burst: (u32, u32),
     pause: (u32, u32),
     /// Steps an enemy out of sight is remembered.
@@ -110,9 +112,9 @@ struct Skill {
     clever: bool,
 }
 
-const LOW: Skill = Skill { react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
-const MIDDLE: Skill = Skill { react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
-const HIGH: Skill = Skill { react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
+const LOW: Skill = Skill { react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), late: (8, 0.3), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
+const MIDDLE: Skill = Skill { react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), late: (6, 0.7), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
+const HIGH: Skill = Skill { react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), late: (4, 0.9), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
 
 impl Level {
     pub fn habits(self) -> Habits {
@@ -281,7 +283,8 @@ impl Battle {
         if mag == 0 {
             self.reload(i);
         }
-        let [tx, ty, tz] = self.fighters[known.who].chest();
+        let ty = self.fighters[known.who].chest()[1];
+        let (tx, tz) = self.fighters[known.who].taken_to_be(self.step, skill.late.0, skill.late.1);
         let (x, z, eye) = (self.fighters[i].x, self.fighters[i].z, self.fighters[i].eye()[1]);
         // The error of the aim wanders and settles while it stays on the same one.
         mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;

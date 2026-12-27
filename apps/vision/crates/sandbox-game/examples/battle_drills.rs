@@ -18,10 +18,12 @@ fn main() {
         Box::new(Numb)
     };
     let told = Told::of(player.split_once("told-").map(|(_, w)| w.split('+').collect()).unwrap_or(Vec::new())).expect("people, things, ways, sounds");
+    // The advice on trial, if there is any.
+    let advice = std::env::var("BATTLE_ADVICE").ok().map(|p| std::sync::Arc::new(serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()));
     for drill in drills {
         for level in [Level::Low, Level::Middle, Level::High] {
             for seed in first..first + times {
-                match run(drill, seed, level, &mut Survivor::default(), senses.as_mut(), told, false) {
+                match run(drill, seed, level, &mut Survivor::advised(advice.clone()), senses.as_mut(), told, false) {
                     Ok(end) => println!("{}", serde_json::to_string(&end).unwrap()),
                     Err(e) => eprintln!("{drill:?} {level:?} {seed}: {e}"),
                 }
