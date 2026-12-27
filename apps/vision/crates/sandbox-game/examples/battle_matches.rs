@@ -1,4 +1,5 @@
-//! Whole matches of the `battleground` by a player: `battle_matches PLAYER FIRST_SEED MATCHES`, one line of JSON each.
+//! Whole matches of the `battleground` by a player: `battle_matches PLAYER FIRST_SEED MATCHES [LEVEL]`, one line of JSON each.
+//! LEVEL is how the bots play: old, low, middle, high, mixed.
 //! With GEMMA2_DIR set and PLAYER `learned` it plays with its own eyes and ears.
 //! PLAYER is `waits` (does nothing), `walker` (reads the map only), `numb` (the survivor without eyes and ears), or,
 //! for diagnosis and never as a score, `told-` and what it is told: `people`, `things`, `ways`, `sounds` joined by `+`; `learned+told-…` has its own senses for the rest.
@@ -7,7 +8,7 @@ use sandbox_game::battleground::player::Walker;
 use sandbox_game::battleground::battle_eyes::Learned;
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
-use sandbox_game::battleground::{Battle, BattleConfig, StepInput};
+use sandbox_game::battleground::{Battle, BattleConfig, Level, StepInput};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -18,8 +19,9 @@ fn main() {
     } else {
         Box::new(Numb)
     };
+    let level = args.get(4).map_or(Level::Old, |id| Level::from_id(id).expect("old, low, middle, high, mixed"));
     for seed in first..first + matches {
-        let mut game = Battle::new(seed, BattleConfig::default());
+        let mut game = Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() });
         let mut looks = None;
         match player {
             "waits" => while !game.over() { game.act(&[StepInput::wait(60)]).expect("a lawful act"); },
@@ -40,7 +42,7 @@ fn main() {
             }
         }
         let mut end = serde_json::to_value(game.truth()).unwrap();
-        (end["player"], end["seed"], end["looks"]) = (player.into(), seed.into(), serde_json::to_value(looks).unwrap());
+        (end["player"], end["seed"], end["looks"], end["level"]) = (player.into(), seed.into(), serde_json::to_value(looks).unwrap(), serde_json::to_value(level).unwrap());
         println!("{end}");
     }
 }

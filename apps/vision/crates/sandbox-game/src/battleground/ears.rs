@@ -1,11 +1,12 @@
 //! The ears of the battle player: a small net on the loudness of 48 bands in both ears and on how much later a sound
-//! comes to one ear, taught on the sounds of our own island. It tells foreign shots and steps, and their side.
+//! comes to one ear, taught on the sounds of our own island. It tells foreign shots, steps, loading and pins of grenades,
+//! how likely every direction is, and how far away they are.
 
 use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::{BatchNorm, BatchNormConfig, Conv1d, Conv2d, Conv2dConfig, Module, ModuleT, VarBuilder};
 
-use super::senses::Noise;
+use super::hearing::{Noise, NoiseKind, WAYS_ROUND};
 use super::sound::AUDIO_RATE;
 
 const FFT: usize = 1024;
@@ -13,6 +14,9 @@ const HOP: usize = 640;
 const BANDS: usize = 48;
 /// Samples by which one ear may lag, to either side.
 const LAG: usize = 24;
+const KINDS: usize = NoiseKind::ALL.len();
+/// Whether it is there, the logarithm of its distance, and every direction.
+const SAID: usize = 2 + WAYS_ROUND;
 const OWN: &[u8] = include_bytes!("../../assets/battle_ears.safetensors");
 
 /// In place, for a power of two; `back` without the division by the length.
@@ -102,11 +106,9 @@ pub struct Ears {
     out: Conv1d,
     mean: Tensor,
     spread: Tensor,
-    /// Above these it was heard: shots, steps.
-    limits: [f32; 2],
+    /// Above these it was heard.
+    limits: [f32; KINDS],
     bands: Vec<Vec<f32>>,
-    /// The end of what was heard before, so that every piece is a second long.
-    before: Vec<i16>,
 }
 
 impl Ears {
@@ -127,18 +129,17 @@ impl Ears {
         Ok(Ears {
             layers,
             place,
-            heed: candle_nn::conv1d(wide, 2, 1, Default::default(), vb.pp("att"))?,
-            out: candle_nn::conv1d(wide, 6, 1, Default::default(), vb.pp("out"))?,
+            heed: candle_nn::conv1d(wide, KINDS, 1, Default::default(), vb.pp("att"))?,
+            out: candle_nn::conv1d(wide, KINDS * SAID, 1, Default::default(), vb.pp("out"))?,
             mean: vb.get_unchecked("mu")?,
             spread: vb.get_unchecked("sd")?,
-            limits: [limits[0], limits[1]],
+            limits: std::array::from_fn(|k| limits[k]),
             bands: bands(),
-            before: Vec::new(),
         })
     }
 
-    /// For each kind: how sure, and to which side. `audio` is a second long.
-    fn answer(&self, audio: &[i16]) -> Result<[(f32, f32); 2]> {
+    /// For each kind what the net says. `audio` is a second long.
+    fn answer(&self, audio: &[i16]) -> Result<Vec<Vec<f32>>> {
         let ear = |e: usize| audio.iter().skip(e).step_by(2).map(|v| f32::from(*v) / 32_768.0).collect::<Vec<_>>();
         let (x, frames) = features(&ear(0), &ear(1), &self.bands);
         let mut h = Tensor::from_vec(x, (1, 3, BANDS, frames), &Device::Cpu)?.broadcast_sub(&self.mean)?.broadcast_div(&self.spread)?;
@@ -153,38 +154,29 @@ impl Ears {
         }
         let h = h.broadcast_add(&self.place)?.flatten(1, 2)?;
         let times = h.dim(2)?;
-        let out = self.out.forward(&h)?.reshape((2, 3, times))?;
-        let heed = candle_nn::ops::softmax(&self.heed.forward(&h)?, 2)?.reshape((2, 1, times))?;
-        let said = out.broadcast_mul(&heed)?.sum(2)?.to_vec2::<f32>()?;
-        Ok([0, 1].map(|k| (said[k][0], said[k][1].atan2(said[k][2]))))
+        let out = self.out.forward(&h)?.reshape((KINDS, SAID, times))?;
+        let heed = candle_nn::ops::softmax(&self.heed.forward(&h)?, 2)?.reshape((KINDS, 1, times))?;
+        Ok(out.broadcast_mul(&heed)?.sum(2)?.to_vec2::<f32>()?)
     }
 
-    pub fn hear_piece(&mut self, audio: &[i16]) -> Result<Vec<Noise>> {
+    /// Foreign sounds in a piece of at most a second that was heard with a still head. What is missing to a second is silence before it.
+    pub fn hear_piece(&self, audio: &[i16]) -> Result<Vec<Noise>> {
         let second = AUDIO_RATE as usize * 2;
-        let mut all = std::mem::take(&mut self.before);
-        let new = audio.len();
-        all.extend_from_slice(audio);
-        let mut best: [Option<(f32, f32)>; 2] = [None, None];
-        if new > 0 {
-            // Whole seconds back from the end until all that is new was heard once.
-            let mut end = all.len();
-            loop {
-                let mut piece = vec![0i16; second];
-                let from = end.saturating_sub(second);
-                piece[second - (end - from)..].copy_from_slice(&all[from..end]);
-                for (k, (sure, side)) in self.answer(&piece)?.into_iter().enumerate() {
-                    if sure > self.limits[k] && best[k].is_none_or(|b| sure > b.0) {
-                        best[k] = Some((sure, side));
-                    }
-                }
-                if from <= all.len() - new {
-                    break;
-                }
-                end = from;
-            }
-        }
-        self.before = all.split_off(all.len().saturating_sub(second));
-        Ok([true, false].into_iter().zip(best).filter_map(|(shot, b)| b.map(|(_, right)| Noise { shot, right })).collect())
+        let audio = &audio[audio.len().saturating_sub(second)..];
+        let mut piece = vec![0i16; second];
+        piece[second - audio.len()..].copy_from_slice(audio);
+        let said = self.answer(&piece)?;
+        Ok(NoiseKind::ALL
+            .into_iter()
+            .zip(said)
+            .zip(self.limits)
+            .filter(|((_, said), limit)| said[0] > *limit)
+            .map(|((kind, said), _)| {
+                let top = said[2..].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let all = said[2..].iter().map(|c| (c - top).exp()).sum::<f32>().ln() + top;
+                Noise { kind, sure: 1.0 / (1.0 + (-said[0]).exp()), chances: std::array::from_fn(|i| said[2 + i] - all), metres: (said[1] * 3.0).exp().clamp(1.0, 600.0) }
+            })
+            .collect())
     }
 }
 
@@ -230,29 +222,44 @@ mod tests {
     #[test]
     fn shots_are_heard_on_their_side_and_the_wind_is_nothing() {
         use super::super::SoundKind;
-        let mut right = 0;
-        for seed in 0..20u64 {
-            let side = if seed % 2 == 0 { 1.0 } else { -1.0 };
+        let ears = Ears::own().unwrap();
+        let side = |n: &Noise| (0..WAYS_ROUND).map(|i| n.chances[i].exp() * super::super::hearing::middle_of(i).sin()).sum::<f32>();
+        let (mut right, mut as_far) = (0, 0);
+        for seed in 0..40u64 {
+            let to = if seed % 2 == 0 { 1.0 } else { -1.0 };
             let far = 15.0 + 10.0 * (seed % 7) as f32;
-            let heard = Ears::own().unwrap().hear_piece(&second_of(SoundKind::Shot, [side * far, 1.6, 5.0], seed)).unwrap();
-            right += usize::from(heard.iter().any(|n| n.shot && n.right * side > 0.4));
+            let heard = ears.hear_piece(&second_of(SoundKind::Shot, [to * far, 1.6, 5.0], seed)).unwrap();
+            let shot = heard.iter().find(|n| n.kind == NoiseKind::Shot);
+            right += usize::from(shot.is_some_and(|n| side(n) * to > 0.3));
+            as_far += usize::from(shot.is_some_and(|n| (n.metres / far).ln().abs() < 0.8));
         }
-        assert!(right >= 17, "{right} of 20 shots");
-        let quiet = (0..10).filter(|seed| Ears::own().unwrap().hear_piece(&second_of(SoundKind::Walk, [0.0, 0.0, 400.0], *seed)).unwrap().is_empty()).count();
+        assert!(right >= 32 && as_far >= 24, "side {right}, distance {as_far} of 40 shots");
+        let quiet = (0..10).filter(|seed| ears.hear_piece(&second_of(SoundKind::Walk, [0.0, 0.0, 400.0], *seed)).unwrap().is_empty()).count();
         assert!(quiet >= 9, "{quiet} of 10 quiet seconds");
     }
 
     #[test]
-    fn a_long_act_is_heard_whole_and_a_short_one_with_what_was_before() {
+    fn a_short_piece_is_heard_with_silence_before_it() {
         use super::super::SoundKind;
-        let mut long = second_of(SoundKind::Shot, [30.0, 1.6, 0.0], 3);
-        long.extend(second_of(SoundKind::Walk, [0.0, 0.0, 400.0], 4));
-        assert!(Ears::own().unwrap().hear_piece(&long).unwrap().iter().any(|n| n.shot), "a shot in the first of two seconds");
-        let mut ears = Ears::own().unwrap();
-        ears.hear_piece(&long[..20_000]).unwrap();
-        assert_eq!(ears.before.len(), 20_000);
-        ears.hear_piece(&long[20_000..]).unwrap();
-        assert_eq!(ears.before.len(), AUDIO_RATE as usize * 2);
+        let ears = Ears::own().unwrap();
+        let heard = (0..20).filter(|seed| ears.hear_piece(&second_of(SoundKind::Shot, [30.0, 1.6, 0.0], *seed)[..40_000]).unwrap().iter().any(|n| n.kind == NoiseKind::Shot)).count();
+        assert!(heard >= 15, "{heard} of 20");
         assert!(ears.hear_piece(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn loading_and_the_pin_of_a_grenade_are_told_apart() {
+        use super::super::SoundKind;
+        let ears = Ears::own().unwrap();
+        let (mut loads, mut pins) = (0, 0);
+        for seed in 0..12u64 {
+            let hears = |kind, wanted: NoiseKind, not: NoiseKind| {
+                let heard = ears.hear_piece(&second_of(kind, [6.0, 1.2, 4.0], seed)).unwrap();
+                usize::from(heard.iter().any(|n| n.kind == wanted) && !heard.iter().any(|n| n.kind == not))
+            };
+            loads += hears(SoundKind::Reload, NoiseKind::Reload, NoiseKind::Pin);
+            pins += hears(SoundKind::Pin, NoiseKind::Pin, NoiseKind::Reload);
+        }
+        assert!(loads >= 9 && pins >= 9, "{loads} and {pins} of 12");
     }
 }

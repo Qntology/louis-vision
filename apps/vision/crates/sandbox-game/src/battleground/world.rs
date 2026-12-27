@@ -3,6 +3,7 @@
 use sandbox_world::rng::Rng;
 use serde::{Deserialize, Serialize};
 
+use super::bots::{Level, Mind};
 use super::land::{Cover, Land, WATER};
 use super::sound::{Mixer, SoundKind};
 use super::view::View;
@@ -22,6 +23,12 @@ const SWIM: f32 = 1.8;
 const TOO_STEEP: f32 = 1.3;
 const MAG: u32 = 30;
 const SHOT_EVERY: u32 = 3;
+/// Steps from the pin to the throw, and from the pin to the burst.
+const THROW_AFTER: u32 = 18;
+const FUSE: u32 = 135;
+const BLAST_M: f32 = 9.0;
+/// The player's view rises with every shot and has to be brought down again.
+const KICK: f32 = 0.0045;
 const RELOAD_STEPS: u32 = 66;
 const HEAL_STEPS: u32 = 120;
 const BODY_DAMAGE: f32 = 34.0;
@@ -38,11 +45,14 @@ pub struct BattleConfig {
     /// Which family of made voices sounds: 0 to learn from, 1 to ask whether that was learned by heart.
     #[serde(default)]
     pub voices: u32,
+    /// How well the bots play.
+    #[serde(default)]
+    pub bots_play: Level,
 }
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0 }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old }
     }
 }
 
@@ -73,10 +83,11 @@ pub enum LootKind {
     Vest,
     Helmet,
     Medkit,
+    Grenade,
 }
 
 impl LootKind {
-    pub const ALL: [LootKind; 5] = [LootKind::Rifle, LootKind::Ammo, LootKind::Vest, LootKind::Helmet, LootKind::Medkit];
+    pub const ALL: [LootKind; 6] = [LootKind::Rifle, LootKind::Ammo, LootKind::Vest, LootKind::Helmet, LootKind::Medkit, LootKind::Grenade];
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +123,9 @@ pub struct Fighter {
     pub vest: bool,
     pub helmet: bool,
     pub medkits: u32,
+    pub grenades: u32,
+    /// Steps until the grenade in the hand leaves it; it lives already.
+    throw_left: u32,
     pub kills: u32,
     pub place: u32,
     pub died_of: Option<DeathCause>,
@@ -120,13 +134,16 @@ pub struct Fighter {
     pub flash_left: u32,
     cooldown: u32,
     recoil: f32,
+    /// 0 to 1: how far a grenade is meant to go.
+    pub throw_hard: f32,
     stride: f32,
     pub moving: bool,
     pub swims: bool,
     goal: (f32, f32),
     target: Option<usize>,
     seen_for: u32,
-    turn_side: f32,
+    pub(super) turn_side: f32,
+    pub(super) mind: Mind,
 }
 
 impl Fighter {
@@ -142,8 +159,8 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
-            medkits: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0,
-            stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0,
+            medkits: 0, grenades: 0, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
+            stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(),
         }
     }
 }
@@ -159,6 +176,24 @@ impl Zone {
     pub fn outside(&self, x: f32, z: f32) -> f32 {
         ((x - self.x).hypot(z - self.z) - self.r).max(0.0)
     }
+}
+
+/// A grenade on its way.
+#[derive(Clone, Copy, Debug)]
+pub struct Flying {
+    pub at: [f32; 3],
+    speed: [f32; 3],
+    left: u32,
+    by: usize,
+}
+
+/// A sound as the bots know it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Noise {
+    pub kind: SoundKind,
+    pub at: [f32; 3],
+    pub step: u64,
+    pub by: usize,
 }
 
 /// What a scorer may read after or beside the match. The player never gets it.
@@ -216,6 +251,11 @@ pub struct Battle {
     pub map_open: bool,
     /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
     pub signs_only: bool,
+    /// How far the head is turned from the body while LeftAlt is held.
+    pub looks_aside: f32,
+    pub flying: Vec<Flying>,
+    /// Sounds of the last moments, for the bots: each hears by its own distance.
+    pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
     pub(super) from_above: std::sync::OnceLock<Vec<[f32; 3]>>,
     grid: Vec<Vec<u32>>,
@@ -224,7 +264,7 @@ pub struct Battle {
     phase_left: u32,
     shrinking: bool,
     from_zone: Zone,
-    rng: Rng,
+    pub(super) rng: Rng,
     held: Vec<String>,
     tally: Tally,
     over: bool,
@@ -259,7 +299,7 @@ pub fn turn_between(from: f32, to: f32) -> f32 {
 impl Battle {
     pub fn new(seed: u64, config: BattleConfig) -> Self {
         let size = config.size_m.clamp(80.0, 2000.0);
-        let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices };
+        let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, bots_play: config.bots_play };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
         let land = Land::new(seed, size, &mut rng);
@@ -276,7 +316,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
         let mut battle = Battle {
             seed, config, step: 0, land, blocks, loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, from_above: Default::default(), grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
+            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid, cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -286,6 +326,7 @@ impl Battle {
                 let yaw = battle.rng.range_f32(-3.1, 3.1);
                 let mut f = Fighter::at(x, z, yaw);
                 f.y = battle.land.height(x, z);
+                f.mind.level = config.bots_play.of_bot(if config.bots_play == Level::Mixed { battle.rng.next_f32() } else { 0.0 });
                 battle.fighters.push(f);
             }
         }
@@ -335,7 +376,7 @@ impl Battle {
         let ear = me.eye();
         // Taken out for the call: the mixer asks the island what stands between a sound and the ear.
         let mut mixer = std::mem::take(&mut self.mixer);
-        mixer.step(self.step, ear, me.yaw, &|from| self.blocked(ear, from), audio);
+        mixer.step(self.step, ear, me.yaw + self.looks_aside, &|from| self.muffled(ear, from), audio);
         self.mixer = mixer;
     }
 
@@ -418,6 +459,32 @@ impl Battle {
         far > 1e-3 && self.first_block(a, d.map(|v| v / far), far) < far - 1e-3
     }
 
+    /// Whether a house or a hill stands between a sound and an ear. A trunk or a crown does not dull it.
+    fn muffled(&self, ear: [f32; 3], from: [f32; 3]) -> bool {
+        let from = [from[0], from[1].max(self.land.surface(from[0], from[2]) + 0.6), from[2]];
+        let d = [from[0] - ear[0], from[1] - ear[1], from[2] - ear[2]];
+        let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if far < 0.5 {
+            return false;
+        }
+        let d = d.map(|v| v / far);
+        if self.land.first_ground(ear, d, far) < far - 0.7 {
+            return true;
+        }
+        let mut found = false;
+        self.along(ear[0], ear[2], d[0], d[2], far, |ids, _| {
+            found |= ids.iter().map(|i| &self.blocks[*i as usize]).any(|b| matches!(b.solid, Solid::Wall | Solid::Roof) && ray_box(ear, d, b).is_some_and(|t| t < far - 0.05));
+            found
+        });
+        found
+    }
+
+    /// A sound for the player's ears and for the bots'.
+    fn sound(&mut self, kind: SoundKind, by: usize, at: [f32; 3]) {
+        self.mixer.make(kind, by, at, self.step);
+        self.noises.push(Noise { kind, at, step: self.step, by });
+    }
+
     fn is_free(&self, x: f32, z: f32) -> bool {
         let s = self.config.size_m;
         if x < BODY_R || z < BODY_R || x > s - BODY_R || z > s - BODY_R {
@@ -433,6 +500,50 @@ impl Battle {
             .iter()
             .filter_map(|(ox, oz)| self.cell_of(x + ox, z + oz))
             .all(|c| !self.grid[c].iter().any(touches))
+    }
+
+    /// Calls `each` with the blocks near a place.
+    pub(super) fn around(&self, x: f32, z: f32, reach: f32, mut each: impl FnMut(&Block)) {
+        let cell = |v: f32| ((v / CELL).floor().max(0.0) as usize).min(self.cells - 1);
+        for cz in cell(z - reach)..=cell(z + reach) {
+            for cx in cell(x - reach)..=cell(x + reach) {
+                self.grid[cz * self.cells + cx].iter().for_each(|i| each(&self.blocks[*i as usize]));
+            }
+        }
+    }
+
+    /// Two bots alone, both armed, `far` metres apart and not facing each other: who is left? Neither in four minutes: nobody.
+    pub fn duel(&mut self, a: Level, b: Level, far: f32) -> Option<usize> {
+        for _ in 0..400 {
+            let (x, z, way) = (self.rng.range_f32(40.0, self.config.size_m - 40.0), self.rng.range_f32(40.0, self.config.size_m - 40.0), self.rng.range_f32(-3.1, 3.1));
+            let to = (x + way.sin() * far, z + way.cos() * far);
+            if self.is_free(x, z) && self.is_free(to.0, to.1) && self.land.height(x, z) > 0.4 && self.land.height(to.0, to.1) > 0.4 {
+                for (i, (px, pz), level) in [(1, (x, z), a), (2, to, b)] {
+                    let yaw = self.rng.range_f32(-3.1, 3.1);
+                    let mut f = Fighter::at(px, pz, yaw);
+                    (f.y, f.armed, f.mag, f.spare, f.medkits, f.grenades, f.mind.level) = (self.land.height(px, pz), true, MAG, 90, 1, 1, level);
+                    self.fighters[i] = f;
+                }
+                break;
+            }
+        }
+        self.loot.clear();
+        self.fighters[0].alive = false;
+        for _ in 0..7200 {
+            self.advance(&StepInput::wait(1));
+            // Without anything to want they look for each other.
+            if self.step % 240 == 0 {
+                let (one, two) = ((self.fighters[1].x, self.fighters[1].z), (self.fighters[2].x, self.fighters[2].z));
+                (self.fighters[1].goal, self.fighters[2].goal) = (two, one);
+            }
+            match (self.fighters[1].alive, self.fighters[2].alive) {
+                (true, false) => return Some(1),
+                (false, true) => return Some(2),
+                (false, false) => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Whether someone could stand there.
@@ -471,6 +582,9 @@ impl Battle {
         for i in 0..self.fighters.len() {
             self.wear(i);
         }
+        self.fly();
+        let now = self.step;
+        self.noises.retain(|n| now - n.step < 45);
         if self.fighters[0].alive {
             self.tally.survived += 1;
             let me = &self.fighters[0];
@@ -522,6 +636,8 @@ impl Battle {
         f.cooldown = f.cooldown.saturating_sub(1);
         f.flash_left = f.flash_left.saturating_sub(1);
         f.recoil *= 0.85;
+        let throws = f.throw_left == 1;
+        f.throw_left = f.throw_left.saturating_sub(1);
         if f.reload_left > 0 {
             f.reload_left -= 1;
             if f.reload_left == 0 {
@@ -541,11 +657,18 @@ impl Battle {
             f.health -= harm;
             if f.health <= 0.0 {
                 self.fall(i, DeathCause::Zone);
+                return;
             }
+        }
+        if throws {
+            self.throw(i);
         }
     }
 
     fn fall(&mut self, i: usize, cause: DeathCause) {
+        if !self.fighters[i].alive {
+            return;
+        }
         let place = self.alive();
         let f = &mut self.fighters[i];
         (f.alive, f.health, f.place, f.died_of) = (false, 0.0, place, Some(cause));
@@ -569,7 +692,12 @@ impl Battle {
         let me = &mut self.fighters[0];
         let zoom = if input.presses("1") { 0.5 } else { 1.0 };
         self.aiming = input.presses("1");
-        me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
+        if input.has("LeftAlt") {
+            self.looks_aside = (self.looks_aside + input.dx as f32 * RAD_PER_COUNT).clamp(-2.4, 2.4);
+        } else {
+            self.looks_aside = 0.0;
+            me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
+        }
         me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
         if crouch {
             me.stance = if me.stance == 1 { 0 } else { 1 };
@@ -607,13 +735,101 @@ impl Battle {
         if pick {
             self.pick_up(0);
         }
+        if self.pressed(input, "5") {
+            self.pull_pin(0);
+        }
         if input.presses("0") {
             let spread = if input.presses("1") { 0.002 } else { 0.012 };
             self.fire(0, spread);
         }
     }
 
-    fn reload(&mut self, i: usize) {
+    /// The pin is heard, the grenade leaves the hand a moment later and bursts four and a half seconds after the pin.
+    pub(super) fn pull_pin(&mut self, i: usize) {
+        let f = &mut self.fighters[i];
+        if f.grenades > 0 && f.throw_left == 0 && !f.swims {
+            (f.grenades, f.throw_left, f.heal_left) = (f.grenades - 1, THROW_AFTER, 0);
+            let at = f.chest();
+            self.sound(SoundKind::Pin, i, at);
+        }
+    }
+
+    fn throw(&mut self, i: usize) {
+        let f = &self.fighters[i];
+        let d = heading(f.yaw, (f.pitch + 0.35).min(1.2));
+        let force = 17.0 * f.throw_hard;
+        self.flying.push(Flying { at: f.eye(), speed: d.map(|v| v * force), left: FUSE - THROW_AFTER, by: i });
+    }
+
+    fn fly(&mut self) {
+        let mut flying = std::mem::take(&mut self.flying);
+        flying.retain_mut(|g| {
+            g.speed[1] -= 9.8 * STEP_S;
+            let speed = (g.speed[0] * g.speed[0] + g.speed[1] * g.speed[1] + g.speed[2] * g.speed[2]).sqrt();
+            let way = speed * STEP_S;
+            if speed > 0.5 {
+                let d = g.speed.map(|v| v / speed);
+                if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
+                    // Off a wall it drops and rolls out.
+                    g.speed = [-g.speed[0] * 0.25, g.speed[1].min(0.0) * 0.3, -g.speed[2] * 0.25];
+                } else {
+                    g.at = [g.at[0] + g.speed[0] * STEP_S, g.at[1] + g.speed[1] * STEP_S, g.at[2] + g.speed[2] * STEP_S];
+                }
+            }
+            let ground = self.land.surface(g.at[0], g.at[2]) + 0.05;
+            if g.at[1] < ground {
+                g.at[1] = ground;
+                g.speed = [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55];
+            }
+            g.left -= 1;
+            if g.left == 0 {
+                self.burst(*g);
+            }
+            g.left > 0
+        });
+        self.flying = flying;
+    }
+
+    fn burst(&mut self, g: Flying) {
+        let at = [g.at[0], g.at[1] + 0.3, g.at[2]];
+        self.sound(SoundKind::Blast, g.by, at);
+        for j in 0..self.fighters.len() {
+            let v = &self.fighters[j];
+            let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
+            if v.alive && far < BLAST_M && !self.blocked(at, v.chest()) {
+                self.hurt(j, g.by, 150.0 * (1.0 - far / BLAST_M).powf(0.8));
+            }
+        }
+    }
+
+    /// Takes health from `j`; whoever falls counts for `by`, unless it was itself.
+    fn hurt(&mut self, j: usize, by: usize, harm: f32) {
+        let harm = harm.min(self.fighters[j].health);
+        self.fighters[j].health -= harm;
+        self.fighters[j].heal_left = 0;
+        if by == 0 && j != 0 {
+            self.tally.damage += harm;
+            self.hit_mark = 0;
+        }
+        if j == 0 {
+            self.hurt_mark = 0;
+        }
+        if self.fighters[j].health <= 0.0 {
+            if by != j {
+                self.fighters[by].kills += 1;
+            }
+            self.fall(j, DeathCause::Shot);
+        }
+    }
+
+    pub(super) fn start_to_heal(&mut self, i: usize) {
+        let f = &mut self.fighters[i];
+        if f.medkits > 0 && f.health < 80.0 && f.heal_left == 0 {
+            (f.heal_left, f.moving) = (HEAL_STEPS, false);
+        }
+    }
+
+    pub(super) fn reload(&mut self, i: usize) {
         let f = &mut self.fighters[i];
         if f.armed && f.reload_left == 0 && f.mag < MAG && f.spare > 0 {
             f.reload_left = RELOAD_STEPS;
@@ -621,7 +837,7 @@ impl Battle {
             if i == 0 {
                 self.tally.reloads += u32::from(empty);
             }
-            self.mixer.make(SoundKind::Reload, i, [x, y, z], self.step);
+            self.sound(SoundKind::Reload, i, [x, y, z]);
         }
     }
 
@@ -637,13 +853,14 @@ impl Battle {
             LootKind::Vest => f.vest = true,
             LootKind::Helmet => f.helmet = true,
             LootKind::Medkit => f.medkits += 1,
+            LootKind::Grenade => f.grenades += 1,
         }
         if i == 0 {
             self.tally.picked += 1;
         }
     }
 
-    fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
+    pub(super) fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
         let speed = if self.fighters[i].swims { speed.min(SWIM) } else { speed };
         let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
@@ -661,17 +878,17 @@ impl Battle {
         }
         f.stride += (nx - x).hypot(nz - z);
         // Running feet are heard from far, crouched and slow ones hardly.
-        let (reach, kind) = if speed > 5.0 { (2.1, SoundKind::Run) } else { (1.5, SoundKind::Walk) };
+        let (reach, kind) = if speed > 3.5 { (2.1, SoundKind::Run) } else { (1.5, SoundKind::Walk) };
         if f.stride > reach {
             f.stride = 0.0;
-            if speed > 2.0 && !swims {
-                self.mixer.make(kind, i, [nx, height + 0.05, nz], self.step);
+            if speed > 1.0 && !swims {
+                self.sound(kind, i, [nx, height + 0.05, nz]);
             }
         }
         true
     }
 
-    fn fire(&mut self, i: usize, spread: f32) {
+    pub(super) fn fire(&mut self, i: usize, spread: f32) {
         let f = &self.fighters[i];
         if !f.armed || f.swims || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 {
             return;
@@ -679,12 +896,15 @@ impl Battle {
         let o = f.eye();
         let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
         let f = &mut self.fighters[i];
-        let d = heading(f.yaw + a * spread, f.pitch + f.recoil + b * spread);
+        let d = heading(f.yaw + a * spread, f.pitch + if i == 0 { 0.0 } else { f.recoil } + b * spread);
+        if i == 0 {
+            f.pitch = (f.pitch + KICK).min(1.3);
+        }
         (f.cooldown, f.flash_left, f.heal_left) = (SHOT_EVERY, 2, 0);
         f.mag -= 1;
         f.recoil += 0.008;
         let muzzle = [o[0] + d[0] * 0.6, o[1], o[2] + d[2] * 0.6];
-        self.mixer.make(SoundKind::Shot, i, muzzle, self.step);
+        self.sound(SoundKind::Shot, i, muzzle);
         if i == 0 {
             self.tally.shots += 1;
         }
@@ -716,7 +936,7 @@ impl Battle {
         }
     }
 
-    fn sees(&self, i: usize, j: usize, reach: f32) -> bool {
+    pub(super) fn sees(&self, i: usize, j: usize, reach: f32) -> bool {
         let (a, b) = (&self.fighters[i], &self.fighters[j]);
         let (dx, dz) = (b.x - a.x, b.z - a.z);
         dx.hypot(dz) < reach * [1.0, 0.75, 0.4][b.stance]
@@ -726,6 +946,10 @@ impl Battle {
 
     /// A bot: loots until it has a rifle, keeps inside the zone, shoots at whom it sees after a moment.
     fn think(&mut self, i: usize) {
+        if self.fighters[i].mind.level != Level::Old {
+            self.think_with_skill(i);
+            return;
+        }
         if (self.step + i as u64) % 10 == 0 {
             self.look(i);
         }
@@ -745,6 +969,17 @@ impl Battle {
                 self.fire(i, 0.035);
             }
             return;
+        }
+        self.wander(i);
+    }
+
+    /// Goes for what it wants: a rifle, things, the zone.
+    pub(super) fn wander(&mut self, i: usize) {
+        if self.fighters[i].mind.level != Level::Old && (self.step + i as u64) % 45 == 0 {
+            let f = &self.fighters[i];
+            if self.next_zone.outside(f.goal.0, f.goal.1) > 0.0 && (f.armed || self.zone_clock_s().1 < self.config.first_wait_s * 0.5) {
+                self.choose_goal(i);
+            }
         }
         let f = &self.fighters[i];
         let (dx, dz) = (f.goal.0 - f.x, f.goal.1 - f.z);
@@ -785,7 +1020,10 @@ impl Battle {
         }
         // Someone who fights beside it is looked at.
         if target.is_none() {
-            if let Some((x, z)) = self.mixer.loudest_shot_near(self.fighters[i].x, self.fighters[i].z, i, self.step, 60.0) {
+            let (hx, hz) = (self.fighters[i].x, self.fighters[i].z);
+            let near = |n: &&Noise| (n.at[0] - hx).hypot(n.at[2] - hz);
+            let shot = self.noises.iter().filter(|n| n.kind == SoundKind::Shot && n.by != i && near(n) < 60.0).min_by(|a, b| near(a).total_cmp(&near(b)));
+            if let Some((x, z)) = shot.map(|n| (n.at[0], n.at[2])) {
                 let f = &mut self.fighters[i];
                 f.yaw += turn_between(f.yaw, (x - f.x).atan2(z - f.z)).clamp(-0.8, 0.8);
             }
@@ -861,7 +1099,7 @@ fn lay_out(land: &Land, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
         taken.push((at, w.hypot(d) / 2.0));
         house(&mut blocks, rng, at[0], land.height(at[0], at[1]), at[1], w, d);
         for _ in 0..4 + rng.below(4) {
-            let kind = LootKind::ALL[[0, 0, 0, 1, 1, 1, 2, 3, 4][rng.below(9) as usize]];
+            let kind = LootKind::ALL[[0, 0, 0, 1, 1, 1, 2, 3, 4, 5][rng.below(10) as usize]];
             loot.push(Loot { kind, x: at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false });
         }
     }
@@ -929,7 +1167,7 @@ mod tests {
     use super::*;
 
     fn small(seed: u64, bots: u32) -> Battle {
-        Battle::new(seed, BattleConfig { size_m: 160.0, bots, first_wait_s: 20.0, voices: 0 })
+        Battle::new(seed, BattleConfig { size_m: 160.0, bots, first_wait_s: 20.0, ..BattleConfig::default() })
     }
 
     /// Two alone on a bare field, the other one straight ahead.

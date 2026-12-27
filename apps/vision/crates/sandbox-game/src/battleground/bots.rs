@@ -1,0 +1,417 @@
+//! Bots of three levels. All have the same rifle, health and senses; what differs is how soon they react, how steady they
+//! aim, how long they remember, and above all what they do: the low one stands and shoots; the middle one goes behind
+//! something to load and heal and keeps to what it last saw; the high one counts the rounds of the other, comes when he
+//! has to load, throws grenades at who hides, and does not show itself twice at the same edge.
+//!
+//! A bot knows only what it saw inside its view with nothing between, and what it heard, with an error in the direction.
+
+use serde::{Deserialize, Serialize};
+
+use super::hearing::NoiseKind;
+use super::senses::kind_of;
+use super::world::{turn_between, Battle, Solid, TALL};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// As the bots were before there were levels: kept unchanged, to measure against.
+    #[default]
+    Old,
+    Low,
+    Middle,
+    High,
+    /// Half low, a third middle, the rest high.
+    Mixed,
+}
+
+impl Level {
+    pub fn from_id(id: &str) -> Option<Level> {
+        Some(match id {
+            "old" => Level::Old,
+            "low" => Level::Low,
+            "middle" => Level::Middle,
+            "high" => Level::High,
+            "mixed" => Level::Mixed,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn of_bot(self, chance: f32) -> Level {
+        match self {
+            Level::Mixed if chance < 0.5 => Level::Low,
+            Level::Mixed if chance < 0.85 => Level::Middle,
+            Level::Mixed => Level::High,
+            level => level,
+        }
+    }
+}
+
+struct Skill {
+    /// Steps from the first sight to the first shot, at least and at most.
+    react: (u32, u32),
+    /// Radians a step.
+    turn: f32,
+    /// Error of the aim at first sight and after it has settled, and the part that is left after a step.
+    aim: (f32, f32, f32),
+    burst: (u32, u32),
+    pause: (u32, u32),
+    /// Steps an enemy out of sight is remembered.
+    memory: u64,
+    /// How far it minds shots and steps, and the error of the direction it hears.
+    hears: (f32, f32, f32),
+    /// How far it goes for cover; 0: it does not.
+    cover: f32,
+    /// Counts rounds, comes when the other loads, throws grenades.
+    clever: bool,
+}
+
+const LOW: Skill = Skill { react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
+const MIDDLE: Skill = Skill { react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
+const HIGH: Skill = Skill { react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
+
+impl Level {
+    fn skill(self) -> &'static Skill {
+        match self {
+            Level::Middle => &MIDDLE,
+            Level::High => &HIGH,
+            _ => &LOW,
+        }
+    }
+}
+
+/// Somebody a bot knows of.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    who: usize,
+    /// Where it saw or believes him.
+    at: (f32, f32),
+    step: u64,
+    seen: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Mind {
+    pub level: Level,
+    known: Option<Known>,
+    react_left: u32,
+    aim_size: f32,
+    aim_off: (f32, f32),
+    burst_left: u32,
+    pause_left: u32,
+    cover: Option<(f32, f32)>,
+    /// Rounds of the known one since he last loaded, and when the last was heard.
+    rounds: u32,
+    round_at: u64,
+    side: f32,
+    pushed: u64,
+}
+
+impl Battle {
+    pub(super) fn think_with_skill(&mut self, i: usize) {
+        let skill = self.fighters[i].mind.level.skill();
+        if (self.step + i as u64) % 6 == 0 {
+            self.perceive(i, skill);
+        }
+        let f = &self.fighters[i];
+        let (mind, here) = (f.mind, (f.x, f.z));
+        if f.heal_left > 0 && mind.known.is_none_or(|k| !k.seen) {
+            self.fighters[i].moving = false;
+            return;
+        }
+        // Away from a grenade that lies near and can be seen or was heard.
+        if skill.cover > 0.0 {
+            if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0).map(|g| (g.at[0], g.at[2])) {
+                let away = (here.0 - g.0).atan2(here.1 - g.1);
+                self.go(i, away, 6.2);
+                return;
+            }
+        }
+        let late = self.is_late(i);
+        let Some(known) = mind.known.filter(|_| f.armed) else {
+            if f.health < 60.0 && f.medkits > 0 && !late && self.zone.outside(here.0, here.1) == 0.0 {
+                self.start_to_heal(i);
+                return;
+            }
+            self.wander(i);
+            return;
+        };
+        let far = (known.at.0 - here.0).hypot(known.at.1 - here.1);
+        if late && !(known.seen && far < 25.0) {
+            self.wander(i);
+            return;
+        }
+        if known.seen {
+            self.fight(i, known, far, skill);
+        } else {
+            self.wait_or_come(i, known, far, skill);
+        }
+    }
+
+    /// The next zone is not reached yet and the time for it runs out.
+    fn is_late(&self, i: usize) -> bool {
+        let f = &self.fighters[i];
+        let to_go = self.next_zone.outside(f.x, f.z);
+        let (shrinks, left) = self.zone_clock_s();
+        to_go > 0.0 && (shrinks || to_go / 4.0 + 12.0 > left)
+    }
+
+    fn perceive(&mut self, i: usize, skill: &Skill) {
+        let near = |j: usize| (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z);
+        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < 95.0 && self.sees(i, j, 95.0)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
+        let (mut mind, here, now) = (self.fighters[i].mind, (self.fighters[i].x, self.fighters[i].z), self.step);
+        // What sounds near, one after the other: rounds of the known one are counted, somebody unknown is turned to.
+        let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && now - n.step < 6).copied().collect();
+        for n in heard {
+            let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
+            let Some(kind) = kind_of(n.kind) else { continue };
+            let reach = match kind {
+                NoiseKind::Shot => skill.hears.0,
+                NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
+                NoiseKind::Reload | NoiseKind::Pin => skill.hears.1.min(22.0),
+            };
+            if far > reach {
+                continue;
+            }
+            if mind.known.is_some_and(|k| k.who == n.by) {
+                match kind {
+                    NoiseKind::Shot => {
+                        mind.rounds = if n.step.saturating_sub(mind.round_at) > 62 { 1 } else { mind.rounds + 1 };
+                        mind.round_at = n.step;
+                    }
+                    // The magazine is out of his rifle now.
+                    NoiseKind::Reload => (mind.rounds, mind.round_at) = (30, n.step),
+                    _ => {}
+                }
+            }
+            if seen.is_none() && mind.known.is_none_or(|k| !k.seen && now - k.step > 20) {
+                let (err, how_far) = (self.rng.range_f32(-1.0, 1.0) * skill.hears.2, far * self.rng.range_f32(0.75, 1.3));
+                let way = (n.at[0] - here.0).atan2(n.at[2] - here.1) + err;
+                let who_else = mind.known.is_none_or(|k| k.who != n.by);
+                mind.known = Some(Known { who: n.by, at: (here.0 + way.sin() * how_far, here.1 + way.cos() * how_far), step: now, seen: false });
+                if who_else {
+                    (mind.rounds, mind.round_at) = (u32::from(kind == NoiseKind::Shot), n.step);
+                }
+            }
+        }
+        match seen {
+            Some(j) => {
+                let again = mind.known.is_some_and(|k| k.who == j);
+                if !mind.known.is_some_and(|k| k.seen && k.who == j) {
+                    let (low, high) = skill.react;
+                    mind.react_left = (low + self.rng.below(high - low + 1)) / if again { 2 } else { 1 };
+                    mind.aim_size = if again { (skill.aim.0 + skill.aim.1) / 2.0 } else { skill.aim.0 };
+                    mind.side = if self.rng.below(2) == 0 { 1.0 } else { -1.0 };
+                }
+                mind.known = Some(Known { who: j, at: (self.fighters[j].x, self.fighters[j].z), step: now, seen: true });
+            }
+            None => {
+                mind.known = mind.known.map(|k| Known { seen: false, ..k }).filter(|k| now - k.step < skill.memory);
+                if mind.known.is_none() {
+                    (mind.cover, mind.rounds) = (None, 0);
+                }
+            }
+        }
+        self.fighters[i].mind = mind;
+    }
+
+    fn turn_to(&mut self, i: usize, way: f32, skill: &Skill) -> f32 {
+        let f = &mut self.fighters[i];
+        f.yaw += turn_between(f.yaw, way).clamp(-skill.turn, skill.turn);
+        turn_between(f.yaw, way).abs()
+    }
+
+    fn fight(&mut self, i: usize, known: Known, far: f32, skill: &Skill) {
+        let (mut mind, mag, health) = (self.fighters[i].mind, self.fighters[i].mag, self.fighters[i].health);
+        // Empty or badly hurt it breaks the line first, if it knows how.
+        if skill.cover > 0.0 && (mag == 0 || self.fighters[i].reload_left > 0 || health < 40.0) {
+            if self.take_cover(i, known.at, skill) {
+                return;
+            }
+        }
+        if mag == 0 {
+            self.reload(i);
+        }
+        let [tx, ty, tz] = self.fighters[known.who].chest();
+        let (x, z, eye) = (self.fighters[i].x, self.fighters[i].z, self.fighters[i].eye()[1]);
+        // The error of the aim wanders and settles while it stays on the same one.
+        mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;
+        if self.step % 9 == 0 {
+            mind.aim_off = (self.rng.range_f32(-1.0, 1.0) * mind.aim_size, self.rng.range_f32(-0.6, 0.6) * mind.aim_size);
+        }
+        let way = (tx - x).atan2(tz - z) + mind.aim_off.0;
+        let off = self.turn_to(i, way, skill);
+        self.fighters[i].pitch = ((ty - eye) / far.max(0.5)).atan() + mind.aim_off.1;
+        self.fighters[i].moving = false;
+        mind.react_left = mind.react_left.saturating_sub(1);
+        if mind.react_left == 0 && off < 0.05 && mag > 0 && self.fighters[i].reload_left == 0 {
+            if mind.burst_left > 0 {
+                let before = self.fighters[i].mag;
+                self.fire(i, 0.004);
+                mind.burst_left -= before - self.fighters[i].mag;
+                if mind.burst_left == 0 {
+                    // The farther he is, the longer it lets the rifle settle.
+                    mind.pause_left = skill.pause.0 + self.rng.below(skill.pause.1 - skill.pause.0 + 1) + if far > 45.0 { 5 } else { 0 };
+                }
+            } else if mind.pause_left > 0 {
+                mind.pause_left -= 1;
+            } else {
+                mind.burst_left = if far < 15.0 { 12 } else { skill.burst.0 + self.rng.below(skill.burst.1 - skill.burst.0 + 1) };
+            }
+        }
+        // Those who know how do not stand still in front of a rifle.
+        if skill.cover > 0.0 && far < 60.0 {
+            if self.rng.below(24) == 0 {
+                mind.side = -mind.side;
+            }
+            let yaw = self.fighters[i].yaw;
+            self.walk(i, yaw + mind.side * 1.57, 2.4);
+        }
+        self.fighters[i].mind = mind;
+    }
+
+    fn wait_or_come(&mut self, i: usize, known: Known, far: f32, skill: &Skill) {
+        let (now, f) = (self.step, &self.fighters[i]);
+        let (mag, health, medkits, grenades, mut mind) = (f.mag, f.health, f.medkits, f.grenades, f.mind);
+        let way = (known.at.0 - f.x).atan2(known.at.1 - f.z);
+        if skill.cover > 0.0 {
+            let needs = mag < 12 && f.spare > 0 || health < 60.0 && medkits > 0;
+            if needs && self.take_cover(i, known.at, skill) {
+                return;
+            }
+            if needs {
+                self.turn_to(i, way, skill);
+                self.settle(i);
+                return;
+            }
+        } else if mag < 10 {
+            self.reload(i);
+        }
+        if skill.clever {
+            let empty = mind.rounds >= 26 && now - mind.round_at < 55;
+            if empty && far < 30.0 && health > 45.0 && now > mind.pushed + 150 || (now < mind.pushed + 45 && mind.pushed > 0) {
+                if now > mind.pushed + 150 {
+                    mind.pushed = now;
+                    self.fighters[i].mind = mind;
+                }
+                self.go(i, way, 6.2);
+                return;
+            }
+            // Somebody behind something at the length of a throw, and still there.
+            if grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
+                self.fighters[i].throw_hard = (far / 29.0).sqrt().clamp(0.4, 1.0);
+                self.fighters[i].pitch = 0.3;
+                self.pull_pin(i);
+                return;
+            }
+        }
+        // It keeps its rifle on the place where he went; then it goes and looks, or goes its own way.
+        let waits = if skill.cover > 0.0 { 100 } else { 20 };
+        if now - known.step < waits || far > 70.0 {
+            self.turn_to(i, way, skill);
+            self.fighters[i].pitch = 0.0;
+            self.fighters[i].moving = false;
+            if far > 70.0 && now - known.step > 45 {
+                self.fighters[i].mind.known = None;
+            }
+        } else if skill.clever && health > 60.0 {
+            self.go(i, way, 2.4);
+        } else {
+            self.wander(i);
+        }
+    }
+
+    /// Loads or heals where it is.
+    fn settle(&mut self, i: usize) {
+        let f = &self.fighters[i];
+        if f.mag < 20 && f.spare > 0 {
+            self.reload(i);
+        } else if f.health < 60.0 && f.reload_left == 0 {
+            self.start_to_heal(i);
+        }
+        self.fighters[i].moving = false;
+    }
+
+    /// Goes to the nearest place that hides it from `from`, and there does what it came for. False when there is none.
+    fn take_cover(&mut self, i: usize, from: (f32, f32), skill: &Skill) -> bool {
+        let here = (self.fighters[i].x, self.fighters[i].z);
+        if self.hides(here, from) {
+            self.fighters[i].mind.cover = Some(here);
+            self.settle(i);
+            return true;
+        }
+        let known = self.fighters[i].mind.cover.filter(|c| self.hides(*c, from));
+        let Some(to) = known.or_else(|| self.nearest_cover(here, from, skill.cover)) else { return false };
+        self.fighters[i].mind.cover = Some(to);
+        self.go(i, (to.0 - here.0).atan2(to.1 - here.1), 6.2);
+        true
+    }
+
+    /// Whether somebody who stands at `at` cannot be seen from a standing eye at `from`.
+    fn hides(&self, at: (f32, f32), from: (f32, f32)) -> bool {
+        let (y, e) = (self.land.surface(at.0, at.1), self.land.surface(from.0, from.1));
+        self.blocked([from.0, e + 1.6, from.1], [at.0, y + TALL[0] * 0.75, at.1])
+    }
+
+    fn nearest_cover(&self, here: (f32, f32), from: (f32, f32), reach: f32) -> Option<(f32, f32)> {
+        let mut best: Option<(f32, (f32, f32))> = None;
+        self.around(here.0, here.1, reach, |b| {
+            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.land.surface(b.lo[0], b.lo[1]) + 1.3 {
+                return;
+            }
+            // Behind its middle, as seen from the other.
+            let middle = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+            let way = (middle.0 - from.0).atan2(middle.1 - from.1);
+            let deep = ((b.hi[0] - b.lo[0]) * way.sin().abs() + (b.hi[1] - b.lo[1]) * way.cos().abs()) / 2.0 + 0.55;
+            let spot = (middle.0 + way.sin() * deep, middle.1 + way.cos() * deep);
+            let far = (spot.0 - here.0).hypot(spot.1 - here.1);
+            if far < reach && best.is_none_or(|(d, _)| far < d) && self.free(spot.0, spot.1) && self.hides(spot, from) {
+                best = Some((far, spot));
+            }
+        });
+        best.map(|(_, spot)| spot)
+    }
+
+    fn go(&mut self, i: usize, way: f32, speed: f32) {
+        let side = self.fighters[i].turn_side;
+        self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.2, 0.2);
+        if !self.walk(i, way, speed) {
+            self.walk(i, way + side * 1.5, speed);
+            if self.rng.below(60) == 0 {
+                self.fighters[i].turn_side = -side;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{BattleConfig, StepInput};
+    use super::*;
+
+    fn duel(a: Level, b: Level, seed: u64) -> Option<usize> {
+        let mut game = Battle::new(seed, BattleConfig { size_m: 200.0, bots: 2, first_wait_s: 600.0, bots_play: a, ..BattleConfig::default() });
+        game.duel(a, b, 25.0 + (seed % 5) as f32 * 9.0)
+    }
+
+    #[test]
+    fn a_higher_level_wins_more_duels() {
+        for (low, high) in [(Level::Low, Level::Middle), (Level::Middle, Level::High)] {
+            let ends: Vec<_> = (0..80).filter_map(|seed| duel(low, high, seed)).collect();
+            let won = ends.iter().filter(|w| **w == 2).count();
+            assert!(ends.len() > 60 && won * 100 > ends.len() * 58, "{high:?} against {low:?}: {won} of {}", ends.len());
+        }
+    }
+
+    #[test]
+    fn matches_of_every_level_come_to_an_end_by_themselves() {
+        for level in [Level::Low, Level::Middle, Level::High, Level::Mixed] {
+            let mut game = Battle::new(4, BattleConfig { size_m: 300.0, bots: 40, first_wait_s: 20.0, bots_play: level, ..BattleConfig::default() });
+            for _ in 0..500 {
+                if game.act(&[StepInput::wait(60)]).unwrap().over {
+                    break;
+                }
+            }
+            assert!(game.over(), "{level:?}");
+        }
+    }
+}

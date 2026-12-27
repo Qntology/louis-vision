@@ -9,7 +9,9 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod battle_eyes;
+pub mod bots;
 pub mod ears;
+pub mod hearing;
 pub mod land;
 pub mod player;
 pub mod senses;
@@ -20,6 +22,7 @@ pub mod world;
 
 use serde::{Deserialize, Serialize};
 
+pub use bots::Level;
 pub use sound::{Heard, SoundKind, AUDIO_RATE};
 pub use view::{FRAME_H, FRAME_W};
 pub use world::{Battle, BattleConfig, BattleTruth, DeathCause};

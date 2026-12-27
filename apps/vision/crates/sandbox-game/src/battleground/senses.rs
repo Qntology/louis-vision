@@ -1,6 +1,7 @@
 //! What a player makes of a picture and of a second of sound, apart from how it plays: so that every sense can be
 //! counted by itself, and can be exchanged for the truth to learn how much of the score it holds.
 
+use super::hearing::{Noise, NoiseKind};
 use super::sound::{Heard, SoundKind};
 use super::view::{focal, FRAME_H, FRAME_W};
 use super::world::{turn_between, Battle};
@@ -11,7 +12,9 @@ pub const PEOPLE_M: f32 = 100.0;
 pub const THINGS_M: f32 = 25.0;
 /// So far apart a sense and the truth still mean the same place.
 pub const SAME_PLACE: f32 = 0.045;
-pub const SAME_SIDE: f32 = 0.6;
+pub const SAME_SIDE: f32 = 0.5;
+/// Shots farther than this concern somebody else.
+pub const SHOTS_M: f32 = 150.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SightKind {
@@ -25,13 +28,6 @@ pub struct Sight {
     pub kind: SightKind,
     pub right: f32,
     pub up: f32,
-}
-
-/// Something heard: shots or steps, and to which side.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Noise {
-    pub shot: bool,
-    pub right: f32,
 }
 
 /// Directions across the picture in which it is asked how far one can walk.
@@ -55,7 +51,7 @@ pub struct Look {
 pub trait Senses {
     fn name(&self) -> &str;
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
-    /// `audio`: what sounded since the last look, left and right in turn.
+    /// `audio`: at most a second, left and right in turn, heard with a still head.
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;
 }
 
@@ -127,10 +123,20 @@ pub fn same_way(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.8 + 0.2 * a.min(b)
 }
 
-/// The loudest foreign shot and the loudest foreign steps among what arrived since `known`.
-pub fn told_noises(heard: &[Heard]) -> Vec<Noise> {
-    let loudest = |shot: bool| heard.iter().filter(|h| !h.own && h.kind != SoundKind::Reload && (h.kind == SoundKind::Shot) == shot).max_by(|a, b| a.level.total_cmp(&b.level));
-    [true, false].into_iter().filter_map(|shot| loudest(shot).map(|h| Noise { shot, right: h.bearing })).collect()
+pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
+    match kind {
+        SoundKind::Shot => Some(NoiseKind::Shot),
+        SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
+        SoundKind::Reload => Some(NoiseKind::Reload),
+        SoundKind::Pin => Some(NoiseKind::Pin),
+        SoundKind::Blast => None,
+    }
+}
+
+/// Truth: the loudest foreign sound of every kind among those that arrived in these samples, seen from a head that looks to `yaw`.
+pub fn told_noises(heard: &[Heard], samples: std::ops::Range<u64>, yaw: f32) -> Vec<Noise> {
+    let loudest = |kind: NoiseKind| heard.iter().filter(|h| !h.own && kind_of(h.kind) == Some(kind) && samples.contains(&h.sample)).max_by(|a, b| a.level.total_cmp(&b.level));
+    NoiseKind::ALL.into_iter().filter_map(|kind| loudest(kind).map(|h| Noise::known(kind, turn_between(yaw, h.world), h.distance_m))).collect()
 }
 
 /// Right answers among those to be given and those invented: what was there and was sensed in its place, over that
@@ -149,10 +155,6 @@ pub fn matched<T: Copy>(there: &[T], sensed: &[T], same: impl Fn(T, T) -> bool) 
 
 pub fn same_sight(a: Sight, b: Sight) -> bool {
     a.kind == b.kind && (a.right - b.right).hypot(a.up - b.up) < SAME_PLACE
-}
-
-pub fn same_noise(a: Noise, b: Noise) -> bool {
-    a.shot == b.shot && turn_between(a.right, b.right).abs() < SAME_SIDE
 }
 
 #[cfg(test)]

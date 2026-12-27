@@ -9,7 +9,8 @@ use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
 use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
 
 use super::ears::Ears;
-use super::senses::{turn_to_pixel, Look, Noise, Senses, Sight, SightKind, WAYS, WAY_M};
+use super::hearing::Noise;
+use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
 

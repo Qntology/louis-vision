@@ -5,7 +5,7 @@
 
 use std::io::Write;
 
-use sandbox_game::battleground::{Battle, BattleConfig, Repeat, StepInput, AUDIO_RATE};
+use sandbox_game::battleground::{Battle, BattleConfig, Repeat, SoundKind, StepInput, AUDIO_RATE};
 use sandbox_world::rng::Rng;
 
 fn main() -> std::io::Result<()> {
@@ -31,7 +31,21 @@ fn main() -> std::io::Result<()> {
             let keys: &[&str] = [&["w", "LeftShift"][..], &["w"], &[], &[], &["LeftControl", "w"]][rng.below(5) as usize];
             let begun = game.step * u64::from(AUDIO_RATE) / 30;
             let known = game.mixer.heard.len();
-            let turn = rng.below(120) as i32 - 60;
+            let turn = if rng.below(2) == 0 { 0 } else { rng.below(120) as i32 - 60 };
+            // Loading, pins and steps close by are rare in a match and matter most: some are put in.
+            let me = (game.fighters[0].x, game.fighters[0].y, game.fighters[0].z);
+            let put = |rng: &mut Rng, far: f32| { let (a, d) = (rng.range_f32(-3.14, 3.14), rng.range_f32(1.5, far)); [me.0 + a.sin() * d, me.1 + 1.0, me.2 + a.cos() * d] };
+            match rng.below(9) {
+                0 | 1 => { let (at, step) = (put(&mut rng, 21.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Reload, 1, at, step); }
+                2 | 3 => { let (at, step) = (put(&mut rng, 19.0), game.step + 1 + u64::from(rng.below(24))); game.mixer.make(SoundKind::Pin, 1, at, step); }
+                4 | 5 => {
+                    let (at, first, every) = (put(&mut rng, 40.0), game.step + 1, 10 + u64::from(rng.below(4)));
+                    let kind = if rng.below(3) > 0 { SoundKind::Run } else { SoundKind::Walk };
+                    (0..3).for_each(|i| game.mixer.make(kind, 1, at, first + i * every));
+                }
+                6 => { let (at, step) = (put(&mut rng, 120.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Blast, 1, at, step); }
+                _ => {}
+            }
             let shown = game.act(&[StepInput { dx: turn, repeat: Repeat(30), ..StepInput::hold(keys, 1) }]).expect("a lawful act");
             if shown.over || written == pieces {
                 break;

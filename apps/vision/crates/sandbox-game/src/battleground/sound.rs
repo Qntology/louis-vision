@@ -20,18 +20,23 @@ pub enum SoundKind {
     Run,
     Walk,
     Reload,
+    /// The pin of a grenade.
+    Pin,
+    Blast,
 }
 
 impl SoundKind {
-    pub const ALL: [SoundKind; 4] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload];
+    pub const ALL: [SoundKind; 6] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast];
 
     /// Loudness at the source, the distance at which half is left, and the distance beyond which it is dropped.
     fn carries(self) -> (f32, f32, f32) {
         match self {
             SoundKind::Shot => (0.9, 22.0, 450.0),
-            SoundKind::Run => (0.22, 5.0, 45.0),
-            SoundKind::Walk => (0.12, 4.0, 25.0),
+            SoundKind::Run => (0.22, 5.0, 56.0),
+            SoundKind::Walk => (0.12, 4.0, 23.0),
             SoundKind::Reload => (0.16, 4.0, 25.0),
+            SoundKind::Pin => (0.15, 4.0, 22.0),
+            SoundKind::Blast => (1.4, 40.0, 450.0),
         }
     }
 }
@@ -46,6 +51,8 @@ pub struct Heard {
     pub sample: u64,
     /// Radians to the right of straight ahead.
     pub bearing: f32,
+    /// The same as a direction of the world, which a turn of the head does not change.
+    pub world: f32,
     pub distance_m: f32,
     pub level: f32,
     pub behind_wall: bool,
@@ -102,13 +109,6 @@ impl Mixer {
         self.made.push(Made { kind, by, at, step, voice: which, was: None, told: false, wall: false });
     }
 
-    /// Where the nearest shot of the last second was, for the bots.
-    pub fn loudest_shot_near(&self, x: f32, z: f32, not_by: usize, step: u64, reach: f32) -> Option<(f32, f32)> {
-        let far = |m: &Made| (m.at[0] - x).hypot(m.at[2] - z);
-        let shots = self.made.iter().filter(|m| m.kind == SoundKind::Shot && m.by != not_by && step - m.step < 30 && far(m) < reach);
-        shots.min_by(|a, b| far(a).total_cmp(&far(b))).map(|m| (m.at[0], m.at[2]))
-    }
-
     /// Adds the sound of step number `step` (from 1) to `out`, left and right in turn.
     pub fn step(&mut self, step: u64, ear: [f32; 3], yaw: f32, blocked: &dyn Fn([f32; 3]) -> bool, out: &mut Vec<i16>) {
         let (s0, s1) = (first_sample(step - 1), first_sample(step));
@@ -129,9 +129,10 @@ impl Mixer {
             if m.was.is_none() {
                 m.wall = !own && blocked(m.at);
             }
-            let side = if own { 0.0 } else { bearing.sin() * dx.hypot(dz) / far.max(1e-3) };
+            let side = if own { 0.0 } else { (bearing.sin() * dx.hypot(dz) / far.max(1e-3)).clamp(-1.0, 1.0) };
             let lag = HEAD_R / SPEED_OF_SOUND * (side.asin() + side) * AUDIO_RATE as f32;
-            let whole = loud * half / (half + far) * if m.wall { 0.55 } else { 1.0 };
+            // The last fifth of the way it dies down, so that nothing stops at a line.
+            let whole = loud * half / (half + far) * if m.wall { 0.55 } else { 1.0 } * ((reach - far) / (reach * 0.2)).clamp(0.0, 1.0);
             let delay = far / SPEED_OF_SOUND * AUDIO_RATE as f32 + 16.0;
             let gain = [whole * (1.0 - 0.6 * side.max(0.0)), whole * (1.0 - 0.6 * (-side).max(0.0))];
             let late = [delay + lag / 2.0, delay - lag / 2.0];
@@ -142,7 +143,7 @@ impl Mixer {
                 m.told = true;
                 let level = whole * voice.clear.iter().fold(0.0f32, |a, v| a.max(v.abs()));
                 if level > HEARD_LEVEL {
-                    heard.push(Heard { kind: m.kind, own, sample: (start + f64::from(delay)) as u64, bearing, distance_m: far, level, behind_wall: m.wall });
+                    heard.push(Heard { kind: m.kind, own, sample: (start + f64::from(delay)) as u64, bearing, world: bearing + yaw, distance_m: far, level, behind_wall: m.wall });
                 }
             }
             for (i, both) in mix.iter_mut().enumerate() {
@@ -193,6 +194,8 @@ fn voice(kind: SoundKind, family: u32, rng: &mut Rng) -> Voice {
         SoundKind::Shot => 0.9,
         SoundKind::Run | SoundKind::Walk => 0.16,
         SoundKind::Reload => 0.7,
+        SoundKind::Pin => 0.3,
+        SoundKind::Blast => 1.6,
     } * long;
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
@@ -217,6 +220,27 @@ fn voice(kind: SoundKind, family: u32, rng: &mut Rng) -> Voice {
                     let t = i as f32 / AUDIO_RATE as f32;
                     let hit = |at: f32, wide: f32| if t < at { 0.0 } else { ((t - at) / 0.003).min(1.0) * (-(t - at) / (wide * long)).exp() };
                     6.0 * thud[i] * (hit(0.0, 0.028) + 0.6 * hit(toe, 0.022)) + if other { 0.35 } else { 0.7 } * grass[i] * hit(0.0, 0.05)
+                })
+                .collect()
+        }
+        SoundKind::Pin => {
+            // A thin ring of metal and the spring lever after it.
+            let (hz, lever) = (rng.range_f32(4200.0, 5600.0) * deep, rng.range_f32(0.07, 0.11));
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let ring = ((std::f32::consts::TAU * hz * t).sin() + 0.5 * (std::f32::consts::TAU * hz * 1.51 * t).sin()) * (-t / 0.05).exp();
+                    let click = if t < lever { 0.0 } else { noise[i] * (-(t - lever) / 0.006).exp() };
+                    0.5 * ring + 0.8 * click
+                })
+                .collect()
+        }
+        SoundKind::Blast => {
+            let (body, tail) = (low_pass(&noise, 900.0 * deep), low_pass(&noise, 240.0 * deep));
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32 / long;
+                    2.4 * body[i] * (-t / 0.09).exp() + (std::f32::consts::TAU * (55.0 - 20.0 * t.min(1.0)) * deep * t).sin() * (-t / 0.2).exp() + 4.0 * tail[i] * (-t / 0.45).exp()
                 })
                 .collect()
         }

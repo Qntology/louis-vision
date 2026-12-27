@@ -38,6 +38,7 @@ const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79e
 pub const HEADING_AT: (usize, usize, usize) = (W / 2 + 24, 12, 4);
 pub const ALIVE_AT: (usize, usize, usize) = (W - 14, 14, 4);
 pub const MEDKITS_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 40, HEALTH_BAR.1 - 4, 3);
+pub const GRENADES_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 64, HEALTH_BAR.1 - 4, 3);
 /// Rounds in the rifle and rounds carried. Nothing stands there without a rifle.
 pub const MAG_AT: (usize, usize, usize) = (W / 2 - 8, HEALTH_BAR.1 - 30, 4);
 pub const SPARE_AT: (usize, usize, usize) = (W / 2 + 60, HEALTH_BAR.1 - 26, 3);
@@ -104,7 +105,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = W as f32 / 2.0 / half_view.to_radians().tan();
-        View { game, eye: me.eye(), yaw: me.yaw, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
+        View { game, eye: me.eye(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -165,7 +166,8 @@ impl<'a> View<'a> {
         let people = game.fighters.iter().enumerate().skip(1).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
-        people.chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(LootKind::Grenade) });
+        people.chain(flying).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
     /// One upright line of the picture, from the top.
@@ -341,6 +343,7 @@ impl<'a> View<'a> {
                 self.fill(x - 26, y - 14 + n * 14, 12, 12, c);
             }
         }
+        self.number(GRENADES_AT.0, GRENADES_AT.1, me.grenades, GRENADES_AT.2, [150.0, 180.0, 90.0]);
         self.number(MEDKITS_AT.0, MEDKITS_AT.1, me.medkits, MEDKITS_AT.2, [230.0, 90.0, 90.0]);
         self.fill(W - 84, 10, 74, 28, [30.0; 3]);
         self.number(ALIVE_AT.0, ALIVE_AT.1, game.alive(), ALIVE_AT.2, white);
@@ -505,6 +508,8 @@ fn thing(kind: LootKind, u: f32, h: f32) -> Option<([f32; 3], bool)> {
         LootKind::Ammo if inside(0.14, 0.16) => if h > 0.1 { [214.0, 176.0, 70.0] } else { [96.0, 100.0, 52.0] },
         LootKind::Vest if inside(0.2, 0.34) && (h < 0.26 || u.abs() > 0.08) => [70.0, 84.0, 110.0],
         LootKind::Helmet if (u / 0.17).hypot(h / 0.22) < 1.0 && h >= 0.0 => [74.0, 104.0, 60.0],
+        LootKind::Grenade if (u / 0.09).hypot((h - 0.1) / 0.11) < 1.0 => [58.0, 70.0, 40.0],
+        LootKind::Grenade if inside(0.03, 0.27) => [180.0, 180.0, 170.0],
         LootKind::Medkit if inside(0.19, 0.24) => if u.abs() < 0.03 || (h - 0.12).abs() < 0.03 { [210.0, 40.0, 40.0] } else { [236.0; 3] },
         _ => return None,
     };
