@@ -109,13 +109,14 @@ impl AppState {
         }
     }
 
-    /// 칸 판독기의 가중치(`column_reader.safetensors`)가 헤드 폴더에 있으면 놀이꾼에게 배운 눈의 자리를 알려 줍니다. 없으면 색 규칙으로 봅니다.
+    /// 놀이꾼에게 배운 눈의 자리를 알려 줍니다. 칸 판독기는 프로그램에 들어 있고, 헤드 폴더에 `column_reader.safetensors` 를 두면 그것을 대신 씁니다.
+    /// 프로세서로는 한 장을 읽는 동안 놀이의 시간이 너무 흐르므로, 따로 둔 판독기가 없으면 색 규칙으로 봅니다.
     pub fn show_game_eyes(&self) -> Result<(), String> {
-        let reader = dense_head_dir().join("column_reader.safetensors");
-        if !reader.is_file() {
+        let reader = Some(dense_head_dir().join("column_reader.safetensors")).filter(|reader| reader.is_file());
+        let device = self.device().map_err(|e| format!("{e:#}"))?;
+        if reader.is_none() && device.is_cpu() {
             return Ok(());
         }
-        let device = self.device().map_err(|e| format!("{e:#}"))?;
         self.with_world(|rt| {
             rt.game_eyes_at(gemma_dir(), reader, device);
             Ok(())

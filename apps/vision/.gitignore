@@ -15,3 +15,6 @@ node_modules/
 
 # The SolidCraft web package, fetched by fetch_solidcraft.bat
 /ui/vendor/solidcraft
+
+# The eyes of the player are part of the program: without this file sandbox-game does not build
+!/crates/sandbox-game/assets/column_reader.safetensors

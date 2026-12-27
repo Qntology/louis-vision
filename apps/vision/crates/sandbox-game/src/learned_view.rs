@@ -8,6 +8,7 @@
 //! playing were no better with it.) A small network, taught on synthetic pictures, then looks along four upright lines through every column around the
 //! player and names what stands on it and how high its ground is, from one picture.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -132,16 +133,27 @@ pub struct LearnedView {
     pub total_ms: f64,
 }
 
+/// The column network that learned from our own simulator, on the raw patch vectors (benchmark ledger IL-026, IL-029).
+const OWN_READER: &[u8] = include_bytes!("../assets/column_reader.safetensors");
+
 impl LearnedView {
+    /// The eyes that every program with this crate has: only the folder of `embeddinggemma-2` is needed.
+    pub fn own(gemma: &Path, device: &Device) -> Result<Self> {
+        Self::open(gemma, None, candle_core::safetensors::load_buffer(OWN_READER, &Device::Cpu)?, "the reader inside the program", device)
+    }
+
     /// `gemma`: folder of `embeddinggemma-2`. `head`: the distilled `GemmaDensePatchHead`, if
     /// the reader was trained with one.
     /// `reader`: the column network, with its patch grid in `grid` and `open`.
     pub fn load(gemma: &Path, head: Option<&Path>, reader: &Path, device: &Device) -> Result<Self> {
+        Self::open(gemma, head, candle_core::safetensors::load(reader, &Device::Cpu)?, &reader.display().to_string(), device)
+    }
+
+    fn open(gemma: &Path, head: Option<&Path>, raw: HashMap<String, Tensor>, name: &str, device: &Device) -> Result<Self> {
         let weights = gemma.join("model.safetensors");
         let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[&weights], DType::F32, device)? };
         let mut tower = VisionTower::load(&vb, device).with_context(|| format!("loading {}", weights.display()))?;
         let head = head.map(|h| GemmaDensePatchHead::from_safetensors(h, DensePatchHeadConfig::default(), device)).transpose()?;
-        let raw = candle_core::safetensors::load(reader, &Device::Cpu)?;
         let shape = raw.get("grid").context("reader has no grid")?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
         let open = match raw.get("open") {
             Some(t) => t.to_dtype(DType::F32)?.to_vec1::<f32>()?.iter().enumerate().filter(|(_, v)| **v > 0.5).map(|(i, _)| i).collect(),
@@ -154,7 +166,7 @@ impl LearnedView {
         if let Some(t) = raw.get("with_head") {
             let wanted = t.to_dtype(DType::F32)?.to_vec1::<f32>()?[0] > 0.5;
             if wanted != head.is_some() {
-                bail!("{} was trained {} the distilled head", reader.display(), if wanted { "with" } else { "without" });
+                bail!("{name} was trained {} the distilled head", if wanted { "with" } else { "without" });
             }
         }
         let layers = raw.get("layers").map(|t| t.to_dtype(DType::F32)?.to_vec1::<f32>()).transpose()?.map(|v| v[0] as usize);
@@ -405,6 +417,17 @@ mod tests {
                 assert!((y[(row * PLAN + col) * out + o] - want[0]).abs() < 1e-5);
             }
         }
+    }
+
+    #[test]
+    fn the_reader_inside_the_program_is_the_one_that_was_judged() {
+        let raw = candle_core::safetensors::load_buffer(OWN_READER, &Device::Cpu).unwrap();
+        let numbers = |name: &str| raw[name].to_dtype(DType::F32).unwrap().to_vec1::<f32>().unwrap();
+        assert_eq!((numbers("grid"), numbers("layers"), raw["down.weight"].dims()), (vec![30.0, 40.0], vec![8.0], &[32, 768][..]));
+        assert_eq!(numbers("open").iter().filter(|open| **open > 0.5).count(), 522);
+        assert!(raw.get("with_head").is_none_or(|_| numbers("with_head")[0] < 0.5), "it reads the raw patch vectors");
+        use sha2::Digest;
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(OWN_READER)), "c86a92d433ebc1cb3dd5c8050c50b797e5cbee954f51e65472f6c12fd296ab4f");
     }
 
     #[test]

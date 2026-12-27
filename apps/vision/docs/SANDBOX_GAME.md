@@ -57,9 +57,11 @@ at most 36000). It walks, digs, builds, fights and flees with what it sees in fi
 
 It sees with one of two pairs of eyes, and says which:
 
-- `learned`: the front layers of EmbeddingGemma 2 and the column reader, if `column_reader.safetensors` lies in the folder
-  of the distilled heads. Reading a picture takes game time.
-- `rules`: the colour rules inside `sandbox-game`, when the weights are not there.
+- `learned`: the front layers of EmbeddingGemma 2 and the column reader, which is part of the program (7.9 MB, taught on
+  pictures of this simulator only). A `column_reader.safetensors` in the folder of the distilled heads is used instead of it.
+  Reading a picture takes game time.
+- `rules`: the colour rules inside `sandbox-game`, when EmbeddingGemma 2 is not there or there is no graphics card: on the
+  processor one look would take too much game time. Only a reader of your own in that folder is used on the processor too.
 
 What it has set up itself (crafting table, furnace) it knows without looking: a furnace is made of stone and is easily
 read as one. The ground it walks on rises and falls like the terrain of the world, one block for a metre; a step is never
