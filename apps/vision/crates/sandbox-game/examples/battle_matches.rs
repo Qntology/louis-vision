@@ -36,7 +36,11 @@ fn main() {
                 let words = player.split_once("told-").map(|(_, w)| w).map(|w| w.split('+').collect()).unwrap_or(Vec::new());
                 assert!(["numb", "learned"].contains(&player) || !words.is_empty(), "no player '{player}'");
                 let told = Told::of(words).expect("people, things, ways, sounds");
-                let mut survivor = if std::env::var_os("NO_ADVICE").is_some() { Survivor::default() } else { Survivor::trained() };
+                let mut survivor = match std::env::var("BATTLE_ADVICE") {
+                    // Advice on trial.
+                    Ok(path) => Survivor::advised(Some(std::sync::Arc::new(serde_json::from_slice(&std::fs::read(path).expect("advice")).expect("advice")))),
+                    Err(_) => Survivor::trained(),
+                };
                 play_on(&mut game, &mut survivor, senses.as_mut(), u64::MAX, told, true).expect("lawful acts");
                 looks = Some(survivor.looks);
             }

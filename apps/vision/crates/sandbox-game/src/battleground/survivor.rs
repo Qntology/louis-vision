@@ -134,9 +134,10 @@ fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 impl Survivor {
-    /// The player of the app: the rules, and what it learned about fights.
+    /// The player of the app. It takes no advice yet: what was learned in duels won 408 of 576 of them instead of 338, and
+    /// lost 5.1 points (off by 1.1) in whole matches, where somebody is always to be heard (96 told matches, 2026-12-28).
     pub fn trained() -> Self {
-        Self::advised(Some(Advice::own()))
+        Self::default()
     }
 
     pub fn advised(advice: Option<std::sync::Arc<Advice>>) -> Self {

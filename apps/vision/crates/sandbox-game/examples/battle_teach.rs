@@ -1,5 +1,5 @@
-//! The teacher from above: `battle_teach FIRST TIMES FUTURES OUT.jsonl [ADVICE.json]`.
-//! Plays duels of every level, stops at choices of the player, copies the whole island and tries every order in the
+//! The teacher from above: `battle_teach FIRST TIMES FUTURES OUT.jsonl duels|matches [ADVICE.json]`.
+//! Plays duels, or whole matches against 99, of every level, stops at choices of the player, copies the whole island and tries every order in the
 //! copies with other dice. A line for every choice: what the PLAYER knew, and the mean worth of every order.
 
 use std::io::Write;
@@ -8,19 +8,23 @@ use sandbox_game::battleground::advice::{Advice, Order};
 use sandbox_game::battleground::drills::duel;
 use sandbox_game::battleground::senses::Numb;
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
-use sandbox_game::battleground::{Battle, Level};
+use sandbox_game::battleground::{Battle, BattleConfig, Level};
 
 const TOLD: Told = Told { people: true, things: true, ways: true, sounds: true };
 /// Steps a copy is played on.
-const AHEAD: u64 = 30 * 12;
+const AHEAD: [u64; 2] = [30 * 12, 30 * 25];
 
-fn over(game: &Battle) -> bool {
-    !game.player().alive || !game.fighters[1].alive
+fn over(game: &Battle, whole: bool) -> bool {
+    !game.player().alive || if whole { game.over() } else { !game.fighters[1].alive }
 }
 
-fn worth(game: &Battle) -> f32 {
+fn worth(game: &Battle, whole: bool) -> f32 {
     let (me, he) = (game.player(), &game.fighters[1]);
     let mine = if me.alive { 0.7 + 0.3 * me.health / 100.0 } else { 0.0 };
+    if whole {
+        // A kill is a point; to be alive when others fall is worth more than one.
+        return mine + 0.5 * me.kills as f32;
+    }
     let his = if he.alive { 0.7 + 0.3 * he.health / 100.0 } else { 0.0 };
     mine - his
 }
@@ -29,7 +33,10 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (first, times, futures) = (args[1].parse::<u64>()?, args[2].parse::<u64>()?, args[3].parse::<u64>()?);
     let mut out = std::io::BufWriter::new(std::fs::File::create(&args[4])?);
-    let advice: Option<std::sync::Arc<Advice>> = args.get(5).map(|p| anyhow::Ok(std::sync::Arc::new(serde_json::from_slice(&std::fs::read(p)?)?))).transpose()?;
+    let advice: Option<std::sync::Arc<Advice>> = args.get(6).map(|p| anyhow::Ok(std::sync::Arc::new(serde_json::from_slice(&std::fs::read(p)?)?))).transpose()?;
+    let whole = args[5] == "matches";
+    let ahead = AHEAD[usize::from(whole)];
+    let (longest, one_of) = if whole { (30 * 1500, 12) } else { (30 * 60, 4) };
     let mut dice = first.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     let mut roll = |n: u64| {
         dice ^= dice << 13;
@@ -39,12 +46,13 @@ fn main() -> anyhow::Result<()> {
     };
     for seed in first..first + times {
         for level in [Level::Low, Level::Middle, Level::High] {
-            let Ok(mut game) = duel(seed, level) else { continue };
+            let made = if whole { Ok(Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() })) } else { duel(seed, level) };
+            let Ok(mut game) = made else { continue };
             let mut player = Survivor::advised(advice.clone());
-            while game.step < 30 * 60 && !over(&game) {
+            while game.step < longest && !over(&game, whole) {
                 let step = |game: &mut Battle, player: &mut Survivor| play_on(game, player, &mut Numb, game.step + 1, TOLD, false).map_err(anyhow::Error::msg);
-                // Would this look end in a choice? One of four is looked into.
-                if roll(4) == 0 {
+                // Would this look end in a choice? One of some is looked into.
+                if roll(one_of) == 0 {
                     let (mut g, mut p) = (game.clone(), player.clone());
                     step(&mut g, &mut p)?;
                     if let Some(knew) = p.knew {
@@ -56,10 +64,10 @@ fn main() -> anyhow::Result<()> {
                                 g.other_dice(seed * 1000 + game.step * 7 + future);
                                 p.told_to = Some(order);
                                 step(&mut g, &mut p)?;
-                                while g.step < game.step + AHEAD && !over(&g) {
+                                while g.step < game.step + ahead && !over(&g, whole) {
                                     step(&mut g, &mut p)?;
                                 }
-                                ends.push(worth(&g));
+                                ends.push(worth(&g, whole) - if whole { 0.5 * game.player().kills as f32 } else { 0.0 });
                             }
                             worths.push(ends.iter().sum::<f32>() / futures as f32);
                             each.push(ends);
