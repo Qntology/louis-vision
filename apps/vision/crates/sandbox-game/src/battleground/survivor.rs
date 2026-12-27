@@ -16,6 +16,9 @@ use super::{Repeat, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
 use crate::render::GameFrame;
 
 const RUN_M_PER_S: f32 = 6.2;
+/// How late for the next zone one without a rifle may be for a house. The zone needs 48 s to shrink; before this the player ran past
+/// thirteen rifles, late from the first second on, and died without one in a quarter of the matches.
+const LATE_FOR_A_RIFLE_S: f32 = 60.0;
 const WALK_M_PER_S: f32 = 4.3;
 /// The longest run between two looks, in steps.
 const RUN_STEPS: u32 = 42;
@@ -265,12 +268,15 @@ impl Survivor {
         let ready = signs.mag.is_some() && signs.spare >= 60;
         // While the zone stands still there may be time for a house outside the next one.
         let seconds = signs.clock.map_or(0.0, |(s, shrinks)| if shrinks { 0.0 } else { s as f32 });
-        let in_time = |h: (f32, f32)| (apart(at, h) + (apart(h, (zx, zy)) - r).max(0.0)) * metres / 4.0 < seconds;
+        let grace = if signs.mag.is_none() { LATE_FOR_A_RIFLE_S } else { 0.0 };
+        let in_time = |h: (f32, f32)| (apart(at, h) + (apart(h, (zx, zy)) - r).max(0.0)) * metres / 4.0 < seconds + grace;
         let to_go = (apart(at, (zx, zy)) - r * 0.9).max(0.0) * metres;
         self.hurry = to_go > 0.0 && to_go / 4.0 + 12.0 > seconds;
         let near = |a: &&(f32, f32), b: &&(f32, f32)| apart(**a, at).total_cmp(&apart(**b, at));
         let new = |h: &&(f32, f32)| !self.searched.iter().any(|s| apart(*s, **h) < 1.5);
-        let house = if ready || self.hurry { None } else { self.chart.houses.iter().filter(new).filter(|h| in_zone(**h, 0.85) || in_time(**h)).filter(|h| apart(**h, at) < 60.0).min_by(near) };
+        let house = if ready || (self.hurry && grace == 0.0) { None } else { self.chart.houses.iter().filter(new).filter(|h| in_zone(**h, 0.85) || in_time(**h)).filter(|h| apart(**h, at) < 60.0).min_by(near) };
+        // Without a rifle a house on the way is worth being late for.
+        self.hurry &= house.is_none();
         let shelter = || self.chart.houses.iter().filter(|h| in_zone(**h, 0.8)).min_by(near);
         let (goal, to_search) = match house {
             Some(h) => (*h, true),
@@ -692,7 +698,7 @@ pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses
 mod tests {
     use super::super::hearing::Noise;
     use super::super::senses::Numb;
-    use super::super::{check_act, BattleConfig};
+    use super::super::{check_act, BattleConfig, Level};
     use super::*;
 
     fn play(seed: u64, told: Told) -> (Battle, Survivor) {
@@ -799,6 +805,15 @@ mod tests {
         let mut blind = Survivor::default();
         blind.decide(&open, &signs, &Look::default());
         assert!(blind.meant > 0.0);
+    }
+
+    #[test]
+    fn far_from_the_next_zone_it_still_goes_into_a_house_for_a_rifle() {
+        // Seed 940102: a house 30 m away and thirteen rifles about, but 162 runs past them.
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        let mut game = Battle::new(940_102, BattleConfig { bots_play: Level::Low, ..BattleConfig::default() });
+        play_on(&mut game, &mut Survivor::default(), &mut Numb, 30 * 90, all, false).unwrap();
+        assert!(game.truth().picked_up > 0, "{:?}", game.truth());
     }
 
     #[test]
