@@ -150,11 +150,6 @@ pub struct Survivor {
     pub looks: Looks,
     /// When it last left a place between two who shot.
     left_at: u64,
-    /// On trial (tactics.rs): grenades at who is heard and not seen, and smoke at its own feet between two who shoot.
-    pub throws: bool,
-    pub hides: bool,
-    thrown_at: u64,
-    smoked_at: u64,
     /// The direction the last one it saw or heard was in, and when that was.
     threat: Option<(f32, u64)>,
     seen_at: Option<u64>,
@@ -203,7 +198,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, throws: false, hides: false, thrown_at: 0, smoked_at: 0, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -767,27 +762,6 @@ impl Survivor {
             // matches nobody had seen.
             let steps = hears(self, NoiseKind::Steps, 35.0, 2.0);
             let loads = hears(self, NoiseKind::Reload, 25.0, 2.2);
-            // Heard and not seen for a moment: behind something, or in a room. A grenade goes where he is believed to be by the time it bursts.
-            if self.throws && foe.is_none() && signs.grenades > 0 && self.now > self.thrown_at + 180 {
-                let last = |kind| self.sounds.beliefs(kind, self.now).into_iter().filter(|b| b.age < 4.0 && b.sure > 0.6 && b.up.abs() < 0.5 && (9.0..30.0).contains(&b.metres)).min_by(|a, b| a.age.total_cmp(&b.age));
-                if let Some(him) = last(NoiseKind::Steps).or_else(|| last(NoiseKind::Reload)).or_else(|| last(NoiseKind::Shot)) {
-                    self.thrown_at = self.now;
-                    self.listens = 0;
-                    return self.throw("5", turn_between(yaw, him.at), him.metres);
-                }
-            }
-            let two = {
-                let near: Vec<f32> = self.sounds.beliefs(NoiseKind::Shot, self.now).iter().filter(|b| b.age < 3.0 && b.metres < 90.0 && b.sure > 0.6).map(|b| b.at).collect();
-                near.iter().any(|a| near.iter().any(|b| turn_between(*a, *b).abs() > 0.9))
-            };
-            if self.hides && two && signs.smokes > 0 && self.now > self.smoked_at + 900 {
-                self.smoked_at = self.now;
-                let mut act = self.throw("6", 0.0, 3.0);
-                act.extend(press("z", 1));
-                act.push(StepInput::wait(150));
-                act.extend(press("z", 1));
-                return act;
-            }
             // Between two who shoot nobody stands still: away from both, to the side that is open.
             if foe.is_none() && self.now > self.left_at + 120 {
                 let near: Vec<f32> = self.sounds.beliefs(NoiseKind::Shot, self.now).iter().filter(|b| b.age < 3.0 && b.metres < 90.0 && b.sure > 0.6).map(|b| b.at).collect();

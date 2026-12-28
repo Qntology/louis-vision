@@ -1,6 +1,11 @@
 //! Four situations that are rare in a match and decide it: somebody in a room, somebody behind a rock, a crossfire, somebody below.
 //! Each is played with and without a plan on the same seeds, so that a plan is taken only when it wins. `Plan::Best` knows where the
 //! others are and how a grenade flies: what it cannot win nobody can.
+//!
+//! What came of it on 2026-12-28 (200 scenes a level, bots low, middle, high; share that lived): a grenade into a room .90 to .84, .55 to
+//! .68, .39 to .59, behind a rock .59 to .53, .28 to .51, .32 to .41. Thrown by its own ears alone it lost at every level (a room .94 to
+//! .85, .65 to .47, .47 to .33), so the player does not throw. Smoke at its own feet: as many lived, fewer fell. Down through a window at
+//! somebody below: .96 to .40.
 
 use super::bots::{Known, Level};
 use super::rooms::STOREY;
@@ -27,8 +32,7 @@ pub enum Plan {
     Usual,
     /// A plan of the scene, told everything; some scenes have several.
     Best(u8),
-    /// What the player can do by its own ears.
-    Own,
+
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -169,9 +173,6 @@ fn with_the_head(yaw: f32, pitch: f32, between: Vec<StepInput>) -> Vec<StepInput
 pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, seconds: u64) -> Outcome {
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;
-    (player.throws, player.hides) = (plan == Plan::Own, plan == Plan::Own);
-    let held = |b: &Battle| b.player().grenades + b.player().smokes;
-    let begun = held(&b);
     let (mut frame, mut audio, mut known) = (b.frame(), Vec::new(), 0);
     let (mut planned, mut thrown_at) = (0, None::<u64>);
     while !b.over() && b.player().alive && b.step < seconds * 30 && b.fighters[1..].iter().any(|f| f.alive) {
@@ -257,5 +258,5 @@ pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, se
         let _ = b.act(&[StepInput::wait(140)]);
     }
     let t = b.truth();
-    Outcome { alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, planned: if plan == Plan::Own { begun - held(&b) } else { planned } }
+    Outcome { alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, planned }
 }
