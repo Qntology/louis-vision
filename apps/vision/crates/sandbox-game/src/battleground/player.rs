@@ -236,6 +236,21 @@ impl Chart {
         }
     }
 
+    /// Whether the open map shows water around this place, close to it. The player's own mark lies over the middle.
+    pub fn in_water(&self, frame: &GameFrame, at: (f32, f32)) -> bool {
+        const RING: f32 = 3.5;
+        let blue = (0..12).filter(|k| {
+            let way = *k as f32 * TAU / 12.0;
+            let (x, y) = (at.0 - self.origin.0 + RING * way.sin(), at.1 - self.origin.1 + RING * way.cos());
+            x >= 0.0 && y >= 0.0 && x < GRID as f32 && y < GRID as f32 && {
+                let p = frame.pixel((BIG_AT.0 + (2.0 * x) as usize) as u32, (BIG_AT.1 + BIG_PX - 1 - (2.0 * y) as usize) as u32);
+                i32::from(p[2]) > i32::from(p[0]) + 25
+            }
+        }).count();
+        // A river is hardly wider than the ring: a third of it is enough.
+        blue >= 5
+    }
+
     pub fn known(&self) -> bool {
         !self.walls.is_empty()
     }
@@ -271,7 +286,7 @@ impl Chart {
     fn on_chart(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
         let part = |a: f32, b: f32, low: f32| if b < low + 0.5 { (low + 0.5 - a) / (b - a) } else if b > low + GRID as f32 - 0.5 { (low + GRID as f32 - 0.5 - a) / (b - a) } else { 1.0 };
         let k = part(from.0, to.0, self.origin.0).min(part(from.1, to.1, self.origin.1));
-        if (0.0..1.0).contains(&k) { (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k) } else { to }
+        if (1e-3..1.0).contains(&k) { (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k) } else { to }
     }
 
     /// The cheapest way round houses and bumps: a place a few cells ahead, straight towards the farthest cell of the way that can be reached in a line.
@@ -439,6 +454,26 @@ mod tests {
     }
 
     #[test]
+    fn it_sees_on_the_map_whether_it_stands_in_the_water() {
+        let (mut wet, mut found, mut dry, mut wrong) = (0, 0, 0, 0);
+        for seed in 0..8 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 1, ..BattleConfig::default() });
+            game.map_open = true;
+            let (frame, cell) = (game.frame(), game.config.size_m / GRID as f32);
+            for (i, j) in (8..112).flat_map(|i| (8..112).map(move |j| (i, j))) {
+                let at = (i as f32 * 2.0 + 0.5, j as f32 * 2.0 + 0.5);
+                let said = Chart::default().in_water(&frame, at);
+                if game.land.swims(at.0 * cell, at.1 * cell) {
+                    (wet, found) = (wet + 1, found + u32::from(said));
+                } else if (0..12).all(|k| { let way = k as f32 * TAU / 12.0; game.land.height((at.0 + 5.0 * way.sin()) * cell, (at.1 + 5.0 * way.cos()) * cell) > 0.6 }) {
+                    (dry, wrong) = (dry + 1, wrong + u32::from(said));
+                }
+            }
+        }
+        assert!(wet > 100 && dry > 1000 && found * 10 >= wet * 8 && wrong * 50 <= dry, "{found} of {wet} places to swim, {wrong} of {dry} dry ones");
+    }
+
+    #[test]
     fn over_open_ground_it_goes_straight() {
         let open = |origin: (f32, f32)| Chart { walls: vec![false; GRID * GRID], bumps: vec![0; GRID * GRID], origin, ..Chart::default() };
         let way = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).atan2(b.1 - a.1);
@@ -452,6 +487,9 @@ mod tests {
             }
             assert!((way(from, chart.ahead(from, goal)) - turned).abs() < 0.05, "{degrees}: {:?}", chart.ahead(from, goal));
         }
+        // From the very rim of what the chart knows.
+        let (from, goal) = ((239.5, 140.5), (300.0, 20.0));
+        assert_ne!(open((0.0, 0.0)).ahead(from, goal), from);
         // Beyond the tile that the chart knows.
         let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
         let chart = open((240.0, 240.0));

@@ -27,7 +27,8 @@ pub fn under_map(x: f32, y: f32) -> bool {
     inside(x, MAP_AT.0) && inside(y, MAP_AT.1)
 }
 
-/// Whether the plate with the firing mode and the rounds lies over this place. The three white marks of the mode look like something to pick up.
+/// Whether the plate with the firing mode and the rounds would lie over this place. The three white marks of the mode look like something to pick up;
+/// without a rifle they are not drawn, and then a rifle may lie there.
 pub fn under_signs(x: f32, y: f32) -> bool {
     let (from, to) = (MODE_AT.0 as f32 - 8.0, (MAG_AT.0 + 76) as f32);
     x >= from && x < to && y >= MODE_AT.1 as f32 - 8.0 && y < HEALTH_BAR.1 as f32

@@ -516,7 +516,7 @@ impl Survivor {
             Some(h) => (*h, true),
             None if in_zone(at, 0.8) && self.chart.in_house(at) => (at, false),
             // In a wide zone the way to a far house is the danger, not the open ground: 14 of 22 died running inside the next zone (2026-12-28).
-            None if self.settles && signs.mag.is_some() && in_zone(at, 0.9) && r * metres > SETTLE_ABOVE_M => (shelter().copied().filter(|h| apart(*h, at) * metres < SHELTER_NEAR_M).unwrap_or(at), false),
+            None if self.settles && signs.mag.is_some() && in_zone(at, 0.9) && r * metres > SETTLE_ABOVE_M && !self.chart.in_water(frame, at) => (shelter().copied().filter(|h| apart(*h, at) * metres < SHELTER_NEAR_M).unwrap_or(at), false),
             None => (shelter().copied().unwrap_or((zx, zy)), false),
         };
         self.door_tries = if to_search && apart(goal, at) < 6.0 { self.door_tries + 1 } else { 0 };
@@ -804,7 +804,11 @@ impl Survivor {
         if let Some(shot) = shot.filter(|_| self.covers && signs.hurt && armed && foe.is_none() && self.now > self.covered_at + 120) {
             // Whoever hit it has it in his sight: across his line to the side that is open farther, and only then it looks for him.
             let off = turn_between(yaw, shot.at);
-            let open = |side: f32| look.ways.iter().enumerate().filter(|(i, _)| turn_between(way_at(*i), off + side).abs() < 0.5).map(|(_, open)| *open).fold(0.0, f32::max);
+            // Of a side that is not in the picture the edge nearest to it says most.
+            let open = |side: f32| {
+                let to = turn_between(0.0, off + side).clamp(way_at(0), way_at(WAYS - 1));
+                look.ways.iter().enumerate().filter(|(i, _)| (way_at(*i) - to).abs() < 0.5).map(|(_, open)| *open).fold(0.0, f32::max)
+            };
             let side = if open(PI / 2.0) > open(-PI / 2.0) { PI / 2.0 } else { -PI / 2.0 };
             self.covered_at = self.now;
             let mut act = Vec::new();
@@ -884,7 +888,9 @@ impl Survivor {
             self.after_thing += 4;
             return press("f", 1);
         }
-        let Some(heading) = signs.heading.map(|h| h.rem_euclid(TAU)) else { return vec![StepInput::wait(20)] };
+        // The compass cannot be read before every ground. Waiting for it did not change what stood behind it: one player waited 336 s and
+        // the zone went on without it (2026-12-28).
+        let Some(heading) = signs.heading.map(|h| h.rem_euclid(TAU)) else { return turn(0.25, &[]) };
         if self.pitch.abs() > 0.02 {
             return self.aim(0.0, -self.pitch);
         }
@@ -1248,6 +1254,32 @@ mod tests {
             }
         }
         assert!(far >= 2, "{far} places without a house nearby");
+    }
+
+    #[test]
+    fn it_leaves_the_line_of_fire_on_the_side_without_a_wall() {
+        let signs = Signs { heading: Some(1.0), health: 60.0, mag: Some(30), spare: 90, hurt: true, ..Signs::default() };
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        for (from, wall_left) in [(0.0f32, true), (0.0, false), (1.0, true), (-1.0, false)] {
+            let mut player = Survivor { now: 500, covers: true, ..Survivor::default() };
+            let i = ((from + PI) / TAU * super::super::hearing::WAYS_ROUND as f32) as usize;
+            heard(&mut player, Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|k| if k == i { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES] }, 1.0);
+            let ways = (0..WAYS).map(|k| if (way_at(k) < 0.0) == wall_left { 0.3 } else { 10.0 }).collect();
+            let act = player.decide(&blank, &signs, &Look { sights: Vec::new(), ways });
+            assert!(act.iter().any(|s| s.has("LeftShift")));
+            // Turned towards the open side, or straight on where the shot came from the side.
+            assert!(if wall_left { turned(&act) > -0.6 } else { turned(&act) < 0.6 }, "shot at {from}, wall left {wall_left}: {}", turned(&act));
+        }
+    }
+
+    #[test]
+    fn a_compass_it_cannot_read_does_not_hold_it_for_ever() {
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        let signs = Signs { heading: None, health: 100.0, mag: Some(30), spare: 90, ..Signs::default() };
+        let mut player = Survivor { hold: 2, ..Survivor::default() };
+        let act = player.decide(&blank, &signs, &Look::default());
+        check_act(&act).unwrap();
+        assert!(turned(&act).abs() > 0.1, "{act:?}");
     }
 
     #[test]

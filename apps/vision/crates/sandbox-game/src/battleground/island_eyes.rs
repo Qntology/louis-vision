@@ -12,7 +12,7 @@ use super::ears::Ears;
 use super::hearing::{Noise, NoiseKind};
 use super::onsets::Onsets;
 use super::quick_eye::QuickEye;
-use super::view::{under_map, under_signs};
+use super::view::{under_map, under_signs, MODE_AT};
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
@@ -145,12 +145,14 @@ impl Learned {
     fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
         let (said, limits) = self.say(frame)?;
         let mut sights = Vec::new();
+        let near = |at: [u8; 3], ink: u8, wide: u8| at.iter().all(|c| c.abs_diff(ink) < wide);
+        let marks = near(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), 255, 60) && near(frame.pixel(MODE_AT.0 as u32 - 2, MODE_AT.1 as u32 - 2), 30, 60);
         for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], limits[0]), (SightKind::Thing, &said.sure[1], limits[1])] {
             for i in peaks(sure, limit) {
                 let (row, col) = (i / COLS, i % COLS);
                 let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
                 let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
-                if under_map(x, y) || under_signs(x, y) {
+                if under_map(x, y) || marks && kind == SightKind::Thing && under_signs(x, y) {
                     continue;
                 }
                 let (right, up) = turn_to_pixel(x, y, 0.0);
