@@ -143,7 +143,7 @@ impl Runtime {
         Ok(json!({"ok": true, "senses": senses}))
     }
 
-    /// `battle_answer { rgb_base64, audio_base64, gone }`: 1024x576 그림 한 장, 지난번 답한 그림 뒤의 소리(32kHz 스테레오 s16le), 그 사이에 흐른 걸음 수.
+    /// `battle_answer { rgb_base64, audio_base64, gone, step }`: 1024x576 그림 한 장, 지난번 답한 그림 뒤의 소리(32kHz 스테레오 s16le), 그 사이에 흐른 걸음 수, 판의 걸음(없으면 더해 갑니다).
     /// 답은 `chunk` 와 걸린 시간(ms: 눈, 귀, 나머지)입니다.
     pub fn api_battle_answer(&mut self, args: &Value) -> Result<Value, String> {
         let bytes = |name: &str| args.get(name).and_then(Value::as_str).map(|s| STANDARD.decode(s).map_err(|e| format!("{name}: {e}"))).transpose();
@@ -159,7 +159,8 @@ impl Runtime {
             _ => &mut numb,
         };
         let guest = self.battle_guest.as_mut().ok_or("battle_guest 를 먼저 부릅니다")?;
-        guest.step += gone;
+        // 앞이 끊겼다 이어진 판에서는 흐른 걸음보다 판의 걸음이 앞섭니다
+        guest.step = args.get("step").and_then(Value::as_u64).unwrap_or(guest.step + gone);
         let chunk = guest.player.answer(senses, &GameFrame { width: FRAME_W, height: FRAME_H, rgb }, &audio, guest.step, gone as usize);
         Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last()}))
     }
@@ -315,7 +316,7 @@ mod tests {
         let mut before = 0;
         while shown["step"].as_u64() < Some(1500) && shown["over"] == false {
             let step = shown["step"].as_u64().unwrap();
-            let said = guest.api_call("battle_answer", &json!({"rgb_base64": shown["rgb_base64"], "audio_base64": shown["audio_base64"], "gone": step - before})).unwrap();
+            let said = guest.api_call("battle_answer", &json!({"rgb_base64": shown["rgb_base64"], "audio_base64": shown["audio_base64"], "gone": step - before, "step": step})).unwrap();
             before = step;
             shown = world.api_call("battle_act", &json!({"chunk": said["chunk"]})).unwrap();
         }
