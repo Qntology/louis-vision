@@ -23,8 +23,21 @@ const LATE_FOR_A_RIFLE_S: f32 = 60.0;
 const WALK_M_PER_S: f32 = 4.3;
 /// The longest run between two looks, in steps.
 const RUN_STEPS: u32 = 42;
-/// As far as a grenade flies.
-const REACH: f32 = 31.0;
+/// How far a throw goes by how high one looks, on flat ground: from the flight of the real rules.
+const THROWS: [(f32, f32); 9] = [(6.8, -0.5), (12.5, -0.3), (17.1, -0.2), (22.9, -0.1), (28.9, 0.0), (34.8, 0.1), (39.1, 0.2), (42.4, 0.3), (44.5, 0.4)];
+
+/// How high to look for so many metres, or nothing when the arm does not reach so far.
+fn throws_at(metres: f32, real: bool) -> Option<f32> {
+    if metres < 5.0 {
+        return Some(-0.75);
+    }
+    if !real {
+        return (metres <= 31.0).then(|| ((metres - 23.0) / 37.0).clamp(-0.5, 0.25));
+    }
+    let at = THROWS.windows(2).find(|w| metres <= w[1].0)?;
+    let part = ((metres - at[0].0) / (at[1].0 - at[0].0)).max(0.0);
+    Some(at[0].1 + (at[1].1 - at[0].1) * part)
+}
 
 /// Diagnosis only: which senses are exchanged for the truth. Shows where a match is lost; never a score.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +87,39 @@ impl Pace {
     pub fn steps(self, looks: bool, pieces: usize) -> u32 {
         let ms = self.always + if looks { self.eyes } else { 0 } + self.ear * pieces as u32;
         (ms * STEPS_PER_S).div_ceil(1000).max(1)
+    }
+}
+
+/// How dangerous the moment is, by what the player itself sees and hears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Risk {
+    #[default]
+    Calm,
+    /// A shot or steps near by, or hurt a while ago.
+    Alert,
+    /// Somebody in the picture, or hurt just now.
+    Fight,
+}
+
+impl Risk {
+    /// New pictures a second that are worth their cost.
+    pub fn pictures(self) -> u32 {
+        [15, 24, 30][self as usize]
+    }
+
+    /// Steps by which the newest picture is old at a step, when so many come a second. 24 do not go evenly into 30 steps: four of five steps
+    /// have a new one.
+    pub fn stale(self, step: u64) -> u32 {
+        match self {
+            Risk::Calm => (step % 2) as u32,
+            Risk::Alert => u32::from(step % 5 == 4),
+            Risk::Fight => 0,
+        }
+    }
+
+    /// The longest run between two looks, in steps.
+    fn longest_run(self) -> u32 {
+        [RUN_STEPS, 16, 10][self as usize]
     }
 }
 
@@ -167,6 +213,15 @@ pub struct Survivor {
     pub recalls: bool,
     /// Whether it has grenades, smoke and stun grenades: by these the key `5` goes round.
     holds: [bool; 3],
+    /// How dangerous it was at the last look, how often each, and when it was last hurt.
+    pub risk: Risk,
+    pub risks: [u32; 3],
+    hurt_at: Option<u64>,
+    /// On trial: shorter runs where it is dangerous, so that it looks more often.
+    looks_out: bool,
+    /// On trial: pictures come 15 a second, or as many as the danger asks for.
+    few_pictures: bool,
+    pictures_by_risk: bool,
     shut: Vec<f32>,
     shut_at: (f32, f32),
     failed: Option<f32>,
@@ -230,7 +285,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -669,7 +724,8 @@ impl Survivor {
                 self.holds = [signs.grenades > 0, signs.smokes > 0, signs.stuns > 0];
                 let metres = metres.or(near).unwrap_or(20.0);
                 // Farther than the arm reaches it would only burst before him.
-                return (has > 0 && metres <= REACH).then(|| self.throw(key, off, metres));
+                let up = throws_at(metres, self.real).filter(|_| has > 0)?;
+                return Some(self.throw(key, off, up));
             }
             Order::Down if self.lies => return None,
             Order::Down => {
@@ -708,9 +764,8 @@ impl Survivor {
         match key { "5" => 1, "6" => frag + 1, _ => frag + smoke + 1 }
     }
 
-    /// Throws what is on `key` to `metres` in the direction `off`, and looks straight on again.
-    fn throw(&mut self, key: &str, off: f32, metres: f32) -> Vec<StepInput> {
-        let up = if metres < 5.0 { -0.75 } else { ((metres - 23.0) / 37.0).clamp(-0.5, 0.25) };
+    /// Throws what is on `key` in the direction `off`, looking `up` so far, and looks straight on again.
+    fn throw(&mut self, key: &str, off: f32, up: f32) -> Vec<StepInput> {
         let mut act = Vec::new();
         self.stand(&mut act);
         act.extend(self.aim(off, up - self.pitch));
@@ -730,10 +785,44 @@ impl Survivor {
         act
     }
 
+    fn risk_of(&mut self, signs: &Signs, look: &Look) -> Risk {
+        if signs.hurt {
+            self.hurt_at = Some(self.now);
+        }
+        let hurt = |s: u64| self.hurt_at.is_some_and(|at| self.now.saturating_sub(at) < s * u64::from(STEPS_PER_S));
+        let near = |kind: NoiseKind, metres: f32, s: f32| self.sounds.belief(kind, self.now).is_some_and(|b| b.metres < metres && b.age < s);
+        if signs.aloft.is_some() {
+            Risk::Calm
+        } else if hurt(2) || !signs.map_open && !foe_free(look) {
+            Risk::Fight
+        } else if hurt(8) || near(NoiseKind::Shot, 120.0, 4.0) || near(NoiseKind::Steps, 25.0, 3.0) || near(NoiseKind::Reload, 40.0, 4.0) {
+            Risk::Alert
+        } else {
+            Risk::Calm
+        }
+    }
+
+    /// Cuts a run short where it is dangerous. Everything else, as a turn, a burst, a pause to listen or a bandage, is left whole.
+    fn cuts_a_run(&mut self, act: &mut [StepInput]) {
+        let longest = self.risk.longest_run();
+        if act.iter().any(|s| !s.buttons.is_empty() || s.keys.iter().any(|k| k != "w" && k != "LeftShift")) {
+            return;
+        }
+        if let Some(run) = act.last_mut().filter(|s| s.has("w") && s.repeat.0 > longest) {
+            self.meant *= longest as f32 / run.repeat.0 as f32;
+            run.repeat = Repeat(longest);
+        }
+    }
+
     pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {
         let seen;
         let look = if self.third && !signs.map_open { seen = from_the_eye(look); &seen } else { look };
+        self.risk = self.risk_of(signs, look);
+        self.risks[self.risk as usize] += 1;
         let mut act = self.choose_act(frame, signs, look);
+        if self.looks_out {
+            self.cuts_a_run(&mut act);
+        }
         if self.recalls && !signs.map_open && act.iter().any(|s| s.has("LeftShift") && s.repeat.0 >= 12) {
             self.glance = Some((super::player::Glance::at(frame), act.iter().map(|s| s.dx * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT));
         }
@@ -1050,7 +1139,12 @@ impl Survivor {
             self.thinks = pace.steps(!signs.map_open, pieces);
         }
         let chooses = Instant::now();
+        let before = self.risk;
         let mut act = self.decide(frame, &signs, &look);
+        if self.pace.is_some() && (self.few_pictures || self.pictures_by_risk) {
+            // As many came as the danger asked for at the look before.
+            self.thinks += if self.few_pictures { Risk::Calm } else { before }.stale(game.step);
+        }
         self.spent.push([eyes, ears, read + since(chooses)]);
         if self.thinks > 0 {
             act.insert(0, StepInput::wait(self.thinks));
@@ -1065,9 +1159,9 @@ impl Survivor {
             let short = look.ways.iter().step_by(4).map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(",");
             eprintln!("[BATTLE WAY] t{} at {:.0},{:.0} height {:.1} yaw {:.0} next zone {:.0},{:.0} r {:.0} ways {short} want {:?} scan {:?}", game.step, me.x, me.z, me.y, me.yaw.to_degrees().rem_euclid(360.0), game.next_zone.x, game.next_zone.z, game.next_zone.r, self.want.map(|w| w.to_degrees() as i32), self.scan.map(|s| s.left));
             eprintln!(
-                "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?}",
+                "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?} risk {:?}",
                 game.step, me.yaw.to_degrees(), signs.map_open, look.sights.iter().filter(|s| s.kind == SightKind::Thing).count(), say(NoiseKind::Shot), say(NoiseKind::Steps), self.rounds.fired, self.search,
-                self.hold, self.want.map(|w| w.to_degrees() as i32), self.listens, self.went.len(), self.went.last().copied().unwrap_or(0.0).to_degrees(), act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>()
+                self.hold, self.want.map(|w| w.to_degrees() as i32), self.listens, self.went.len(), self.went.last().copied().unwrap_or(0.0).to_degrees(), act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>(), self.risk
             );
         }
         self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
@@ -1373,6 +1467,47 @@ mod tests {
         let act = player.decide(&blank, &signs, &Look::default());
         check_act(&act).unwrap();
         assert!(turned(&act).abs() > 0.1, "{act:?}");
+    }
+
+    #[test]
+    fn danger_is_told_apart_and_pictures_come_as_often_as_it_asks() {
+        let mut player = Survivor { now: 900, ..Survivor::default() };
+        let person = Look { sights: vec![super::super::senses::Sight { kind: SightKind::Person, right: 0.1, up: 0.0 }], ..Look::default() };
+        assert_eq!(player.risk_of(&Signs::default(), &Look::default()), Risk::Calm);
+        assert_eq!(player.risk_of(&Signs::default(), &person), Risk::Fight);
+        assert_eq!(player.risk_of(&Signs { hurt: true, ..Signs::default() }, &Look::default()), Risk::Fight);
+        player.now += 4 * 30;
+        assert_eq!(player.risk_of(&Signs::default(), &Look::default()), Risk::Alert);
+        player.now += 8 * 30;
+        assert_eq!(player.risk_of(&Signs::default(), &Look::default()), Risk::Calm);
+        // In a second so many steps have a new picture.
+        for risk in [Risk::Calm, Risk::Alert, Risk::Fight] {
+            assert_eq!((0..30).filter(|s| risk.stale(*s) == 0).count() as u32, risk.pictures(), "{risk:?}");
+        }
+        // A run is cut, a burst is not.
+        player.risk = Risk::Fight;
+        let mut run = vec![StepInput { repeat: Repeat(40), ..StepInput::hold(&["w", "LeftShift"], 1) }];
+        player.meant = 8.0;
+        player.cuts_a_run(&mut run);
+        assert_eq!((run[0].repeat.0, player.meant), (10, 2.0));
+        let mut burst = vec![StepInput { buttons: vec!["0".into()], repeat: Repeat(20), ..Default::default() }];
+        player.cuts_a_run(&mut burst);
+        assert_eq!(burst[0].repeat.0, 20);
+    }
+
+    #[test]
+    fn a_throw_lands_where_it_was_meant_to() {
+        for real in [false, true] {
+            let mut game = Battle::new(5, BattleConfig { bots: 1, real, ..BattleConfig::default() });
+            game.set_down(400.0, 300.0, 0.0);
+            game.lays_bare();
+            for metres in [10.0f32, 15.0, 20.0, 25.0, 30.0, 40.0] {
+                let Some(up) = throws_at(metres, real) else { assert!(!real && metres > 31.0); continue };
+                let at = game.flies_to(0, super::super::world::LootKind::Grenade, 0.0, up);
+                assert!((at[2] - 300.0 - metres).abs() < 1.6, "{metres} m, real {real}: {}", at[2] - 300.0);
+            }
+            assert!(throws_at(60.0, real).is_none());
+        }
     }
 
     #[test]

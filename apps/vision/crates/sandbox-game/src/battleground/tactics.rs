@@ -20,10 +20,14 @@ pub enum Scene {
     Cover,
     Crossfire,
     Above,
+    /// Three about it where bushes and grass grow: fight, or not be found.
+    Outnumbered,
+    /// Three who do not know of it come its way over the same ground: shoot first, or let them pass.
+    Passing,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 4] = [Scene::Room, Scene::Cover, Scene::Crossfire, Scene::Above];
+    pub const ALL: [Scene; 6] = [Scene::Room, Scene::Cover, Scene::Crossfire, Scene::Above, Scene::Outnumbered, Scene::Passing];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +62,9 @@ fn told(all: bool) -> Told {
 
 /// The scene of a seed, or none when its island has no place for it.
 pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
-    let bots = if scene == Scene::Crossfire { 3 } else { 1 };
-    let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, throwables: true, real: true, ..BattleConfig::default() });
+    let around = matches!(scene, Scene::Crossfire | Scene::Outnumbered | Scene::Passing);
+    let bots = if around { 3 } else { 1 };
+    let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, throwables: true, real: true, green: matches!(scene, Scene::Outnumbered | Scene::Passing), ..BattleConfig::default() });
     b.loot.clear();
     b.goes_on = true;
     let dice = |b: &mut Battle, a: f32, c: f32| b.dice(a, c);
@@ -96,7 +101,13 @@ pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
                 let deep = (rock.hi[0] - rock.lo[0]) / 2.0 + 0.7;
                 Some(((middle.0 + a.sin() * far, middle.1 + a.cos() * far), None, vec![(middle.0 - a.sin() * deep, middle.1 - a.cos() * deep)]))
             }
-            Scene::Crossfire => {
+            Scene::Passing => {
+                let me = (dice(&mut b, 80.0, 220.0), dice(&mut b, 80.0, 220.0));
+                let a = dice(&mut b, -3.1, 3.1);
+                let them = (0..3).map(|_| { let (w, far) = (a + b.dice(-0.7, 0.7), b.dice(50.0, 95.0)); (me.0 + w.sin() * far, me.1 + w.cos() * far) }).collect();
+                Some((me, None, them))
+            }
+            Scene::Crossfire | Scene::Outnumbered => {
                 let me = (dice(&mut b, 80.0, 220.0), dice(&mut b, 80.0, 220.0));
                 let a = dice(&mut b, -3.1, 3.1);
                 let them = (0..3).map(|k| { let (w, far) = (a + k as f32 * 1.6 + b.dice(-0.3, 0.3), b.dice(30.0, 65.0)); (me.0 + w.sin() * far, me.1 + w.cos() * far) }).collect();
@@ -107,7 +118,7 @@ pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
         let on = |b: &Battle, p: (f32, f32)| p.0 > 5.0 && p.1 > 5.0 && p.0 < 295.0 && p.1 < 295.0 && b.land.height(p.0, p.1) > 0.5 && b.free(p.0, p.1);
         let mine = high.map_or(on(&b, me), |y| b.is_free_at(me.0, me.1, y) && b.support(me.0, me.1, y) > y - 0.1);
         let hidden = |b: &Battle, p: (f32, f32)| b.blocked([me.0, high.unwrap_or(b.land.height(me.0, me.1)) + 1.6, me.1], [p.0, b.land.height(p.0, p.1) + 1.2, p.1]);
-        if mine && them.iter().all(|p| on(&b, *p)) && (scene == Scene::Crossfire && them.iter().filter(|p| !hidden(&b, **p)).count() >= 2 || scene != Scene::Crossfire && hidden(&b, them[0])) {
+        if mine && them.iter().all(|p| on(&b, *p)) && (scene == Scene::Passing || around && them.iter().filter(|p| !hidden(&b, **p)).count() >= 2 || !around && hidden(&b, them[0])) {
             found = Some((me, high, them));
             break;
         }
@@ -122,7 +133,13 @@ pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
         f.stays_put();
         f.goal = p;
         f.goal_y = y;
-        if i > 0 {
+        if i > 0 && scene == Scene::Passing {
+            // To somewhere a little beside it, one after the other.
+            let past = b.dice(-14.0, 14.0);
+            let f = &mut b.fighters[i];
+            f.goal = (me.0 + past, me.1 - past);
+            f.goal_y = b.land.height(f.goal.0, f.goal.1);
+        } else if i > 0 {
             // They know about it as it knows about them: from a shot a moment ago.
             f.mind.known = Some(Known { who: 0, at: me, step: 0, seen: false });
             b.script.push((4 + i as u64 * 9, super::SoundKind::Shot, [p.0, y + 1.3, p.1]));
@@ -169,19 +186,70 @@ fn with_the_head(yaw: f32, pitch: f32, between: Vec<StepInput>) -> Vec<StepInput
     act
 }
 
+/// Where one is not found: 0 a bush to crouch in, 1 high grass to lie in, 2 behind a trunk, a rock or a wall as the nearest of them looks.
+/// Told where everybody is: what this cannot win nobody can.
+fn hiding_place(b: &Battle, kind: u8) -> Option<(f32, f32)> {
+    let me = b.player();
+    let here = (me.x, me.z);
+    let foes: Vec<&Fighter> = b.fighters[1..].iter().filter(|f| f.alive).collect();
+    let green = b.green.as_ref()?;
+    let open = |p: (f32, f32), high: f32| {
+        let at = [p.0, b.land.surface(p.0, p.1) + high, p.1];
+        foes.iter().filter(|f| !b.blocked(f.eye(), at) && !green.hides(&b.land, f.eye(), at)).count()
+    };
+    // Never towards one of them.
+    let away = |p: (f32, f32)| foes.iter().all(|f| (f.x - p.0).hypot(f.z - p.1) > ((f.x - here.0).hypot(f.z - here.1) * 0.8).max(10.0));
+    match kind {
+        0 => green.near(here.0, here.1, 30.0).into_iter().map(|p| (p.x, p.z)).find(|p| away(*p) && open(*p, 0.8) == 0 && b.straight(here, *p)),
+        1 => (0..160).map(|k| { let (a, far) = (k as f32 * 2.4, 1.0 + k as f32 * 0.12); (here.0 + a.sin() * far, here.1 + a.cos() * far) }).find(|p| away(*p) && b.land.height(p.0, p.1) > 0.6 && open(*p, 0.2) == 0 && b.straight(here, *p)),
+        _ => {
+            let near = foes.iter().min_by(|p, q| (p.x - me.x).hypot(p.z - me.z).total_cmp(&(q.x - me.x).hypot(q.z - me.z)))?;
+            b.nearest_cover(here, (near.x, near.z), 30.0)
+        }
+    }
+}
+
+/// Runs to its hiding place, ducks and waits there. `None` when it is found, or has no such place: then it fights.
+fn lies_low(b: &Battle, kind: u8, spot: &mut Option<(f32, f32)>) -> Option<Vec<StepInput>> {
+    let me = b.player();
+    let foes = b.fighters[1..].iter().filter(|f| f.alive);
+    let near = foes.map(|f| (f.x - me.x).hypot(f.z - me.z)).fold(f32::INFINITY, f32::min);
+    let to = match *spot { Some(to) => to, None => *spot.insert(hiding_place(b, kind)?) };
+    let (dx, dz) = (to.0 - me.x, to.1 - me.z);
+    let ducked = if kind == 1 { 2 } else { 1 };
+    let key = if kind == 1 { "z" } else { "c" };
+    if dx.hypot(dz) > 0.9 {
+        if me.stance != 0 {
+            return Some(vec![StepInput::hold(&[key], 1), StepInput::wait(1)]);
+        }
+        let mut act = with_the_head(turn_between(me.yaw, dx.atan2(dz)), -me.pitch, Vec::new());
+        act.push(StepInput { repeat: Repeat(((dx.hypot(dz) / 6.2 * 30.0) as u32).clamp(2, 40)), ..StepInput::hold(&["w", "LeftShift"], 1) });
+        return Some(act);
+    }
+    let found = b.hurt_mark < 45 || near < 6.0;
+    match (found, me.stance == ducked) {
+        (false, true) => Some(vec![StepInput::wait(12)]),
+        (false, false) | (true, true) => Some(vec![StepInput::hold(&[key], 1), StepInput::wait(1)]),
+        (true, false) => None,
+    }
+}
+
 /// Plays a scene to its end, or for so many seconds.
 pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, seconds: u64) -> Outcome {
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;
     let (mut frame, mut audio, mut known) = (b.frame(), Vec::new(), 0);
     let (mut planned, mut thrown_at) = (0, None::<u64>);
+    let mut spot = None;
     while !b.over() && b.player().alive && b.step < seconds * 30 && b.fighters[1..].iter().any(|f| f.alive) {
         let heard = b.mixer.heard.len();
         let ready = thrown_at.is_none_or(|at| b.step > at + 170);
         let me = b.player();
         let (here, eye) = ([me.x, me.y, me.z], me.eye());
         let sees = b.fighters[1..].iter().any(|f| f.alive && !b.blocked(eye, f.chest()));
-        let act = if let (Plan::Best(way), true) = (plan, ready && b.step > 20) {
+        let act = if let (Plan::Best(way), Scene::Outnumbered, true) = (plan, if scene == Scene::Passing { Scene::Outnumbered } else { scene }, b.step > 20) {
+            lies_low(&b, way, &mut spot)
+        } else if let (Plan::Best(way), true) = (plan, ready && b.step > 20) {
             match scene {
                 Scene::Room | Scene::Cover | Scene::Above if !sees && me.grenades > 0 && (scene != Scene::Above || way == 1) => b.fighters[1..].iter().find(|f| f.alive).and_then(|f| {
                     // Where he will be when it bursts, as far as he goes on as he goes now.

@@ -9,7 +9,11 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let looks: usize = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(60);
     let rules = args.get(2).map_or("island", String::as_str);
-    let config = if rules == "island" { BattleConfig::default() } else { BattleConfig::official_like() };
+    let config = match rules {
+        "island" => BattleConfig::default(),
+        "green" => BattleConfig { green: true, ..BattleConfig::official_like() },
+        _ => BattleConfig::official_like(),
+    };
     let (mut spent, mut sum) = (Vec::new(), 0xcbf2_9ce4_8422_2325u64);
     for seed in 7000..7004u64 {
         let mut game = Battle::new(seed, config.clone());
