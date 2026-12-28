@@ -1,5 +1,6 @@
 //! Looks at the `battleground` to teach and ask the eyes: what the first layers of EmbeddingGemma 2 say of every patch
-//! of a picture, and what is really there: `battle_sights MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT [DEVICE]`.
+//! of a picture, and what is really there: `battle_sights MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT [RULES]`.
+//! RULES: `green` for the island where bushes and grass grow, `low` for more people who crouch or lie; both as `green,low`.
 //! LIGHT 1 changes the colours and adds noise, to ask whether the colours were learned by heart.
 //!
 //! `OUT.rgb`: the pictures, 1024x576. `OUT.vec`: 28x64 vectors, from the ninth row on, of 768 numbers each. `OUT.jsonl`: people, things and open ways.
@@ -17,16 +18,19 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let number = |i: usize| args[i].parse::<u64>().expect("MODEL_FOLDER LAYERS SEED PICTURES LIGHT OUT");
     let (layers, seed, pictures, light, out) = (number(2) as usize, number(3), number(4), number(5), &args[6]);
+    let rules = args.get(7).cloned().unwrap_or_default();
+    let (green, low) = (rules.contains("green"), rules.contains("low"));
+    let config = BattleConfig { green, ..BattleConfig::default() };
     let tower = tower(Path::new(&args[1]), layers, &lv_core::device::select_device()?)?;
     let make = |end: &str| std::fs::File::create(format!("{out}.{end}")).map(std::io::BufWriter::new);
     let (mut rgb, mut vec, mut told) = (make("rgb")?, make("vec")?, make("jsonl")?);
     let mut rng = Rng::new(seed);
     let (mut done, mut round) = (0, 0u64);
-    let mut game = Battle::new(seed, BattleConfig::default());
+    let mut game = Battle::new(seed, config);
     while done < pictures {
         if done % 12 == 0 {
             round += 1;
-            game = Battle::new(seed * 10_007 + round, BattleConfig::default());
+            game = Battle::new(seed * 10_007 + round, config);
             game.act(&[StepInput { repeat: Repeat(30 + rng.below(240)), ..Default::default() }]).map_err(anyhow::Error::msg)?;
             game.fighters[0].health = 100.0;
         }
@@ -58,7 +62,7 @@ fn main() -> anyhow::Result<()> {
                     let y = game.land.height(a, b);
                     let f = &mut game.fighters[i];
                     (f.x, f.y, f.z, f.yaw, f.alive, f.swims) = (a, y, b, rng.range_f32(-3.0, 3.0), true, false);
-                    f.stance = [0, 0, 0, 1, 2][rng.below(5) as usize];
+                    f.stance = if low { [0, 0, 1, 2, 2] } else { [0, 0, 0, 1, 2] }[rng.below(5) as usize];
                     f.armed = rng.below(3) > 0;
                     f.moving = rng.below(2) == 0;
                 }

@@ -131,7 +131,15 @@ impl Learned {
 
     /// `gemma`: the folder of `embeddinggemma-2`.
     pub fn patient(gemma: &Path, device: &Device) -> Result<Self> {
-        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), Reader::load(OWN_READER)?), ears: Ears::own()?, onsets: Onsets::own()? })
+        // Another reader than its own, to set two beside each other before one goes into the program.
+        let reader = match std::env::var_os("BATTLE_READER") {
+            Some(file) => {
+                eprintln!("[BATTLE READER] not its own: {}", file.to_string_lossy());
+                Reader::load(&std::fs::read(file)?)?
+            }
+            None => Reader::load(OWN_READER)?,
+        };
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// What it says of the picture, and the limits above which a patch counts.
