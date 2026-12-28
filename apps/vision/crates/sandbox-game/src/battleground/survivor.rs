@@ -131,6 +131,12 @@ pub struct Survivor {
     pub advice: Option<std::sync::Arc<Advice>>,
     /// Teaching only: the next choice is made for it.
     pub told_to: Option<Order>,
+    /// Steps that go by between a picture and the act that answers it: the asynchronous game does not wait, and holds no key meanwhile.
+    pub thinks: u32,
+    /// Bullets need time to arrive: it aims before one who moves.
+    pub leads: bool,
+    /// Where the last one it shot at was, and when: how fast he moves across.
+    aimed: Option<(f32, u64)>,
 }
 
 fn press(key: &str, wait: u32) -> Vec<StepInput> {
@@ -468,7 +474,16 @@ impl Survivor {
         if let (Some(mag), Some(foe)) = (signs.mag, foe) {
             if mag > 0 {
                 self.listens = 0;
-                let mut act = self.aim(foe.right, foe.up);
+                let at = yaw + foe.right;
+                let before = self.aimed.replace((at, self.now)).filter(|(was, when)| self.now > *when && self.now < when + 25 && turn_between(*was, at).abs() < 0.35);
+                let mut lead = 0.0;
+                if let Some((was, when)) = before.filter(|_| self.leads) {
+                    // As far as he is by the ear, else as fights usually are. The time it thinks passes as well.
+                    let far = [NoiseKind::Shot, NoiseKind::Steps].into_iter().filter_map(|k| self.sounds.belief(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp).unwrap_or(50.0);
+                    let each = turn_between(was, at) / (self.now - when) as f32;
+                    lead = (each * (super::real::flight_s(far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
+                }
+                let mut act = self.aim(foe.right + lead, foe.up);
                 // The rifle climbs: it is drawn down as it fires. The last step lets the sight go, so that the next look is not magnified.
                 // Standing: shooting while it steps aside, or stepping aside between bursts, lost more duels than it won (288 told duels, 2026-12-28).
                 act.push(StepInput { buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
@@ -603,7 +618,10 @@ impl Survivor {
         if trace {
             self.count(game, frame, &signs, &look, known);
         }
-        let act = self.decide(frame, &signs, &look);
+        let mut act = self.decide(frame, &signs, &look);
+        if self.thinks > 0 {
+            act.insert(0, StepInput::wait(self.thinks));
+        }
         self.went = heads(&act);
         if trace && self.knew.is_some() {
             eprintln!("[BATTLE ADVICE] t{} {:?}", game.step, self.chose);

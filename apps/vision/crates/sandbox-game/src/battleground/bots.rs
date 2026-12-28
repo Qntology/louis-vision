@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::hearing::NoiseKind;
+use super::real;
 use super::senses::kind_of;
 use super::world::{turn_between, Battle, LootKind, Solid, TALL};
 
@@ -291,7 +292,16 @@ impl Battle {
             self.reload(i);
         }
         let ty = self.fighters[known.who].chest()[1];
-        let (tx, tz) = self.fighters[known.who].taken_to_be(self.step, skill.late.0, skill.late.1);
+        let (mut tx, mut tz) = self.fighters[known.who].taken_to_be(self.step, skill.late.0, skill.late.1);
+        let mut ty = ty;
+        if self.config.real {
+            // Before him by as much as he goes while the bullet flies, and higher the farther; as well as it can.
+            let flies = real::flight_s(far) * 30.0;
+            let (nx, nz) = self.fighters[known.who].taken_to_be(self.step, 1, 0.0);
+            let (bx, bz) = self.fighters[known.who].taken_to_be(self.step, 4, 0.0);
+            (tx, tz) = (tx + (nx - bx) / 3.0 * flies * skill.late.1, tz + (nz - bz) / 3.0 * flies * skill.late.1);
+            ty += real::hold_over(far) * skill.late.1;
+        }
         let (x, z, eye) = (self.fighters[i].x, self.fighters[i].z, self.fighters[i].eye()[1]);
         // The error of the aim wanders and settles while it stays on the same one.
         mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;

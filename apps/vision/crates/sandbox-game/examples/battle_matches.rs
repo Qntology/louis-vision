@@ -21,7 +21,7 @@ fn main() {
     };
     let level = args.get(4).map_or(Level::Old, |id| Level::from_id(id).expect("old, low, middle, high, mixed"));
     for seed in first..first + matches {
-        let mut game = Battle::new(seed, BattleConfig { bots_play: level, throwables: std::env::var_os("THROWABLES").is_some(), ..BattleConfig::default() });
+        let mut game = Battle::new(seed, BattleConfig { bots_play: level, throwables: std::env::var_os("THROWABLES").is_some(), real: std::env::var_os("REAL").is_some(), ..BattleConfig::default() });
         let mut looks = None;
         match player {
             "waits" => while !game.over() { game.act(&[StepInput::wait(60)]).expect("a lawful act"); },
@@ -41,6 +41,8 @@ fn main() {
                     Ok(path) => Survivor::advised(Some(std::sync::Arc::new(serde_json::from_slice(&std::fs::read(path).expect("advice")).expect("advice")))),
                     Err(_) => Survivor::trained(),
                 };
+                survivor.thinks = std::env::var("THINKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                survivor.leads = std::env::var_os("LEADS").is_some();
                 play_on(&mut game, &mut survivor, senses.as_mut(), u64::MAX, told, true).expect("lawful acts");
                 looks = Some(survivor.looks);
             }

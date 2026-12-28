@@ -5,6 +5,7 @@ use std::sync::Arc;
 use sandbox_world::rng::Rng;
 use serde::{Deserialize, Serialize};
 
+use super::real;
 use super::bots::{Habits, Level, Mind};
 use super::land::{Cover, Land, WATER};
 use super::sound::{Mixer, SoundKind};
@@ -54,11 +55,14 @@ pub struct BattleConfig {
     /// Smoke and stun grenades lie about too, and more of the others.
     #[serde(default)]
     pub throwables: bool,
+    /// Bullets, wounds, armour, loading, healing, feet and the zone by the numbers of the real game (real.rs), as far as they are known.
+    #[serde(default)]
+    pub real: bool,
 }
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false }
     }
 }
 
@@ -130,6 +134,9 @@ pub struct Fighter {
     pub spare: u32,
     pub vest: bool,
     pub helmet: bool,
+    /// What the vest and the helmet still stand, by the real rules.
+    pub vest_left: f32,
+    pub helmet_left: f32,
     pub medkits: u32,
     pub grenades: u32,
     pub smokes: u32,
@@ -187,7 +194,7 @@ impl Fighter {
 
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
-            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false,
+            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
             stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
@@ -265,10 +272,10 @@ pub struct BattleTruth {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Tally {
-    damage: f32,
+pub(super) struct Tally {
+    pub damage: f32,
     shots: u32,
-    hits: u32,
+    pub hits: u32,
     reloads: u32,
     picked: u32,
     outside: u32,
@@ -303,6 +310,7 @@ pub struct Battle {
     pub looks_aside: f32,
     pub flying: Vec<Flying>,
     pub clouds: Vec<Cloud>,
+    pub bullets: Vec<real::Bullet>,
     /// Sounds of the last moments, for the bots: each hears by its own distance.
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
@@ -315,7 +323,7 @@ pub struct Battle {
     from_zone: Zone,
     pub(super) rng: Rng,
     held: Vec<String>,
-    tally: Tally,
+    pub(super) tally: Tally,
     over: bool,
     /// In a drill nobody has to be left for it to go on, and sounds may be given beforehand.
     pub(super) goes_on: bool,
@@ -379,7 +387,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), clouds: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
+            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(),
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -396,6 +404,23 @@ impl Battle {
         }
         battle.next_zone = battle.smaller_zone();
         battle
+    }
+
+    /// Nothing but flat ground: the shooting range.
+    pub(super) fn clear_field(&mut self) {
+        self.land = Arc::new(Land::flat(self.config.size_m));
+        self.blocks = Arc::default();
+        Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
+    }
+
+    pub(super) fn stand(&mut self, i: usize, at: (f32, f32), stance: usize) {
+        let y = self.land.height(at.0, at.1);
+        let f = &mut self.fighters[i];
+        (f.x, f.y, f.z, f.stance, f.swims, f.health) = (at.0, y, at.1, stance, false, 100.0);
+    }
+
+    pub(super) fn cools(&mut self, i: usize) {
+        self.fighters[i].cooldown = self.fighters[i].cooldown.saturating_sub(1);
     }
 
     /// Teaching only: from here on chance falls otherwise, so that a copy does not foretell what the game itself will do.
@@ -713,7 +738,8 @@ impl Battle {
 
     /// What passes by itself for everyone: the zone's harm, reloading, healing, recoil.
     fn wear(&mut self, i: usize) {
-        let harm = [0.6, 1.0, 2.0, 4.0, 7.0, 11.0][(self.phase as usize).min(5)] * STEP_S;
+        let harm = if self.config.real { real::ZONE_HARM[(self.phase as usize).min(8)] } else { [0.6, 1.0, 2.0, 4.0, 7.0, 11.0][(self.phase as usize).min(5)] } * STEP_S;
+        let full = if self.config.real { 100.0 } else { 80.0 };
         let f = &mut self.fighters[i];
         if !f.alive {
             return;
@@ -736,7 +762,7 @@ impl Battle {
             f.heal_left -= 1;
             if f.heal_left == 0 && f.medkits > 0 {
                 f.medkits -= 1;
-                f.health = f.health.max(80.0);
+                f.health = f.health.max(full);
             }
         }
         if self.zone.outside(f.x, f.z) > 0.0 {
@@ -751,7 +777,7 @@ impl Battle {
         }
     }
 
-    fn fall(&mut self, i: usize, cause: DeathCause) {
+    pub(super) fn fall(&mut self, i: usize, cause: DeathCause) {
         if !self.fighters[i].alive {
             return;
         }
@@ -793,12 +819,13 @@ impl Battle {
         }
         let along = f32::from(input.has("w")) - f32::from(input.has("s"));
         let aside = f32::from(input.has("d")) - f32::from(input.has("a"));
+        let (speeds, sprint, slow) = if self.config.real { (real::SPEED, if me.armed { real::SPRINT_ARMED } else { real::SPRINT }, real::WALK) } else { (SPEED, SPRINT, WALK_SLOWLY) };
         let speed = if input.has("LeftControl") {
-            WALK_SLOWLY.min(SPEED[me.stance])
+            slow.min(speeds[me.stance])
         } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !input.presses("1") {
-            SPRINT
+            sprint
         } else {
-            SPEED[me.stance]
+            speeds[me.stance]
         };
         let before = (me.x, me.z);
         if along != 0.0 || aside != 0.0 {
@@ -816,7 +843,7 @@ impl Battle {
             self.reload(0);
         }
         if heal && self.fighters[0].medkits > 0 && self.fighters[0].health < 80.0 && self.fighters[0].heal_left == 0 {
-            self.fighters[0].heal_left = HEAL_STEPS;
+            self.fighters[0].heal_left = if self.config.real { real::HEAL_STEPS } else { HEAL_STEPS };
         }
         if pick {
             self.pick_up(0);
@@ -862,6 +889,7 @@ impl Battle {
     }
 
     fn fly(&mut self) {
+        self.fly_bullets();
         let mut flying = std::mem::take(&mut self.flying);
         flying.retain_mut(|g| {
             g.speed[1] -= 9.8 * STEP_S;
@@ -945,14 +973,14 @@ impl Battle {
     pub(super) fn start_to_heal(&mut self, i: usize) {
         let f = &mut self.fighters[i];
         if f.medkits > 0 && f.health < 80.0 && f.heal_left == 0 {
-            (f.heal_left, f.moving) = (HEAL_STEPS, false);
+            (f.heal_left, f.moving) = (if self.config.real { real::HEAL_STEPS } else { HEAL_STEPS }, false);
         }
     }
 
     pub(super) fn reload(&mut self, i: usize) {
         let f = &mut self.fighters[i];
         if f.armed && f.reload_left == 0 && f.mag < MAG && f.spare > 0 {
-            f.reload_left = RELOAD_STEPS;
+            f.reload_left = if !self.config.real { RELOAD_STEPS } else if f.mag == 0 { real::RELOAD_EMPTY } else { real::RELOAD };
             let ([x, y, z], empty) = (f.chest(), f.mag == 0);
             if i == 0 {
                 self.tally.reloads += u32::from(empty);
@@ -970,8 +998,8 @@ impl Battle {
         match self.loot[n].kind {
             LootKind::Rifle if !f.armed => (f.armed, f.mag) = (true, MAG),
             LootKind::Rifle | LootKind::Ammo => f.spare += MAG,
-            LootKind::Vest => f.vest = true,
-            LootKind::Helmet => f.helmet = true,
+            LootKind::Vest => (f.vest, f.vest_left) = (true, real::VEST),
+            LootKind::Helmet => (f.helmet, f.helmet_left) = (true, real::HELMET),
             LootKind::Medkit => f.medkits += 1,
             LootKind::Grenade => f.grenades += 1,
             LootKind::Smoke => f.smokes += 1,
@@ -983,7 +1011,7 @@ impl Battle {
     }
 
     pub(super) fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
-        let speed = if self.fighters[i].swims { speed.min(SWIM) } else { speed };
+        let speed = if self.fighters[i].swims { speed.min(if self.config.real { real::SWIM } else { SWIM }) } else { speed };
         let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
         let here = self.land.height(x, z);
@@ -1010,6 +1038,15 @@ impl Battle {
         true
     }
 
+    /// Red edges for the player, and somebody to look for for a bot of the old kind.
+    pub(super) fn is_hit(&mut self, j: usize, by: usize) {
+        if j == 0 {
+            self.hurt_mark = 0;
+        } else if self.fighters[j].target.is_none() {
+            (self.fighters[j].target, self.fighters[j].seen_for) = (Some(by), 0);
+        }
+    }
+
     pub(super) fn fire(&mut self, i: usize, spread: f32) {
         let f = &self.fighters[i];
         if !f.armed || f.swims || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 {
@@ -1022,13 +1059,19 @@ impl Battle {
         if i == 0 {
             f.pitch = (f.pitch + KICK).min(1.3);
         }
-        (f.cooldown, f.flash_left, f.heal_left) = (SHOT_EVERY, 2, 0);
+        // Seven hundred rounds a minute are 2.57 steps from one to the next.
+        let every = if self.config.real && f.mag % 7 > 3 { SHOT_EVERY - 1 } else { SHOT_EVERY };
+        (f.cooldown, f.flash_left, f.heal_left) = (every, 2, 0);
         f.mag -= 1;
         f.recoil += 0.008;
         let muzzle = [o[0] + d[0] * 0.6, o[1], o[2] + d[2] * 0.6];
         self.sound(SoundKind::Shot, i, muzzle);
         if i == 0 {
             self.tally.shots += 1;
+        }
+        if self.config.real {
+            self.bullets.push(real::Bullet::leaves(i, o, d));
+            return;
         }
         let wall = self.first_block(o, d, 400.0);
         let struck = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive).filter_map(|j| hits(o, d, &self.fighters[j]).map(|(t, head)| (t, j, head)));
@@ -1189,7 +1232,7 @@ impl Battle {
 }
 
 /// Where a shot enters a fighter, and whether at the head.
-fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
+pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
     let tall = TALL[f.stance];
     let half = if f.stance == 2 { 0.5 } else { BODY_R };
     let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [f.y + y0, f.y + y1], solid: Solid::Wall });
@@ -1336,6 +1379,8 @@ mod tests {
     #[test]
     fn smoke_hides_and_a_stun_grenade_blinds_who_looks_at_it() {
         let mut b = field(14.0);
+        // Else it takes a rifle that lies about and ends the game.
+        b.loot.clear();
         b.fighters[1].yaw = 3.14;
         assert!(b.sees(0, 1, 90.0) && b.sees(1, 0, 90.0));
         (b.fighters[0].smokes, b.fighters[0].stuns) = (1, 1);
@@ -1347,9 +1392,9 @@ mod tests {
         let back = |b: &mut Battle| (b.fighters[1].x, b.fighters[1].z, b.fighters[1].yaw) = (80.0, 74.0, 3.14);
         back(&mut b);
         assert!(b.sees(1, 0, 90.0));
-        b.act(&[StepInput { dy: -90, repeat: super::super::Repeat(8), ..Default::default() }, StepInput::hold(&["8"], 1), StepInput::wait(88)]).unwrap();
+        b.act(&[StepInput { dy: -48, repeat: super::super::Repeat(8), ..Default::default() }, StepInput::hold(&["8"], 1), StepInput::wait(88)]).unwrap();
         back(&mut b);
-        b.act(&[StepInput::wait(12)]).unwrap();
+        b.act(&[StepInput::wait(24)]).unwrap();
         assert!(b.fighters[1].blind > 20 && !b.sees(1, 0, 90.0), "blind for {}", b.fighters[1].blind);
     }
 

@@ -144,6 +144,7 @@ pub fn among(seed: u64, level: Level, foes: u32) -> Result<Battle, String> {
         f.medkits = u32::from(has.contains("kit"));
     }
     game.config.throwables = true;
+    game.config.real = std::env::var_os("REAL").is_some();
     Ok(game)
 }
 

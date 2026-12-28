@@ -16,6 +16,7 @@ pub mod ears;
 pub mod hearing;
 pub mod land;
 pub mod player;
+pub mod real;
 pub mod senses;
 pub mod sound;
 pub mod survivor;
