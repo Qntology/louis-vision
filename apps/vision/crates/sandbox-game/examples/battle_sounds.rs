@@ -36,20 +36,32 @@ fn main() -> std::io::Result<()> {
             let me = (game.fighters[0].x, game.fighters[0].y, game.fighters[0].z);
             let put = |rng: &mut Rng, far: f32| { let (a, d) = (rng.range_f32(-3.14, 3.14), rng.range_f32(1.5, far)); [me.0 + a.sin() * d, me.1 + 1.0, me.2 + a.cos() * d] };
             match rng.below(12) {
-                0 | 1 => { let (at, step) = (put(&mut rng, 21.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Reload, 1, at, step); }
-                2 | 3 => { let (at, step) = (put(&mut rng, 19.0), game.step + 1 + u64::from(rng.below(24))); game.mixer.make(SoundKind::Pin, 1, at, step); }
+                0 | 1 => { let (at, step) = (put(&mut rng, 21.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Reload, 1001, at, step); }
+                2 | 3 => { let (at, step) = (put(&mut rng, 19.0), game.step + 1 + u64::from(rng.below(24))); game.mixer.make(SoundKind::Pin, 1002, at, step); }
                 4 | 5 => {
                     let (at, first, every) = (put(&mut rng, 40.0), game.step + 1, 10 + u64::from(rng.below(4)));
                     let kind = if rng.below(3) > 0 { SoundKind::Run } else { SoundKind::Walk };
-                    (0..3).for_each(|i| game.mixer.make(kind, 1, at, first + i * every));
+                    (0..3).for_each(|i| game.mixer.make(kind, 1003, at, first + i * every));
                 }
-                6 => { let (at, step) = (put(&mut rng, 120.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Blast, 1, at, step); }
+                6 => { let (at, step) = (put(&mut rng, 120.0), game.step + 1 + u64::from(rng.below(20))); game.mixer.make(SoundKind::Blast, 1004, at, step); }
                 // One round, or a few with a pause between, as people shoot and bots do not.
                 7 | 8 | 9 => {
                     let (at, first, every) = (put(&mut rng, 150.0), game.step + 1 + u64::from(rng.below(16)), 3 + u64::from(rng.below(9)));
-                    (0..1 + u64::from(rng.below(4))).for_each(|i| game.mixer.make(SoundKind::Shot, 1, at, first + i * every));
+                    (0..1 + u64::from(rng.below(4))).for_each(|i| game.mixer.make(SoundKind::Shot, 1005, at, first + i * every));
                 }
                 _ => {}
+            }
+            // Several shoot at once, each with a rhythm of his own, and somebody walks: whoever hears one direction only is lost here.
+            if rng.below(3) == 0 {
+                for who in 0..2 + rng.below(3) as usize {
+                    let (at, first) = (put(&mut rng, 130.0), game.step + 1 + u64::from(rng.below(18)));
+                    let (rounds, every) = if rng.below(2) == 0 { (3 + rng.below(6), 3) } else { (1 + rng.below(3), 6 + rng.below(9)) };
+                    (0..u64::from(rounds)).for_each(|i| game.mixer.make(SoundKind::Shot, 1010 + who, at, first + i * u64::from(every)));
+                }
+                for who in 0..rng.below(3) as usize {
+                    let (at, first) = (put(&mut rng, 30.0), game.step + 1 + u64::from(rng.below(8)));
+                    (0..3).for_each(|i| game.mixer.make(SoundKind::Run, 1020 + who, at, first + i * 11));
+                }
             }
             let shown = game.act(&[StepInput { dx: turn, repeat: Repeat(30), ..StepInput::hold(keys, 1) }]).expect("a lawful act");
             if shown.over || written == pieces {
@@ -57,7 +69,7 @@ fn main() -> std::io::Result<()> {
             }
             game.fighters[0].health = 100.0;
             sound.write_all(&shown.audio.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
-            let heard: Vec<_> = game.mixer.heard[known..].iter().map(|h| serde_json::json!({"kind": h.kind, "own": h.own, "at": h.sample as i64 - begun as i64, "bearing": h.bearing, "far": h.distance_m, "level": h.level, "wall": h.behind_wall})).collect();
+            let heard: Vec<_> = game.mixer.heard[known..].iter().map(|h| serde_json::json!({"kind": h.kind, "own": h.own, "by": h.by, "at": h.sample as i64 - begun as i64, "bearing": h.bearing, "far": h.distance_m, "level": h.level, "wall": h.behind_wall})).collect();
             writeln!(told, "{}", serde_json::json!({"match": round, "turn": turn, "heard": heard}))?;
             written += 1;
         }

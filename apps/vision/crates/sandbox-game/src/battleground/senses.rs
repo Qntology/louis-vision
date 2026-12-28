@@ -100,6 +100,17 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     people.chain(things).filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).filter(|(x, y, _)| !under_map(*x, *y)).map(|(x, y, far)| (kind, x, y, far))).collect()
 }
 
+/// Truth, for teaching and counting: bodies and boxes in the picture, which are nobody to shoot at.
+pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
+    let eye = game.player().eye();
+    let lies = game.bodies().map(|(_, at)| at);
+    let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some()).map(|f| {
+        let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
+        [x, game.land.surface(x, z) + 0.23, z]
+    });
+    lies.chain(boxes).filter(|at| (at[0] - eye[0]).hypot(at[2] - eye[2]) < PEOPLE_M && !game.blocked(eye, *at) && !game.smoked(eye, *at)).filter_map(|at| pixel_of(game, at)).filter(|(x, y, _)| !under_map(*x, *y)).collect()
+}
+
 /// Diagnosis only: told what is there instead of sensing it. Never a score.
 pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
     let pitch = game.player().pitch;
@@ -196,6 +207,30 @@ mod tests {
             }
         }
         assert!(seen > 15, "{seen}");
+    }
+
+    #[test]
+    fn who_fell_lies_there_with_his_box_and_is_nobody_to_shoot_at() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::default() });
+        let (me, yaw) = ((game.fighters[0].x, game.fighters[0].z), game.fighters[0].yaw);
+        let far = (4..14).rev().map(|m| m as f32).find(|m| {
+            let at = [me.0 + yaw.sin() * m, game.player().y + 0.2, me.1 + yaw.cos() * m];
+            !game.blocked(game.player().eye(), at)
+        });
+        let Some(far) = far else { panic!("no open place") };
+        (game.fighters[1].x, game.fighters[1].z) = (me.0 + yaw.sin() * far, me.1 + yaw.cos() * far);
+        game.fighters[1].y = game.land.surface(game.fighters[1].x, game.fighters[1].z);
+        game.fighters[1].yaw = yaw + 1.4;
+        game.fighters[1].alive = false;
+        let empty = game.frame();
+        game.fighters[1].alive = true;
+        game.fall(1, super::super::world::DeathCause::Shot);
+        assert!(dead_in_picture(&game).len() == 2 && in_picture(&game).iter().all(|s| s.0 != SightKind::Person));
+        let changed = |game: &Battle| game.frame().rgb.iter().zip(&empty.rgb).filter(|(a, b)| a != b).count();
+        let with_body = changed(&game);
+        game.step += super::super::world::BODY_LIES_STEPS;
+        assert_eq!(dead_in_picture(&game).len(), 1);
+        assert!(with_body > changed(&game) && changed(&game) > 100, "{with_body}");
     }
 
     #[test]

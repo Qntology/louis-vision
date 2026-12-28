@@ -11,7 +11,7 @@ use std::io::Write;
 
 use sandbox_game::battleground::battle_eyes::{PATCH, SKY_ROWS};
 use sandbox_game::battleground::player::read_signs;
-use sandbox_game::battleground::senses::{in_picture, told_ways, Numb, SightKind};
+use sandbox_game::battleground::senses::{dead_in_picture, in_picture, told_ways, Numb, SightKind};
 use sandbox_game::battleground::survivor::{Survivor, Told};
 use sandbox_game::battleground::video::streamed;
 use sandbox_game::battleground::{Battle, BattleConfig, Level, FRAME_W};
@@ -35,7 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (mut frame, mut audio, mut known, mut kept, mut last) = (game.frame(), Vec::new(), 0, 0, 0);
         while !game.over() && kept < most {
             let there = in_picture(&game);
-            let someone = there.iter().any(|s| s.0 == SightKind::Person);
+            let dead = dead_in_picture(&game);
+            let someone = !dead.is_empty() || there.iter().any(|s| s.0 == SightKind::Person);
             // Looks that follow each other show nearly the same.
             if !read_signs(&frame).map_open && game.aloft().is_none() && (game.step >= last + 20 || last == 0) && (someone || rng.below(4) == 0) {
                 if let Some(clean) = &mut clean {
@@ -45,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     rgb.write_all(&frame.rgb[below..])?;
                 }
                 let of = |kind: SightKind| there.iter().filter(|s| s.0 == kind).map(|s| [s.1, s.2, s.3]).collect::<Vec<_>>();
-                writeln!(told, "{}", serde_json::json!({"people": of(SightKind::Person), "things": of(SightKind::Thing), "ways": told_ways(&game), "seed": seed, "step": game.step}))?;
+                writeln!(told, "{}", serde_json::json!({"people": of(SightKind::Person), "things": of(SightKind::Thing), "dead": dead, "ways": told_ways(&game), "seed": seed, "step": game.step}))?;
                 (kept, last) = (kept + 1, game.step);
             }
             let now = game.mixer.heard.len();

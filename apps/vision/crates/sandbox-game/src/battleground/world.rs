@@ -38,6 +38,8 @@ const KICK: f32 = 0.0045;
 const RELOAD_STEPS: u32 = 66;
 const HEAL_STEPS: u32 = 120;
 const BODY_DAMAGE: f32 = 34.0;
+/// A body lies there for 45 seconds, its box for good. Players say 30 to 60 seconds; nobody publishes it: assumed.
+pub const BODY_LIES_STEPS: u64 = 45 * STEPS_PER_S as u64;
 const HEAD_TIMES: f32 = 2.2;
 const CELL: f32 = 8.0;
 /// Side of the square that the open map shows when it was drawn nearer.
@@ -143,6 +145,8 @@ pub struct Fighter {
     pub stance: usize,
     pub health: f32,
     pub alive: bool,
+    /// When it fell: its body lies there for a while, and its box for good.
+    pub fell: Option<u64>,
     pub armed: bool,
     pub mag: u32,
     pub spare: u32,
@@ -210,7 +214,7 @@ impl Fighter {
 
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
-            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
+            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
             stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
@@ -279,6 +283,8 @@ pub struct BattleTruth {
     pub armed: bool,
     pub damage: f32,
     pub shots: u32,
+    /// Fired at somebody who was dead already, with nobody alive beside him.
+    pub shots_at_dead: u32,
     pub hits: u32,
     pub reloads_when_empty: u32,
     pub picked_up: u32,
@@ -295,6 +301,7 @@ pub struct BattleTruth {
 pub(super) struct Tally {
     pub damage: f32,
     shots: u32,
+    at_dead: u32,
     pub hits: u32,
     reloads: u32,
     picked: u32,
@@ -540,7 +547,7 @@ impl Battle {
         let place = if me.alive { self.alive() } else { me.place };
         BattleTruth {
             step: self.step, alive: self.alive(), place, kills: me.kills, points: placement_points(place) + me.kills,
-            survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots,
+            survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots, shots_at_dead: t.at_dead,
             hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
             stuck_s: t.stuck as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
@@ -858,9 +865,9 @@ impl Battle {
         if !self.fighters[i].alive {
             return;
         }
-        let place = self.alive();
+        let (place, step) = (self.alive(), self.step);
         let f = &mut self.fighters[i];
-        (f.alive, f.health, f.place, f.died_of) = (false, 0.0, place, Some(cause));
+        (f.alive, f.health, f.place, f.died_of, f.fell) = (false, 0.0, place, Some(cause), Some(step));
         let (x, z, armed, spare, gun) = (f.x, f.z, f.armed, f.spare, f.gun);
         if armed {
             self.loot.push(Loot { kind: LootKind::Rifle, x, z, taken: false, gun });
@@ -1225,6 +1232,7 @@ impl Battle {
         self.sound(SoundKind::Shot, i, muzzle);
         if i == 0 {
             self.tally.shots += 1;
+            self.tally.at_dead += u32::from(self.aims_at_dead(o, d));
         }
         if self.config.real {
             self.bullets.push(real::Bullet::leaves(i, o, d, gun));
@@ -1257,6 +1265,25 @@ impl Battle {
             self.fighters[i].kills += 1;
             self.fall(j, DeathCause::Shot);
         }
+    }
+
+    /// Bodies that still lie there: which fighter, and the middle of its body.
+    pub fn bodies(&self) -> impl Iterator<Item = (usize, [f32; 3])> + '_ {
+        let lies = |f: &Fighter| f.fell.is_some_and(|at| self.step - at < BODY_LIES_STEPS);
+        self.fighters.iter().enumerate().skip(1).filter(move |(_, f)| !f.alive && lies(f)).map(|(i, f)| (i, [f.x, f.y + 0.15, f.z]))
+    }
+
+    /// Whether a body or its box lies along this way, and nobody alive beside it.
+    fn aims_at_dead(&self, o: [f32; 3], d: [f32; 3]) -> bool {
+        let off = |at: [f32; 3], wide: f32| {
+            let v = [at[0] - o[0], at[1] - o[1], at[2] - o[2]];
+            let far = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(0.1);
+            let along = ((v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / far).clamp(-1.0, 1.0);
+            (far < 160.0 && !self.blocked(o, at)).then(|| along.acos() - (wide / far).atan())
+        };
+        let near = |at: [f32; 3], wide: f32, reach: f32| off(at, wide).is_some_and(|a| a < reach);
+        let dead = self.fighters.iter().skip(1).filter(|f| f.fell.is_some()).any(|f| near([f.x, f.y + 0.2, f.z], 0.9, 0.012));
+        dead && !self.fighters.iter().skip(1).any(|f| f.alive && near(f.chest(), 0.5, 0.06))
     }
 
     pub(super) fn sees(&self, i: usize, j: usize, reach: f32) -> bool {

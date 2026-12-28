@@ -113,6 +113,9 @@ struct Card<'a> {
 
 enum What<'a> {
     Person(&'a Fighter, usize),
+    /// Somebody who fell, and the box with what he had.
+    Body(&'a Fighter, usize),
+    Box,
     Thing(LootKind),
     /// Of this radius.
     Smoke(f32),
@@ -250,7 +253,12 @@ impl<'a> View<'a> {
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind) });
         let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()) });
         let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c) });
-        people.chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i) });
+        let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
+            let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
+            Card { x, y: game.land.surface(x, z), z, half: 0.4, what: What::Box }
+        });
+        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
     /// One upright line of the picture, from the top.
@@ -363,6 +371,8 @@ impl<'a> View<'a> {
         let u = (slope - off.tan()) * depth;
         let tall = match card.what {
             What::Person(f, _) => TALL[f.stance] + 0.1,
+            What::Body(..) => 0.4,
+            What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
             What::Car(_) => 1.45,
@@ -375,6 +385,8 @@ impl<'a> View<'a> {
             let h = self.eye[1] - card.y + (self.horizon - y as f32 - 0.5) * depth / self.focal;
             let c = match card.what {
                 What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
+                What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
+                What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
@@ -638,6 +650,39 @@ fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3
     let swing = if f.moving { ((f.x + f.z) * 3.0).sin() * 0.14 } else { 0.03 };
     let spread = 0.07 + swing.abs() * (1.0 - h / hip);
     ((u - spread).abs() < 0.075 || (u + spread).abs() < 0.075).then_some((trousers, false))
+}
+
+/// Somebody who fell: flat on the ground as he fell, arms and legs apart, without a rifle.
+fn body(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3], bool)> {
+    let shirt = SHIRTS[i % SHIRTS.len()];
+    let trousers = SHIRTS[(i / SHIRTS.len() + 3) % SHIRTS.len()].map(|v| v * 0.7);
+    // Along the body from the feet (-0.9) to the head (0.9), as it is seen from this side; from its end it is a low heap.
+    let (side, end) = (turned.sin(), turned.cos().abs());
+    let long = 0.9 * side.abs() + 0.28 * end;
+    if h < 0.0 || u.abs() > long {
+        return None;
+    }
+    let along = if side.abs() > 0.3 { u / long * side.signum() } else { -0.2 + h * 4.0 };
+    let (top, c) = if along > 0.76 {
+        (0.24, if f.helmet { [66.0, 78.0, 58.0] } else { [206.0, 164.0, 132.0] })
+    } else if along > 0.05 {
+        (0.27, if f.vest { [58.0, 66.0, 78.0] } else { shirt })
+    } else {
+        (0.17, trousers)
+    };
+    let lies = h < top * (0.8 + 0.4 * grain(6, along * 5.0, i as f32));
+    // One arm lies away from him.
+    let arm = side.abs() > 0.3 && (0.3..0.5).contains(&along) && h < 0.1;
+    (lies || arm).then_some((c, false))
+}
+
+/// The box with what he had.
+fn death_box(u: f32, h: f32) -> Option<([f32; 3], bool)> {
+    if !(0.0..0.46).contains(&h) || u.abs() > 0.38 {
+        return None;
+    }
+    let edge = u.abs() > 0.33 || !(0.05..0.41).contains(&h) || (h - 0.3).abs() < 0.02;
+    Some((if edge { [84.0, 72.0, 52.0] } else { [138.0, 120.0, 84.0] }, false))
 }
 
 /// A car as long and wide as it is from this side: wheels, body, windows, roof.

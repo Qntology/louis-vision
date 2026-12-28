@@ -47,6 +47,8 @@ pub struct Heard {
     pub kind: SoundKind,
     /// The player's own sound.
     pub own: bool,
+    /// Who made it.
+    pub by: usize,
     /// Number of the sample at which it arrived.
     pub sample: u64,
     /// Radians to the right of straight ahead.
@@ -149,7 +151,7 @@ impl Mixer {
                 m.told = true;
                 let level = whole * voice.clear.iter().fold(0.0f32, |a, v| a.max(v.abs()));
                 if level > HEARD_LEVEL {
-                    heard.push(Heard { kind: m.kind, own, sample: (start + f64::from(delay)) as u64, bearing, world: bearing + yaw, distance_m: far, level, behind_wall: m.wall });
+                    heard.push(Heard { kind: m.kind, own, by: m.by, sample: (start + f64::from(delay)) as u64, bearing, world: bearing + yaw, distance_m: far, level, behind_wall: m.wall });
                 }
             }
             for (i, both) in mix.iter_mut().enumerate() {

@@ -87,6 +87,8 @@ pub struct Looks {
     /// Directions known to be open or closed.
     pub open: (u32, u32),
     pub sounds: (u32, u32),
+    /// Everybody who shot near by, not the loudest alone, where several did.
+    pub shooters: (u32, u32),
     /// Runs that came at least half as far as they were meant to.
     pub runs: (u32, u32),
 }
@@ -1002,6 +1004,17 @@ impl Survivor {
             now.sounds.0 += u32::from(right);
             now.sounds.1 += u32::from(loudest.is_some() || belief.is_some());
         }
+        // Where several shoot: how many of them does it know of?
+        let mut shooters: Vec<(usize, f32)> = Vec::new();
+        for h in game.mixer.heard[known..].iter().filter(|h| !h.own && kind_of(h.kind) == Some(NoiseKind::Shot) && h.distance_m < SHOTS_M && still.iter().any(|(from, n, _)| (sample(*from)..sample(from + n)).contains(&h.sample))) {
+            if shooters.iter().all(|(by, at)| *by != h.by && turn_between(*at, h.world).abs() > 0.3) {
+                shooters.push((h.by, h.world));
+            }
+        }
+        if shooters.len() > 1 {
+            let believed: Vec<f32> = self.sounds.belief(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age * 30.0 < self.went.len() as f32).map(|b| b.at).collect();
+            now.shooters = matched(&shooters.iter().map(|s| s.1).collect::<Vec<_>>(), &believed, |a, b| turn_between(a, b).abs() < SAME_SIDE);
+        }
         if !signs.map_open {
             let ways = told_ways(game);
             now.people = part(SightKind::Person);
@@ -1009,11 +1022,11 @@ impl Survivor {
             now.open = (ways.iter().zip(&look.ways).filter(|(a, b)| same_way(**a, **b)).count() as u32, WAYS as u32);
         }
         eprintln!(
-            "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{}",
-            game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1
+            "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{} shooters {}/{}",
+            game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1, now.shooters.0, now.shooters.1
         );
         let all = &mut self.looks;
-        for (all, one) in [(&mut all.signs, now.signs), (&mut all.people, now.people), (&mut all.things, now.things), (&mut all.open, now.open), (&mut all.sounds, now.sounds)] {
+        for (all, one) in [(&mut all.signs, now.signs), (&mut all.people, now.people), (&mut all.things, now.things), (&mut all.open, now.open), (&mut all.sounds, now.sounds), (&mut all.shooters, now.shooters)] {
             all.0 += one.0;
             all.1 += one.1;
         }
