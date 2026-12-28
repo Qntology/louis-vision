@@ -117,6 +117,15 @@ impl Learned {
         Ok(Learned { tower: tower(gemma, LAYERS, device)?, reader: Reader::load(OWN_READER)?, ears: Ears::own()? })
     }
 
+    /// Milliseconds of the two parts of a look: the picture tower and the reader.
+    pub fn timed(&self, frame: &GameFrame) -> Result<[(&'static str, f32); 2]> {
+        let begun = std::time::Instant::now();
+        let vectors = patch_vectors(&self.tower, frame)?;
+        let tower = begun.elapsed().as_secs_f32() * 1000.0;
+        self.reader.said_and_ways(vectors)?;
+        Ok([("the picture tower", tower), ("the reader", begun.elapsed().as_secs_f32() * 1000.0 - tower)])
+    }
+
     fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
         let said = self.reader.said_and_ways(patch_vectors(&self.tower, frame)?)?;
         let mut sights = Vec::new();

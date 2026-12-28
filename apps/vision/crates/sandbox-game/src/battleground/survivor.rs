@@ -3,6 +3,7 @@
 //! reloads and heals between fights. It knows the world only through the screen's signs, the map and its [`Senses`].
 
 use std::f32::consts::{PI, TAU};
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -52,6 +53,30 @@ impl Told {
         self != Told::default()
     }
 }
+
+/// The game that does not wait: milliseconds that go by between a picture and the act that answers it. Taken from measuring
+/// ([`Spent`]) and not from the clock of the moment, so that a match goes the same way again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pace {
+    /// Every decision: the way of the picture here and of the act back, reading the signs, choosing.
+    pub always: u32,
+    /// Looking at the picture with the learned eyes. Not while the map lies open.
+    pub eyes: u32,
+    /// Every piece of sound the ears listen to.
+    pub ear: u32,
+}
+
+impl Pace {
+    /// Steps without a key. One at least: between two acts the game always has one.
+    pub fn steps(self, looks: bool, pieces: usize) -> u32 {
+        let ms = self.always + if looks { self.eyes } else { 0 } + self.ear * pieces as u32;
+        (ms * STEPS_PER_S).div_ceil(1000).max(1)
+    }
+}
+
+/// Milliseconds one decision really took: eyes, ears, the rest.
+pub type Spent = [f32; 3];
 
 /// Right and asked, for every stage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -133,6 +158,10 @@ pub struct Survivor {
     pub told_to: Option<Order>,
     /// Steps that go by between a picture and the act that answers it: the asynchronous game does not wait, and holds no key meanwhile.
     pub thinks: u32,
+    /// Sets `thinks` anew for every decision by what it has to look at and to listen to.
+    pub pace: Option<Pace>,
+    /// What every decision took, for measuring. Nothing is decided by it.
+    pub spent: Vec<Spent>,
     /// Bullets need time to arrive: it aims before one who moves.
     pub leads: bool,
     /// Where the last one it shot at was, and when: how fast he moves across.
@@ -602,8 +631,13 @@ impl Survivor {
 
     /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
     pub fn turn_of(&mut self, game: &mut Battle, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], known: usize, told: Told, trace: bool) -> Result<super::Shown, String> {
+        let begun = Instant::now();
+        let since = |at: Instant| at.elapsed().as_secs_f32() * 1000.0;
         let signs = read_signs(frame);
+        let read = since(begun);
+        let looks = Instant::now();
         let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
+        let eyes = since(looks);
         // Nobody is told what the open map hides.
         for (on, kind) in [(told.people, SightKind::Person), (told.things, SightKind::Thing)] {
             if on && !signs.map_open {
@@ -614,11 +648,18 @@ impl Survivor {
         if told.ways {
             look.ways = told_ways(game);
         }
-        self.hear(game, senses, audio, known, told.sounds, signs.heading);
+        let listens = Instant::now();
+        let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
+        let ears = since(listens);
         if trace {
             self.count(game, frame, &signs, &look, known);
         }
+        if let Some(pace) = self.pace {
+            self.thinks = pace.steps(!signs.map_open, pieces);
+        }
+        let chooses = Instant::now();
         let mut act = self.decide(frame, &signs, &look);
+        self.spent.push([eyes, ears, read + since(chooses)]);
         if self.thinks > 0 {
             act.insert(0, StepInput::wait(self.thinks));
         }
@@ -657,13 +698,15 @@ impl Survivor {
     }
 
     /// Every stretch of the last act with a still head is heard by itself and goes into the memory with the direction it looked to.
-    fn hear(&mut self, game: &Battle, senses: &mut dyn Senses, audio: &[i16], known: usize, told: bool, heading: Option<f32>) {
+    /// Says how many there were.
+    fn hear(&mut self, game: &Battle, senses: &mut dyn Senses, audio: &[i16], known: usize, told: bool, heading: Option<f32>) -> usize {
         let steps = self.went.len();
         let begun = game.step - steps.min(game.step as usize) as u64;
         self.now = game.step;
-        let Some(heading) = heading.filter(|_| steps > 0) else { return };
+        let Some(heading) = heading.filter(|_| steps > 0) else { return 0 };
         let sample = |step: usize| (begun + step as u64) * u64::from(AUDIO_RATE) / 30;
-        for (from, n, still_to_turn) in held(&self.went) {
+        let pieces = held(&self.went);
+        for &(from, n, still_to_turn) in &pieces {
             let yaw = heading - still_to_turn;
             let range = sample(from)..sample(from + n);
             let cut = |s: u64| ((s - sample(0)) as usize * 2).min(audio.len());
@@ -679,6 +722,7 @@ impl Survivor {
         if !self.loud && self.sounds.belief(NoiseKind::Shot, self.now).is_some_and(|b| b.metres < SHOTS_M && b.age < 3.0) {
             self.rounds.listen(audio, begun);
         }
+        pieces.len()
     }
 
     fn count(&mut self, game: &Battle, frame: &GameFrame, signs: &Signs, look: &Look, known: usize) {
