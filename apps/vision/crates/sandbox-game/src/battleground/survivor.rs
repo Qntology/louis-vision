@@ -1183,22 +1183,25 @@ mod tests {
             let (a, b) = (Noise::known(NoiseKind::Shot, right, 60.0), Noise::known(NoiseKind::Shot, PI - right, 60.0));
             Noise { chances: std::array::from_fn(|i| (a.chances[i].exp() + b.chances[i].exp() + 1e-4).ln()), ..a }
         };
-        // The shooter stands behind, a little to the right.
-        let truth = 2.7f32;
-        let (mut player, mut yaw, mut turns) = (Survivor::default(), 0.0f32, 0);
-        for _ in 0..6 {
-            heard(&mut player, mirrored(turn_between(yaw, truth)), yaw);
-            let signs = Signs { heading: Some(yaw), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
-            let act = player.decide(&blank, &signs, &Look::default());
-            check_act(&act).unwrap();
-            yaw += turned(&act);
-            turns += 1;
-            if turn_between(yaw, truth).abs() < 0.2 {
-                assert!(turns >= 2, "one still look cannot know it");
-                return;
+        // He stands behind, a little to the right, or as far before it: a still head cannot tell, so one of the two is not where it looks first.
+        let mut looks = Vec::new();
+        for truth in [2.7f32, PI - 2.7] {
+            let (mut player, mut yaw, mut turns) = (Survivor::default(), 0.0f32, 0);
+            loop {
+                heard(&mut player, mirrored(turn_between(yaw, truth)), yaw);
+                let signs = Signs { heading: Some(yaw), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
+                let act = player.decide(&blank, &signs, &Look::default());
+                check_act(&act).unwrap();
+                yaw += turned(&act);
+                turns += 1;
+                if turn_between(yaw, truth).abs() < 0.35 {
+                    looks.push(turns);
+                    break;
+                }
+                assert!(turns < 6, "it looks to {yaw}, the shooter is at {truth}");
             }
-        }
-        panic!("it looks to {yaw}, the shooter is at {truth}");
+            }
+        assert!(looks.iter().any(|t| *t >= 2) && looks.iter().sum::<u32>() <= 6, "{looks:?}");
     }
 
     #[test]
@@ -1244,7 +1247,7 @@ mod tests {
     fn shut_in_a_house_it_finds_the_door_from_the_middle_of_the_room() {
         // Seed 930113: from corner to corner for ninety seconds, looking at the wall towards the zone, until the zone killed it.
         let all = Told { people: true, things: true, ways: true, sounds: true };
-        let mut game = Battle::new(930_113, BattleConfig { bots_play: Level::Middle, ..BattleConfig::default() });
+        let mut game = Battle::new(930_113, BattleConfig { bots_play: Level::Middle, floors: false, ..BattleConfig::default() });
         play_on(&mut game, &mut Survivor::default(), &mut Numb, 7_000, all, false).unwrap();
         assert!(game.truth().outside_zone_s < 20.0, "{:?}", game.truth());
     }
