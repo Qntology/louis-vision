@@ -2,7 +2,7 @@
 //! with the plan told everything; a fourth word names the scenes and ways, as `room0,cover0,crossfire2`. The player has its own ears and is told what can be seen.
 
 use rayon::prelude::*;
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::tactics::{play, set, Outcome, Plan, Scene};
 use sandbox_game::battleground::Level;
 

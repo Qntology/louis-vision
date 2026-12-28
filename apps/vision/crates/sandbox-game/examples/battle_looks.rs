@@ -11,7 +11,7 @@
 
 use std::io::Write;
 
-use sandbox_game::battleground::battle_eyes::{PATCH, SKY_ROWS};
+use sandbox_game::battleground::island_eyes::{PATCH, SKY_ROWS};
 use sandbox_game::battleground::player::read_signs;
 use sandbox_game::battleground::senses::{dead_in_picture, in_picture, people_shown, told_ways, Numb, SightKind};
 use sandbox_game::battleground::survivor::{Survivor, Told};

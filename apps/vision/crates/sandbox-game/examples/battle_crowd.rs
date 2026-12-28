@@ -1,6 +1,6 @@
 //! Among several: `battle_crowd PLAYER FIRST TIMES LEVEL`, one line of JSON for one, two, three and five foes. PLAYER as in `battle_drills`.
 
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::drills::crowd;
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{Survivor, Told};

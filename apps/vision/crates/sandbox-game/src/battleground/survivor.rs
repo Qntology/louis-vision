@@ -173,7 +173,7 @@ pub struct Survivor {
     pub leads: bool,
     /// Where the last one it shot at was, and when: how fast he moves across.
     aimed: Option<(f32, u64)>,
-    /// It plays by the official keys and the real game's times (`BattleConfig::like`, `real`).
+    /// It plays by the official benchmark's keys and the published times (`BattleConfig::like`, `real`).
     pub like: bool,
     pub real: bool,
     /// Metres to the nearest house below at the last look from the plane, and the house it comes down at.

@@ -1,7 +1,7 @@
 //! The drills of the `battleground`: `battle_drills PLAYER FIRST_SEED TIMES [DRILL,...]`, one line of JSON for every trial.
 //! PLAYER is `numb`, `learned` or `told-...` as in `battle_matches`.
 
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::drills::{run, Drill};
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{Survivor, Told};

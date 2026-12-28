@@ -4,7 +4,7 @@
 use candle_core::Device;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::hearing::{middle_of, WAYS_ROUND};
 use sandbox_game::battleground::player::read_signs;
 use sandbox_game::battleground::senses::{Numb, Senses, SightKind};
@@ -206,7 +206,7 @@ impl Runtime {
                     BattleSenses::Learned(Box::new(learned))
                 }
                 Err(e) => {
-                    eprintln!("[BATTLE EYES] 배운 눈과 귀를 열지 못해 지도만 봅니다: {e:#}");
+                    eprintln!("[ISLAND EYES] 배운 눈과 귀를 열지 못해 지도만 봅니다: {e:#}");
                     BattleSenses::MapOnly
                 }
             };

@@ -506,7 +506,7 @@ impl<'a> View<'a> {
                 self.fill(x - 26, y - 14 + n * 14, 12, 12, c);
             }
         }
-        // Coloured dots of three points do not live through a stream: there the counts are white on a dark plate, as in the real game.
+        // Coloured dots of three points do not live through a stream: there the counts are white on a dark plate, as in the published pictures.
         let plain = game.config.like || game.config.streamed;
         let paint = |c: [f32; 3]| if plain { white } else { c };
         if plain {

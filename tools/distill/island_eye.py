@@ -1,7 +1,7 @@
 """Teaches the quick eye of sandbox-game battleground/quick_eye.rs.
 
     battle_looks FIRST_SEED MATCHES LEVEL MOST NAME      (example of sandbox-game; names train_low, train_low2, dev_low, test_low … for low, middle, high)
-    python battle_eye.py EYE.pt MINUTES [THREADS] [FIRST.pt]     in the folder of the looks; then battle_eye_export.py EYE.pt OUT.safetensors
+    python island_eye.py EYE.pt MINUTES [THREADS] [FIRST.pt]     in the folder of the looks; then island_eye_export.py EYE.pt OUT.safetensors
 
 Since 2026-12-28 evening the looks are made with SHOULDER=1 POSED=1: half of them from behind the shoulder, some of the people crouched or lying, and
 somebody is there when points of him are drawn, not when his chest can be seen. Before that heads over walls were taught as nobody (0 of 17 found),

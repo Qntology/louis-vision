@@ -177,7 +177,7 @@ impl Senses for Learned {
 
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
         self.people_and_things(frame).unwrap_or_else(|e| {
-            eprintln!("[BATTLE EYES] the picture could not be read: {e:#}");
+            eprintln!("[ISLAND EYES] the picture could not be read: {e:#}");
             Look::default()
         })
     }

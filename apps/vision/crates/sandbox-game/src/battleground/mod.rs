@@ -9,7 +9,7 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
-pub mod battle_eyes;
+pub mod island_eyes;
 pub mod bots;
 pub mod cars;
 pub mod drills;
@@ -101,7 +101,7 @@ fn twice(names: &[String]) -> bool {
     names.iter().enumerate().any(|(i, name)| names[..i].contains(name))
 }
 
-/// Refused as a whole, never clipped: a player must not learn a move the real game would refuse.
+/// Refused as a whole, never clipped: a player must not learn a move the official benchmark would refuse.
 pub fn check_act(chunk: &[StepInput]) -> Result<u32, String> {
     if chunk.is_empty() || chunk.len() > MOST_ENTRIES {
         return Err(format!("an act has 1..{MOST_ENTRIES} entries, not {}", chunk.len()));

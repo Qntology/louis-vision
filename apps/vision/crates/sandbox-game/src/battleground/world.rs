@@ -68,7 +68,7 @@ pub struct BattleConfig {
     /// Smoke and stun grenades lie about too, and more of the others.
     #[serde(default)]
     pub throwables: bool,
-    /// Bullets, wounds, armour, loading, healing, feet and the zone by the numbers of the real game (real.rs), as far as they are known.
+    /// Bullets, wounds, armour, loading, healing, feet and the zone by the published numbers (real.rs), as far as they are known.
     #[serde(default)]
     pub real: bool,
     /// It begins in a plane, with the official keys (like.rs).

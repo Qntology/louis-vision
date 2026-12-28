@@ -5,7 +5,7 @@
 //! for diagnosis and never as a score, `told-` and what it is told: `people`, `things`, `ways`, `sounds` joined by `+`; `learned+told-…` has its own senses for the rest.
 
 use sandbox_game::battleground::player::Walker;
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, StepInput};
