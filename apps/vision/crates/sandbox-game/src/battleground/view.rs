@@ -21,6 +21,12 @@ const SHIRTS: [[f32; 3]; 8] = [
 /// Side of the small map and where it stands.
 pub const MAP_PX: usize = 144;
 pub const MAP_AT: (usize, usize) = (W - MAP_PX - 12, H - MAP_PX - 12);
+/// Whether the small map lies over this place of the picture: nobody can be seen there, only the player's own mark, which looks like somebody.
+pub fn under_map(x: f32, y: f32) -> bool {
+    let inside = |v: f32, from: usize| v >= from as f32 - 4.0 && v < (from + MAP_PX) as f32 + 4.0;
+    inside(x, MAP_AT.0) && inside(y, MAP_AT.1)
+}
+
 /// How many metres of the ground around the player the small map shows from side to side.
 pub const MAP_SHOWS_M: f32 = 300.0;
 /// The whole island, when the player opens it.

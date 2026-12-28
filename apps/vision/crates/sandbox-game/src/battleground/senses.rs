@@ -3,7 +3,7 @@
 
 use super::hearing::{Noise, NoiseKind};
 use super::sound::{Heard, SoundKind};
-use super::view::{focal, FRAME_H, FRAME_W};
+use super::view::{focal, under_map, FRAME_H, FRAME_W};
 use super::world::{turn_between, Battle};
 use crate::render::GameFrame;
 
@@ -97,7 +97,7 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let people = game.fighters.iter().skip(1).filter(|f| f.alive).map(|f| (SightKind::Person, f.chest(), PEOPLE_M));
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, game.land.surface(l.x, l.z) + 0.12, l.z], THINGS_M));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
-    people.chain(things).filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).map(|(x, y, far)| (kind, x, y, far))).collect()
+    people.chain(things).filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).filter(|(x, y, _)| !under_map(*x, *y)).map(|(x, y, far)| (kind, x, y, far))).collect()
 }
 
 /// Diagnosis only: told what is there instead of sensing it. Never a score.

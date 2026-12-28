@@ -11,6 +11,7 @@ use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
 use super::ears::Ears;
 use super::hearing::Noise;
 use super::quick_eye::QuickEye;
+use super::view::under_map;
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
@@ -145,6 +146,9 @@ impl Learned {
                 let (row, col) = (i / COLS, i % COLS);
                 let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
                 let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
+                if under_map(x, y) {
+                    continue;
+                }
                 let (right, up) = turn_to_pixel(x, y, 0.0);
                 sights.push(Sight { kind, right, up });
             }
@@ -185,6 +189,20 @@ impl Senses for Learned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_on_the_small_map_is_nobody() {
+        // It shot at its own mark, and told everybody where it stood: 536 shots in six matches, 16 hits.
+        let mut eyes = Learned::own(&Device::Cpu).unwrap();
+        for seed in 0..12 {
+            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, ..Default::default() });
+            game.fighters[1].alive = false;
+            game.fighters[0].yaw = seed as f32;
+            let look = eyes.look_at_picture(&game.frame());
+            let there = look.sights.iter().filter(|s| s.kind == SightKind::Person && s.right > 0.4 && s.up < -0.2).count();
+            assert_eq!(there, 0, "seed {seed}: {look:?}");
+        }
+    }
 
     #[test]
     fn of_neighbours_only_the_surest_patch_is_someone() {
