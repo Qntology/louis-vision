@@ -63,11 +63,16 @@ fn opened(mut eyes: Box<dyn LookReader + Send>) -> GameEyes {
 impl Runtime {
     /// 배운 눈의 자리: `gemma` 폴더와, 프로그램에 든 것 대신 쓸 칸 판독기 `reader`. 이미 열었으면 그대로 둡니다
     pub fn game_eyes_at(&mut self, gemma: PathBuf, reader: Option<PathBuf>, device: Device) {
-        if !matches!(self.battle_senses, crate::battle::BattleSenses::Learned(_)) {
-            self.battle_senses = crate::battle::BattleSenses::At(gemma.clone(), device.clone());
-        }
+        self.battle_senses_on(device.clone());
         if !matches!(self.game_eyes, GameEyes::Learned(_)) {
             self.game_eyes = GameEyes::At { gemma, reader, device };
+        }
+    }
+
+    /// battleground 의 눈과 귀. 프로그램 안에 있어 받을 모델이 없습니다. 이미 열었으면 그대로 둡니다
+    pub fn battle_senses_on(&mut self, device: Device) {
+        if !matches!(self.battle_senses, crate::battle::BattleSenses::Learned(_)) {
+            self.battle_senses = crate::battle::BattleSenses::On(device);
         }
     }
 

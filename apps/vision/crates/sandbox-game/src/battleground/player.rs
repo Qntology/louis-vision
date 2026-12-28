@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use super::view::{read_number, BIG_AT, BIG_PX, CLOCK_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, PICK_AT, SMOKES_AT, SPARE_AT, STUNS_AT};
+use super::view::{read_number, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -26,27 +26,67 @@ pub struct Signs {
     pub map_open: bool,
     /// The edges are red: a shot has just told.
     pub hurt: bool,
+    /// Metres above the ground: not down from the plane yet.
+    pub aloft: Option<u32>,
+    /// The open map is drawn near, and which square of it this is.
+    pub tile: Option<(u32, u32)>,
+    /// The gun fires once for every press.
+    pub single: bool,
+    /// A car stands near enough to get in; and how fast the one it drives goes, in km/h.
+    pub can_drive: bool,
+    pub speed: Option<u32>,
 }
 
 const WHITE: [u8; 3] = [240; 3];
 
+/// The same colour but for what a stream does to it.
+fn close(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
+    a.iter().zip(&b).all(|(p, q)| p.abs_diff(*q) <= by)
+}
+
+/// The picture came without loss: the frame of the open map has its very colour. Then everything on it is read by its very colour too.
+fn is_clean(frame: &GameFrame) -> bool {
+    [(2, 2), (BIG_PX + 5, 2), (2, BIG_PX + 5)].iter().all(|(a, b)| frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32) == [252; 3])
+}
+
+/// The yellow of the player's mark and the white of the next zone, on the open map.
+fn is_mark(p: [u8; 3], clean: bool) -> bool {
+    if clean {
+        return p == [250, 220, 40];
+    }
+    p[0] > 190 && p[1] > 160 && p[0].saturating_sub(p[2]) > 90 && p[1].saturating_sub(p[2]) > 70
+}
+
+fn is_ring(p: [u8; 3], clean: bool) -> bool {
+    if clean {
+        return p == [255; 3];
+    }
+    p.iter().all(|v| *v > 196) && p[0].abs_diff(p[2]) < 40
+}
+
 pub fn read_signs(frame: &GameFrame) -> Signs {
     let (x, y, w, h) = HEALTH_BAR;
     let full = (0..w).take_while(|i| frame.pixel((x + i) as u32, (y + h / 2) as u32)[0] > 200).count();
+    let map_open = [(2, 2), (BIG_PX + 5, 2), (2, BIG_PX + 5)].iter().all(|(a, b)| close(frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32), [252; 3], 40));
     let clock = |ink: [u8; 3], shrinks: bool| read_number(frame, CLOCK_AT, ink).map(|n| (n, shrinks));
     Signs {
         heading: read_number(frame, HEADING_AT, WHITE).map(|d| (d as f32).to_radians()),
         health: full as f32 / w as f32 * 100.0,
-        medkits: read_number(frame, MEDKITS_AT, [230, 90, 90]).unwrap_or(0),
-        grenades: read_number(frame, GRENADES_AT, [150, 180, 90]).unwrap_or(0),
-        smokes: read_number(frame, SMOKES_AT, [200; 3]).unwrap_or(0),
-        stuns: read_number(frame, STUNS_AT, [110, 150, 220]).unwrap_or(0),
-        can_pick: frame.pixel(PICK_AT.0 as u32 + 1, PICK_AT.1 as u32 + 1) == WHITE && frame.pixel(PICK_AT.0 as u32 + 9, PICK_AT.1 as u32 + 6) == [20; 3],
+        medkits: read_number(frame, MEDKITS_AT, WHITE).or_else(|| read_number(frame, MEDKITS_AT, [230, 90, 90])).unwrap_or(0),
+        grenades: read_number(frame, GRENADES_AT, WHITE).or_else(|| read_number(frame, GRENADES_AT, [150, 180, 90])).unwrap_or(0),
+        smokes: read_number(frame, SMOKES_AT, WHITE).or_else(|| read_number(frame, SMOKES_AT, [200; 3])).unwrap_or(0),
+        stuns: read_number(frame, STUNS_AT, WHITE).or_else(|| read_number(frame, STUNS_AT, [110, 150, 220])).unwrap_or(0),
+        can_pick: close(frame.pixel(PICK_AT.0 as u32 + 3, PICK_AT.1 as u32 + 22), WHITE, 30) && close(frame.pixel(PICK_AT.0 as u32 + 9, PICK_AT.1 as u32 + 14), [20; 3], 45),
         mag: read_number(frame, MAG_AT, WHITE).or_else(|| read_number(frame, MAG_AT, [230, 60, 50])),
         spare: read_number(frame, SPARE_AT, [190; 3]).unwrap_or(0),
         clock: clock(WHITE, false).or_else(|| clock([90, 140, 255], true)),
-        map_open: [(2, 2), (BIG_PX + 5, 2), (2, BIG_PX + 5)].iter().all(|(a, b)| frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32) == [252; 3]),
-        hurt: frame.pixel(5, 300) == [190, 20, 20] && frame.pixel(1018, 300) == [190, 20, 20],
+        map_open,
+        hurt: close(frame.pixel(5, 300), [190, 20, 20], 40) && close(frame.pixel(1018, 300), [190, 20, 20], 40),
+        aloft: read_number(frame, ALOFT_AT, ALOFT_INK),
+        can_drive: close(frame.pixel(DRIVE_AT.0 as u32 + 3, DRIVE_AT.1 as u32 + 22), WHITE, 30) && close(frame.pixel(DRIVE_AT.0 as u32 + 9, DRIVE_AT.1 as u32 + 14), [20; 3], 45),
+        speed: read_number(frame, SPEED_AT, WHITE).filter(|_| close(frame.pixel(SPEED_AT.0 as u32 + 2, SPEED_AT.1 as u32 + 10), [30; 3], 45)),
+        single: close(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), WHITE, 50) && close(frame.pixel(MODE_AT.0 as u32 + 15, MODE_AT.1 as u32 + 3), [30; 3], 60) && close(frame.pixel(MODE_AT.0 as u32 + 27, MODE_AT.1 as u32 + 3), [30; 3], 60),
+        tile: read_number(frame, TILE_AT[0], WHITE).zip(read_number(frame, TILE_AT[1], WHITE)).filter(|_| map_open),
     }
 }
 
@@ -60,15 +100,35 @@ pub struct Whole {
     pub next_zone: (f32, f32, f32),
 }
 
+/// Where the player stands on the open map, also when no zone is on it.
+pub fn read_place(frame: &GameFrame, heading: f32) -> Option<(f32, f32)> {
+    let clean = is_clean(frame);
+    let ink = |x: usize, y: usize| is_mark(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean);
+    let dot: Vec<(f32, f32)> = (0..BIG_PX * BIG_PX).map(|i| (i % BIG_PX, i / BIG_PX)).filter(|(x, y)| ink(*x, *y)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
+    let ahead = |p: &(f32, f32)| p.0 * heading.sin() + p.1 * heading.cos();
+    let back = dot.iter().map(ahead).fold(f32::INFINITY, f32::min);
+    let end: Vec<_> = dot.iter().filter(|p| ahead(p) < back + 0.9).collect();
+    (!end.is_empty()).then(|| (end.iter().map(|p| p.0).sum::<f32>() / end.len() as f32, end.iter().map(|p| p.1).sum::<f32>() / end.len() as f32))
+}
+
+/// The next zone on the open map, also where the player's own mark is washed out: a stream leaves little of its two points.
+pub fn read_zone(frame: &GameFrame) -> Option<(f32, f32, f32)> {
+    let clean = is_clean(frame);
+    let inner = 4..BIG_PX - 4;
+    let ring: Vec<(f32, f32)> = inner.clone().flat_map(|y| inner.clone().map(move |x| (x, y))).filter(|(x, y)| is_ring(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
+    if ring.is_empty() { None } else if clean { Some(span(&ring)) } else { circle(&ring) }
+}
+
 /// Reads the open map. `heading` tells the thick end of the player's mark from the thin one.
 pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
+    let clean = is_clean(frame);
     let (mut dot, mut ring) = (Vec::new(), Vec::new());
     for y in 0..BIG_PX {
         for x in 0..BIG_PX {
             let at = ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0);
             match frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32) {
-                [250, 220, 40] => dot.push(at),
-                [255, 255, 255] => ring.push(at),
+                p if is_mark(p, clean) => dot.push(at),
+                p if is_ring(p, clean) && (clean || x > 3 && y > 3 && x + 4 < BIG_PX && y + 4 < BIG_PX) => ring.push(at),
                 _ => {}
             }
         }
@@ -80,12 +140,48 @@ pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     let back = dot.iter().map(ahead).fold(f32::INFINITY, f32::min);
     let end: Vec<_> = dot.iter().filter(|p| ahead(p) < back + 0.9).collect();
     let n = end.len() as f32;
-    let span = |v: &dyn Fn(&(f32, f32)) -> f32| ring.iter().map(v).fold((f32::INFINITY, f32::NEG_INFINITY), |a, b| (a.0.min(b), a.1.max(b)));
-    let ((x0, x1), (y0, y1)) = (span(&|p| p.0), span(&|p| p.1));
-    Some(Whole {
-        place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n),
-        next_zone: ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).max(y1 - y0) / 2.0),
-    })
+    Some(Whole { place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n), next_zone: if clean { span(&ring) } else { circle(&ring)? } })
+}
+
+/// The middle and radius of a whole circle.
+fn span(ring: &[(f32, f32)]) -> (f32, f32, f32) {
+    let of = |v: &dyn Fn(&(f32, f32)) -> f32| ring.iter().map(v).fold((f32::INFINITY, f32::NEG_INFINITY), |a, b| (a.0.min(b), a.1.max(b)));
+    let ((x0, x1), (y0, y1)) = (of(&|p| p.0), of(&|p| p.1));
+    ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).max(y1 - y0) / 2.0)
+}
+
+/// The circle most of these places lie on: its middle and radius. A part of a circle is enough, and roofs among the places do no harm.
+fn circle(ring: &[(f32, f32)]) -> Option<(f32, f32, f32)> {
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    let through = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
+        let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
+        let s = |p: (f32, f32)| p.0 * p.0 + p.1 * p.1;
+        (d.abs() > 0.5).then(|| {
+            let (x, y) = ((s(a) * (b.1 - c.1) + s(b) * (c.1 - a.1) + s(c) * (a.1 - b.1)) / d, (s(a) * (c.0 - b.0) + s(b) * (a.0 - c.0) + s(c) * (b.0 - a.0)) / d);
+            (x, y, (a.0 - x).hypot(a.1 - y))
+        })
+    };
+    let some: Vec<_> = ring.iter().step_by((n / 500).max(1)).copied().collect();
+    let on = |c: &(f32, f32, f32), by: f32| some.iter().filter(|p| ((p.0 - c.0).hypot(p.1 - c.1) - c.2).abs() < by).count();
+    let mut rng = sandbox_world::rng::Rng::new(n as u64);
+    let mut pick = || ring[rng.below(n as u32) as usize];
+    // As good as a full circle would be: many places for its length.
+    let worth = |c: &(f32, f32, f32)| on(c, 0.8) as f32 / (c.2 + 8.0).sqrt();
+    let best = (0..400).filter_map(|_| through(pick(), pick(), pick())).filter(|c| c.2 < GRID as f32 * 1.5).max_by(|a, b| worth(a).total_cmp(&worth(b)))?;
+    // Then the middle of all that lie on it.
+    let mut c = best;
+    for _ in 0..6 {
+        let near: Vec<_> = ring.iter().filter(|p| ((p.0 - c.0).hypot(p.1 - c.1) - c.2).abs() < 1.2).collect();
+        let m = near.len().max(1) as f32;
+        let off: Vec<_> = near.iter().map(|p| { let r = (p.0 - c.0).hypot(p.1 - c.1).max(0.1); (r - c.2, (p.0 - c.0) / r, (p.1 - c.1) / r) }).collect();
+        c.0 += off.iter().map(|o| o.0 * o.1).sum::<f32>() / m * 1.6;
+        c.1 += off.iter().map(|o| o.0 * o.2).sum::<f32>() / m * 1.6;
+        c.2 += off.iter().map(|o| o.0).sum::<f32>() / m;
+    }
+    Some(c)
 }
 
 /// Houses on the map, and places where the player came no further.
@@ -95,18 +191,25 @@ pub struct Chart {
     bumps: Vec<u8>,
     /// Middles of the houses.
     pub houses: Vec<(f32, f32)>,
+    /// Where its corner lies on the island, in cells. Everything asked and answered counts from the corner of the island.
+    origin: (f32, f32),
 }
 
 impl Chart {
+    pub fn at(origin: (f32, f32)) -> Self {
+        Chart { origin, ..Chart::default() }
+    }
+
     /// Reads the houses once: they do not move. The blue over the map outside the zone is allowed for.
     pub fn read(&mut self, frame: &GameFrame) {
         if !self.walls.is_empty() {
             return;
         }
-        let close = |p: [u8; 3], c: [i32; 3]| (0..3).all(|k| (i32::from(p[k]) - c[k]).abs() < 10);
+        let wide = if is_clean(frame) { 10 } else { 24 };
+        let like = |p: [u8; 3], c: [i32; 3]| (0..3).all(|k| (i32::from(p[k]) - c[k]).abs() < wide);
         let roof = |x: usize, y: usize| {
             let p = frame.pixel((BIG_AT.0 + 2 * x) as u32, (BIG_AT.1 + BIG_PX - 1 - 2 * y) as u32);
-            close(p, [212, 204, 190]) || close(p, [134, 152, 210])
+            like(p, [212, 204, 190]) || like(p, [134, 152, 210])
         };
         self.walls = (0..GRID * GRID).map(|i| roof(i % GRID, i / GRID)).collect();
         self.bumps = vec![0; GRID * GRID];
@@ -128,7 +231,7 @@ impl Chart {
                 }
             }
             if n >= 3.0 {
-                self.houses.push((sum.0 / n, sum.1 / n));
+                self.houses.push((sum.0 / n + self.origin.0, sum.1 / n + self.origin.1));
             }
         }
     }
@@ -138,10 +241,12 @@ impl Chart {
     }
 
     pub fn in_house(&self, at: (f32, f32)) -> bool {
+        let at = (at.0 - self.origin.0, at.1 - self.origin.1);
         self.known() && at.0 >= 0.0 && at.1 >= 0.0 && (at.0 as usize) < GRID && (at.1 as usize) < GRID && self.walls[at.1 as usize * GRID + at.0 as usize]
     }
 
     pub fn bump(&mut self, x: f32, y: f32) {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
         if x >= 0.0 && y >= 0.0 && (x as usize) < GRID && (y as usize) < GRID && self.known() {
             let b = &mut self.bumps[y as usize * GRID + x as usize];
             *b = b.saturating_add(1);
@@ -150,7 +255,7 @@ impl Chart {
 
     /// The cheapest way round houses and bumps: the place on it a few cells ahead.
     pub fn ahead(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
-        let cell = |p: (f32, f32)| ((p.0.max(0.0) as usize).min(GRID - 1), (p.1.max(0.0) as usize).min(GRID - 1));
+        let cell = |p: (f32, f32)| (((p.0 - self.origin.0).max(0.0) as usize).min(GRID - 1), ((p.1 - self.origin.1).max(0.0) as usize).min(GRID - 1));
         let ((x0, y0), goal) = (cell(from), cell(to));
         if !self.known() || (x0, y0) == goal {
             return to;
@@ -191,7 +296,7 @@ impl Chart {
             }
             at = next[at];
         }
-        ((at % GRID) as f32 + 0.5, (at / GRID) as f32 + 0.5)
+        ((at % GRID) as f32 + 0.5 + self.origin.0, (at / GRID) as f32 + 0.5 + self.origin.1)
     }
 }
 
@@ -280,7 +385,7 @@ mod tests {
 
     #[test]
     fn the_way_goes_round_houses_and_places_where_it_was_stuck() {
-        let mut chart = Chart { walls: vec![false; GRID * GRID], bumps: vec![0; GRID * GRID], houses: Vec::new() };
+        let mut chart = Chart { walls: vec![false; GRID * GRID], bumps: vec![0; GRID * GRID], ..Chart::default() };
         assert_eq!(chart.ahead((50.5, 50.5), (60.5, 50.5)), (54.5, 50.5));
         for y in 47..=52 {
             chart.walls[y * GRID + 52] = true;

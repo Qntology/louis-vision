@@ -1,0 +1,83 @@
+"""Teaches the quick eye of sandbox-game battleground/quick_eye.rs.
+
+    battle_looks FIRST_SEED MATCHES LEVEL MOST NAME      (example of sandbox-game; names train_low, train_low2, dev_low, test_low … for low, middle, high)
+    python battle_eye.py EYE.pt MINUTES [THREADS] [FIRST.pt]     in the folder of the looks; then battle_eye_export.py EYE.pt OUT.safetensors
+
+Every picture and every answer comes from matches on our own island. The eye of 2026-12-28: 40 minutes on the first half of the looks with a
+smaller part for the ways, then 30 minutes on all 10,809 (seeds 961001 to 963025, 971001 to 973030); limits chosen on 964001 to 964206, asked
+on 965001 to 965208.
+"""
+import json,sys,time,numpy as np,torch,torch.nn as nn,torch.nn.functional as F
+R,C,W=28,64,32
+def data(names):
+    x=[];rows=[]
+    for n in names:
+        r=[json.loads(l) for l in open(n+'.jsonl')]; a=np.memmap(n+'.rgb','u1','r').reshape(-1,448,1024,3); k=min(len(r),len(a)); x+=[(a,i) for i in range(k)]; rows+=r[:k]
+    n=len(rows); y=torch.zeros(n,2,R*C); off=torch.zeros(n,2,R*C); near=torch.zeros(n,2,R*C,dtype=torch.bool); spots=[]
+    for i,q in enumerate(rows):
+        sp=[]
+        for k,kind in enumerate(['people','things']):
+            for px,py,far in q[kind]:
+                c,r=px/16,py/16-8
+                if not(0<=r<R and 0<=c<C): continue
+                j=int(r)*C+int(c); y[i,k,j]=1; off[i,0,j]=c-int(c)-.5; off[i,1,j]=r-int(r)-.5; sp.append((k,px,py,far))
+                for a in(-1,0,1):
+                    for b in(-1,0,1):
+                        if 0<=int(r)+a<R and 0<=int(c)+b<C: near[i,k,(int(r)+a)*C+int(c)+b]=True
+        spots.append(sp)
+    return dict(x=x,y=y,off=off,near=near,ways=torch.tensor([q['ways'] for q in rows]),spots=spots)
+class Eye(nn.Module):
+    def __init__(s,c=(16,32,64,96),t=24,h=96):
+        super().__init__(); a,b,d,e=c
+        cv=lambda i,o,k,st:nn.Sequential(nn.Conv2d(i,o,k,st,(k-1)//2,bias=False),nn.BatchNorm2d(o),nn.ReLU(True))
+        s.net=nn.ModuleList([cv(3,a,4,2),cv(a,b,3,2),cv(b,b,3,1),cv(b,d,3,2),cv(d,d,3,1),cv(d,e,3,2),cv(e,e,3,1),cv(e,e,3,1)])
+        s.out=nn.Conv2d(e,4,1); s.wide=nn.ModuleList([cv(e,128,3,2),cv(128,128,3,1)]); s.column=nn.Conv2d(128,t,1); s.way0=nn.Linear(t*(R//2)*3,h); s.way1=nn.Linear(h,1); nn.init.constant_(s.out.bias,-2.)
+    def forward(s,x):
+        for i,l in enumerate(s.net): 
+            y=l(x); x=x+y if y.shape==x.shape else y
+        o=s.out(x).flatten(2); x=s.wide[0](x); x=x+s.wide[1](x); c=F.pad(F.relu(s.column(x)),(1,1)); c=torch.stack([c[:,:,:,i:i+3] for i in range(W)],1).flatten(2)
+        return o,s.way1(F.relu(s.way0(c))).squeeze(-1)
+def pic(D,j): return torch.from_numpy(np.stack([D['x'][i][0][D['x'][i][1]] for i in j])).permute(0,3,1,2).float()
+def norm(x): return x/127.5-1
+def out(f,D):
+    with torch.no_grad(): r=[f(range(i,min(i+16,len(D['x'])))) for i in range(0,len(D['x']),16)]
+    return torch.cat([a for a,_ in r]),10*torch.sigmoid(torch.cat([b for _,b in r]))
+def found(o,D,k,lim):
+    s=o[:,k].view(-1,1,R,C); top=(s==F.max_pool2d(s,3,1,1))&(s>lim); hit=tot=inv=0; by={}
+    for i in range(len(s)):
+        p=[((c+.5+o[i,2,r*C+c].item())*16,(r+8.5+o[i,3,r*C+c].item())*16) for r,c in top[i,0].nonzero().tolist()]
+        for kk,x,y,far in D['spots'][i]:
+            if kk!=k: continue
+            tot+=1; j=[q for q in p if np.hypot(q[0]-x,q[1]-y)<27]; b=by.setdefault(min(int(far//20),4) if k==0 else int(far//9),[0,0]); b[1]+=1
+            if j: hit+=1; b[0]+=1; p.remove(j[0])
+        inv+=len(p)
+    return hit,tot,inv,by
+def limits(o,D): return [float(max((lambda h,t,i,b:(h/(t+i),l))(*found(o,D,k,l)) for l in np.linspace(-3,7,31))[1]) for k in range(2)]
+def say(n,o,w,D,lim):
+    for k,kn in enumerate(['people','things']):
+        h,t,i,by=found(o,D,k,lim[k]); print(f"{n:6s} {kn}: {h}/{t} there, {i} invented in {len(D['x'])} looks; both {h/(t+i):.3f} |",' '.join(f"{a*(20 if k==0 else 9)}m+ {b[0]}/{b[1]}" for a,b in sorted(by.items())))
+    a=D['ways']; ok=(a-w).abs()<.8+.2*torch.minimum(a,w); shut=a<5; print(f"{n:6s} ways right {ok.float().mean():.3f}, of the shut ones {ok[shut].float().mean():.3f} ({shut.float().mean():.2f} are shut)",flush=True)
+L=['low','middle','high']
+if __name__=='__main__':
+    torch.set_num_threads(int(sys.argv[3]) if len(sys.argv)>3 else 6); torch.manual_seed(0); rng=np.random.default_rng(0); t0=time.time(); most=float(sys.argv[2])*60
+    T=data(['train_'+l+k for l in L for k in ('','2')]); Dv=data(['dev_'+l for l in L]); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
+    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(some,2.,1.); p/=p.sum(); peak=2e-3
+    opt=torch.optim.AdamW(net.parameters(),peak,weight_decay=.03); step=0; run=0
+    while (t:=time.time()-t0)<most:
+        for g in opt.param_groups: g['lr']=peak*min(1,(step+1)/200)*max(.01,.5*(1+np.cos(np.pi*t/most)))
+        j=rng.choice(n,B,p=p,replace=False); x=pic(T,j); y,off,near,ways=T['y'][j],T['off'][j].clone(),T['near'][j],T['ways'][j]
+        if rng.random()<.5:
+            x=x.flip(3); f=lambda v:v.view(B,-1,R,C).flip(3).flatten(2); y,off,near=f(y),f(off),f(near); off[:,0]*=-1; ways=ways.flip(1)
+        g=torch.from_numpy(rng.uniform(.55,1.35,(B,3,1,1))).float(); l=torch.from_numpy(rng.uniform(-25,25,(B,1,1,1))).float(); m=torch.from_numpy(rng.random((B,1,1,1))<.6).float()
+        x=x*(1-m)+m*((x*g+l+(torch.rand_like(x)-.5)*28).clamp(0,255)); net.train(); o,w=net(norm(x).to(memory_format=torch.channels_last)); keep=(~near)|(y>0)
+        z=o[:,:2]; pr=torch.sigmoid(z); fo=F.binary_cross_entropy_with_logits(z,y,reduction='none')*torch.where(y>0,1-pr,pr)**2*torch.where(y>0,4.,1.)
+        a=(y.sum(1)>0)[:,None]; loss=(fo*keep).sum()/y.sum().clamp(min=4)+((o[:,2:]-off).abs()*a).sum()/a.sum().clamp(min=1)*.5+F.smooth_l1_loss(10*torch.sigmoid(w),ways)*2.
+        opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),5); opt.step(); step+=1; run=.98*run+.02*loss.item()
+        if step%200==0: print(step,round(t),'s loss',round(run,3),flush=True)
+    net.eval(); f=lambda j:net(norm(pic(Dv,j)).to(memory_format=torch.channels_last)); o,w=out(f,Dv); lim=limits(o,Dv); torch.save(dict(sd=net.state_dict(),lim=lim),sys.argv[1]); say('dev',o,w,Dv,lim)
+    Te=data(['test_'+l for l in L]); o,w=out(lambda j:net(norm(pic(Te,j)).to(memory_format=torch.channels_last)),Te); say('test',o,w,Te,lim)
+    gen=torch.Generator().manual_seed(5)
+    def lit(j): x=pic(Te,j); k=len(x); g=torch.rand(k,3,1,1,generator=gen)*.8+.55; l=torch.rand(k,1,1,1,generator=gen)*50-25; return net(norm((x*g+l+(torch.rand(x.shape,generator=gen)-.5)*28).clamp(0,255)))
+    o,w=out(lit,Te); say('light',o,w,Te,lim); b=time.time(); 
+    with torch.no_grad(): [net(norm(pic(Te,[0]))) for _ in range(10)]
+    print('ms a look here',round((time.time()-b)*100,1),'steps',step)

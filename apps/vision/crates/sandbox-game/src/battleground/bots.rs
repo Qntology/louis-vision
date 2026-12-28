@@ -23,6 +23,8 @@ pub enum Level {
     High,
     /// Half low, a third middle, the rest high.
     Mixed,
+    /// As the bots of the real game are said to be: most go about and only shoot when shot at, the others see somebody late and near.
+    Calm,
 }
 
 impl Level {
@@ -33,6 +35,7 @@ impl Level {
             "middle" => Level::Middle,
             "high" => Level::High,
             "mixed" => Level::Mixed,
+            "calm" => Level::Calm,
             _ => return None,
         })
     }
@@ -93,6 +96,8 @@ impl Habits {
 }
 
 struct Skill {
+    /// Farther than this it notices nobody.
+    reach: f32,
     /// Steps from the first sight to the first shot, at least and at most.
     react: (u32, u32),
     /// Radians a step.
@@ -113,9 +118,14 @@ struct Skill {
     clever: bool,
 }
 
-const LOW: Skill = Skill { react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), late: (8, 0.3), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
-const MIDDLE: Skill = Skill { react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), late: (6, 0.7), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
-const HIGH: Skill = Skill { react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), late: (4, 0.9), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
+/// Of the calm ones so many shoot only at who has shot at them.
+pub(super) const PEACEFUL: f32 = 0.65;
+/// In a zone smaller than this the peaceful ones fight as well. Else a third of all would stand together at the end.
+const CROWDED_M: f32 = 25.0;
+const CALM: Skill = Skill { reach: 38.0, react: (36, 60), turn: 0.07, aim: (0.11, 0.05, 0.98), late: (10, 0.2), burst: (4, 9), pause: (12, 26), memory: 45, hears: (25.0, 0.0, 0.6), cover: 0.0, clever: false };
+const LOW: Skill = Skill { reach: 95.0, react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), late: (8, 0.3), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
+const MIDDLE: Skill = Skill { reach: 95.0, react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), late: (6, 0.7), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
+const HIGH: Skill = Skill { reach: 95.0, react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), late: (4, 0.9), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
 
 impl Level {
     pub fn habits(self) -> Habits {
@@ -126,6 +136,7 @@ impl Level {
         match self {
             Level::Middle => &MIDDLE,
             Level::High => &HIGH,
+            Level::Calm => &CALM,
             _ => &LOW,
         }
     }
@@ -133,19 +144,22 @@ impl Level {
 
 /// Somebody a bot knows of.
 #[derive(Clone, Copy, Debug)]
-struct Known {
-    who: usize,
+pub(super) struct Known {
+    pub(super) who: usize,
     /// Where it saw or believes him.
-    at: (f32, f32),
-    step: u64,
-    seen: bool,
+    pub(super) at: (f32, f32),
+    pub(super) step: u64,
+    pub(super) seen: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Mind {
     pub level: Level,
     pub habits: Habits,
-    known: Option<Known>,
+    pub peaceful: bool,
+    /// When it was last hit.
+    pub hit_at: Option<u64>,
+    pub(super) known: Option<Known>,
     react_left: u32,
     aim_size: f32,
     aim_off: (f32, f32),
@@ -180,7 +194,7 @@ impl Battle {
             }
         }
         let late = self.is_late(i);
-        let Some(known) = mind.known.filter(|_| f.armed) else {
+        let Some(known) = mind.known.filter(|_| f.armed && (!mind.peaceful || self.next_zone.r < CROWDED_M || mind.hit_at.is_some_and(|at| self.step < at + 240))) else {
             if f.health < 60.0 && f.medkits > 0 && !late && self.zone.outside(here.0, here.1) == 0.0 {
                 self.start_to_heal(i);
                 return;
@@ -210,7 +224,7 @@ impl Battle {
 
     fn perceive(&mut self, i: usize, skill: &Skill) {
         let near = |j: usize| (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z);
-        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < 95.0 && self.sees(i, j, 95.0)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
+        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < skill.reach && self.sees(i, j, skill.reach)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
         let (mut mind, here, now) = (self.fighters[i].mind, (self.fighters[i].x, self.fighters[i].z), self.step);
         // What sounds near, one after the other: rounds of the known one are counted, somebody unknown is turned to.
         let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && now - n.step < 6).copied().collect();
@@ -413,6 +427,15 @@ impl Battle {
     /// Goes to the nearest place that hides it from `from`, and there does what it came for. False when there is none.
     fn take_cover(&mut self, i: usize, from: (f32, f32), skill: &Skill) -> bool {
         let here = (self.fighters[i].x, self.fighters[i].z);
+        // Above, a floor and four walls are cover enough, for as long as there is something to do there.
+        if self.upstairs(i).is_some() {
+            let f = &self.fighters[i];
+            let busy = f.reload_left > 0 || f.heal_left > 0 || f.mag < 20 && f.spare > 0 || f.health < 60.0 && f.medkits > 0;
+            if busy {
+                self.settle(i);
+            }
+            return busy;
+        }
         if self.hides(here, from) {
             self.fighters[i].mind.cover = Some(here);
             self.settle(i);
@@ -475,10 +498,83 @@ impl Battle {
         mind.known = Some(Known { who: by, at, step, seen: false });
     }
 
+    /// Who knows how goes through a window rather than round the house.
+    pub(super) fn over_it(&mut self, i: usize, way: f32) -> bool {
+        matches!(self.fighters[i].mind.level, Level::Middle | Level::High) && turn_between(self.fighters[i].yaw, way).abs() < 0.3 && self.vault(i)
+    }
+
+    /// Whether it is above the ground floor, and of which house.
+    pub(super) fn upstairs(&self, i: usize) -> Option<usize> {
+        let f = &self.fighters[i];
+        self.room_of([f.x, f.y + 0.1, f.z]).filter(|r| r.1 > 0).map(|r| r.0)
+    }
+
+    /// The next place on the way to one that may be on another storey: the foot or the head of the stairs, or the place itself.
+    pub(super) fn next_on_the_way(&self, i: usize, to: [f32; 3]) -> (f32, f32) {
+        let f = &self.fighters[i];
+        let (here, there) = (self.room_of([f.x, f.y + 0.1, f.z]), self.room_of([to[0], to[1] + 0.1, to[2]]));
+        let stairs = |house: usize| self.houses[house].stairs;
+        // Whether it is on the line of the stairs, from the one end to the part `until` of the way to the other. Being near an end alone is
+        // forgotten with the first step away from it.
+        let begun = |a: [f32; 3], b: [f32; 3], until: f32| {
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let long = dx.hypot(dz);
+            let (px, pz) = (f.x - a[0], f.z - a[2]);
+            let (along, aside) = ((px * dx + pz * dz) / long, (px * dz - pz * dx).abs() / long);
+            aside < 0.5 && along > -0.45 && along < long * until
+        };
+        // On the stairs it goes on as it meant to.
+        let rises = |house: usize| { let up = f.y - self.houses[house].floor; up > 0.25 && up < super::rooms::STOREY - 0.05 };
+        match (here, there) {
+            (Some((a, _)), Some((b, 1))) if a == b && rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.1[0], s.1[2])),
+            (Some((a, _)), _) if rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.0[0], s.0[2])),
+            (Some((a, 1)), t) if t != Some((a, 1)) => match stairs(a) {
+                Some((foot, head)) if begun(head, foot, 0.9) => (foot[0], foot[2]),
+                Some((_, head)) => (head[0], head[2]),
+                None => (to[0], to[2]),
+            },
+            // Above, round the hole over the stairs.
+            (Some((a, 1)), Some((b, 1))) if a == b => {
+                let hole = (1..20).any(|k| { let t = k as f32 / 20.0; self.support(f.x + (to[0] - f.x) * t, f.z + (to[2] - f.z) * t, f.y) < f.y - 0.6 });
+                match stairs(a).filter(|_| hole) {
+                    Some((foot, head)) => {
+                        let home = &self.houses[a];
+                        let middle = ((foot[0] + head[0]) / 2.0, (foot[2] + head[2]) / 2.0);
+                        let (cx, cz) = ((home.lo[0] + home.hi[0]) / 2.0 - middle.0, (home.lo[1] + home.hi[1]) / 2.0 - middle.1);
+                        let long_x = (head[0] - foot[0]).abs() > (head[2] - foot[2]).abs();
+                        if long_x { (middle.0, middle.1 + cz.signum() * 1.3) } else { (middle.0 + cx.signum() * 1.3, middle.1) }
+                    }
+                    None => (to[0], to[2]),
+                }
+            }
+            (h, Some((b, 1))) => match stairs(b) {
+                Some((foot, head)) if h.is_some_and(|h| h.0 == b) && begun(foot, head, 0.3) => (head[0], head[2]),
+                Some((foot, _)) => (foot[0], foot[2]),
+                None => (to[0], to[2]),
+            },
+            _ => (to[0], to[2]),
+        }
+    }
+
     fn go(&mut self, i: usize, way: f32, speed: f32) {
+        // From above it comes down by the stairs, whatever it goes for.
+        let f = &self.fighters[i];
+        let (x, y, z) = (f.x, f.y, f.z);
+        let way = if self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
+            let (tx, tz) = self.next_on_the_way(i, [x + way.sin() * 40.0, 0.0, z + way.cos() * 40.0]);
+            (tx - x).atan2(tz - z)
+        } else {
+            way
+        };
+        if self.vaults_on(i) {
+            return;
+        }
         let side = self.fighters[i].turn_side;
         self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.2, 0.2);
         if !self.walk(i, way, speed) {
+            if self.over_it(i, way) {
+                return;
+            }
             self.walk(i, way + side * 1.5, speed);
             if self.rng.below(60) == 0 {
                 self.fighters[i].turn_side = -side;

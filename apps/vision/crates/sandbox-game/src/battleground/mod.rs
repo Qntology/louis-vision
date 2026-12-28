@@ -11,15 +11,22 @@
 pub mod advice;
 pub mod battle_eyes;
 pub mod bots;
+pub mod cars;
 pub mod drills;
 pub mod ears;
+pub mod onsets;
+pub mod rooms;
 pub mod hearing;
 pub mod land;
+pub mod like;
 pub mod player;
+pub mod quick_eye;
 pub mod real;
 pub mod senses;
 pub mod sound;
 pub mod survivor;
+pub mod tactics;
+pub mod video;
 pub mod view;
 pub mod world;
 
@@ -90,6 +97,10 @@ impl StepInput {
     }
 }
 
+fn twice(names: &[String]) -> bool {
+    names.iter().enumerate().any(|(i, name)| names[..i].contains(name))
+}
+
 /// Refused as a whole, never clipped: a player must not learn a move the real game would refuse.
 pub fn check_act(chunk: &[StepInput]) -> Result<u32, String> {
     if chunk.is_empty() || chunk.len() > MOST_ENTRIES {
@@ -102,6 +113,12 @@ pub fn check_act(chunk: &[StepInput]) -> Result<u32, String> {
         }
         if let Some(button) = e.buttons.iter().find(|b| !["0", "1", "2"].contains(&b.as_str())) {
             return Err(format!("chunk[{i}]: unknown button '{button}'"));
+        }
+        if twice(&e.keys) || twice(&e.buttons) {
+            return Err(format!("chunk[{i}]: a key or a button is named twice"));
+        }
+        if ["Escape", "Semicolon"].iter().any(|k| e.has(k)) {
+            return Err(format!("chunk[{i}]: that key leaves the game for a menu"));
         }
         if e.has("LeftAlt") && ["Tab", "Escape", "Space"].iter().any(|k| e.has(k)) || e.has("LeftControl") && e.has("Escape") {
             return Err(format!("chunk[{i}]: a system shortcut"));
@@ -150,6 +167,10 @@ mod tests {
             StepInput { dy: -129, ..Default::default() },
             StepInput::hold(&["LeftAlt", "Tab"], 1),
             StepInput::hold(&["LeftWin"], 1),
+            StepInput::hold(&["w", "w"], 1),
+            StepInput::hold(&["Escape"], 1),
+            StepInput::hold(&["Semicolon"], 1),
+            StepInput { buttons: vec!["0".into(), "0".into()], ..Default::default() },
             StepInput::hold(&["W"], 1),
             StepInput::wait(0),
             StepInput::wait(301),

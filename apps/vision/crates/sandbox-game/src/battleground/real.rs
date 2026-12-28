@@ -21,10 +21,43 @@ const ARMOUR: f32 = 0.4;
 /// Health a second by phase, as it was before June 2026. Since then it grows with the time spent there; how fast nobody says.
 pub const ZONE_HARM: [f32; 9] = [0.4, 0.6, 0.8, 1.0, 3.0, 5.0, 7.0, 9.0, 16.0];
 
+/// Sanhok: seconds the zone waits and shrinks, and the part of its radius that is left. Read off the clock of a match second by second, and the
+/// same in the game's data (2026-12-16); the first wait has the 90 s before the first circle in it. docs/battleground_frames.md
+pub const ZONES: [(u32, u32, f32); 9] = [(210, 240, 0.5), (120, 120, 0.7), (90, 120, 0.6), (60, 120, 0.5), (45, 60, 0.5), (45, 60, 0.5), (45, 40, 0.5), (45, 40, 0.5), (30, 60, 0.0)];
+
+/// A gun as the tables of late 2026 give it (docs/battleground_frames.md); steps are thirtieths of a second.
+#[derive(Clone, Copy, Debug)]
+pub struct Gun {
+    pub name: &'static str,
+    pub damage: f32,
+    /// Metres a second at the muzzle.
+    pub speed: f32,
+    /// Steps from shot to shot.
+    pub every: f32,
+    pub mag: u32,
+    pub reload: u32,
+    pub reload_empty: u32,
+    /// Fires on while the button is held.
+    pub auto: bool,
+}
+
+/// The first is the one rifle of the old rules.
+pub const GUNS: [Gun; 4] = [
+    Gun { name: "M416", damage: 40.0, speed: 880.0, every: 2.57, mag: 30, reload: RELOAD, reload_empty: RELOAD_EMPTY, auto: true },
+    Gun { name: "AKM", damage: 48.0, speed: 715.0, every: 3.0, mag: 30, reload: 68, reload_empty: 87, auto: true },
+    Gun { name: "UMP45", damage: 42.0, speed: 400.0, every: 2.69, mag: 25, reload: 60, reload_empty: 87, auto: true },
+    Gun { name: "SLR", damage: 49.0, speed: 870.0, every: 5.46, mag: 10, reload: 78, reload_empty: 108, auto: false },
+];
+
+/// A four power scope: the lens is black for the first steps, then shows a tenth of what the bare eye sees across, in a circle in the
+/// middle. Read off a match frame by frame: 0.23 s black, 56 % of the height.
+pub const SCOPE_TIMES: f32 = 4.21;
+pub const SCOPE_BLACK: u32 = 7;
+pub const LENS: f32 = 0.28;
+
 /// Speed of the bullet after every hundred metres.
 const FLIES: [f32; 6] = [880.0, 780.0, 686.0, 599.0, 519.0, 443.0];
 const GRAVITY: f32 = 9.81;
-const DAMAGE: f32 = 40.0;
 const HEAD: f32 = 2.35;
 const LEGS: f32 = 0.54;
 /// So much higher than it looks the rifle shoots, to be right at a hundred metres.
@@ -60,12 +93,13 @@ pub struct Bullet {
     level: [f32; 2],
     rises: f32,
     gone: f32,
+    gun: Gun,
 }
 
 impl Bullet {
-    pub fn leaves(by: usize, at: [f32; 3], d: [f32; 3]) -> Self {
+    pub fn leaves(by: usize, at: [f32; 3], d: [f32; 3], gun: Gun) -> Self {
         let flat = d[0].hypot(d[2]).max(1e-4);
-        Bullet { by, at, level: [d[0], d[2]], rises: (d[1] + ZEROED * flat) * FLIES[0], gone: 0.0 }
+        Bullet { by, at, level: [d[0], d[2]], rises: (d[1] + ZEROED * flat) * gun.speed, gone: 0.0, gun }
     }
 }
 
@@ -79,16 +113,18 @@ impl Battle {
     /// A part of a step. False when it hit something or is out of the world.
     fn fly_on(&mut self, b: &mut Bullet) -> bool {
         let time = 1.0 / (STEPS_PER_S as f32 * PARTS as f32);
-        let speed = speed_at(b.gone);
+        let part = b.gun.speed / FLIES[0];
+        let speed = speed_at(b.gone) * part;
         let to = [b.level[0] * speed * time, b.rises * time - GRAVITY / 2.0 * time * time, b.level[1] * speed * time];
         let long = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         let d = to.map(|v| v / long);
         let wall = self.first_block(b.at, d, long);
+        self.breaks_panes(b.at, d, long.min(wall), b.by);
         let struck = (0..self.fighters.len()).filter(|&j| j != b.by && self.fighters[j].alive).filter_map(|j| hits(b.at, d, &self.fighters[j]).filter(|(t, _)| *t < long && *t < wall).map(|(t, head)| (t, j, head)));
         if let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) {
             let high = b.at[1] + d[1] * t - self.fighters[j].y;
             let legs = !head && self.fighters[j].stance < 2 && high < TALL[self.fighters[j].stance] * 0.47;
-            self.wounds(b.by, j, b.gone + t, head, legs);
+            self.wounds(b.by, j, b.gone + t, head, legs, b.gun.damage);
             return false;
         }
         if wall < long || b.gone > 1000.0 {
@@ -96,13 +132,13 @@ impl Battle {
         }
         b.at = [b.at[0] + to[0], b.at[1] + to[1], b.at[2] + to[2]];
         // The air slows it along its whole way, not only over the ground.
-        b.rises = b.rises * speed_at(b.gone + long) / speed - GRAVITY * time;
+        b.rises = b.rises * speed_at(b.gone + long) * part / speed - GRAVITY * time;
         b.gone += long;
         b.at[1] > self.land.height(b.at[0], b.at[2]) - 0.05
     }
 
-    fn wounds(&mut self, by: usize, j: usize, far: f32, head: bool, legs: bool) {
-        let raw = DAMAGE * falls_off(far) * if head { HEAD } else if legs { LEGS } else { 1.0 };
+    fn wounds(&mut self, by: usize, j: usize, far: f32, head: bool, legs: bool, damage: f32) {
+        let raw = damage * falls_off(far) * if head { HEAD } else if legs { LEGS } else { 1.0 };
         let v = &mut self.fighters[j];
         let mut harm = raw;
         if head && v.helmet {

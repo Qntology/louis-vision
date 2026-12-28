@@ -32,7 +32,13 @@ pub struct Noise {
     /// Logarithms of the chance of every direction, seen from the head.
     pub chances: [f32; WAYS_ROUND],
     pub metres: f32,
+    /// Above (towards 1) or below (towards -1) the ear; 0 when it is level or not known.
+    pub up: f32,
+    /// What it sounds like, apart from how loud: the loudness of the bands beside each other. Of nobody known when all are 0.
+    pub tone: [f32; TONES],
 }
+
+pub const TONES: usize = 24;
 
 pub fn middle_of(i: usize) -> f32 {
     (i as f32 + 0.5) * TAU / WAYS_ROUND as f32 - PI
@@ -42,7 +48,7 @@ impl Noise {
     /// Somebody who knows says where it was.
     pub fn known(kind: NoiseKind, right: f32, metres: f32) -> Self {
         let chances = std::array::from_fn(|i| -(turn_between(right, middle_of(i)) / 0.1).powi(2) / 2.0);
-        Noise { kind, sure: 1.0, chances, metres }
+        Noise { kind, sure: 1.0, chances, metres, up: 0.0, tone: [0.0; TONES] }
     }
 }
 
@@ -56,6 +62,8 @@ pub struct Belief {
     pub metres: f32,
     /// Seconds since the last such sound.
     pub age: f32,
+    /// Above or below, as in [`Noise`].
+    pub up: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,17 +71,54 @@ struct Trace {
     chances: [f32; WAYS_ROUND],
     metres: f32,
     step: u64,
+    up: f32,
+    tone: [f32; TONES],
 }
+
+/// Of each kind so many at once are kept apart.
+const MOST: usize = 5;
+/// What the tone weighs beside the direction when it is asked whose a sound is.
+const TONE_COUNTS: f32 = 2.0;
+/// After so many steps nobody is taken to be where he was heard.
+const FORGOTTEN: u64 = 240;
 
 #[derive(Clone, Debug, Default)]
 pub struct SoundMap {
-    traces: [Option<Trace>; NoiseKind::ALL.len()],
+    /// One trace for everybody who was heard, by kind.
+    traces: [Vec<Trace>; NoiseKind::ALL.len()],
+}
+
+fn place_of(kind: NoiseKind) -> usize {
+    NoiseKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)
+}
+
+/// How much two sound like the same rifle or the same feet: above 0 when more than any two do.
+fn alike(a: &[f32; TONES], b: &[f32; TONES]) -> f32 {
+    let (x, y) = (a.iter().map(|v| v * v).sum::<f32>().sqrt(), b.iter().map(|v| v * v).sum::<f32>().sqrt());
+    if x < 1e-3 || y < 1e-3 {
+        return 0.0;
+    }
+    a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() / (x * y) - 0.8
+}
+
+/// How well two pictures of the directions go together: 0 when one says nothing, more when they mean the same side.
+fn agree(a: &[f32; WAYS_ROUND], b: &[f32; WAYS_ROUND]) -> f32 {
+    let even = |v: &[f32; WAYS_ROUND]| {
+        let top = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let all: f32 = v.iter().map(|c| (c - top).exp()).sum();
+        v.map(|c| (c - top).exp() / all)
+    };
+    let (a, b) = (even(a), even(b));
+    // Next to each other is nearly the same.
+    let near = |i: usize| b[(i + WAYS_ROUND - 1) % WAYS_ROUND] + b[i] + b[(i + 1) % WAYS_ROUND];
+    ((0..WAYS_ROUND).map(|i| a[i] * near(i) / 3.0).sum::<f32>() * WAYS_ROUND as f32 + 1e-6).ln()
 }
 
 impl SoundMap {
     /// `yaw`: where the head looked while it was heard, `step`: when.
     pub fn add(&mut self, noise: &Noise, yaw: f32, step: u64) {
-        let slot = &mut self.traces[NoiseKind::ALL.iter().position(|k| *k == noise.kind).unwrap_or(0)];
+        let slot = &mut self.traces[place_of(noise.kind)];
+        slot.retain(|t| step.saturating_sub(t.step) < FORGOTTEN);
         let turned = |i: usize| {
             // The direction of the world as the head had it, between two of its own directions.
             let at = (turn_between(yaw, middle_of(i)) + PI) / TAU * WAYS_ROUND as f32 - 0.5;
@@ -81,17 +126,55 @@ impl SoundMap {
             let of = |k: f32| noise.chances[(k as i32).rem_euclid(WAYS_ROUND as i32) as usize];
             of(low) * (1.0 - rest) + of(low + 1.0) * rest
         };
-        let old = slot.filter(|t| step.saturating_sub(t.step) < 240);
-        // Somebody much nearer or farther is somebody else.
-        let old = old.filter(|t| (t.metres.max(1.0) / noise.metres.max(1.0)).ln().abs() < 1.1);
+        let heard: [f32; WAYS_ROUND] = std::array::from_fn(turned);
+        // Whose it is: his whose side it fits best. Somebody much nearer or farther is somebody else, and so is somebody on another side.
+        let fits = |t: &Trace| if (t.metres.max(1.0) / noise.metres.max(1.0)).ln().abs() < 1.1 { agree(&t.chances, &heard) + TONE_COUNTS * alike(&t.tone, &noise.tone) } else { f32::NEG_INFINITY };
+        let whose = (0..slot.len()).max_by(|a, b| fits(&slot[*a]).total_cmp(&fits(&slot[*b]))).filter(|i| fits(&slot[*i]) > 0.0);
+        let old = whose.map(|i| slot[i]);
         let fades = old.map_or(0.0, |t| (-((step - t.step) as f32) / STEPS_PER_S / 2.5).exp());
-        let chances = std::array::from_fn(|i| old.map_or(0.0, |t| t.chances[i]) * fades + turned(i) * noise.sure);
+        let chances = std::array::from_fn(|i| old.map_or(0.0, |t| t.chances[i]) * fades + heard[i] * noise.sure);
         let metres = old.map_or(noise.metres, |t| (t.metres * noise.metres).sqrt());
-        *slot = Some(Trace { chances, metres, step });
+        let part = if old.is_some() { 0.5 } else { 1.0 };
+        let up = old.map_or(0.0, |t| t.up) * (1.0 - part) + noise.up * part;
+        let tone = std::array::from_fn(|i| old.map_or(0.0, |t| t.tone[i]) * (1.0 - part) + noise.tone[i] * part);
+        let new = Trace { chances, metres, step, up, tone };
+        match whose {
+            Some(i) => slot[i] = new,
+            None => {
+                if slot.len() == MOST {
+                    let oldest = (0..MOST).min_by_key(|i| slot[*i].step).unwrap_or(0);
+                    slot.swap_remove(oldest);
+                }
+                slot.push(new);
+            }
+        }
     }
 
+    /// Everybody of a kind who is still remembered, the last heard first.
+    pub fn beliefs(&self, kind: NoiseKind, now: u64) -> Vec<Belief> {
+        let mut all: Vec<Belief> = self.traces[place_of(kind)].iter().filter_map(|t| believed(t, now)).collect();
+        all.sort_by(|a, b| a.age.total_cmp(&b.age));
+        all
+    }
+
+    /// Who of them matters most: of those heard within the last second or so the nearest.
     pub fn belief(&self, kind: NoiseKind, now: u64) -> Option<Belief> {
-        let trace = self.traces[NoiseKind::ALL.iter().position(|k| *k == kind)?]?;
+        let all = self.beliefs(kind, now);
+        let last = all.first()?.age;
+        all.into_iter().filter(|b| b.age < last + 1.0).min_by(|a, b| a.metres.total_cmp(&b.metres))
+    }
+
+    /// The place was looked at. Whoever was heard elsewhere is not forgotten.
+    pub fn forget_at(&mut self, kind: NoiseKind, at: f32) {
+        self.traces[place_of(kind)].retain(|t| believed(t, t.step).is_some_and(|b| turn_between(b.at, at).abs() > 0.45));
+    }
+
+    pub fn forget(&mut self, kind: NoiseKind) {
+        self.traces[place_of(kind)].clear();
+    }
+}
+
+fn believed(trace: &Trace, now: u64) -> Option<Belief> {
         let top = trace.chances.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let chances = trace.chances.map(|c| (c - top).exp());
         let all: f32 = chances.iter().sum();
@@ -103,14 +186,7 @@ impl SoundMap {
             x += chances[i] * middle_of(i).sin();
             y += chances[i] * middle_of(i).cos();
         }
-        Some(Belief { at: x.atan2(y), sure, metres: trace.metres, age: now.saturating_sub(trace.step) as f32 / STEPS_PER_S })
-    }
-
-    pub fn forget(&mut self, kind: NoiseKind) {
-        if let Some(i) = NoiseKind::ALL.iter().position(|k| *k == kind) {
-            self.traces[i] = None;
-        }
-    }
+        Some(Belief { at: x.atan2(y), sure, metres: trace.metres, age: now.saturating_sub(trace.step) as f32 / STEPS_PER_S, up: trace.up })
 }
 
 /// Stretches of an act in which the head was still, as `(first step, steps, turn still to come)`; at most a second each.
@@ -211,6 +287,24 @@ mod tests {
             let belief = turning.belief(NoiseKind::Shot, 90).unwrap();
             assert!(turn_between(belief.at, truth).abs() < 0.15 && belief.sure > 0.9, "{truth}: {belief:?}");
         }
+    }
+
+    #[test]
+    fn two_shooters_are_kept_apart_and_one_is_looked_at_after_the_other() {
+        let mut map = SoundMap::default();
+        for n in 0..4u64 {
+            let yaw = [0.0, 0.6, -0.6, 0.0][n as usize];
+            for (at, metres) in [(1.2f32, 40.0), (-0.9, 70.0)] {
+                map.add(&Noise { metres, ..mirrored(turn_between(yaw, at)) }, yaw, n * 30);
+            }
+        }
+        let all = map.beliefs(NoiseKind::Shot, 100);
+        assert_eq!(all.len(), 2, "{all:?}");
+        let nearest = map.belief(NoiseKind::Shot, 100).unwrap();
+        assert!(turn_between(nearest.at, 1.2).abs() < 0.15 && nearest.sure > 0.9, "{nearest:?}");
+        map.forget_at(NoiseKind::Shot, nearest.at);
+        let next = map.belief(NoiseKind::Shot, 100).unwrap();
+        assert!(turn_between(next.at, -0.9).abs() < 0.15 && next.sure > 0.9, "{next:?}");
     }
 
     #[test]

@@ -20,7 +20,7 @@ const SAID: usize = 2 + WAYS_ROUND;
 const OWN: &[u8] = include_bytes!("../../assets/battle_ears.safetensors");
 
 /// In place, for a power of two; `back` without the division by the length.
-fn fft(re: &mut [f32], im: &mut [f32], back: bool) {
+pub(super) fn fft(re: &mut [f32], im: &mut [f32], back: bool) {
     let n = re.len();
     let mut j = 0;
     for i in 1..n {
@@ -174,7 +174,7 @@ impl Ears {
             .map(|((kind, said), _)| {
                 let top = said[2..].iter().copied().fold(f32::NEG_INFINITY, f32::max);
                 let all = said[2..].iter().map(|c| (c - top).exp()).sum::<f32>().ln() + top;
-                Noise { kind, sure: 1.0 / (1.0 + (-said[0]).exp()), chances: std::array::from_fn(|i| said[2 + i] - all), metres: (said[1] * 3.0).exp().clamp(1.0, 600.0) }
+                Noise { kind, sure: 1.0 / (1.0 + (-said[0]).exp()), chances: std::array::from_fn(|i| said[2 + i] - all), metres: (said[1] * 3.0).exp().clamp(1.0, 600.0), up: 0.0, tone: [0.0; super::hearing::TONES] }
             })
             .collect())
     }

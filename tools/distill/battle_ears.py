@@ -16,7 +16,7 @@ def labels(rows,start,end):        # the loudest foreign sound of every kind tha
     for i,r in enumerate(rows):
         for j,ks in enumerate(KINDS):
             hs=[h for h in r['heard'] if h['kind'] in ks and not h['own'] and start[i]<=h['at']<=end[i]]
-            if hs: h=max(hs,key=lambda h:h['level']); y[i,j]=1; b[i,j]=h['bearing']; far[i,j]=h['far']
+            if hs: h=max(hs,key=lambda h:h['level']); y[i,j]=1; b[i,j]=h.get('seems',h['bearing']); far[i,j]=h['far']
     return y,b,far
 def load(n):
     rows=[json.loads(l) for l in open(S+n+'.jsonl') if l.endswith('\n')]; a=np.fromfile(S+n+'.pcm','<i2'); k=min(len(rows),len(a)//(2*SR)); rows=rows[:k]

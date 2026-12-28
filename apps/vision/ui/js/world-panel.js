@@ -100,7 +100,7 @@ async function playGame() {
   setStatus('놀이꾼이 놀고 있습니다…');
   try {
     if (state.profile === 'battleground') {
-      const { result: end } = await call('battle_play', { bots: $('battle-bots').value });
+      const { result: end } = await call('battle_play', $('battle-bots').value === 'official_like' ? { rules: 'official_like' } : { bots: $('battle-bots').value });
       showPlayed(`100명 중 ${end.place}위 · ${end.kills}명 쓰러뜨림 · ${end.points}점 · ${Math.round(end.survival_s)}초 생존`);
       return;
     }

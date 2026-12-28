@@ -1,16 +1,16 @@
 //! `battleground` 프로필: 한 사람이 봇들과 겨룹니다. 놀이꾼이 받는 것은 화면과 소리뿐이고, 답은 키와 마우스입니다.
 //! 정답(`battle_truth`)은 재는 쪽만 읽습니다.
 
-use std::path::PathBuf;
-
 use candle_core::Device;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use sandbox_game::battleground::battle_eyes::Learned;
 use sandbox_game::battleground::senses::{Numb, Senses};
-use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
+use sandbox_game::battleground::survivor::{play_on, Pace, Spent, Survivor, Told};
 use sandbox_game::battleground::drills::{self, Drill};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, Shown, StepInput, AUDIO_RATE};
+use sandbox_game::battleground::{FRAME_H, FRAME_W};
+use sandbox_game::render::GameFrame;
 use sandbox_game::GameProfile;
 use serde_json::{json, Value};
 
@@ -18,13 +18,53 @@ use crate::runtime::Runtime;
 
 /// 놀이의 상한: 게임 시간 40분
 const MOST_STEPS: u64 = 40 * 60 * 30;
+/// 이 PC(RX 6600)에서 혼자 돌려 잰 95% 값. `always` 의 33ms 는 서버를 오가는 시간으로 둔 가정입니다. 다른 PC라면 `[BATTLE TIME]` 을 보고 `pace` 로 줍니다
+const OWN_PACE: Pace = Pace { always: 33, eyes: 40, ear: 9 };
+/// 결정 하나를 이 안에 끝내야 제때입니다: 게임의 세 걸음
+const IN_TIME_MS: f32 = 100.0;
+
 fn told_of(args: &Value) -> Result<Told, String> {
     let words: Vec<&str> = args.get("told").and_then(Value::as_array).map(|t| t.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     Told::of(words).ok_or_else(|| "told 에는 people, things, ways, sounds 만 적습니다".into())
 }
 
 fn level_of(args: &Value, name: &str) -> Result<Level, String> {
-    args.get(name).and_then(Value::as_str).map_or(Ok(Level::Old), |id| Level::from_id(id).ok_or_else(|| format!("{name} 은 old, low, middle, high, mixed 가운데 하나입니다")))
+    args.get(name).and_then(Value::as_str).map_or(Ok(Level::Old), |id| Level::from_id(id).ok_or_else(|| format!("{name} 은 old, low, middle, high, mixed, calm 가운데 하나입니다")))
+}
+
+/// 기다리지 않는 판(`setting: "realtime"`)에서 결정 하나에 흐르는 시간. 적지 않으면 [`OWN_PACE`]
+fn pace_of(args: &Value) -> Result<Option<Pace>, String> {
+    let pace = args.get("pace").map(|p| serde_json::from_value(p.clone()).map_err(|e| format!("pace 를 읽을 수 없습니다: {e}"))).transpose()?;
+    match args.get("setting").and_then(Value::as_str).unwrap_or("standard") {
+        "standard" if pace.is_some() => Err("pace 는 setting=realtime 에서만 씁니다".into()),
+        "standard" => Ok(None),
+        "realtime" => Ok(Some(pace.unwrap_or(OWN_PACE))),
+        other => Err(format!("setting 은 standard, realtime 가운데 하나입니다 ({other} 아님)")),
+    }
+}
+
+/// 결정에 걸린 시간의 가운데와 95%: 눈, 귀, 나머지, 모두 (ms)
+fn say_spent(spent: &[Spent]) -> String {
+    let of = |name: &str, ms: &dyn Fn(&Spent) -> f32| {
+        let mut all: Vec<f32> = spent.iter().map(ms).filter(|v| *v > 0.05).collect();
+        all.sort_by(f32::total_cmp);
+        let at = |part: f32| all.get(((all.len() as f32 * part) as usize).min(all.len().saturating_sub(1))).copied().unwrap_or(0.0);
+        format!("{name} {:.1} {:.1} ms ({})", at(0.5), at(0.95), all.len())
+    };
+    let whole = |s: &Spent| s.iter().sum::<f32>();
+    let in_time = spent.iter().filter(|s| whole(s) <= IN_TIME_MS).count();
+    let parts = [of("eyes", &|s| s[0]), of("ears", &|s| s[1]), of("rest", &|s| s[2]), of("all", &whole)].join(", ");
+    format!("in time {in_time}/{}, {parts}", spent.len())
+}
+
+/// `rules`: `island`(지금까지의 섬) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
+fn config_of(args: &Value) -> Result<BattleConfig, String> {
+    let rules = match args.get("rules").and_then(Value::as_str).unwrap_or("island") {
+        "island" => BattleConfig::default(),
+        "official_like" => BattleConfig::official_like(),
+        other => return Err(format!("rules 는 island, official_like 가운데 하나입니다 ({other} 아님)")),
+    };
+    Ok(if args.get("bots").is_some() { BattleConfig { bots_play: level_of(args, "bots")?, ..rules } } else { rules })
 }
 
 const NOT_HERE: &str = "battleground 프로필이 아닙니다 (world_new 에 profile=battleground 필요)";
@@ -34,14 +74,20 @@ pub(crate) struct Match {
     player: Survivor,
 }
 
+/// 다른 곳(공식 서버의 규칙을 따르는 판)에서 오는 그림과 소리에 답하는 놀이꾼. 이 프로그램의 섬은 모릅니다
+pub(crate) struct Guest {
+    player: Survivor,
+    step: u64,
+}
+
 /// 놀이꾼의 눈과 귀. 판이 바뀌어도 그대로 씁니다
 #[derive(Default)]
 pub(crate) enum BattleSenses {
     /// 지도와 화면의 글자만 봅니다
     #[default]
     MapOnly,
-    /// 여기 있는 EmbeddingGemma 2 를 첫 판 때 엽니다
-    At(PathBuf, Device),
+    /// 첫 판 때 여기서 엽니다
+    On(Device),
     Learned(Box<Learned>),
 }
 
@@ -60,7 +106,7 @@ impl Runtime {
     }
 
     /// `battle_act { chunk: [{keys, buttons, dx, dy, scroll, repeat}] }`: 한 번에 1~300걸음(한 걸음 1/30초). 끝난 뒤의 화면과 그동안의 소리를 돌려줍니다.
-    /// 빈 `chunk` 는 걸음 없이 지금 화면만 보여 줍니다.
+    /// 빈 `chunk` 는 걸음 없이 지금 화면만 보여 줍니다. `frame: false` 면 그림을 그리지 않고 소리만 돌려줍니다.
     pub fn api_battle_act(&mut self, args: &Value) -> Result<Value, String> {
         let battle = self.battle.as_mut().ok_or(NOT_HERE)?;
         let chunk: Vec<StepInput> = match args.get("chunk") {
@@ -71,14 +117,62 @@ impl Runtime {
             let game = &battle.game;
             return Ok(shown_json(&Shown { step: game.step, frame: game.frame(), audio: Vec::new(), over: game.over() }));
         }
+        if args.get("frame").and_then(Value::as_bool) == Some(false) {
+            let (step, audio, over) = battle.game.act_unseen(&chunk)?;
+            let audio: Vec<u8> = audio.iter().flat_map(|v| v.to_le_bytes()).collect();
+            return Ok(json!({"ok": true, "step": step, "over": over, "audio_base64": STANDARD.encode(&audio)}));
+        }
         battle.game.act(&chunk).map(|shown| shown_json(&shown))
     }
 
-    /// 놀이꾼의 눈과 귀. 모델이 있으면 첫 판 때 열어 둡니다
+    /// `battle_begin { rules, bots }`: 규칙과 봇을 골라 새 판을 엽니다. 놀이꾼은 `battle_act` 로 밖에서 들어옵니다.
+    pub fn api_battle_begin(&mut self, args: &Value) -> Result<Value, String> {
+        self.refuse_during_test()?;
+        let config = config_of(args)?;
+        let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(self.cfg.seed);
+        self.battle.as_ref().ok_or(NOT_HERE)?;
+        self.battle = Some(Match { game: Battle::new(seed, config), player: Survivor::of(&config) });
+        Ok(json!({"ok": true, "seed": seed, "bots": config.bots}))
+    }
+
+    /// `battle_guest { rules }`: 밖에서 오는 그림과 소리에 답할 놀이꾼을 새로 앉힙니다. 세계는 필요 없습니다.
+    pub fn api_battle_guest(&mut self, args: &Value) -> Result<Value, String> {
+        self.open_battle_senses();
+        self.battle_guest = Some(Guest { player: Survivor::of(&config_of(args)?), step: 0 });
+        let senses = if matches!(self.battle_senses, BattleSenses::Learned(_)) { "learned" } else { "none" };
+        Ok(json!({"ok": true, "senses": senses}))
+    }
+
+    /// `battle_answer { rgb_base64, audio_base64, gone, step }`: 1024x576 그림 한 장, 지난번 답한 그림 뒤의 소리(32kHz 스테레오 s16le), 그 사이에 흐른 걸음 수, 판의 걸음(없으면 더해 갑니다).
+    /// 답은 `chunk` 와 걸린 시간(ms: 눈, 귀, 나머지)입니다.
+    pub fn api_battle_answer(&mut self, args: &Value) -> Result<Value, String> {
+        let bytes = |name: &str| args.get(name).and_then(Value::as_str).map(|s| STANDARD.decode(s).map_err(|e| format!("{name}: {e}"))).transpose();
+        let rgb = bytes("rgb_base64")?.ok_or("rgb_base64 가 필요합니다")?;
+        if rgb.len() != (FRAME_W * FRAME_H * 3) as usize {
+            return Err(format!("그림은 {FRAME_W}x{FRAME_H} rgb8 이어야 합니다 ({} 바이트)", rgb.len()));
+        }
+        let audio: Vec<i16> = bytes("audio_base64")?.unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let gone = args.get("gone").and_then(Value::as_u64).unwrap_or(0);
+        let mut numb = Numb;
+        let senses: &mut dyn Senses = match &mut self.battle_senses {
+            BattleSenses::Learned(learned) => learned.as_mut(),
+            _ => &mut numb,
+        };
+        let guest = self.battle_guest.as_mut().ok_or("battle_guest 를 먼저 부릅니다")?;
+        // 앞이 끊겼다 이어진 판에서는 흐른 걸음보다 판의 걸음이 앞섭니다
+        guest.step = args.get("step").and_then(Value::as_u64).unwrap_or(guest.step + gone);
+        let chunk = guest.player.answer(senses, &GameFrame { width: FRAME_W, height: FRAME_H, rgb }, &audio, guest.step, gone as usize);
+        Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last()}))
+    }
+
+    /// 놀이꾼의 눈과 귀. 첫 판 때 열어 둡니다
     fn open_battle_senses(&mut self) {
-        if let BattleSenses::At(gemma, device) = &self.battle_senses {
-            self.battle_senses = match Learned::own(gemma, device) {
-                Ok(learned) => BattleSenses::Learned(Box::new(learned)),
+        if let BattleSenses::On(device) = &self.battle_senses {
+            self.battle_senses = match Learned::own(device) {
+                Ok(learned) => {
+                    eprintln!("[BATTLE SEES] the quick eye inside the program on {}", lv_core::device::device_label(device));
+                    BattleSenses::Learned(Box::new(learned))
+                }
                 Err(e) => {
                     eprintln!("[BATTLE EYES] 배운 눈과 귀를 열지 못해 지도만 봅니다: {e:#}");
                     BattleSenses::MapOnly
@@ -87,22 +181,26 @@ impl Runtime {
         }
     }
 
-    /// `battle_play { steps, trace, told, bots }`: 지금 판을 이어서 스스로 놉니다.
+    /// `battle_play { steps, trace, told, bots, setting, pace }`: 지금 판을 이어서 스스로 놉니다.
     /// `bots` 는 봇의 난이도입니다(old, low, middle, high, mixed). 아직 시작하지 않은 판에서만 바꿀 수 있습니다.
     /// `trace` 는 느낀 것과 실제로 있던 것을 나란히 적습니다(재기 위한 기록이고, 놀이꾼은 읽지 않습니다).
     /// `told` 는 진단입니다: `["people", "things", "ways", "sounds"]` 가운데 적은 감각을 정답으로 바꿉니다. 점수가 아닙니다.
+    /// `setting` 은 `standard`(결정하는 동안 게임이 멈춥니다) 또는 `realtime`(멈추지 않고, 그동안 키가 풀립니다)입니다. `pace { always, eyes, ear }` 는 그 시간(ms)입니다.
     pub fn api_battle_play(&mut self, args: &Value) -> Result<Value, String> {
         self.refuse_during_test()?;
         let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(MOST_STEPS).clamp(1, MOST_STEPS);
         let trace = args.get("trace").and_then(Value::as_bool).unwrap_or(false);
-        let (told, level) = (told_of(args)?, level_of(args, "bots")?);
+        let (told, mut config, pace) = (told_of(args)?, config_of(args)?, pace_of(args)?);
+        // 기다리지 않는 공식 판의 그림은 동영상으로 옵니다.
+        config.streamed = config.like && pace.is_some();
+        let level = config.bots_play;
         let seed = self.cfg.seed;
         let battle = self.battle.as_mut().ok_or(NOT_HERE)?;
-        if level != battle.game.config.bots_play {
+        if config != battle.game.config {
             if battle.game.step > 0 {
                 return Err("이미 시작한 판의 봇은 바꿀 수 없습니다 (world_new 로 새로 시작)".into());
             }
-            *battle = Match { game: Battle::new(seed, BattleConfig { bots_play: level, ..BattleConfig::default() }), player: Survivor::trained() };
+            *battle = Match { game: Battle::new(seed, config), player: Survivor::of(&config) };
         }
         self.open_battle_senses();
         let mut numb = Numb;
@@ -112,13 +210,16 @@ impl Runtime {
         };
         let Match { game, player } = self.battle.as_mut().ok_or(NOT_HERE)?;
         let until = game.step + steps;
+        (player.pace, player.thinks) = (pace, 0);
+        player.spent.clear();
         let acts = play_on(game, player, senses, until, told, trace)?;
         let (truth, runs) = (game.truth(), player.looks.runs);
         eprintln!(
-            "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}",
-            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }
+            "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}{}{}",
+            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, if config.like { ", official-like" } else { "" }
         );
-        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks}))
+        eprintln!("[BATTLE TIME] {}{}", say_spent(&player.spent), pace.map(|p| format!("; played with always {}, eyes {}, ear {} ms", p.always, p.eyes, p.ear)).unwrap_or_default());
+        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.like { "official_like" } else { "island" }, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
     }
 
     /// `battle_drill { drill, level, seed, trace, told }`: 한 가지 기술만 떼어 재는 짧은 훈련(source, duel, house, zone)을 난이도(low, middle, high)에 맞춰 한 번 합니다.
@@ -139,6 +240,18 @@ impl Runtime {
         let end = drills::run(drill, seed, level, &mut Survivor::trained(), senses, told, args.get("trace").and_then(Value::as_bool).unwrap_or(false))?;
         eprintln!("[BATTLE DRILL] {} senses, {} {level:?} {seed}: {}, {}{}", senses.name(), drill.id(), if end.passed { "passed" } else { "failed" }, end.how, if told.any() { ", told" } else { "" });
         Ok(json!({"ok": true, "senses": senses.name(), "told": told.any(), "end": end}))
+    }
+
+    /// `battle_curve { rules, bots, seed, times, at }`: 놀이꾼 없이 봇끼리 두면 `at`(초)마다 몇 명이 남는가. 섬이 흉내 내는 경기와 닮았는지 재는 데 씁니다.
+    pub fn api_battle_curve(&mut self, args: &Value) -> Result<Value, String> {
+        self.refuse_during_test()?;
+        let config = config_of(args)?;
+        let number = |name: &str| args.get(name).and_then(Value::as_u64);
+        let at: Vec<u32> = args.get("at").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|s| s.min(2400) as u32).collect()).unwrap_or_else(|| vec![60, 180, 300, 600, 840, 1200]);
+        let (seed, times) = (number("seed").ok_or("seed 가 필요합니다")?, number("times").unwrap_or(1).clamp(1, 32));
+        let left: Vec<Vec<u32>> = (seed..seed + times).map(|seed| Battle::left_after(seed, config, &at)).collect();
+        eprintln!("[BATTLE CURVE] {:?} bots at {at:?} s: {left:?}", config.bots_play);
+        Ok(json!({"ok": true, "at": at, "left": left}))
     }
 
     /// 재기 위한 정답. 놀이꾼의 길에서는 읽지 않습니다.
@@ -169,6 +282,50 @@ mod tests {
         assert!(!names.iter().any(|n| ["health", "place", "alive", "x", "z"].contains(&n.as_str())), "{names:?}");
         assert!(rt.api_call("battle_act", &json!({"chunk": [{"dx": 600}]})).is_err());
         assert!(rt.api_call("game_snapshot", &json!({})).is_err());
+    }
+
+    #[test]
+    fn a_game_that_does_not_wait_goes_on_while_the_player_thinks() {
+        let play = |args: Value| runtime("battleground").api_call("battle_play", &args);
+        let (waits, goes_on) = (play(json!({"steps": 900})).unwrap(), play(json!({"steps": 900, "setting": "realtime", "pace": {"always": 200, "eyes": 0, "ear": 0}})).unwrap());
+        assert_eq!((waits["setting"].as_str(), goes_on["setting"].as_str()), (Some("standard"), Some("realtime")));
+        assert!(goes_on["acts"].as_u64() < waits["acts"].as_u64(), "{goes_on} {waits}");
+        assert!(play(json!({"pace": {"always": 1, "eyes": 1, "ear": 1}})).is_err() && play(json!({"setting": "slow"})).is_err());
+    }
+
+    #[test]
+    fn a_match_like_the_official_one_begins_in_a_plane_and_says_when_it_came_down() {
+        let mut rt = runtime("battleground");
+        let played = rt.api_call("battle_play", &json!({"rules": "official_like", "steps": 4500})).unwrap();
+        assert_eq!((played["rules"].as_str(), played["bots"].as_str()), (Some("official_like"), Some("high")));
+        assert!(played["result"]["landed_s"].as_f64().is_some_and(|s| s < 150.0), "{played}");
+        let curve = rt.api_call("battle_curve", &json!({"rules": "official_like", "seed": 5, "at": [30, 60]})).unwrap();
+        assert!(curve["left"][0][1].as_u64() <= curve["left"][0][0].as_u64());
+        assert!(rt.api_call("battle_play", &json!({"rules": "moon"})).is_err());
+    }
+
+    #[test]
+    fn a_guest_answers_pictures_and_sound_alone_as_it_does_on_the_island() {
+        // The same match twice: played here, and by a guest that gets nothing but what comes over the wire.
+        let mut here = runtime("battleground");
+        here.api_call("battle_play", &json!({"steps": 1500})).unwrap();
+        let there = here.api_call("battle_truth", &json!({})).unwrap();
+        let (mut world, mut guest) = (runtime("battleground"), runtime("battleground"));
+        guest.api_call("battle_guest", &json!({})).unwrap();
+        let mut shown = world.api_call("battle_act", &json!({})).unwrap();
+        let mut before = 0;
+        while shown["step"].as_u64() < Some(1500) && shown["over"] == false {
+            let step = shown["step"].as_u64().unwrap();
+            let said = guest.api_call("battle_answer", &json!({"rgb_base64": shown["rgb_base64"], "audio_base64": shown["audio_base64"], "gone": step - before, "step": step})).unwrap();
+            before = step;
+            shown = world.api_call("battle_act", &json!({"chunk": said["chunk"]})).unwrap();
+        }
+        let truth = world.api_call("battle_truth", &json!({})).unwrap();
+        assert_eq!((&truth["walked_m"], &truth["step"], &truth["shots"]), (&there["walked_m"], &there["step"], &there["shots"]));
+        let quiet = world.api_call("battle_act", &json!({"chunk": [{"repeat": 1}], "frame": false})).unwrap();
+        assert!(quiet.get("rgb_base64").is_none() && quiet["audio_base64"].is_string());
+        assert!(guest.api_call("battle_answer", &json!({"rgb_base64": "AAAA"})).is_err());
+        assert!(world.api_call("battle_begin", &json!({"rules": "official_like", "seed": 9})).is_ok());
     }
 
     #[test]

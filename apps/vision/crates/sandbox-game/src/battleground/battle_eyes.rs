@@ -9,7 +9,10 @@ use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
 use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
 
 use super::ears::Ears;
-use super::hearing::Noise;
+use super::hearing::{Noise, NoiseKind};
+use super::onsets::Onsets;
+use super::quick_eye::QuickEye;
+use super::view::under_map;
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
@@ -49,12 +52,12 @@ pub const LAYERS: usize = 8;
 const OWN_READER: &[u8] = include_bytes!("../../assets/battle_reader.safetensors");
 
 /// What the reader says of one picture, before anything is chosen.
-struct Said {
+pub(super) struct Said {
     /// For people and for things: how sure, and where in the patch, from its middle in patches.
-    sure: [Vec<f32>; 2],
-    aside: Vec<f32>,
-    down: Vec<f32>,
-    ways: Vec<f32>,
+    pub sure: [Vec<f32>; 2],
+    pub aside: Vec<f32>,
+    pub down: Vec<f32>,
+    pub ways: Vec<f32>,
 }
 
 struct Reader {
@@ -104,27 +107,52 @@ impl Reader {
     }
 }
 
+enum Eyes {
+    /// Looks at the picture itself: a few steps of the game sooner, and needs no other model.
+    Quick(QuickEye),
+    /// The reader over the first layers of EmbeddingGemma 2, the eyes until 2026-12-28. Kept to measure against.
+    Patient(Box<VisionTower>, Reader),
+}
+
 /// Eyes and ears that were taught on our own island.
 pub struct Learned {
-    tower: VisionTower,
-    reader: Reader,
+    eyes: Eyes,
+    /// Hears loading and pins.
     ears: Ears,
+    /// Hears everybody who shoots or walks, each by himself.
+    onsets: Onsets,
 }
 
 impl Learned {
-    /// `gemma`: the folder of `embeddinggemma-2`. The readers are inside the program.
-    pub fn own(gemma: &Path, device: &Device) -> Result<Self> {
-        Ok(Learned { tower: tower(gemma, LAYERS, device)?, reader: Reader::load(OWN_READER)?, ears: Ears::own()? })
+    /// The player's eyes and ears. They are inside the program.
+    pub fn own(device: &Device) -> Result<Self> {
+        Ok(Learned { eyes: Eyes::Quick(QuickEye::own(device)?), ears: Ears::own()?, onsets: Onsets::own()? })
+    }
+
+    /// `gemma`: the folder of `embeddinggemma-2`.
+    pub fn patient(gemma: &Path, device: &Device) -> Result<Self> {
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), Reader::load(OWN_READER)?), ears: Ears::own()?, onsets: Onsets::own()? })
+    }
+
+    /// What it says of the picture, and the limits above which a patch counts.
+    fn say(&self, frame: &GameFrame) -> Result<(Said, [f32; 2])> {
+        Ok(match &self.eyes {
+            Eyes::Quick(eye) => (eye.say(frame)?, eye.limits),
+            Eyes::Patient(tower, reader) => (reader.said_and_ways(patch_vectors(tower, frame)?)?, reader.limits),
+        })
     }
 
     fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
-        let said = self.reader.said_and_ways(patch_vectors(&self.tower, frame)?)?;
+        let (said, limits) = self.say(frame)?;
         let mut sights = Vec::new();
-        for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], self.reader.limits[0]), (SightKind::Thing, &said.sure[1], self.reader.limits[1])] {
+        for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], limits[0]), (SightKind::Thing, &said.sure[1], limits[1])] {
             for i in peaks(sure, limit) {
                 let (row, col) = (i / COLS, i % COLS);
                 let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
                 let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
+                if under_map(x, y) {
+                    continue;
+                }
                 let (right, up) = turn_to_pixel(x, y, 0.0);
                 sights.push(Sight { kind, right, up });
             }
@@ -155,7 +183,12 @@ impl Senses for Learned {
     }
 
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
-        self.ears.hear_piece(audio).unwrap_or_else(|e| {
+        let both = || -> Result<Vec<Noise>> {
+            let mut noises = self.onsets.hear_piece(audio)?;
+            noises.extend(self.ears.hear_piece(audio)?.into_iter().filter(|n| matches!(n.kind, NoiseKind::Reload | NoiseKind::Pin)));
+            Ok(noises)
+        };
+        both().unwrap_or_else(|e| {
             eprintln!("[BATTLE EARS] the sound could not be read: {e:#}");
             Vec::new()
         })
@@ -165,6 +198,20 @@ impl Senses for Learned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_on_the_small_map_is_nobody() {
+        // It shot at its own mark, and told everybody where it stood: 536 shots in six matches, 16 hits.
+        let mut eyes = Learned::own(&Device::Cpu).unwrap();
+        for seed in 0..12 {
+            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, ..Default::default() });
+            game.fighters[1].alive = false;
+            game.fighters[0].yaw = seed as f32;
+            let look = eyes.look_at_picture(&game.frame());
+            let there = look.sights.iter().filter(|s| s.kind == SightKind::Person && s.right > 0.4 && s.up < -0.2).count();
+            assert_eq!(there, 0, "seed {seed}: {look:?}");
+        }
+    }
 
     #[test]
     fn of_neighbours_only_the_surest_patch_is_someone() {

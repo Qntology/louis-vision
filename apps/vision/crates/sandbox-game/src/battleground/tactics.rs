@@ -1,0 +1,261 @@
+//! Four situations that are rare in a match and decide it: somebody in a room, somebody behind a rock, a crossfire, somebody below.
+//! Each is played with and without a plan on the same seeds, so that a plan is taken only when it wins. `Plan::Best` knows where the
+//! others are and how a grenade flies: what it cannot win nobody can.
+
+use super::bots::{Known, Level};
+use super::rooms::STOREY;
+use super::senses::Senses;
+use super::survivor::{Survivor, Told};
+use super::world::{turn_between, Battle, Fighter, LootKind, Solid};
+use super::{BattleConfig, Repeat, StepInput, MAX_DY, RAD_PER_COUNT};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+    Room,
+    Cover,
+    Crossfire,
+    Above,
+}
+
+impl Scene {
+    pub const ALL: [Scene; 4] = [Scene::Room, Scene::Cover, Scene::Crossfire, Scene::Above];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// The player as it is.
+    Usual,
+    /// A plan of the scene, told everything; some scenes have several.
+    Best(u8),
+    /// What the player can do by its own ears.
+    Own,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Outcome {
+    pub alive: bool,
+    pub kills: u32,
+    pub seconds: f32,
+    /// How often the plan was carried out.
+    pub planned: u32,
+}
+
+/// One flight tried out: the turn and the pitch it is thrown with, and how far from the mark it bursts.
+#[derive(Clone, Copy, Debug)]
+pub struct Throw {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub misses: f32,
+}
+
+fn told(all: bool) -> Told {
+    Told { people: true, things: true, ways: true, sounds: all }
+}
+
+/// The scene of a seed, or none when its island has no place for it.
+pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
+    let bots = if scene == Scene::Crossfire { 3 } else { 1 };
+    let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, throwables: true, real: true, ..BattleConfig::default() });
+    b.loot.clear();
+    b.goes_on = true;
+    let dice = |b: &mut Battle, a: f32, c: f32| b.dice(a, c);
+    let mut found = None;
+    for _ in 0..600 {
+        let place = match scene {
+            Scene::Room | Scene::Above => {
+                let homes: Vec<usize> = (0..b.houses.len()).filter(|i| scene == Scene::Room || b.houses[*i].storeys == 2).collect();
+                if homes.is_empty() {
+                    return None;
+                }
+                let which = homes[dice(&mut b, 0.0, homes.len() as f32 - 0.01) as usize];
+                let home = b.houses[which].clone();
+                let inside = |b: &mut Battle| (b.dice(home.lo[0] + 0.8, home.hi[0] - 0.8), b.dice(home.lo[1] + 0.8, home.hi[1] - 0.8));
+                if scene == Scene::Room {
+                    let him = inside(&mut b);
+                    let (a, far) = (dice(&mut b, -3.1, 3.1), dice(&mut b, 9.0, 20.0));
+                    let me = ((home.lo[0] + home.hi[0]) / 2.0 + a.sin() * far, (home.lo[1] + home.hi[1]) / 2.0 + a.cos() * far);
+                    Some((me, None, vec![him]))
+                } else {
+                    let (_, head) = home.stairs?;
+                    let him = if dice(&mut b, 0.0, 1.0) < 0.6 { inside(&mut b) } else { let a = dice(&mut b, -3.1, 3.1); ((home.lo[0] + home.hi[0]) / 2.0 + a.sin() * 12.0, (home.lo[1] + home.hi[1]) / 2.0 + a.cos() * 12.0) };
+                    Some(((head[0], head[2]), Some(home.floor + STOREY), vec![him]))
+                }
+            }
+            Scene::Cover => {
+                let rocks: Vec<_> = b.blocks.iter().filter(|k| k.solid == Solid::Rock && k.y[1] - k.y[0] > 1.6 && k.hi[0] - k.lo[0] > 1.4).copied().collect();
+                if rocks.is_empty() {
+                    return None;
+                }
+                let rock = rocks[dice(&mut b, 0.0, rocks.len() as f32 - 0.01) as usize];
+                let middle = ((rock.lo[0] + rock.hi[0]) / 2.0, (rock.lo[1] + rock.hi[1]) / 2.0);
+                let (a, far) = (dice(&mut b, -3.1, 3.1), dice(&mut b, 12.0, 24.0));
+                let deep = (rock.hi[0] - rock.lo[0]) / 2.0 + 0.7;
+                Some(((middle.0 + a.sin() * far, middle.1 + a.cos() * far), None, vec![(middle.0 - a.sin() * deep, middle.1 - a.cos() * deep)]))
+            }
+            Scene::Crossfire => {
+                let me = (dice(&mut b, 80.0, 220.0), dice(&mut b, 80.0, 220.0));
+                let a = dice(&mut b, -3.1, 3.1);
+                let them = (0..3).map(|k| { let (w, far) = (a + k as f32 * 1.6 + b.dice(-0.3, 0.3), b.dice(30.0, 65.0)); (me.0 + w.sin() * far, me.1 + w.cos() * far) }).collect();
+                Some((me, None, them))
+            }
+        };
+        let Some((me, high, them)) = place else { continue };
+        let on = |b: &Battle, p: (f32, f32)| p.0 > 5.0 && p.1 > 5.0 && p.0 < 295.0 && p.1 < 295.0 && b.land.height(p.0, p.1) > 0.5 && b.free(p.0, p.1);
+        let mine = high.map_or(on(&b, me), |y| b.is_free_at(me.0, me.1, y) && b.support(me.0, me.1, y) > y - 0.1);
+        let hidden = |b: &Battle, p: (f32, f32)| b.blocked([me.0, high.unwrap_or(b.land.height(me.0, me.1)) + 1.6, me.1], [p.0, b.land.height(p.0, p.1) + 1.2, p.1]);
+        if mine && them.iter().all(|p| on(&b, *p)) && (scene == Scene::Crossfire && them.iter().filter(|p| !hidden(&b, **p)).count() >= 2 || scene != Scene::Crossfire && hidden(&b, them[0])) {
+            found = Some((me, high, them));
+            break;
+        }
+    }
+    let (me, high, them) = found?;
+    for i in 0..=them.len() {
+        let (p, y) = if i == 0 { (me, high.unwrap_or(b.land.height(me.0, me.1))) } else { (them[i - 1], b.land.height(them[i - 1].0, them[i - 1].1)) };
+        let to = if i == 0 { them[0] } else { me };
+        let f: &mut Fighter = &mut b.fighters[i];
+        (f.x, f.y, f.z, f.yaw, f.pitch, f.swims) = (p.0, y, p.1, (to.0 - p.0).atan2(to.1 - p.1), 0.0, false);
+        (f.armed, f.mag, f.spare, f.medkits, f.grenades, f.smokes, f.health) = (true, 30, 90, 1, if i == 0 { 2 } else { 0 }, if i == 0 { 2 } else { 0 }, 100.0);
+        f.stays_put();
+        f.goal = p;
+        f.goal_y = y;
+        if i > 0 {
+            // They know about it as it knows about them: from a shot a moment ago.
+            f.mind.known = Some(Known { who: 0, at: me, step: 0, seen: false });
+            b.script.push((4 + i as u64 * 9, super::SoundKind::Shot, [p.0, y + 1.3, p.1]));
+        }
+    }
+    Some(b)
+}
+
+impl Battle {
+    pub(super) fn dice(&mut self, a: f32, b: f32) -> f32 {
+        self.rng.range_f32(a, b)
+    }
+
+    /// Of many throws the one that bursts nearest to a place with nothing between, as the flight of the game has it.
+    pub fn best_throw(&self, i: usize, kind: LootKind, at: [f32; 3]) -> Option<Throw> {
+        let f = &self.fighters[i];
+        let towards = (at[0] - f.x).atan2(at[2] - f.z);
+        let mut best: Option<Throw> = None;
+        for a in -6i32..=6 {
+            for p in 0..=16 {
+                let (yaw, pitch) = (towards + a as f32 * 0.04, -0.75 + p as f32 * 0.075);
+                let end = self.flies_to(i, kind, yaw, pitch);
+                let far = ((end[0] - at[0]).powi(2) + (end[1] - at[1]).powi(2) + (end[2] - at[2]).powi(2)).sqrt();
+                let own = (end[0] - f.x).hypot(end[2] - f.z);
+                if best.is_none_or(|b| far < b.misses) && (kind != LootKind::Grenade || own > 7.0 || self.blocked([end[0], end[1] + 0.3, end[2]], f.chest())) && !self.blocked([end[0], end[1] + 0.3, end[2]], at) {
+                    best = Some(Throw { yaw, pitch, misses: far });
+                }
+            }
+        }
+        best
+    }
+}
+
+/// What turns the head by so much and back again, with a key pressed in between.
+fn with_the_head(yaw: f32, pitch: f32, between: Vec<StepInput>) -> Vec<StepInput> {
+    let turn = |yaw: f32, pitch: f32| {
+        let (dx, dy) = ((yaw / RAD_PER_COUNT).round() as i32, -(pitch / RAD_PER_COUNT).round() as i32);
+        let n = (dx.abs() / 500).max(dy.abs() / MAX_DY).max(0) + 1;
+        (0..n).map(move |k| StepInput { dx: dx * (k + 1) / n - dx * k / n, dy: dy * (k + 1) / n - dy * k / n, ..Default::default() }).collect::<Vec<_>>()
+    };
+    let mut act = turn(yaw, pitch);
+    act.extend(between);
+    act.extend(turn(0.0, -pitch));
+    act
+}
+
+/// Plays a scene to its end, or for so many seconds.
+pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, seconds: u64) -> Outcome {
+    let mut player = Survivor::of(&b.config);
+    player.thinks = 2;
+    (player.throws, player.hides) = (plan == Plan::Own, plan == Plan::Own);
+    let held = |b: &Battle| b.player().grenades + b.player().smokes;
+    let begun = held(&b);
+    let (mut frame, mut audio, mut known) = (b.frame(), Vec::new(), 0);
+    let (mut planned, mut thrown_at) = (0, None::<u64>);
+    while !b.over() && b.player().alive && b.step < seconds * 30 && b.fighters[1..].iter().any(|f| f.alive) {
+        let heard = b.mixer.heard.len();
+        let ready = thrown_at.is_none_or(|at| b.step > at + 170);
+        let me = b.player();
+        let (here, eye) = ([me.x, me.y, me.z], me.eye());
+        let sees = b.fighters[1..].iter().any(|f| f.alive && !b.blocked(eye, f.chest()));
+        let act = if let (Plan::Best(way), true) = (plan, ready && b.step > 20) {
+            match scene {
+                Scene::Room | Scene::Cover | Scene::Above if !sees && me.grenades > 0 && (scene != Scene::Above || way == 1) => b.fighters[1..].iter().find(|f| f.alive).and_then(|f| {
+                    // Where he will be when it bursts, as far as he goes on as he goes now.
+                    let (x, z) = f.taken_to_be(b.step, 0, 0.0);
+                    let (was, wz) = f.taken_to_be(b.step, 15, 0.0);
+                    let at = [x + (x - was).clamp(-1.0, 1.0) * 2.0, f.y + 0.8, z + (z - wz).clamp(-1.0, 1.0) * 2.0];
+                    let at = if b.blocked(f.chest(), at) { f.chest() } else { at };
+                    let t = b.best_throw(0, LootKind::Grenade, at).filter(|t| t.misses < 3.2)?;
+                    Some(with_the_head(turn_between(me.yaw, t.yaw), t.pitch - me.pitch, vec![StepInput::hold(&["5"], 1), StepInput::wait(16)]))
+                }),
+                Scene::Crossfire if me.smokes > 0 && way > 0 => {
+                    let nearest = b.fighters[1..].iter().filter(|f| f.alive).min_by(|p, q| (p.x - me.x).hypot(p.z - me.z).total_cmp(&(q.x - me.x).hypot(q.z - me.z)));
+                    nearest.and_then(|f| {
+                        let (dx, dz) = (f.x - me.x, f.z - me.z);
+                        // A third of the way to him, and on with the fight; or at its own feet, and flat on the ground inside.
+                        let part = if way == 1 { (10.0 / dx.hypot(dz)).min(0.4) } else { 0.02 };
+                        let (x, z) = (me.x + dx * part, me.z + dz * part);
+                        let t = b.best_throw(0, LootKind::Smoke, [x, b.land.surface(x, z) + 0.8, z])?;
+                        let mut act = with_the_head(turn_between(me.yaw, t.yaw), t.pitch - me.pitch, vec![StepInput::hold(&["6"], 1), StepInput::wait(16)]);
+                        if way == 2 {
+                            act.extend([StepInput::hold(&["z"], 1), StepInput::wait(150), StepInput::hold(&["z"], 1)]);
+                        }
+                        Some(act)
+                    })
+                }
+                Scene::Crossfire if me.smokes > 0 => {
+                    let near: Vec<f32> = b.fighters[1..].iter().filter(|f| f.alive && (f.x - me.x).hypot(f.z - me.z) < 90.0).map(|f| (f.x - me.x).atan2(f.z - me.z)).collect();
+                    (near.len() > 1).then(|| {
+                        // Smoke towards the nearest of them, and away from all under it.
+                        let first = b.fighters[1..].iter().filter(|f| f.alive).min_by(|p, q| (p.x - me.x).hypot(p.z - me.z).total_cmp(&(q.x - me.x).hypot(q.z - me.z))).map_or(0.0, |f| (f.x - me.x).atan2(f.z - me.z));
+                        let away = (0..16).map(|k| k as f32 * 0.3927).max_by(|a, c| { let far = |w: f32| near.iter().map(|n| turn_between(w, *n).abs()).fold(f32::INFINITY, f32::min); far(*a).total_cmp(&far(*c)) }).unwrap_or(0.0);
+                        let mut act = with_the_head(turn_between(me.yaw, first), -0.7 - me.pitch, vec![StepInput::hold(&["6"], 1), StepInput::wait(18)]);
+                        act.extend(with_the_head(turn_between(first, away), 0.0, Vec::new()));
+                        act.push(StepInput { repeat: Repeat(75), ..StepInput::hold(&["w", "LeftShift"], 1) });
+                        act
+                    })
+                }
+                // The third way: only when he looks elsewhere.
+                Scene::Above if !sees && (way == 0 || way == 2 && b.fighters[1..].iter().all(|f| !f.alive || turn_between(f.yaw, (me.x - f.x).atan2(me.z - f.z)).abs() > 1.2)) => {
+                    let house = b.room_of([here[0], here[1] + 0.2, here[2]]).filter(|r| r.1 == 1).map(|r| r.0);
+                    let him = b.fighters[1..].iter().find(|f| f.alive).map(|f| [f.x, f.y, f.z]);
+                    house.zip(him).filter(|(_, h)| h[1] < here[1] - 1.5).and_then(|(house, him)| {
+                        // Out of the window farthest from him, to come at him from where he does not look.
+                        let far = |o: &super::rooms::Opening| (o.at[0] - him[0]).hypot(o.at[2] - him[2]);
+                        let o = b.houses[house].openings.iter().filter(|o| o.storey == 1).filter(|o| !b.blocked([here[0], here[1] + 0.6, here[2]], [o.at[0] - o.out.sin() * 0.7, here[1] + 0.6, o.at[2] - o.out.cos() * 0.7])).max_by(|p, q| far(p).total_cmp(&far(q)))?;
+                        let (tx, tz) = (o.at[0] - o.out.sin() * 0.7 - here[0], o.at[2] - o.out.cos() * 0.7 - here[2]);
+                        let way = tx.atan2(tz);
+                        let mut act = with_the_head(turn_between(me.yaw, way), -me.pitch, Vec::new());
+                        act.push(StepInput { repeat: Repeat(((tx.hypot(tz) / 4.7 * 30.0) as u32).clamp(1, 60)), ..StepInput::hold(&["w"], 1) });
+                        act.extend(with_the_head(turn_between(way, o.out), 0.0, vec![StepInput::hold(&["Space"], 1), StepInput::wait(48)]));
+                        // And round to him.
+                        let lands = (o.at[0] + o.out.sin() * 0.9, o.at[2] + o.out.cos() * 0.9);
+                        act.extend(with_the_head(turn_between(o.out, (him[0] - lands.0).atan2(him[2] - lands.1)), 0.0, vec![StepInput::wait(2)]));
+                        Some(act)
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let shown = match act {
+            Some(act) => {
+                (planned, thrown_at) = (planned + 1, Some(b.step));
+                b.act(&act)
+            }
+            None => player.turn_of(&mut b, senses, &frame, &audio, known, told(false), false),
+        };
+        let Ok(shown) = shown else { break };
+        (frame, audio, known) = (shown.frame, shown.audio, heard);
+    }
+    // Who falls to a grenade that is still on its way has not won.
+    if b.player().alive && !b.flying.is_empty() {
+        let _ = b.act(&[StepInput::wait(140)]);
+    }
+    let t = b.truth();
+    Outcome { alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, planned: if plan == Plan::Own { begun - held(&b) } else { planned } }
+}
