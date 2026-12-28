@@ -24,6 +24,16 @@ pub struct GemmaEngine {
     pub backend: Backend,
     pub ordinal: usize,
     pub device_label: String,
+    /// The eyes for a picture a person brings; they keep the sentences they were asked already.
+    pub finder: std::sync::Mutex<sandbox_runtime::vision_compat::Gemma2Locator>,
+}
+
+/// Where a sentence lies on a picture that comes from outside, as shares of its width and height.
+pub fn find_with_gemma(engine: &GemmaEngine, img: &image::DynamicImage, say: &str) -> Result<Option<sandbox_runtime::vision_compat::OnScreen>> {
+    let rgb = img.to_rgb8();
+    let picture = sandbox_runtime::vision_compat::Rgb::new(rgb.width(), rgb.height(), rgb.into_raw());
+    let mut eyes = engine.finder.lock().unwrap_or_else(|broken| broken.into_inner());
+    eyes.on_screen(&picture, say, sandbox_runtime::vision_compat::SCREEN_TOKENS)
 }
 
 pub fn classify_with_gemma(
@@ -328,7 +338,9 @@ impl AppState {
         let refs: Vec<&[lv_core::gemma_embed::GemmaPart<'_>]> = parts.iter().map(|p| p.as_slice()).collect();
         let anchors = embedder.embed_batch_parts(&refs, lv_core::gemma_embed::EmbedMode::CanonicalFull, None)?;
         embedder.unload_text_slot();
+        let finder = std::sync::Mutex::new(sandbox_runtime::vision_compat::Gemma2Locator::new(Arc::clone(&embedder), Arc::clone(&head), device_label.as_str()));
         let engine = Arc::new(GemmaEngine {
+            finder,
             embedder,
             head,
             anchors,

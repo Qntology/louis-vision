@@ -67,6 +67,21 @@
 | 땅 높이 읽기 | `apps/vision/crates/sandbox-game/src/observer.rs::read_any` | `game_play` · `[PLAY LOOK] … ground` |
 | 계획하고 움직이기 | `apps/vision/crates/sandbox-game/src/observer.rs::run_ladder_live_reader` | `game_play` · `[PLAY]` |
 
+### 화면과 소리로 겨루기 — `louis-vision.battle`
+
+받는 것은 1024x576 그림과 32kHz 스테레오 소리뿐이고, 내는 것은 1/30초 걸음마다의 키와 마우스다. AUBG가 공개한 형식과 같다. 섬과 규칙과 소리는 모두 우리 것이고, 다른 게임에 이어지지 않는다.
+
+| 단계 | 코드 | 앱에서 |
+|---|---|---|
+| 화면의 글자와 지도 | `apps/vision/crates/sandbox-game/src/battleground/player.rs::read_signs`, `read_map` | `battle_play` |
+| 사람과 물건 보기 | `…/battleground/battle_eyes.rs::people_and_things` | EmbeddingGemma 2가 있을 때. 없으면 보지 않는다 |
+| 걸어갈 쪽 보기 | `…/battleground/battle_eyes.rs::said_and_ways` | 위와 같다 |
+| 소리 듣기 | `…/battleground/ears.rs::hear_piece` | 위와 같다 |
+| 길 찾아 가기 | `…/battleground/survivor.rs::plan`, `go` | `battle_play` |
+| 싸우고 살아남기 | `…/battleground/survivor.rs::decide` | `battle_play` |
+
+`told`로 감각을 하나씩 정답으로 바꾸면 어느 단계가 점수를 쥐고 있는지 보인다. 진단이지 점수가 아니다.
+
 ## 3. N:N 세계 (자식 시나리오)
 
 부모가 넘긴 실패는 아래 세계의 **새 검사**가 된다. 정답은 사람이 적지 않고 세계가 계산한다.
@@ -76,6 +91,7 @@
 | 문서의 세계: 회사 4곳의 업무 문서 200건, 질문 168개 | documents | 같은 번호로 엮인 서식 16가지, 여덟 형식, 네 언어의 글, 열두 언어의 질문. 그 200건에 없던 모양의 작은 파일 여섯(날짜 칸이 든 엑셀, 빈칸이 든 품목표, 세미콜론 CSV, 기호와 줄바꿈이 든 워드와 한글 문서) | 찾기는 앱의 함수(`docs_open`, `docs_search`의 바로 뒤). 읽기는 시험 프로그램이 같은 라이브러리를 부른다 | `scripts/count_documents.py`, `scripts/count_fields.py search` |
 | 라벨을 바꾼 세계: 같은 문서 × 라벨 다섯 벌 | documents | 처음 보는 라벨, 뜻이 가까운 두 금액, 문서에 없는 필드 | 시험 프로그램이 앱의 라이브러리를 부른다 | `scripts/count_fields.py draw`, `count` |
 | 놀이의 세계: 앱이 만드는 맵, 13단 사다리 | act | 지형, 몹, 밤, 제가 놓은 것, 기억 | 화면의 명령 둘(`world_new`, `game_play`)만 | `scripts/run_play_world.py` |
+| 겨루기의 세계: 앱이 만드는 섬, 봇 99명과 한 판 | battle | 언덕, 강과 다리, 마을과 집 안, 숲, 줄어드는 안전구역, 벽 뒤와 언덕 너머의 소리 | 화면의 명령 둘(`world_new`, `battle_play`)만 | `scripts/run_battle_world.py` |
 | **벡터의 세계: 없다** | encode | 만들 것: 열두 언어의 같은 글을 세 앱, 여러 정밀도, 하나씩과 묶어서로 벡터로 바꾸고, 서로와 원본(F32)에 견준다. 짧은 글과 긴 글을 섞어 묶는다 | – | 앱마다 벡터를 내보내는 길은 있다: 이 저장소는 `bench_embed_text`, `logis-center`는 `synthetic_eval::embed_dump`, `premium-discount`는 서버로 보내는 글 |
 | **찾기의 세계: 없다** | find | 만들 것: 같은 글자가 여러 곳에 있는 화면, 열두 언어의 이름, 글자 없는 아이콘, 찾는 것이 없는 화면 | – | 가장 가까운 것은 `apps/vision/crates/sandbox-runtime/tests/ml_ab.rs`다. 이름, 닮은 방해물, 없는 장면을 알지만 옛 모델로만 돈다 |
 
@@ -97,6 +113,12 @@
 | `minecraft-like.2` | act · 몹 보기 | 놀이의 세계. 보지 않은 쪽에 있던 몹과 잘못 읽은 몹을 따로 센다 |
 | `minecraft-like.3` | act · 땅 높이 읽기 | 놀이의 세계 |
 | `minecraft-like.5` | act · 계획하고 움직이기 | 놀이의 세계. 처음 못 오른 단과 멈춘 까닭 |
+| `aubg.1` | battle · 화면의 글자와 지도 | 겨루기의 세계. 지도를 펴고 덮은 모든 화면 |
+| `aubg.2` | battle · 사람과 물건 보기 | 겨루기의 세계. 못 본 것과 지어낸 것을 함께 센다 |
+| `aubg.3` | battle · 걸어갈 쪽 보기 | 겨루기의 세계. 집 안과 숲에서 열린 쪽과 막힌 쪽 |
+| `aubg.4` | battle · 소리 듣기 | 겨루기의 세계. 남의 총소리와 발소리의 쪽 |
+| `aubg.5` | battle · 길 찾아 가기 | 겨루기의 세계. 가려던 만큼 갔는가 |
+| `aubg.6` | battle · 싸우고 살아남기 | 겨루기의 세계. 순위 점수와, 감각을 알려 준 판과의 차이 |
 | `screenspot.1` | find · 이름의 뜻 | 찾기의 세계: 같은 것을 부르는 여러 말 |
 | `screenspot.2` | find · 그림의 조각 | 찾기의 세계: 조각보다 작은 단추 |
 | `screenspot.3` | find · 견주기 | 찾기의 세계: 같은 글자가 여러 곳에 있는 화면 |

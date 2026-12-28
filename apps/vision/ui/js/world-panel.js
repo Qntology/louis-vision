@@ -86,19 +86,27 @@ export async function resetBody() {
 
 const STOP_KO = { budget: '시간이 다 됨', died: '쓰러짐', not_found: '찾지 못함', rejected: '할 수 없는 행동' };
 
+function showPlayed(text) {
+  const box = $('game-play-result');
+  box.textContent = text;
+  box.hidden = false;
+  setStatus(text);
+}
+
 /** 놀이꾼에게 10분(놀이 시간)을 맡긴다. 결과는 마일스톤과 멈춘 까닭이다. */
 async function playGame() {
   const btn = $('game-play');
   btn.disabled = true;
   setStatus('놀이꾼이 놀고 있습니다…');
   try {
+    if (state.profile === 'battleground') {
+      const { result: end } = await call('battle_play', { bots: $('battle-bots').value });
+      showPlayed(`100명 중 ${end.place}위 · ${end.kills}명 쓰러뜨림 · ${end.points}점 · ${Math.round(end.survival_s)}초 생존`);
+      return;
+    }
     const r = await call('game_play', { ticks: 6000 });
     const why = r.agent.stop ? ` · ${STOP_KO[r.agent.stop.stop] ?? r.agent.stop.stop}${r.agent.stop.what ? ` (${r.agent.stop.what})` : ''}` : '';
-    const text = `${r.ladder_len}단 중 ${r.milestones_reached}단${r.next ? `, 다음은 ${r.next}` : ''}${why} · ${r.eyes === 'learned' ? '배운 눈' : '색 규칙'} · 행동 ${r.agent.actions}번`;
-    const box = $('game-play-result');
-    box.textContent = text;
-    box.hidden = false;
-    setStatus(text);
+    showPlayed(`${r.ladder_len}단 중 ${r.milestones_reached}단${r.next ? `, 다음은 ${r.next}` : ''}${why} · ${r.eyes === 'learned' ? '배운 눈' : '색 규칙'} · 행동 ${r.agent.actions}번`);
   } catch {
     /* api-error 가 표시 */
   } finally {
@@ -108,7 +116,8 @@ async function playGame() {
 
 /** 단추는 지금 세계가 게임일 때만 보인다. */
 function showGame() {
-  $('game-play-row').hidden = state.profile !== 'minecraft_like';
+  $('battle-bots').hidden = state.profile !== 'battleground';
+  $('game-play-row').hidden = !['minecraft_like', 'battleground'].includes(state.profile);
 }
 
 export function initWorldPanel() {

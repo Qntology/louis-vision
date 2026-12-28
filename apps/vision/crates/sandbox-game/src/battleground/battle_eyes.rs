@@ -1,0 +1,177 @@
+//! The eyes of the battle player: the first layers of EmbeddingGemma 2 give a vector for every patch of the picture, and
+//! a small reader taught on our own island says on which patches people and things are, and how far each way is open.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use candle_core::{DType, Device, Tensor};
+use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
+use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
+
+use super::ears::Ears;
+use super::hearing::Noise;
+use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
+use super::{FRAME_H, FRAME_W};
+use crate::render::GameFrame;
+
+pub const PATCH: usize = 16;
+/// The upper rows show the sky and the compass.
+pub const SKY_ROWS: usize = 8;
+pub const ROWS: usize = FRAME_H as usize / PATCH - SKY_ROWS;
+pub const COLS: usize = FRAME_W as usize / PATCH;
+pub const WIDE: usize = 768;
+
+/// The first `layers` of the picture tower in the folder `gemma`.
+pub fn tower(gemma: &Path, layers: usize, device: &Device) -> Result<VisionTower> {
+    let weights = gemma.join("model.safetensors");
+    // SAFETY: the model file is not written while it is mapped.
+    let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[&weights], DType::F32, device)? };
+    let mut tower = VisionTower::load(&vb, device).with_context(|| format!("loading {}", weights.display()))?;
+    tower.keep_layers(layers)?;
+    Ok(tower)
+}
+
+/// `ROWS * COLS` vectors of unit length, row by row.
+pub fn patch_vectors(tower: &VisionTower, frame: &GameFrame) -> Result<Vec<f32>> {
+    let below = SKY_ROWS * PATCH * frame.width as usize * 3;
+    let image = RgbImage::new(frame.width as usize, ROWS * PATCH, frame.rgb[below..].to_vec())?;
+    let prep = preprocess_dense(&image, ROWS * COLS)?;
+    let mut v = tower.forward_dense_tap(&prep, false, None)?.h_tap.to_device(&Device::Cpu)?.flatten_all()?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+    for patch in v.chunks_exact_mut(WIDE) {
+        let n = patch.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+        patch.iter_mut().for_each(|x| *x /= n);
+    }
+    Ok(v)
+}
+
+/// Layers of the picture tower the reader was taught on.
+pub const LAYERS: usize = 8;
+const OWN_READER: &[u8] = include_bytes!("../../assets/battle_reader.safetensors");
+
+/// What the reader says of one picture, before anything is chosen.
+struct Said {
+    /// For people and for things: how sure, and where in the patch, from its middle in patches.
+    sure: [Vec<f32>; 2],
+    aside: Vec<f32>,
+    down: Vec<f32>,
+    ways: Vec<f32>,
+}
+
+struct Reader {
+    narrow: Conv2d,
+    around: Conv2d,
+    out: Conv2d,
+    column: Conv2d,
+    way: [Linear; 2],
+    /// Above these a patch counts, for people and for things.
+    limits: [f32; 2],
+}
+
+impl Reader {
+    fn load(bytes: &[u8]) -> Result<Self> {
+        let raw = candle_core::safetensors::load_buffer(bytes, &Device::Cpu)?;
+        let limits = raw.get("limits").context("the reader has no limits")?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+        let vb = VarBuilder::from_tensors(raw, DType::F32, &Device::Cpu);
+        let conv = |name: &str, i: usize, o: usize, k: usize| candle_nn::conv2d(i, o, k, Conv2dConfig { padding: k / 2, ..Default::default() }, vb.pp(name));
+        let wide = vb.get_unchecked("narrow.weight")?.dim(0)?;
+        let thin = vb.get_unchecked("column.weight")?.dim(0)?;
+        let hidden = vb.get_unchecked("way0.weight")?.dim(0)?;
+        let each = COLS / WAYS;
+        Ok(Reader {
+            narrow: conv("narrow", WIDE, wide, 1)?,
+            around: conv("around", wide, wide, 3)?,
+            out: conv("out", wide, 4, 1)?,
+            column: conv("column", wide, thin, 1)?,
+            way: [candle_nn::linear(thin * ROWS * each * 3, hidden, vb.pp("way0"))?, candle_nn::linear(hidden, 1, vb.pp("way1"))?],
+            limits: [limits[0], limits[1]],
+        })
+    }
+
+    fn said_and_ways(&self, vectors: Vec<f32>) -> Result<Said> {
+        let x = Tensor::from_vec(vectors, (1, ROWS, COLS, WIDE), &Device::Cpu)?.permute((0, 3, 1, 2))?.contiguous()?;
+        let x = (x * (WIDE as f64).sqrt())?;
+        let h = self.narrow.forward(&x)?.gelu_erf()?;
+        let h = (&h + self.around.forward(&h)?.gelu_erf()?)?;
+        let out = self.out.forward(&h)?.squeeze(0)?;
+        let row = |i: usize| -> Result<Vec<f32>> { Ok(out.get(i)?.flatten_all()?.to_vec1::<f32>()?) };
+        // Every way looks at its own upright strip of the picture and the strips beside it.
+        let each = COLS / WAYS;
+        let c = self.column.forward(&h)?.gelu_erf()?.pad_with_zeros(3, each, each)?;
+        let strips = (0..WAYS).map(|i| c.narrow(3, i * each, each * 3)?.flatten_from(1)).collect::<candle_core::Result<Vec<_>>>()?;
+        let ways = self.way[1].forward(&self.way[0].forward(&Tensor::cat(&strips, 0)?)?.gelu_erf()?)?;
+        let ways = ways.flatten_all()?.to_vec1::<f32>()?.into_iter().map(|v| WAY_M / (1.0 + (-v).exp())).collect();
+        Ok(Said { sure: [row(0)?, row(1)?], aside: row(2)?, down: row(3)?, ways })
+    }
+}
+
+/// Eyes and ears that were taught on our own island.
+pub struct Learned {
+    tower: VisionTower,
+    reader: Reader,
+    ears: Ears,
+}
+
+impl Learned {
+    /// `gemma`: the folder of `embeddinggemma-2`. The readers are inside the program.
+    pub fn own(gemma: &Path, device: &Device) -> Result<Self> {
+        Ok(Learned { tower: tower(gemma, LAYERS, device)?, reader: Reader::load(OWN_READER)?, ears: Ears::own()? })
+    }
+
+    fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
+        let said = self.reader.said_and_ways(patch_vectors(&self.tower, frame)?)?;
+        let mut sights = Vec::new();
+        for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], self.reader.limits[0]), (SightKind::Thing, &said.sure[1], self.reader.limits[1])] {
+            for i in peaks(sure, limit) {
+                let (row, col) = (i / COLS, i % COLS);
+                let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
+                let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
+                let (right, up) = turn_to_pixel(x, y, 0.0);
+                sights.push(Sight { kind, right, up });
+            }
+        }
+        Ok(Look { sights, ways: said.ways })
+    }
+}
+
+/// Patches above the limit that are surer than all patches around them.
+fn peaks(sure: &[f32], limit: f32) -> Vec<usize> {
+    let around = |i: usize| {
+        let (row, col) = ((i / COLS) as i32, (i % COLS) as i32);
+        (-1..=1).flat_map(move |a| (-1..=1).map(move |b| (row + a, col + b))).filter(|(a, b)| *a >= 0 && *b >= 0 && *a < ROWS as i32 && *b < COLS as i32).map(|(a, b)| a as usize * COLS + b as usize)
+    };
+    (0..sure.len()).filter(|&i| sure[i] > limit && around(i).all(|j| j == i || sure[j] < sure[i] || (sure[j] == sure[i] && j > i))).collect()
+}
+
+impl Senses for Learned {
+    fn name(&self) -> &str {
+        "learned"
+    }
+
+    fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
+        self.people_and_things(frame).unwrap_or_else(|e| {
+            eprintln!("[BATTLE EYES] the picture could not be read: {e:#}");
+            Look::default()
+        })
+    }
+
+    fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
+        self.ears.hear_piece(audio).unwrap_or_else(|e| {
+            eprintln!("[BATTLE EARS] the sound could not be read: {e:#}");
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_neighbours_only_the_surest_patch_is_someone() {
+        let mut sure = vec![-5.0; ROWS * COLS];
+        (sure[100], sure[101], sure[100 + COLS], sure[300]) = (2.0, 3.0, 2.5, 1.0);
+        assert_eq!(peaks(&sure, 0.0), [101, 300]);
+        (sure[500], sure[501]) = (1.0, 1.0);
+        assert_eq!(peaks(&sure, 0.0), [101, 300, 500]);
+    }
+}

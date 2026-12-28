@@ -1,0 +1,913 @@
+//! A player that uses its senses, playing as people were seen to play: first into the houses near by for a rifle, then
+//! from house to house into the next zone, holding out inside; it shoots at whom it sees, turns to what it hears,
+//! reloads and heals between fights. It knows the world only through the screen's signs, the map and its [`Senses`].
+
+use std::f32::consts::{PI, TAU};
+
+use serde::Serialize;
+
+use super::player::{read_map, read_signs, turn, Chart, Signs, GRID};
+use super::advice::{Advice, Order, FACTS};
+use super::hearing::{held, NoiseKind, Rounds, SoundMap};
+use super::senses::{kind_of, matched, same_sight, same_way, told_noises, told_sights, told_ways, way_at, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
+use super::sound::AUDIO_RATE;
+use super::world::{turn_between, Battle};
+use super::{Repeat, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
+use crate::render::GameFrame;
+
+const RUN_M_PER_S: f32 = 6.2;
+/// How late for the next zone one without a rifle may be for a house. The zone needs 48 s to shrink; before this the player ran past
+/// thirteen rifles, late from the first second on, and died without one in a quarter of the matches.
+const LATE_FOR_A_RIFLE_S: f32 = 60.0;
+const WALK_M_PER_S: f32 = 4.3;
+/// The longest run between two looks, in steps.
+const RUN_STEPS: u32 = 42;
+
+/// Diagnosis only: which senses are exchanged for the truth. Shows where a match is lost; never a score.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    pub people: bool,
+    pub things: bool,
+    pub ways: bool,
+    pub sounds: bool,
+}
+
+impl Told {
+    /// `people`, `things`, `ways`, `sounds`; none for another word.
+    pub fn of<'a>(words: impl IntoIterator<Item = &'a str>) -> Option<Told> {
+        let mut told = Told::default();
+        for word in words {
+            match word {
+                "people" => told.people = true,
+                "things" => told.things = true,
+                "ways" => told.ways = true,
+                "sounds" => told.sounds = true,
+                _ => return None,
+            }
+        }
+        Some(told)
+    }
+
+    pub fn any(self) -> bool {
+        self != Told::default()
+    }
+}
+
+/// Right and asked, for every stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Looks {
+    pub signs: (u32, u32),
+    pub people: (u32, u32),
+    pub things: (u32, u32),
+    /// Directions known to be open or closed.
+    pub open: (u32, u32),
+    pub sounds: (u32, u32),
+    /// Runs that came at least half as far as they were meant to.
+    pub runs: (u32, u32),
+}
+
+/// Turning round once to find the best way out.
+#[derive(Clone, Copy, Debug)]
+struct Scan {
+    left: u32,
+    /// In the middle of a room: what matters is where it is open, not where it wants to go.
+    for_door: bool,
+    /// Its worth, the direction and how far it is open.
+    best: Option<(f32, f32, f32)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Survivor {
+    lies: bool,
+    pitch: f32,
+    chart: Chart,
+    searched: Vec<(f32, f32)>,
+    /// Where it was on the map, and the way it ran from there.
+    ran: Option<((f32, f32), f32)>,
+    last_way: Option<f32>,
+    want: Option<f32>,
+    scan: Option<Scan>,
+    sees_ways: bool,
+    /// Turns left to look round a house.
+    search: u32,
+    /// Turns left to lie still before the map is looked at again.
+    hold: u32,
+    stuck: u32,
+    /// The zone does not wait: nothing else is done until it is inside the next one.
+    hurry: bool,
+    left_side: bool,
+    after_thing: u32,
+    sounds: SoundMap,
+    rounds: Rounds,
+    /// Turns of the head made to hear one sound better.
+    listens: u32,
+    /// How the head went during the last act, step by step, and whether the rifle was fired.
+    went: Vec<f32>,
+    /// The sound of the last act, and how many sounds were known before it.
+    in_ears: (Vec<i16>, usize),
+    /// Its own shots or feet were in its ears.
+    loud: bool,
+    /// Looks spent on a place where somebody was heard.
+    watched: u32,
+    /// By the map it is in a house, and how often it found the way shut since it came in.
+    indoors: bool,
+    boxed: u32,
+    /// Metres to the middle of the house it wants to get into, and the looks spent on getting in.
+    door: Option<f32>,
+    door_tries: u32,
+    /// Steps of the match, as the player counts its own.
+    now: u64,
+    pushed_at: u64,
+    /// Metres the last act was meant to bring it on, for the count.
+    meant: f32,
+    pub looks: Looks,
+    /// The direction the last one it saw or heard was in, and when that was.
+    threat: Option<(f32, u64)>,
+    seen_at: Option<u64>,
+    /// What it knew at its last choice in a fight, and what it chose. Only what it sensed itself.
+    pub knew: Option<[f32; FACTS]>,
+    pub chose: Order,
+    /// Says what to do in a fight; without it, or when it is not sure, the rules do.
+    pub advice: Option<std::sync::Arc<Advice>>,
+    /// Teaching only: the next choice is made for it.
+    pub told_to: Option<Order>,
+    /// Steps that go by between a picture and the act that answers it: the asynchronous game does not wait, and holds no key meanwhile.
+    pub thinks: u32,
+    /// Bullets need time to arrive: it aims before one who moves.
+    pub leads: bool,
+    /// Where the last one it shot at was, and when: how fast he moves across.
+    aimed: Option<(f32, u64)>,
+}
+
+fn press(key: &str, wait: u32) -> Vec<StepInput> {
+    vec![StepInput::hold(&[key], 1), StepInput::wait(wait)]
+}
+
+fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+impl Survivor {
+    /// The player of the app. It takes no advice yet: what was learned in duels won 408 of 576 of them instead of 338, and
+    /// lost 5.1 points (off by 1.1) in whole matches, where somebody is always to be heard (96 told matches, 2026-12-28).
+    pub fn trained() -> Self {
+        Self::default()
+    }
+
+    pub fn advised(advice: Option<std::sync::Arc<Advice>>) -> Self {
+        Survivor { advice, ..Survivor::default() }
+    }
+
+    /// Turns and looks up or down at once.
+    fn aim(&mut self, right: f32, up: f32) -> Vec<StepInput> {
+        let mut steps = turn(right, &[]);
+        let mut dy = -(up / RAD_PER_COUNT).round() as i32;
+        self.pitch += up;
+        for i in 0.. {
+            let part = dy.clamp(-MAX_DY, MAX_DY);
+            if part == 0 {
+                break;
+            }
+            if i == steps.len() {
+                steps.push(StepInput::wait(1));
+            }
+            steps[i].dy = part;
+            dy -= part;
+        }
+        steps
+    }
+
+    fn stand(&mut self, act: &mut Vec<StepInput>) {
+        if self.lies {
+            self.lies = false;
+            act.extend(press("z", 1));
+        }
+    }
+
+    fn run(&mut self, act: &mut Vec<StepInput>, turn_by: f32, way: f32, metres: f32) {
+        self.stand(act);
+        act.extend(turn(turn_by, &[]));
+        let steps = ((metres / RUN_M_PER_S * STEPS_PER_S as f32) as u32).clamp(4, RUN_STEPS);
+        act.push(StepInput { repeat: Repeat(steps), ..StepInput::hold(&["w", "LeftShift"], 1) });
+        self.meant = steps as f32 / STEPS_PER_S as f32 * RUN_M_PER_S;
+        self.last_way = Some(way);
+        self.want = None;
+    }
+
+    /// What a way is worth: open, towards where it wants to go, not back where it came from.
+    fn worth(&self, way: f32, open: f32, want: f32, pull: f32) -> f32 {
+        let back = self.last_way.is_some_and(|last| turn_between(last + PI, way).abs() < 0.6);
+        open - pull * turn_between(way, want).abs() - if back { 3.0 } else { 0.0 }
+    }
+
+    fn go(&mut self, heading: f32, want: f32, ways: &[f32]) -> Vec<StepInput> {
+        let mut act = Vec::new();
+        let off = turn_between(heading, want);
+        if ways.is_empty() {
+            self.run(&mut act, off, want, 9.0);
+            return act;
+        }
+        let best = |player: &Self, pull: f32| {
+            let all = ways.iter().enumerate().map(|(i, open)| (player.worth(heading + way_at(i), *open, want, pull), heading + way_at(i), *open));
+            all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("there are ways")
+        };
+        if let Some(mut scan) = self.scan.take() {
+            let here = best(self, if scan.for_door { 0.3 } else { 1.5 });
+            if scan.best.is_none_or(|b| here.0 > b.0) {
+                scan.best = Some(here);
+            }
+            if scan.left > 0 {
+                scan.left -= 1;
+                self.scan = Some(scan);
+                act.extend(turn(1.2, &[]));
+                return act;
+            }
+            let (_, way, open) = scan.best.expect("one look at least");
+            self.run(&mut act, turn_between(heading, way), way, open + 0.6);
+            return act;
+        }
+        if off.abs() > 0.45 {
+            act.extend(turn(off, &[]));
+            return act; // looks before it runs; the want stays
+        }
+        if let Some(middle) = self.door.take() {
+            // Open nearly as far as the middle of the house: that is a door. Else on, round the house.
+            let into = ways.iter().enumerate().map(|(i, open)| (heading + way_at(i), *open)).filter(|(way, open)| turn_between(*way, want).abs() < 0.6 && *open >= (middle * 0.8).min(9.0));
+            if let Some((way, open)) = into.min_by(|a, b| turn_between(a.0, want).abs().total_cmp(&turn_between(b.0, want).abs())) {
+                self.run(&mut act, turn_between(heading, way), way, open.min(middle));
+            } else {
+                let side = if self.left_side { -1.0 } else { 1.0 };
+                let way = want + side * if middle < 8.0 { 1.75 } else { 1.3 };
+                self.run(&mut act, turn_between(heading, way), way, 5.0);
+            }
+            return act;
+        }
+        let (_, way, open) = best(self, 6.0);
+        if open < 3.0 {
+            self.boxed += u32::from(self.indoors);
+            self.scan = Some(Scan { left: 5, for_door: false, best: None });
+            act.extend(turn(0.0, &[]));
+            return act;
+        }
+        self.run(&mut act, turn_between(heading, way), way, open - 0.3);
+        act
+    }
+
+    /// The map lies open: where to now?
+    fn plan(&mut self, signs: &Signs, frame: &GameFrame, ways_known: bool) -> Vec<StepInput> {
+        let mut act = press("m", 1);
+        let heading = signs.heading.unwrap_or(0.0).rem_euclid(TAU);
+        self.chart.read(frame);
+        let Some(whole) = read_map(frame, heading) else { return act };
+        let (at, (zx, zy, r)) = (whole.place, whole.next_zone);
+        let mut want = None;
+        if let Some((from, way)) = self.ran.take() {
+            if apart(from, at) < 0.7 {
+                self.stuck += 1;
+                self.chart.bump(at.0 + way.sin() * 1.2, at.1 + way.cos() * 1.2);
+                // Wider and wider to one side, then to the other.
+                if self.stuck % 5 == 0 {
+                    self.left_side = !self.left_side;
+                }
+                let side = if self.left_side { -1.0 } else { 1.0 };
+                want = Some(way + side * (0.8 + 0.3 * (self.stuck % 5) as f32));
+            } else {
+                self.stuck = self.stuck.saturating_sub(1);
+            }
+        }
+        let metres = 800.0 / GRID as f32; // the size of the island is always the same, as in the real game
+        let in_zone = |p: (f32, f32), part: f32| apart(p, (zx, zy)) < (r * part).max(0.6);
+        let ready = signs.mag.is_some() && signs.spare >= 60;
+        // While the zone stands still there may be time for a house outside the next one.
+        let seconds = signs.clock.map_or(0.0, |(s, shrinks)| if shrinks { 0.0 } else { s as f32 });
+        let grace = if signs.mag.is_none() { LATE_FOR_A_RIFLE_S } else { 0.0 };
+        let in_time = |h: (f32, f32)| (apart(at, h) + (apart(h, (zx, zy)) - r).max(0.0)) * metres / 4.0 < seconds + grace;
+        let to_go = (apart(at, (zx, zy)) - r * 0.9).max(0.0) * metres;
+        self.hurry = to_go > 0.0 && to_go / 4.0 + 12.0 > seconds;
+        let near = |a: &&(f32, f32), b: &&(f32, f32)| apart(**a, at).total_cmp(&apart(**b, at));
+        let new = |h: &&(f32, f32)| !self.searched.iter().any(|s| apart(*s, **h) < 1.5);
+        let house = if ready || (self.hurry && grace == 0.0) { None } else { self.chart.houses.iter().filter(new).filter(|h| in_zone(**h, 0.85) || in_time(**h)).filter(|h| apart(**h, at) < 60.0).min_by(near) };
+        // Without a rifle a house on the way is worth being late for.
+        self.hurry &= house.is_none();
+        let shelter = || self.chart.houses.iter().filter(|h| in_zone(**h, 0.8)).min_by(near);
+        let (goal, to_search) = match house {
+            Some(h) => (*h, true),
+            None if in_zone(at, 0.8) && self.chart.in_house(at) => (at, false),
+            None => (shelter().copied().unwrap_or((zx, zy)), false),
+        };
+        self.door_tries = if to_search && apart(goal, at) < 6.0 { self.door_tries + 1 } else { 0 };
+        let there = to_search && ((self.chart.in_house(at) && apart(goal, at) < 2.4) || self.door_tries > 16) || !to_search && apart(goal, at) < 1.6 || (!to_search && !self.chart.in_house(goal) && in_zone(at, 0.35));
+        if there && want.is_none() {
+            self.door_tries = 0;
+            if to_search {
+                self.searched.push(goal);
+                self.search = 6;
+            } else {
+                self.hold = 6;
+            }
+            return act;
+        }
+        self.indoors = self.chart.in_house(at);
+        self.boxed *= u32::from(self.indoors);
+        if self.boxed > 0 && ways_known {
+            // Shut in: from corner to corner it does not find the door. From the middle of the room only the door is open far.
+            if let Some(middle) = self.chart.houses.iter().min_by(near).copied() {
+                self.ran = None;
+                self.last_way = None;
+                let far = apart(middle, at) * metres;
+                let to = (middle.0 - at.0).atan2(middle.1 - at.1);
+                if far > 1.6 && self.boxed < 4 {
+                    self.boxed += 1;
+                    self.run(&mut act, turn_between(heading, to), to, far);
+                    self.last_way = None;
+                } else {
+                    self.boxed = 1;
+                    self.want = Some((goal.0 - at.0).atan2(goal.1 - at.1));
+                    self.scan = Some(Scan { left: 6, for_door: true, best: None });
+                    act.extend(turn(0.0, &[]));
+                }
+                return act;
+            }
+        }
+        let next = self.chart.ahead(at, goal);
+        let want = want.unwrap_or_else(|| (next.0 - at.0).atan2(next.1 - at.1));
+        self.ran = Some((at, want));
+        self.want = Some(want);
+        self.scan = None;
+        // Close to a house it wants into: round it until a door shows.
+        self.door = (to_search && !self.chart.in_house(at) && apart(goal, at) * metres < 14.0).then(|| apart(goal, at) * metres);
+        if self.door.is_some() {
+            self.want = Some((goal.0 - at.0).atan2(goal.1 - at.1));
+        }
+        let want = self.want.unwrap_or(want);
+        if ways_known {
+            act.extend(turn(turn_between(heading, want), &[]));
+        } else {
+            act.extend(self.go(heading, want, &[]));
+        }
+        act
+    }
+
+    /// In a fight: what it senses and remembers, in numbers, and the direction of the other. Nothing here comes from the island itself.
+    fn facts(&mut self, signs: &Signs, look: &Look, foe: Option<Sight>, yaw: f32) -> Option<([f32; FACTS], f32)> {
+        let heard = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].map(|k| self.sounds.belief(k, self.now).filter(|b| b.metres < 90.0 && b.age < 5.0));
+        if let Some(foe) = foe {
+            (self.threat, self.seen_at) = (Some((yaw + foe.right, self.now)), Some(self.now));
+        } else if let Some(b) = heard.iter().flatten().filter(|b| b.sure > 0.5 && b.age < 0.6).min_by(|a, b| a.age.total_cmp(&b.age)) {
+            self.threat = Some((b.at, self.now));
+        }
+        let (threat, since) = self.threat.filter(|(_, at)| self.now < at + 240)?;
+        let ago = |at: u64| ((self.now - at) as f32 / STEPS_PER_S as f32 / 8.0).min(1.0);
+        let off = turn_between(yaw, threat);
+        let mut v = vec![
+            signs.health / 100.0, signs.mag.unwrap_or(0) as f32 / 30.0, f32::from(signs.spare > 0), f32::from(signs.hurt), f32::from(foe.is_some()), foe.map_or(0.0, |f| f.right),
+            foe.map_or(0.0, |f| f.up * 4.0), off.sin(), off.cos(), ago(since), self.seen_at.map_or(1.0, ago), f32::from(self.lies), self.pitch, (self.rounds.fired as f32 / 30.0).min(1.5),
+            f32::from(self.rounds.is_empty(self.now)), f32::from(signs.medkits > 0),
+        ];
+        for b in heard {
+            v.extend(b.map_or([0.0; 6], |b| [1.0, b.age / 5.0, b.sure, b.metres / 60.0, turn_between(yaw, b.at).sin(), turn_between(yaw, b.at).cos()]));
+        }
+        for part in 0..4 {
+            let some = look.ways.iter().skip(part * WAYS / 4).take(WAYS / 4);
+            v.push(if look.ways.is_empty() { 0.5 } else { some.sum::<f32>() / (WAYS / 4) as f32 / 10.0 });
+        }
+        v.push(self.chose as usize as f32 / Order::ALL.len() as f32);
+        Some((v.try_into().expect("as many facts as are written down"), threat))
+    }
+
+    /// `off`: how far to the right the other is. None: the rules go on, also where an order makes no sense.
+    fn obey(&mut self, order: Order, signs: &Signs, foe: Option<Sight>, off: f32) -> Option<Vec<StepInput>> {
+        let mut act = Vec::new();
+        let side = match order {
+            Order::Usual => return None,
+            Order::Left | Order::StepLeft => -PI / 2.0,
+            Order::Right | Order::StepRight => PI / 2.0,
+            Order::Back => PI,
+            Order::On => 0.0,
+            Order::Watch => {
+                act = self.aim(off, -self.pitch);
+                act.push(StepInput::wait(4));
+                return Some(act);
+            }
+            Order::Frag | Order::Smoke | Order::Stun => {
+                let (key, has, metres) = match order {
+                    Order::Frag => ("5", signs.grenades, None),
+                    Order::Smoke => ("6", signs.smokes, Some(3.0)),
+                    _ => ("8", signs.stuns, None),
+                };
+                let near = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().filter_map(|k| self.sounds.belief(k, self.now)).filter(|b| b.age < 6.0).map(|b| b.metres).min_by(f32::total_cmp);
+                return (has > 0).then(|| self.throw(key, off, metres.or(near).unwrap_or(20.0)));
+            }
+            Order::Down if self.lies => return None,
+            Order::Down => {
+                self.lies = true;
+                return Some(press("z", 1));
+            }
+        };
+        if matches!(order, Order::StepLeft | Order::StepRight) {
+            self.stand(&mut act);
+            let key = if side < 0.0 { "a" } else { "d" };
+            if let Some(foe) = foe.filter(|_| signs.mag.is_some_and(|m| m > 0)) {
+                act.extend(self.aim(foe.right, foe.up));
+                act.push(StepInput { keys: vec![key.into()], buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
+                act.push(StepInput::wait(1));
+            } else {
+                act.extend(self.aim(off, -self.pitch));
+                act.push(StepInput { repeat: Repeat(8), ..StepInput::hold(&[key], 1) });
+            }
+            return Some(act);
+        }
+        // Loads on the way, and looks to where he was at the end.
+        if signs.mag.is_some_and(|m| m < 20) && signs.spare > 0 {
+            act.push(StepInput::hold(&["r"], 1));
+        }
+        let level = self.aim(0.0, -self.pitch);
+        act.extend(level);
+        self.run(&mut act, off + side, 0.0, 4.5);
+        self.last_way = None;
+        act.extend(turn(-side, &[]));
+        Some(act)
+    }
+
+    /// Throws what is on `key` to `metres` in the direction `off`, and looks straight on again.
+    fn throw(&mut self, key: &str, off: f32, metres: f32) -> Vec<StepInput> {
+        let up = if metres < 5.0 { -0.75 } else { ((metres - 23.0) / 37.0).clamp(-0.5, 0.25) };
+        let mut act = Vec::new();
+        self.stand(&mut act);
+        act.extend(self.aim(off, up - self.pitch));
+        act.extend(press(key, 20));
+        act.extend(self.aim(0.0, -self.pitch));
+        act
+    }
+
+    pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {
+        // The open map hides the ways: whether it has eyes for them is known from the looks before.
+        self.sees_ways |= !look.ways.is_empty();
+        self.meant = 0.0;
+        if signs.map_open {
+            return self.plan(signs, frame, self.sees_ways);
+        }
+        let armed = signs.mag.is_some();
+        let of = |kind: SightKind| look.sights.iter().filter(move |s| s.kind == kind).copied();
+        let foe = of(SightKind::Person).min_by(|a, b| a.right.abs().total_cmp(&b.right.abs()));
+        let yaw = signs.heading.unwrap_or(0.0);
+        let hears = |player: &Self, kind: NoiseKind, reach: f32, age: f32| player.sounds.belief(kind, player.now).filter(|b| b.metres < reach && b.age < age);
+        // A pin close by: away from it at once, whatever else goes on.
+        if let Some(pin) = hears(self, NoiseKind::Pin, 16.0, 1.2) {
+            self.sounds.forget(NoiseKind::Pin);
+            let mut act = Vec::new();
+            let away = pin.at + PI;
+            self.run(&mut act, turn_between(yaw, away), away, 8.5);
+            return act;
+        }
+        self.knew = None;
+        if armed && !self.hurry {
+            if let Some((facts, threat)) = self.facts(signs, look, foe, yaw) {
+                let order = self.told_to.take().or_else(|| self.advice.as_ref().map(|a| a.choose(&facts))).unwrap_or(Order::Usual);
+                (self.knew, self.chose) = (Some(facts), order);
+                if let Some(act) = self.obey(order, signs, foe, turn_between(yaw, threat)) {
+                    self.want = None;
+                    return act;
+                }
+            }
+        }
+        if let (Some(mag), Some(foe)) = (signs.mag, foe) {
+            if mag > 0 {
+                self.listens = 0;
+                let at = yaw + foe.right;
+                let before = self.aimed.replace((at, self.now)).filter(|(was, when)| self.now > *when && self.now < when + 25 && turn_between(*was, at).abs() < 0.35);
+                let mut lead = 0.0;
+                if let Some((was, when)) = before.filter(|_| self.leads) {
+                    // As far as he is by the ear, else as fights usually are. The time it thinks passes as well.
+                    let far = [NoiseKind::Shot, NoiseKind::Steps].into_iter().filter_map(|k| self.sounds.belief(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp).unwrap_or(50.0);
+                    let each = turn_between(was, at) / (self.now - when) as f32;
+                    lead = (each * (super::real::flight_s(far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
+                }
+                let mut act = self.aim(foe.right + lead, foe.up);
+                // The rifle climbs: it is drawn down as it fires. The last step lets the sight go, so that the next look is not magnified.
+                // Standing: shooting while it steps aside, or stepping aside between bursts, lost more duels than it won (288 told duels, 2026-12-28).
+                act.push(StepInput { buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
+                act.push(StepInput::wait(1));
+                return act;
+            }
+        }
+        if let Some(want) = self.want.filter(|_| self.hurry && !signs.hurt) {
+            return self.go(yaw.rem_euclid(TAU), want, &look.ways);
+        }
+        if self.hurry && !signs.hurt {
+            return press("m", 1);
+        }
+        let shot = hears(self, NoiseKind::Shot, SHOTS_M, 2.5);
+        if signs.hurt && foe.is_none() && !armed {
+            // Nothing to answer with: away from the shot.
+            if let Some(shot) = shot {
+                let away = shot.at + PI;
+                let mut act = Vec::new();
+                self.run(&mut act, turn_between(yaw, away), away, 8.0);
+                return act;
+            }
+        }
+        if let Some(foe) = foe.filter(|_| !armed && self.search == 0) {
+            // Out of sight, to the side that is open.
+            let side = if foe.right > 0.0 { -1.9 } else { 1.9 };
+            let mut act = Vec::new();
+            self.run(&mut act, side, yaw + side, 8.0);
+            return act;
+        }
+        if signs.mag.is_some_and(|m| m < 12) && signs.spare > 0 {
+            return press("r", 68);
+        }
+        if armed {
+            // Who is near enough to matter: a shot at it, somebody loading, steps.
+            let steps = hears(self, NoiseKind::Steps, 35.0, 2.0);
+            let loads = hears(self, NoiseKind::Reload, 25.0, 2.2);
+            if let Some(noise) = loads.or(shot.filter(|s| signs.hurt || s.metres < 90.0)).or(steps) {
+                let off = turn_between(yaw, noise.at);
+                if noise.sure < 0.72 && self.listens < 3 {
+                    // Front or back? The head goes to one side and holds still, then to the other.
+                    let to = [0.62, -1.15, 1.8][self.listens as usize];
+                    self.listens += 1;
+                    let mut act = self.aim(to, -self.pitch);
+                    act.push(StepInput::wait(14));
+                    return act;
+                }
+                if off.abs() > 0.3 {
+                    self.listens = 0;
+                    self.want = None;
+                    return self.aim(off, -self.pitch);
+                }
+                // He has nothing in the rifle now: closer, while it lasts.
+                let open = look.ways.is_empty() || look.ways[WAYS / 2] > 5.0;
+                if (loads.is_some() || self.rounds.is_empty(self.now)) && noise.metres < 60.0 && open && self.now > self.pushed_at + 90 {
+                    self.pushed_at = self.now;
+                    let mut act = Vec::new();
+                    self.run(&mut act, off, noise.at, 8.0);
+                    return act;
+                }
+                // It looks there for a while: he may show himself, or shoot again.
+                if self.watched < 6 {
+                    self.watched += 1;
+                    self.want = None;
+                    return vec![StepInput::wait(14)];
+                }
+                for kind in [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload] {
+                    self.sounds.forget(kind);
+                }
+            }
+            (self.listens, self.watched) = (0, 0);
+        }
+        if signs.can_pick && self.after_thing < 40 {
+            self.after_thing += 4;
+            return press("f", 1);
+        }
+        let Some(heading) = signs.heading.map(|h| h.rem_euclid(TAU)) else { return vec![StepInput::wait(20)] };
+        if self.pitch.abs() > 0.02 {
+            return self.aim(0.0, -self.pitch);
+        }
+        self.after_thing = self.after_thing.saturating_sub(1);
+        // The lower in the picture, the nearer it lies.
+        let far = |s: &Sight| (1.5 / (-s.up).max(0.05).tan()).clamp(0.4, 25.0);
+        let open = |s: &Sight| look.ways.is_empty() || (0..WAYS).min_by(|a, b| (way_at(*a) - s.right).abs().total_cmp(&(way_at(*b) - s.right).abs())).is_some_and(|i| look.ways[i] + 0.6 > far(s).min(9.0));
+        if let Some(thing) = of(SightKind::Thing).filter(|s| self.after_thing < 25 && open(s) && far(s) < 18.0).min_by(|a, b| far(a).total_cmp(&far(b))) {
+            self.after_thing += 2;
+            let mut act = Vec::new();
+            self.stand(&mut act);
+            act.extend(turn(thing.right, &[]));
+            act.push(StepInput::hold(&["w"], ((far(&thing).min(9.0) / WALK_M_PER_S * STEPS_PER_S as f32) as u32 + 1).min(60)));
+            self.last_way = None;
+            return act;
+        }
+        if signs.health < 75.0 && signs.medkits > 0 {
+            return vec![StepInput::hold(&["7"], 1), StepInput::wait(125)];
+        }
+        if self.search > 0 {
+            self.search -= 1;
+            return turn(1.1, &[]);
+        }
+        if let Some(want) = self.want {
+            return self.go(heading, want, &look.ways);
+        }
+        if self.hold > 0 {
+            self.hold -= 1;
+            if !self.lies {
+                self.lies = true;
+                return press("z", 2);
+            }
+            let mut act = turn(1.0, &[]);
+            act.push(StepInput::wait(20));
+            return act;
+        }
+        press("m", 1)
+    }
+
+    /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
+    pub fn turn_of(&mut self, game: &mut Battle, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], known: usize, told: Told, trace: bool) -> Result<super::Shown, String> {
+        let signs = read_signs(frame);
+        let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
+        // Nobody is told what the open map hides.
+        for (on, kind) in [(told.people, SightKind::Person), (told.things, SightKind::Thing)] {
+            if on && !signs.map_open {
+                look.sights.retain(|s| s.kind != kind);
+                look.sights.extend(told_sights(game, kind));
+            }
+        }
+        if told.ways {
+            look.ways = told_ways(game);
+        }
+        self.hear(game, senses, audio, known, told.sounds, signs.heading);
+        if trace {
+            self.count(game, frame, &signs, &look, known);
+        }
+        let mut act = self.decide(frame, &signs, &look);
+        if self.thinks > 0 {
+            act.insert(0, StepInput::wait(self.thinks));
+        }
+        self.went = heads(&act);
+        if trace && self.knew.is_some() {
+            eprintln!("[BATTLE ADVICE] t{} {:?}", game.step, self.chose);
+        }
+        if std::env::var_os("BATTLE_ACTS").is_some() {
+            let me = game.player();
+            let say = |kind| self.sounds.belief(kind, self.now).map(|b| format!("{:.0} deg {:.2} {:.0} m {:.1} s", turn_between(me.yaw, b.at).to_degrees(), b.sure, b.metres, b.age));
+            let short = look.ways.iter().step_by(4).map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(",");
+            eprintln!("[BATTLE WAY] t{} at {:.0},{:.0} height {:.1} yaw {:.0} next zone {:.0},{:.0} r {:.0} ways {short} want {:?} scan {:?}", game.step, me.x, me.z, me.y, me.yaw.to_degrees().rem_euclid(360.0), game.next_zone.x, game.next_zone.z, game.next_zone.r, self.want.map(|w| w.to_degrees() as i32), self.scan.map(|s| s.left));
+            eprintln!(
+                "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?}",
+                game.step, me.yaw.to_degrees(), signs.map_open, look.sights.iter().filter(|s| s.kind == SightKind::Thing).count(), say(NoiseKind::Shot), say(NoiseKind::Steps), self.rounds.fired, self.search,
+                self.hold, self.want.map(|w| w.to_degrees() as i32), self.listens, self.went.len(), self.went.last().copied().unwrap_or(0.0).to_degrees(), act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>()
+            );
+        }
+        self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
+        let before = (game.player().x, game.player().z);
+        let shown = game.act(&act)?;
+        if trace && game.zone.outside(game.player().x, game.player().z) > 0.0 {
+            let me = game.player();
+            eprintln!(
+                "[BATTLE OUT] t{} {:.0} m outside, health {:.0}, want {:?}, scan {}, search {}, hold {}, stuck {}, map {}, meant {:.0} m, came {:.0} m, swims {}, keys {:?}",
+                game.step, game.zone.outside(me.x, me.z), me.health, self.want.map(|w| (w * 57.3) as i32), self.scan.is_some(), self.search, self.hold, self.stuck, signs.map_open, self.meant,
+                (me.x - before.0).hypot(me.z - before.1), me.swims, act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>()
+            );
+        }
+        if self.meant > 0.0 {
+            let me = game.player();
+            self.looks.runs.0 += u32::from((me.x - before.0).hypot(me.z - before.1) > self.meant * 0.5);
+            self.looks.runs.1 += 1;
+        }
+        Ok(shown)
+    }
+
+    /// Every stretch of the last act with a still head is heard by itself and goes into the memory with the direction it looked to.
+    fn hear(&mut self, game: &Battle, senses: &mut dyn Senses, audio: &[i16], known: usize, told: bool, heading: Option<f32>) {
+        let steps = self.went.len();
+        let begun = game.step - steps.min(game.step as usize) as u64;
+        self.now = game.step;
+        let Some(heading) = heading.filter(|_| steps > 0) else { return };
+        let sample = |step: usize| (begun + step as u64) * u64::from(AUDIO_RATE) / 30;
+        for (from, n, still_to_turn) in held(&self.went) {
+            let yaw = heading - still_to_turn;
+            let range = sample(from)..sample(from + n);
+            let cut = |s: u64| ((s - sample(0)) as usize * 2).min(audio.len());
+            let noises = if told { told_noises(&game.mixer.heard[known..], range.clone(), yaw) } else { senses.listen_to_piece(&audio[cut(range.start)..cut(range.end)]) };
+            for noise in noises {
+                if noise.kind == NoiseKind::Reload {
+                    self.rounds.loaded();
+                }
+                self.sounds.add(&noise, yaw, begun + (from + n) as u64);
+            }
+        }
+        // Its own feet sound like shots to a rule that only knows loudness; only standing still it counts, and only while somebody near shoots.
+        if !self.loud && self.sounds.belief(NoiseKind::Shot, self.now).is_some_and(|b| b.metres < SHOTS_M && b.age < 3.0) {
+            self.rounds.listen(audio, begun);
+        }
+    }
+
+    fn count(&mut self, game: &Battle, frame: &GameFrame, signs: &Signs, look: &Look, known: usize) {
+        let me = game.player();
+        let mut said = vec![
+            signs.heading.is_some_and(|h| turn_between(h, me.yaw).abs() < 0.02),
+            (signs.health - me.health).abs() < 1.5,
+            signs.medkits == me.medkits,
+            signs.mag == me.armed.then_some(me.mag),
+        ];
+        if signs.map_open {
+            let scale = game.config.size_m / GRID as f32;
+            let whole = super::player::Whole { place: (me.x / scale, me.z / scale), next_zone: (game.next_zone.x / scale, game.next_zone.z / scale, 0.0) };
+            let near = |a: (f32, f32), b: (f32, f32)| apart(a, b) < 1.5;
+            let seen = read_map(frame, signs.heading.unwrap_or(0.0));
+            said.push(seen.is_some_and(|m| near(m.place, whole.place)));
+            said.push(seen.is_some_and(|m| near((m.next_zone.0, m.next_zone.1), (whole.next_zone.0, whole.next_zone.1))));
+        }
+        let part = |kind: SightKind| {
+            let sensed: Vec<Sight> = look.sights.iter().filter(|s| s.kind == kind).copied().collect();
+            matched(&told_sights(game, kind), &sensed, same_sight)
+        };
+        let mut now = Looks { signs: (said.iter().filter(|s| **s).count() as u32, said.len() as u32), ..Looks::default() };
+        // What is near enough to matter and came while the head was still: does it know from where? Believing in something that is not there counts too.
+        let still: Vec<_> = held(&self.went);
+        let begun = game.step - self.went.len().min(game.step as usize) as u64;
+        let sample = |step: usize| (begun + step as u64) * u64::from(AUDIO_RATE) / 30;
+        for kind in NoiseKind::ALL {
+            let reach = if kind == NoiseKind::Shot { SHOTS_M } else { 40.0 };
+            let there = game.mixer.heard[known..].iter().filter(|h| !h.own && kind_of(h.kind) == Some(kind) && h.distance_m < reach && still.iter().any(|(from, n, _)| (sample(*from)..sample(from + n)).contains(&h.sample)));
+            let loudest = there.max_by(|a, b| a.level.total_cmp(&b.level));
+            let belief = self.sounds.belief(kind, self.now).filter(|b| b.metres < reach && b.age * 30.0 < self.went.len() as f32);
+            let right = matches!((loudest, belief), (Some(h), Some(b)) if turn_between(h.world, b.at).abs() < SAME_SIDE);
+            now.sounds.0 += u32::from(right);
+            now.sounds.1 += u32::from(loudest.is_some() || belief.is_some());
+        }
+        if !signs.map_open {
+            let ways = told_ways(game);
+            now.people = part(SightKind::Person);
+            now.things = part(SightKind::Thing);
+            now.open = (ways.iter().zip(&look.ways).filter(|(a, b)| same_way(**a, **b)).count() as u32, WAYS as u32);
+        }
+        eprintln!(
+            "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{}",
+            game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1
+        );
+        let all = &mut self.looks;
+        for (all, one) in [(&mut all.signs, now.signs), (&mut all.people, now.people), (&mut all.things, now.things), (&mut all.open, now.open), (&mut all.sounds, now.sounds)] {
+            all.0 += one.0;
+            all.1 += one.1;
+        }
+    }
+}
+
+/// The way of the head over an act, step by step.
+fn heads(act: &[StepInput]) -> Vec<f32> {
+    let mut at = 0.0;
+    act.iter()
+        .flat_map(|s| std::iter::repeat_n(s.dx as f32 * RAD_PER_COUNT * if s.presses("1") { 0.5 } else { 1.0 }, s.repeat.0 as usize))
+        .map(|by| {
+            at += by;
+            at
+        })
+        .collect()
+}
+
+/// Plays a match on until it ends or `until` steps have gone.
+pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses, until: u64, told: Told, trace: bool) -> Result<u32, String> {
+    game.signs_only = told.people && told.things && told.ways;
+    // What sounded during its last act is still in its ears when it goes on.
+    let (mut audio, before) = std::mem::take(&mut player.in_ears);
+    let mut known = if audio.is_empty() { game.mixer.heard.len() } else { before };
+    let (mut frame, mut acts) = (game.frame(), 0);
+    while !game.over() && game.step < until {
+        let now = game.mixer.heard.len();
+        let shown = player.turn_of(game, senses, &frame, &audio, known, told, trace)?;
+        (frame, audio, known, acts) = (shown.frame, shown.audio, now, acts + 1);
+    }
+    game.signs_only = false;
+    player.in_ears = (audio, known);
+    Ok(acts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::hearing::Noise;
+    use super::super::senses::Numb;
+    use super::super::{check_act, BattleConfig, Level};
+    use super::*;
+
+    fn play(seed: u64, told: Told) -> (Battle, Survivor) {
+        let mut game = Battle::new(seed, BattleConfig { bots: 60, first_wait_s: 30.0, ..BattleConfig::default() });
+        let mut player = Survivor::default();
+        play_on(&mut game, &mut player, &mut Numb, u64::MAX, told, true).unwrap();
+        (game, player)
+    }
+
+    #[test]
+    fn being_told_everything_is_counted_as_all_right() {
+        let (game, player) = play(2, Told { people: true, things: true, ways: true, sounds: true });
+        assert!(game.over());
+        for (right, asked) in [player.looks.people, player.looks.things, player.looks.open] {
+            assert_eq!(right, asked);
+        }
+        // Several who shoot at once still run together in its memory.
+        assert!(player.looks.sounds.0 as f32 > 0.6 * player.looks.sounds.1 as f32, "{:?}", player.looks.sounds);
+        assert!(player.looks.signs.0 as f32 > 0.98 * player.looks.signs.1 as f32, "{:?}", player.looks.signs);
+    }
+
+    #[test]
+    fn a_player_without_eyes_and_ears_has_everything_there_against_it() {
+        let (_, player) = play(2, Told::default());
+        assert_eq!((player.looks.people.0, player.looks.sounds.0), (0, 0));
+        assert!(player.looks.people.1 > 0 && player.looks.sounds.1 > 0);
+    }
+
+    #[test]
+    fn it_shoots_at_whom_it_sees_and_looks_where_it_hears() {
+        let signs = Signs { heading: Some(1.0), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        let foe = Sight { kind: SightKind::Person, right: 0.3, up: -0.05 };
+        let there = Look { sights: vec![foe], ways: Vec::new() };
+        let act = Survivor::default().decide(&blank, &signs, &there);
+        check_act(&act).unwrap();
+        assert!((act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT - 0.3).abs() < 1e-3);
+        assert!(act.iter().map(|s| s.dy).sum::<i32>() > 0 && act.iter().any(|s| s.presses("0")));
+        assert!(!act.last().unwrap().presses("1"), "the next look is not magnified");
+        let unarmed = Signs { mag: None, ..signs };
+        assert!(Survivor::default().decide(&blank, &unarmed, &there).iter().all(|s| !s.presses("0")));
+    }
+
+    fn heard(player: &mut Survivor, noise: Noise, yaw: f32) {
+        player.now += 20;
+        let now = player.now;
+        player.sounds.add(&noise, yaw, now);
+    }
+
+    fn turned(act: &[StepInput]) -> f32 {
+        act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT
+    }
+
+    #[test]
+    fn a_sound_that_may_be_before_or_behind_is_listened_to_again_from_another_side() {
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        let mirrored = |right: f32| {
+            let (a, b) = (Noise::known(NoiseKind::Shot, right, 60.0), Noise::known(NoiseKind::Shot, PI - right, 60.0));
+            Noise { chances: std::array::from_fn(|i| (a.chances[i].exp() + b.chances[i].exp() + 1e-4).ln()), ..a }
+        };
+        // The shooter stands behind, a little to the right.
+        let truth = 2.7f32;
+        let (mut player, mut yaw, mut turns) = (Survivor::default(), 0.0f32, 0);
+        for _ in 0..6 {
+            heard(&mut player, mirrored(turn_between(yaw, truth)), yaw);
+            let signs = Signs { heading: Some(yaw), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
+            let act = player.decide(&blank, &signs, &Look::default());
+            check_act(&act).unwrap();
+            yaw += turned(&act);
+            turns += 1;
+            if turn_between(yaw, truth).abs() < 0.2 {
+                assert!(turns >= 2, "one still look cannot know it");
+                return;
+            }
+        }
+        panic!("it looks to {yaw}, the shooter is at {truth}");
+    }
+
+    #[test]
+    fn it_runs_from_a_pin_and_towards_somebody_who_loads() {
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        let signs = Signs { heading: Some(0.0), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
+        let mut player = Survivor::default();
+        heard(&mut player, Noise::known(NoiseKind::Pin, 0.4, 8.0), 0.0);
+        let act = player.decide(&blank, &signs, &Look::default());
+        assert!(turn_between(turned(&act), 0.4 + PI).abs() < 0.2 && act.last().unwrap().has("w"));
+        let mut player = Survivor { now: 500, ..Survivor::default() };
+        heard(&mut player, Noise::known(NoiseKind::Reload, 0.1, 18.0), 0.0);
+        let act = player.decide(&blank, &signs, &Look::default());
+        assert!(turned(&act).abs() < 0.3 && act.last().unwrap().has("w"));
+    }
+
+    #[test]
+    fn with_eyes_for_the_ways_it_looks_before_it_runs_also_after_the_map() {
+        let mut game = Battle::new(2, BattleConfig::default());
+        game.map_open = true;
+        let open = game.frame();
+        let signs = read_signs(&open);
+        let mut player = Survivor::default();
+        let scene = Look { sights: Vec::new(), ways: vec![9.0; WAYS] };
+        player.decide(&open, &Signs { map_open: false, ..signs }, &scene);
+        player.decide(&open, &signs, &Look::default());
+        assert!(player.meant == 0.0 && player.want.is_some(), "it ran with closed eyes");
+        let mut blind = Survivor::default();
+        blind.decide(&open, &signs, &Look::default());
+        assert!(blind.meant > 0.0);
+    }
+
+    #[test]
+    fn far_from_the_next_zone_it_still_goes_into_a_house_for_a_rifle() {
+        // Seed 940102: a house 30 m away and thirteen rifles about, but 162 runs past them.
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        let mut game = Battle::new(940_102, BattleConfig { bots_play: Level::Low, ..BattleConfig::default() });
+        play_on(&mut game, &mut Survivor::default(), &mut Numb, 30 * 90, all, false).unwrap();
+        assert!(game.truth().picked_up > 0, "{:?}", game.truth());
+    }
+
+    #[test]
+    fn shut_in_a_house_it_finds_the_door_from_the_middle_of_the_room() {
+        // Seed 930113: from corner to corner for ninety seconds, looking at the wall towards the zone, until the zone killed it.
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        let mut game = Battle::new(930_113, BattleConfig { bots_play: Level::Middle, ..BattleConfig::default() });
+        play_on(&mut game, &mut Survivor::default(), &mut Numb, 7_000, all, false).unwrap();
+        assert!(game.truth().outside_zone_s < 20.0, "{:?}", game.truth());
+    }
+
+    #[test]
+    fn it_leaves_a_room_through_its_door() {
+        // Walls at 2 m all round but for one opening behind it.
+        let mut player = Survivor { want: Some(0.0), ..Survivor::default() };
+        let mut heading = 0.0f32;
+        for _ in 0..12 {
+            let open = |way: f32| if turn_between(way, 2.6).abs() < 0.25 { 9.0 } else { 2.0 };
+            let ways: Vec<f32> = (0..WAYS).map(|i| open(heading + way_at(i))).collect();
+            let act = player.go(heading, 0.0, &ways);
+            heading += act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT;
+            if player.meant > 0.0 {
+                assert!(turn_between(heading, 2.6).abs() < 0.3, "ran at a wall: {heading}");
+                return;
+            }
+        }
+        panic!("it never ran");
+    }
+}

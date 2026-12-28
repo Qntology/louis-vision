@@ -109,6 +109,33 @@ pub async fn classify_image(
 }
 
 #[derive(Serialize)]
+pub struct FoundView {
+    pub x: f32,
+    pub y: f32,
+    pub thing: Option<[f32; 4]>,
+    pub score: f32,
+}
+
+/// Where on the picture is what the sentence says? The places are shares of the width and the height; `None`: nowhere.
+#[tauri::command]
+pub async fn find_on_picture(state: State<'_, Arc<AppState>>, image_base64: String, say: String) -> Result<Option<FoundView>, String> {
+    let shared: Arc<AppState> = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<FoundView>, String> {
+        let say = say.trim();
+        if say.is_empty() {
+            return Err("찾을 것을 말로 적어 주세요".into());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64.split(',').next_back().unwrap_or_default().trim()).map_err(err)?;
+        let img = image::load_from_memory(&bytes).map_err(err)?;
+        let engine = shared.gemma_engine().map_err(err)?;
+        let found = crate::state::find_with_gemma(&engine, &img, say).map_err(err)?;
+        Ok(found.map(|p| FoundView { x: p.x, y: p.y, thing: p.thing, score: p.score }))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Serialize)]
 pub struct PathsView {
     pub models_dir: String,
     pub store_dir: String,

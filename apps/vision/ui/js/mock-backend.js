@@ -100,6 +100,7 @@ const handlers = {
     await sleep(350);
     return hand.classifyImage(a);
   },
+  find_on_picture: async () => { throw '그림에서 찾기는 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   default_paths: hand.paths,
   synthesize: async (a) => { await sleep(500); return hand.synthesize(a); },
   load_dictionary: async () => { await sleep(150); return hand.loadDictionary(); },
@@ -110,6 +111,10 @@ const handlers = {
   game_snapshot: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   game_oracle_snapshot: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   game_frame: async () => { throw 'minecraft_like 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
+  battle_act: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
+  battle_play: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
+  battle_drill: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
+  battle_truth: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   sim_step: (a) => {
     const r = mw.simStep(a);
     const tick = r?.snapshot?.tick ?? 0;

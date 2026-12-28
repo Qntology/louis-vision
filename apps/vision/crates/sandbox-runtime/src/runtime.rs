@@ -296,6 +296,9 @@ pub struct Runtime {
     pub(crate) world: World,
     /// Isolated `minecraft_like` game state. `None` for the default profile.
     pub(crate) game: Option<sandbox_game::GameState>,
+    /// The match of the `battleground` profile and its player.
+    pub(crate) battle: Option<crate::battle::Match>,
+    pub(crate) battle_senses: crate::battle::BattleSenses,
     /// 스스로 놀 때 그림을 읽는 눈 (`play.rs`)
     pub(crate) game_eyes: crate::play::GameEyes,
     pub(crate) cam: Camera,
@@ -385,6 +388,8 @@ impl Runtime {
             cfg,
             world,
             game: None,
+            battle: None,
+            battle_senses: Default::default(),
             game_eyes: Default::default(),
             cam,
             parser,
@@ -460,13 +465,14 @@ impl Runtime {
         );
         rt.log("world", Level::Info, msg, Some(json!({"seed": rt.cfg.seed, "cells": rt.cfg.cells})));
         rt.game = rt.new_game_state();
+        rt.battle = rt.new_battle();
         Ok(rt)
     }
 
     /// Build the game state for the configured profile, if any. `default` is `None`.
     fn new_game_state(&self) -> Option<sandbox_game::GameState> {
         match self.cfg.profile {
-            sandbox_game::GameProfile::Default => None,
+            sandbox_game::GameProfile::Default | sandbox_game::GameProfile::Battleground => None,
             sandbox_game::GameProfile::MinecraftLike => {
                 let mut game = sandbox_game::GameState::from_world(&self.world, self.cfg.seed);
                 game.tick = self.world.tick;
@@ -1303,6 +1309,7 @@ impl Runtime {
         self.world = world;
         let game = self.new_game_state();
         self.game = game;
+        self.battle = self.new_battle();
         self.felt_unit_kg.clear();
         self.felt_push.clear();
         self.nn_live.sync_run(
@@ -1357,6 +1364,7 @@ impl Runtime {
         self.world.reset_world_keep_body().map_err(|e| anyhow!("월드를 되돌릴 수 없습니다: {e}"))?;
         let game = self.new_game_state();
         self.game = game;
+        self.battle = self.new_battle();
         self.felt_unit_kg.clear();
         self.felt_push.clear();
         let mode = self.crew.mode;

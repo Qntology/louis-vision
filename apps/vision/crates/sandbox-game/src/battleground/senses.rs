@@ -1,0 +1,208 @@
+//! What a player makes of a picture and of a second of sound, apart from how it plays: so that every sense can be
+//! counted by itself, and can be exchanged for the truth to learn how much of the score it holds.
+
+use super::hearing::{Noise, NoiseKind};
+use super::sound::{Heard, SoundKind};
+use super::view::{focal, FRAME_H, FRAME_W};
+use super::world::{turn_between, Battle};
+use crate::render::GameFrame;
+
+/// People and things farther than this are not asked for.
+pub const PEOPLE_M: f32 = 100.0;
+pub const THINGS_M: f32 = 25.0;
+/// So far apart a sense and the truth still mean the same place.
+pub const SAME_PLACE: f32 = 0.045;
+pub const SAME_SIDE: f32 = 0.5;
+/// Shots farther than this concern somebody else.
+pub const SHOTS_M: f32 = 150.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SightKind {
+    Person,
+    Thing,
+}
+
+/// Something in the picture: how far to the right and how far up the player would have to turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sight {
+    pub kind: SightKind,
+    pub right: f32,
+    pub up: f32,
+}
+
+/// Directions across the picture in which it is asked how far one can walk.
+pub const WAYS: usize = 32;
+/// Farther than this is far enough.
+pub const WAY_M: f32 = 10.0;
+
+/// How far to the right the middle of a way lies.
+pub fn way_at(i: usize) -> f32 {
+    (((i as f32 + 0.5) / WAYS as f32 - 0.5) * FRAME_W as f32 / focal()).atan()
+}
+
+/// What one look at the picture gave.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub sights: Vec<Sight>,
+    /// Metres one can walk in each of the [`WAYS`]; empty when not sensed.
+    pub ways: Vec<f32>,
+}
+
+pub trait Senses {
+    fn name(&self) -> &str;
+    fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
+    /// `audio`: at most a second, left and right in turn, heard with a still head.
+    fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;
+}
+
+/// Neither sees people and things nor hears.
+pub struct Numb;
+
+impl Senses for Numb {
+    fn name(&self) -> &str {
+        "none"
+    }
+    fn look_at_picture(&mut self, _: &GameFrame) -> Look {
+        Look::default()
+    }
+    fn listen_to_piece(&mut self, _: &[i16]) -> Vec<Noise> {
+        Vec::new()
+    }
+}
+
+/// The turn that brings a pixel to the middle of the picture.
+pub fn turn_to_pixel(x: f32, y: f32, pitch: f32) -> (f32, f32) {
+    let (a, b) = ((x - FRAME_W as f32 / 2.0) / focal(), (FRAME_H as f32 / 2.0 - y) / focal() + pitch.tan());
+    (a.atan(), (b / (1.0 + a * a).sqrt()).atan() - pitch)
+}
+
+/// Where in the picture a place is, and how far; none when it is outside.
+pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
+    let me = game.player();
+    let eye = me.eye();
+    let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
+    let (far, off) = (dx.hypot(dz), turn_between(me.yaw, dx.atan2(dz)));
+    if off.abs() > 0.69 || far < 0.3 {
+        return None;
+    }
+    let depth = far * off.cos();
+    let x = FRAME_W as f32 / 2.0 + focal() * off.tan();
+    let y = FRAME_H as f32 / 2.0 + focal() * me.pitch.tan() - focal() * (at[1] - eye[1]) / depth;
+    ((0.0..FRAME_W as f32).contains(&x) && (0.0..FRAME_H as f32).contains(&y)).then_some((x, y, far))
+}
+
+/// Truth, for teaching and scoring: who and what is in the picture and not hidden.
+pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
+    let eye = game.player().eye();
+    let people = game.fighters.iter().skip(1).filter(|f| f.alive).map(|f| (SightKind::Person, f.chest(), PEOPLE_M));
+    let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, game.land.surface(l.x, l.z) + 0.12, l.z], THINGS_M));
+    let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
+    people.chain(things).filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).map(|(x, y, far)| (kind, x, y, far))).collect()
+}
+
+/// Diagnosis only: told what is there instead of sensing it. Never a score.
+pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
+    let pitch = game.player().pitch;
+    in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_to_pixel(x, y, pitch); Sight { kind, right, up } }).collect()
+}
+
+/// Truth: how far a body as wide as the player can go in each of the ways.
+pub fn told_ways(game: &Battle) -> Vec<f32> {
+    let me = game.player();
+    let free = |i: usize| {
+        let way = me.yaw + way_at(i);
+        let (sx, sz) = (way.sin(), way.cos());
+        let from = |aside: f32| [me.x + sz * aside, me.y + 0.6, me.z - sx * aside];
+        [-0.34, 0.0, 0.34].into_iter().map(|a| game.first_solid(from(a), [sx, 0.0, sz], WAY_M)).fold(WAY_M, f32::min)
+    };
+    (0..WAYS).map(free).collect()
+}
+
+/// A way counts as right when it is known to be open far enough to matter, or closed.
+pub fn same_way(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.8 + 0.2 * a.min(b)
+}
+
+pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
+    match kind {
+        SoundKind::Shot => Some(NoiseKind::Shot),
+        SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
+        SoundKind::Reload => Some(NoiseKind::Reload),
+        SoundKind::Pin => Some(NoiseKind::Pin),
+        SoundKind::Blast => None,
+    }
+}
+
+/// Truth: the loudest foreign sound of every kind among those that arrived in these samples, seen from a head that looks to `yaw`.
+pub fn told_noises(heard: &[Heard], samples: std::ops::Range<u64>, yaw: f32) -> Vec<Noise> {
+    let loudest = |kind: NoiseKind| heard.iter().filter(|h| !h.own && kind_of(h.kind) == Some(kind) && samples.contains(&h.sample)).max_by(|a, b| a.level.total_cmp(&b.level));
+    NoiseKind::ALL.into_iter().filter_map(|kind| loudest(kind).map(|h| Noise::known(kind, turn_between(yaw, h.world), h.distance_m))).collect()
+}
+
+/// Right answers among those to be given and those invented: what was there and was sensed in its place, over that
+/// and everything sensed where nothing was.
+pub fn matched<T: Copy>(there: &[T], sensed: &[T], same: impl Fn(T, T) -> bool) -> (u32, u32) {
+    let mut left: Vec<T> = sensed.to_vec();
+    let mut right = 0;
+    for t in there {
+        if let Some(i) = left.iter().position(|s| same(*t, *s)) {
+            left.swap_remove(i);
+            right += 1;
+        }
+    }
+    (right, there.len() as u32 + left.len() as u32)
+}
+
+pub fn same_sight(a: Sight, b: Sight) -> bool {
+    a.kind == b.kind && (a.right - b.right).hypot(a.up - b.up) < SAME_PLACE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Battle, BattleConfig, Repeat, StepInput};
+    use super::*;
+
+    #[test]
+    fn turning_to_a_pixel_brings_it_to_the_middle() {
+        let mut game = Battle::new(3, BattleConfig::default());
+        (game.fighters[0].yaw, game.fighters[0].pitch) = (0.4, 0.12);
+        let eye = game.player().eye();
+        let at = [eye[0] + 12.0, eye[1] + 3.0, eye[2] + 15.0];
+        let (x, y, _) = pixel_of(&game, at).unwrap();
+        let (right, up) = turn_to_pixel(x, y, 0.12);
+        game.fighters[0].yaw += right;
+        game.fighters[0].pitch += up;
+        let (x, y, _) = pixel_of(&game, at).unwrap();
+        assert!((x - 512.0).abs() < 1.0 && (y - 288.0).abs() < 1.0, "{x} {y}");
+    }
+
+    #[test]
+    fn who_is_said_to_be_in_the_picture_is_drawn_there() {
+        let mut seen = 0;
+        for seed in 0..30 {
+            let mut game = Battle::new(seed, BattleConfig { size_m: 200.0, bots: 40, ..BattleConfig::default() });
+            game.act(&[StepInput { repeat: Repeat(30), ..Default::default() }]).unwrap();
+            let there = in_picture(&game);
+            let with = game.frame();
+            game.fighters.iter_mut().skip(1).for_each(|f| f.alive = false);
+            let without = game.frame();
+            for (_, x, y, far) in there.into_iter().filter(|s| s.0 == SightKind::Person && s.3 < 60.0) {
+                let differs = (-3i32..=3).flat_map(|a| (-3i32..=3).map(move |b| (a, b))).any(|(a, b)| {
+                    let (x, y) = ((x as i32 + a).clamp(0, 1023) as u32, (y as i32 + b).clamp(0, 575) as u32);
+                    with.pixel(x, y) != without.pixel(x, y)
+                });
+                assert!(differs, "seed {seed}: nobody at {x} {y}, {far} m away");
+                seen += 1;
+            }
+        }
+        assert!(seen > 15, "{seen}");
+    }
+
+    #[test]
+    fn what_is_missed_and_what_is_invented_both_count() {
+        let same = |a: i32, b: i32| a == b;
+        assert_eq!(matched(&[1, 2, 3], &[2, 3, 9], same), (2, 4));
+        assert_eq!(matched::<i32>(&[], &[], same), (0, 0));
+        assert_eq!(matched(&[1], &[1, 1], same), (1, 2));
+    }
+}

@@ -34,7 +34,7 @@ pub use fusion::{features, flags, Features, FlagCfg, FusionInput};
 pub use item::{item_pose, ItemPose};
 pub use locate::{
     label_heats, points_from_heat, points_with_presence, Gemma2Locator, Heat, LabelPrompt,
-    LabelTexts, LocateCfg, LocateScoring, Pieces, SemanticLocator, SemanticPoint, SiglipLocator,
+    LabelTexts, LocateCfg, LocateScoring, OnScreen, Pieces, SemanticLocator, SemanticPoint, SiglipLocator, SCREEN_TOKENS,
 };
 pub use perforate::{ExpandCfg, PerfPattern, PerfReport, PerforatedCfg};
 pub use pyramid::{

@@ -22,6 +22,8 @@ sandbox-world = { path = "../sandbox-world" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+rayon = { workspace = true }
 
 [dev-dependencies]
+half = "2"
 sandbox-core = { path = "../sandbox-core" }

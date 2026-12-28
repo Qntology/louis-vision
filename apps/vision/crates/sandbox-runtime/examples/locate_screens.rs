@@ -5,6 +5,7 @@
 //! A line of ASKED holds `id`, `picture` (a file) and `say`. It holds no truth: whoever counts keeps that. For every line and every number of
 //! pieces FOUND gets the point as shares of the picture and how well every piece fits, row by row. PIECES is `app` (the dense patch head on
 //! its grid of 288 x 192), a number (the head with at most so many pieces) or `tokens280` (the encoder's own, at most so many). Every sentence is asked alone, so no other question of the same picture helps it.
+//! `screen560` is what the app's window asks (`find_on_picture`): the same tokens, and the answer is the middle of a thing that is drawn there.
 //! With `+beside` behind it (`app+beside`) the sentences of BESIDE, ordinary ones that belong to no picture, are asked with it: the locator
 //! compares names with each other, as it does for the robot, and a piece that is close to every sentence no longer wins.
 
@@ -51,6 +52,11 @@ fn main() -> Result<()> {
     let settings: Vec<String> = if pieces.is_empty() { vec!["app".into()] } else { pieces.to_vec() };
     for setting in &settings {
         let (grid, company) = setting.strip_suffix("+beside").map_or((setting.as_str(), &[][..]), |grid| (grid, &beside[..]));
+        let screen: Option<usize> = grid.strip_prefix("screen").map(str::parse).transpose()?;
+        if screen.is_some() {
+            println!("SCREENS {setting}: the things that are drawn on a picture are the places");
+        }
+        let grid = if screen.is_some() { "app" } else { grid };
         eyes.pieces = grid.strip_prefix("tokens").map_or(Ok(Pieces::Head), |most| most.parse().map(Pieces::Tokens))?;
         eyes.max_patches = if grid == "app" || eyes.pieces != Pieces::Head { own } else { grid.parse()? };
         let (started, mut seen, mut last) = (Instant::now(), 0usize, None::<(String, Rgb)>);
@@ -62,6 +68,15 @@ fn main() -> Result<()> {
                 last = Some((picture, Rgb::new(open.width(), open.height(), open.into_raw())));
             }
             let Some((_, rgb)) = &last else { continue };
+            if let Some(most) = screen {
+                let row = match eyes.on_screen(rgb, &say, most)? {
+                    Some(p) => json!({"id": ask["id"], "pieces": setting, "x": p.x, "y": p.y, "score": p.score, "thing": p.thing, "columns": p.heat.cols, "rows": p.heat.rows, "fits": p.heat.values}),
+                    None => json!({"id": ask["id"], "pieces": setting}),
+                };
+                seen += usize::from(row.get("x").is_some());
+                writeln!(out, "{row}")?;
+                continue;
+            }
             let names: Vec<LabelPrompt> = std::iter::once(&say).chain(company.iter().filter(|other| **other != say)).map(|name| label(name)).collect();
             let points = eyes.locate(rgb, &names)?;
             let point = points.iter().find(|point| point.label == say);
