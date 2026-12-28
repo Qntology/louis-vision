@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
 use super::land::Cover;
-use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, TALL};
+use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
 use crate::render::GameFrame;
 
 pub const FRAME_W: u32 = 1024;
@@ -44,6 +44,16 @@ pub const GRENADES_AT: (usize, usize, usize) = (HEALTH_BAR.0 - 64, HEALTH_BAR.1 
 /// Rounds in the rifle and rounds carried. Nothing stands there without a rifle.
 pub const MAG_AT: (usize, usize, usize) = (W / 2 - 8, HEALTH_BAR.1 - 30, 4);
 pub const SPARE_AT: (usize, usize, usize) = (W / 2 + 60, HEALTH_BAR.1 - 26, 3);
+/// Metres above the ground, while the player is in the air.
+pub const ALOFT_AT: (usize, usize, usize) = (90, H / 2, 4);
+pub const ALOFT_INK: [u8; 3] = [255, 210, 90];
+/// Beside the rounds: one mark for a gun that fires once for every press, three for one that goes on.
+pub const MODE_AT: (usize, usize) = (W / 2 - 84, HEALTH_BAR.1 - 24);
+/// Kilometres an hour, while driving; and the sign that one can get in.
+pub const SPEED_AT: (usize, usize, usize) = (100, H - 40, 4);
+pub const DRIVE_AT: (usize, usize) = (W / 2 + 40, H / 2 + 80);
+/// Which square the near map shows, [`Battle::tile`]: across, then up.
+pub const TILE_AT: [(usize, usize, usize); 2] = [(BIG_AT.0 + 34, BIG_AT.1 + 6, 4), (BIG_AT.0 + 84, BIG_AT.1 + 6, 4)];
 /// Pixels per unit of tangent when not aiming.
 pub fn focal() -> f32 {
     W as f32 / 2.0 / 40f32.to_radians().tan()
@@ -51,14 +61,34 @@ pub fn focal() -> f32 {
 /// The sign that something can be picked up.
 pub const PICK_AT: (usize, usize) = (W / 2 + 40, H / 2 + 40);
 
-/// Reads a number off the picture by its ink, as [`View::signs`] writes it.
-pub fn read_number(frame: &GameFrame, (right, top, px): (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
-    let lit = |x: usize, y: usize| frame.pixel((x + px / 2) as u32, (y + px / 2) as u32) == ink;
+/// So far from its ink a dot of a number is still taken for one, and so much farther has to be every dot that is not lit.
+const NEAR_INK: i32 = 52;
+const APART: i32 = 14;
+
+/// Reads a number off the picture by its ink, as [`View::signs`] writes it: by the very colour, or else by its shape, as a stream leaves it.
+pub fn read_number(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
+    let px = at.2;
+    let exact = |x: usize, y: usize| if frame.pixel((x + px / 2) as u32, (y + px / 2) as u32) == ink { 0 } else { 255 };
+    // The middle of a dot, two points wide: a stream blurs its edges and its colour, less its middle.
+    let like = |x: usize, y: usize| {
+        let middle = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| frame.pixel((x + px / 2 - 1 + a + px % 2 * a) as u32, (y + px / 2 - 1 + b + px % 2 * b) as u32));
+        (0..3).map(|c| (middle.iter().map(|p| i32::from(p[c])).sum::<i32>() / 4 - i32::from(ink[c])).abs()).max().unwrap_or(255)
+    };
+    number_of(at, &exact).or_else(|| number_of(at, &like))
+}
+
+/// `off`: how far a dot is from the ink.
+fn number_of((right, top, px): (usize, usize, usize), off: &dyn Fn(usize, usize) -> i32) -> Option<u32> {
     let (mut n, mut digits) = (0, 0);
     for k in 0..4 {
         let left = right.checked_sub((k + 1) * 4 * px)?;
-        let dots = (0..15).fold(0u16, |a, bit| a << 1 | u16::from(lit(left + bit % 3 * px, top + bit / 3 * px)));
+        let far: [i32; 15] = std::array::from_fn(|bit| off(left + bit % 3 * px, top + bit / 3 * px));
+        let dots = far.iter().fold(0u16, |a, d| a << 1 | u16::from(*d < NEAR_INK));
         let Some(d) = DIGITS.iter().position(|w| *w == dots) else { break };
+        let (lit, dark): (Vec<i32>, Vec<i32>) = far.iter().partition(|d| **d < NEAR_INK);
+        if lit.iter().max() > dark.iter().min().map(|d| d - APART).as_ref() {
+            break;
+        }
         n += d as u32 * 10u32.pow(k as u32);
         digits += 1;
     }
@@ -80,6 +110,7 @@ enum What<'a> {
     Thing(LootKind),
     /// Of this radius.
     Smoke(f32),
+    Car(&'a super::cars::Car),
 }
 
 pub struct View<'a> {
@@ -131,16 +162,50 @@ impl<'a> View<'a> {
         if far > curtain { mix(c, BLUE, 0.4) } else { c }
     }
 
-    pub fn draw(mut self) -> GameFrame {
+    /// Through a scope: the picture as before, and in the lens in the middle what lies far.
+    fn through_scope(self, black: bool) -> GameFrame {
+        let game = self.game;
+        let (eye, yaw, pitch) = (self.eye, self.yaw, game.player().pitch);
+        let near = View { focal: focal() * 1.2, horizon: H as f32 / 2.0 + focal() * 1.2 * pitch.tan(), ..View::of(game) };
+        let mut out = near.scene();
+        let far = focal() * super::real::SCOPE_TIMES;
+        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3] }.scene();
+        let r = H as f32 * super::real::LENS;
+        for y in 0..H {
+            for x in 0..W {
+                let off = (x as f32 - W as f32 / 2.0).hypot(y as f32 - H as f32 / 2.0);
+                if off > r * 1.45 {
+                    continue;
+                }
+                let cross = (x == W / 2 || y == H / 2) && off < r;
+                let c = if off > r || black || cross { [22, 22, 24] } else { [0, 1, 2].map(|c| lens.rgb[(y * W + x) * 3 + c]) };
+                out.rgb[(y * W + x) * 3..][..3].copy_from_slice(&c);
+            }
+        }
+        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb };
+        over.signs();
+        GameFrame { width: FRAME_W, height: FRAME_H, rgb: over.rgb }
+    }
+
+    pub fn draw(self) -> GameFrame {
+        let game = self.game;
+        if game.aiming && game.player().scope && !game.signs_only && game.player().blind == 0 {
+            return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK);
+        }
+        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, rgb: self.scene().rgb };
+        view.signs();
+        GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb }
+    }
+
+    /// The world without the signs over it.
+    fn scene(mut self) -> GameFrame {
         if self.game.signs_only {
-            self.signs();
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
         if self.game.player().blind > 0 || self.game.clouds.iter().any(|c| (c.at[0] - self.eye[0]).hypot(c.at[2] - self.eye[2]).hypot(c.at[1] - self.eye[1]) < c.radius() * 0.85) {
             // White after a stun grenade, grey inside of smoke.
             let shade = if self.game.player().blind > 0 { 250 } else { 196 };
             self.rgb.fill(shade);
-            self.signs();
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
         let cards = self.cards();
@@ -167,7 +232,6 @@ impl<'a> View<'a> {
                 pixel.copy_from_slice(&column[y]);
             }
         }
-        self.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb }
     }
 
@@ -179,7 +243,8 @@ impl<'a> View<'a> {
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind) });
         let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()) });
-        people.chain(flying).chain(clouds).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c) });
+        people.chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
     /// One upright line of the picture, from the top.
@@ -294,6 +359,7 @@ impl<'a> View<'a> {
             What::Person(f, _) => TALL[f.stance] + 0.1,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
+            What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
         for y in rows(row(tall), row(0.0)) {
@@ -304,6 +370,7 @@ impl<'a> View<'a> {
             let c = match card.what {
                 What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Thing(kind) => thing(kind, u, h),
+                What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };
             if let Some((c, glows)) = c {
@@ -343,26 +410,53 @@ impl<'a> View<'a> {
                 self.fill(x, y, w, h, [190.0, 20.0, 20.0]);
             }
         }
+        if let Some(metres) = game.aloft() {
+            self.number(ALOFT_AT.0, ALOFT_AT.1, metres.round() as u32, ALOFT_AT.2, ALOFT_INK.map(f32::from));
+        }
+        if let Some(car) = game.drives {
+            self.fill(SPEED_AT.0 - 52, SPEED_AT.1 - 4, 56, 28, [30.0; 3]);
+            self.number(SPEED_AT.0, SPEED_AT.1, (game.cars[car].speed.abs() * 3.6).round() as u32, SPEED_AT.2, white);
+        } else if game.car_near().is_some() {
+            self.fill(DRIVE_AT.0, DRIVE_AT.1, 26, 26, white);
+            for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
+                self.fill(DRIVE_AT.0 + a, DRIVE_AT.1 + b, c, d, [20.0; 3]);
+            }
+        }
         self.map();
         let (x, y, w, h) = HEALTH_BAR;
         self.fill(x - 2, y - 2, w + 4, h + 4, [30.0; 3]);
         let part = (me.health / 100.0 * w as f32).round() as usize;
         self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
         if me.armed {
+            if game.config.like || game.config.streamed {
+                self.fill(MAG_AT.0 - 50, MAG_AT.1 - 4, 122, 28, [30.0; 3]);
+            }
             self.number(MAG_AT.0, MAG_AT.1, me.mag, MAG_AT.2, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
             self.number(SPARE_AT.0, SPARE_AT.1, me.spare, SPARE_AT.2, [190.0; 3]);
+        }
+        if me.armed && game.config.like {
+            self.fill(MODE_AT.0 - 4, MODE_AT.1 - 4, 40, 16, [30.0; 3]);
+            for k in 0..if super::real::GUNS[me.gun as usize].auto { 3 } else { 1 } {
+                self.fill(MODE_AT.0 + k * 12, MODE_AT.1, 8, 8, white);
+            }
         }
         for (n, on, c) in [(0, me.vest, [90.0, 110.0, 140.0]), (1, me.helmet, [80.0, 120.0, 70.0])] {
             if on {
                 self.fill(x - 26, y - 14 + n * 14, 12, 12, c);
             }
         }
-        self.number(GRENADES_AT.0, GRENADES_AT.1, me.grenades, GRENADES_AT.2, [150.0, 180.0, 90.0]);
-        if game.config.throwables {
-            self.number(SMOKES_AT.0, SMOKES_AT.1, me.smokes, SMOKES_AT.2, [200.0; 3]);
-            self.number(STUNS_AT.0, STUNS_AT.1, me.stuns, STUNS_AT.2, [110.0, 150.0, 220.0]);
+        // Coloured dots of three points do not live through a stream: there the counts are white on a dark plate, as in the real game.
+        let plain = game.config.like || game.config.streamed;
+        let paint = |c: [f32; 3]| if plain { white } else { c };
+        if plain {
+            self.fill(STUNS_AT.0 - 26, STUNS_AT.1 - 4, MEDKITS_AT.0 - STUNS_AT.0 + 28, 23, [30.0; 3]);
         }
-        self.number(MEDKITS_AT.0, MEDKITS_AT.1, me.medkits, MEDKITS_AT.2, [230.0, 90.0, 90.0]);
+        self.number(GRENADES_AT.0, GRENADES_AT.1, me.grenades, GRENADES_AT.2, paint([150.0, 180.0, 90.0]));
+        if game.config.throwables {
+            self.number(SMOKES_AT.0, SMOKES_AT.1, me.smokes, SMOKES_AT.2, paint([200.0; 3]));
+            self.number(STUNS_AT.0, STUNS_AT.1, me.stuns, STUNS_AT.2, paint([110.0, 150.0, 220.0]));
+        }
+        self.number(MEDKITS_AT.0, MEDKITS_AT.1, me.medkits, MEDKITS_AT.2, paint([230.0, 90.0, 90.0]));
         self.fill(W - 84, 10, 74, 28, [30.0; 3]);
         self.number(ALIVE_AT.0, ALIVE_AT.1, game.alive(), ALIVE_AT.2, white);
         self.number(W - 100, 14, me.kills, 4, [230.0, 90.0, 70.0]);
@@ -395,7 +489,17 @@ impl<'a> View<'a> {
         self.number(CLOCK_AT.0, CLOCK_AT.1, left.ceil() as u32, CLOCK_AT.2, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
         if game.map_open {
             self.fill(BIG_AT.0 - 4, BIG_AT.1 - 4, BIG_PX + 8, BIG_PX + 8, [252.0; 3]);
-            self.chart(BIG_AT, BIG_PX, (size / 2.0, size / 2.0), size / BIG_PX as f32);
+            if game.map_near {
+                let (a, b) = game.tile();
+                let middle = |n: u32| (n + 1) as f32 * MAP_NEAR_M / 2.0;
+                self.chart(BIG_AT, BIG_PX, (middle(a), middle(b)), MAP_NEAR_M / BIG_PX as f32);
+                for (at, n) in TILE_AT.into_iter().zip([a, b]) {
+                    self.fill(at.0 - 30, at.1 - 4, 32, 28, [20.0; 3]);
+                    self.number(at.0, at.1, n, at.2, white_ink());
+                }
+            } else {
+                self.chart(BIG_AT, BIG_PX, (size / 2.0, size / 2.0), size / BIG_PX as f32);
+            }
         }
     }
 
@@ -407,11 +511,12 @@ impl<'a> View<'a> {
         let at = |x: f32, z: f32| ((x - middle.0) / scale + half, half - (z - middle.1) / scale);
         let place = |x: usize, y: usize| (middle.0 + (x as f32 + 0.5 - half) * scale, middle.1 + (half - y as f32 - 0.5) * scale);
         let land = game.from_above.get_or_init(|| from_above(game));
-        let whole = game.config.size_m / BIG_PX as f32;
+        let across = plan_px(game.config.size_m);
+        let whole = game.config.size_m / across as f32;
         let mut plan: Vec<[f32; 3]> = (0..px * px)
             .map(|i| place(i % px, i / px))
-            .map(|(x, z)| ((x / whole).floor(), BIG_PX as f32 - 1.0 - (z / whole).floor()))
-            .map(|(a, b)| if a >= 0.0 && b >= 0.0 && a < BIG_PX as f32 && b < BIG_PX as f32 { land[b as usize * BIG_PX + a as usize] } else { DEEP })
+            .map(|(x, z)| ((x / whole).floor(), across as f32 - 1.0 - (z / whole).floor()))
+            .map(|(a, b)| if a >= 0.0 && b >= 0.0 && a < across as f32 && b < across as f32 { land[b as usize * across + a as usize] } else { DEEP })
             .collect();
         for (i, c) in plan.iter_mut().enumerate() {
             let (wx, wz) = place(i % px, i / px);
@@ -448,16 +553,26 @@ impl<'a> View<'a> {
 /// The sea beyond the island on the map.
 const DEEP: [f32; 3] = [38.0, 80.0, 114.0];
 
-/// The whole island on `BIG_PX` by `BIG_PX` points, the far side first.
+fn white_ink() -> [f32; 3] {
+    [240.0; 3]
+}
+
+/// Points from side to side of the island drawn from above: enough for the near map.
+fn plan_px(size: f32) -> usize {
+    if size > MAP_NEAR_M { (size / MAP_NEAR_M * BIG_PX as f32).round() as usize } else { BIG_PX }
+}
+
+/// The whole island on [`plan_px`] by as many points, the far side first.
 fn from_above(game: &Battle) -> Vec<[f32; 3]> {
-    let scale = game.config.size_m / BIG_PX as f32;
-    let place = |i: usize| (((i % BIG_PX) as f32 + 0.5) * scale, ((BIG_PX - 1 - i / BIG_PX) as f32 + 0.5) * scale);
-    let mut plan: Vec<[f32; 3]> = (0..BIG_PX * BIG_PX).into_par_iter().map(place).map(|(x, z)| ground(game, x, z, game.land.height(x, z), FAR).map(|v| v * 0.92)).collect();
-    let cell = |v: f32| ((v / scale).round().max(0.0) as usize).min(BIG_PX);
+    let across = plan_px(game.config.size_m);
+    let scale = game.config.size_m / across as f32;
+    let place = |i: usize| (((i % across) as f32 + 0.5) * scale, ((across - 1 - i / across) as f32 + 0.5) * scale);
+    let mut plan: Vec<[f32; 3]> = (0..across * across).into_par_iter().map(place).map(|(x, z)| ground(game, x, z, game.land.height(x, z), FAR).map(|v| v * 0.92)).collect();
+    let cell = |v: f32| ((v / scale).round().max(0.0) as usize).min(across);
     for b in game.blocks.iter().filter(|b| b.solid == Solid::Roof) {
         for z in cell(b.lo[1])..cell(b.hi[1]) {
             for x in cell(b.lo[0])..cell(b.hi[0]) {
-                plan[(BIG_PX - 1 - z) * BIG_PX + x] = ROOF_INK;
+                plan[(across - 1 - z) * across + x] = ROOF_INK;
             }
         }
     }
@@ -519,6 +634,27 @@ fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3
     ((u - spread).abs() < 0.075 || (u + spread).abs() < 0.075).then_some((trousers, false))
 }
 
+/// A car as long and wide as it is from this side: wheels, body, windows, roof.
+fn car(c: &super::cars::Car, u: f32, h: f32, turned: f32) -> Option<([f32; 3], bool)> {
+    let half = 2.1 * turned.sin().abs() + 0.85 * turned.cos().abs();
+    let paint = SHIRTS[(c.yaw.abs() * 100.0) as usize % SHIRTS.len()].map(|v| (v * 1.5).min(230.0));
+    let c = if h < 0.0 || u.abs() > half {
+        return None;
+    } else if h < 0.35 {
+        if (u.abs() - half * 0.62).abs() > 0.34 { return None }
+        [28.0; 3]
+    } else if h < 0.85 {
+        paint
+    } else if h < 1.3 && u.abs() < half * 0.62 {
+        if (u.abs() - half * 0.3).abs() < 0.05 { paint } else { [70.0, 92.0, 104.0] }
+    } else if h < 1.42 && u.abs() < half * 0.56 {
+        paint
+    } else {
+        return None;
+    };
+    Some((c, false))
+}
+
 fn thing(kind: LootKind, u: f32, h: f32) -> Option<([f32; 3], bool)> {
     let inside = |w: f32, t: f32| u.abs() < w && (0.0..t).contains(&h);
     let c = match kind {
@@ -530,6 +666,7 @@ fn thing(kind: LootKind, u: f32, h: f32) -> Option<([f32; 3], bool)> {
         LootKind::Grenade if inside(0.03, 0.27) => [180.0, 180.0, 170.0],
         LootKind::Smoke if inside(0.07, 0.27) => if h > 0.18 { [214.0, 214.0, 206.0] } else { [92.0, 112.0, 96.0] },
         LootKind::Stun if inside(0.07, 0.27) => if h > 0.18 { [60.0, 92.0, 150.0] } else { [70.0, 74.0, 80.0] },
+        LootKind::Scope if (u / 0.12).hypot((h - 0.1) / 0.1) < 1.0 => if (u / 0.08).hypot((h - 0.1) / 0.065) < 1.0 { [90.0, 120.0, 170.0] } else { [30.0; 3] },
         LootKind::Medkit if inside(0.19, 0.24) => if u.abs() < 0.03 || (h - 0.12).abs() < 0.03 { [210.0, 40.0, 40.0] } else { [236.0; 3] },
         _ => return None,
     };

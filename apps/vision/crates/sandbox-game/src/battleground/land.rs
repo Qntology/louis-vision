@@ -59,17 +59,19 @@ impl Land {
         let mut land = Land::flat(size);
         let n = land.n;
         let scale = size / 800.0;
+        // Hills and rivers do not grow with the island beyond this; there are more of them.
+        let broad = scale.clamp(0.4, 1.6);
         let river: Vec<(f32, f32)> = {
             // From one side to the other, with bends.
             let (across, bend, shift) = (rng.below(2) == 0, rng.range_f32(0.08, 0.16), rng.range_f32(0.0, 6.0));
             let middle = if rng.below(2) == 0 { rng.range_f32(0.27, 0.36) } else { rng.range_f32(0.64, 0.73) };
             (0..=40).map(|i| i as f32 / 40.0).map(|t| (t * size, (middle + bend * (t * 7.0 + shift).sin()) * size)).map(|(a, b)| if across { (a, b) } else { (b, a) }).collect()
         };
-        let river_width = 11.0 * scale.max(0.5);
+        let river_width = 11.0 * scale.clamp(0.5, 2.5);
         for j in 0..n {
             for i in 0..n {
                 let (x, z) = (i as f32 * CELL, j as f32 * CELL);
-                let hills = fbm(seed ^ 0x68, x / (150.0 * scale.max(0.4)), z / (150.0 * scale.max(0.4)), 4);
+                let hills = fbm(seed ^ 0x68, x / (150.0 * broad), z / (150.0 * broad), 4);
                 let shore = x.min(z).min(size - x).min(size - z) / size;
                 let mut h = 2.5 + ((hills - 0.42) * 95.0 * scale.min(1.0)).max(-1.0);
                 h = -5.0 + (h + 5.0) * smooth(shore / 0.09 + (hills - 0.5) * 0.7) * smooth(shore / 0.035);
@@ -79,8 +81,8 @@ impl Land {
             }
         }
         // The camp in the middle and villages apart from each other, on dry ground.
-        let wanted = 1 + (size * size / 42_000.0) as usize;
-        for tries in 0..600 {
+        let wanted = 1 + ((size * size / 42_000.0) as usize).min(75);
+        for tries in 0..if size > 2000.0 { 6000 } else { 600 } {
             if land.villages.len() >= wanted {
                 break;
             }
@@ -95,7 +97,8 @@ impl Land {
         }
         for v in land.villages.clone() {
             let level = land.height(v.x, v.z).clamp(1.5, 14.0);
-            land.each(|x, z, h, cover| {
+            let near = (v.x - v.r - 30.0, v.z - v.r - 30.0, v.x + v.r + 30.0, v.z + v.r + 30.0);
+            land.each_in(near, |x, z, h, cover| {
                 let far = (x - v.x).hypot(z - v.z) - v.r;
                 *h = level + (*h - level) * smooth(far / 28.0);
                 if far < 0.0 {
@@ -107,7 +110,8 @@ impl Land {
         for (i, v) in land.villages.clone().iter().enumerate().skip(1) {
             let to = land.villages[..i].iter().min_by(|a, b| (a.x - v.x).hypot(a.z - v.z).total_cmp(&(b.x - v.x).hypot(b.z - v.z))).copied().expect("one came before");
             let (h0, h1) = (land.height(v.x, v.z), land.height(to.x, to.z));
-            land.each(|x, z, h, cover| {
+            let near = (v.x.min(to.x) - 5.0, v.z.min(to.z) - 5.0, v.x.max(to.x) + 5.0, v.z.max(to.z) + 5.0);
+            land.each_in(near, |x, z, h, cover| {
                 let (off, t) = beside((x, z), (v.x, v.z), (to.x, to.z));
                 let even = h0 + (h1 - h0) * t;
                 if off < 4.5 {
@@ -128,9 +132,16 @@ impl Land {
         land
     }
 
-    fn each(&mut self, mut change: impl FnMut(f32, f32, &mut f32, &mut Cover)) {
-        for j in 0..self.n {
-            for i in 0..self.n {
+    fn each(&mut self, change: impl FnMut(f32, f32, &mut f32, &mut Cover)) {
+        self.each_in((0.0, 0.0, self.size + CELL, self.size + CELL), change);
+    }
+
+    /// The same between two corners: x and z of the one, x and z of the other.
+    fn each_in(&mut self, (x0, z0, x1, z1): (f32, f32, f32, f32), mut change: impl FnMut(f32, f32, &mut f32, &mut Cover)) {
+        let part = |a: f32, b: f32| (a / CELL).floor().max(0.0) as usize..((b / CELL).ceil().max(0.0) as usize + 1).min(self.n);
+        let (across, along) = (part(x0, x1), part(z0, z1));
+        for j in along {
+            for i in across.clone() {
                 let k = j * self.n + i;
                 change(i as f32 * CELL, j as f32 * CELL, &mut self.heights[k], &mut self.cover[k]);
             }

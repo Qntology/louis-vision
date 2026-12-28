@@ -6,11 +6,13 @@ use sandbox_world::rng::Rng;
 use serde::{Deserialize, Serialize};
 
 use super::real;
-use super::bots::{Habits, Level, Mind};
+use super::bots::{Habits, Level, Mind, PEACEFUL};
+use super::cars::Car;
+use super::like::Air;
 use super::land::{Cover, Land, WATER};
 use super::sound::{Mixer, SoundKind};
 use super::view::View;
-use super::{check_act, placement_points, Shown, StepInput, RAD_PER_COUNT, STEP_S};
+use super::{check_act, placement_points, Shown, StepInput, RAD_PER_COUNT, STEPS_PER_S, STEP_S};
 
 pub const EYE: [f32; 3] = [1.62, 1.05, 0.35];
 pub const TALL: [f32; 3] = [1.78, 1.2, 0.5];
@@ -38,6 +40,8 @@ const HEAL_STEPS: u32 = 120;
 const BODY_DAMAGE: f32 = 34.0;
 const HEAD_TIMES: f32 = 2.2;
 const CELL: f32 = 8.0;
+/// Side of the square that the open map shows when it was drawn nearer.
+pub const MAP_NEAR_M: f32 = 1020.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BattleConfig {
@@ -58,11 +62,17 @@ pub struct BattleConfig {
     /// Bullets, wounds, armour, loading, healing, feet and the zone by the numbers of the real game (real.rs), as far as they are known.
     #[serde(default)]
     pub real: bool,
+    /// It begins in a plane, with the official keys (like.rs).
+    #[serde(default)]
+    pub like: bool,
+    /// The picture comes as a video stream leaves it (video.rs).
+    #[serde(default)]
+    pub streamed: bool,
 }
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false }
     }
 }
 
@@ -96,6 +106,8 @@ pub enum LootKind {
     Grenade,
     Smoke,
     Stun,
+    /// Only where the rules are like the official ones.
+    Scope,
 }
 
 impl LootKind {
@@ -108,6 +120,8 @@ pub struct Loot {
     pub x: f32,
     pub z: f32,
     pub taken: bool,
+    /// Which gun a rifle is, of [`real::GUNS`].
+    pub gun: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -132,6 +146,8 @@ pub struct Fighter {
     pub armed: bool,
     pub mag: u32,
     pub spare: u32,
+    pub gun: u8,
+    pub scope: bool,
     pub vest: bool,
     pub helmet: bool,
     /// What the vest and the helmet still stand, by the real rules.
@@ -194,7 +210,7 @@ impl Fighter {
 
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
-            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
+            x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
             stride: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
@@ -269,6 +285,10 @@ pub struct BattleTruth {
     pub outside_zone_s: f32,
     pub walked_m: f32,
     pub stuck_s: f32,
+    /// When it came down from the plane, how far from a house, and when it had its first rifle. Only of matches that begin in a plane.
+    pub landed_s: Option<f32>,
+    pub landed_from_house_m: Option<f32>,
+    pub rifle_s: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -279,9 +299,12 @@ pub(super) struct Tally {
     reloads: u32,
     picked: u32,
     outside: u32,
-    walked: f32,
+    pub walked: f32,
     stuck: u32,
     survived: u64,
+    pub landed: Option<u64>,
+    pub lands_from_house: f32,
+    rifle: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -304,6 +327,8 @@ pub struct Battle {
     pub aiming: bool,
     /// The whole island lies open over the picture.
     pub map_open: bool,
+    /// The wheel has drawn the open map nearer: a square of it, [`Battle::tile`].
+    pub map_near: bool,
     /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
     pub signs_only: bool,
     /// How far the head is turned from the body while LeftAlt is held.
@@ -328,6 +353,19 @@ pub struct Battle {
     /// In a drill nobody has to be left for it to go on, and sounds may be given beforehand.
     pub(super) goes_on: bool,
     pub(super) script: Vec<(u64, SoundKind, [f32; 3])>,
+    /// The player has not come down yet.
+    pub(super) air: Option<Air>,
+    pub cars: Vec<Car>,
+    /// Which of them the player drives.
+    pub drives: Option<usize>,
+    /// Steps the healing wheel has been held.
+    wheel: u32,
+    /// What the player holds instead of the rifle to throw it, and whether its pin is out.
+    pub(super) to_throw: Option<LootKind>,
+    pin_out: bool,
+    shot_held: bool,
+    /// Steps since the player began to aim: a scope shows nothing at first.
+    pub(super) aims_for: u32,
 }
 
 /// Distance at which a ray from `o` along `d` enters a box, if it does.
@@ -358,7 +396,7 @@ pub fn turn_between(from: f32, to: f32) -> f32 {
 
 impl Battle {
     pub fn new(seed: u64, config: BattleConfig) -> Self {
-        let size = config.size_m.clamp(80.0, 2000.0);
+        let size = config.size_m.clamp(80.0, 4100.0);
         let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, ..config };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
@@ -370,8 +408,19 @@ impl Battle {
             for b in blocks.iter().filter(|b| b.solid == Solid::Roof) {
                 for (kind, chance) in [(LootKind::Smoke, 0.45), (LootKind::Stun, 0.2), (LootKind::Grenade, 0.25)] {
                     if dice.next_f32() < chance {
-                        loot.push(Loot { kind, x: dice.range_f32(b.lo[0] + 1.2, b.hi[0] - 1.2), z: dice.range_f32(b.lo[1] + 1.2, b.hi[1] - 1.2), taken: false });
+                        loot.push(Loot { kind, x: dice.range_f32(b.lo[0] + 1.2, b.hi[0] - 1.2), z: dice.range_f32(b.lo[1] + 1.2, b.hi[1] - 1.2), taken: false, gun: 0 });
                     }
+                }
+            }
+        }
+        if config.like {
+            let mut dice = Rng::new(seed ^ 0x6775_6e73);
+            for l in loot.iter_mut().filter(|l| l.kind == LootKind::Rifle) {
+                l.gun = [0, 0, 0, 1, 1, 2, 2, 3][dice.below(8) as usize];
+            }
+            for b in blocks.iter().filter(|b| b.solid == Solid::Roof) {
+                if dice.next_f32() < 0.2 {
+                    loot.push(Loot { kind: LootKind::Scope, x: dice.range_f32(b.lo[0] + 1.2, b.hi[0] - 1.2), z: dice.range_f32(b.lo[1] + 1.2, b.hi[1] - 1.2), taken: false, gun: 0 });
                 }
             }
         }
@@ -384,11 +433,11 @@ impl Battle {
                 }
             }
         }
-        let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * 0.75 };
+        let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: (config.first_wait_s / STEP_S) as u32, shrinking: false, from_zone: whole,
-            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(),
+            hurt_mark: 999, aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
@@ -399,10 +448,15 @@ impl Battle {
                 f.y = battle.land.height(x, z);
                 f.mind.level = config.bots_play.of_bot(if config.bots_play == Level::Mixed { battle.rng.next_f32() } else { 0.0 });
                 f.mind.habits = f.mind.level.habits();
+                f.mind.peaceful = f.mind.level == Level::Calm && battle.rng.next_f32() < PEACEFUL;
                 battle.fighters.push(f);
             }
         }
         battle.next_zone = battle.smaller_zone();
+        if config.like {
+            battle.cars = super::cars::park(&battle.land, seed, |x, z| battle.is_free(x, z));
+            battle.board();
+        }
         battle
     }
 
@@ -462,7 +516,8 @@ impl Battle {
     }
 
     pub fn frame(&self) -> crate::render::GameFrame {
-        View::of(self).draw()
+        let frame = View::of(self).draw();
+        if self.config.streamed && !self.signs_only { super::video::streamed(&frame, 10.0) } else { frame }
     }
 
     fn mix(&mut self, audio: &mut Vec<i16>) {
@@ -481,7 +536,8 @@ impl Battle {
             step: self.step, alive: self.alive(), place, kills: me.kills, points: placement_points(place) + me.kills,
             survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots,
             hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
-            stuck_s: t.stuck as f32 * STEP_S,
+            stuck_s: t.stuck as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
+            rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
         }
     }
 
@@ -647,7 +703,7 @@ impl Battle {
     }
 
     pub(super) fn lay(&mut self, kind: LootKind, at: (f32, f32)) {
-        self.loot.push(Loot { kind, x: at.0, z: at.1, taken: false });
+        self.loot.push(Loot { kind, x: at.0, z: at.1, taken: false, gun: 0 });
     }
 
     /// Whether someone could stand there.
@@ -657,7 +713,7 @@ impl Battle {
 
     fn smaller_zone(&mut self) -> Zone {
         let z = self.zone;
-        let r = if self.phase == 0 { self.config.size_m * 0.3 } else if z.r < 4.0 { 0.0 } else { z.r * 0.55 };
+        let r = if self.config.like { z.r * real::ZONES[(self.phase as usize).min(8)].2 } else if self.phase == 0 { self.config.size_m * 0.3 } else if z.r < 4.0 { 0.0 } else { z.r * 0.55 };
         let s = self.config.size_m;
         for tries in 0..200 {
             let (a, d) = (self.rng.range_f32(0.0, std::f32::consts::TAU), self.rng.next_f32().sqrt() * (z.r - r).max(0.0));
@@ -669,7 +725,7 @@ impl Battle {
         Zone { r, ..z }
     }
 
-    fn advance(&mut self, input: &StepInput) {
+    pub(super) fn advance(&mut self, input: &StepInput) {
         self.step += 1;
         self.hit_mark = self.hit_mark.saturating_add(1);
         self.hurt_mark = self.hurt_mark.saturating_add(1);
@@ -679,7 +735,11 @@ impl Battle {
         }
         self.move_zone();
         if self.fighters[0].alive {
-            self.play(input);
+            match (self.air, self.drives) {
+                (Some(air), _) => self.fly_in(input, air),
+                (None, Some(car)) => self.drive(input, car),
+                _ => self.play(input),
+            }
         }
         let slot = (self.step % TRAIL as u64) as usize;
         self.fighters.iter_mut().for_each(|f| f.trail[slot] = (f.x, f.z));
@@ -723,7 +783,7 @@ impl Battle {
             self.zone = self.next_zone;
             self.phase += 1;
             self.shrinking = false;
-            self.phase_left = (self.config.first_wait_s * 0.6 / STEP_S) as u32;
+            self.phase_left = if self.config.like { real::ZONES[(self.phase as usize).min(8)].0 * STEPS_PER_S } else { (self.config.first_wait_s * 0.6 / STEP_S) as u32 };
             self.next_zone = self.smaller_zone();
         } else {
             self.from_zone = self.zone;
@@ -733,6 +793,9 @@ impl Battle {
     }
 
     pub(super) fn shrink_steps(&self) -> u32 {
+        if self.config.like {
+            return real::ZONES[(self.phase as usize).min(8)].1 * STEPS_PER_S;
+        }
         (self.config.first_wait_s * 0.8 / STEP_S) as u32
     }
 
@@ -753,7 +816,7 @@ impl Battle {
         if f.reload_left > 0 {
             f.reload_left -= 1;
             if f.reload_left == 0 {
-                let taken = (MAG - f.mag).min(f.spare);
+                let taken = real::GUNS[f.gun as usize].mag.saturating_sub(f.mag).min(f.spare);
                 f.mag += taken;
                 f.spare -= taken;
             }
@@ -784,26 +847,50 @@ impl Battle {
         let place = self.alive();
         let f = &mut self.fighters[i];
         (f.alive, f.health, f.place, f.died_of) = (false, 0.0, place, Some(cause));
-        let (x, z, armed, spare) = (f.x, f.z, f.armed, f.spare);
+        let (x, z, armed, spare, gun) = (f.x, f.z, f.armed, f.spare, f.gun);
         if armed {
-            self.loot.push(Loot { kind: LootKind::Rifle, x, z, taken: false });
+            self.loot.push(Loot { kind: LootKind::Rifle, x, z, taken: false, gun });
         }
         if spare > 0 {
-            self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, z, taken: false });
+            self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, z, taken: false, gun: 0 });
         }
     }
 
-    fn pressed(&self, input: &StepInput, key: &str) -> bool {
+    /// `m` opens and closes the map; the wheel draws a big one nearer and farther.
+    pub(super) fn turn_map(&mut self, input: &StepInput) {
+        self.map_open ^= self.pressed(input, "m");
+        if self.map_open && input.scroll != 0 {
+            self.map_near = input.scroll > 0 && self.config.size_m > MAP_NEAR_M;
+        }
+    }
+
+    /// Which square of the big map is drawn when it is near: numbers from the south-west, half a square apart.
+    pub fn tile(&self) -> (u32, u32) {
+        let half = MAP_NEAR_M / 2.0;
+        let of = |v: f32| ((v / half - 0.5).floor().max(0.0) as u32).min((self.config.size_m / half) as u32 - 2);
+        (of(self.fighters[0].x), of(self.fighters[0].z))
+    }
+
+    pub(super) fn pressed(&self, input: &StepInput, key: &str) -> bool {
         input.has(key) && !self.held.iter().any(|k| k == key)
     }
 
     fn play(&mut self, input: &StepInput) {
         let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
-        self.map_open ^= self.pressed(input, "m");
-        let (reload, pick, heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
+        self.turn_map(input);
+        let (mut reload, mut pick, mut heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
+        if self.config.like {
+            let beside = |k: &str| input.has(k) || self.held.iter().any(|h| h == k);
+            let lost = beside("LeftControl") || beside("LeftAlt");
+            (reload, pick) = (reload && !lost, pick && !lost);
+            let held = input.has("GraveAccent") && !lost;
+            heal = !held && self.wheel >= super::like::WHEEL_STEPS;
+            self.wheel = if held { self.wheel + 1 } else { 0 };
+        }
         let me = &mut self.fighters[0];
         let zoom = if input.presses("1") { 0.5 } else { 1.0 };
-        self.aiming = input.presses("1");
+        self.aiming = input.presses("1") && self.to_throw.is_none();
+        self.aims_for = if self.aiming { self.aims_for + 1 } else { 0 };
         if input.has("LeftAlt") {
             self.looks_aside = (self.looks_aside + input.dx as f32 * RAD_PER_COUNT).clamp(-2.4, 2.4);
         } else {
@@ -846,16 +933,61 @@ impl Battle {
             self.fighters[0].heal_left = if self.config.real { real::HEAL_STEPS } else { HEAL_STEPS };
         }
         if pick {
+            // What lies at the feet comes before the car beside it.
+            let before = self.tally.picked;
             self.pick_up(0);
+            if self.tally.picked == before {
+                self.drives = self.car_near();
+            }
         }
         for (key, kind) in [("5", LootKind::Grenade), ("6", LootKind::Smoke), ("8", LootKind::Stun)] {
-            if self.pressed(input, key) {
+            if !self.config.like && self.pressed(input, key) {
                 self.pull_pin(0, kind);
             }
         }
-        if input.presses("0") {
+        if self.config.like {
+            self.takes_and_throws(input);
+        }
+        let goes_on = real::GUNS[self.fighters[0].gun as usize].auto || !self.shot_held;
+        self.shot_held = input.presses("0");
+        if input.presses("0") && self.to_throw.is_none() && goes_on {
             let spread = if input.presses("1") { 0.002 } else { 0.012 };
             self.fire(0, spread);
+        }
+    }
+
+    /// `5` takes something to throw, again `5` the next kind, `1`, `2` and `x` put it away. The pin comes out as the left button goes down
+    /// and it flies as the button is let go; the fuse of a grenade begins then.
+    fn takes_and_throws(&mut self, input: &StepInput) {
+        const KINDS: [LootKind; 3] = [LootKind::Grenade, LootKind::Smoke, LootKind::Stun];
+        let me = &self.fighters[0];
+        let has = |k: LootKind| match k {
+            LootKind::Smoke => me.smokes > 0,
+            LootKind::Stun => me.stuns > 0,
+            _ => me.grenades > 0,
+        };
+        if self.pressed(input, "5") && !self.pin_out {
+            let from = self.to_throw.and_then(|k| KINDS.iter().position(|o| *o == k)).map_or(0, |i| i + 1);
+            self.to_throw = (0..3).map(|i| KINDS[(from + i) % 3]).find(|k| has(*k));
+        }
+        if ["1", "2", "x"].iter().any(|k| self.pressed(input, k)) {
+            (self.to_throw, self.pin_out) = (None, false);
+        }
+        let Some(kind) = self.to_throw else { return };
+        if input.presses("0") && !self.pin_out {
+            self.pin_out = true;
+            let at = self.fighters[0].chest();
+            self.sound(SoundKind::Pin, 0, at);
+        } else if !input.presses("0") && self.pin_out {
+            let f = &mut self.fighters[0];
+            match kind {
+                LootKind::Smoke => f.smokes -= 1,
+                LootKind::Stun => f.stuns -= 1,
+                _ => f.grenades -= 1,
+            }
+            // It leaves the hand 0.4 s after the button.
+            (f.in_hand, f.throw_left, f.throw_hard, f.heal_left) = (kind, 12, 1.0, 0);
+            (self.to_throw, self.pin_out) = (None, false);
         }
     }
 
@@ -979,8 +1111,9 @@ impl Battle {
 
     pub(super) fn reload(&mut self, i: usize) {
         let f = &mut self.fighters[i];
-        if f.armed && f.reload_left == 0 && f.mag < MAG && f.spare > 0 {
-            f.reload_left = if !self.config.real { RELOAD_STEPS } else if f.mag == 0 { real::RELOAD_EMPTY } else { real::RELOAD };
+        if f.armed && f.reload_left == 0 && f.mag < real::GUNS[f.gun as usize].mag && f.spare > 0 {
+            let gun = real::GUNS[f.gun as usize];
+            f.reload_left = if !self.config.real { RELOAD_STEPS } else if f.mag == 0 { gun.reload_empty } else { gun.reload };
             let ([x, y, z], empty) = (f.chest(), f.mag == 0);
             if i == 0 {
                 self.tally.reloads += u32::from(empty);
@@ -996,7 +1129,13 @@ impl Battle {
         self.loot[n].taken = true;
         let f = &mut self.fighters[i];
         match self.loot[n].kind {
-            LootKind::Rifle if !f.armed => (f.armed, f.mag) = (true, MAG),
+            LootKind::Rifle if !f.armed => {
+                f.gun = self.loot[n].gun;
+                (f.armed, f.mag) = (true, real::GUNS[f.gun as usize].mag);
+                if i == 0 {
+                    self.tally.rifle = self.tally.rifle.or(Some(self.step));
+                }
+            }
             LootKind::Rifle | LootKind::Ammo => f.spare += MAG,
             LootKind::Vest => (f.vest, f.vest_left) = (true, real::VEST),
             LootKind::Helmet => (f.helmet, f.helmet_left) = (true, real::HELMET),
@@ -1004,6 +1143,7 @@ impl Battle {
             LootKind::Grenade => f.grenades += 1,
             LootKind::Smoke => f.smokes += 1,
             LootKind::Stun => f.stuns += 1,
+            LootKind::Scope => f.scope = true,
         }
         if i == 0 {
             self.tally.picked += 1;
@@ -1040,6 +1180,7 @@ impl Battle {
 
     /// Red edges for the player, and somebody to look for for a bot of the old kind.
     pub(super) fn is_hit(&mut self, j: usize, by: usize) {
+        self.fighters[j].mind.hit_at = Some(self.step);
         if j == 0 {
             self.hurt_mark = 0;
         } else if self.fighters[j].target.is_none() {
@@ -1060,7 +1201,9 @@ impl Battle {
             f.pitch = (f.pitch + KICK).min(1.3);
         }
         // Seven hundred rounds a minute are 2.57 steps from one to the next.
-        let every = if self.config.real && f.mag % 7 > 3 { SHOT_EVERY - 1 } else { SHOT_EVERY };
+        let gun = real::GUNS[f.gun as usize];
+        let at = |n: u32| (n as f32 * gun.every).round() as u32;
+        let every = if self.config.real { at(f.mag + 1) - at(f.mag) } else { SHOT_EVERY };
         (f.cooldown, f.flash_left, f.heal_left) = (every, 2, 0);
         f.mag -= 1;
         f.recoil += 0.008;
@@ -1070,7 +1213,7 @@ impl Battle {
             self.tally.shots += 1;
         }
         if self.config.real {
-            self.bullets.push(real::Bullet::leaves(i, o, d));
+            self.bullets.push(real::Bullet::leaves(i, o, d, gun));
             return;
         }
         let wall = self.first_block(o, d, 400.0);
@@ -1108,6 +1251,7 @@ impl Battle {
         dx.hypot(dz) < reach * [1.0, 0.75, 0.4][b.stance]
             && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
             && a.blind == 0
+            && !(self.air.is_some() && (i == 0 || j == 0))
             && !self.blocked(a.eye(), b.chest())
             && !self.smoked(a.eye(), b.chest())
     }
@@ -1279,10 +1423,16 @@ fn lay_out(land: &Land, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
         house(&mut blocks, rng, at[0], land.height(at[0], at[1]), at[1], w, d);
         for _ in 0..4 + rng.below(4) {
             let kind = LootKind::ALL[[0, 0, 0, 1, 1, 1, 2, 3, 4, 5][rng.below(10) as usize]];
-            loot.push(Loot { kind, x: at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false });
+            loot.push(Loot { kind, x: at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), z: at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9), taken: false, gun: 0 });
         }
     }
     let homes = taken.len();
+    // Who is near is looked up by squares of 16 m: on a big island there are tens of thousands.
+    let square = |x: f32, z: f32| ((x / 16.0) as i32, (z / 16.0) as i32);
+    let mut near: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
+    for (i, (o, _)) in taken.iter().enumerate() {
+        near.entry(square(o[0], o[1])).or_default().push(i);
+    }
     for _ in 0..(size * size / 80.0) as usize {
         let (x, z) = (rng.range_f32(3.0, size - 3.0), rng.range_f32(3.0, size - 3.0));
         let (ground, cover) = (land.height(x, z), land.cover(x, z));
@@ -1297,10 +1447,12 @@ fn lay_out(land: &Land, rng: &mut Rng) -> (Vec<Block>, Vec<Loot>) {
         };
         let what = rng.next_f32();
         let r = if what < tree { rng.range_f32(0.16, 0.34) } else { rng.range_f32(0.5, 1.8) };
-        let spot = taken.iter().enumerate().all(|(i, (o, q))| (o[0] - x).abs() > 14.0 || (o[0] - x).hypot(o[1] - z) > r + q + if i < homes { 0.8 } else { 1.0 });
+        let (sx, sz) = square(x, z);
+        let spot = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (sx + a, sz + b))).filter_map(|s| near.get(&s)).flatten().map(|i| (*i, &taken[*i])).all(|(i, (o, q))| (o[0] - x).abs() > 14.0 || (o[0] - x).hypot(o[1] - z) > r + q + if i < homes { 0.8 } else { 1.0 });
         if what >= tree + rock || !spot {
             continue;
         }
+        near.entry((sx, sz)).or_default().push(taken.len());
         taken.push(([x, z], r));
         if what < tree {
             let high = rng.range_f32(5.0, 9.5);
@@ -1519,7 +1671,7 @@ mod tests {
     fn a_rifle_is_picked_up_emptied_and_loaded_again() {
         let mut b = field(70.0);
         b.fighters[1].yaw = 0.0;
-        b.loot = vec![Loot { kind: LootKind::Rifle, x: 80.5, z: 60.0, taken: false }, Loot { kind: LootKind::Ammo, x: 80.0, z: 60.6, taken: false }];
+        b.loot = vec![Loot { kind: LootKind::Rifle, x: 80.5, z: 60.0, taken: false, gun: 0 }, Loot { kind: LootKind::Ammo, x: 80.0, z: 60.6, taken: false, gun: 0 }];
         b.act(&[StepInput::hold(&["f"], 1), StepInput::wait(1), StepInput::hold(&["f"], 1)]).unwrap();
         let me = b.player();
         assert!(me.armed && me.mag == 30 && me.spare == 30);

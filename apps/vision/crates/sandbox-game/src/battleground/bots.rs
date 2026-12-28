@@ -23,6 +23,8 @@ pub enum Level {
     High,
     /// Half low, a third middle, the rest high.
     Mixed,
+    /// As the bots of the real game are said to be: most go about and only shoot when shot at, the others see somebody late and near.
+    Calm,
 }
 
 impl Level {
@@ -33,6 +35,7 @@ impl Level {
             "middle" => Level::Middle,
             "high" => Level::High,
             "mixed" => Level::Mixed,
+            "calm" => Level::Calm,
             _ => return None,
         })
     }
@@ -93,6 +96,8 @@ impl Habits {
 }
 
 struct Skill {
+    /// Farther than this it notices nobody.
+    reach: f32,
     /// Steps from the first sight to the first shot, at least and at most.
     react: (u32, u32),
     /// Radians a step.
@@ -113,9 +118,14 @@ struct Skill {
     clever: bool,
 }
 
-const LOW: Skill = Skill { react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), late: (8, 0.3), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
-const MIDDLE: Skill = Skill { react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), late: (6, 0.7), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
-const HIGH: Skill = Skill { react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), late: (4, 0.9), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
+/// Of the calm ones so many shoot only at who has shot at them.
+pub(super) const PEACEFUL: f32 = 0.65;
+/// In a zone smaller than this the peaceful ones fight as well. Else a third of all would stand together at the end.
+const CROWDED_M: f32 = 25.0;
+const CALM: Skill = Skill { reach: 38.0, react: (36, 60), turn: 0.07, aim: (0.11, 0.05, 0.98), late: (10, 0.2), burst: (4, 9), pause: (12, 26), memory: 45, hears: (25.0, 0.0, 0.6), cover: 0.0, clever: false };
+const LOW: Skill = Skill { reach: 95.0, react: (27, 39), turn: 0.09, aim: (0.09, 0.034, 0.97), late: (8, 0.3), burst: (6, 12), pause: (6, 15), memory: 30, hears: (60.0, 0.0, 0.6), cover: 0.0, clever: false };
+const MIDDLE: Skill = Skill { reach: 95.0, react: (15, 24), turn: 0.13, aim: (0.06, 0.019, 0.95), late: (6, 0.7), burst: (3, 6), pause: (5, 12), memory: 150, hears: (140.0, 30.0, 0.35), cover: 9.0, clever: false };
+const HIGH: Skill = Skill { reach: 95.0, react: (9, 14), turn: 0.2, aim: (0.04, 0.010, 0.92), late: (4, 0.9), burst: (3, 5), pause: (4, 9), memory: 300, hears: (180.0, 45.0, 0.15), cover: 22.0, clever: true };
 
 impl Level {
     pub fn habits(self) -> Habits {
@@ -126,6 +136,7 @@ impl Level {
         match self {
             Level::Middle => &MIDDLE,
             Level::High => &HIGH,
+            Level::Calm => &CALM,
             _ => &LOW,
         }
     }
@@ -145,6 +156,9 @@ struct Known {
 pub(super) struct Mind {
     pub level: Level,
     pub habits: Habits,
+    pub peaceful: bool,
+    /// When it was last hit.
+    pub hit_at: Option<u64>,
     known: Option<Known>,
     react_left: u32,
     aim_size: f32,
@@ -180,7 +194,7 @@ impl Battle {
             }
         }
         let late = self.is_late(i);
-        let Some(known) = mind.known.filter(|_| f.armed) else {
+        let Some(known) = mind.known.filter(|_| f.armed && (!mind.peaceful || self.next_zone.r < CROWDED_M || mind.hit_at.is_some_and(|at| self.step < at + 240))) else {
             if f.health < 60.0 && f.medkits > 0 && !late && self.zone.outside(here.0, here.1) == 0.0 {
                 self.start_to_heal(i);
                 return;
@@ -210,7 +224,7 @@ impl Battle {
 
     fn perceive(&mut self, i: usize, skill: &Skill) {
         let near = |j: usize| (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z);
-        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < 95.0 && self.sees(i, j, 95.0)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
+        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < skill.reach && self.sees(i, j, skill.reach)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
         let (mut mind, here, now) = (self.fighters[i].mind, (self.fighters[i].x, self.fighters[i].z), self.step);
         // What sounds near, one after the other: rounds of the known one are counted, somebody unknown is turned to.
         let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && now - n.step < 6).copied().collect();

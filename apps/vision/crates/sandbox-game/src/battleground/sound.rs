@@ -104,6 +104,12 @@ impl Mixer {
         Mixer { voices: std::sync::Arc::new(voices), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
 
+    /// Nobody listens.
+    pub(super) fn forget(&mut self) {
+        self.made.clear();
+        self.heard.clear();
+    }
+
     pub fn make(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64) {
         let which = SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + self.rng.below(VARIANTS as u32) as usize;
         self.made.push(Made { kind, by, at, step, voice: which, was: None, told: false, wall: false });

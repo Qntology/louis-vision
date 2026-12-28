@@ -124,10 +124,12 @@ impl AppState {
     pub fn show_game_eyes(&self) -> Result<(), String> {
         let reader = Some(dense_head_dir().join("column_reader.safetensors")).filter(|reader| reader.is_file());
         let device = self.device().map_err(|e| format!("{e:#}"))?;
-        if reader.is_none() && device.is_cpu() {
-            return Ok(());
-        }
         self.with_world(|rt| {
+            // The battleground's eyes are inside the program and quick enough for a processor.
+            rt.battle_senses_on(device.clone());
+            if reader.is_none() && device.is_cpu() {
+                return Ok(());
+            }
             rt.game_eyes_at(gemma_dir(), reader, device);
             Ok(())
         })

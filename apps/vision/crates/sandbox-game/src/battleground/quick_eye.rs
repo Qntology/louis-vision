@@ -1,0 +1,106 @@
+//! The quick eye of the battle player: a small net that looks at the picture itself, taught on looks as they come in matches of
+//! our own island. It answers what the reader over EmbeddingGemma 2 answers ([`super::battle_eyes`]): on which patches people and
+//! things are, and how far each way is open.
+
+use anyhow::{Context, Result};
+use candle_core::{DType, Device, Tensor};
+use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
+
+use super::battle_eyes::{Said, COLS, PATCH, ROWS, SKY_ROWS};
+use super::senses::{WAYS, WAY_M};
+use crate::render::GameFrame;
+
+const OWN: &[u8] = include_bytes!("../../assets/battle_eye.safetensors");
+
+/// Which layers halve the picture. The others add to what comes in.
+const HALVES: [bool; 8] = [true, true, false, true, false, true, false, false];
+
+pub struct QuickEye {
+    layers: Vec<Conv2d>,
+    out: Conv2d,
+    /// Every step of these sees twice as much; they answer for the ways, which need the whole wall and not a patch of it.
+    wide: [Conv2d; 2],
+    column: Conv2d,
+    way: [Linear; 2],
+    device: Device,
+    /// Above these a patch counts, for people and for things.
+    pub limits: [f32; 2],
+}
+
+impl QuickEye {
+    pub fn own(device: &Device) -> Result<Self> {
+        Self::load(OWN, device)
+    }
+
+    pub fn load(bytes: &[u8], device: &Device) -> Result<Self> {
+        let raw = candle_core::safetensors::load_buffer(bytes, device)?;
+        let limits = raw.get("limits").context("the eye has no limits")?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
+        let vb = VarBuilder::from_tensors(raw, DType::F32, device);
+        let conv = |name: String, stride: usize, padding: usize| -> Result<Conv2d> {
+            let vb = vb.pp(name);
+            let weight = vb.get_unchecked("weight")?;
+            let wide = weight.dim(0)?;
+            Ok(Conv2d::new(weight, Some(vb.get(wide, "bias")?), Conv2dConfig { stride, padding, ..Default::default() }))
+        };
+        let linear = |name: &str| -> Result<Linear> { Ok(Linear::new(vb.pp(name).get_unchecked("weight")?, Some(vb.pp(name).get_unchecked("bias")?))) };
+        Ok(QuickEye {
+            layers: HALVES.iter().enumerate().map(|(i, halves)| conv(format!("net.{i}"), if *halves { 2 } else { 1 }, 1)).collect::<Result<_>>()?,
+            out: conv("out".into(), 1, 0)?,
+            wide: [conv("wide.0".into(), 2, 1)?, conv("wide.1".into(), 1, 1)?],
+            column: conv("column".into(), 1, 0)?,
+            way: [linear("way0")?, linear("way1")?],
+            device: device.clone(),
+            limits: [limits[0], limits[1]],
+        })
+    }
+
+    pub(super) fn say(&self, frame: &GameFrame) -> Result<Said> {
+        let (high, wide) = (ROWS * PATCH, frame.width as usize);
+        let below = &frame.rgb[SKY_ROWS * PATCH * wide * 3..];
+        let x = Tensor::from_slice(below, (high, wide, 3), &Device::Cpu)?.permute((2, 0, 1))?.contiguous()?.to_device(&self.device)?;
+        let mut h = x.to_dtype(DType::F32)?.affine(1.0 / 127.5, -1.0)?.unsqueeze(0)?;
+        for (layer, halves) in self.layers.iter().zip(HALVES) {
+            let next = layer.forward(&h)?.relu()?;
+            h = if halves { next } else { (h + next)? };
+        }
+        let out = self.out.forward(&h)?.squeeze(0)?.flatten_from(1)?;
+        // Every way looks at its own upright strip of the picture and the strips beside it.
+        let h = self.wide[0].forward(&h)?.relu()?;
+        let h = (&h + self.wide[1].forward(&h)?.relu()?)?;
+        let c = self.column.forward(&h)?.relu()?.pad_with_zeros(3, 1, 1)?;
+        let strips = (0..WAYS).map(|i| c.narrow(3, i, 3)?.flatten_from(1)).collect::<candle_core::Result<Vec<_>>>()?;
+        let ways = self.way[1].forward(&self.way[0].forward(&Tensor::cat(&strips, 0)?)?.relu()?)?.flatten_all()?;
+        // One way back from the graphics card, not two.
+        let all = Tensor::cat(&[&out.flatten_all()?, &ways], 0)?.to_device(&Device::Cpu)?.to_vec1::<f32>()?;
+        let row = |i: usize| all[i * ROWS * COLS..(i + 1) * ROWS * COLS].to_vec();
+        Ok(Said { sure: [row(0), row(1)], aside: row(2), down: row(3), ways: all[4 * ROWS * COLS..].iter().map(|v| WAY_M / (1.0 + (-v).exp())).collect() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::battleground::{FRAME_H, FRAME_W};
+
+    /// What the net that was taught (tools/distill/battle_eye.py) says of three made pictures: how sure of people on the whole, the surest
+    /// thing, the places in one patch, and how far it is open on the whole and to one side. Written by its export.
+    const TAUGHT: [[f32; 6]; 3] = [[-3.8517, 0.0763, 0.0497, -0.2580, 10.0000, 10.0000], [-4.6511, -0.9827, 0.4389, -0.5435, 8.6633, 8.4794], [-6.1935, -1.3571, 0.1998, 0.1795, 5.2672, 5.3605]];
+
+    #[test]
+    fn it_says_what_the_net_said_that_was_taught() {
+        let eye = QuickEye::own(&Device::Cpu).unwrap();
+        for (seed, taught) in TAUGHT.iter().enumerate() {
+            let mut frame = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![0; (FRAME_W * FRAME_H * 3) as usize] };
+            for (i, v) in frame.rgb[SKY_ROWS * PATCH * FRAME_W as usize * 3..].iter_mut().enumerate() {
+                let (x, y, c) = (i / 3 % FRAME_W as usize, i / 3 / FRAME_W as usize, i % 3);
+                *v = ((x * (seed + 1) + y * 3 + c * 40) % 251) as u8;
+            }
+            let said = eye.say(&frame).unwrap();
+            let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+            let here = [mean(&said.sure[0]), said.sure[1].iter().copied().fold(f32::NEG_INFINITY, f32::max), said.aside[900], said.down[900], mean(&said.ways), said.ways[7]];
+            for (a, b) in here.iter().zip(taught) {
+                assert!((a - b).abs() < 0.03, "{here:?} and not {taught:?}");
+            }
+        }
+    }
+}

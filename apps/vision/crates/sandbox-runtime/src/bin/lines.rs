@@ -18,6 +18,7 @@ fn main() -> anyhow::Result<()> {
     let reader = folder("COLUMN_READER");
     if let Some(gemma) = folder("GEMMA2_DIR") {
         let device = lv_core::device::select_device()?;
+        rt.battle_senses_on(device.clone());
         if reader.is_none() && device.is_cpu() {
             eprintln!("[PLAY EYES] the colour rules: no graphics card");
         } else {

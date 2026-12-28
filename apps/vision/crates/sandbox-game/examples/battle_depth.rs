@@ -21,7 +21,7 @@ fn put(game: &mut Battle, x: f32, z: f32) {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (seed, pictures, light) = (args[2].parse::<u64>()?, args[3].parse::<u32>()?, args[4] == "1");
-    let mut eyes = if args[1] == "none" { None } else { Some(Learned::own(args[1].as_ref(), &candle_core::Device::Cpu)?) };
+    let mut eyes = if args[1] == "none" { None } else { Some(Learned::own(&candle_core::Device::Cpu)?) };
     let mut rng = Rng::new(seed);
     let mut game = Battle::new(seed * 10_007, BattleConfig::default());
     let homes: Vec<(f32, f32)> = game.blocks.iter().filter(|b| b.solid == Solid::Roof).map(|b| ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0)).collect();

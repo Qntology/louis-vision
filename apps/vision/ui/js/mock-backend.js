@@ -114,6 +114,7 @@ const handlers = {
   battle_act: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   battle_play: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   battle_drill: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
+  battle_curve: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   battle_truth: async () => { throw 'battleground 게임은 실제 Rust 엔진에서만 지원합니다 (브라우저 mock 미구현)'; },
   sim_step: (a) => {
     const r = mw.simStep(a);

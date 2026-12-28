@@ -10,6 +10,7 @@ use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
 
 use super::ears::Ears;
 use super::hearing::Noise;
+use super::quick_eye::QuickEye;
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
@@ -49,12 +50,12 @@ pub const LAYERS: usize = 8;
 const OWN_READER: &[u8] = include_bytes!("../../assets/battle_reader.safetensors");
 
 /// What the reader says of one picture, before anything is chosen.
-struct Said {
+pub(super) struct Said {
     /// For people and for things: how sure, and where in the patch, from its middle in patches.
-    sure: [Vec<f32>; 2],
-    aside: Vec<f32>,
-    down: Vec<f32>,
-    ways: Vec<f32>,
+    pub sure: [Vec<f32>; 2],
+    pub aside: Vec<f32>,
+    pub down: Vec<f32>,
+    pub ways: Vec<f32>,
 }
 
 struct Reader {
@@ -104,32 +105,42 @@ impl Reader {
     }
 }
 
+enum Eyes {
+    /// Looks at the picture itself: a few steps of the game sooner, and needs no other model.
+    Quick(QuickEye),
+    /// The reader over the first layers of EmbeddingGemma 2, the eyes until 2026-12-28. Kept to measure against.
+    Patient(Box<VisionTower>, Reader),
+}
+
 /// Eyes and ears that were taught on our own island.
 pub struct Learned {
-    tower: VisionTower,
-    reader: Reader,
+    eyes: Eyes,
     ears: Ears,
 }
 
 impl Learned {
-    /// `gemma`: the folder of `embeddinggemma-2`. The readers are inside the program.
-    pub fn own(gemma: &Path, device: &Device) -> Result<Self> {
-        Ok(Learned { tower: tower(gemma, LAYERS, device)?, reader: Reader::load(OWN_READER)?, ears: Ears::own()? })
+    /// The player's eyes and ears. They are inside the program.
+    pub fn own(device: &Device) -> Result<Self> {
+        Ok(Learned { eyes: Eyes::Quick(QuickEye::own(device)?), ears: Ears::own()? })
     }
 
-    /// Milliseconds of the two parts of a look: the picture tower and the reader.
-    pub fn timed(&self, frame: &GameFrame) -> Result<[(&'static str, f32); 2]> {
-        let begun = std::time::Instant::now();
-        let vectors = patch_vectors(&self.tower, frame)?;
-        let tower = begun.elapsed().as_secs_f32() * 1000.0;
-        self.reader.said_and_ways(vectors)?;
-        Ok([("the picture tower", tower), ("the reader", begun.elapsed().as_secs_f32() * 1000.0 - tower)])
+    /// `gemma`: the folder of `embeddinggemma-2`.
+    pub fn patient(gemma: &Path, device: &Device) -> Result<Self> {
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), Reader::load(OWN_READER)?), ears: Ears::own()? })
+    }
+
+    /// What it says of the picture, and the limits above which a patch counts.
+    fn say(&self, frame: &GameFrame) -> Result<(Said, [f32; 2])> {
+        Ok(match &self.eyes {
+            Eyes::Quick(eye) => (eye.say(frame)?, eye.limits),
+            Eyes::Patient(tower, reader) => (reader.said_and_ways(patch_vectors(tower, frame)?)?, reader.limits),
+        })
     }
 
     fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
-        let said = self.reader.said_and_ways(patch_vectors(&self.tower, frame)?)?;
+        let (said, limits) = self.say(frame)?;
         let mut sights = Vec::new();
-        for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], self.reader.limits[0]), (SightKind::Thing, &said.sure[1], self.reader.limits[1])] {
+        for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], limits[0]), (SightKind::Thing, &said.sure[1], limits[1])] {
             for i in peaks(sure, limit) {
                 let (row, col) = (i / COLS, i % COLS);
                 let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
