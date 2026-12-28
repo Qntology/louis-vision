@@ -41,6 +41,7 @@ fn main() {
                     Err(_) => Survivor::of(&game.config),
                 };
                 survivor.thinks = std::env::var("THINKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                survivor.views = std::env::var("VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
                 survivor.leads = std::env::var_os("LEADS").is_some();
                 play_on(&mut game, &mut survivor, senses.as_mut(), u64::MAX, told, true).expect("lawful acts");
                 looks = Some(survivor.looks);

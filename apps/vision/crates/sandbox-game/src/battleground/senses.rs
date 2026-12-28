@@ -79,7 +79,7 @@ pub fn turn_to_pixel(x: f32, y: f32, pitch: f32) -> (f32, f32) {
 /// Where in the picture a place is, and how far; none when it is outside.
 pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
     let me = game.player();
-    let eye = me.eye();
+    let eye = game.camera();
     let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
     let (far, off) = (dx.hypot(dz), turn_between(me.yaw, dx.atan2(dz)));
     if off.abs() > 0.69 || far < 0.3 {
@@ -93,16 +93,56 @@ pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
 
 /// Truth, for teaching and scoring: who and what is in the picture and not hidden.
 pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
-    let eye = game.player().eye();
-    let people = game.fighters.iter().skip(1).filter(|f| f.alive).map(|f| (SightKind::Person, f.chest(), PEOPLE_M));
+    let eye = game.camera();
+    let mut there: Vec<(SightKind, f32, f32, f32)> = people_shown(game).into_iter().map(|p| (SightKind::Person, p.x, p.y, p.metres)).collect();
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
-    people.chain(things).filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).filter(|(x, y, _)| !under_map(*x, *y)).map(|(x, y, far)| (kind, x, y, far))).collect()
+    let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).filter(|(x, y, _)| !under_map(*x, *y)).map(|(x, y, far)| (kind, x, y, far)));
+    there.extend(things);
+    there
+}
+
+/// Somebody of whom something can be seen, if only a head over a wall.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    pub who: usize,
+    /// Where to aim: the chest when all of him is there, else the upper part of what is.
+    pub x: f32,
+    pub y: f32,
+    pub metres: f32,
+    pub points: u32,
+    /// How much of him is seen of what would be with nothing before him.
+    pub part: f32,
+}
+
+/// So few points of the picture nobody could tell from the grass.
+const LEAST_POINTS: u32 = 10;
+
+/// Truth: who can be seen in the picture, by the points that are really his. A chest behind a wall hides nobody whose head looks over it.
+pub fn people_shown(game: &Battle) -> Vec<Shown> {
+    let eye = game.camera();
+    let me = game.player();
+    if me.blind > 0 || game.map_open {
+        return Vec::new();
+    }
+    let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
+    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(me.yaw, (f.x - eye[0]).atan2(f.z - eye[2])).abs() < 0.8) {
+        return Vec::new();
+    }
+    let found = super::view::View::of(game).shown();
+    let of = |(who, points, x, top, low): (usize, u32, f32, usize, usize)| {
+        let f = &game.fighters[who];
+        let metres = (f.x - eye[0]).hypot(f.z - eye[2]);
+        let y = top as f32 + 0.33 * (low - top) as f32 + 0.5;
+        let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (focal() / metres.max(0.5)).powi(2)).max(1.0);
+        Shown { who, x, y, metres, points, part: (points as f32 / whole).min(1.0) }
+    };
+    found.into_iter().map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
 }
 
 /// Truth, for teaching and counting: bodies and boxes in the picture, which are nobody to shoot at.
 pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
-    let eye = game.player().eye();
+    let eye = game.camera();
     let lies = game.bodies().map(|(_, at)| at);
     let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some()).map(|f| {
         let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());

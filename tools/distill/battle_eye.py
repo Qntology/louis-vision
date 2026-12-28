@@ -3,6 +3,10 @@
     battle_looks FIRST_SEED MATCHES LEVEL MOST NAME      (example of sandbox-game; names train_low, train_low2, dev_low, test_low … for low, middle, high)
     python battle_eye.py EYE.pt MINUTES [THREADS] [FIRST.pt]     in the folder of the looks; then battle_eye_export.py EYE.pt OUT.safetensors
 
+Since 2026-12-28 evening the looks are made with SHOULDER=1 POSED=1: half of them from behind the shoulder, some of the people crouched or lying, and
+somebody is there when points of him are drawn, not when his chest can be seen. Before that heads over walls were taught as nobody (0 of 17 found),
+and of people who lie 2 of 38 were found. Looks with such people come four times as often.
+
 Every picture and every answer comes from matches on our own island. The eye of 2026-12-28: 40 minutes on the first half of the looks with a
 smaller part for the ways, then 30 minutes on all 10,809 (seeds 961001 to 963025, 971001 to 973030); limits chosen on 964001 to 964206, asked
 on 965001 to 965208.
@@ -25,7 +29,7 @@ def data(names):
                     for b in(-1,0,1):
                         if 0<=int(r)+a<R and 0<=int(c)+b<C: near[i,k,(int(r)+a)*C+int(c)+b]=True
         spots.append(sp)
-    return dict(x=x,y=y,off=off,near=near,ways=torch.tensor([q['ways'] for q in rows]),spots=spots)
+    return dict(x=x,y=y,off=off,near=near,ways=torch.tensor([q['ways'] for q in rows]),spots=spots,hard=np.array([any(s[4]<.5 or s[5]>0 for s in q.get('shown',())) for q in rows]))
 class Eye(nn.Module):
     def __init__(s,c=(16,32,64,96),t=24,h=96):
         super().__init__(); a,b,d,e=c
@@ -61,7 +65,7 @@ L=['low','middle','high']
 if __name__=='__main__':
     torch.set_num_threads(int(sys.argv[3]) if len(sys.argv)>3 else 6); torch.manual_seed(0); rng=np.random.default_rng(0); t0=time.time(); most=float(sys.argv[2])*60
     T=data(['train_'+l+k for l in L for k in ('','2')]); Dv=data(['dev_'+l for l in L]); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
-    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(some,2.,1.); p/=p.sum(); peak=2e-3
+    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); p/=p.sum(); peak=2e-3
     opt=torch.optim.AdamW(net.parameters(),peak,weight_decay=.03); step=0; run=0
     while (t:=time.time()-t0)<most:
         for g in opt.param_groups: g['lr']=peak*min(1,(step+1)/200)*max(.01,.5*(1+np.cos(np.pi*t/most)))
