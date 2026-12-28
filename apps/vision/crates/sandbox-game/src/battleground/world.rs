@@ -33,6 +33,16 @@ const SHOT_EVERY: u32 = 3;
 const THROW_AFTER: u32 = 18;
 const FUSE: u32 = 135;
 const BLAST_M: f32 = 9.0;
+/// By the published rules: five seconds, begun as it leaves the hand unless it is held on to with the pin out.
+const REAL_FUSE: u32 = 150;
+/// A stun grenade bursts 0.7 s after it first touched anything, or at the end of its fuse (update 6.2).
+const STUN_AFTER_TOUCH: u32 = 21;
+/// Harm by metres. One site has the table; that it ends at ten metres is what the game says, how it gets there is assumed.
+const BLAST: [(f32, f32); 7] = [(0.0, 500.0), (1.0, 386.0), (2.0, 271.0), (3.0, 157.0), (5.0, 85.0), (7.5, 60.0), (10.0, 0.0)];
+
+pub(super) fn blast_at(far: f32) -> f32 {
+    BLAST.windows(2).find(|w| far <= w[1].0).map_or(0.0, |w| w[0].1 + (w[1].1 - w[0].1) * (far - w[0].0) / (w[1].0 - w[0].0))
+}
 /// The player's view rises with every shot and has to be brought down again.
 const TRAIL: usize = 16;
 const KICK: f32 = 0.0045;
@@ -273,6 +283,26 @@ pub struct Flying {
     speed: [f32; 3],
     left: u32,
     by: usize,
+    touched: bool,
+}
+
+/// Something that struck the player or went by close to it. For scoring only.
+#[derive(Clone, Debug, Serialize)]
+pub struct UnderFire {
+    pub step: u64,
+    /// `hit`, `by` (a bullet that went past within two metres), `strikes` (one that struck something within two metres), `blast`.
+    pub what: &'static str,
+    pub who: usize,
+    /// Degrees from where the player looks to who fired, to the right; and how far he is.
+    pub off: f32,
+    pub far: f32,
+    /// Metres from the chest, of a bullet that did not hit.
+    pub misses: f32,
+    pub harm: f32,
+    pub health: f32,
+    pub stance: usize,
+    /// How fast the player goes across the line of fire, m/s.
+    pub across: f32,
 }
 
 /// Smoke that hides who stands in or behind it. Nobody publishes how long and how wide it is on the PC: both are assumed.
@@ -322,6 +352,7 @@ pub struct BattleTruth {
     pub outside_zone_s: f32,
     pub walked_m: f32,
     pub stuck_s: f32,
+    pub under_fire: Vec<UnderFire>,
     /// When it came down from the plane, how far from a house, and when it had its first rifle. Only of matches that begin in a plane.
     pub landed_s: Option<f32>,
     pub landed_from_house_m: Option<f32>,
@@ -365,6 +396,7 @@ pub struct Battle {
     /// Steps since a shot of the player last hit someone, and since the player was last hit.
     pub hit_mark: u32,
     pub hurt_mark: u32,
+    pub(super) under_fire: Vec<UnderFire>,
     pub aiming: bool,
     /// The whole island lies open over the picture.
     pub map_open: bool,
@@ -481,7 +513,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: false, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: false, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -529,6 +561,14 @@ impl Battle {
     /// Teaching only: from here on chance falls otherwise, so that a copy does not foretell what the game itself will do.
     pub fn other_dice(&mut self, seed: u64) {
         self.rng = Rng::new(seed ^ 0x6469_6365);
+    }
+
+    /// Puts the player down on the ground somewhere, looking some way: for pictures of every kind of place, not for matches.
+    pub fn set_down(&mut self, x: f32, z: f32, yaw: f32) {
+        self.air = None;
+        let y = self.land.surface(x, z);
+        let f = &mut self.fighters[0];
+        (f.x, f.y, f.z, f.yaw, f.pitch, f.health) = (x, y, z, yaw, 0.0, 100.0);
     }
 
     pub fn player(&self) -> &Fighter {
@@ -592,6 +632,7 @@ impl Battle {
             step: self.step, alive: self.alive(), place, kills: me.kills, points: placement_points(place) + me.kills,
             survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots, shots_at_dead: t.at_dead,
             hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
+            under_fire: self.under_fire.clone(),
             stuck_s: t.stuck as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
         }
@@ -1224,17 +1265,30 @@ impl Battle {
         let f = &self.fighters[i];
         let d = heading(f.yaw, (f.pitch + 0.35).min(1.2));
         let force = 17.0 * f.throw_hard;
-        // Smoke comes a second after it left the hand, a stun grenade after two and a half.
-        let left = match f.in_hand {
+        self.flying.push(Flying { kind: f.in_hand, at: f.eye(), speed: d.map(|v| v * force), left: self.fuse(f.in_hand), by: i, touched: false });
+    }
+
+    /// Steps from the hand to the burst, if nothing is touched. Smoke comes a second after it left the hand.
+    fn fuse(&self, kind: LootKind) -> u32 {
+        match kind {
             LootKind::Smoke => 36,
+            _ if self.config.real => REAL_FUSE,
             LootKind::Stun => 75,
             _ => FUSE - THROW_AFTER,
-        };
-        self.flying.push(Flying { kind: f.in_hand, at: f.eye(), speed: d.map(|v| v * force), left, by: i });
+        }
     }
 
     /// One step of what was thrown.
     fn flight(&self, g: &mut Flying) {
+        let touched = g.touched;
+        self.moves(g);
+        g.left -= 1;
+        if g.touched && !touched && g.kind == LootKind::Stun && self.config.real {
+            g.left = g.left.min(STUN_AFTER_TOUCH);
+        }
+    }
+
+    fn moves(&self, g: &mut Flying) {
         g.speed[1] -= 9.8 * STEP_S;
         let speed = (g.speed[0] * g.speed[0] + g.speed[1] * g.speed[1] + g.speed[2] * g.speed[2]).sqrt();
         let way = speed * STEP_S;
@@ -1242,6 +1296,7 @@ impl Battle {
             let d = g.speed.map(|v| v / speed);
             if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
                 // Off a wall it drops and rolls out.
+                g.touched = true;
                 g.speed = [-g.speed[0] * 0.25, g.speed[1].min(0.0) * 0.3, -g.speed[2] * 0.25];
             } else {
                 g.at = [g.at[0] + g.speed[0] * STEP_S, g.at[1] + g.speed[1] * STEP_S, g.at[2] + g.speed[2] * STEP_S];
@@ -1250,6 +1305,7 @@ impl Battle {
         let ground = self.lies_at(g.at[0], g.at[2], g.at[1]) + 0.05;
         if g.at[1] < ground {
             g.at[1] = ground;
+            g.touched = true;
             g.speed = [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55];
         }
     }
@@ -1257,9 +1313,8 @@ impl Battle {
     /// Where something bursts that is thrown so.
     pub(super) fn flies_to(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32) -> [f32; 3] {
         let d = heading(yaw, (pitch + 0.35).min(1.2));
-        let left = match kind { LootKind::Smoke => 36, LootKind::Stun => 75, _ => FUSE - THROW_AFTER };
-        let mut g = Flying { kind, at: self.fighters[i].eye(), speed: d.map(|v| v * 17.0), left, by: i };
-        for _ in 0..left {
+        let mut g = Flying { kind, at: self.fighters[i].eye(), speed: d.map(|v| v * 17.0), left: self.fuse(kind), by: i, touched: false };
+        while g.left > 0 {
             self.flight(&mut g);
         }
         g.at
@@ -1280,7 +1335,6 @@ impl Battle {
                     g.speed = g.speed.map(|v| v * 0.6);
                 }
             }
-            g.left -= 1;
             if g.left == 0 {
                 self.burst(*g);
             }
@@ -1315,10 +1369,32 @@ impl Battle {
         for j in 0..self.fighters.len() {
             let v = &self.fighters[j];
             let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
-            if v.alive && far < BLAST_M && !self.blocked(at, v.chest()) {
-                self.hurt(j, g.by, 150.0 * (1.0 - far / BLAST_M).powf(0.8));
+            let reach = if self.config.real { 10.0 } else { BLAST_M };
+            if v.alive && far < reach && !self.blocked(at, v.chest()) {
+                let harm = if self.config.real {
+                    blast_at(far) * if v.vest { 0.6 } else { 1.0 } * if v.stance == 2 { 0.8 } else { 1.0 }
+                } else {
+                    150.0 * (1.0 - far / BLAST_M).powf(0.8)
+                };
+                self.hurt(j, g.by, harm);
+                if j == 0 {
+                    self.notes("blast", g.by, 0.0, harm);
+                }
             }
         }
+    }
+
+    /// Writes down for the scorer what came at the player.
+    pub(super) fn notes(&mut self, what: &'static str, who: usize, misses: f32, harm: f32) {
+        let (me, he) = (&self.fighters[0], &self.fighters[who]);
+        let (dx, dz) = (he.x - me.x, he.z - me.z);
+        let far = dx.hypot(dz);
+        let at = |ago: u64| me.trail[(self.step.saturating_sub(ago) % TRAIL as u64) as usize];
+        let (now, then) = (at(1), at(4));
+        let across = ((now.0 - then.0) * dz - (now.1 - then.1) * dx).abs() / far.max(0.1) / (3.0 * STEP_S);
+        let off = turn_between(me.yaw, dx.atan2(dz)).to_degrees();
+        let note = UnderFire { step: self.step, what, who, off, far, misses, harm, health: me.health, stance: me.stance, across };
+        self.under_fire.push(note);
     }
 
     /// Takes health from `j`; whoever falls counts for `by`, unless it was itself.
@@ -1802,6 +1878,62 @@ mod tests {
         back(&mut b);
         b.act(&[StepInput::wait(24)]).unwrap();
         assert!(b.fighters[1].blind > 20 && !b.sees(1, 0, 90.0), "blind for {}", b.fighters[1].blind);
+    }
+
+    #[test]
+    fn thrown_things_burst_by_the_published_rules() {
+        // From the hand five seconds; a stun grenade 0.7 s after it touched the ground.
+        let bursts = |kind: LootKind, pitch: f32| {
+            let mut b = field(75.0);
+            b.config.real = true;
+            let mut g = Flying { kind, at: b.fighters[0].eye(), speed: heading(0.0, pitch).map(|v| v * 17.0), left: b.fuse(kind), by: 0, touched: false };
+            let (mut steps, mut touched) = (0, 0);
+            while g.left > 0 {
+                b.flight(&mut g);
+                steps += 1;
+                if !g.touched { touched = steps; }
+            }
+            (steps, touched + 1, g.at)
+        };
+        assert_eq!(bursts(LootKind::Grenade, 0.3).0, 150);
+        let (steps, touched, _) = bursts(LootKind::Stun, 0.3);
+        assert_eq!(steps, touched + STUN_AFTER_TOUCH);
+        let b = { let mut b = field(75.0); b.config.real = true; b };
+        let (_, _, at) = bursts(LootKind::Stun, 0.35);
+        assert!((b.flies_to(0, LootKind::Stun, 0.0, 0.0)[2] - at[2]).abs() < 0.1, "what is reckoned is what happens");
+        // Deadly to three and a half metres, felt to ten.
+        assert!(blast_at(3.4) > 100.0 && blast_at(4.0) < 125.0 && blast_at(9.9) > 0.0 && blast_at(10.1) == 0.0);
+        assert!((1..100).all(|k| blast_at(k as f32 / 10.0) <= blast_at((k - 1) as f32 / 10.0)));
+        // A vest and lying down take their part.
+        let harm = |vest: bool, stance: usize| {
+            let mut b = field(75.0);
+            b.config.real = true;
+            (b.fighters[0].vest, b.fighters[0].stance) = (vest, stance);
+            let at = b.fighters[0].chest();
+            b.burst(Flying { kind: LootKind::Grenade, at: [at[0] + 6.0, at[1] - 0.3, at[2]], speed: [0.0; 3], left: 0, by: 1, touched: true });
+            let note = b.under_fire.last().unwrap();
+            assert_eq!((note.what, note.who), ("blast", 1));
+            100.0 - b.fighters[0].health
+        };
+        assert!((harm(true, 0) / harm(false, 0) - 0.6).abs() < 0.01 && (harm(false, 2) / harm(false, 0) - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn bullets_that_hit_or_pass_the_player_are_written_down() {
+        use super::super::real::Bullet;
+        let shot = |aside: f32| {
+            let mut b = field(20.0);
+            let (from, to) = (b.fighters[1].eye(), b.fighters[0].chest());
+            let d = [to[0] + aside - from[0], to[1] - from[1], to[2] - from[2]];
+            let long = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let gun = super::super::real::GUNS[0];
+            b.bullets.push(Bullet::leaves(1, from, d.map(|v| v / long), gun));
+            for _ in 0..10 { b.fly_bullets(); }
+            b.under_fire.iter().map(|n| (n.what, n.who)).collect::<Vec<_>>()
+        };
+        assert_eq!(shot(0.0), [("hit", 1)]);
+        assert_eq!(shot(1.2), [("by", 1)]);
+        assert!(shot(4.0).is_empty());
     }
 
     #[test]

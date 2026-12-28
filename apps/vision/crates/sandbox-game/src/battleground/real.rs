@@ -127,6 +127,7 @@ impl Battle {
             self.wounds(b.by, j, b.gone + t, head, legs, b.gun.damage);
             return false;
         }
+        self.goes_past(b, d, long.min(wall), wall < long);
         if wall < long || b.gone > 1000.0 {
             return false;
         }
@@ -135,6 +136,22 @@ impl Battle {
         b.rises = b.rises * speed_at(b.gone + long) * part / speed - GRAVITY * time;
         b.gone += long;
         b.at[1] > self.land.height(b.at[0], b.at[2]) - 0.05
+    }
+
+    /// For the scorer: a bullet that did not hit the player and went by, or struck something, within two metres of its chest.
+    fn goes_past(&mut self, b: &Bullet, d: [f32; 3], long: f32, strikes: bool) {
+        if b.by == 0 || !self.fighters[0].alive {
+            return;
+        }
+        let chest = self.fighters[0].chest();
+        let to = [chest[0] - b.at[0], chest[1] - b.at[1], chest[2] - b.at[2]];
+        let along = to[0] * d[0] + to[1] * d[1] + to[2] * d[2];
+        let off = |t: f32| (0..3).map(|k| (to[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
+        if strikes && off(long) < 2.0 {
+            self.notes("strikes", b.by, off(long), 0.0);
+        } else if (0.0..long).contains(&along) && off(along) < 2.0 {
+            self.notes("by", b.by, off(along), 0.0);
+        }
     }
 
     fn wounds(&mut self, by: usize, j: usize, far: f32, head: bool, legs: bool, damage: f32) {
@@ -160,6 +177,9 @@ impl Battle {
             self.hit_mark = 0;
         }
         self.is_hit(j, by);
+        if j == 0 {
+            self.notes("hit", by, 0.0, harm);
+        }
         if dead {
             self.fighters[by].kills += 1;
             self.fall(j, DeathCause::Shot);

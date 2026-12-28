@@ -23,6 +23,8 @@ const LATE_FOR_A_RIFLE_S: f32 = 60.0;
 const WALK_M_PER_S: f32 = 4.3;
 /// The longest run between two looks, in steps.
 const RUN_STEPS: u32 = 42;
+/// As far as a grenade flies.
+const REACH: f32 = 31.0;
 
 /// Diagnosis only: which senses are exchanged for the truth. Shows where a match is lost; never a score.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,6 +165,8 @@ pub struct Survivor {
     covered_at: u64,
     /// Also on trial: it remembers which ways did not let it through where it stands, and does not run the same way again at once.
     pub recalls: bool,
+    /// Whether it has grenades, smoke and stun grenades: by these the key `5` goes round.
+    holds: [bool; 3],
     shut: Vec<f32>,
     shut_at: (f32, f32),
     failed: Option<f32>,
@@ -226,7 +230,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -662,7 +666,10 @@ impl Survivor {
                     _ => ("8", signs.stuns, None),
                 };
                 let near = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().filter_map(|k| self.sounds.belief(k, self.now)).filter(|b| b.age < 6.0).map(|b| b.metres).min_by(f32::total_cmp);
-                return (has > 0).then(|| self.throw(key, off, metres.or(near).unwrap_or(20.0)));
+                self.holds = [signs.grenades > 0, signs.smokes > 0, signs.stuns > 0];
+                let metres = metres.or(near).unwrap_or(20.0);
+                // Farther than the arm reaches it would only burst before him.
+                return (has > 0 && metres <= REACH).then(|| self.throw(key, off, metres));
             }
             Order::Down if self.lies => return None,
             Order::Down => {
@@ -695,6 +702,12 @@ impl Survivor {
         Some(act)
     }
 
+    /// How often `5` is pressed until this kind is in the hand: a kind it does not have is passed over.
+    fn presses_for(&self, key: &str) -> usize {
+        let [frag, smoke, _] = self.holds.map(usize::from);
+        match key { "5" => 1, "6" => frag + 1, _ => frag + smoke + 1 }
+    }
+
     /// Throws what is on `key` to `metres` in the direction `off`, and looks straight on again.
     fn throw(&mut self, key: &str, off: f32, metres: f32) -> Vec<StepInput> {
         let up = if metres < 5.0 { -0.75 } else { ((metres - 23.0) / 37.0).clamp(-0.5, 0.25) };
@@ -703,7 +716,7 @@ impl Survivor {
         act.extend(self.aim(off, up - self.pitch));
         if self.like {
             // Taken into the hand until it is the right one, the pin, and let go.
-            let presses = match key { "5" => 1, "6" => 2, _ => 3 };
+            let presses = self.presses_for(key);
             for _ in 0..presses {
                 act.extend(press("5", 3));
             }
@@ -1360,6 +1373,24 @@ mod tests {
         let act = player.decide(&blank, &signs, &Look::default());
         check_act(&act).unwrap();
         assert!(turned(&act).abs() > 0.1, "{act:?}");
+    }
+
+    #[test]
+    fn the_kind_asked_for_is_the_kind_in_the_hand() {
+        for has in 1..8u32 {
+            let holds = [has & 1 > 0, has & 2 > 0, has & 4 > 0];
+            for (i, key) in ["5", "6", "8"].into_iter().enumerate().filter(|(i, _)| holds[*i]) {
+                let mut game = Battle::new(5, BattleConfig { bots: 1, throwables: true, ..BattleConfig::official_like() });
+                game.air = None;
+                let me = &mut game.fighters[0];
+                (me.grenades, me.smokes, me.stuns) = (holds[0].into(), holds[1].into(), holds[2].into());
+                let presses = Survivor { holds, ..Survivor::default() }.presses_for(key);
+                for _ in 0..presses {
+                    game.act(&press("5", 3)).unwrap();
+                }
+                assert_eq!(game.to_throw, Some([super::super::world::LootKind::Grenade, super::super::world::LootKind::Smoke, super::super::world::LootKind::Stun][i]), "{holds:?} {key}");
+            }
+        }
     }
 
     #[test]

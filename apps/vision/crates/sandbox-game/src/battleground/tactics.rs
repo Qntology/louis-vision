@@ -255,7 +255,7 @@ pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, se
     }
     // Who falls to a grenade that is still on its way has not won.
     if b.player().alive && !b.flying.is_empty() {
-        let _ = b.act(&[StepInput::wait(140)]);
+        let _ = b.act(&[StepInput::wait(170)]);
     }
     let t = b.truth();
     Outcome { alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, planned }
