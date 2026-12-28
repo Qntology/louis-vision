@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use super::player::{read_map, read_place, read_signs, turn, Chart, Signs, Whole, GRID};
+use super::player::{read_map, read_place, read_signs, read_zone, turn, Chart, Signs, Whole, GRID};
 use super::advice::{Advice, Order, FACTS};
 use super::hearing::{held, NoiseKind, Rounds, SoundMap};
 use super::senses::{kind_of, matched, same_sight, same_way, told_noises, told_sights, told_ways, way_at, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
@@ -178,6 +178,8 @@ pub struct Survivor {
     tile: Option<(u32, u32)>,
     charts: std::collections::HashMap<(u32, u32), Chart>,
     far_zone: Option<(f32, f32, f32)>,
+    zone_was: Option<(f32, f32, f32)>,
+    place_was: Option<(f32, f32)>,
     clock_was: Option<(u32, bool)>,
     /// Runs left in the same direction before the map is looked at again, and that direction.
     legs: u32,
@@ -193,7 +195,7 @@ impl Default for Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
             door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
+            spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
 }
@@ -244,9 +246,9 @@ impl Survivor {
         let cell = self.cell_m();
         let Some((a, b)) = signs.tile else {
             let part = self.size_m / GRID as f32 / cell;
-            if let Some(w) = read_map(frame, heading) {
-                self.far_zone = Some((w.next_zone.0 * part, w.next_zone.1 * part, w.next_zone.2 * part));
-            }
+            // Not to be read this time: then the one known before, or the middle of the island, and on. It must never stand turning the map.
+            self.far_zone = read_zone(frame).map(|z| (z.0 * part, z.1 * part, z.2 * part)).or(self.zone_was).or(Some((GRID as f32 * part / 2.0, GRID as f32 * part / 2.0, GRID as f32 * part / 4.0)));
+            self.zone_was = self.far_zone;
             return Err(wheel(1));
         };
         let Some(zone) = self.far_zone else { return Err(wheel(-1)) };
@@ -259,8 +261,10 @@ impl Survivor {
             }
         }
         self.chart.read(frame);
-        let place = read_place(frame, heading).ok_or_else(|| wheel(-1))?;
-        Ok(Whole { place: (place.0 + origin.0, place.1 + origin.1), next_zone: zone })
+        // Where it cannot see its own mark it goes by the last place it knew.
+        let place = read_place(frame, heading).map(|p| (p.0 + origin.0, p.1 + origin.1)).or(self.place_was).ok_or_else(|| wheel(-1))?;
+        self.place_was = Some(place);
+        Ok(Whole { place, next_zone: zone })
     }
 
     /// Out of the plane over houses of the next zone, and down beside one. The map says where that is; it stays open on the way.
@@ -941,7 +945,7 @@ impl Survivor {
                 said.push((a, b) == game.tile() && read_place(frame, signs.heading.unwrap_or(0.0)).is_some_and(|p| (p.0 * cell + a as f32 * half - me.x).hypot(p.1 * cell + b as f32 * half - me.z) < 1.5 * cell));
             } else {
                 let part = game.config.size_m / GRID as f32;
-                said.push(read_map(frame, signs.heading.unwrap_or(0.0)).is_some_and(|m| (m.next_zone.0 * part - game.next_zone.x).hypot(m.next_zone.1 * part - game.next_zone.z) < 1.5 * part));
+                said.push(read_zone(frame).is_some_and(|z| (z.0 * part - game.next_zone.x).hypot(z.1 * part - game.next_zone.z) < 1.5 * part));
             }
         } else if signs.map_open {
             let scale = game.config.size_m / GRID as f32;

@@ -792,6 +792,14 @@ impl Battle {
         }
     }
 
+    /// Tests only: the next zone is reached at once.
+    #[cfg(test)]
+    pub(super) fn next_phase(&mut self) {
+        self.zone = self.next_zone;
+        self.phase += 1;
+        self.next_zone = self.smaller_zone();
+    }
+
     pub(super) fn shrink_steps(&self) -> u32 {
         if self.config.like {
             return real::ZONES[(self.phase as usize).min(8)].1 * STEPS_PER_S;

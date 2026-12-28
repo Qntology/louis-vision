@@ -183,6 +183,28 @@ mod tests {
     }
 
     #[test]
+    fn through_a_stream_it_reads_every_zone_and_does_not_stand_turning_the_map() {
+        let (mut right, mut asked) = (0, 0);
+        for seed in 0..3 {
+            let mut game = Battle::new(970_100 + seed, BattleConfig { streamed: true, bots: 1, ..BattleConfig::official_like() });
+            (game.map_open, game.air) = (true, None);
+            for _ in 0..6 {
+                let zone = super::super::player::read_zone(&game.frame());
+                let part = game.config.size_m / super::super::player::GRID as f32;
+                asked += 1;
+                right += u32::from(zone.is_some_and(|z| (z.0 * part - game.next_zone.x).hypot(z.1 * part - game.next_zone.z) < 40.0));
+                game.next_phase();
+            }
+        }
+        assert!(right * 10 >= asked * 9, "{right} of {asked} zones");
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        let mut game = Battle::new(991_004, BattleConfig { streamed: true, ..BattleConfig::official_like() });
+        let mut player = Survivor::of(&game.config);
+        let acts = play_on(&mut game, &mut player, &mut Numb, 30 * 240, all, false).unwrap();
+        assert!(acts < 700, "{acts} decisions in four minutes");
+    }
+
+    #[test]
     fn healing_wants_the_wheel_held_and_the_old_key_does_nothing() {
         let heals = |act: &[StepInput]| {
             let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_like() });

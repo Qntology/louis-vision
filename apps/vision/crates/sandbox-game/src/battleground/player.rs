@@ -111,6 +111,14 @@ pub fn read_place(frame: &GameFrame, heading: f32) -> Option<(f32, f32)> {
     (!end.is_empty()).then(|| (end.iter().map(|p| p.0).sum::<f32>() / end.len() as f32, end.iter().map(|p| p.1).sum::<f32>() / end.len() as f32))
 }
 
+/// The next zone on the open map, also where the player's own mark is washed out: a stream leaves little of its two points.
+pub fn read_zone(frame: &GameFrame) -> Option<(f32, f32, f32)> {
+    let clean = is_clean(frame);
+    let inner = 4..BIG_PX - 4;
+    let ring: Vec<(f32, f32)> = inner.clone().flat_map(|y| inner.clone().map(move |x| (x, y))).filter(|(x, y)| is_ring(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
+    if ring.is_empty() { None } else if clean { Some(span(&ring)) } else { circle(&ring) }
+}
+
 /// Reads the open map. `heading` tells the thick end of the player's mark from the thin one.
 pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     let clean = is_clean(frame);
