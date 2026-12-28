@@ -7,6 +7,7 @@
 
 The old ears name one direction for every kind of sound: of two who shoot at once they found 46 %, of four 23 %. A rule that takes the lag of
 every beginning finds 78 to 99 % and invents one or two in every second. The net chooses among those beginnings.
+Directions are those the sound seems to come from: out of a house it is the door. Since houses have two storeys it also says below, level or above.
 """
 import json,sys,time,numpy as np,torch,torch.nn as nn,torch.nn.functional as F
 from safetensors.torch import save_file
@@ -20,7 +21,7 @@ def sources(row,kind,reach,merge=np.radians(12),least=.012):
     g={}
     for h in row['heard']:
         if not h['own'] and KIND.get(h['kind'])==kind and h['far']<reach and h['level']>least and 0<=h['at']<SR-1600: g.setdefault(h['by'],[]).append(h)
-    s=sorted([(fold(hs[0]['bearing']),np.median([h['far'] for h in hs]),len(hs),max(h['level'] for h in hs)) for hs in g.values()]); out=[]
+    s=sorted([(fold(hs[0]['seems']),np.median([h['far'] for h in hs]),len(hs),max(h['level'] for h in hs)) for hs in g.values()]); out=[]
     for a in s:
         if out and a[0]-out[-1][0]<merge: out[-1]=max(out[-1],a,key=lambda v:v[3])
         else: out.append(a)
@@ -69,19 +70,19 @@ def label(row,i,tol=(-3,9)):
     for h in row['heard']:
         d=h['at']/SR*1000-t
         if tol[0]-5<d<tol[1] and h['level']>.004 and (best is None or h['level']>best['level']): best=h
-    if best is None: return 0,0.,1.
-    if best['own'] or best['kind'] not in KIND: return 5,0.,max(best['far'],1.)
-    return KIND[best['kind']]+1,best['bearing'],max(best['far'],1.)
+    if best is None: return 0,0.,1.,1
+    if best['own'] or best['kind'] not in KIND: return 5,0.,max(best['far'],1.),1
+    return KIND[best['kind']]+1,best['seems'],max(best['far'],1.),(0 if best['rises']<-.2 else 2 if best['rises']>.2 else 1)
 def table(n):
     import os
-    if os.path.exists(n+'.npz'): z=np.load(n+'.npz'); return z['f'],z['p'],z['h'],z['k'],z['b'],z['d']
-    x,rows=load(n); F,P,H,K_,Bb,D=[],[],[],[],[],[]
+    if os.path.exists(n+'.npz'): z=np.load(n+'.npz'); return z['f'],z['p'],z['h'],z['k'],z['b'],z['d'],z['u']
+    x,rows=load(n); F,P,H,K_,Bb,D,U=[],[],[],[],[],[],[]
     for j,(s,r) in enumerate(zip(x,rows)):
-        for i in onsets(s): k,b,d=label(r,i); F.append(feature(s,i)); P.append(j); H.append(i); K_.append(k); Bb.append(b); D.append(d)
-    out=[np.array(v) for v in (F,P,H,K_,Bb,D)]; np.savez(n+'.npz',**dict(zip('fphkbd',out))); return out
+        for i in onsets(s): k,b,d,u=label(r,i); F.append(feature(s,i)); P.append(j); H.append(i); K_.append(k); Bb.append(b); D.append(d); U.append(u)
+    out=[np.array(v) for v in (F,P,H,K_,Bb,D,U)]; np.savez(n+'.npz',**dict(zip('fphkbdu',out))); return out
 torch.manual_seed(0); torch.set_num_threads(5); mid=(np.arange(36)+.5)*2*np.pi/36-np.pi; mt=torch.tensor(mid,dtype=torch.float32); W=5*NB+2*(2*LAG+1)
 class Net(nn.Module):
-    def __init__(s,h=128): super().__init__(); s.a=nn.Linear(W,h); s.b=nn.Linear(h,h); s.c=nn.Linear(h,6+1+36)
+    def __init__(s,h=128): super().__init__(); s.a=nn.Linear(W,h); s.b=nn.Linear(h,h); s.c=nn.Linear(h,6+1+36+3)
     def forward(s,x): h=F.relu(s.a(x)); h=h+F.relu(s.b(h)); return s.c(h)
 def mirror(x,b): y=x.clone(); y[:,3*NB:5*NB]*=-1; y[:,5*NB:5*NB+2*LAG+1]=x[:,5*NB:5*NB+2*LAG+1].flip(1); y[:,5*NB+2*LAG+1:]=x[:,5*NB+2*LAG+1:].flip(1); return y,-b
 def soft(b): d=(mt[None]-b[:,None]+np.pi)%(2*np.pi)-np.pi; w=torch.exp(-(d/.13)**2/2); return w/w.sum(1,keepdim=True)
@@ -95,19 +96,19 @@ def group(items,merge=np.radians(14)):
     return out
 def pieces(p,r,n,limit,few=0.):
     P=torch.softmax(torch.tensor(r[:,:6]),1).numpy(); out=[{0:[],1:[],2:[],3:[]} for _ in range(n)]
-    c=np.exp(r[:,7:]-r[:,7:].max(1,keepdims=True)); side=np.sin(mid); ang=np.zeros(len(r)); m=np.abs(np.sin(mid)[None]-np.sin(mid)[c.argmax(1)][:,None])<.3; ang=np.arcsin(np.clip((c*m*side).sum(1)/(c*m).sum(1),-1,1))
+    c=np.exp(r[:,7:43]-r[:,7:43].max(1,keepdims=True)); side=np.sin(mid); ang=np.zeros(len(r)); m=np.abs(np.sin(mid)[None]-np.sin(mid)[c.argmax(1)][:,None])<.3; ang=np.arcsin(np.clip((c*m*side).sum(1)/(c*m).sum(1),-1,1))
     for j,q,a,d in zip(p,P,ang,np.exp(r[:,6]*3)):
         for k in range(4):
             if q[k+1]>limit[k]: out[j][k].append((a,float(d),float(q[k+1])))
     return [{k:[(g[0],g[1]) for g in group(v)] for k,v in o.items()} for o in out]
 def teach(out,names):
-    t0=time.time(); T=[table(n) for n in names]; x,k,b,d=[torch.tensor(np.concatenate([t[i] for t in T])) for i in (0,3,4,5)]; b,d=b.float(),d.float(); mu,sd=x.mean(0),x.std(0)+1e-3
+    t0=time.time(); T=[table(n) for n in names]; x,k,b,d,u=[torch.tensor(np.concatenate([t[i] for t in T])) for i in (0,3,4,5,6)]; b,d=b.float(),d.float(); mu,sd=x.mean(0),x.std(0)+1e-3
     mu[3*NB:]=0; net=Net(); E_,B_=14,128; opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.02); sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,total_steps=E_*(len(x)//B_+1)); cw=torch.tensor([1.,1.5,1.5,1.5,1.5,1.])
     for e in range(E_):
         o=torch.randperm(len(x)); net.train()
         for i in range(0,len(x),B_):
             j=o[i:i+B_]; xx,bb=x[j],b[j]; xf,bf=mirror(xx,bb); f=(torch.rand(len(j))<.5); xx=torch.where(f[:,None],xf,xx); bb=torch.where(f,bf,bb); xx=(xx-mu)/sd; xx[:,:3*NB]+=torch.randn(len(j),1)*.08; r=net(F.dropout(xx,.05)); kk=k[j]; y=((kk>0)&(kk<5)).float()
-            l=F.cross_entropy(r[:,:6],kk,weight=cw)-((soft(bb)*r[:,7:].log_softmax(1)).sum(1)*y).mean()+(F.smooth_l1_loss(r[:,6],torch.log(d[j])/3,reduction='none')*y).mean()*2
+            l=F.cross_entropy(r[:,:6],kk,weight=cw)-((soft(bb)*r[:,7:43].log_softmax(1)).sum(1)*y).mean()+(F.smooth_l1_loss(r[:,6],torch.log(d[j])/3,reduction='none')*y).mean()*2+(F.cross_entropy(r[:,43:],u[j].long(),weight=torch.tensor([1.5,1.,4.]),reduction='none')*y).mean()*.5
             opt.zero_grad(); l.backward(); opt.step(); sch.step()
     net.eval(); say=lambda f:np.concatenate([net((torch.tensor(f[i:i+4096])-mu)/sd).detach().numpy() for i in range(0,len(f),4096)])
     z=table('dev'); r=say(z[0]); _,rows=load('dev'); lim=[]; import io,contextlib
@@ -116,7 +117,7 @@ def teach(out,names):
         lim.append(float(max(s)[1]))
     save_file({**{k:v.contiguous() for k,v in net.state_dict().items()},'mu':mu.float(),'sd':sd.float(),'limits':torch.tensor(lim,dtype=torch.float32)},out); print(len(x),'beginnings, limits',np.round(lim,2),'kinds right on dev',round(float((r[:,:6].argmax(1)==z[3]).mean()),3),round(time.time()-t0),'s')
     for n in ('test','other'):
-        z=table(n); r=say(z[0]); _,rows=load(n); s=pieces(z[1],r,len(rows),lim)
+        z=table(n); r=say(z[0]); _,rows=load(n); m=(z[3]>0)&(z[3]<3); a=r[:,43:].argmax(1); print(n,'below, level, above: found',[round(float((a[m&(z[6]==c)]==c).mean()),2) for c in range(3)],'said rightly',[round(float((z[6][m&(a==c)]==c).mean()),2) for c in range(3)],[int((m&(z[6]==c)).sum()) for c in range(3)]); s=pieces(z[1],r,len(rows),lim)
         for kk,kn,reach in ((0,'shots',150),(1,'steps',40),(2,'loading',40),(3,'pins',40)): print('both',round(score(rows,[q[kk] for q in s],kk,reach,name=f'{n} {kn} each beginning'),3))
 if __name__=='__main__':
     what,a=sys.argv[1],sys.argv[2:]

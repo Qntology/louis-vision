@@ -24,10 +24,12 @@ pub enum SoundKind {
     /// The pin of a grenade.
     Pin,
     Blast,
+    /// A pane that breaks.
+    Glass,
 }
 
 impl SoundKind {
-    pub const ALL: [SoundKind; 6] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast];
+    pub const ALL: [SoundKind; 7] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass];
 
     /// Loudness at the source, the distance at which half is left, and the distance beyond which it is dropped.
     fn carries(self) -> (f32, f32, f32) {
@@ -38,6 +40,7 @@ impl SoundKind {
             SoundKind::Reload => (0.16, 4.0, 25.0),
             SoundKind::Pin => (0.15, 4.0, 22.0),
             SoundKind::Blast => (1.4, 40.0, 450.0),
+            SoundKind::Glass => (0.4, 8.0, 90.0),
         }
     }
 }
@@ -291,6 +294,7 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
         SoundKind::Reload => 0.7,
         SoundKind::Pin => 0.3,
         SoundKind::Blast => 1.6,
+        SoundKind::Glass => 0.6,
     } * long;
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
@@ -328,6 +332,17 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
                     let ring = ((std::f32::consts::TAU * hz * t).sin() + 0.5 * (std::f32::consts::TAU * hz * 1.51 * t).sin()) * (-t / 0.05).exp();
                     let click = if t < lever { 0.0 } else { noise[i] * (-(t - lever) / 0.006).exp() };
                     0.5 * ring + 0.8 * click
+                })
+                .collect()
+        }
+        SoundKind::Glass => {
+            // A crack, and shards that ring as they fall.
+            let shards: Vec<(f32, f32, f32)> = (0..14).map(|_| (rng.range_f32(0.0, 0.32) * long, rng.range_f32(3200.0, 8800.0) * deep, rng.range_f32(0.1, 0.4))).collect();
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let ring: f32 = shards.iter().filter(|s| t >= s.0).map(|&(at, hz, much)| much * (std::f32::consts::TAU * hz * (t - at)).sin() * (-(t - at) / 0.03).exp()).sum();
+                    0.9 * noise[i] * (-t / 0.012).exp() + ring
                 })
                 .collect()
         }

@@ -119,6 +119,7 @@ impl Battle {
         let long = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         let d = to.map(|v| v / long);
         let wall = self.first_block(b.at, d, long);
+        self.breaks_panes(b.at, d, long.min(wall), b.by);
         let struck = (0..self.fighters.len()).filter(|&j| j != b.by && self.fighters[j].alive).filter_map(|j| hits(b.at, d, &self.fighters[j]).filter(|(t, _)| *t < long && *t < wall).map(|(t, head)| (t, j, head)));
         if let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) {
             let high = b.at[1] + d[1] * t - self.fighters[j].y;

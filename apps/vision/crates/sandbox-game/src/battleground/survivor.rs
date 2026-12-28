@@ -780,7 +780,7 @@ impl Survivor {
                     }
                 }
             }
-            if let Some(noise) = loads.or(shot.filter(|s| signs.hurt || s.metres < 90.0)).or(steps).filter(|b| heeds(b, 45.0)) {
+            if let Some(noise) = loads.or(shot.filter(|s| signs.hurt || s.metres < 90.0)).or(steps).filter(|b| heeds(b, 45.0)).filter(|b| !tries('u') || b.up.abs() < 0.5 || b.metres > 15.0) {
                 let off = turn_between(yaw, noise.at);
                 self.minds = Some((noise.at, self.now));
                 if noise.sure < 0.72 && self.listens < 3 {

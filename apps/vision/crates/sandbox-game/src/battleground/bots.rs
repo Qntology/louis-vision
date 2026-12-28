@@ -498,6 +498,11 @@ impl Battle {
         mind.known = Some(Known { who: by, at, step, seen: false });
     }
 
+    /// Who knows how goes through a window rather than round the house.
+    pub(super) fn over_it(&mut self, i: usize, way: f32) -> bool {
+        matches!(self.fighters[i].mind.level, Level::Middle | Level::High) && turn_between(self.fighters[i].yaw, way).abs() < 0.3 && self.vault(i)
+    }
+
     /// Whether it is above the ground floor, and of which house.
     pub(super) fn upstairs(&self, i: usize) -> Option<usize> {
         let f = &self.fighters[i];
@@ -561,9 +566,15 @@ impl Battle {
         } else {
             way
         };
+        if self.vaults_on(i) {
+            return;
+        }
         let side = self.fighters[i].turn_side;
         self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.2, 0.2);
         if !self.walk(i, way, speed) {
+            if self.over_it(i, way) {
+                return;
+            }
             self.walk(i, way + side * 1.5, speed);
             if self.rng.below(60) == 0 {
                 self.fighters[i].turn_side = -side;

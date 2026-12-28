@@ -18,10 +18,19 @@ pub struct House {
     pub hi: [f32; 2],
     pub floor: f32,
     pub storeys: u32,
-    /// The middle of every door and window, and the storey it belongs to.
-    pub openings: Vec<(u32, [f32; 3])>,
+    pub openings: Vec<Opening>,
     /// The foot and the head of the stairs, a step before and a step after them.
     pub stairs: Option<([f32; 3], [f32; 3])>,
+}
+
+/// A door or a window: its middle, the storey it belongs to, the way out through it, and the number of the pane in it, if there was one.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    pub storey: u32,
+    pub at: [f32; 3],
+    pub out: f32,
+    pub window: bool,
+    pub pane: Option<u32>,
 }
 
 /// A house and one of its storeys.
@@ -49,6 +58,7 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
     let mut dice = sandbox_world::rng::Rng::new(((x * 64.0) as u64) << 32 ^ (z * 64.0) as u64 ^ 0x7374_6f72_6579);
     let storeys = if floors && dice.next_f32() < 0.4 { 2 } else { 1 };
     let mut home = House { lo: [x - w / 2.0, z - d / 2.0], hi: [x + w / 2.0, z + d / 2.0], floor, storeys, openings: Vec::new(), stairs: None };
+    let mut panes: Vec<(usize, Block)> = Vec::new();
     for storey in 0..storeys {
         let base = floor + storey as f32 * STOREY;
         let mut wall = |lo: [f32; 2], hi: [f32; 2], y: [f32; 2]| blocks.push(Block { lo, hi, y: [base + y[0], base + y[1]], solid: Solid::Wall });
@@ -73,7 +83,14 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
             }
             let middle = at + gap / 2.0;
             let (ox, oz) = if alongx { (x + middle, z + off) } else { (x + off, z + middle) };
-            home.openings.push((storey, [ox, base + if door { 1.2 } else { 1.6 }, oz]));
+            let out = if alongx { if off > 0.0 { 0.0 } else { std::f32::consts::PI } } else if off > 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 };
+            // Every other window of a house with two storeys has glass, and few of the others.
+            let glass = floors && !door && dice.next_f32() < if storeys > 1 { 0.5 } else { 0.2 };
+            home.openings.push(Opening { storey, at: [ox, base + if door { 1.2 } else { 1.6 }, oz], out, window: !door, pane: None });
+            if glass {
+                let (lo, hi) = if alongx { ([x + at, z + off - 0.02], [x + at + gap, z + off + 0.02]) } else { ([x + off - 0.02, z + at], [x + off + 0.02, z + at + gap]) };
+                panes.push((home.openings.len() - 1, Block { lo, hi, y: [base + 1.0, base + 2.2], solid: Solid::Glass }));
+            }
         }
     }
     if storeys == 2 {
@@ -105,6 +122,10 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
         let (foot, head) = if up { (begin - 0.6, begin + run + 0.6) } else { (begin + run + 0.6, begin - 0.6) };
         home.stairs = Some((place(foot, 0.0), place(head, STOREY)));
     }
+    for (opening, pane) in panes {
+        home.openings[opening].pane = Some(blocks.len() as u32);
+        blocks.push(pane);
+    }
     let top = floor + storeys as f32 * STOREY - SLAB;
     blocks.push(Block { lo: [x - w / 2.0 - 0.3, z - d / 2.0 - 0.3], hi: [x + w / 2.0 + 0.3, z + d / 2.0 + 0.3], y: [top, top + SLAB], solid: Solid::Roof });
     home
@@ -131,20 +152,21 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-/// The ways out of a room: the last opening, and how far it is to there and through how many.
-fn exits(home: &House, storey: u32, at: [f32; 3]) -> Vec<([f32; 3], f32, u32)> {
-    let mut out: Vec<_> = home.openings.iter().filter(|o| o.0 == storey).map(|o| (o.1, apart(at, o.1), 1)).collect();
+/// The ways out of a room: the last opening, and how far it is to there and through how many. Whole panes keep their openings shut.
+fn exits(home: &House, storey: u32, at: [f32; 3], whole: &dyn Fn(u32) -> bool) -> Vec<([f32; 3], f32, u32)> {
+    let open = |o: &&Opening| !o.pane.is_some_and(whole);
+    let mut out: Vec<_> = home.openings.iter().filter(open).filter(|o| o.storey == storey).map(|o| (o.at, apart(at, o.at), 1)).collect();
     if let Some((foot, head)) = home.stairs {
         let (here, there) = if storey == 0 { (foot, head) } else { (head, foot) };
         let far = apart(at, here) + apart(here, there);
-        out.extend(home.openings.iter().filter(|o| o.0 != storey).map(|o| (o.1, far + apart(there, o.1), 2)));
+        out.extend(home.openings.iter().filter(open).filter(|o| o.storey != storey).map(|o| (o.at, far + apart(there, o.at), 2)));
     }
     out
 }
 
 /// The way a sound takes. `free`: nothing solid between two places. Straight if it can; else round through doors, windows and stairs or
 /// through the wall, whichever is louder at the ear.
-pub fn way(houses: &[House], source: Option<Room>, ear_room: Option<Room>, at: [f32; 3], ear: [f32; 3], half: f32, free: &dyn Fn([f32; 3], [f32; 3]) -> bool) -> Way {
+pub fn way(houses: &[House], source: Option<Room>, ear_room: Option<Room>, at: [f32; 3], ear: [f32; 3], half: f32, free: &dyn Fn([f32; 3], [f32; 3]) -> bool, whole: &dyn Fn(u32) -> bool) -> Way {
     let straight = apart(at, ear);
     let room = match (source, ear_room) {
         (Some(a), Some(b)) if a == b => 1.0,
@@ -165,7 +187,7 @@ pub fn way(houses: &[House], source: Option<Room>, ear_room: Option<Room>, at: [
             best = Some((from, metres, turns));
         }
     };
-    let out = |r: Room, p: [f32; 3]| exits(&houses[r.0], r.1, p);
+    let out = |r: Room, p: [f32; 3]| exits(&houses[r.0], r.1, p, whole);
     // An opening lies in the wall: a hand before it, towards the other side, it is open.
     let clear = |a: [f32; 3], b: [f32; 3]| { let far = apart(a, b).max(0.1); let t = (0.35 / far).min(0.5); free(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t), std::array::from_fn(|k| b[k] + (a[k] - b[k]) * t)) };
     match (source, ear_room) {
@@ -277,11 +299,11 @@ mod tests {
                     continue;
                 }
                 let free = |a: [f32; 3], c: [f32; 3]| !b.blocked(a, c);
-                let w = way(&b.houses, source, b.room_of(ear), at, ear, 22.0, &free);
+                let w = way(&b.houses, source, b.room_of(ear), at, ear, 22.0, &free, &|_| false);
                 assert!(w.room > 0.2 && w.metres >= apart(at, ear) - 0.01);
                 if w.from != at {
                     around += 1;
-                    assert!(home.openings.iter().any(|o| o.1 == w.from), "{w:?}");
+                    assert!(home.openings.iter().any(|o| o.at == w.from), "{w:?}");
                     assert!(w.left > 0.5);
                 }
             }
@@ -302,6 +324,59 @@ mod tests {
         let heard = b.mixer.heard.iter().find(|h| h.by == 77).expect("heard");
         assert!(heard.up > 1.0 && heard.distance_m < 16.0, "{heard:?}");
         assert!(turn_between(heard.bearing, (at[0] - foot[0]).atan2(at[2] - foot[2]) - b.fighters[0].yaw).abs() < 0.05);
+    }
+
+    /// A window with a sill of a storey, somebody a step before it, and where he looks.
+    fn before_a_window(b: &mut Battle, storey: u32, glass: bool) -> Option<(Opening, f32)> {
+        let found = b.houses.iter().flat_map(|h| h.openings.iter().map(move |o| (o, h.floor))).filter(|(o, _)| o.window && o.storey == storey && o.pane.is_some() == glass).map(|(o, f)| (*o, f)).collect::<Vec<_>>();
+        found.into_iter().find(|(o, floor)| {
+            let stand = |far: f32| (o.at[0] + o.out.sin() * far, o.at[2] + o.out.cos() * far);
+            let (x, z) = stand(-0.7);
+            let feet = floor + storey as f32 * STOREY;
+            put(b, 0, [x, feet, z]);
+            (b.fighters[0].yaw, b.fighters[0].pitch) = (o.out, 0.0);
+            let (a, c) = stand(1.5);
+            b.is_free_at(a, c, b.support(a, c, feet)) && b.support(x, z, feet) > feet - 0.1
+        })
+    }
+
+    #[test]
+    fn one_vaults_through_a_window_and_the_glass_breaks_and_is_heard() {
+        for (storey, glass) in [(0, false), (0, true), (1, false), (1, true)] {
+            let mut b = island(3);
+            let (o, floor) = before_a_window(&mut b, storey, glass).expect("a window");
+            b.act(&[StepInput::hold(&["Space"], 1), StepInput { repeat: Repeat(75), ..Default::default() }]).unwrap();
+            let me = b.player();
+            let out = (me.x - o.at[0]) * o.out.sin() + (me.z - o.at[2]) * o.out.cos();
+            assert!(out > 0.3 && (me.y - floor).abs() < 1.6, "storey {storey}, glass {glass}: {out} m out, {} m up", me.y - floor);
+            assert_eq!(b.broken.len(), usize::from(glass));
+            assert_eq!(b.mixer.heard.iter().any(|h| h.kind == SoundKind::Glass), glass);
+        }
+    }
+
+    #[test]
+    fn a_round_breaks_a_pane_and_flies_on_and_nobody_walks_through_a_window() {
+        let mut b = island(3);
+        let (o, _) = before_a_window(&mut b, 0, true).expect("a window");
+        b.act(&[StepInput::hold(&["w"], 40)]).unwrap();
+        let me = b.player();
+        assert!((me.x - o.at[0]) * o.out.sin() + (me.z - o.at[2]) * o.out.cos() < 0.0);
+        (b.fighters[0].armed, b.fighters[0].mag) = (true, 5);
+        b.act(&[StepInput { buttons: vec!["0".into()], ..Default::default() }]).unwrap();
+        assert!(o.pane.is_some_and(|p| b.broken.contains(&p)));
+    }
+
+    #[test]
+    fn a_deep_fall_hurts_and_one_from_the_upper_floor_does_not() {
+        for (high, hurts) in [(STOREY, false), (7.0, true), (30.0, true)] {
+            let mut b = island(0);
+            b.clear_field();
+            let ground = b.land.height(100.0, 100.0);
+            put(&mut b, 0, [100.0, ground + high, 100.0]);
+            b.act(&[StepInput { repeat: Repeat(120), ..Default::default() }]).unwrap();
+            assert_eq!(b.player().health < 100.0, hurts, "{high} m: {}", b.player().health);
+            assert_eq!(b.player().alive, high < 20.0);
+        }
     }
 
     #[test]

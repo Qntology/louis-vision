@@ -3,7 +3,7 @@
 //! same place mirrored front to back, or nobody; and of all who were there, how many does it know of?
 
 use sandbox_game::battleground::ears::Ears;
-use sandbox_game::battleground::hearing::{held, Noise, NoiseKind, SoundMap};
+use sandbox_game::battleground::hearing::{held, Noise, NoiseKind, SoundMap, TONES};
 use sandbox_game::battleground::onsets::Onsets;
 use sandbox_game::battleground::senses::{kind_of, Numb, SHOTS_M};
 use sandbox_game::battleground::survivor::{Survivor, Told};
@@ -17,7 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let level = Level::from_id(&args[3]).expect("a level");
     let (ears, onsets) = (Ears::own()?, Onsets::own()?);
-    let ways: [(&str, Box<dyn Fn(&[i16]) -> Vec<Noise>>); 2] = [("one of a kind", Box::new(|a| ears.hear_piece(a).unwrap())), ("each beginning", Box::new(|a| onsets.hear_piece(a).unwrap()))];
+    let ways: [(&str, Box<dyn Fn(&[i16]) -> Vec<Noise>>); 3] = [("one of a kind", Box::new(|a| ears.hear_piece(a).unwrap())), ("each beginning", Box::new(|a| onsets.hear_piece(a).unwrap().into_iter().map(|n| Noise { tone: [0.0; TONES], ..n }).collect())),
+        ("and its tone", Box::new(|a| onsets.hear_piece(a).unwrap()))];
     // there, right, mirrored, nobody, silent though somebody was there, known, known at all, sureness
     let mut found = vec![[[0.0f64; 8]; 2]; ways.len()];
     for seed in args[1].parse::<u64>()?..args[1].parse::<u64>()? + args[2].parse::<u64>()? {

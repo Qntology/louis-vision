@@ -32,7 +32,13 @@ pub struct Noise {
     /// Logarithms of the chance of every direction, seen from the head.
     pub chances: [f32; WAYS_ROUND],
     pub metres: f32,
+    /// Above (towards 1) or below (towards -1) the ear; 0 when it is level or not known.
+    pub up: f32,
+    /// What it sounds like, apart from how loud: the loudness of the bands beside each other. Of nobody known when all are 0.
+    pub tone: [f32; TONES],
 }
+
+pub const TONES: usize = 24;
 
 pub fn middle_of(i: usize) -> f32 {
     (i as f32 + 0.5) * TAU / WAYS_ROUND as f32 - PI
@@ -42,7 +48,7 @@ impl Noise {
     /// Somebody who knows says where it was.
     pub fn known(kind: NoiseKind, right: f32, metres: f32) -> Self {
         let chances = std::array::from_fn(|i| -(turn_between(right, middle_of(i)) / 0.1).powi(2) / 2.0);
-        Noise { kind, sure: 1.0, chances, metres }
+        Noise { kind, sure: 1.0, chances, metres, up: 0.0, tone: [0.0; TONES] }
     }
 }
 
@@ -56,6 +62,8 @@ pub struct Belief {
     pub metres: f32,
     /// Seconds since the last such sound.
     pub age: f32,
+    /// Above or below, as in [`Noise`].
+    pub up: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,10 +71,14 @@ struct Trace {
     chances: [f32; WAYS_ROUND],
     metres: f32,
     step: u64,
+    up: f32,
+    tone: [f32; TONES],
 }
 
 /// Of each kind so many at once are kept apart.
 const MOST: usize = 5;
+/// What the tone weighs beside the direction when it is asked whose a sound is.
+const TONE_COUNTS: f32 = 2.0;
 /// After so many steps nobody is taken to be where he was heard.
 const FORGOTTEN: u64 = 240;
 
@@ -78,6 +90,15 @@ pub struct SoundMap {
 
 fn place_of(kind: NoiseKind) -> usize {
     NoiseKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)
+}
+
+/// How much two sound like the same rifle or the same feet: above 0 when more than any two do.
+fn alike(a: &[f32; TONES], b: &[f32; TONES]) -> f32 {
+    let (x, y) = (a.iter().map(|v| v * v).sum::<f32>().sqrt(), b.iter().map(|v| v * v).sum::<f32>().sqrt());
+    if x < 1e-3 || y < 1e-3 {
+        return 0.0;
+    }
+    a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() / (x * y) - 0.8
 }
 
 /// How well two pictures of the directions go together: 0 when one says nothing, more when they mean the same side.
@@ -107,13 +128,16 @@ impl SoundMap {
         };
         let heard: [f32; WAYS_ROUND] = std::array::from_fn(turned);
         // Whose it is: his whose side it fits best. Somebody much nearer or farther is somebody else, and so is somebody on another side.
-        let fits = |t: &Trace| if (t.metres.max(1.0) / noise.metres.max(1.0)).ln().abs() < 1.1 { agree(&t.chances, &heard) } else { f32::NEG_INFINITY };
+        let fits = |t: &Trace| if (t.metres.max(1.0) / noise.metres.max(1.0)).ln().abs() < 1.1 { agree(&t.chances, &heard) + TONE_COUNTS * alike(&t.tone, &noise.tone) } else { f32::NEG_INFINITY };
         let whose = (0..slot.len()).max_by(|a, b| fits(&slot[*a]).total_cmp(&fits(&slot[*b]))).filter(|i| fits(&slot[*i]) > 0.0);
         let old = whose.map(|i| slot[i]);
         let fades = old.map_or(0.0, |t| (-((step - t.step) as f32) / STEPS_PER_S / 2.5).exp());
         let chances = std::array::from_fn(|i| old.map_or(0.0, |t| t.chances[i]) * fades + heard[i] * noise.sure);
         let metres = old.map_or(noise.metres, |t| (t.metres * noise.metres).sqrt());
-        let new = Trace { chances, metres, step };
+        let part = if old.is_some() { 0.5 } else { 1.0 };
+        let up = old.map_or(0.0, |t| t.up) * (1.0 - part) + noise.up * part;
+        let tone = std::array::from_fn(|i| old.map_or(0.0, |t| t.tone[i]) * (1.0 - part) + noise.tone[i] * part);
+        let new = Trace { chances, metres, step, up, tone };
         match whose {
             Some(i) => slot[i] = new,
             None => {
@@ -168,7 +192,7 @@ fn believed(trace: &Trace, now: u64) -> Option<Belief> {
             x += chances[i] * middle_of(i).sin();
             y += chances[i] * middle_of(i).cos();
         }
-        Some(Belief { at: x.atan2(y), sure, metres: trace.metres, age: now.saturating_sub(trace.step) as f32 / STEPS_PER_S })
+        Some(Belief { at: x.atan2(y), sure, metres: trace.metres, age: now.saturating_sub(trace.step) as f32 / STEPS_PER_S, up: trace.up })
 }
 
 /// Stretches of an act in which the head was still, as `(first step, steps, turn still to come)`; at most a second each.

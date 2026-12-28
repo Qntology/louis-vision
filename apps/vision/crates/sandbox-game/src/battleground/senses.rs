@@ -140,7 +140,7 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
         SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
         SoundKind::Reload => Some(NoiseKind::Reload),
         SoundKind::Pin => Some(NoiseKind::Pin),
-        SoundKind::Blast => None,
+        SoundKind::Blast | SoundKind::Glass => None,
     }
 }
 
@@ -154,7 +154,7 @@ pub fn told_noises(heard: &[Heard], samples: std::ops::Range<u64>, yaw: f32) -> 
         let Some(kind) = kind_of(h.kind) else { continue };
         if !said.contains(&(kind, h.by)) && said.iter().filter(|s| s.0 == kind).count() < 4 {
             said.push((kind, h.by));
-            noises.push(Noise::known(kind, turn_between(yaw, h.world), h.distance_m));
+            noises.push(Noise { up: if h.up.abs() < 1.8 { 0.0 } else { h.up.signum() }, ..Noise::known(kind, turn_between(yaw, h.world), h.distance_m) });
         }
     }
     noises

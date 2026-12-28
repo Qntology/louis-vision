@@ -317,7 +317,7 @@ impl<'a> View<'a> {
                     near = near.max(p.min(q));
                     far = far.min(p.max(q));
                 }
-                if near <= far {
+                if near <= far && !(b.solid == Solid::Glass && game.broken.contains(&i)) {
                     hits.push((near.max(0.02), far, i));
                 }
             }
@@ -333,10 +333,11 @@ impl<'a> View<'a> {
             Solid::Floor => mix([134.0, 104.0, 72.0], [112.0, 84.0, 58.0], grain(5, b.lo[0], b.lo[1])),
             Solid::Rock => [128.0, 128.0, 132.0],
             Solid::Trunk => [92.0, 68.0, 44.0],
+            Solid::Glass => [190.0, 214.0, 224.0],
         };
         for &(near, far, i) in hits.iter() {
             let b = &game.blocks[i as usize];
-            let flat = if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
+            let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
             if let Some((a, z, high, light)) = flat {
                 for y in rows(a, z) {
                     let at = (focal * (ey - high) / ((y as f32 + 0.5 - horizon) * square)).clamp(near, far);
@@ -361,6 +362,15 @@ impl<'a> View<'a> {
             let along = if facing_x { hz } else { hx };
             let base = base(b);
             let (top, bottom) = (row_of(b.y[1], near), row_of(b.y[0], near));
+            if b.solid == Solid::Glass {
+                // What is behind it is seen through it, paler, with a streak of light.
+                for y in rows(top, bottom).filter(|y| depth[*y] >= near) {
+                    let streak = ((along * 2.0 + y as f32 * 0.01).fract() < 0.12) as u32 as f32;
+                    let c = self.lit(base, near, curtain);
+                    out[y] = std::array::from_fn(|k| (f32::from(out[y][k]) * (0.78 - 0.2 * streak) + c[k] * (0.22 + 0.2 * streak)).clamp(0.0, 255.0) as u8);
+                }
+                continue;
+            }
             for y in rows(top, bottom).filter(|y| depth[*y] >= near) {
                 let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
                 let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);

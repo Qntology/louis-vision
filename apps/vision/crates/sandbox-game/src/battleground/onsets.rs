@@ -8,7 +8,7 @@ use candle_core::{DType, Device, Tensor};
 use rayon::prelude::*;
 
 use super::ears::fft;
-use super::hearing::{middle_of, Noise, NoiseKind, WAYS_ROUND};
+use super::hearing::{middle_of, Noise, NoiseKind, TONES, WAYS_ROUND};
 use super::sound::AUDIO_RATE;
 
 /// Five milliseconds.
@@ -21,9 +21,10 @@ const BANDS: usize = 24;
 const LAG: usize = 24;
 const LAGS: usize = 2 * LAG + 1;
 const WIDE: usize = 5 * BANDS + 2 * LAGS;
-/// Nothing, shot, steps, loading, pin, its own or a blast; then the distance and every direction.
+/// Nothing, shot, steps, loading, pin, its own or a blast; then the distance, every direction, and below, level or above.
 const KINDS: usize = 6;
-const SAID: usize = KINDS + 1 + WAYS_ROUND;
+const HEIGHTS: usize = KINDS + 1 + WAYS_ROUND;
+const SAID: usize = HEIGHTS + 3;
 /// Beginnings from sides nearer than this are of one person.
 const ONE_PERSON: f32 = 0.244;
 const OWN: &[u8] = include_bytes!("../../assets/battle_onsets.safetensors");
@@ -153,13 +154,15 @@ impl Onsets {
             return Ok(Vec::new());
         }
         let mut x: Vec<f32> = at.par_iter().flat_map_iter(|hop| self.describe(&ears, *hop)).collect();
+        // The first bands describe the loudness of the first moment: beside their middle they are the tone.
+        let tones: Vec<[f32; TONES]> = x.chunks_exact(WIDE).map(|d| { let middle = d[..TONES].iter().sum::<f32>() / TONES as f32; std::array::from_fn(|i| d[i] - middle) }).collect();
         x.iter_mut().enumerate().for_each(|(i, v)| *v = (*v - self.mean[i % WIDE]) / self.spread[i % WIDE]);
         let x = Tensor::from_vec(x, (at.len(), WIDE), &Device::Cpu)?;
         let through = |x: &Tensor, i: usize| x.matmul(&self.layers[i].0)?.broadcast_add(&self.layers[i].1);
         let h = through(&x, 0)?.relu()?;
         let h = (&h + through(&h, 1)?.relu()?)?;
         let said = through(&h, 2)?.to_vec2::<f32>()?;
-        Ok([(NoiseKind::Shot, 1), (NoiseKind::Steps, 2)].into_iter().flat_map(|(kind, k)| people(kind, said.iter().filter_map(|s| one(s, k, self.limits[k - 1])).collect())).collect())
+        Ok([(NoiseKind::Shot, 1), (NoiseKind::Steps, 2)].into_iter().flat_map(|(kind, k)| people(kind, said.iter().zip(&tones).filter_map(|(s, t)| one(s, t, k, self.limits[k - 1])).collect())).collect())
     }
 }
 
@@ -168,31 +171,37 @@ struct One<'a> {
     side: f32,
     sure: f32,
     said: &'a [f32],
+    tone: &'a [f32; TONES],
+    up: f32,
 }
 
-fn one(said: &[f32], kind: usize, limit: f32) -> Option<One<'_>> {
+fn one<'a>(said: &'a [f32], tone: &'a [f32; TONES], kind: usize, limit: f32) -> Option<One<'a>> {
     debug_assert_eq!(said.len(), SAID);
     let top = said[..KINDS].iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let sure = (said[kind] - top).exp() / said[..KINDS].iter().map(|v| (v - top).exp()).sum::<f32>();
     if sure <= limit {
         return None;
     }
-    let ways = &said[KINDS + 1..];
+    let ways = &said[KINDS + 1..HEIGHTS];
     let best = (0..WAYS_ROUND).max_by(|a, b| ways[*a].total_cmp(&ways[*b]))?;
     let (mut all, mut sum) = (0.0f32, 0.0f32);
     for i in (0..WAYS_ROUND).filter(|i| (middle_of(*i).sin() - middle_of(best).sin()).abs() < 0.3) {
         let c = (ways[i] - ways[best]).exp();
         (all, sum) = (all + c, sum + c * middle_of(i).sin());
     }
-    Some(One { side: (sum / all).clamp(-1.0, 1.0).asin(), sure, said })
+    let heights = &said[HEIGHTS..];
+    let most = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let share = heights.iter().map(|h| (h - most).exp()).sum::<f32>();
+    let up = ((heights[2] - most).exp() - (heights[0] - most).exp()) / share;
+    Some(One { side: (sum / all).clamp(-1.0, 1.0).asin(), sure, said, tone, up })
 }
 
 fn people(kind: NoiseKind, mut ones: Vec<One>) -> Vec<Noise> {
     ones.sort_by(|a, b| b.sure.total_cmp(&a.sure));
-    // Side, weight, logarithm of the distance, chances of the directions, the surest.
-    let mut found: Vec<(f32, f32, f32, [f32; WAYS_ROUND], f32)> = Vec::new();
+    // Side, weight, logarithm of the distance, chances of the directions, the surest, the height, the tone.
+    let mut found: Vec<(f32, f32, f32, [f32; WAYS_ROUND], f32, f32, [f32; TONES])> = Vec::new();
     for o in &ones {
-        let ways = &o.said[KINDS + 1..];
+        let ways = &o.said[KINDS + 1..HEIGHTS];
         let top = ways.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let all = ways.iter().map(|w| (w - top).exp()).sum::<f32>().ln() + top;
         let far = o.said[KINDS] * 3.0;
@@ -201,12 +210,14 @@ fn people(kind: NoiseKind, mut ones: Vec<One>) -> Vec<Noise> {
             let part = o.sure / p.1;
             p.0 += (o.side - p.0) * part;
             p.2 += (far - p.2) * part;
+            p.5 += (o.up - p.5) * part;
+            p.6.iter_mut().zip(o.tone).for_each(|(a, b)| *a += (b - *a) * part);
             p.3.iter_mut().zip(ways).for_each(|(c, w)| *c += (w - all - *c) * part);
         } else {
-            found.push((o.side, o.sure, far, std::array::from_fn(|i| ways[i] - all), o.sure));
+            found.push((o.side, o.sure, far, std::array::from_fn(|i| ways[i] - all), o.sure, o.up, *o.tone));
         }
     }
-    found.into_iter().map(|p| Noise { kind, sure: p.4, chances: p.3, metres: p.2.exp().clamp(1.0, 600.0) }).collect()
+    found.into_iter().map(|p| Noise { kind, sure: p.4, chances: p.3, metres: p.2.exp().clamp(1.0, 600.0), up: p.5, tone: p.6 }).collect()
 }
 
 #[cfg(test)]

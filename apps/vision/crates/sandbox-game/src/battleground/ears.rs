@@ -174,7 +174,7 @@ impl Ears {
             .map(|((kind, said), _)| {
                 let top = said[2..].iter().copied().fold(f32::NEG_INFINITY, f32::max);
                 let all = said[2..].iter().map(|c| (c - top).exp()).sum::<f32>().ln() + top;
-                Noise { kind, sure: 1.0 / (1.0 + (-said[0]).exp()), chances: std::array::from_fn(|i| said[2 + i] - all), metres: (said[1] * 3.0).exp().clamp(1.0, 600.0) }
+                Noise { kind, sure: 1.0 / (1.0 + (-said[0]).exp()), chances: std::array::from_fn(|i| said[2 + i] - all), metres: (said[1] * 3.0).exp().clamp(1.0, 600.0), up: 0.0, tone: [0.0; super::hearing::TONES] }
             })
             .collect())
     }
