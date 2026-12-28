@@ -253,8 +253,31 @@ impl Chart {
         }
     }
 
-    /// The cheapest way round houses and bumps: the place on it a few cells ahead.
+    /// Whether one can go straight there, with a little room to both sides.
+    fn clear(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+        let far = (to.0 - from.0).hypot(to.1 - from.1);
+        let (dx, dy) = ((to.0 - from.0) / far.max(1e-3), (to.1 - from.1) / far.max(1e-3));
+        (0..=(far * 3.0) as usize).all(|k| {
+            let at = (from.0 + dx * k as f32 / 3.0, from.1 + dy * k as f32 / 3.0);
+            [-0.45, 0.0, 0.45].iter().all(|side| {
+                let (x, y) = (at.0 - dy * side - self.origin.0, at.1 + dx * side - self.origin.1);
+                let own = (x - from.0 + self.origin.0).abs() < 1.0 && (y - from.1 + self.origin.1).abs() < 1.0;
+                own || x >= 0.0 && y >= 0.0 && (x as usize) < GRID && (y as usize) < GRID && { let i = y as usize * GRID + x as usize; !self.walls[i] && self.bumps[i] == 0 }
+            })
+        })
+    }
+
+    /// The place on the straight line to ``to`` where the chart ends. It knows one tile of a big island only.
+    fn on_chart(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        let part = |a: f32, b: f32, low: f32| if b < low + 0.5 { (low + 0.5 - a) / (b - a) } else if b > low + GRID as f32 - 0.5 { (low + GRID as f32 - 0.5 - a) / (b - a) } else { 1.0 };
+        let k = part(from.0, to.0, self.origin.0).min(part(from.1, to.1, self.origin.1));
+        if (0.0..1.0).contains(&k) { (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k) } else { to }
+    }
+
+    /// The cheapest way round houses and bumps: a place a few cells ahead, straight towards the farthest cell of the way that can be reached in a line.
+    /// Cell by cell it went slantwise first and straight afterwards, and held each for fifty metres: 8 to 23 % longer than need be (2026-12-28).
     pub fn ahead(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        let to = if self.known() { self.on_chart(from, to) } else { to };
         let cell = |p: (f32, f32)| (((p.0 - self.origin.0).max(0.0) as usize).min(GRID - 1), ((p.1 - self.origin.1).max(0.0) as usize).min(GRID - 1));
         let ((x0, y0), goal) = (cell(from), cell(to));
         if !self.known() || (x0, y0) == goal {
@@ -288,6 +311,23 @@ impl Chart {
                     open.push(std::cmp::Reverse((c, j)));
                 }
             }
+        }
+        let middle = |i: usize| ((i % GRID) as f32 + 0.5 + self.origin.0, (i / GRID) as f32 + 0.5 + self.origin.1);
+        let (mut at, mut seen, mut steps) = (id(x0, y0), None, 0);
+        while at != id(goal.0, goal.1) {
+            at = next[at];
+            steps += 1;
+            let there = if at == id(goal.0, goal.1) { to } else { middle(at) };
+            if self.clear(from, there) {
+                seen = Some((there, steps));
+            } else if steps > 8 && seen.is_none() {
+                break;
+            }
+        }
+        if let Some((there, _)) = seen.filter(|(_, steps)| *steps >= 4) {
+            let far = (there.0 - from.0).hypot(there.1 - from.1);
+            let k = (4.0 / far.max(1e-3)).min(1.0);
+            return (from.0 + (there.0 - from.0) * k, from.1 + (there.1 - from.1) * k);
         }
         let mut at = id(x0, y0);
         for _ in 0..4 {
@@ -396,6 +436,26 @@ mod tests {
             through |= chart.in_house(at);
         }
         assert_eq!((at, through), ((60.5, 50.5), false));
+    }
+
+    #[test]
+    fn over_open_ground_it_goes_straight() {
+        let open = |origin: (f32, f32)| Chart { walls: vec![false; GRID * GRID], bumps: vec![0; GRID * GRID], origin, ..Chart::default() };
+        let way = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).atan2(b.1 - a.1);
+        // To the middle of a house, as every goal of the player is.
+        for degrees in [5.0f32, 20.0, 33.0, 50.0, 71.0] {
+            let mut chart = open((0.0, 0.0));
+            let (from, turned) = ((20.5, 20.5), degrees.to_radians());
+            let goal = (from.0 + 60.0 * turned.sin(), from.1 + 60.0 * turned.cos());
+            for (dx, dy) in (0..9).map(|k| (k % 3, k / 3)) {
+                chart.walls[(goal.1 as usize - 1 + dy) * GRID + goal.0 as usize - 1 + dx] = true;
+            }
+            assert!((way(from, chart.ahead(from, goal)) - turned).abs() < 0.05, "{degrees}: {:?}", chart.ahead(from, goal));
+        }
+        // Beyond the tile that the chart knows.
+        let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
+        let chart = open((240.0, 240.0));
+        assert!((way(from, chart.ahead(from, goal)) - way(from, goal)).abs() < 0.05, "{:?}", chart.ahead(from, goal));
     }
 
     #[test]

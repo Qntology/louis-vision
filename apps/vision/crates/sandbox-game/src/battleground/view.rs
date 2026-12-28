@@ -27,6 +27,12 @@ pub fn under_map(x: f32, y: f32) -> bool {
     inside(x, MAP_AT.0) && inside(y, MAP_AT.1)
 }
 
+/// Whether the plate with the firing mode and the rounds lies over this place. The three white marks of the mode look like something to pick up.
+pub fn under_signs(x: f32, y: f32) -> bool {
+    let (from, to) = (MODE_AT.0 as f32 - 8.0, (MAG_AT.0 + 76) as f32);
+    x >= from && x < to && y >= MODE_AT.1 as f32 - 8.0 && y < HEALTH_BAR.1 as f32
+}
+
 /// How many metres of the ground around the player the small map shows from side to side.
 pub const MAP_SHOWS_M: f32 = 300.0;
 /// The whole island, when the player opens it.

@@ -12,7 +12,7 @@ use super::ears::Ears;
 use super::hearing::{Noise, NoiseKind};
 use super::onsets::Onsets;
 use super::quick_eye::QuickEye;
-use super::view::under_map;
+use super::view::{under_map, under_signs};
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
@@ -150,7 +150,7 @@ impl Learned {
                 let (row, col) = (i / COLS, i % COLS);
                 let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
                 let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
-                if under_map(x, y) {
+                if under_map(x, y) || under_signs(x, y) {
                     continue;
                 }
                 let (right, up) = turn_to_pixel(x, y, 0.0);
@@ -211,6 +211,26 @@ mod tests {
             let there = look.sights.iter().filter(|s| s.kind == SightKind::Person && s.right > 0.4 && s.up < -0.2).count();
             assert_eq!(there, 0, "seed {seed}: {look:?}");
         }
+    }
+
+    #[test]
+    fn the_signs_of_its_own_screen_are_nothing_to_pick_up() {
+        // The three white marks of the firing mode were a thing 3.7 m away in 84 of 480 pictures, and a thing comes before healing and the zone.
+        let mut eyes = Learned::own(&Device::Cpu).unwrap();
+        let mut found = Vec::new();
+        for seed in 0..24 {
+            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, streamed: true, ..super::super::BattleConfig::official_like() });
+            // Where a bot begins one can stand.
+            let (x, y, z) = (game.fighters[1].x, game.fighters[1].y, game.fighters[1].z);
+            (game.fighters[1].alive, game.air) = (false, None);
+            game.loot.clear();
+            let me = &mut game.fighters[0];
+            (me.x, me.y, me.z, me.pitch) = (x, y, z, 0.0);
+            (me.armed, me.mag, me.spare, me.yaw, me.gun) = (true, 30, 60, seed as f32 * 0.7, 0);
+            let look = eyes.look_at_picture(&game.frame());
+            found.extend(look.sights.iter().filter(|s| s.kind == SightKind::Thing && s.right.abs() < 0.15 && s.up < -0.35).map(|s| (seed, s.right, s.up)));
+        }
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
