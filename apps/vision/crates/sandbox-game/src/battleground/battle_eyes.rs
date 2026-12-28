@@ -183,7 +183,6 @@ impl Senses for Learned {
     }
 
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
-        if super::hearing::tries('o') { return self.ears.hear_piece(audio).unwrap(); }
         let both = || -> Result<Vec<Noise>> {
             let mut noises = self.onsets.hear_piece(audio)?;
             noises.extend(self.ears.hear_piece(audio)?.into_iter().filter(|n| matches!(n.kind, NoiseKind::Reload | NoiseKind::Pin)));

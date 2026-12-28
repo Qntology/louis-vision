@@ -161,7 +161,6 @@ impl SoundMap {
     pub fn belief(&self, kind: NoiseKind, now: u64) -> Option<Belief> {
         let all = self.beliefs(kind, now);
         let last = all.first()?.age;
-        if tries('r') { return all.into_iter().filter(|b| b.age < last + 0.05).min_by(|a, b| a.metres.total_cmp(&b.metres)); }
         all.into_iter().filter(|b| b.age < last + 1.0).min_by(|a, b| a.metres.total_cmp(&b.metres))
     }
 
@@ -173,11 +172,6 @@ impl SoundMap {
     pub fn forget(&mut self, kind: NoiseKind) {
         self.traces[place_of(kind)].clear();
     }
-}
-
-pub fn tries(what: char) -> bool {
-    static T: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    T.get_or_init(|| std::env::var("BATTLE_TRY").unwrap_or_default()).contains(what)
 }
 
 fn believed(trace: &Trace, now: u64) -> Option<Belief> {

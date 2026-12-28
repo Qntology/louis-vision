@@ -1212,31 +1212,52 @@ impl Battle {
         self.flying.push(Flying { kind: f.in_hand, at: f.eye(), speed: d.map(|v| v * force), left, by: i });
     }
 
+    /// One step of what was thrown.
+    fn flight(&self, g: &mut Flying) {
+        g.speed[1] -= 9.8 * STEP_S;
+        let speed = (g.speed[0] * g.speed[0] + g.speed[1] * g.speed[1] + g.speed[2] * g.speed[2]).sqrt();
+        let way = speed * STEP_S;
+        if speed > 0.5 {
+            let d = g.speed.map(|v| v / speed);
+            if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
+                // Off a wall it drops and rolls out.
+                g.speed = [-g.speed[0] * 0.25, g.speed[1].min(0.0) * 0.3, -g.speed[2] * 0.25];
+            } else {
+                g.at = [g.at[0] + g.speed[0] * STEP_S, g.at[1] + g.speed[1] * STEP_S, g.at[2] + g.speed[2] * STEP_S];
+            }
+        }
+        let ground = self.lies_at(g.at[0], g.at[2], g.at[1]) + 0.05;
+        if g.at[1] < ground {
+            g.at[1] = ground;
+            g.speed = [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55];
+        }
+    }
+
+    /// Where something bursts that is thrown so.
+    pub(super) fn flies_to(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32) -> [f32; 3] {
+        let d = heading(yaw, (pitch + 0.35).min(1.2));
+        let left = match kind { LootKind::Smoke => 36, LootKind::Stun => 75, _ => FUSE - THROW_AFTER };
+        let mut g = Flying { kind, at: self.fighters[i].eye(), speed: d.map(|v| v * 17.0), left, by: i };
+        for _ in 0..left {
+            self.flight(&mut g);
+        }
+        g.at
+    }
+
     fn fly(&mut self) {
         self.fly_bullets();
         let mut flying = std::mem::take(&mut self.flying);
         flying.retain_mut(|g| {
-            g.speed[1] -= 9.8 * STEP_S;
-            let speed = (g.speed[0] * g.speed[0] + g.speed[1] * g.speed[1] + g.speed[2] * g.speed[2]).sqrt();
-            let way = speed * STEP_S;
-            if speed > 0.5 {
-                let d = g.speed.map(|v| v / speed);
-                if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
-                    // Off a wall it drops and rolls out.
-                    g.speed = [-g.speed[0] * 0.25, g.speed[1].min(0.0) * 0.3, -g.speed[2] * 0.25];
-                } else {
-                    let panes = self.broken.len();
-                    self.breaks_panes(g.at, d, way, g.by);
-                    if self.broken.len() > panes {
-                        g.speed = g.speed.map(|v| v * 0.6);
-                    }
-                    g.at = [g.at[0] + g.speed[0] * STEP_S, g.at[1] + g.speed[1] * STEP_S, g.at[2] + g.speed[2] * STEP_S];
+            let from = g.at;
+            self.flight(g);
+            let way = [g.at[0] - from[0], g.at[1] - from[1], g.at[2] - from[2]];
+            let long = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
+            if long > 1e-3 {
+                let whole = self.broken.len();
+                self.breaks_panes(from, way.map(|v| v / long), long, g.by);
+                if self.broken.len() > whole {
+                    g.speed = g.speed.map(|v| v * 0.6);
                 }
-            }
-            let ground = self.lies_at(g.at[0], g.at[2], g.at[1]) + 0.05;
-            if g.at[1] < ground {
-                g.at[1] = ground;
-                g.speed = [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55];
             }
             g.left -= 1;
             if g.left == 0 {

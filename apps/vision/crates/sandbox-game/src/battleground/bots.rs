@@ -144,12 +144,12 @@ impl Level {
 
 /// Somebody a bot knows of.
 #[derive(Clone, Copy, Debug)]
-struct Known {
-    who: usize,
+pub(super) struct Known {
+    pub(super) who: usize,
     /// Where it saw or believes him.
-    at: (f32, f32),
-    step: u64,
-    seen: bool,
+    pub(super) at: (f32, f32),
+    pub(super) step: u64,
+    pub(super) seen: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -159,7 +159,7 @@ pub(super) struct Mind {
     pub peaceful: bool,
     /// When it was last hit.
     pub hit_at: Option<u64>,
-    known: Option<Known>,
+    pub(super) known: Option<Known>,
     react_left: u32,
     aim_size: f32,
     aim_off: (f32, f32),

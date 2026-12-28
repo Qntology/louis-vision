@@ -25,6 +25,7 @@ pub mod real;
 pub mod senses;
 pub mod sound;
 pub mod survivor;
+pub mod tactics;
 pub mod video;
 pub mod view;
 pub mod world;
