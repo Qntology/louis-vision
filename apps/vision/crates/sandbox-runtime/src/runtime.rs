@@ -299,6 +299,7 @@ pub struct Runtime {
     /// The match of the `battleground` profile and its player.
     pub(crate) battle: Option<crate::battle::Match>,
     pub(crate) battle_senses: crate::battle::BattleSenses,
+    pub(crate) battle_guest: Option<crate::battle::Guest>,
     /// 스스로 놀 때 그림을 읽는 눈 (`play.rs`)
     pub(crate) game_eyes: crate::play::GameEyes,
     pub(crate) cam: Camera,
@@ -390,6 +391,7 @@ impl Runtime {
             game: None,
             battle: None,
             battle_senses: Default::default(),
+            battle_guest: None,
             game_eyes: Default::default(),
             cam,
             parser,

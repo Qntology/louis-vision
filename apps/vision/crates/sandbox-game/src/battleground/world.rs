@@ -501,6 +501,12 @@ impl Battle {
 
     /// Plays one act and shows what the player sees at its end and heard meanwhile.
     pub fn act(&mut self, chunk: &[StepInput]) -> Result<Shown, String> {
+        let (step, audio, over) = self.act_unseen(chunk)?;
+        Ok(Shown { step, frame: self.frame(), audio, over })
+    }
+
+    /// The same without drawing: the step it ends on, the sound, and whether the match is over.
+    pub fn act_unseen(&mut self, chunk: &[StepInput]) -> Result<(u64, Vec<i16>, bool), String> {
         check_act(chunk)?;
         let mut audio = Vec::new();
         'act: for entry in chunk {
@@ -512,7 +518,7 @@ impl Battle {
                 self.mix(&mut audio);
             }
         }
-        Ok(Shown { step: self.step, frame: self.frame(), audio, over: self.over })
+        Ok((self.step, audio, self.over))
     }
 
     pub fn frame(&self) -> crate::render::GameFrame {

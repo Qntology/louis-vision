@@ -834,6 +834,30 @@ impl Survivor {
         press("m", 1)
     }
 
+    /// One look, one answer, of a player that is not on our island: a picture, the sound since the last picture it answered (left and right in
+    /// turn) and how many steps have gone by since then. `step` counts from the beginning of the match. Nothing else reaches it.
+    /// Steps that went by before its last act began to play were steps without a key, and it held its head still.
+    pub fn answer(&mut self, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], step: u64, gone: usize) -> Vec<StepInput> {
+        let begun = Instant::now();
+        let signs = read_signs(frame);
+        let read = begun.elapsed().as_secs_f32() * 1000.0;
+        let looks = Instant::now();
+        let look = if signs.map_open { Look::default() } else { senses.look_at_picture(frame) };
+        let eyes = looks.elapsed().as_secs_f32() * 1000.0;
+        let idle = gone.saturating_sub(self.went.len());
+        self.went.splice(0..0, std::iter::repeat_n(0.0, idle));
+        self.went.truncate(gone);
+        let listens = Instant::now();
+        self.listen(None, senses, audio, step, 0, signs.heading);
+        let ears = listens.elapsed().as_secs_f32() * 1000.0;
+        let chooses = Instant::now();
+        let act = self.decide(frame, &signs, &look);
+        self.spent.push([eyes, ears, read + chooses.elapsed().as_secs_f32() * 1000.0]);
+        self.went = heads(&act);
+        self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
+        act
+    }
+
     /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
     pub fn turn_of(&mut self, game: &mut Battle, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], known: usize, told: Told, trace: bool) -> Result<super::Shown, String> {
         let begun = Instant::now();
@@ -905,9 +929,14 @@ impl Survivor {
     /// Every stretch of the last act with a still head is heard by itself and goes into the memory with the direction it looked to.
     /// Says how many there were.
     fn hear(&mut self, game: &Battle, senses: &mut dyn Senses, audio: &[i16], known: usize, told: bool, heading: Option<f32>) -> usize {
+        self.listen(told.then_some(game), senses, audio, game.step, known, heading)
+    }
+
+    /// `told`: the island that says what sounded, for a diagnosis; else its own ears.
+    fn listen(&mut self, told: Option<&Battle>, senses: &mut dyn Senses, audio: &[i16], step: u64, known: usize, heading: Option<f32>) -> usize {
         let steps = self.went.len();
-        let begun = game.step - steps.min(game.step as usize) as u64;
-        self.now = game.step;
+        let begun = step - steps.min(step as usize) as u64;
+        self.now = step;
         let Some(heading) = heading.filter(|_| steps > 0) else { return 0 };
         let sample = |step: usize| (begun + step as u64) * u64::from(AUDIO_RATE) / 30;
         let pieces = held(&self.went);
@@ -915,7 +944,7 @@ impl Survivor {
             let yaw = heading - still_to_turn;
             let range = sample(from)..sample(from + n);
             let cut = |s: u64| ((s - sample(0)) as usize * 2).min(audio.len());
-            let noises = if told { told_noises(&game.mixer.heard[known..], range.clone(), yaw) } else { senses.listen_to_piece(&audio[cut(range.start)..cut(range.end)]) };
+            let noises = if let Some(game) = told { told_noises(&game.mixer.heard[known..], range.clone(), yaw) } else { senses.listen_to_piece(&audio[cut(range.start)..cut(range.end)]) };
             for noise in noises {
                 if noise.kind == NoiseKind::Reload {
                     self.rounds.loaded();

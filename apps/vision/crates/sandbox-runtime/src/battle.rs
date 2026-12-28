@@ -9,6 +9,8 @@ use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{play_on, Pace, Spent, Survivor, Told};
 use sandbox_game::battleground::drills::{self, Drill};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, Shown, StepInput, AUDIO_RATE};
+use sandbox_game::battleground::{FRAME_H, FRAME_W};
+use sandbox_game::render::GameFrame;
 use sandbox_game::GameProfile;
 use serde_json::{json, Value};
 
@@ -72,6 +74,12 @@ pub(crate) struct Match {
     player: Survivor,
 }
 
+/// 다른 곳(공식 서버의 규칙을 따르는 판)에서 오는 그림과 소리에 답하는 놀이꾼. 이 프로그램의 섬은 모릅니다
+pub(crate) struct Guest {
+    player: Survivor,
+    step: u64,
+}
+
 /// 놀이꾼의 눈과 귀. 판이 바뀌어도 그대로 씁니다
 #[derive(Default)]
 pub(crate) enum BattleSenses {
@@ -98,7 +106,7 @@ impl Runtime {
     }
 
     /// `battle_act { chunk: [{keys, buttons, dx, dy, scroll, repeat}] }`: 한 번에 1~300걸음(한 걸음 1/30초). 끝난 뒤의 화면과 그동안의 소리를 돌려줍니다.
-    /// 빈 `chunk` 는 걸음 없이 지금 화면만 보여 줍니다.
+    /// 빈 `chunk` 는 걸음 없이 지금 화면만 보여 줍니다. `frame: false` 면 그림을 그리지 않고 소리만 돌려줍니다.
     pub fn api_battle_act(&mut self, args: &Value) -> Result<Value, String> {
         let battle = self.battle.as_mut().ok_or(NOT_HERE)?;
         let chunk: Vec<StepInput> = match args.get("chunk") {
@@ -109,7 +117,51 @@ impl Runtime {
             let game = &battle.game;
             return Ok(shown_json(&Shown { step: game.step, frame: game.frame(), audio: Vec::new(), over: game.over() }));
         }
+        if args.get("frame").and_then(Value::as_bool) == Some(false) {
+            let (step, audio, over) = battle.game.act_unseen(&chunk)?;
+            let audio: Vec<u8> = audio.iter().flat_map(|v| v.to_le_bytes()).collect();
+            return Ok(json!({"ok": true, "step": step, "over": over, "audio_base64": STANDARD.encode(&audio)}));
+        }
         battle.game.act(&chunk).map(|shown| shown_json(&shown))
+    }
+
+    /// `battle_begin { rules, bots }`: 규칙과 봇을 골라 새 판을 엽니다. 놀이꾼은 `battle_act` 로 밖에서 들어옵니다.
+    pub fn api_battle_begin(&mut self, args: &Value) -> Result<Value, String> {
+        self.refuse_during_test()?;
+        let config = config_of(args)?;
+        let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(self.cfg.seed);
+        self.battle.as_ref().ok_or(NOT_HERE)?;
+        self.battle = Some(Match { game: Battle::new(seed, config), player: Survivor::of(&config) });
+        Ok(json!({"ok": true, "seed": seed, "bots": config.bots}))
+    }
+
+    /// `battle_guest { rules }`: 밖에서 오는 그림과 소리에 답할 놀이꾼을 새로 앉힙니다. 세계는 필요 없습니다.
+    pub fn api_battle_guest(&mut self, args: &Value) -> Result<Value, String> {
+        self.open_battle_senses();
+        self.battle_guest = Some(Guest { player: Survivor::of(&config_of(args)?), step: 0 });
+        let senses = if matches!(self.battle_senses, BattleSenses::Learned(_)) { "learned" } else { "none" };
+        Ok(json!({"ok": true, "senses": senses}))
+    }
+
+    /// `battle_answer { rgb_base64, audio_base64, gone }`: 1024x576 그림 한 장, 지난번 답한 그림 뒤의 소리(32kHz 스테레오 s16le), 그 사이에 흐른 걸음 수.
+    /// 답은 `chunk` 와 걸린 시간(ms: 눈, 귀, 나머지)입니다.
+    pub fn api_battle_answer(&mut self, args: &Value) -> Result<Value, String> {
+        let bytes = |name: &str| args.get(name).and_then(Value::as_str).map(|s| STANDARD.decode(s).map_err(|e| format!("{name}: {e}"))).transpose();
+        let rgb = bytes("rgb_base64")?.ok_or("rgb_base64 가 필요합니다")?;
+        if rgb.len() != (FRAME_W * FRAME_H * 3) as usize {
+            return Err(format!("그림은 {FRAME_W}x{FRAME_H} rgb8 이어야 합니다 ({} 바이트)", rgb.len()));
+        }
+        let audio: Vec<i16> = bytes("audio_base64")?.unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let gone = args.get("gone").and_then(Value::as_u64).unwrap_or(0);
+        let mut numb = Numb;
+        let senses: &mut dyn Senses = match &mut self.battle_senses {
+            BattleSenses::Learned(learned) => learned.as_mut(),
+            _ => &mut numb,
+        };
+        let guest = self.battle_guest.as_mut().ok_or("battle_guest 를 먼저 부릅니다")?;
+        guest.step += gone;
+        let chunk = guest.player.answer(senses, &GameFrame { width: FRAME_W, height: FRAME_H, rgb }, &audio, guest.step, gone as usize);
+        Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last()}))
     }
 
     /// 놀이꾼의 눈과 귀. 첫 판 때 열어 둡니다
@@ -249,6 +301,30 @@ mod tests {
         let curve = rt.api_call("battle_curve", &json!({"rules": "official_like", "seed": 5, "at": [30, 60]})).unwrap();
         assert!(curve["left"][0][1].as_u64() <= curve["left"][0][0].as_u64());
         assert!(rt.api_call("battle_play", &json!({"rules": "moon"})).is_err());
+    }
+
+    #[test]
+    fn a_guest_answers_pictures_and_sound_alone_as_it_does_on_the_island() {
+        // The same match twice: played here, and by a guest that gets nothing but what comes over the wire.
+        let mut here = runtime("battleground");
+        here.api_call("battle_play", &json!({"steps": 1500})).unwrap();
+        let there = here.api_call("battle_truth", &json!({})).unwrap();
+        let (mut world, mut guest) = (runtime("battleground"), runtime("battleground"));
+        guest.api_call("battle_guest", &json!({})).unwrap();
+        let mut shown = world.api_call("battle_act", &json!({})).unwrap();
+        let mut before = 0;
+        while shown["step"].as_u64() < Some(1500) && shown["over"] == false {
+            let step = shown["step"].as_u64().unwrap();
+            let said = guest.api_call("battle_answer", &json!({"rgb_base64": shown["rgb_base64"], "audio_base64": shown["audio_base64"], "gone": step - before})).unwrap();
+            before = step;
+            shown = world.api_call("battle_act", &json!({"chunk": said["chunk"]})).unwrap();
+        }
+        let truth = world.api_call("battle_truth", &json!({})).unwrap();
+        assert_eq!((&truth["walked_m"], &truth["step"], &truth["shots"]), (&there["walked_m"], &there["step"], &there["shots"]));
+        let quiet = world.api_call("battle_act", &json!({"chunk": [{"repeat": 1}], "frame": false})).unwrap();
+        assert!(quiet.get("rgb_base64").is_none() && quiet["audio_base64"].is_string());
+        assert!(guest.api_call("battle_answer", &json!({"rgb_base64": "AAAA"})).is_err());
+        assert!(world.api_call("battle_begin", &json!({"rules": "official_like", "seed": 9})).is_ok());
     }
 
     #[test]
