@@ -1,5 +1,6 @@
 //! Who is seen from how far, standing, crouched and prone: by a bot, in the picture, and by the player's own eyes.
-//! `battle_hidden FIRST PLACES [MODEL_FOLDER]`, with the folder by the eyes a match is played with, on the graphics card: the same places and the same people on the bare island and where grass and bushes grow.
+//! `battle_hidden FIRST PLACES [MODEL_FOLDER]`, with the folder by the eyes a match is played with, on the graphics card; `blind` asks
+//! no eyes and is quick; a fourth word, as `Field`, takes only people on such ground: the same places and the same people on the bare island and where grass and bushes grow.
 //! A person counts as found when the eyes name one within two and a half degrees of where he is.
 
 use rayon::prelude::*;
@@ -18,11 +19,11 @@ fn main() {
     for green in [false, true] {
         // Distance, stance -> looked at, seen by a bot, in the picture, found by the eyes, and seen by exactly one of bot and picture.
         let eyes_of = || match args.get(3) {
-            Some(folder) => Learned::patient(folder.as_ref(), &lv_core::device::select_device().unwrap()).unwrap(),
-            None => Learned::own(&candle_core::Device::Cpu).unwrap(),
+            Some(folder) if folder != "blind" => Learned::patient(folder.as_ref(), &lv_core::device::select_device().unwrap()).unwrap(),
+            _ => Learned::own(&candle_core::Device::Cpu).unwrap(),
         };
         // One after the other on the card.
-        let threads = if args.len() > 3 { 1 } else { 6 };
+        let threads = if args.get(3).is_some_and(|a| a != "blind") { 1 } else { 6 };
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
         let counts = pool.install(|| (first..first + 24)
             .into_par_iter()
@@ -49,6 +50,10 @@ fn main() {
                     if game.blocked(game.player().eye(), game.fighters[1].chest()) {
                         continue;
                     }
+                    let cover = game.land.cover(tx, tz);
+                    if args.get(4).is_some_and(|only| *only != format!("{cover:?}")) {
+                        continue;
+                    }
                     done += 1;
                     for stance in 0..3 {
                         game.fighters[1].stance = stance;
@@ -59,7 +64,7 @@ fn main() {
                         let points = View::of(&game).shown().iter().find(|s| s.0 == 1).map_or(0, |s| s.1);
                         // As much as a head and shoulders of him: a sixth of his standing size.
                         let shown = points as f32 > (focal() / FAR[k]).powi(2) * 0.75 / 6.0 && points >= 4;
-                        let look = eyes.look_at_picture(&game.frame());
+                        let look = if args.get(3).is_some_and(|a| a == "blind") { Default::default() } else { eyes.look_at_picture(&game.frame()) };
                         let me = game.player();
                         let at = sandbox_game::battleground::world::turn_between(me.yaw, (tx - x).atan2(tz - z));
                         let found = look.sights.iter().any(|s| s.kind == SightKind::Person && (s.right - at).abs() < 0.044);

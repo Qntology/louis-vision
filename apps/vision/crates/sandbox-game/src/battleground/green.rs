@@ -116,11 +116,12 @@ impl Green {
         x < self.across && z < self.across && self.roofed[(z * self.across + x) / 64] >> ((z * self.across + x) % 64) & 1 == 1
     }
 
-    /// How high the grass stands about a place: in patches, from bare to half a metre.
+    /// How high the grass stands about a place, in patches. In public pictures from an eye near the ground the blades stand over it, and
+    /// elsewhere they reach the knee; nobody has published a height, so these are assumed.
     pub fn grass(&self, land: &Land, x: f32, z: f32) -> f32 {
         let (low, high) = match land.cover(x, z) {
-            Cover::Field => (0.08, 0.62),
-            Cover::Forest => (0.05, 0.4),
+            Cover::Field => (0.22, 0.85),
+            Cover::Forest => (0.2, 0.8),
             Cover::Village => (0.0, 0.12),
             Cover::Sand | Cover::Road => return 0.0,
         };
@@ -175,7 +176,7 @@ impl Green {
             }
             let t = k as f32 / steps.max(1) as f32;
             let (x, y, z) = (a[0] + dx * t, a[1] + (b[1] - a[1]) * t, a[2] + dz * t);
-            if y - land.height(x, z) < 0.65 && y < land.height(x, z) + 0.75 * self.grass(land, x, z) {
+            if y - land.height(x, z) < 0.85 && y < land.height(x, z) + 0.95 * self.grass(land, x, z) {
                 blades += 0.4;
             }
         }
@@ -234,7 +235,8 @@ mod tests {
         let y = land.height(x, z);
         assert!(g.grass(&land, x, z) > 0.35, "{}", g.grass(&land, x, z));
         assert!(g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 0.15, z]));
-        assert!(!g.hides(&land, [x, y + 1.62, z - 4.0], [x, y + 0.15, z]));
+        // Where it stands highest one finds him two steps away.
+        assert!(!g.hides(&land, [x, y + 1.62, z - 2.0], [x, y + 0.15, z]));
         assert!(!g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 1.3, z]), "who stands is seen");
     }
 
