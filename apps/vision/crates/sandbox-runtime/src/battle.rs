@@ -5,7 +5,9 @@ use candle_core::Device;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use sandbox_game::battleground::battle_eyes::Learned;
-use sandbox_game::battleground::senses::{Numb, Senses};
+use sandbox_game::battleground::hearing::{middle_of, WAYS_ROUND};
+use sandbox_game::battleground::player::read_signs;
+use sandbox_game::battleground::senses::{Numb, Senses, SightKind};
 use sandbox_game::battleground::survivor::{play_on, Pace, Spent, Survivor, Told};
 use sandbox_game::battleground::drills::{self, Drill};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, Shown, StepInput, AUDIO_RATE};
@@ -20,6 +22,17 @@ use crate::runtime::Runtime;
 const MOST_STEPS: u64 = 40 * 60 * 30;
 /// 이 PC(RX 6600)에서 혼자 돌려 잰 95% 값. `always` 의 33ms 는 서버를 오가는 시간으로 둔 가정입니다. 다른 PC라면 `[BATTLE TIME]` 을 보고 `pace` 로 줍니다
 const OWN_PACE: Pace = Pace { always: 33, eyes: 40, ear: 9 };
+/// 명령에 실려 온 1024x576 그림과 32kHz 스테레오 소리
+fn seen_and_heard(args: &Value) -> Result<(GameFrame, Vec<i16>), String> {
+    let bytes = |name: &str| args.get(name).and_then(Value::as_str).map(|s| STANDARD.decode(s).map_err(|e| format!("{name}: {e}"))).transpose();
+    let rgb = bytes("rgb_base64")?.ok_or("rgb_base64 가 필요합니다")?;
+    if rgb.len() != (FRAME_W * FRAME_H * 3) as usize {
+        return Err(format!("그림은 {FRAME_W}x{FRAME_H} rgb8 이어야 합니다 ({} 바이트)", rgb.len()));
+    }
+    let audio = bytes("audio_base64")?.unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    Ok((GameFrame { width: FRAME_W, height: FRAME_H, rgb }, audio))
+}
+
 /// 결정 하나를 이 안에 끝내야 제때입니다: 게임의 세 걸음
 const IN_TIME_MS: f32 = 100.0;
 
@@ -146,12 +159,7 @@ impl Runtime {
     /// `battle_answer { rgb_base64, audio_base64, gone, step }`: 1024x576 그림 한 장, 지난번 답한 그림 뒤의 소리(32kHz 스테레오 s16le), 그 사이에 흐른 걸음 수, 판의 걸음(없으면 더해 갑니다).
     /// 답은 `chunk` 와 걸린 시간(ms: 눈, 귀, 나머지)입니다.
     pub fn api_battle_answer(&mut self, args: &Value) -> Result<Value, String> {
-        let bytes = |name: &str| args.get(name).and_then(Value::as_str).map(|s| STANDARD.decode(s).map_err(|e| format!("{name}: {e}"))).transpose();
-        let rgb = bytes("rgb_base64")?.ok_or("rgb_base64 가 필요합니다")?;
-        if rgb.len() != (FRAME_W * FRAME_H * 3) as usize {
-            return Err(format!("그림은 {FRAME_W}x{FRAME_H} rgb8 이어야 합니다 ({} 바이트)", rgb.len()));
-        }
-        let audio: Vec<i16> = bytes("audio_base64")?.unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let (frame, audio) = seen_and_heard(args)?;
         let gone = args.get("gone").and_then(Value::as_u64).unwrap_or(0);
         let mut numb = Numb;
         let senses: &mut dyn Senses = match &mut self.battle_senses {
@@ -161,8 +169,32 @@ impl Runtime {
         let guest = self.battle_guest.as_mut().ok_or("battle_guest 를 먼저 부릅니다")?;
         // 앞이 끊겼다 이어진 판에서는 흐른 걸음보다 판의 걸음이 앞섭니다
         guest.step = args.get("step").and_then(Value::as_u64).unwrap_or(guest.step + gone);
-        let chunk = guest.player.answer(senses, &GameFrame { width: FRAME_W, height: FRAME_H, rgb }, &audio, guest.step, gone as usize);
+        let chunk = guest.player.answer(senses, &frame, &audio, guest.step, gone as usize);
         Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last()}))
+    }
+
+    /// `battle_sense { rgb_base64, audio_base64 }`: 그림 한 장과 1초까지의 소리에서 놀이꾼이 무엇을 읽고 보고 듣는지만 돌려줍니다. 행동은 없습니다.
+    /// 어디서 온 그림인지는 모릅니다. 녹화한 화면을 얼마나 읽는지 재는 데 씁니다.
+    pub fn api_battle_sense(&mut self, args: &Value) -> Result<Value, String> {
+        let (frame, audio) = seen_and_heard(args)?;
+        self.open_battle_senses();
+        let mut numb = Numb;
+        let senses: &mut dyn Senses = match &mut self.battle_senses {
+            BattleSenses::Learned(learned) => learned.as_mut(),
+            _ => &mut numb,
+        };
+        let look = senses.look_at_picture(&frame);
+        let sights: Vec<Value> = look.sights.iter().map(|s| json!({"kind": if s.kind == SightKind::Person { "person" } else { "thing" }, "right_deg": s.right.to_degrees(), "up_deg": s.up.to_degrees()})).collect();
+        // 앞뒤는 가만히 있는 머리로 알 수 없어, 가장 그럴듯한 방향 하나만 냅니다
+        let noises: Vec<Value> = senses
+            .listen_to_piece(&audio)
+            .iter()
+            .map(|n| {
+                let best = (0..WAYS_ROUND).max_by(|a, b| n.chances[*a].total_cmp(&n.chances[*b])).unwrap_or(0);
+                json!({"kind": format!("{:?}", n.kind).to_lowercase(), "sure": n.sure, "right_deg": middle_of(best).to_degrees(), "metres": n.metres, "up": n.up})
+            })
+            .collect();
+        Ok(json!({"ok": true, "senses": senses.name(), "signs": read_signs(&frame), "sights": sights, "ways_m": look.ways, "noises": noises}))
     }
 
     /// 놀이꾼의 눈과 귀. 첫 판 때 열어 둡니다
@@ -325,6 +357,11 @@ mod tests {
         let quiet = world.api_call("battle_act", &json!({"chunk": [{"repeat": 1}], "frame": false})).unwrap();
         assert!(quiet.get("rgb_base64").is_none() && quiet["audio_base64"].is_string());
         assert!(guest.api_call("battle_answer", &json!({"rgb_base64": "AAAA"})).is_err());
+        // What is read off a picture alone, by somebody who has no island.
+        let now = world.api_call("battle_act", &json!({})).unwrap();
+        let read = guest.api_call("battle_sense", &json!({"rgb_base64": now["rgb_base64"]})).unwrap();
+        let truth = world.api_call("battle_truth", &json!({})).unwrap();
+        assert!((read["signs"]["health"].as_f64().unwrap() - truth["health"].as_f64().unwrap()).abs() < 1.5 && read["signs"]["heading"].is_number() && read.get("chunk").is_none());
         assert!(world.api_call("battle_begin", &json!({"rules": "official_like", "seed": 9})).is_ok());
     }
 
