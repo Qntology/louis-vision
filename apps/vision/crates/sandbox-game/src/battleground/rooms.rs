@@ -1,0 +1,316 @@
+//! Houses as rooms: one storey or two, with doors, windows and stairs. A walker needs to know where the stairs are, and a
+//! sound comes out of a room through its openings: outside it seems to come from the door, not from the wall.
+
+use super::world::{Block, Solid};
+
+pub const HIGH: f32 = 3.0;
+pub const SLAB: f32 = 0.25;
+/// From one floor to the next.
+pub const STOREY: f32 = HIGH + SLAB;
+const THICK: f32 = 0.2;
+const STEPS: usize = 11;
+const TREAD: f32 = 0.32;
+const STAIR_WIDE: f32 = 1.2;
+
+#[derive(Clone, Debug)]
+pub struct House {
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+    pub floor: f32,
+    pub storeys: u32,
+    /// The middle of every door and window, and the storey it belongs to.
+    pub openings: Vec<(u32, [f32; 3])>,
+    /// The foot and the head of the stairs, a step before and a step after them.
+    pub stairs: Option<([f32; 3], [f32; 3])>,
+}
+
+/// A house and one of its storeys.
+pub type Room = (usize, u32);
+
+impl House {
+    pub fn storey_at(&self, at: [f32; 3]) -> Option<u32> {
+        let inside = (0..2).all(|k| { let v = at[k * 2]; v > self.lo[k] && v < self.hi[k] });
+        let up = at[1] - self.floor;
+        (inside && up > -0.8 && up < self.storeys as f32 * STOREY).then(|| ((up + 0.3) / STOREY).max(0.0) as u32)
+    }
+}
+
+/// Four walls with doors and windows, a roof, and sometimes a second storey with stairs along a wall that has no door.
+/// `rng` lays the ground floor as it always did; whether there is a storey above has dice of its own.
+pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, at: [f32; 2], floor: f32, size: [f32; 2], floors: bool) -> House {
+    let ([x, z], [w, d]) = (at, size);
+    let first_door = rng.below(4);
+    let places: Vec<f32> = (0..4u32)
+        .map(|side| {
+            let (long, gap) = (if side % 2 == 0 { w } else { d }, if has_door(side, first_door) { 2.2 } else { 1.8 });
+            rng.range_f32(-long / 2.0 + 1.0, long / 2.0 - 1.0 - gap)
+        })
+        .collect();
+    let mut dice = sandbox_world::rng::Rng::new(((x * 64.0) as u64) << 32 ^ (z * 64.0) as u64 ^ 0x7374_6f72_6579);
+    let storeys = if floors && dice.next_f32() < 0.4 { 2 } else { 1 };
+    let mut home = House { lo: [x - w / 2.0, z - d / 2.0], hi: [x + w / 2.0, z + d / 2.0], floor, storeys, openings: Vec::new(), stairs: None };
+    for storey in 0..storeys {
+        let base = floor + storey as f32 * STOREY;
+        let mut wall = |lo: [f32; 2], hi: [f32; 2], y: [f32; 2]| blocks.push(Block { lo, hi, y: [base + y[0], base + y[1]], solid: Solid::Wall });
+        let low = if storey == 0 { -1.0 } else { 0.0 };
+        for side in 0..4u32 {
+            let alongx = side % 2 == 0;
+            let (long, off) = if alongx { (w, d / 2.0) } else { (d, w / 2.0) };
+            let off = if side < 2 { off } else { -off };
+            // From end to end along the wall: solid, a door or a window, solid.
+            let door = storey == 0 && has_door(side, first_door);
+            let gap = if has_door(side, first_door) { 2.2 } else { 1.8 };
+            let at = if storey == 0 { places[side as usize] } else { dice.range_f32(-long / 2.0 + 1.0, long / 2.0 - 1.0 - gap) };
+            let mut piece = |a: f32, b: f32, y: [f32; 2]| {
+                let (lo, hi) = if alongx { ([x + a, z + off - THICK / 2.0], [x + b, z + off + THICK / 2.0]) } else { ([x + off - THICK / 2.0, z + a], [x + off + THICK / 2.0, z + b]) };
+                wall(lo, hi, y);
+            };
+            piece(-long / 2.0, at, [low, HIGH]);
+            piece(at + gap, long / 2.0, [low, HIGH]);
+            piece(at, at + gap, [2.2, HIGH]);
+            if !door {
+                piece(at, at + gap, [low, 1.0]);
+            }
+            let middle = at + gap / 2.0;
+            let (ox, oz) = if alongx { (x + middle, z + off) } else { (x + off, z + middle) };
+            home.openings.push((storey, [ox, base + if door { 1.2 } else { 1.6 }, oz]));
+        }
+    }
+    if storeys == 2 {
+        // Along a wall with a window, so that no door is shut by them.
+        let side = (first_door + 1 + 2 * dice.below(2)) % 4;
+        let alongx = side % 2 == 0;
+        let (long, off) = if alongx { (w, d / 2.0) } else { (d, w / 2.0) };
+        let inner = off - THICK / 2.0;
+        let (near, far) = if side < 2 { (inner - STAIR_WIDE, inner) } else { (-inner, -inner + STAIR_WIDE) };
+        let run = STEPS as f32 * TREAD;
+        let begin = dice.range_f32(-long / 2.0 + 1.5, long / 2.0 - 1.5 - run);
+        let up = dice.below(2) == 0;
+        let mut put = |a: f32, b: f32, c: f32, e: f32, y: [f32; 2]| {
+            let (lo, hi) = if alongx { ([x + a, z + c], [x + b, z + e]) } else { ([x + c, z + a], [x + e, z + b]) };
+            blocks.push(Block { lo, hi, y: [floor + y[0], floor + y[1]], solid: Solid::Floor });
+        };
+        for k in 0..STEPS {
+            let k_at = if up { k } else { STEPS - 1 - k } as f32;
+            put(begin + k_at * TREAD, begin + (k_at + 1.0) * TREAD, near, far, [-0.5, (k + 1) as f32 * STOREY / STEPS as f32]);
+        }
+        // The floor above, but for the hole over the stairs.
+        let (l, o) = (long / 2.0, off);
+        let y = [HIGH, STOREY];
+        put(-l, begin, -o, o, y);
+        put(begin + run, l, -o, o, y);
+        if side < 2 { put(begin, begin + run, -o, near, y) } else { put(begin, begin + run, far, o, y) }
+        let across = (near + far) / 2.0;
+        let place = |a: f32, up: f32| if alongx { [x + a, floor + up, z + across] } else { [x + across, floor + up, z + a] };
+        let (foot, head) = if up { (begin - 0.6, begin + run + 0.6) } else { (begin + run + 0.6, begin - 0.6) };
+        home.stairs = Some((place(foot, 0.0), place(head, STOREY)));
+    }
+    let top = floor + storeys as f32 * STOREY - SLAB;
+    blocks.push(Block { lo: [x - w / 2.0 - 0.3, z - d / 2.0 - 0.3], hi: [x + w / 2.0 + 0.3, z + d / 2.0 + 0.3], y: [top, top + SLAB], solid: Solid::Roof });
+    home
+}
+
+fn has_door(side: u32, first: u32) -> bool {
+    side == first || side == (first + 2) % 4
+}
+
+/// How a sound comes to an ear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// The place it seems to come from: itself, or the opening it comes out of.
+    pub from: [f32; 3],
+    pub metres: f32,
+    /// What is left of it, and how dull it is, 0 to 1.
+    pub left: f32,
+    pub dull: f32,
+    /// How much of a room is in it, 0 to 1.
+    pub room: f32,
+}
+
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The ways out of a room: the last opening, and how far it is to there and through how many.
+fn exits(home: &House, storey: u32, at: [f32; 3]) -> Vec<([f32; 3], f32, u32)> {
+    let mut out: Vec<_> = home.openings.iter().filter(|o| o.0 == storey).map(|o| (o.1, apart(at, o.1), 1)).collect();
+    if let Some((foot, head)) = home.stairs {
+        let (here, there) = if storey == 0 { (foot, head) } else { (head, foot) };
+        let far = apart(at, here) + apart(here, there);
+        out.extend(home.openings.iter().filter(|o| o.0 != storey).map(|o| (o.1, far + apart(there, o.1), 2)));
+    }
+    out
+}
+
+/// The way a sound takes. `free`: nothing solid between two places. Straight if it can; else round through doors, windows and stairs or
+/// through the wall, whichever is louder at the ear.
+pub fn way(houses: &[House], source: Option<Room>, ear_room: Option<Room>, at: [f32; 3], ear: [f32; 3], half: f32, free: &dyn Fn([f32; 3], [f32; 3]) -> bool) -> Way {
+    let straight = apart(at, ear);
+    let room = match (source, ear_room) {
+        (Some(a), Some(b)) if a == b => 1.0,
+        (Some(_), Some(_)) => 0.6,
+        (Some(_), None) => 0.35,
+        (None, Some(_)) => 0.3,
+        _ => 0.0,
+    };
+    if free(at, ear) {
+        return Way { from: at, metres: straight, left: 1.0, dull: 0.0, room };
+    }
+    // Through what stands there. A wooden floor lets more through than walls.
+    let above = matches!((source, ear_room), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1);
+    let through = Way { from: at, metres: straight, left: if above { 0.6 } else { 0.4 }, dull: if above { 0.45 } else { 0.6 }, room };
+    let mut best: Option<([f32; 3], f32, u32)> = None;
+    let mut may = |from: [f32; 3], metres: f32, turns: u32| {
+        if best.is_none_or(|b| metres + turns as f32 * 2.0 < b.1 + b.2 as f32 * 2.0) {
+            best = Some((from, metres, turns));
+        }
+    };
+    let out = |r: Room, p: [f32; 3]| exits(&houses[r.0], r.1, p);
+    // An opening lies in the wall: a hand before it, towards the other side, it is open.
+    let clear = |a: [f32; 3], b: [f32; 3]| { let far = apart(a, b).max(0.1); let t = (0.35 / far).min(0.5); free(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t), std::array::from_fn(|k| b[k] + (a[k] - b[k]) * t)) };
+    match (source, ear_room) {
+        (Some(a), Some(b)) if a.0 == b.0 => {
+            if let (Some((foot, head)), true) = (houses[a.0].stairs, a.1 != b.1) {
+                let (here, there) = if a.1 == 0 { (foot, head) } else { (head, foot) };
+                may(there, apart(at, here) + apart(here, there) + apart(there, ear), 1);
+            }
+        }
+        (Some(a), None) => out(a, at).into_iter().filter(|o| clear(o.0, ear)).for_each(|(o, far, n)| may(o, far + apart(o, ear), n)),
+        (None, Some(b)) => out(b, ear).into_iter().filter(|o| clear(o.0, at)).for_each(|(o, far, n)| {
+            // It comes in through the opening of this room, or up and down the stairs.
+            let seems = if n == 1 { o } else { houses[b.0].stairs.map_or(o, |(foot, head)| if b.1 == 0 { foot } else { head }) };
+            may(seems, far + apart(o, at), n);
+        }),
+        (Some(a), Some(b)) => {
+            let (from, to) = (out(a, at), out(b, ear));
+            for (o, far, n) in &from {
+                for (p, more, m) in to.iter().filter(|p| p.2 == 1 && clear(*o, p.0)) {
+                    may(*p, far + apart(*o, *p) + more, n + m);
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    let louder = |w: &Way| w.left * half / (half + w.metres) * (1.0 - 0.5 * w.dull);
+    let around = best.map(|(from, metres, turns)| Way { from, metres, left: 0.8f32.powi(turns as i32), dull: 0.12 * turns as f32, room });
+    around.filter(|w| louder(w) > louder(&through)).unwrap_or(through)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sound::SoundKind;
+    use super::super::world::turn_between;
+    use super::super::{Battle, BattleConfig, Repeat, StepInput};
+    use super::*;
+
+    fn island(seed: u64) -> Battle {
+        Battle::new(seed, BattleConfig { bots: 1, first_wait_s: 600.0, ..BattleConfig::default() })
+    }
+
+    fn put(b: &mut Battle, i: usize, at: [f32; 3]) {
+        (b.fighters[i].x, b.fighters[i].y, b.fighters[i].z) = (at[0], at[1], at[2]);
+    }
+
+    #[test]
+    fn one_can_climb_every_stair_and_come_down_again() {
+        let (mut climbed, mut all) = (0, 0);
+        for seed in 0..3 {
+            let mut b = island(seed);
+            let homes = b.houses.clone();
+            for (foot, head) in homes.iter().filter_map(|h| h.stairs) {
+                all += 1;
+                put(&mut b, 0, foot);
+                let way = (head[0] - foot[0]).atan2(head[2] - foot[2]);
+                (0..90).for_each(|_| { b.walk(0, way, 3.0); });
+                let up = b.fighters[0].y - foot[1];
+                (0..90).for_each(|_| { b.walk(0, way + std::f32::consts::PI, 3.0); });
+                climbed += u32::from((up - STOREY).abs() < 0.05 && b.fighters[0].y - foot[1] < 0.6);
+            }
+        }
+        assert!(all > 30 && climbed * 100 >= all * 95, "{climbed} of {all}");
+    }
+
+    #[test]
+    fn who_steps_over_the_edge_falls_to_the_floor_below() {
+        let mut b = island(0);
+        let home = b.houses.iter().find(|h| h.storeys == 2).unwrap().clone();
+        let (foot, head) = home.stairs.unwrap();
+        // Above the middle of the stairs there is only the hole.
+        put(&mut b, 0, [(foot[0] + head[0]) / 2.0, head[1], (foot[2] + head[2]) / 2.0]);
+        b.act(&[StepInput { repeat: Repeat(60), ..Default::default() }]).unwrap();
+        let fell = head[1] - b.fighters[0].y;
+        assert!((1.2..2.2).contains(&fell), "{fell}");
+    }
+
+    #[test]
+    fn bots_go_up_for_what_lies_there_and_come_down_again() {
+        let mut b = Battle::new(2, BattleConfig { bots: 99, first_wait_s: 120.0, bots_play: super::super::Level::Low, ..BattleConfig::default() });
+        let (mut above, mut taken) = (std::collections::HashSet::new(), 0);
+        let mut down = std::collections::HashSet::new();
+        for _ in 0..500 {
+            if b.act(&[StepInput::wait(15)]).unwrap().over {
+                break;
+            }
+            b.fighters[0].health = 100.0;
+            for i in 1..b.fighters.len() {
+                if b.fighters[i].alive {
+                    if b.upstairs(i).is_some() { above.insert(i); } else if above.contains(&i) { down.insert(i); }
+                }
+            }
+            taken = b.loot.iter().filter(|l| l.taken && b.room_of([l.x, l.y + 0.1, l.z]).is_some_and(|r| r.1 == 1)).count();
+        }
+        assert!(above.len() >= 8 && down.len() * 10 >= above.len() * 6 && taken >= 6, "{} went up, {} came down, {taken} things taken there", above.len(), down.len());
+    }
+
+    #[test]
+    fn a_sound_in_a_house_comes_out_of_its_door_and_rings() {
+        let b = island(1);
+        let mut around = 0;
+        for home in b.houses.iter().take(40) {
+            let at = [(home.lo[0] + home.hi[0]) / 2.0, home.floor + 1.5, (home.lo[1] + home.hi[1]) / 2.0];
+            let source = b.room_of(at);
+            assert_eq!(source.map(|s| s.1), Some(0));
+            for k in 0..8 {
+                let a = k as f32 * 0.785;
+                let ear = [at[0] + a.sin() * 22.0, at[1], at[2] + a.cos() * 22.0];
+                if b.room_of(ear).is_some() {
+                    continue;
+                }
+                let free = |a: [f32; 3], c: [f32; 3]| !b.blocked(a, c);
+                let w = way(&b.houses, source, b.room_of(ear), at, ear, 22.0, &free);
+                assert!(w.room > 0.2 && w.metres >= apart(at, ear) - 0.01);
+                if w.from != at {
+                    around += 1;
+                    assert!(home.openings.iter().any(|o| o.1 == w.from), "{w:?}");
+                    assert!(w.left > 0.5);
+                }
+            }
+        }
+        assert!(around > 40, "{around}");
+    }
+
+    #[test]
+    fn steps_above_are_heard_through_the_floor_or_from_the_stairs_and_are_known_to_be_above() {
+        let mut b = island(0);
+        let i = b.houses.iter().position(|h| h.storeys == 2).unwrap();
+        let home = b.houses[i].clone();
+        let (foot, _) = home.stairs.unwrap();
+        put(&mut b, 0, foot);
+        let at = [home.lo[0] + 1.5, home.floor + STOREY + 0.05, home.lo[1] + 1.5];
+        b.make_sound(SoundKind::Run, 77, at, 1);
+        b.act(&[StepInput { repeat: Repeat(20), ..Default::default() }]).unwrap();
+        let heard = b.mixer.heard.iter().find(|h| h.by == 77).expect("heard");
+        assert!(heard.up > 1.0 && heard.distance_m < 16.0, "{heard:?}");
+        assert!(turn_between(heard.bearing, (at[0] - foot[0]).atan2(at[2] - foot[2]) - b.fighters[0].yaw).abs() < 0.05);
+    }
+
+    #[test]
+    fn the_island_of_a_seed_is_laid_out_as_before_with_or_without_storeys() {
+        let of = |floors: bool| Battle::new(5, BattleConfig { floors, bots: 3, ..BattleConfig::default() });
+        let (flat, high) = (of(false), of(true));
+        assert!(flat.houses.iter().all(|h| h.storeys == 1) && high.houses.iter().filter(|h| h.storeys == 2).count() * 10 > high.houses.len() * 2);
+        assert!(flat.houses.iter().zip(high.houses.iter()).all(|(a, b)| a.lo == b.lo && a.hi == b.hi && a.floor == b.floor));
+        assert!(flat.loot.iter().zip(&high.loot).all(|(a, b)| (a.x, a.z, a.kind) == (b.x, b.z, b.kind)));
+        assert_eq!(flat.fighters[2].x, high.fighters[2].x);
+    }
+}

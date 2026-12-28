@@ -95,7 +95,7 @@ pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
 pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let eye = game.player().eye();
     let people = game.fighters.iter().skip(1).filter(|f| f.alive).map(|f| (SightKind::Person, f.chest(), PEOPLE_M));
-    let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, game.land.surface(l.x, l.z) + 0.12, l.z], THINGS_M));
+    let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
     people.chain(things).filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).filter(|(x, y, _)| !under_map(*x, *y)).map(|(x, y, far)| (kind, x, y, far))).collect()
 }
@@ -106,7 +106,7 @@ pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
     let lies = game.bodies().map(|(_, at)| at);
     let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some()).map(|f| {
         let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
-        [x, game.land.surface(x, z) + 0.23, z]
+        [x, game.lies_at(x, z, f.y + 0.1) + 0.23, z]
     });
     lies.chain(boxes).filter(|at| (at[0] - eye[0]).hypot(at[2] - eye[2]) < PEOPLE_M && !game.blocked(eye, *at) && !game.smoked(eye, *at)).filter_map(|at| pixel_of(game, at)).filter(|(x, y, _)| !under_map(*x, *y)).collect()
 }
@@ -144,10 +144,20 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
     }
 }
 
-/// Truth: the loudest foreign sound of every kind among those that arrived in these samples, seen from a head that looks to `yaw`.
+/// Truth: everybody whose sound of a kind arrived in these samples, the loudest first, seen from a head that looks to `yaw`.
 pub fn told_noises(heard: &[Heard], samples: std::ops::Range<u64>, yaw: f32) -> Vec<Noise> {
-    let loudest = |kind: NoiseKind| heard.iter().filter(|h| !h.own && kind_of(h.kind) == Some(kind) && samples.contains(&h.sample)).max_by(|a, b| a.level.total_cmp(&b.level));
-    NoiseKind::ALL.into_iter().filter_map(|kind| loudest(kind).map(|h| Noise::known(kind, turn_between(yaw, h.world), h.distance_m))).collect()
+    let mut there: Vec<&Heard> = heard.iter().filter(|h| !h.own && samples.contains(&h.sample)).collect();
+    there.sort_by(|a, b| b.level.total_cmp(&a.level));
+    let mut said: Vec<(NoiseKind, usize)> = Vec::new();
+    let mut noises = Vec::new();
+    for h in there {
+        let Some(kind) = kind_of(h.kind) else { continue };
+        if !said.contains(&(kind, h.by)) && said.iter().filter(|s| s.0 == kind).count() < 4 {
+            said.push((kind, h.by));
+            noises.push(Noise::known(kind, turn_between(yaw, h.world), h.distance_m));
+        }
+    }
+    noises
 }
 
 /// Right answers among those to be given and those invented: what was there and was sensed in its place, over that
@@ -214,8 +224,9 @@ mod tests {
         let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::default() });
         let (me, yaw) = ((game.fighters[0].x, game.fighters[0].z), game.fighters[0].yaw);
         let far = (4..14).rev().map(|m| m as f32).find(|m| {
-            let at = [me.0 + yaw.sin() * m, game.player().y + 0.2, me.1 + yaw.cos() * m];
-            !game.blocked(game.player().eye(), at)
+            // Room for the body and for the box beside it.
+            let (x, z) = (me.0 + yaw.sin() * m, me.1 + yaw.cos() * m);
+            [(x, z), (x + 0.9 * (yaw + 1.4).cos(), z - 0.9 * (yaw + 1.4).sin())].iter().all(|(x, z)| !game.blocked(game.player().eye(), [*x, game.land.surface(*x, *z) + 0.15, *z]))
         });
         let Some(far) = far else { panic!("no open place") };
         (game.fighters[1].x, game.fighters[1].z) = (me.0 + yaw.sin() * far, me.1 + yaw.cos() * far);
@@ -225,7 +236,8 @@ mod tests {
         let empty = game.frame();
         game.fighters[1].alive = true;
         game.fall(1, super::super::world::DeathCause::Shot);
-        assert!(dead_in_picture(&game).len() == 2 && in_picture(&game).iter().all(|s| s.0 != SightKind::Person));
+        assert!(dead_in_picture(&game).len() == 2, "{:?}, {far} m", dead_in_picture(&game));
+        assert!( in_picture(&game).iter().all(|s| s.0 != SightKind::Person));
         let changed = |game: &Battle| game.frame().rgb.iter().zip(&empty.rgb).filter(|(a, b)| a != b).count();
         let with_body = changed(&game);
         game.step += super::super::world::BODY_LIES_STEPS;

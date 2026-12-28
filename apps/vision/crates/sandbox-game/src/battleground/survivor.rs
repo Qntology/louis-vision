@@ -148,6 +148,9 @@ pub struct Survivor {
     /// Metres the last act was meant to bring it on, for the count.
     meant: f32,
     pub looks: Looks,
+    /// Where the one was whom it turned to last, and when.
+    minds: Option<(f32, u64)>,
+    left_at: u64,
     /// The direction the last one it saw or heard was in, and when that was.
     threat: Option<(f32, u64)>,
     seen_at: Option<u64>,
@@ -196,7 +199,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), minds: None, left_at: 0, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -678,7 +681,13 @@ impl Survivor {
         let of = |kind: SightKind| look.sights.iter().filter(move |s| s.kind == kind).copied();
         let foe = of(SightKind::Person).min_by(|a, b| a.right.abs().total_cmp(&b.right.abs()));
         let yaw = signs.heading.unwrap_or(0.0);
-        let hears = |player: &Self, kind: NoiseKind, reach: f32, age: f32| player.sounds.belief(kind, player.now).filter(|b| b.metres < reach && b.age < age);
+        let hears = |player: &Self, kind: NoiseKind, reach: f32, age: f32| {
+            let near = |b: &super::hearing::Belief| b.metres < reach && b.age < age;
+            // Whom it turned to a moment ago it goes on minding, as long as he is heard.
+            let minded = player.minds.filter(|m| super::hearing::tries('h') && player.now < m.1 + 90);
+            let same = minded.and_then(|m| player.sounds.beliefs(kind, player.now).into_iter().filter(near).filter(|b| turn_between(b.at, m.0).abs() < 0.5).min_by(|a, b| a.age.total_cmp(&b.age)));
+            same.or_else(|| player.sounds.belief(kind, player.now).filter(near))
+        };
         // A pin close by: away from it at once, whatever else goes on.
         if let Some(pin) = hears(self, NoiseKind::Pin, 16.0, 1.2) {
             self.sounds.forget(NoiseKind::Pin);
@@ -706,7 +715,7 @@ impl Survivor {
                 let mut lead = 0.0;
                 if let Some((was, when)) = before.filter(|_| self.leads) {
                     // As far as he is by the ear, else as fights usually are. The time it thinks passes as well.
-                    let far = [NoiseKind::Shot, NoiseKind::Steps].into_iter().filter_map(|k| self.sounds.belief(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp).unwrap_or(50.0);
+                    let far = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp).unwrap_or(50.0);
                     let each = turn_between(was, at) / (self.now - when) as f32;
                     lead = (each * (super::real::flight_s(far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
                 }
@@ -753,13 +762,32 @@ impl Survivor {
         }
         if armed {
             // Who is near enough to matter: a shot at it, somebody loading, steps.
-            let steps = hears(self, NoiseKind::Steps, 35.0, 2.0);
+            let steps = hears(self, NoiseKind::Steps, if super::hearing::tries('s') { 15.0 } else { 35.0 }, 2.0);
             let loads = hears(self, NoiseKind::Reload, 25.0, 2.2);
-            if let Some(noise) = loads.or(shot.filter(|s| signs.hurt || s.metres < 90.0)).or(steps) {
+            use super::hearing::tries;
+            // Who is no danger yet is let be: it goes on with what it does.
+            let heeds = |b: &super::hearing::Belief, reach: f32| !tries('q') || signs.hurt || b.metres < reach;
+            // Between two who shoot nobody stands still: away from both, to the side that is open.
+            if tries('x') && foe.is_none() && self.now > self.left_at + 120 {
+                let near: Vec<f32> = self.sounds.beliefs(NoiseKind::Shot, self.now).iter().filter(|b| b.age < 3.0 && b.metres < 90.0 && b.sure > 0.6).map(|b| b.at).collect();
+                if near.iter().any(|a| near.iter().any(|b| turn_between(*a, *b).abs() > 0.9)) {
+                    let ways = (0..16).map(|i| i as f32 * TAU / 16.0);
+                    if let Some(way) = ways.max_by(|a, b| { let far = |w: f32| near.iter().map(|n| turn_between(w, *n).abs()).fold(f32::INFINITY, f32::min); far(*a).total_cmp(&far(*b)) }) {
+                        (self.left_at, self.listens, self.watched) = (self.now, 0, 0);
+                        let mut act = Vec::new();
+                        self.run(&mut act, turn_between(yaw, way), way, 12.0);
+                        return act;
+                    }
+                }
+            }
+            if let Some(noise) = loads.or(shot.filter(|s| signs.hurt || s.metres < 90.0)).or(steps).filter(|b| heeds(b, 45.0)) {
                 let off = turn_between(yaw, noise.at);
+                self.minds = Some((noise.at, self.now));
                 if noise.sure < 0.72 && self.listens < 3 {
                     // Front or back? The head goes to one side and holds still, then to the other.
-                    let to = [0.62, -1.15, 1.8][self.listens as usize];
+                    let fixed = [0.62, -1.15, 1.8][self.listens as usize];
+                    // Straight to where he most likely is: if he is there the eyes have him, if not the ears know that he is behind.
+                    let to = if tries('g') { if off.abs() > 0.3 { off } else { fixed } } else { fixed };
                     self.listens += 1;
                     let mut act = self.aim(to, -self.pitch);
                     act.push(StepInput::wait(14));
@@ -772,20 +800,23 @@ impl Survivor {
                 }
                 // He has nothing in the rifle now: closer, while it lasts.
                 let open = look.ways.is_empty() || look.ways[WAYS / 2] > 5.0;
-                if (loads.is_some() || self.rounds.is_empty(self.now)) && noise.metres < 60.0 && open && self.now > self.pushed_at + 90 {
+                // Rounds are counted for one: when two shoot, nobody knows whose magazine is empty.
+                let alone = self.sounds.beliefs(NoiseKind::Shot, self.now).iter().filter(|b| b.age < 5.0 && b.metres < SHOTS_M).count() < 2 || super::hearing::tries('e');
+                if (loads.is_some() || alone && self.rounds.is_empty(self.now)) && noise.metres < 60.0 && open && self.now > self.pushed_at + 90 {
                     self.pushed_at = self.now;
                     let mut act = Vec::new();
                     self.run(&mut act, off, noise.at, 8.0);
                     return act;
                 }
                 // It looks there for a while: he may show himself, or shoot again.
-                if self.watched < 6 {
+                if self.watched < if tries('w') { 1 } else { 6 } {
                     self.watched += 1;
                     self.want = None;
                     return vec![StepInput::wait(14)];
                 }
+                // Nobody there. Whoever else was heard is next.
                 for kind in [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload] {
-                    self.sounds.forget(kind);
+                    if super::hearing::tries('f') { self.sounds.forget(kind) } else { self.sounds.forget_at(kind, noise.at) }
                 }
             }
             (self.listens, self.watched) = (0, 0);
@@ -928,6 +959,11 @@ impl Survivor {
         Ok(shown)
     }
 
+    /// How the head went during the last act, step by step.
+    pub fn went(&self) -> &[f32] {
+        &self.went
+    }
+
     /// Every stretch of the last act with a still head is heard by itself and goes into the memory with the direction it looked to.
     /// Says how many there were.
     fn hear(&mut self, game: &Battle, senses: &mut dyn Senses, audio: &[i16], known: usize, told: bool, heading: Option<f32>) -> usize {
@@ -1012,7 +1048,7 @@ impl Survivor {
             }
         }
         if shooters.len() > 1 {
-            let believed: Vec<f32> = self.sounds.belief(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age * 30.0 < self.went.len() as f32).map(|b| b.at).collect();
+            let believed: Vec<f32> = self.sounds.beliefs(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age * 30.0 < self.went.len() as f32).map(|b| b.at).collect();
             now.shooters = matched(&shooters.iter().map(|s| s.1).collect::<Vec<_>>(), &believed, |a, b| turn_between(a, b).abs() < SAME_SIDE);
         }
         if !signs.map_open {
@@ -1081,7 +1117,7 @@ mod tests {
         let (game, player) = play(2, Told { people: true, things: true, ways: true, sounds: true });
         assert!(game.over());
         for (right, asked) in [player.looks.people, player.looks.things, player.looks.open] {
-            assert_eq!(right, asked);
+            assert_eq!(right, asked, "{:?}", player.looks);
         }
         // Several who shoot at once still run together in its memory.
         assert!(player.looks.sounds.0 as f32 > 0.6 * player.looks.sounds.1 as f32, "{:?}", player.looks.sounds);

@@ -20,7 +20,7 @@ const SAID: usize = 2 + WAYS_ROUND;
 const OWN: &[u8] = include_bytes!("../../assets/battle_ears.safetensors");
 
 /// In place, for a power of two; `back` without the division by the length.
-fn fft(re: &mut [f32], im: &mut [f32], back: bool) {
+pub(super) fn fft(re: &mut [f32], im: &mut [f32], back: bool) {
     let n = re.len();
     let mut j = 0;
     for i in 1..n {

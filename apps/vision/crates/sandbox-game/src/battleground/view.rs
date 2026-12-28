@@ -256,9 +256,9 @@ impl<'a> View<'a> {
         let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i) });
         let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
             let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
-            Card { x, y: game.land.surface(x, z), z, half: 0.4, what: What::Box }
+            Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box }
         });
-        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: game.land.surface(l.x, l.z), z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
     }
 
     /// One upright line of the picture, from the top.
@@ -325,10 +325,32 @@ impl<'a> View<'a> {
         });
         hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
         hits.dedup_by_key(|h| h.2);
+        // First what lies flat, seen from above or from below, by how far every point of it is: on a floor stand walls and people.
+        let base = |b: &super::world::Block| match b.solid {
+            Solid::Wall => mix([176.0, 160.0, 132.0], [140.0, 120.0, 98.0], grain(3, b.lo[0], b.lo[1])),
+            Solid::Roof => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
+            Solid::Leaves => mix([52.0, 88.0, 40.0], [78.0, 112.0, 50.0], grain(6, b.lo[0], b.lo[1])),
+            Solid::Floor => mix([134.0, 104.0, 72.0], [112.0, 84.0, 58.0], grain(5, b.lo[0], b.lo[1])),
+            Solid::Rock => [128.0, 128.0, 132.0],
+            Solid::Trunk => [92.0, 68.0, 44.0],
+        };
+        for &(near, far, i) in hits.iter() {
+            let b = &game.blocks[i as usize];
+            let flat = if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
+            if let Some((a, z, high, light)) = flat {
+                for y in rows(a, z) {
+                    let at = (focal * (ey - high) / ((y as f32 + 0.5 - horizon) * square)).clamp(near, far);
+                    if depth[y] >= at {
+                        out[y] = ink(self.lit(base(b).map(|v| v * light), at, curtain));
+                        depth[y] = at + 0.02;
+                    }
+                }
+            }
+        }
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
-        for &(near, far, i) in hits.iter() {
+        for &(near, _, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
                 self.card(&mut out, slope, &cards[*c as usize], *at, curtain, &depth);
             }
@@ -337,25 +359,12 @@ impl<'a> View<'a> {
             let facing_x = (hx - b.lo[0]).abs().min((hx - b.hi[0]).abs()) < (hz - b.lo[1]).abs().min((hz - b.hi[1]).abs());
             let shade = if facing_x { 0.78 } else { 1.0 };
             let along = if facing_x { hz } else { hx };
-            let base = match b.solid {
-                Solid::Wall => mix([176.0, 160.0, 132.0], [140.0, 120.0, 98.0], grain(3, b.lo[0], b.lo[1])),
-                Solid::Roof => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
-                Solid::Leaves => mix([52.0, 88.0, 40.0], [78.0, 112.0, 50.0], grain(6, b.lo[0], b.lo[1])),
-                Solid::Rock => [128.0, 128.0, 132.0],
-                Solid::Trunk => [92.0, 68.0, 44.0],
-            };
+            let base = base(b);
             let (top, bottom) = (row_of(b.y[1], near), row_of(b.y[0], near));
             for y in rows(top, bottom).filter(|y| depth[*y] >= near) {
                 let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
                 let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);
                 out[y] = ink(self.lit(base.map(|v| v * shade * mark), near, curtain));
-            }
-            // The upper side when looked down on, the lower side of a lintel when looked up at.
-            let flat = if ey > b.y[1] { Some((row_of(b.y[1], far), top, 1.08)) } else if ey < b.y[0] { Some((bottom, row_of(b.y[0], far), 0.55)) } else { None };
-            if let Some((a, z, light)) = flat {
-                for y in rows(a, z).filter(|y| depth[*y] >= near) {
-                    out[y] = ink(self.lit(base.map(|v| v * light), near, curtain));
-                }
             }
         }
         for (at, c) in cards_left {

@@ -4,6 +4,7 @@
 use sandbox_world::rng::Rng;
 use serde::Serialize;
 
+use super::rooms::Way;
 use super::STEPS_PER_S;
 
 pub const AUDIO_RATE: u32 = 32_000;
@@ -51,8 +52,14 @@ pub struct Heard {
     pub by: usize,
     /// Number of the sample at which it arrived.
     pub sample: u64,
-    /// Radians to the right of straight ahead.
+    /// Radians to the right of straight ahead, where it really is.
     pub bearing: f32,
+    /// Where it seems to come from: the door it comes out of, when it takes that way.
+    pub seems: f32,
+    /// How much higher it is than the ear, in metres.
+    pub up: f32,
+    /// How steeply it comes down to the ear, as the sine of the angle: what the outer ear can know.
+    pub rises: f32,
     /// The same as a direction of the world, which a turn of the head does not change.
     pub world: f32,
     pub distance_m: f32,
@@ -70,13 +77,18 @@ struct Made {
     /// Gain and delay in samples of the left and the right ear, and how dull, at the end of the last step.
     was: Option<([f32; 2], [f32; 2], f32)>,
     told: bool,
-    wall: bool,
+    /// The way it takes, settled when it is made, and how much longer it is than from where it seems to come.
+    way: Option<(Way, f32)>,
+    /// What the filter of the outer ear remembers, for each ear.
+    outer: [[f32; 4]; 2],
 }
 
 #[derive(Clone, Default)]
 struct Voice {
     clear: Vec<f32>,
     dull: Vec<f32>,
+    /// What walls make of it, apart for each ear.
+    room: [Vec<f32>; 2],
 }
 
 #[derive(Clone)]
@@ -101,9 +113,13 @@ fn first_sample(step: u64) -> u64 {
 
 impl Mixer {
     pub fn new(seed: u64, family: u32) -> Self {
-        let mut rng = Rng::new(0x766f_6963_6573 ^ u64::from(family) << 32);
-        let voices = SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |_| *k)).map(|k| voice(k, family, &mut rng)).collect();
-        Mixer { voices: std::sync::Arc::new(voices), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
+        // The voices are the same in every match of a family.
+        static MADE: [std::sync::OnceLock<std::sync::Arc<Vec<Voice>>>; 2] = [const { std::sync::OnceLock::new() }; 2];
+        let voices = MADE[usize::from(family != 0)].get_or_init(|| {
+            let mut rng = Rng::new(0x766f_6963_6573 ^ u64::from(family) << 32);
+            std::sync::Arc::new(SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |n| (*k, n))).map(|(k, n)| voice(k, n, family, &mut rng)).collect())
+        });
+        Mixer { voices: voices.clone(), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
 
     /// Nobody listens.
@@ -113,45 +129,82 @@ impl Mixer {
     }
 
     pub fn make(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64) {
-        let which = SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + self.rng.below(VARIANTS as u32) as usize;
-        self.made.push(Made { kind, by, at, step, voice: which, was: None, told: false, wall: false });
+        self.make_with(kind, by, at, step, 0, false);
+    }
+
+    /// `gun`: which rifle, `wood`: feet on a floor of planks. Somebody's rifle sounds the same with every round, and so do his feet.
+    pub fn make_with(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64, gun: u8, wood: bool) {
+        let his = (by as u64 * 2_654_435_761 + u64::from(gun) * 40_503) >> 3;
+        let any = self.rng.below(VARIANTS as u32) as usize;
+        let which = match kind {
+            SoundKind::Shot => his as usize % VARIANTS,
+            SoundKind::Run | SoundKind::Walk => his as usize % (VARIANTS / 2) + if wood { VARIANTS / 2 } else { 0 },
+            _ => any,
+        };
+        let voice = SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + which;
+        self.made.push(Made { kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default() });
     }
 
     /// Adds the sound of step number `step` (from 1) to `out`, left and right in turn.
     pub fn step(&mut self, step: u64, ear: [f32; 3], yaw: f32, blocked: &dyn Fn([f32; 3]) -> bool, out: &mut Vec<i16>) {
+        let way = |at: [f32; 3], _: f32| {
+            let metres = ((at[0] - ear[0]).powi(2) + (at[1] - ear[1]).powi(2) + (at[2] - ear[2]).powi(2)).sqrt();
+            let (left, dull) = if blocked(at) { (0.55, 0.5) } else { (1.0, 0.0) };
+            Way { from: at, metres, left, dull, room: 0.0 }
+        };
+        self.step_through(step, ear, yaw, &way, out);
+    }
+
+    /// The same where a sound may take a way round: `way` tells it from its place and the distance at which half of it is left.
+    pub fn step_through(&mut self, step: u64, ear: [f32; 3], yaw: f32, way: &dyn Fn([f32; 3], f32) -> Way, out: &mut Vec<i16>) {
         let (s0, s1) = (first_sample(step - 1), first_sample(step));
         let n = (s1 - s0) as usize;
         let mut mix = vec![[0.0f32; 2]; n];
         let (voices, heard) = (&self.voices, &mut self.heard);
         self.made.retain_mut(|m| {
             let (loud, half, reach) = m.kind.carries();
-            let (dx, dy, dz) = (m.at[0] - ear[0], m.at[1] - ear[1], m.at[2] - ear[2]);
-            let far = (dx * dx + dy * dy + dz * dz).sqrt();
-            let voice = &voices[m.voice];
-            let start = first_sample(m.step - 1) as f64;
-            if far > reach || s0 as f64 > start + f64::from(reach / SPEED_OF_SOUND * AUDIO_RATE as f32) + voice.clear.len() as f64 {
+            let own = m.by == 0;
+            let to = |p: [f32; 3]| (p[0] - ear[0], p[1] - ear[1], p[2] - ear[2]);
+            let long = |(x, y, z): (f32, f32, f32)| (x * x + y * y + z * z).sqrt();
+            // Dropped before anybody asks which way it takes.
+            if m.way.is_none() && long(to(m.at)) > reach {
                 return false;
             }
-            let own = m.by == 0;
-            let bearing = if own { 0.0 } else { super::world::turn_between(yaw, dx.atan2(dz)) };
-            if m.was.is_none() {
-                m.wall = !own && blocked(m.at);
+            let (taken, more) = *m.way.get_or_insert_with(|| {
+                let w = way(m.at, half);
+                (if own { Way { from: m.at, left: 1.0, dull: 0.0, ..w } } else { w }, (w.metres - long(to(w.from))).max(0.0))
+            });
+            let (dx, dy, dz) = to(taken.from);
+            let near = long((dx, dy, dz));
+            let far = near + if own { 0.0 } else { more };
+            let voice = &voices[m.voice];
+            let start = first_sample(m.step - 1) as f64;
+            if far > reach || s0 as f64 > start + f64::from(reach / SPEED_OF_SOUND * AUDIO_RATE as f32) + voice.room[0].len() as f64 {
+                return false;
             }
-            let side = if own { 0.0 } else { (bearing.sin() * dx.hypot(dz) / far.max(1e-3)).clamp(-1.0, 1.0) };
+            let bearing = if own { 0.0 } else { super::world::turn_between(yaw, dx.atan2(dz)) };
+            let side = if own { 0.0 } else { (bearing.sin() * dx.hypot(dz) / near.max(1e-3)).clamp(-1.0, 1.0) };
             let lag = HEAD_R / SPEED_OF_SOUND * (side.asin() + side) * AUDIO_RATE as f32;
             // The last fifth of the way it dies down, so that nothing stops at a line.
-            let whole = loud * half / (half + far) * if m.wall { 0.55 } else { 1.0 } * ((reach - far) / (reach * 0.2)).clamp(0.0, 1.0);
+            let whole = loud * half / (half + far) * taken.left * ((reach - far) / (reach * 0.2)).clamp(0.0, 1.0);
             let delay = far / SPEED_OF_SOUND * AUDIO_RATE as f32 + 16.0;
             let gain = [whole * (1.0 - 0.6 * side.max(0.0)), whole * (1.0 - 0.6 * (-side).max(0.0))];
             let late = [delay + lag / 2.0, delay - lag / 2.0];
             let behind = if own { 0.0 } else { (-bearing.cos()).max(0.0) * 0.35 };
-            let dull = (far / reach * 0.8 + behind + if m.wall { 0.5 } else { 0.0 }).min(1.0);
+            let dull = (far / reach * 0.8 + behind + taken.dull).min(1.0);
+            // In a room its walls answer about as loud wherever one stands.
+            let answers = 0.45 * taken.room * loud * half / (half + if taken.room > 0.9 { far.min(3.0) } else { far }) * taken.left.max(0.6);
+            // The outer ear takes away a band that rises with the height of the sound: the only sign of above and below.
+            let rises = if own { 0.0 } else { (dy / near.max(1e-3)).clamp(-1.0, 1.0) };
+            let notch = notch(7_200.0 * (0.62 * rises).exp());
             let (g0, l0, d0) = m.was.replace((gain, late, dull)).unwrap_or((gain, late, dull));
             if !m.told && s1 as f64 >= start + f64::from(delay) {
                 m.told = true;
                 let level = whole * voice.clear.iter().fold(0.0f32, |a, v| a.max(v.abs()));
                 if level > HEARD_LEVEL {
-                    heard.push(Heard { kind: m.kind, own, by: m.by, sample: (start + f64::from(delay)) as u64, bearing, world: bearing + yaw, distance_m: far, level, behind_wall: m.wall });
+                    let (tx, ty, tz) = to(m.at);
+                    let truly = if own { 0.0 } else { super::world::turn_between(yaw, tx.atan2(tz)) };
+                    heard.push(Heard { kind: m.kind, own, by: m.by, sample: (start + f64::from(delay)) as u64, bearing: truly, seems: bearing, up: ty, rises, world: truly + yaw, distance_m: long((tx, ty, tz)), level, behind_wall: taken.left < 1.0 });
                 }
             }
             for (i, both) in mix.iter_mut().enumerate() {
@@ -160,10 +213,14 @@ impl Mixer {
                 for ear in 0..2 {
                     let late = l0[ear] + (late[ear] - l0[ear]) * part;
                     let at = (s0 as f64 + i as f64 - start) as f32 - late;
-                    if at >= 0.0 && (at as usize) + 1 < voice.clear.len() {
+                    if at >= 0.0 && (at as usize) + 1 < voice.room[ear].len() {
                         let (k, rest) = (at as usize, at.fract());
-                        let take = |v: &[f32]| v[k] + (v[k + 1] - v[k]) * rest;
-                        both[ear] += (g0[ear] + (gain[ear] - g0[ear]) * part) * (take(&voice.clear) * (1.0 - dull) + take(&voice.dull) * dull);
+                        let take = |v: &[f32]| if k + 1 < v.len() { v[k] + (v[k + 1] - v[k]) * rest } else { 0.0 };
+                        let direct = (g0[ear] + (gain[ear] - g0[ear]) * part) * (take(&voice.clear) * (1.0 - dull) + take(&voice.dull) * dull);
+                        let (b, a, s) = (notch.0, notch.1, &mut m.outer[ear]);
+                        let y = b[0] * direct + b[1] * s[0] + b[2] * s[1] - a[0] * s[2] - a[1] * s[3];
+                        *s = [direct, s[0], y, s[2]];
+                        both[ear] += y + answers * take(&voice.room[ear]);
                     }
                 }
             }
@@ -194,10 +251,40 @@ fn low_pass(v: &[f32], hz: f32) -> Vec<f32> {
         .collect()
 }
 
-fn voice(kind: SoundKind, family: u32, rng: &mut Rng) -> Voice {
+/// Takes a band around `hz` away: what goes in now and the two before, what came out in the two before.
+fn notch(hz: f32) -> ([f32; 3], [f32; 2]) {
+    let w = std::f32::consts::TAU * hz.min(14_000.0) / AUDIO_RATE as f32;
+    let (wide, cos) = (w.sin() / (2.0 * 1.6), w.cos());
+    let deep = 0.25; // not all of it
+    let all = 1.0 + wide;
+    ([(1.0 + wide * deep) / all, -2.0 * cos / all, (1.0 - wide * deep) / all], [-2.0 * cos / all, (1.0 - wide) / all])
+}
+
+/// What a room of a few metres makes of a sound: a few answers of its walls, then more and more, dying down in a third of a second.
+fn answers(clear: &[f32], rng: &mut Rng) -> Vec<f32> {
+    let long = (AUDIO_RATE as f32 * 0.42) as usize;
+    let taps: Vec<(usize, f32)> = (0..150)
+        .map(|_| {
+            let at = 0.006 + 0.4 * rng.next_f32().powf(1.4);
+            ((at * AUDIO_RATE as f32) as usize, (-at / 0.11).exp() * if rng.below(2) == 0 { 0.22 } else { -0.22 })
+        })
+        .collect();
+    let mut out = vec![0.0f32; clear.len() + long];
+    for (at, much) in taps {
+        for (o, c) in out[at..at + clear.len()].iter_mut().zip(clear) {
+            *o += c * much;
+        }
+    }
+    low_pass(&out, 5200.0)
+}
+
+fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
+    let wood = matches!(kind, SoundKind::Run | SoundKind::Walk) && number >= VARIANTS / 2;
     let other = family != 0;
     // The other family is lower and longer, with other mixtures: another recording of the same thing.
     let (deep, long) = if other { (rng.range_f32(0.62, 0.8), rng.range_f32(1.3, 1.6)) } else { (rng.range_f32(0.88, 1.15), rng.range_f32(0.85, 1.15)) };
+    // Rifles differ more from each other than one shot of a rifle from the next.
+    let deep = if kind == SoundKind::Shot { deep * (0.8 + 0.4 * number as f32 / (VARIANTS - 1) as f32) } else { deep };
     let secs = match kind {
         SoundKind::Shot => 0.9,
         SoundKind::Run | SoundKind::Walk => 0.16,
@@ -227,7 +314,8 @@ fn voice(kind: SoundKind, family: u32, rng: &mut Rng) -> Voice {
                 .map(|i| {
                     let t = i as f32 / AUDIO_RATE as f32;
                     let hit = |at: f32, wide: f32| if t < at { 0.0 } else { ((t - at) / 0.003).min(1.0) * (-(t - at) / (wide * long)).exp() };
-                    6.0 * thud[i] * (hit(0.0, 0.028) + 0.6 * hit(toe, 0.022)) + if other { 0.35 } else { 0.7 } * grass[i] * hit(0.0, 0.05)
+                    let plank = if wood { 0.55 * (std::f32::consts::TAU * 190.0 * deep * t).sin() * hit(0.0, 0.035) } else { 0.0 };
+                    plank + 6.0 * thud[i] * (hit(0.0, 0.028) + 0.6 * hit(toe, 0.022)) + if wood { 0.3 } else { 1.0 } * if other { 0.35 } else { 0.7 } * grass[i] * hit(0.0, 0.05)
                 })
                 .collect()
         }
@@ -266,7 +354,8 @@ fn voice(kind: SoundKind, family: u32, rng: &mut Rng) -> Voice {
     // The end fades, so that no voice stops with a click.
     let fade = (n / 10).max(1);
     let clear: Vec<f32> = clear.iter().enumerate().map(|(i, v)| v * ((n - i) as f32 / fade as f32).min(1.0)).collect();
-    Voice { dull: low_pass(&clear, 420.0).iter().map(|v| v * 1.3).collect(), clear }
+    let room = [answers(&clear, rng), answers(&clear, rng)];
+    Voice { room, dull: low_pass(&clear, 420.0).iter().map(|v| v * 1.3).collect(), clear }
 }
 
 #[cfg(test)]

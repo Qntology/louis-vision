@@ -14,6 +14,8 @@ pub mod bots;
 pub mod cars;
 pub mod drills;
 pub mod ears;
+pub mod onsets;
+pub mod rooms;
 pub mod hearing;
 pub mod land;
 pub mod like;

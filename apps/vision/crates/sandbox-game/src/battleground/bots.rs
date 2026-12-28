@@ -427,6 +427,15 @@ impl Battle {
     /// Goes to the nearest place that hides it from `from`, and there does what it came for. False when there is none.
     fn take_cover(&mut self, i: usize, from: (f32, f32), skill: &Skill) -> bool {
         let here = (self.fighters[i].x, self.fighters[i].z);
+        // Above, a floor and four walls are cover enough, for as long as there is something to do there.
+        if self.upstairs(i).is_some() {
+            let f = &self.fighters[i];
+            let busy = f.reload_left > 0 || f.heal_left > 0 || f.mag < 20 && f.spare > 0 || f.health < 60.0 && f.medkits > 0;
+            if busy {
+                self.settle(i);
+            }
+            return busy;
+        }
         if self.hides(here, from) {
             self.fighters[i].mind.cover = Some(here);
             self.settle(i);
@@ -489,7 +498,69 @@ impl Battle {
         mind.known = Some(Known { who: by, at, step, seen: false });
     }
 
+    /// Whether it is above the ground floor, and of which house.
+    pub(super) fn upstairs(&self, i: usize) -> Option<usize> {
+        let f = &self.fighters[i];
+        self.room_of([f.x, f.y + 0.1, f.z]).filter(|r| r.1 > 0).map(|r| r.0)
+    }
+
+    /// The next place on the way to one that may be on another storey: the foot or the head of the stairs, or the place itself.
+    pub(super) fn next_on_the_way(&self, i: usize, to: [f32; 3]) -> (f32, f32) {
+        let f = &self.fighters[i];
+        let (here, there) = (self.room_of([f.x, f.y + 0.1, f.z]), self.room_of([to[0], to[1] + 0.1, to[2]]));
+        let stairs = |house: usize| self.houses[house].stairs;
+        // Whether it is on the line of the stairs, from the one end to the part `until` of the way to the other. Being near an end alone is
+        // forgotten with the first step away from it.
+        let begun = |a: [f32; 3], b: [f32; 3], until: f32| {
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let long = dx.hypot(dz);
+            let (px, pz) = (f.x - a[0], f.z - a[2]);
+            let (along, aside) = ((px * dx + pz * dz) / long, (px * dz - pz * dx).abs() / long);
+            aside < 0.5 && along > -0.45 && along < long * until
+        };
+        // On the stairs it goes on as it meant to.
+        let rises = |house: usize| { let up = f.y - self.houses[house].floor; up > 0.25 && up < super::rooms::STOREY - 0.05 };
+        match (here, there) {
+            (Some((a, _)), Some((b, 1))) if a == b && rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.1[0], s.1[2])),
+            (Some((a, _)), _) if rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.0[0], s.0[2])),
+            (Some((a, 1)), t) if t != Some((a, 1)) => match stairs(a) {
+                Some((foot, head)) if begun(head, foot, 0.9) => (foot[0], foot[2]),
+                Some((_, head)) => (head[0], head[2]),
+                None => (to[0], to[2]),
+            },
+            // Above, round the hole over the stairs.
+            (Some((a, 1)), Some((b, 1))) if a == b => {
+                let hole = (1..20).any(|k| { let t = k as f32 / 20.0; self.support(f.x + (to[0] - f.x) * t, f.z + (to[2] - f.z) * t, f.y) < f.y - 0.6 });
+                match stairs(a).filter(|_| hole) {
+                    Some((foot, head)) => {
+                        let home = &self.houses[a];
+                        let middle = ((foot[0] + head[0]) / 2.0, (foot[2] + head[2]) / 2.0);
+                        let (cx, cz) = ((home.lo[0] + home.hi[0]) / 2.0 - middle.0, (home.lo[1] + home.hi[1]) / 2.0 - middle.1);
+                        let long_x = (head[0] - foot[0]).abs() > (head[2] - foot[2]).abs();
+                        if long_x { (middle.0, middle.1 + cz.signum() * 1.3) } else { (middle.0 + cx.signum() * 1.3, middle.1) }
+                    }
+                    None => (to[0], to[2]),
+                }
+            }
+            (h, Some((b, 1))) => match stairs(b) {
+                Some((foot, head)) if h.is_some_and(|h| h.0 == b) && begun(foot, head, 0.3) => (head[0], head[2]),
+                Some((foot, _)) => (foot[0], foot[2]),
+                None => (to[0], to[2]),
+            },
+            _ => (to[0], to[2]),
+        }
+    }
+
     fn go(&mut self, i: usize, way: f32, speed: f32) {
+        // From above it comes down by the stairs, whatever it goes for.
+        let f = &self.fighters[i];
+        let (x, y, z) = (f.x, f.y, f.z);
+        let way = if self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
+            let (tx, tz) = self.next_on_the_way(i, [x + way.sin() * 40.0, 0.0, z + way.cos() * 40.0]);
+            (tx - x).atan2(tz - z)
+        } else {
+            way
+        };
         let side = self.fighters[i].turn_side;
         self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.2, 0.2);
         if !self.walk(i, way, speed) {

@@ -84,7 +84,7 @@ mod tests {
 
     /// What the net that was taught (tools/distill/battle_eye.py) says of three made pictures: how sure of people on the whole, the surest
     /// thing, the places in one patch, and how far it is open on the whole and to one side. Written by its export.
-    const TAUGHT: [[f32; 6]; 3] = [[-3.8517, 0.0763, 0.0497, -0.2580, 10.0000, 10.0000], [-4.6511, -0.9827, 0.4389, -0.5435, 8.6633, 8.4794], [-6.1935, -1.3571, 0.1998, 0.1795, 5.2672, 5.3605]];
+    const TAUGHT: [[f32; 6]; 3] = [[-4.908608, -0.198934, 0.240248, -0.368624, 9.999993, 10.0], [-7.629088, -2.59431, 0.611425, 0.087463, 9.864281, 9.863383], [-13.565696, -4.241924, 0.251044, 0.037731, 5.113927, 5.088495]];
 
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {

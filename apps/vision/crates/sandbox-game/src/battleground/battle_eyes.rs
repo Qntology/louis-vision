@@ -9,7 +9,8 @@ use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
 use lv_core::gemma_vision::{preprocess_dense, RgbImage, VisionTower};
 
 use super::ears::Ears;
-use super::hearing::Noise;
+use super::hearing::{Noise, NoiseKind};
+use super::onsets::Onsets;
 use super::quick_eye::QuickEye;
 use super::view::under_map;
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
@@ -116,18 +117,21 @@ enum Eyes {
 /// Eyes and ears that were taught on our own island.
 pub struct Learned {
     eyes: Eyes,
+    /// Hears loading and pins.
     ears: Ears,
+    /// Hears everybody who shoots or walks, each by himself.
+    onsets: Onsets,
 }
 
 impl Learned {
     /// The player's eyes and ears. They are inside the program.
     pub fn own(device: &Device) -> Result<Self> {
-        Ok(Learned { eyes: Eyes::Quick(QuickEye::own(device)?), ears: Ears::own()? })
+        Ok(Learned { eyes: Eyes::Quick(QuickEye::own(device)?), ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// `gemma`: the folder of `embeddinggemma-2`.
     pub fn patient(gemma: &Path, device: &Device) -> Result<Self> {
-        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), Reader::load(OWN_READER)?), ears: Ears::own()? })
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), Reader::load(OWN_READER)?), ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// What it says of the picture, and the limits above which a patch counts.
@@ -179,7 +183,13 @@ impl Senses for Learned {
     }
 
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
-        self.ears.hear_piece(audio).unwrap_or_else(|e| {
+        if super::hearing::tries('o') { return self.ears.hear_piece(audio).unwrap(); }
+        let both = || -> Result<Vec<Noise>> {
+            let mut noises = self.onsets.hear_piece(audio)?;
+            noises.extend(self.ears.hear_piece(audio)?.into_iter().filter(|n| matches!(n.kind, NoiseKind::Reload | NoiseKind::Pin)));
+            Ok(noises)
+        };
+        both().unwrap_or_else(|e| {
             eprintln!("[BATTLE EARS] the sound could not be read: {e:#}");
             Vec::new()
         })
