@@ -1,7 +1,7 @@
-"""python battle_eye_export.py EYE.pt OUT.safetensors : folds every norm into its layer, writes halves, and what the net says of three made pictures"""
+"""python island_eye_export.py EYE.pt OUT.safetensors : folds every norm into its layer, writes halves, and what the net says of three made pictures"""
 import sys,torch,json,numpy as np
 from safetensors.torch import save_file
-from battle_eye import Eye,norm
+from island_eye import Eye,norm
 d=torch.load(sys.argv[1]); net=Eye(); net.load_state_dict(d['sd']); net.eval(); sd={}
 for name,l in [(f'net.{i}',l) for i,l in enumerate(net.net)]+[(f'wide.{i}',l) for i,l in enumerate(net.wide)]:
     g=l[1].weight/torch.sqrt(l[1].running_var+l[1].eps); sd[name+'.weight']=l[0].weight*g[:,None,None,None]; sd[name+'.bias']=l[1].bias-l[1].running_mean*g

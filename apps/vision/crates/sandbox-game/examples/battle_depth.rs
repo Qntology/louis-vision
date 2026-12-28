@@ -4,7 +4,7 @@
 
 use lv_spatial::frame::Rgb;
 use lv_spatial::stereo::{sgbm, SgbmCfg, StereoRig};
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::senses::{told_ways, way_at, Senses, WAYS, WAY_M};
 use sandbox_game::battleground::view::focal;
 use sandbox_game::battleground::world::Solid;

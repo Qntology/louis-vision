@@ -8,7 +8,7 @@ use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
 
 /// What the signs on the screen say.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Signs {
     pub heading: Option<f32>,
     pub health: f32,

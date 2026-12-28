@@ -149,7 +149,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = W as f32 / 2.0 / half_view.to_radians().tan();
-        View { game, eye: me.eye(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -217,6 +217,31 @@ impl<'a> View<'a> {
             self.rgb.fill(shade);
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
+        let (columns, _) = self.columns(false);
+        for (y, row) in self.rgb.chunks_exact_mut(W * 3).enumerate() {
+            for (pixel, column) in row.chunks_exact_mut(3).zip(&columns) {
+                pixel.copy_from_slice(&column[y]);
+            }
+        }
+        GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb }
+    }
+
+    /// Every other fighter of whom something can be seen: who, how many points, the middle of them across, and the highest and lowest row.
+    pub fn shown(&self) -> Vec<(usize, u32, f32, usize, usize)> {
+        let (_, owners) = self.columns(true);
+        let mut found: std::collections::BTreeMap<u16, (u32, f32, usize, usize)> = Default::default();
+        for (x, owner) in owners.iter().enumerate() {
+            for (y, who) in owner.iter().enumerate().filter(|(_, who)| **who > 1) {
+                let f = found.entry(*who).or_insert((0, 0.0, H, 0));
+                *f = (f.0 + 1, f.1 + x as f32, f.2.min(y), f.3.max(y));
+            }
+        }
+        found.into_iter().map(|(who, (n, x, top, low))| (who as usize - 1, n, x / n as f32 + 0.5, top, low)).collect()
+    }
+
+    /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
+    /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody.
+    fn columns(&self, people: bool) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
         let cards = self.cards();
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
         for (i, card) in cards.iter().enumerate() {
@@ -235,19 +260,16 @@ impl<'a> View<'a> {
                 }
             }
         }
-        let columns: Vec<[[u8; 3]; H]> = by_column.par_iter().enumerate().map(|(x, seen)| self.column(x, &cards, seen)).collect();
-        for (y, row) in self.rgb.chunks_exact_mut(W * 3).enumerate() {
-            for (pixel, column) in row.chunks_exact_mut(3).zip(&columns) {
-                pixel.copy_from_slice(&column[y]);
-            }
-        }
-        GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb }
+        let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i > 0));
+        by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen) }).unzip()
     }
 
     fn cards(&self) -> Vec<Card<'a>> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
-        let people = game.fighters.iter().enumerate().skip(1).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
+        // Behind its own shoulder it sees itself.
+        let own = usize::from(self.eye == game.player().eye());
+        let people = game.fighters.iter().enumerate().skip(own).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind) });
@@ -262,8 +284,8 @@ impl<'a> View<'a> {
     }
 
     /// One upright line of the picture, from the top.
-    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)]) -> [[u8; 3]; H] {
-        let mut out = [[0u8; 3]; H];
+    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)]) -> ([[u8; 3]; H], [u16; H]) {
+        let (mut out, mut whose) = ([[0u8; 3]; H], [0u16; H]);
         let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
         let aside = slope.atan();
@@ -353,7 +375,7 @@ impl<'a> View<'a> {
         let mut cards_left = cards_left.into_iter().peekable();
         for &(near, _, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(&mut out, slope, &cards[*c as usize], *at, curtain, &depth);
+                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth);
             }
             let b = &game.blocks[i as usize];
             let (hx, hz) = (ex + dx * near, ez + dz * near);
@@ -375,15 +397,16 @@ impl<'a> View<'a> {
                 let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
                 let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);
                 out[y] = ink(self.lit(base.map(|v| v * shade * mark), near, curtain));
+                whose[y] = 0;
             }
         }
         for (at, c) in cards_left {
-            self.card(&mut out, slope, &cards[*c as usize], *at, curtain, &depth);
+            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth);
         }
-        out
+        (out, whose)
     }
 
-    fn card(&self, out: &mut [[u8; 3]; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -412,6 +435,7 @@ impl<'a> View<'a> {
             };
             if let Some((c, glows)) = c {
                 out[y] = ink(if glows { c } else { self.lit(c, far, curtain) });
+                whose[y] = if let What::Person(_, i) = card.what { i as u16 + 1 } else { 0 };
             }
         }
     }
@@ -482,7 +506,7 @@ impl<'a> View<'a> {
                 self.fill(x - 26, y - 14 + n * 14, 12, 12, c);
             }
         }
-        // Coloured dots of three points do not live through a stream: there the counts are white on a dark plate, as in the real game.
+        // Coloured dots of three points do not live through a stream: there the counts are white on a dark plate, as in the published pictures.
         let plain = game.config.like || game.config.streamed;
         let paint = |c: [f32; 3]| if plain { white } else { c };
         if plain {

@@ -68,7 +68,7 @@ pub struct BattleConfig {
     /// Smoke and stun grenades lie about too, and more of the others.
     #[serde(default)]
     pub throwables: bool,
-    /// Bullets, wounds, armour, loading, healing, feet and the zone by the numbers of the real game (real.rs), as far as they are known.
+    /// Bullets, wounds, armour, loading, healing, feet and the zone by the published numbers (real.rs), as far as they are known.
     #[serde(default)]
     pub real: bool,
     /// It begins in a plane, with the official keys (like.rs).
@@ -374,6 +374,8 @@ pub struct Battle {
     pub signs_only: bool,
     /// How far the head is turned from the body while LeftAlt is held.
     pub looks_aside: f32,
+    /// The picture is taken from behind the right shoulder, not from the eye. `v` changes it; aiming and driving are seen by the eye.
+    pub third: bool,
     pub flying: Vec<Flying>,
     pub clouds: Vec<Cloud>,
     pub bullets: Vec<real::Bullet>,
@@ -479,7 +481,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: false, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -1044,6 +1046,24 @@ impl Battle {
         }
     }
 
+    /// Where the picture is taken from. Behind the shoulder as far as walls let it. Read off four moments of a match
+    /// on Sanhok (youtube FDtiWkOv27E at 150, 260, 420 and 640 s): 2.7 m back, 0.3 m aside, and 0.4 m above the eye, so that its own head stands
+    /// below the middle of the picture. Within a few tenths.
+    pub fn camera(&self) -> [f32; 3] {
+        let me = &self.fighters[0];
+        let eye = me.eye();
+        if !self.third || self.aiming || self.drives.is_some() || self.air.is_some() || !me.alive {
+            return eye;
+        }
+        let yaw = me.yaw + self.looks_aside;
+        let (side, back) = ([yaw.cos(), 0.0, -yaw.sin()], heading(yaw + std::f32::consts::PI, -me.pitch));
+        let aside = (self.first_solid(eye, side, 0.5) - 0.2).clamp(0.0, 0.3);
+        let up = (self.first_solid(eye, [0.0, 1.0, 0.0], 0.6) - 0.2).clamp(0.0, 0.4);
+        let from = [eye[0] + side[0] * aside, eye[1] + up, eye[2] + side[2] * aside];
+        let far = (self.first_block(from, back, 2.95) - 0.25).clamp(0.0, 2.7);
+        [from[0] + back[0] * far, from[1] + back[1] * far, from[2] + back[2] * far]
+    }
+
     /// `m` opens and closes the map; the wheel draws a big one nearer and farther.
     pub(super) fn turn_map(&mut self, input: &StepInput) {
         self.map_open ^= self.pressed(input, "m");
@@ -1064,7 +1084,7 @@ impl Battle {
     }
 
     fn play(&mut self, input: &StepInput) {
-        let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
+        let (crouch, prone, view) = (self.pressed(input, "c"), self.pressed(input, "z"), self.pressed(input, "v"));
         self.turn_map(input);
         let (mut reload, mut pick, mut heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
         if self.config.like {
@@ -1086,6 +1106,7 @@ impl Battle {
             me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
         }
         me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
+        self.third ^= view;
         if crouch {
             me.stance = if me.stance == 1 { 0 } else { 1 };
         }

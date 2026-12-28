@@ -5,7 +5,7 @@
 //! for diagnosis and never as a score, `told-` and what it is told: `people`, `things`, `ways`, `sounds` joined by `+`; `learned+told-…` has its own senses for the rest.
 
 use sandbox_game::battleground::player::Walker;
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::senses::{Numb, Senses};
 use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, StepInput};
@@ -41,6 +41,7 @@ fn main() {
                     Err(_) => Survivor::of(&game.config),
                 };
                 survivor.thinks = std::env::var("THINKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                survivor.views = std::env::var("VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
                 survivor.leads = std::env::var_os("LEADS").is_some();
                 play_on(&mut game, &mut survivor, senses.as_mut(), u64::MAX, told, true).expect("lawful acts");
                 looks = Some(survivor.looks);

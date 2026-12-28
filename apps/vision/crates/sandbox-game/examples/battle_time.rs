@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::player::read_signs;
 use sandbox_game::battleground::senses::Senses;
 use sandbox_game::battleground::{Battle, BattleConfig, StepInput};
@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
         let begun = Instant::now();
         std::hint::black_box(game.frame());
         if look >= 5 {
-            add("drawing (not ours in the real game)", since(begun));
+            add("drawing (the official benchmark draws by itself)", since(begun));
         }
         let begun = Instant::now();
         std::hint::black_box(read_signs(&shown.frame));

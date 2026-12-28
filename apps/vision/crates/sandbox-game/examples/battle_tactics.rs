@@ -1,8 +1,8 @@
 //! Is a plan worth it? `battle_tactics FIRST COUNT LEVEL`: every scene of battleground/tactics.rs on the same seeds, as the player is and
-//! with the plan told everything; a fourth word names the scenes and ways, as `room0,cover0,crossfire2`; way 9 is what it does by its own ears. The player has its own ears and is told what can be seen.
+//! with the plan told everything; a fourth word names the scenes and ways, as `room0,cover0,crossfire2`. The player has its own ears and is told what can be seen.
 
 use rayon::prelude::*;
-use sandbox_game::battleground::battle_eyes::Learned;
+use sandbox_game::battleground::island_eyes::Learned;
 use sandbox_game::battleground::tactics::{play, set, Outcome, Plan, Scene};
 use sandbox_game::battleground::Level;
 
@@ -10,7 +10,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (first, count) = (args[1].parse::<u64>().unwrap(), args[2].parse::<u64>().unwrap());
     let level = Level::from_id(&args[3]).unwrap();
-    for (scene, way) in [(Scene::Room, 0), (Scene::Cover, 0), (Scene::Crossfire, 0), (Scene::Crossfire, 1), (Scene::Crossfire, 2), (Scene::Above, 0), (Scene::Above, 1), (Scene::Above, 2), (Scene::Room, 9), (Scene::Cover, 9), (Scene::Crossfire, 9)] {
+    for (scene, way) in [(Scene::Room, 0), (Scene::Cover, 0), (Scene::Crossfire, 0), (Scene::Crossfire, 1), (Scene::Crossfire, 2), (Scene::Above, 0), (Scene::Above, 1), (Scene::Above, 2)] {
         if args.get(4).is_some_and(|only| !only.split(',').any(|o| o == format!("{scene:?}{way}").to_lowercase())) {
             continue;
         }
@@ -18,7 +18,7 @@ fn main() {
             .into_par_iter()
             .map_init(|| Learned::own(&candle_core::Device::Cpu).unwrap(), |senses, seed| {
                 let b = set(scene, seed, level)?;
-                Some((play(b.clone(), scene, Plan::Usual, senses, 60), play(b, scene, if way == 9 { Plan::Own } else { Plan::Best(way) }, senses, 60)))
+                Some((play(b.clone(), scene, Plan::Usual, senses, 60), play(b, scene, Plan::Best(way), senses, 60)))
             })
             .flatten()
             .collect();

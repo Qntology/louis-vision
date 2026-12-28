@@ -1,4 +1,4 @@
-"""Teaches the reader of sandbox-game battleground/battle_eyes.rs.
+"""Teaches the reader of sandbox-game battleground/island_eyes.rs.
 
     battle_sights EMBEDDINGGEMMA_FOLDER 8 SEED PICTURES LIGHT LOOKS/NAME   (example of sandbox-game; LIGHT 1 for the names other*)
     python battle_reader.py LOOKS OUT.safetensors [ROUNDS]

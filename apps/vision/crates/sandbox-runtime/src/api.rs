@@ -14,7 +14,7 @@ use crate::runtime::{label_ko, FrameView, Runtime, Submission};
 pub const MIN_CELLS: usize = 32;
 pub const MAX_CELLS: usize = 160;
 
-pub const COMMANDS: [&str; 101] = [
+pub const COMMANDS: [&str; 102] = [
     "act_status",
     "sensory_mode_set",
     "stage_dmx_state",
@@ -115,6 +115,7 @@ pub const COMMANDS: [&str; 101] = [
     "battle_begin",
     "battle_guest",
     "battle_answer",
+    "battle_sense",
     "battle_truth",
 ];
 
@@ -1862,6 +1863,7 @@ impl Runtime {
             "battle_begin" => self.api_battle_begin(args),
             "battle_guest" => self.api_battle_guest(args),
             "battle_answer" => self.api_battle_answer(args),
+            "battle_sense" => self.api_battle_sense(args),
             "battle_truth" => self.api_battle_truth(),
             "sim_step" => {
                 let ticks = num(args, "ticks").unwrap_or(1.0).max(1.0) as u32;

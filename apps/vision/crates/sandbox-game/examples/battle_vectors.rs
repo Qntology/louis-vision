@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use sandbox_game::battleground::battle_eyes::{patch_vectors, tower, PATCH, ROWS, SKY_ROWS, WIDE};
+use sandbox_game::battleground::island_eyes::{patch_vectors, tower, PATCH, ROWS, SKY_ROWS, WIDE};
 use sandbox_game::battleground::{FRAME_H, FRAME_W};
 use sandbox_game::render::GameFrame;
 use sandbox_world::rng::Rng;

@@ -1,16 +1,16 @@
 //! The quick eye of the battle player: a small net that looks at the picture itself, taught on looks as they come in matches of
-//! our own island. It answers what the reader over EmbeddingGemma 2 answers ([`super::battle_eyes`]): on which patches people and
+//! our own island. It answers what the reader over EmbeddingGemma 2 answers ([`super::island_eyes`]): on which patches people and
 //! things are, and how far each way is open.
 
 use anyhow::{Context, Result};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
 
-use super::battle_eyes::{Said, COLS, PATCH, ROWS, SKY_ROWS};
+use super::island_eyes::{Said, COLS, PATCH, ROWS, SKY_ROWS};
 use super::senses::{WAYS, WAY_M};
 use crate::render::GameFrame;
 
-const OWN: &[u8] = include_bytes!("../../assets/battle_eye.safetensors");
+const OWN: &[u8] = include_bytes!("../../assets/island_eye.safetensors");
 
 /// Which layers halve the picture. The others add to what comes in.
 const HALVES: [bool; 8] = [true, true, false, true, false, true, false, false];
@@ -82,7 +82,7 @@ mod tests {
     use super::*;
     use crate::battleground::{FRAME_H, FRAME_W};
 
-    /// What the net that was taught (tools/distill/battle_eye.py) says of three made pictures: how sure of people on the whole, the surest
+    /// What the net that was taught (tools/distill/island_eye.py) says of three made pictures: how sure of people on the whole, the surest
     /// thing, the places in one patch, and how far it is open on the whole and to one side. Written by its export.
     const TAUGHT: [[f32; 6]; 3] = [[-4.908608, -0.198934, 0.240248, -0.368624, 9.999993, 10.0], [-7.629088, -2.59431, 0.611425, 0.087463, 9.864281, 9.863383], [-13.565696, -4.241924, 0.251044, 0.037731, 5.113927, 5.088495]];
 

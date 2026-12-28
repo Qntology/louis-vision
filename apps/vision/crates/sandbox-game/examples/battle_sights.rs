@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use sandbox_game::battleground::battle_eyes::{patch_vectors, tower};
+use sandbox_game::battleground::island_eyes::{patch_vectors, tower};
 use sandbox_game::battleground::senses::{in_picture, told_ways, SightKind};
 use sandbox_game::battleground::world::LootKind;
 use sandbox_game::battleground::{Battle, BattleConfig, Repeat, StepInput};

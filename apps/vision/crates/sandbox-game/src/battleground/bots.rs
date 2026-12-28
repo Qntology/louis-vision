@@ -23,7 +23,7 @@ pub enum Level {
     High,
     /// Half low, a third middle, the rest high.
     Mixed,
-    /// As the bots of the real game are said to be: most go about and only shoot when shot at, the others see somebody late and near.
+    /// As the bots of the official benchmark are said to be: most go about and only shoot when shot at, the others see somebody late and near.
     Calm,
 }
 

@@ -1,4 +1,4 @@
-//! The real game's numbers as far as they are known: one rifle (an M416), a level 2 vest and helmet. Where every number
+//! Published numbers, as far as they are known: one rifle (an M416), a level 2 vest and helmet. Where every number
 //! comes from, and which nobody publishes, stands in docs/battleground_real.md of the benchmark repository.
 
 use super::world::{hits, Battle, DeathCause, TALL};
