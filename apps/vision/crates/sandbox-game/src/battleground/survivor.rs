@@ -93,6 +93,10 @@ pub struct Looks {
     pub runs: (u32, u32),
 }
 
+/// A zone narrower than this moves on so soon that lying still at its rim only means running later.
+const SETTLE_ABOVE_M: f32 = 100.0;
+const SHELTER_NEAR_M: f32 = 40.0;
+
 /// Turning round once to find the best way out.
 #[derive(Clone, Copy, Debug)]
 struct Scan {
@@ -153,6 +157,10 @@ pub struct Survivor {
     /// The last picture was taken from behind the shoulder, as far as it knows; and when it wants that: never, always, behind cover, there and in rooms.
     third: bool,
     pub views: u8,
+    /// Rules on trial: inside the next zone it stays where it is instead of running on to a house far away; hurt by somebody it does not see, it first gets out of his line.
+    pub settles: bool,
+    pub covers: bool,
+    covered_at: u64,
     /// The direction the last one it saw or heard was in, and when that was.
     threat: Option<(f32, u64)>,
     seen_at: Option<u64>,
@@ -196,12 +204,17 @@ pub struct Survivor {
     stood: u32,
 }
 
+/// Whether a rule is tried: `BATTLE_TRY=settle,cover`. One program then plays both ways, and the island stays the same.
+fn on_trial(rule: &str) -> bool {
+    std::env::var("BATTLE_TRY").is_ok_and(|names| names.split(',').any(|name| name == rule))
+}
+
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -502,6 +515,8 @@ impl Survivor {
         let (goal, to_search) = match house {
             Some(h) => (*h, true),
             None if in_zone(at, 0.8) && self.chart.in_house(at) => (at, false),
+            // In a wide zone the way to a far house is the danger, not the open ground: 14 of 22 died running inside the next zone (2026-12-28).
+            None if self.settles && signs.mag.is_some() && in_zone(at, 0.9) && r * metres > SETTLE_ABOVE_M => (shelter().copied().filter(|h| apart(*h, at) * metres < SHELTER_NEAR_M).unwrap_or(at), false),
             None => (shelter().copied().unwrap_or((zx, zy)), false),
         };
         self.door_tries = if to_search && apart(goal, at) < 6.0 { self.door_tries + 1 } else { 0 };
@@ -785,6 +800,16 @@ impl Survivor {
                 self.run(&mut act, turn_between(yaw, away), away, 8.0);
                 return act;
             }
+        }
+        if let Some(shot) = shot.filter(|_| self.covers && signs.hurt && armed && foe.is_none() && self.now > self.covered_at + 120) {
+            // Whoever hit it has it in his sight: across his line to the side that is open farther, and only then it looks for him.
+            let off = turn_between(yaw, shot.at);
+            let open = |side: f32| look.ways.iter().enumerate().filter(|(i, _)| turn_between(way_at(*i), off + side).abs() < 0.5).map(|(_, open)| *open).fold(0.0, f32::max);
+            let side = if open(PI / 2.0) > open(-PI / 2.0) { PI / 2.0 } else { -PI / 2.0 };
+            self.covered_at = self.now;
+            let mut act = Vec::new();
+            self.run(&mut act, off + side, yaw + off + side, 9.0);
+            return act;
         }
         if let Some(foe) = foe.filter(|_| !armed && self.search == 0) {
             // Out of sight, to the side that is open.
@@ -1194,6 +1219,49 @@ mod tests {
         assert!(!act.last().unwrap().presses("1"), "the next look is not magnified");
         let unarmed = Signs { mag: None, ..signs };
         assert!(Survivor::default().decide(&blank, &unarmed, &there).iter().all(|s| !s.presses("0")));
+    }
+
+    #[test]
+    fn inside_a_wide_zone_it_does_not_run_on_to_a_house_far_away() {
+        let mut far = 0;
+        for seed in 0..8 {
+            let went = [false, true].map(|settles| {
+                let mut game = Battle::new(seed, BattleConfig { bots: 1, ..BattleConfig::default() });
+                (game.fighters[1].alive, game.map_open) = (false, true);
+                let me = &mut game.fighters[0];
+                (me.armed, me.mag, me.spare) = (true, 30, 90);
+                let (x, z) = (me.x, me.z);
+                // It stands at 0.7 of the way out; the middle lies towards the middle of the island.
+                let (dx, dz) = (400.0 - x, 400.0 - z);
+                let far = dx.hypot(dz).max(1.0);
+                (game.next_zone.r, game.next_zone.x, game.next_zone.z) = (200.0, x + dx / far * 140.0, z + dz / far * 140.0);
+                let near = game.blocks.iter().filter(|b| b.solid == super::super::world::Solid::Roof).any(|b| ((b.lo[0] + b.hi[0]) / 2.0 - x).hypot((b.lo[1] + b.hi[1]) / 2.0 - z) < 55.0);
+                let mut player = Survivor { settles, now: 9000, ..Survivor::default() };
+                let frame = game.frame();
+                let act = player.decide(&frame, &read_signs(&frame), &Look::default());
+                check_act(&act).unwrap();
+                (near, player.hold > 0)
+            });
+            if !went[0].0 {
+                far += 1;
+                assert_eq!((went[0].1, went[1].1), (false, true), "seed {seed}");
+            }
+        }
+        assert!(far >= 2, "{far} places without a house nearby");
+    }
+
+    #[test]
+    fn hurt_by_somebody_unseen_it_first_leaves_his_line() {
+        let signs = Signs { heading: Some(1.0), health: 60.0, mag: Some(30), spare: 90, hurt: true, ..Signs::default() };
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        let shot = Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|i| if i == 0 { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES] };
+        for (covers, runs) in [(false, false), (true, true)] {
+            let mut player = Survivor { now: 500, covers, ..Survivor::default() };
+            heard(&mut player, shot, 1.0);
+            let act = player.decide(&blank, &signs, &Look::default());
+            check_act(&act).unwrap();
+            assert_eq!(act.iter().any(|s| s.has("LeftShift")), runs, "covers {covers}: {act:?}");
+        }
     }
 
     fn heard(player: &mut Survivor, noise: Noise, yaw: f32) {
