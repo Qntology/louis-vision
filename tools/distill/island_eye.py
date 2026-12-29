@@ -64,11 +64,15 @@ def say(n,o,w,D,lim):
 L=['low','middle','high']
 if __name__=='__main__':
     torch.set_num_threads(int(sys.argv[3]) if len(sys.argv)>3 else 6); torch.manual_seed(0); rng=np.random.default_rng(0); t0=time.time(); most=float(sys.argv[2])*60
-    # Looks of the island with bushes and grass (GREEN=1) have names that end in _green.
+    # Looks of the island with bushes and grass (GREEN=1) have names that end in _green, those of matches like the official ones as a stream
+    # leaves them (LIKE=1 STREAMED=1) in _stream. Matches are played with streamed pictures: ONLY=_stream chooses the limits on those.
     import glob
-    green=lambda k:sorted(f[:-6] for f in glob.glob(k+'_*_green.jsonl'))
-    T=data(['train_'+l+k for l in L for k in ('','2')]+green('train')); Dv=data(['dev_'+l for l in L]+green('dev')); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
-    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); p/=p.sum(); peak=2e-3; ways_only='WAYS_ONLY' in os.environ
+    green=lambda k:sorted(f[:-6] for e in ('_green','_stream') for f in glob.glob(k+'_*'+e+'.jsonl') if os.path.exists(f[:-6]+'.rgb'))
+    streamed=lambda k:[n for n in green(k) if n.endswith(os.environ.get('ONLY','_stream'))]
+    use=['train_'+l+k for l in L for k in ('','2')]+green('train'); T=data(use); NAMES=[n for n in use for _ in range(min(len(open(n+'.jsonl').readlines()),os.path.getsize(n+'.rgb')//(448*1024*3)))]; Dv=data(streamed('dev') if 'ONLY' in os.environ else ['dev_'+l for l in L]+green('dev')); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
+    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); 
+    if 'ONLY' in os.environ: s=np.array([n.endswith(os.environ['ONLY']) for n in NAMES]); p=np.where(s,p/p[s].sum(),p/p[~s].sum())
+    p/=p.sum(); peak=2e-3; ways_only='WAYS_ONLY' in os.environ
     if ways_only:  # what sees people stays as it is, its norms too; only the part that sees the ways learns
         for q in (*net.net.parameters(),*net.out.parameters()): q.requires_grad_(False)
         p=np.where(T['third'],.3,1.)*np.where((T['ways']<5).float().mean(1).numpy()>.2,2.,1.); p/=p.sum()

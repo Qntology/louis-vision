@@ -229,10 +229,22 @@ pub fn round_the_shoulder(right: f32, up: f32, pitch: f32, far: f32) -> (f32, f3
     (aside.atan2(ahead) - (ASIDE / flat).clamp(-1.0, 1.0).asin(), (over / flat).atan() - (OVER / flat).clamp(-1.0, 1.0).asin() - pitch)
 }
 
-/// Somebody hidden and one or two who come by and do not know of him, on the island where things grow. `trunk`: behind a tree, a rock or a
-/// wall instead of in a bush.
-pub fn set_ambush(seed: u64, level: Level, trunk: bool, many: u32) -> Option<Battle> {
-    let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots: many, first_wait_s: 600.0, bots_play: level, real: true, green: true, ..BattleConfig::default() });
+/// Where somebody lies in wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Bush,
+    /// Behind a tree, a rock or a wall.
+    Trunk,
+    /// Where he happens to stand, with nothing about him.
+    Open,
+    /// Where he happens to stand, with a trunk, a rock or a wall within twelve metres.
+    Near,
+}
+
+/// Somebody who waits and one or two who come by and do not know of him, on the island where things grow.
+pub fn set_ambush(seed: u64, level: Level, at: Spot, many: u32, green: bool) -> Option<Battle> {
+    let trunk = at == Spot::Trunk;
+    let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots: many, first_wait_s: 600.0, bots_play: level, real: true, green, ..BattleConfig::default() });
     b.loot.clear();
     b.goes_on = true;
     for _ in 0..400 {
@@ -243,7 +255,7 @@ pub fn set_ambush(seed: u64, level: Level, trunk: bool, many: u32) -> Option<Bat
         if !on(&b, me) || !them.iter().all(|p| on(&b, *p)) {
             continue;
         }
-        let spot = if trunk { b.nearest_cover(me, them[0], 12.0) } else { b.green.as_ref()?.near(me.0, me.1, 12.0).first().map(|p| (p.x, p.z)) };
+        let spot = if at == Spot::Open || at == Spot::Near && b.nearest_cover(me, them[0], 12.0).is_some() { Some(me) } else if at == Spot::Near { None } else if trunk { b.nearest_cover(me, them[0], 12.0) } else { b.green.as_ref()?.near(me.0, me.1, 12.0).first().map(|p| (p.x, p.z)) };
         let Some(spot) = spot.filter(|p| on(&b, *p)) else { continue };
         let beside = if b.dice(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 } * b.dice(4.0, 12.0);
         for i in 0..=many as usize {
@@ -254,7 +266,7 @@ pub fn set_ambush(seed: u64, level: Level, trunk: bool, many: u32) -> Option<Bat
             (f.x, f.z, f.pitch, f.swims, f.health) = (p.0, p.1, 0.0, false, 100.0);
             (f.armed, f.mag, f.spare, f.vest) = (true, 30, 90, true);
             f.yaw = if i == 0 { way } else { way + std::f32::consts::PI };
-            f.stance = if i == 0 && !trunk { 1 } else { 0 };
+            f.stance = if i == 0 && at == Spot::Bush { 1 } else { 0 };
             f.stays_put();
             // Past the hidden one and on.
             f.goal = (spot.0 - way.sin() * 25.0 + way.cos() * beside, spot.1 - way.cos() * 25.0 - way.sin() * beside);
@@ -263,6 +275,48 @@ pub fn set_ambush(seed: u64, level: Level, trunk: bool, many: u32) -> Option<Bat
         return Some(b);
     }
     None
+}
+
+/// The player as it is, or with the rule on trial to wait behind something, by its own ears and by its own eyes or told what it sees.
+/// Says also how often it went behind something and how many looks it waited there.
+///
+/// `told_cover`: when it hears somebody it is told the nearest thing to stand behind and goes there, to know what the best such rule could win.
+pub fn passes(mut b: Battle, waits: bool, told_cover: bool, own_eyes: bool, senses: &mut dyn Senses, seconds: u64) -> (Outcome, (u32, u32)) {
+    let mut player = Survivor::of(&b.config);
+    (player.thinks, player.waits) = (2, waits);
+    let (mut frame, mut audio, mut known) = (b.frame(), Vec::new(), 0);
+    let told = if own_eyes { Told::default() } else { told(false) };
+    let mut not_before = 0;
+    while !b.over() && b.player().alive && b.step < seconds * 30 && b.fighters[1..].iter().any(|f| f.alive) {
+        let heard = b.mixer.heard.len();
+        let Ok(shown) = player.turn_of(&mut b, senses, &frame, &audio, known, told, false) else { break };
+        (frame, audio, known) = (shown.frame, shown.audio, heard);
+        let me = b.player();
+        let here = (me.x, me.z);
+        let seen = |b: &Battle| super::senses::people_shown(b).iter().any(|p| p.part > 0.15);
+        if !told_cover || !me.alive || me.mag < 8 || b.step < not_before || seen(&b) {
+            continue;
+        }
+        let Some((at, metres)) = player.heard_near(60.0) else { continue };
+        let from = (here.0 + at.sin() * metres, here.1 + at.cos() * metres);
+        let Some(to) = b.nearest_cover(here, from, 10.0) else { continue };
+        not_before = b.step + 240;
+        player.lay_in_wait.0 += 1;
+        let far = (to.0 - here.0).hypot(to.1 - here.1);
+        let mut act = head_to(turn_between(me.yaw, (to.0 - here.0).atan2(to.1 - here.1)), -me.pitch);
+        act.push(StepInput { repeat: Repeat(((far / 6.2 * 30.0) as u32).clamp(1, 60)), ..StepInput::hold(&["w", "LeftShift"], 1) });
+        let _ = b.act_unseen(&act);
+        let me = b.player();
+        let _ = b.act_unseen(&head_to(turn_between(me.yaw, (from.0 - me.x).atan2(from.1 - me.z)), 0.0));
+        while b.step < not_before && b.player().alive && !seen(&b) && b.hurt_mark > 20 {
+            player.lay_in_wait.1 += 1;
+            let _ = b.act_unseen(&[StepInput::wait(8)]);
+        }
+        let Ok(shown) = b.act(&[StepInput::wait(1)]) else { break };
+        (frame, audio, known) = (shown.frame, shown.audio, b.mixer.heard.len());
+    }
+    let t = b.truth();
+    (Outcome { alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, planned: player.lay_in_wait.0 }, player.lay_in_wait)
 }
 
 /// Lies in wait and fires at whom its own picture shows within `near` metres: by the eye through the sights, or from behind the shoulder with the

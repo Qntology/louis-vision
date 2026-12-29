@@ -23,6 +23,26 @@ const LATE_FOR_A_RIFLE_S: f32 = 60.0;
 const WALK_M_PER_S: f32 = 4.3;
 /// The longest run between two looks, in steps.
 const RUN_STEPS: u32 = 42;
+/// So many looks it waits behind something for whom it heard.
+const WAITS: u32 = 10;
+
+/// Something that stands by itself near by and hides who stands behind it from `towards`: a trunk, a rock or the end of a wall, narrower than
+/// what is open on both sides of it. Where it is and how far; the nearest to that direction.
+fn stands_alone(ways: &[f32], towards: f32) -> Option<(f32, f32)> {
+    if ways.len() != WAYS {
+        return None;
+    }
+    let found = (1..WAYS - 1).filter(|&i| (0.4..7.5).contains(&ways[i]) && (way_at(i) - towards).abs() < 0.45).filter_map(|i| {
+        let open = |j: usize| ways[j] > ways[i] + 2.5;
+        let left = (0..i).rev().find(|&j| open(j))?;
+        let right = (i + 1..WAYS).find(|&j| open(j))?;
+        // Wide enough to hide behind and not so wide that nothing is seen beside it.
+        let wide = (way_at(right) - way_at(left)) * ways[i];
+        (0.35..2.6).contains(&wide).then(|| ((way_at(left) + way_at(right)) / 2.0, ways[i]))
+    });
+    found.min_by(|a, b| (a.0 - towards).abs().total_cmp(&(b.0 - towards).abs()))
+}
+
 /// How far a throw goes by how high one looks, on flat ground: from the flight of the real rules.
 const THROWS: [(f32, f32); 9] = [(6.8, -0.5), (12.5, -0.3), (17.1, -0.2), (22.9, -0.1), (28.9, 0.0), (34.8, 0.1), (39.1, 0.2), (42.4, 0.3), (44.5, 0.4)];
 
@@ -219,6 +239,14 @@ pub struct Survivor {
     hurt_at: Option<u64>,
     /// On trial: shorter runs where it is dangerous, so that it looks more often.
     looks_out: bool,
+    /// On trial: it lies down before it listens for somebody it does not see. Upright and turning it was attacked as often as in a run
+    /// (120 matches, 2026-12-29).
+    pub ducks: bool,
+    /// On trial: behind a trunk or a rock near by it waits for whom it heard. In the open waiting loses.
+    pub waits: bool,
+    /// How often it went behind something, and how many looks it waited there.
+    pub lay_in_wait: (u32, u32),
+    waited: u32,
     /// The run of this act goes on a way it can go on with at the next look; and how far the last run was meant to go.
     on_the_way: bool,
     ran_m: f32,
@@ -288,7 +316,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -792,6 +820,12 @@ impl Survivor {
         act
     }
 
+    /// The nearest who was heard a moment ago and is known well enough: where in the world, and how far.
+    pub fn heard_near(&self, reach: f32) -> Option<(f32, f32)> {
+        let all = [NoiseKind::Steps, NoiseKind::Reload, NoiseKind::Shot].into_iter().filter_map(|k| self.sounds.belief(k, self.now));
+        all.filter(|b| b.age < 3.0 && b.sure > 0.6 && b.metres < reach).min_by(|a, b| a.metres.total_cmp(&b.metres)).map(|b| (b.at, b.metres))
+    }
+
     fn risk_of(&mut self, signs: &Signs, look: &Look) -> Risk {
         if signs.hurt {
             self.hurt_at = Some(self.now);
@@ -1010,6 +1044,10 @@ impl Survivor {
             }
             if let Some(noise) = loads.or(shot.filter(|s| signs.hurt || s.metres < 90.0)).or(steps).filter(|b| b.up.abs() < 0.5 || b.metres > 15.0) {
                 let off = turn_between(yaw, noise.at);
+                if self.ducks && !self.lies && !signs.hurt && foe.is_none() && !self.hurry && noise.metres > 8.0 {
+                    self.lies = true;
+                    return press("z", 2);
+                }
                 if noise.sure < 0.72 && self.listens < 3 {
                     // Front or back? The head goes to one side and holds still, then to the other.
                     let fixed = [0.62, -1.15, 1.8][self.listens as usize];
@@ -1035,6 +1073,25 @@ impl Survivor {
                     self.run(&mut act, off, noise.at, 8.0);
                     return act;
                 }
+                if self.waits && !signs.hurt && noise.metres > 12.0 && signs.mag.is_some_and(|m| m >= 12) {
+                    if let Some((way, metres)) = stands_alone(&look.ways, off) {
+                        self.want = None;
+                        if metres > 1.7 {
+                            // Close behind it, with it between them.
+                            self.lay_in_wait.0 += 1;
+                            self.waited = 0;
+                            let mut act = Vec::new();
+                            self.run(&mut act, way, yaw + way, metres - 0.9);
+                            self.last_way = None;
+                            return act;
+                        }
+                        if self.waited < WAITS {
+                            (self.waited, self.lay_in_wait.1) = (self.waited + 1, self.lay_in_wait.1 + 1);
+                            return vec![StepInput::wait(12)];
+                        }
+                    }
+                }
+                self.waited = 0;
                 // It looks there for a while: he may show himself, or shoot again.
                 if self.watched < 1 {
                     self.watched += 1;
@@ -1509,6 +1566,19 @@ mod tests {
         let mut away = vec![StepInput { repeat: Repeat(40), ..StepInput::hold(&["w", "LeftShift"], 1) }];
         player.cuts_a_run(&mut away);
         assert_eq!(away[0].repeat.0, 40);
+    }
+
+    #[test]
+    fn a_trunk_is_told_from_a_wall_and_from_open_ground() {
+        let open = vec![10.0f32; WAYS];
+        assert!(stands_alone(&open, 0.0).is_none());
+        let mut trunk = open.clone();
+        trunk[15..18].fill(5.0);
+        let (way, metres) = stands_alone(&trunk, 0.0).unwrap();
+        assert!(way.abs() < 0.06 && metres == 5.0, "{way} {metres}");
+        // Not where he does not come from, and no wall over the whole picture.
+        assert!(stands_alone(&trunk, 0.6).is_none());
+        assert!(stands_alone(&vec![5.0; WAYS], 0.0).is_none());
     }
 
     #[test]
