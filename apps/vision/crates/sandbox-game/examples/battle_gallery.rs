@@ -167,5 +167,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (game.zone.x, game.zone.z, game.zone.r) = (x, z, far);
         save(name, &game)?;
     }
+
+    // Houses, one after the other, from a corner with nothing between; rooms with stairs; and rocks.
+    let mut game = new();
+    let homes = game.houses.clone();
+    let clear = |game: &Battle, x: f32, z: f32, to: [f32; 3]| {
+        let eye = [x, game.land.height(x, z) + 1.6, z];
+        let way: [f32; 3] = std::array::from_fn(|k| to[k] - eye[k]);
+        let far = way.iter().map(|v| v * v).sum::<f32>().sqrt();
+        eye[1] > 2.0 && game.first_block(eye, way.map(|v| v / far), far) > far - 9.0 && !game.blocks.iter().any(|b| x > b.lo[0] - 0.8 && x < b.hi[0] + 0.8 && z > b.lo[1] - 0.8 && z < b.hi[1] + 0.8)
+    };
+    let mut shown = 0;
+    for (i, h) in homes.iter().enumerate().step_by(7) {
+        let (mx, mz) = ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
+        let turn = i as f32 * 1.3;
+        let far = [15.0f32, 21.0, 34.0][shown % 3];
+        let (x, z) = (mx - turn.sin() * far, mz - turn.cos() * far);
+        if shown == 12 || !clear(&game, x, z, [mx, h.floor + 2.0, mz]) {
+            continue;
+        }
+        game.set_down(x, z, turn);
+        game.fighters[0].pitch = 0.08;
+        save(&format!("home_{shown:02}"), &game)?;
+        shown += 1;
+    }
+    for (k, h) in homes.iter().filter(|h| h.stairs.is_some()).step_by(5).take(4).enumerate() {
+        let (foot, head) = h.stairs.expect("asked for");
+        let (mx, mz) = ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
+        // From below across the room, or from above.
+        let (x, z) = (mx * 1.6 - foot[0] * 0.6, mz * 1.6 - foot[2] * 0.6);
+        game.set_down(x, z, (head[0] - x).atan2(head[2] - z));
+        game.fighters[0].y = if k % 2 == 0 { h.floor } else { head[1] };
+        save(&format!("room_{k}"), &game)?;
+    }
+    let rocks: Vec<_> = game.blocks.iter().filter(|b| b.solid == sandbox_game::battleground::world::Solid::Rock && b.hi[0] - b.lo[0] > 2.2).copied().collect();
+    let mut shown = 0;
+    for (i, b) in rocks.iter().enumerate().step_by(11) {
+        let (mx, mz) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+        let (turn, far) = (i as f32 * 0.9, [5.0f32, 9.0, 16.0, 6.0][shown % 4]);
+        let (x, z) = (mx - turn.sin() * far, mz - turn.cos() * far);
+        if shown == 4 || !clear(&game, x, z, [mx, b.y[1], mz]) {
+            continue;
+        }
+        game.set_down(x, z, turn);
+        game.fighters[0].pitch = -0.1;
+        save(&format!("rock_{shown}"), &game)?;
+        shown += 1;
+    }
+    // A village from above, as one comes down on it.
+    let v = game.land.villages[1];
+    game.set_down(v.x - v.r - 30.0, v.z - 14.0, 1.4);
+    game.fighters[0].y += 22.0;
+    game.fighters[0].pitch = -0.25;
+    save("village_above", &game)?;
+    game.set_down(v.x - v.r - 75.0, v.z, 1.57);
+    game.fighters[0].y += 4.0;
+    save("village_far", &game)?;
     Ok(())
 }

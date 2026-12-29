@@ -137,6 +137,8 @@ impl Default for BattleConfig {
 pub enum Solid {
     Wall,
     Roof,
+    /// A slab of the pitched roof that stands on the flat one, with `close`. It is drawn as one slope (houses.rs).
+    Slope,
     /// A floor above the ground, or a step of the stairs.
     Floor,
     /// Seen through, not walked through, and gone with the first round or whoever vaults through it.
@@ -424,6 +426,8 @@ pub struct Battle {
     pub land: Arc<Land>,
     pub blocks: Arc<Vec<Block>>,
     pub houses: Arc<Vec<House>>,
+    /// How the houses look, with `close`.
+    pub homes: Option<Arc<super::houses::Homes>>,
     /// Panes that are broken, by their number among the blocks.
     pub broken: std::collections::HashSet<u32>,
     pub loot: Vec<Loot>,
@@ -573,7 +577,7 @@ impl Battle {
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
         let land = Land::new(seed, size, &mut rng);
-        let (blocks, mut loot, houses) = lay_out(&land, &mut rng, config.floors);
+        let (mut blocks, mut loot, houses) = lay_out(&land, &mut rng, config.floors);
         if config.throwables {
             // With dice of their own: the island itself and what lay on it stay as they were.
             let mut dice = Rng::new(seed ^ 0x7468_726f_77);
@@ -598,6 +602,8 @@ impl Battle {
                 }
             }
         }
+        // After the things: nothing that was laid out by the roofs changes.
+        let homes = config.close.then(|| Arc::new(super::houses::Homes::build(seed, &houses, &mut blocks, cells)));
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -610,7 +616,7 @@ impl Battle {
         let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells)));
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
-            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
@@ -639,6 +645,7 @@ impl Battle {
     pub(super) fn clear_field(&mut self) {
         self.land = Arc::new(Land::flat(self.config.size_m));
         self.blocks = Arc::default();
+        self.homes = None;
         self.houses = Arc::default();
         self.outdoors = Arc::default();
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
@@ -676,6 +683,7 @@ impl Battle {
         self.land = Arc::new(Land::flat(self.config.size_m));
         self.outdoors = Arc::default();
         Arc::make_mut(&mut self.blocks).clear();
+        self.homes = None;
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         let (x, z) = (self.fighters[0].x, self.fighters[0].z);
         (self.fighters[0].y, self.fighters[0].swims) = (self.land.surface(x, z), false);
@@ -803,7 +811,12 @@ impl Battle {
                 let b = &self.blocks[i as usize];
                 let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
-                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best) } else { Some(t) };
+                // So does a rock, with the closer look.
+                let t = match (b.solid, &self.green, &self.homes) {
+                    (Solid::Leaves, Some(_), _) => super::green::meets_a_crown(&self.land, o, d, b, t, best),
+                    (Solid::Rock, _, Some(homes)) => homes.meets_a_rock(i, o, d),
+                    _ => Some(t),
+                };
                 best = best.min(t.unwrap_or(best));
             }
             best * flat <= leaves
