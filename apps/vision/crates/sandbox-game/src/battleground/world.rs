@@ -244,7 +244,7 @@ pub struct Fighter {
     cooldown: u32,
     recoil: f32,
     /// When it last fired: for a while its flash and its rounds say where it is, whatever grows about it.
-    fired_at: Option<u64>,
+    pub(super) fired_at: Option<u64>,
     /// 0 to 1: how far a grenade is meant to go.
     pub throw_hard: f32,
     stride: f32,
@@ -614,6 +614,9 @@ impl Battle {
         }
         // After the things: nothing that was laid out by the roofs changes.
         let homes = config.close.then(|| Arc::new(super::houses::Homes::build(seed, &houses, &mut blocks, cells)));
+        if config.close {
+            super::green::fuller(&land, &mut blocks);
+        }
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -623,7 +626,7 @@ impl Battle {
                 }
             }
         }
-        let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells)));
+        let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells).closer(config.close)));
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
@@ -821,10 +824,12 @@ impl Battle {
                 let b = &self.blocks[i as usize];
                 let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
-                // So does a rock, with the closer look.
-                let t = match (b.solid, &self.green, &self.homes) {
-                    (Solid::Leaves, Some(_), _) => super::green::meets_a_crown(&self.land, o, d, b, t, best),
-                    (Solid::Rock, _, Some(homes)) => homes.meets_a_rock(i, o, d),
+                let t = match b.solid {
+                    // So does a rock, with the closer look.
+                    Solid::Rock if self.homes.is_some() => self.homes.as_ref().and_then(|h| h.meets_a_rock(i, o, d)),
+                    Solid::Leaves if self.green.is_some() => super::green::meets_a_crown(&self.land, o, d, b, t, best, self.config.close, (i > 0).then(|| &self.blocks[i as usize - 1]).filter(|t| t.solid == Solid::Trunk)),
+                    // Every trunk has its crown next to it in the list.
+                    Solid::Trunk if self.config.close => self.blocks.get(i as usize + 1).filter(|c| c.solid == Solid::Leaves).map_or(Some(t), |c| super::green::meets_a_trunk(&self.land, o, d, b, c, t)),
                     _ => Some(t),
                 };
                 best = best.min(t.unwrap_or(best));

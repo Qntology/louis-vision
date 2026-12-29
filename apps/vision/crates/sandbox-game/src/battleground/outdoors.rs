@@ -153,7 +153,7 @@ fn past(game: &Battle, b: &Block, at: [f32; 3], sun: [f32; 3], coarse: bool) -> 
             let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
             let lies = (cx + cz).fract() * 9.0;
             let part = |up: f32, wide: f32, high: f32| through_leaves(at, sun, [cx, middle + up * half, cz], [r * wide, half * high], coarse, lies);
-            match super::green::crown_of(&game.land, b) {
+            match super::green::crown_of(&game.land, b, true) {
                 1 => part(-0.5, 0.95, 0.5).min(part(0.2, 0.55, 0.8)),
                 2 => {
                     // Fronds: a star, where the light goes through their height.

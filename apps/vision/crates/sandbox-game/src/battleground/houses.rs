@@ -1205,7 +1205,7 @@ impl View<'_> {
 
     /// The floor of a house over the earth, on those of the rows from `from` to `to` that lie in it. Every row looks at a place of its own, not
     /// all at that of the step, so that the edge at a door is straight.
-    pub(super) fn floor_on_earth(&self, out: &mut [[u8; 3]; H], floored: &mut [bool; H], line: Line, bed: f32, far: f32, rows: std::ops::Range<usize>, front: &[f32; H], curtain: f32) {
+    pub(super) fn floor_on_earth(&self, out: &mut [[u8; 3]; H], over: &mut [f32; H], line: Line, bed: f32, far: f32, rows: std::ops::Range<usize>, front: &[f32; H], curtain: f32) {
         let (Some(style), Some(homes)) = (&self.style, &self.game.homes) else { return };
         let place = |at: f32| [self.eye[0] + line.dx * at, bed, self.eye[2] + line.dz * at];
         // The step before this one may still have been inside.
@@ -1221,7 +1221,9 @@ impl View<'_> {
             }
             let p = place(at);
             // A sill of stone lies in the door, as deep as the wall.
-            floored[y] = p[0] > home.lo[0] - HALF_WALL && p[0] < home.hi[0] + HALF_WALL && p[2] > home.lo[1] - HALF_WALL && p[2] < home.hi[1] + HALF_WALL;
+            if p[0] > home.lo[0] - HALF_WALL && p[0] < home.hi[0] + HALF_WALL && p[2] > home.lo[1] - HALF_WALL && p[2] < home.hi[1] + HALF_WALL {
+                over[y] = 1.0;
+            }
             let deep = (p[0] - home.lo[0]).min(home.hi[0] - p[0]).min(p[2] - home.lo[1]).min(home.hi[1] - p[2]);
             if deep > HALF_WALL {
                 out[y] = point(air.through(self, self.on_the_floor(style, home, 0, p, at, up, line), at, curtain));
