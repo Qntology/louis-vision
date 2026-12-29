@@ -111,7 +111,15 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
     let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, at))).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).map(|(x, y, far)| (kind, x, y, far)));
-    there.extend(things);
+    // What the player's own back or somebody else stands before cannot be seen either. The old rules look from the eye, and keep their counts.
+    let covered = |x: f32, y: f32, far: f32| {
+        let (right, up) = turn_by(x, y, game.player().pitch, game.focal());
+        let (yaw, pitch) = (game.looks() + right, game.player().pitch + up);
+        let d = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+        let own = usize::from(eye == game.player().eye() || game.config.close && game.player().is_not_drawn_from(eye));
+        game.fighters.iter().skip(own).filter(|f| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < far + 1.5).any(|f| super::world::hits(eye, d, f).is_some_and(|(t, _)| t * pitch.cos() < far - 0.1))
+    };
+    there.extend(things.filter(|(_, x, y, far)| !game.config.official_screen || !covered(*x, *y, *far)));
     there
 }
 
@@ -135,7 +143,7 @@ const LEAST_POINTS: u32 = 10;
 pub fn people_shown(game: &Battle) -> Vec<Shown> {
     let eye = game.camera();
     let me = game.player();
-    if me.blind > 0 || game.map_open {
+    if me.blind > 0 || game.map_open || game.config.official_screen && game.smoked(eye, eye) {
         return Vec::new();
     }
     let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
@@ -177,7 +185,7 @@ pub fn told_ways(game: &Battle) -> Vec<f32> {
         let way = game.looks() + way_by(i, game.focal());
         let (sx, sz) = (way.sin(), way.cos());
         let from = |aside: f32| [me.x + sz * aside, me.y + 0.6, me.z - sx * aside];
-        [-0.34, 0.0, 0.34].into_iter().map(|a| game.first_solid(from(a), [sx, 0.0, sz], WAY_M)).fold(WAY_M, f32::min)
+        [-0.34, 0.0, 0.34].into_iter().map(|a| game.first_for_feet(from(a), [sx, 0.0, sz], WAY_M)).fold(WAY_M, f32::min)
     };
     (0..WAYS).map(free).collect()
 }

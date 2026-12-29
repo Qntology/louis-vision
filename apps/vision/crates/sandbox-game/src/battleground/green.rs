@@ -317,6 +317,19 @@ pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
     }
 }
 
+/// The box about all that is drawn of a crown: old fronds hang below its own box, boughs of a palm that leans stick out beside it. Looks and
+/// rounds are asked about this one, so that what is drawn there also hides. Anything else stays as it is.
+pub fn as_far_as_it_hangs(b: &Block) -> Block {
+    if b.solid != Solid::Leaves {
+        return *b;
+    }
+    Block { lo: b.lo.map(|v| v - HANGS_OUT), hi: b.hi.map(|v| v + HANGS_OUT), y: [b.y[0] - HANGS_DOWN, b.y[1] + HANGS_UP], solid: b.solid }
+}
+
+const HANGS_OUT: f32 = 1.0;
+const HANGS_DOWN: f32 = 2.6;
+const HANGS_UP: f32 = 1.5;
+
 /// How wide a crown of a shape is beside the one of a bare island.
 const WIDER: [f32; 5] = [1.65, 1.2, 2.1, 0.95, 1.9];
 
@@ -349,6 +362,10 @@ fn meets_a_part(shape: u32, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reac
         let from = [(o[0] - p.at[0]) / r, (o[1] - p.at[1]) / v, (o[2] - p.at[2]) / r];
         let way = [d[0] / r, d[1] / v, d[2] / r];
         let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        // Leaves stop no feet, so an eye can stand among them. It sees out between those about it, as out of a bush.
+        if dot(from, from) < 1.0 {
+            return;
+        }
         let (dd, fd) = (dot(way, way).max(1e-9), dot(from, way));
         let under = fd * fd - dd * (dot(from, from) - 1.0);
         if under > 0.0 {
@@ -627,6 +644,45 @@ mod tests {
             }
             assert!(!through(80.0 + 0.95 * r, 7.8), "beside its top there is sky");
         }
+    }
+
+    #[test]
+    fn who_stands_among_leaves_sees_and_shoots_out() {
+        // Feet go through leaves with the closer look. In the middle of a cluster every round and every look ended at its muzzle (2026-12-30).
+        let land = Land::flat(160.0);
+        let b = Block { lo: [77.0, 77.0], hi: [83.0, 83.0], y: [4.0, 8.0], solid: Solid::Leaves };
+        let (mut inside, mut stopped) = (Vec::new(), 0);
+        parts_of(crown_of(&land, &b, true), &b, |p| inside.push(p.at));
+        assert!(inside.len() > 3);
+        for at in &inside {
+            for d in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]] {
+                let met = meets_a_crown(&land, *at, d, &b, 0.0, 60.0, true, None);
+                assert!(met.is_none_or(|t| t > 0.01), "{met:?}");
+                // From outside the same cluster still stops it.
+                let from = [at[0] - d[0] * 30.0, at[1], at[2] - d[2] * 30.0];
+                stopped += u32::from(meets_a_crown(&land, from, d, &b, 0.0, 60.0, true, None).is_some());
+            }
+        }
+        assert_eq!(stopped as usize, inside.len() * 4);
+    }
+
+    #[test]
+    fn a_crown_hangs_nowhere_farther_than_a_look_is_asked_about() {
+        let game = Battle::new(11, BattleConfig { size_m: 600.0, bots: 1, close: true, ..BattleConfig::default() });
+        let (mut kinds, mut out) = ([0; 5], [0.0f32; 3]);
+        for b in game.blocks.iter().filter(|b| b.solid == Solid::Leaves) {
+            let shape = crown_of(&game.land, b, true);
+            kinds[shape as usize] += 1;
+            let all = as_far_as_it_hangs(b);
+            parts_of(shape, b, |p| {
+                let over = |at: f32, r: f32, lo: f32, hi: f32| (lo - at + r * DENSE).max(at + r * DENSE - hi);
+                out[0] = out[0].max(over(p.at[0], p.r, all.lo[0], all.hi[0])).max(over(p.at[2], p.r, all.lo[1], all.hi[1]));
+                out[1] = out[1].max(all.y[0] - p.at[1] + p.v * DENSE);
+                out[2] = out[2].max(p.at[1] + p.v * DENSE - all.y[1]);
+            });
+        }
+        assert!(kinds[2] > 5, "{kinds:?}");
+        assert!(out.iter().all(|o| *o <= 0.0), "beyond it by {out:?} m to the side, below and above");
     }
 
     #[test]

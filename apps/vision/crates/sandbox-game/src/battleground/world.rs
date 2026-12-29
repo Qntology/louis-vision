@@ -122,8 +122,9 @@ pub struct BattleConfig {
     /// sights in either view, `7` heals, and the wheel wants the mouse to pick.
     #[serde(default)]
     pub official_screen: bool,
-    /// People with limbs, houses with frames and plaster, trees with branches, and a sun that throws shadows (look.rs). What stands where, what
-    /// hides and what a round meets stay as they are with `green`, which goes with it.
+    /// People with limbs, houses with frames and plaster, trees with branches, and a sun that throws shadows (look.rs). Goes with `green`.
+    /// Houses, trees and things stand where they do without it, but what hides and what a round meets is what is drawn: crowns and rocks have their
+    /// true shape, who lies is as long as he looks, and leaves stop no feet. Points with and without it are not of the same matches.
     #[serde(default)]
     pub close: bool,
     /// With `close`: light and colours beyond those the eye was taught in, to see whether it knows a thing or only its paint.
@@ -263,6 +264,9 @@ pub struct Fighter {
     pub raised: f32,
     /// Drawn as long as somebody is, and met by a round as long: before, whoever lay was a square of a metre. With `close`.
     pub stretched: bool,
+    /// Of somebody who lies: how the ground rises a metre to his right and before him, and how far behind him his legs have room.
+    pub rise: [f32; 2],
+    pub room: f32,
     /// Metres a second downwards, while nothing carries it.
     falls: f32,
     /// Where a vault ends, and the steps to there.
@@ -283,6 +287,12 @@ pub struct Fighter {
 impl Fighter {
     pub fn eye(&self) -> [f32; 3] {
         [self.x, self.y + EYE[self.stance], self.z]
+    }
+
+    /// The camera, pushed in by a wall, stands so near behind him that his own back would fill the picture.
+    pub fn is_not_drawn_from(&self, camera: [f32; 3]) -> bool {
+        let eye = self.eye();
+        camera != eye && (self.x - camera[0]).hypot(self.z - camera[2]) < 0.75 && (camera[1] - eye[1]).abs() < 0.8
     }
 
     /// The rifle is at its shoulder: it has somebody before it, or has just fired. Only the picture asks for it.
@@ -319,7 +329,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -414,6 +424,8 @@ pub struct BattleTruth {
     pub outside_zone_s: f32,
     pub walked_m: f32,
     pub stuck_s: f32,
+    /// Alive with an empty rifle and rounds beside it.
+    pub empty_s: f32,
     pub under_fire: Vec<UnderFire>,
     /// When it came down from the plane, how far from a house, and when it had its first rifle. Only of matches that begin in a plane.
     pub landed_s: Option<f32>,
@@ -432,6 +444,7 @@ pub(super) struct Tally {
     outside: u32,
     pub walked: f32,
     stuck: u32,
+    empty: u32,
     survived: u64,
     pub landed: Option<u64>,
     pub lands_from_house: f32,
@@ -631,6 +644,7 @@ impl Battle {
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
+            let b = if config.close { super::green::as_far_as_it_hangs(b) } else { *b };
             for cz in cell(b.lo[1])..=cell(b.hi[1]) {
                 for cx in cell(b.lo[0])..=cell(b.hi[0]) {
                     grid[cz * cells + cx].push(i as u32);
@@ -805,7 +819,7 @@ impl Battle {
             survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots, shots_at_dead: t.at_dead,
             hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
             under_fire: self.under_fire.clone(),
-            stuck_s: t.stuck as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
+            stuck_s: t.stuck as f32 * STEP_S, empty_s: t.empty as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
         }
     }
@@ -828,12 +842,21 @@ impl Battle {
 
     /// The same without the ground.
     pub fn first_solid(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
+        self.first_but(o, d, reach, false)
+    }
+
+    /// The same for somebody who walks: with the closer look leaves stop no feet.
+    pub fn first_for_feet(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
+        self.first_but(o, d, reach, self.config.close)
+    }
+
+    fn first_but(&self, o: [f32; 3], d: [f32; 3], reach: f32, through_leaves: bool) -> f32 {
         let flat = d[0].hypot(d[2]).max(1e-6);
         let mut best = reach;
         self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
             for &i in ids {
                 let b = &self.blocks[i as usize];
-                let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
+                let Some(t) = ray_box(o, d, &if self.config.close { super::green::as_far_as_it_hangs(b) } else { *b }).filter(|t| *t < best && b.solid != Solid::Glass && !(through_leaves && b.solid == Solid::Leaves)) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
                 let t = match b.solid {
                     // So does a rock, with the closer look.
@@ -928,7 +951,7 @@ impl Battle {
         let over = |far: f32| {
             let (px, pz) = at(far);
             let c = self.cell_of(px, pz)?;
-            let here = self.grid[c].iter().map(|b| &self.blocks[*b as usize]).filter(|b| b.solid != Solid::Glass && px > b.lo[0] - 0.05 && px < b.hi[0] + 0.05 && pz > b.lo[1] - 0.05 && pz < b.hi[1] + 0.05);
+            let here = self.grid[c].iter().map(|b| &self.blocks[*b as usize]).filter(|b| b.solid != Solid::Glass && !(b.solid == Solid::Leaves && self.config.close) && px > b.lo[0] - 0.05 && px < b.hi[0] + 0.05 && pz > b.lo[1] - 0.05 && pz < b.hi[1] + 0.05);
             let (low, high): (Vec<&Block>, Vec<&Block>) = here.filter(|b| b.y[1] > feet + 0.35 && b.y[0] < feet + 2.6).partition(|b| b.y[1] < feet + 1.45);
             let top = low.iter().map(|b| b.y[1]).fold(f32::NEG_INFINITY, f32::max);
             Some((top, high.iter().all(|b| b.y[0] > top.max(feet) + 1.0)))
@@ -988,6 +1011,10 @@ impl Battle {
         let touches = |i: &u32| {
             let b = &self.blocks[*i as usize];
             if b.solid == Solid::Glass && self.broken.contains(i) {
+                return false;
+            }
+            // A crown as wide as it is drawn hangs over slopes beside its tree. Leaves stop nobody's feet; the trunk does.
+            if b.solid == Solid::Leaves && self.config.close {
                 return false;
             }
             let (nx, nz) = (x.clamp(b.lo[0], b.hi[0]), z.clamp(b.lo[1], b.hi[1]));
@@ -1074,6 +1101,7 @@ impl Battle {
 
     pub(super) fn advance(&mut self, input: &StepInput) {
         self.step += 1;
+        self.they_lie();
         self.hit_mark = self.hit_mark.saturating_add(1);
         self.hurt_mark = self.hurt_mark.saturating_add(1);
         let due: Vec<_> = self.script.iter().filter(|s| s.0 == self.step).copied().collect();
@@ -1106,6 +1134,7 @@ impl Battle {
             self.tally.survived += 1;
             let me = &self.fighters[0];
             self.tally.outside += u32::from(self.zone.outside(me.x, me.z) > 0.0);
+            self.tally.empty += u32::from(me.armed && me.mag == 0 && me.spare > 0 && me.reload_left == 0);
         }
         if !self.fighters[0].alive || (self.alive() <= 1 && !self.goes_on) {
             self.over = true;
@@ -1348,9 +1377,10 @@ impl Battle {
         let along = f32::from(input.has("w")) - f32::from(input.has("s"));
         let aside = f32::from(input.has("d")) - f32::from(input.has("a"));
         let (speeds, sprint, slow) = if self.config.real { (real::SPEED, if me.armed { real::SPRINT_ARMED } else { real::SPRINT }, real::WALK) } else { (SPEED, SPRINT, WALK_SLOWLY) };
+        let sprints = !input.has("LeftControl") && input.has("LeftShift") && along > 0.0 && me.stance == 0 && !steadies;
         let speed = if input.has("LeftControl") {
             slow.min(speeds[me.stance])
-        } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !steadies {
+        } else if sprints {
             sprint
         } else {
             speeds[me.stance]
@@ -1405,7 +1435,7 @@ impl Battle {
                 self.fire(0, spread);
             } else if !(goes && stance == 2) {
                 // Who crawls has both hands on the ground. Assumed.
-                let pace = if !goes { 1.0 } else if input.has("LeftShift") && !steadies { RUNNING } else { WALKING };
+                let pace = if !goes { 1.0 } else if sprints { RUNNING } else { WALKING };
                 self.fire(0, spread * STEADY[stance] * pace);
             }
         }
@@ -1642,7 +1672,8 @@ impl Battle {
 
     pub(super) fn reload(&mut self, i: usize) {
         let f = &mut self.fighters[i];
-        if f.armed && f.reload_left == 0 && f.mag < real::GUNS[f.gun as usize].mag && f.spare > 0 {
+        // Every stroke of who swims breaks it off.
+        if f.armed && f.reload_left == 0 && !(f.swims && f.moving) && f.mag < real::GUNS[f.gun as usize].mag && f.spare > 0 {
             let gun = real::GUNS[f.gun as usize];
             f.reload_left = if !self.config.real { RELOAD_STEPS } else if f.mag == 0 { gun.reload_empty } else { gun.reload };
             let ([x, y, z], empty) = (f.chest(), f.mag == 0);
@@ -1844,12 +1875,29 @@ impl Battle {
         super::figure::people::Doing { raised, goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
     }
 
+    /// How the ground rises a metre to the right and before somebody who looks along `yaw`; a floor of a house does not.
+    pub(super) fn rise_under(&self, x: f32, y: f32, z: f32, yaw: f32) -> [f32; 2] {
+        let h = |r: f32, u: f32| self.land.height(x + r * yaw.cos() + u * yaw.sin(), z - r * yaw.sin() + u * yaw.cos());
+        if (h(0.0, 0.0) - y).abs() > 0.12 { [0.0; 2] } else { [(h(0.8, 0.0) - h(-0.8, 0.0)) / 1.6, (h(0.0, 0.8) - h(0.0, -0.8)) / 1.6].map(|v| v.clamp(-0.7, 0.7)) }
+    }
+
+    /// Of everybody who lies stretched out: how he lies there, for the rounds that meet him.
+    fn they_lie(&mut self) {
+        for i in 0..self.fighters.len() {
+            let f = &self.fighters[i];
+            if f.stance == 2 && f.stretched {
+                let (rise, room) = (self.rise_under(f.x, f.y, f.z, f.yaw), self.room_behind(f).unwrap_or(-LIES_TO));
+                (self.fighters[i].rise, self.fighters[i].room) = (rise, room);
+            }
+        }
+    }
+
     /// How far behind somebody who lies the first thing stands that his legs would go into.
     fn room_behind(&self, f: &Fighter) -> Option<f32> {
         let (dx, dz) = (-f.yaw.sin(), -f.yaw.cos());
         let mut room = 1.4f32;
         self.along(f.x, f.z, dx, dz, 1.4, |ids, leaves| {
-            for b in ids.iter().map(|i| &self.blocks[*i as usize]).filter(|b| b.y[0] < f.y + 0.3 && b.y[1] > f.y + 0.15) {
+            for b in ids.iter().map(|i| &self.blocks[*i as usize]).filter(|b| b.y[0] < f.y + 0.3 && b.y[1] > f.y + 0.15 && !(self.config.close && b.solid == Solid::Leaves)) {
                 room = ray_box([f.x, f.y + 0.2, f.z], [dx, 0.0, dz], &Block { y: [f.y, f.y + 0.5], ..*b }).map_or(room, |t| room.min(t));
             }
             room <= leaves
@@ -2003,9 +2051,10 @@ pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)>
     let body = if f.stance == 2 && f.stretched {
         // Turned to where he looks: shoulders, back and legs in one long box.
         let (sin, cos) = f.yaw.sin_cos();
-        let turned = |v: [f32; 3]| [v[0] * cos - v[2] * sin, v[1], v[0] * sin + v[2] * cos];
+        // On a slope he lies along it, as he is drawn.
+        let turned = |v: [f32; 3]| { let (x, z) = (v[0] * cos - v[2] * sin, v[0] * sin + v[2] * cos); [x, v[1] - x * f.rise[0] - z * f.rise[1], z] };
         let from = turned([o[0] - f.x, o[1] - f.y, o[2] - f.z]);
-        ray_box(from, turned(d), &Block { lo: [-0.27, LIES_TO], hi: [0.27, 0.2], y: [0.0, tall - HEAD_H], solid: Solid::Wall })
+        ray_box(from, turned(d), &Block { lo: [-0.27, LIES_TO.max(-f.room)], hi: [0.27, 0.2], y: [0.0, tall - HEAD_H], solid: Solid::Wall })
     } else {
         part(0.0, tall - HEAD_H, half)
     };
@@ -2296,6 +2345,55 @@ mod tests {
     }
 
     #[test]
+    fn who_lies_on_a_slope_is_met_along_it_and_not_through_the_wall_behind_him() {
+        let mut f = Fighter::at(0.0, 0.0, 0.0);
+        (f.stance, f.stretched) = (2, true);
+        // From his side, at his shins, so high over his feet's ground.
+        let shins = |f: &Fighter, up: f32| hits([-8.0, f.y + up, -1.2], [1.0, 0.0, 0.0], f).is_some();
+        assert!(shins(&f, 0.1) && !shins(&f, -0.26));
+        f.rise = [0.0, 0.3];
+        assert!(shins(&f, -0.26) && !shins(&f, 0.1), "uphill his legs lie lower");
+        (f.rise, f.room) = ([0.0; 2], 0.6);
+        assert!(!shins(&f, 0.1), "his legs are drawn in");
+    }
+
+    #[test]
+    fn leaves_over_a_slope_stop_nobody() {
+        let mut b = field(60.0);
+        let (x, z) = (b.fighters[0].x, b.fighters[0].z);
+        let crown = Block { lo: [x + 1.0, z - 3.0], hi: [x + 7.0, z + 3.0], y: [b.fighters[0].y + 1.2, b.fighters[0].y + 5.0], solid: Solid::Leaves };
+        let mut blocks = b.blocks.as_ref().clone();
+        blocks.push(crown);
+        let n = blocks.len() as u32 - 1;
+        b.blocks = Arc::new(blocks);
+        let mut grid = b.grid.as_ref().clone();
+        let cell = b.cell_of(x + 2.0, z).unwrap();
+        grid[cell].push(n);
+        b.grid = Arc::new(grid);
+        assert!(!b.is_free_at(x + 2.0, z, b.fighters[0].y), "by the old rules the whole box does");
+        b.config.close = true;
+        assert!(b.is_free_at(x + 2.0, z, b.fighters[0].y));
+    }
+
+    #[test]
+    fn a_thing_behind_its_own_back_is_not_said_to_be_in_the_picture() {
+        let mut b = field(60.0);
+        (b.config.official_screen, b.config.real) = (true, true);
+        let me = b.fighters[0].clone();
+        b.loot.clear();
+        // One right before its feet and one well to the side.
+        for (right, ahead) in [(-0.1, 0.8), (2.5, 4.0)] {
+            b.loot.push(Loot { kind: LootKind::Rifle, x: me.x + right, y: me.y, z: me.z + ahead, taken: false, gun: 0 });
+        }
+        b.fighters[0].yaw = 0.0;
+        b.fighters[0].pitch = -0.3;
+        b.third = true;
+        let things = |b: &Battle| super::super::senses::in_picture(b).into_iter().filter(|s| s.0 == super::super::senses::SightKind::Thing).count();
+        assert!(b.camera() != b.player().eye());
+        assert_eq!(things(&b), 1);
+    }
+
+    #[test]
     fn one_turn_brings_the_cross_onto_somebody_seen_from_behind_the_shoulder() {
         for (far, side, pitch) in [(6.0f32, 4.0f32, 0.0f32), (12.0, -6.0, 0.1), (25.0, 10.0, -0.1), (40.0, -15.0, 0.0)] {
             let mut b = field(far);
@@ -2470,5 +2568,39 @@ mod tests {
         assert_eq!(b.player().mag, 0);
         b.act(&[StepInput::hold(&["r"], 1), StepInput::wait(80)]).unwrap();
         assert_eq!((b.player().mag, b.player().spare, b.truth().reloads_when_empty), (30, 0, 1));
+    }
+
+    #[test]
+    fn loading_is_not_forgetting_and_no_swimmer_begins_it() {
+        let mut b = Battle::new(14, BattleConfig { bots: 1, real: true, ..BattleConfig::default() });
+        b.lays_bare();
+        b.set_down(400.0, 400.0, 0.0);
+        let me = &mut b.fighters[0];
+        (me.armed, me.mag, me.spare) = (true, 0, 90);
+        (me.swims, me.moving) = (true, true);
+        b.reload(0);
+        assert_eq!(b.fighters[0].reload_left, 0, "a stroke would break it off, and the next one again");
+        (b.fighters[0].swims, b.fighters[0].moving) = (false, false);
+        b.act(&[StepInput::hold(&["r"], 1), StepInput::wait(60)]).unwrap();
+        assert!(b.fighters[0].reload_left > 0 && b.truth().empty_s < 0.1, "{}", b.truth().empty_s);
+        // Three steps of forgetting count.
+        b.fighters[0].reload_left = 0;
+        b.act(&[StepInput::wait(30)]).unwrap();
+        assert!(b.truth().empty_s > 0.8);
+    }
+
+    #[test]
+    fn leaves_close_no_way_for_feet() {
+        for close in [false, true] {
+            let b = Battle::new(11, BattleConfig { size_m: 600.0, bots: 1, close, green: true, ..BattleConfig::default() });
+            let (mut looks, mut feet) = (0, 0);
+            for c in b.blocks.iter().filter(|c| c.solid == Solid::Leaves).take(300) {
+                let (o, d) = ([c.lo[0] - 1.2, (c.y[0] + c.y[1]) / 2.0, (c.lo[1] + c.hi[1]) / 2.0], [1.0, 0.0, 0.0]);
+                looks += u32::from(b.first_solid(o, d, 1.2 + (c.hi[0] - c.lo[0]) * 0.4) < 1.2 + (c.hi[0] - c.lo[0]) * 0.4);
+                feet += u32::from(b.first_for_feet(o, d, 1.2 + (c.hi[0] - c.lo[0]) * 0.4) < 1.2 + (c.hi[0] - c.lo[0]) * 0.4);
+            }
+            assert!(looks > 50);
+            assert!(if close { feet * 4 < looks } else { feet == looks }, "{close}: {feet} of {looks}");
+        }
     }
 }

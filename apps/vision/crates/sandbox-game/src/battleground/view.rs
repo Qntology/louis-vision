@@ -107,6 +107,17 @@ pub fn read_number(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -
     number_of(at, &exact).or_else(|| number_of(at, &like))
 }
 
+/// The same where no plate is behind the figures: only when nothing beside the last one read could be one more. Before bright clouds the first
+/// figure is lost and the rest is a number as well.
+pub fn read_number_whole(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
+    let n = read_number(frame, at, ink)?;
+    let (px, digits) = (at.2, n.to_string().len());
+    let left = at.0.checked_sub((digits + 1) * 4 * px)?;
+    let far = |x: usize, y: usize| (0..3).map(|c| (i32::from(frame.pixel(x as u32, y as u32)[c]) - i32::from(ink[c])).abs()).max().unwrap_or(255);
+    let lit = (0..15).filter(|bit| far(left + bit % 3 * px + px / 2, at.1 + bit / 3 * px + px / 2) < NEAR_INK).count();
+    (lit < 3).then_some(n)
+}
+
 /// The same by how light it is: a stream keeps the light of every point and the colour of four together, and dots of three points in a colour
 /// lose it to what is around them. Only for numbers on a dark plate; the colour of the whole has to lean to that of the ink.
 pub fn read_number_by_light(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
@@ -405,10 +416,7 @@ impl<'a> View<'a> {
             ahead > -c.half - 4.0 && aside.abs() < (ahead + 6.0) * (W as f32 / 2.0 / self.focal) + 6.0
         });
         // How the ground rises to the right and before what lies there; a floor of a house does not.
-        let lean = |c: &Card, yaw: f32| {
-            let h = |r: f32, u: f32| game.land.height(c.x + r * yaw.cos() + u * yaw.sin(), c.z - r * yaw.sin() + u * yaw.cos());
-            if (h(0.0, 0.0) - c.y).abs() > 0.12 { [0.0; 2] } else { [(h(0.8, 0.0) - h(-0.8, 0.0)) / 1.6, (h(0.0, 0.8) - h(0.0, -0.8)) / 1.6].map(|v| v.clamp(-0.7, 0.7)) }
-        };
+        let lean = |c: &Card, yaw: f32| game.rise_under(c.x, c.y, c.z, yaw);
         cards.par_iter_mut().enumerate().for_each(|(n, c)| {
             let at = [c.x, c.y, c.z];
             let far = (c.x - self.eye[0]).hypot(c.z - self.eye[2]);
@@ -416,7 +424,7 @@ impl<'a> View<'a> {
             let mut model = match c.what {
                 What::Smoke(_) => return,
                 // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
-                What::Person(f, 0) if self.eye != f.eye() && far < 0.75 && (self.eye[1] - f.eye()[1]).abs() < 0.8 => { c.half = -1.0; return }
+                What::Person(f, 0) if f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
                 What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
                 What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
@@ -477,6 +485,7 @@ impl<'a> View<'a> {
                 }
                 let there = near <= far;
                 let near = near.max(0.02);
+                let far = far.max(near); // the eye may stand at its very face
                 if there && near <= shut && !(b.solid == Solid::Glass && game.broken.contains(&i)) {
                     hits.push((near, far, i));
                     if b.solid == Solid::Wall && row_of(b.y[1], near) <= -1.0 && b.y[0] <= game.land.height(ex + dx * near, ez + dz * near) - 0.02 {

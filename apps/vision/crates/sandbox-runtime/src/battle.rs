@@ -94,6 +94,8 @@ pub(crate) struct Match {
 pub(crate) struct Guest {
     player: Survivor,
     step: u64,
+    /// 어느 눈으로 보는가. 눈은 함께 쓰므로, 사이에 다른 명령이 바꾸었을 수 있습니다
+    close: bool,
 }
 
 /// 놀이꾼의 눈과 귀. 판이 바뀌어도 그대로 씁니다
@@ -158,7 +160,7 @@ impl Runtime {
         if let BattleSenses::Learned(learned) = &mut self.battle_senses {
             learned.painted(config.close);
         }
-        self.battle_guest = Some(Guest { player: Survivor::of(&config), step: 0 });
+        self.battle_guest = Some(Guest { player: Survivor::of(&config), step: 0, close: config.close });
         let senses = if matches!(self.battle_senses, BattleSenses::Learned(_)) { "learned" } else { "none" };
         Ok(json!({"ok": true, "senses": senses}))
     }
@@ -175,6 +177,7 @@ impl Runtime {
         };
         let guest = self.battle_guest.as_mut().ok_or("battle_guest 를 먼저 부릅니다")?;
         // 앞이 끊겼다 이어진 판에서는 흐른 걸음보다 판의 걸음이 앞섭니다
+        senses.painted(guest.close);
         guest.step = args.get("step").and_then(Value::as_u64).unwrap_or(guest.step + gone);
         let chunk = guest.player.answer(senses, &frame, &audio, guest.step, gone as usize);
         Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last(), "risk": guest.player.risk, "pictures": guest.player.risk.pictures()}))
@@ -259,14 +262,14 @@ impl Runtime {
         let (truth, runs) = (game.truth(), player.looks.runs);
         eprintln!(
             "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}{}{}",
-            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, if config.like { ", official-like" } else { "" }
+            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, if config.close { ", official-close" } else if config.like { ", official-like" } else { "" }
         );
         let rules = player.rules_used();
         if !rules.is_empty() {
             eprintln!("{rules}");
         }
         eprintln!("[BATTLE TIME] {}{}", say_spent(&player.spent), pace.map(|p| format!("; played with always {}, eyes {}, ear {} ms", p.always, p.eyes, p.ear)).unwrap_or_default());
-        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
+        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.close { "official_close" } else if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
     }
 
     /// `battle_drill { drill, level, seed, trace, told }`: 한 가지 기술만 떼어 재는 짧은 훈련(source, duel, house, zone)을 난이도(low, middle, high)에 맞춰 한 번 합니다.

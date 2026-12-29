@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use super::view::{read_number, read_number_by_light, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, OFFICIAL_BAR, OFFICIAL_FILLS, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
+use super::view::{read_number, read_number_by_light, read_number_whole, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, OFFICIAL_BAR, OFFICIAL_FILLS, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -127,7 +127,7 @@ pub fn read_signs(frame: &GameFrame) -> Signs {
     let map_open = sides.filter(|(a, b)| close(frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32), [252; 3], 40)).count() >= 48;
     let clock = |ink: [u8; 3], shrinks: bool| read_number(frame, CLOCK_AT, ink).or_else(|| read_number_by_light(frame, CLOCK_AT, ink).filter(|_| shrinks)).map(|n| (n, shrinks));
     Signs {
-        heading: read_number(frame, HEADING_AT, WHITE).map(|d| (d as f32).to_radians()),
+        heading: read_number_whole(frame, HEADING_AT, WHITE).filter(|d| *d < 360).map(|d| (d as f32).to_radians()),
         health: health.unwrap_or(100.0),
         health_read: health.is_some(),
         medkits: medkits.unwrap_or(0),
