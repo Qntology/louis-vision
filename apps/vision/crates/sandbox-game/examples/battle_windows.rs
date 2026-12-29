@@ -1,16 +1,15 @@
-//! Windows, vaults, falls, landings and doors to look at: `battle_windows SEED FOLDER [NAME]` writes pictures from the side as PPM, only those whose
-//! name begins with NAME if one is given. Somebody else does what is shown, and the player stands by and looks.
+//! Windows, doors, the way down from the plane and how somebody moves, to look at, as PPM: `battle_windows SEED FOLDER [NAME]` writes houses, panes and
+//! doors, only those whose name begins with NAME if one is given; `battle_windows SEED FOLDER flight`; `battle_windows SEED FOLDER moves A|B|S|C|L1|L2|L3
+//! [armed]` the steps of a vault or a landing from three sides.
 
-use sandbox_game::battleground::land::Cover;
 use sandbox_game::battleground::rooms::Opening;
+use sandbox_game::battleground::world::{Block, Solid};
 use sandbox_game::battleground::{Battle, BattleConfig, StepInput};
 
 struct Studio {
     game: Battle,
     folder: String,
     only: String,
-    /// What the player did last is done by somebody else in the picture.
-    acts: bool,
 }
 
 impl Studio {
@@ -21,9 +20,6 @@ impl Studio {
         }
         let d = [to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]];
         let was = self.game.fighters.clone();
-        if self.acts {
-            self.game.fighters[1] = was[0].clone();
-        }
         let me = &mut self.game.fighters[0];
         (me.x, me.y, me.z, me.yaw, me.pitch) = (eye[0], eye[1] - 1.62, eye[2], d[0].atan2(d[2]), (d[1] / d[0].hypot(d[2])).atan());
         self.game.third = false;
@@ -39,9 +35,52 @@ fn beside(o: &Opening, out: f32, along: f32, up: f32) -> [f32; 3] {
     [o.at[0] + s * out + c * along, o.at[1] + up, o.at[2] + c * out - s * along]
 }
 
-/// Nothing grows there that would hide his feet.
-fn bare(b: &Battle, p: [f32; 2]) -> bool {
-    b.land.height(p[0], p[1]) > 0.6 && matches!(b.land.cover(p[0], p[1]), Cover::Sand | Cover::Village | Cover::Road)
+/// Somebody gets over a thing in a gym, seen aslant from before it, from the side where the wall is left out, and as he sees himself: every second
+/// step. A: a window at a stand; B: a low wall at a run; S: a lower one; C: out of an upper window; L: landings from a storey, in a roll and hard.
+fn moves(seed: u64, folder: &str, what: &str, armed: bool) {
+    let mut b = Battle::new(seed, BattleConfig { bots: 1, size_m: 800.0, ..BattleConfig::official_close() });
+    let (x, z, up) = (400.0f32, 404.0f32, if what == "C" { 3.25 } else { 0.0 });
+    let block = |lo: [f32; 3], hi: [f32; 3], solid: Solid| Block { lo: [x + lo[0], z + lo[2]], hi: [x + hi[0], z + hi[2]], y: [1.0 + up + lo[1], 1.0 + up + hi[1]], solid };
+    let wall = |high: f32| block([-2.0, -4.0, 0.0], [2.0, high, 0.2], Solid::Wall);
+    b.sets_up(match what {
+        "A" | "C" => vec![wall(1.0), block([-2.0, 2.2, 0.0], [2.0, 3.0, 0.2], Solid::Wall), block([-2.0, 1.0, 0.0], [-0.9, 2.2, 0.2], Solid::Wall), block([-0.9, 1.0, 0.08], [0.9, 2.2, 0.12], Solid::Glass), block([-2.0, -0.25, -4.0], [2.0, 0.0, 0.0], Solid::Floor)],
+        "B" => vec![wall(0.65)],
+        "S" => vec![wall(0.42)],
+        _ => vec![],
+    });
+    let me = &mut b.fighters[0];
+    let runs = matches!(what, "B" | "S");
+    let high = match what { "C" => 3.25, "L1" => 3.4, "L2" => 5.4, "L3" => 8.6, _ => 0.0 };
+    (me.x, me.y, me.z, me.yaw, me.pitch, me.armed, me.mag, me.health) = (x, 1.0 + high, z + if runs { -5.0 } else if what.starts_with('L') { 0.0 } else { -0.85 }, 0.0, 0.0, armed, 30, 100.0);
+    let press = |b: &mut Battle, keys: &[&str], n: u32| { b.act_unseen(&[StepInput::hold(keys, n)]).expect("a lawful act"); };
+    if runs { press(&mut b, &["w", "LeftShift"], 21) } else { press(&mut b, &[], 2) }
+    let falls = what.starts_with('L');
+    if !falls { press(&mut b, &["w", "Space"], 1) }
+    let steps = match what { "A" => 40, "B" | "S" => 26, "C" => 78, "L1" => 46, "L2" => 58, _ => 84 };
+    for k in 0..steps {
+        if k % 2 == 0 {
+            let near = b.player().clone();
+            let to = if what == "A" { [x, 2.0, z + 0.1] } else if runs { [x, 1.8, z + 0.1] } else { [near.x, near.y + 0.9, near.z + 0.2] };
+            let far = if what == "C" || falls { 1.35 } else { 1.0 };
+            for (name, eye) in [("a", [to[0] + 2.0 * far, to[1] + 0.5, to[2] + 2.2 * far]), ("b", [to[0] + 2.9 * far, to[1], to[2]])] {
+                let mut s = b.clone();
+                s.fighters[1] = near.clone();
+                let d = [to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]];
+                let cam = &mut s.fighters[0];
+                (cam.x, cam.y, cam.z, cam.yaw, cam.pitch) = (eye[0], eye[1] - 1.62, eye[2], d[0].atan2(d[2]), (d[1] / d[0].hypot(d[2])).atan());
+                s.third = false;
+                s.lets_go(0);
+                save(&s, folder, &format!("{what}_{name}_{k:02}"));
+            }
+            save(&b, folder, &format!("{what}_c_{k:02}"));
+        }
+        press(&mut b, if runs || what == "L2" { &["w", "LeftShift"] } else { &[] }, 1);
+    }
+}
+
+fn save(b: &Battle, folder: &str, name: &str) {
+    let f = b.clear_frame();
+    std::fs::write(format!("{folder}/{name}.ppm"), [format!("P6 {} {} 255\n", f.width, f.height).into_bytes(), f.rgb].concat()).expect("the folder is there");
 }
 
 /// From the plane to the ground as the player sees it.
@@ -97,8 +136,11 @@ fn main() {
     if args.get(3).is_some_and(|n| n == "flight") {
         return flight(args[1].parse().expect("SEED"), &args[2]);
     }
+    if let Some(what) = args.get(3).filter(|n| n.as_str() == "moves").and(args.get(4)) {
+        return moves(args[1].parse().expect("SEED"), &args[2], what, args.get(5).is_some());
+    }
     let game = Battle::new(args[1].parse().expect("SEED"), BattleConfig { bots: 1, ..BattleConfig::official_close() });
-    let mut s = Studio { game, folder: args[2].clone(), only: args.get(3).cloned().unwrap_or_default(), acts: false };
+    let mut s = Studio { game, folder: args[2].clone(), only: args.get(3).cloned().unwrap_or_default() };
     s.game.set_down(2040.0, 2040.0, 0.0);
     let clear = |b: &Battle, a: [f32; 3], c: [f32; 3]| !b.blocked(a, c) && b.free(a[0], a[2]);
     let houses = s.game.houses.clone();
@@ -140,47 +182,6 @@ fn main() {
             }
             s.takes(&format!("door_{k}_{name}"), beside(&o, 3.4, 1.4, 0.3), beside(&o, 0.0, 0.0, 0.0));
             s.takes(&format!("door_{k}_{name}_inside"), beside(&o, -3.2, 0.9, 0.3), beside(&o, 0.0, 0.0, 0.0));
-        }
-    }
-    // Over the sill of the ground floor, in and out; and out of the upper floor. With and without a rifle.
-    s.acts = true;
-    let windows: Vec<Opening> = houses.iter().flat_map(|h| &h.openings).filter(|o| o.window).copied().collect();
-    let press = |keys: &[&str], n: u32| StepInput::hold(keys, n);
-    for (name, storey, inwards, armed) in [("vault_out", 0, false, false), ("vault_in", 0, true, true), ("fall", 1, false, false), ("fall_armed", 1, false, true)] {
-        let begin = |o: &Opening| beside(o, if inwards { 0.75 } else { -0.75 }, 0.0, -1.6);
-        let eye = |o: &Opening| if storey == 1 { beside(o, 4.6, 4.2, -2.6) } else { beside(o, 3.0, 2.2, 0.1) };
-        let Some(o) = windows.iter().filter(|o| o.storey == storey).filter(|o| { let p = begin(o); s.game.room_for(p) && s.game.room_for(beside(o, 0.9, 0.0, -1.6 - 3.25 * storey as f32)) && clear(&s.game, eye(o), beside(o, 0.3, 0.0, 0.0)) }).nth(1).copied() else { continue };
-        let from = begin(&o);
-        let me = &mut s.game.fighters[0];
-        (me.x, me.y, me.z, me.pitch, me.armed, me.mag, me.health) = (from[0], from[1], from[2], 0.0, armed, 30, 100.0);
-        me.yaw = o.out + if inwards { std::f32::consts::PI } else { 0.0 };
-        s.game.act(&[StepInput::wait(2)]).expect("a lawful act");
-        s.game.act(&[press(&["Space"], 1)]).expect("a lawful act");
-        let last = if storey == 1 { 76 } else { 30 };
-        for k in 1..=last {
-            let show = if storey == 1 { k >= 20 && k % 4 == 0 } else { k % 3 == 0 };
-            if show {
-                let p = s.game.player().chest();
-                let to = if storey == 1 { [p[0], p[1].min(o.at[1]) - 0.2, p[2]] } else { beside(&o, 0.0, 0.0, -0.5) };
-                s.takes(&format!("{name}_{k:02}"), eye(&o), to);
-            }
-            s.game.act(&[StepInput::wait(1)]).expect("a lawful act");
-        }
-    }
-    // Down from higher: a roll and a hard landing, beside each other in time.
-    let flat = |b: &Battle, p: [f32; 2]| (-6..=6).flat_map(|d| [(0.0, d as f32), (d as f32, 0.0)]).all(|(x, z)| b.free(p[0] + x, p[1] + z) && (b.land.height(p[0] + x, p[1] + z) - b.land.height(p[0], p[1])).abs() < 0.4);
-    let at = (0..90_000).map(|k| [400.0 + (k % 300) as f32 * 11.0, (k / 300) as f32 * 11.0 + 400.0]).find(|p| bare(&s.game, *p) && flat(&s.game, *p)).expect("an open place");
-    let ground = s.game.land.height(at[0], at[1]);
-    for (name, high, keys) in [("roll", 4.6, vec!["w"]), ("hard", 8.6, vec![])] {
-        let me = &mut s.game.fighters[0];
-        (me.x, me.y, me.z, me.yaw, me.armed, me.health) = (at[0], ground + high, at[1], 0.0, false, 100.0);
-        let steps = ((high * 2.0 / 9.8f32).sqrt() * 30.0) as u32;
-        for k in 0..steps + 44 {
-            if k + 2 > steps && (k + 2 - steps) % if name == "roll" { 3 } else { 4 } == 0 {
-                let p = s.game.player().chest();
-                s.takes(&format!("{name}_{k:02}"), [at[0] + 4.2, ground + 1.5, p[2]], [at[0], ground + 0.8, p[2]]);
-            }
-            s.game.act(&[press(&keys, 1)]).expect("a lawful act");
         }
     }
 }

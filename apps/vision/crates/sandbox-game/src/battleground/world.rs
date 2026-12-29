@@ -737,6 +737,22 @@ impl Battle {
         self.fighters.iter_mut().for_each(|f| f.y = ground.height(f.x, f.z));
     }
 
+    /// Flat ground with nothing on it but these blocks: a gym, for tests and pictures of how somebody moves.
+    pub fn sets_up(&mut self, blocks: Vec<Block>) {
+        self.clear_field();
+        (self.air, self.green, self.broken) = (None, None, Default::default());
+        self.loot.clear();
+        self.cars.clear();
+        let grid = Arc::make_mut(&mut self.grid);
+        for (i, b) in blocks.iter().enumerate() {
+            let cell = |v: f32| (v / CELL) as usize;
+            for cz in cell(b.lo[1])..=cell(b.hi[1]) {
+                (cell(b.lo[0])..=cell(b.hi[0])).for_each(|cx| grid[cz * self.cells + cx].push(i as u32));
+            }
+        }
+        self.blocks = Arc::new(blocks);
+    }
+
     pub(super) fn stand(&mut self, i: usize, at: (f32, f32), stance: usize) {
         let y = self.land.height(at.0, at.1);
         let f = &mut self.fighters[i];
@@ -1023,17 +1039,18 @@ impl Battle {
         let beyond = (1..=14).map(|k| first + k as f32 * 0.1).find(|far| over(*far).is_some_and(|o| !o.0.is_finite()));
         let clear = (0..=14).map(|k| first + k as f32 * 0.1).take_while(|far| beyond.is_some_and(|b| *far <= b)).all(|far| over(far).is_some_and(|o| o.1));
         let Some(to) = beyond.filter(|_| clear).map(|far| at(far + BODY_R + 0.12)) else { return false };
-        if !self.is_free_at(to.0, to.1, self.support(to.0, to.1, feet).max(feet - 1.2)) {
-            return false;
-        }
-        let top = over(first).map_or(feet, |o| o.0) - feet;
-        // By the closer look it breaks when he gets there.
-        if !self.config.close {
+        let vault = if self.config.close {
+            let Some((over, to)) = self.gets_over([x, feet, z], yaw, first) else { return false };
+            Vault { to, left: over.over.how.steps(), over: Some(over) }
+        } else {
+            if !self.is_free_at(to.0, to.1, self.support(to.0, to.1, feet).max(feet - 1.2)) {
+                return false;
+            }
             self.breaks_panes([x, feet + 1.3, z], [yaw.sin(), 0.0, yaw.cos()], (to.0 - x).hypot(to.1 - z), i);
-        }
+            Vault { to, left: VAULT_STEPS, over: None }
+        };
         let f = &mut self.fighters[i];
-        let of = if self.config.close { VAULT_STEPS } else { 0 };
-        (f.vault, f.reload_left, f.heal_left, f.stance) = (Some(Vault { to, left: VAULT_STEPS, of, from: [x, feet, z], way: yaw, near: first, top }), 0, 0, 0);
+        (f.vault, f.reload_left, f.heal_left, f.stance) = (Some(vault), 0, 0, 0);
         self.tally.vaults += u32::from(i == 0);
         true
     }
@@ -1043,30 +1060,24 @@ impl Battle {
         let f = &mut self.fighters[i];
         let Some(vault) = f.vault else { return false };
         let (to, left) = (vault.to, vault.left);
-        if vault.of > 0 {
-            let on = Vault { left: left - 1, ..vault };
-            let ([x, z], up) = on.at();
-            (f.x, f.y, f.z) = (x, vault.from[1] + up, z);
-            f.vault = (left > 1).then_some(on);
-            // His knees go through the glass.
-            if left == vault.of * 3 / 4 {
-                self.breaks_panes([vault.from[0], vault.from[1] + vault.top + 0.3, vault.from[2]], [vault.way.sin(), 0.0, vault.way.cos()], (to.0 - vault.from[0]).hypot(to.1 - vault.from[2]), i);
-            }
+        if let Some(over) = vault.over {
+            self.climbs_on(i, vault, over);
         } else {
             let part = 1.0 / left as f32;
             (f.x, f.z) = (f.x + (to.0 - f.x) * part, f.z + (to.1 - f.z) * part);
             f.vault = (left > 1).then_some(Vault { left: left - 1, ..vault });
+            f.moving = true;
         }
-        self.fighters[i].moving = true;
         if left == 1 {
             let f = &self.fighters[i];
             let (x, y, z) = (f.x, f.y, f.z);
             let ground = self.support(x, z, y);
-            if y - ground < FALLS_FROM {
-                self.fighters[i].y = ground;
-            } else if vault.of > 0 {
+            if f.flies > 0 {
                 // Behind this window there is only air.
                 return true;
+            }
+            if y - ground < FALLS_FROM {
+                self.fighters[i].y = ground;
             }
             self.sound(SoundKind::Walk, i, [x, ground + 0.05, z]);
         }

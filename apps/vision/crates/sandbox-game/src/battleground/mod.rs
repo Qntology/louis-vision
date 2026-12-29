@@ -12,6 +12,7 @@ pub mod advice;
 pub mod island_eyes;
 pub mod bots;
 pub mod cars;
+mod climb;
 pub mod doors;
 pub mod drills;
 pub mod figure;

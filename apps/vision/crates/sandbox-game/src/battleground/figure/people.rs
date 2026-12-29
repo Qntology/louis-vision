@@ -2,7 +2,8 @@
 
 use sandbox_world::rng::{hash2, Rng};
 
-use super::super::moves::Lands;
+use super::super::climb::How;
+use super::super::moves::{soft, Lands};
 use super::super::world::{turn_between, Fighter};
 use super::solid::{add, cross, frame, lerp, mul, paint, sub, unit, Heap, Kind, Paint, V};
 use super::{dark, Model};
@@ -345,36 +346,30 @@ fn between(a: &Pose, b: &Pose, t: f32) -> Pose {
     }
 }
 
-/// Over a sill, through the air and down on the ground: what becomes of the way he stands or runs.
+/// Over a thing (climb.rs), through the air and down on the ground: what becomes of the way he stands or runs.
 fn moves(f: &Fighter, stands: Pose) -> Pose {
-    if let Some(v) = f.vault.filter(|v| v.of > 0) {
-        // One hand on the sill, the hips beside it, and the legs drawn up and over on the other side. The rifle goes with the other hand.
-        let (over, part) = (v.over(), v.part());
-        let high = 1.78 - f.dips() - 0.27;
-        let hold = v.hold(f);
-        // First the knees come up before him, then the feet go out behind the wall.
-        let out = ((part - 0.3) / 0.35).clamp(0.0, 1.0);
-        let up = [0.0, 1.0, 0.0];
-        let sits = Pose {
-            hips: [0.07, 0.5, -0.16],
-            neck: [-0.03, high - 0.035, 0.05],
-            across: [unit([1.0, 0.14, -0.25]), unit([1.0, 0.1, -0.35])],
-            head: [-0.02, high + 0.125, 0.07],
-            looks: unit([0.0, -0.15, 1.0]),
-            crown: unit([-0.08, 1.0, 0.12]),
-            hand: [[hold[0], hold[1].min(high - 0.1), hold[2].clamp(-0.42, 0.42)], [0.38, high - 0.3, 0.26]],
-            elbow_to: [[-1.0, 0.1, -0.3], [1.0, -0.5, -0.5]],
-            foot: [[-0.02, 0.33 - 0.03 * out, 0.12 + 0.45 * out], [0.26, 0.4 - 0.08 * out, 0.02 + 0.42 * out]],
-            knee_to: [[-0.15, 1.0, 0.7], [0.5, 1.0, 0.5]],
-            toe: [unit([0.0, -0.25, 1.0]), unit([0.2, -0.3, 1.0])],
-            gun: stands.gun.map(|_| ([0.38, high - 0.25, 0.26], unit([-0.35, 0.25, 0.9]), up)),
+    if let Some((v, c)) = f.vault.and_then(|v| v.over.map(|c| (v, c))) {
+        // The keys say where everything is in the frame of the thing he goes over; he himself is drawn from his own place, turned the same way.
+        let (body, (root, _)) = (c.over.body(v.part()), c.over.stands_at(v.part()));
+        let at = |p: V| sub(p, root);
+        let spine = unit(sub(body.neck, body.hips));
+        let back = cross(spine, body.across[1]);
+        let pose = Pose {
+            hips: at(body.hips), neck: at(body.neck), across: body.across, head: at(body.head), looks: body.looks, crown: body.crown, hand: body.hand.map(at), elbow_to: body.elbow_to, foot: body.foot.map(at), knee_to: body.knee_to, toe: body.toe,
+            // The rifle hangs on his back meanwhile.
+            gun: stands.gun.map(|_| {
+                let hung = (at(add(add(lerp(body.hips, body.neck, 0.35), mul(back, 0.2)), mul(body.across[1], 0.12))), unit(add(spine, mul(body.across[1], -0.45))), back);
+                // Who leaps has it in his hand again as he falls.
+                let t = if c.over.how == How::Leaps { soft(0.72, 1.0, v.part()) } else { 0.0 };
+                (lerp(hung.0, IN_THE_AIR.0, t), unit(lerp(hung.1, IN_THE_AIR.1, t)), unit(lerp(hung.2, [0.0, 1.0, 0.0], t)))
+            }),
         };
-        return between(&stands, &sits, over);
+        return between(&stands, &pose, c.over.takes_over(v.part()));
     }
     if let Some(l) = f.lands {
         // He comes to the ground as he flew.
         let comes = 1.0 - (l.part() * 3.5).min(1.0);
-        let stands = if l.hung { between(&stands, &hangs(stands), comes) } else { flies(stands, l.spread * comes) };
+        let stands = if l.hung { between(&stands, &hangs(stands), comes) } else { flies(stands, l.spread * comes, 0) };
         let high = 1.0 - 0.27;
         let up = [0.0, 1.0, 0.0];
         let gun = stands.gun.map(|_| ([0.34, 0.34, 0.12], unit([-0.25, -0.12, 1.0]), up));
@@ -413,7 +408,7 @@ fn moves(f: &Fighter, stands: Pose) -> Pose {
         }
         return between(&stands, &deep, l.deep());
     }
-    flies(stands, f.spreads())
+    flies(stands, f.spreads(), f.flies)
 }
 
 /// Under the canopy: upright, both hands up at the lines, the legs hanging a little before him.
@@ -474,22 +469,27 @@ fn comes_down(stands: Pose, how: Aloft) -> Pose {
     }
 }
 
+/// Where the rifle is, held out in one hand, and where it points.
+const IN_THE_AIR: (V, V) = ([0.5, 1.2, 0.2], [-0.1, 0.35, 0.9]);
+
 /// In the air: arms out to the sides for balance, legs bent under him and apart, and he looks where he comes down.
-fn flies(stands: Pose, part: f32) -> Pose {
+fn flies(stands: Pose, part: f32, steps: u32) -> Pose {
     if part <= 0.0 {
         return stands;
     }
-    let gun = stands.gun.map(|_| ([0.5, 1.2, 0.2], unit([-0.1, 0.35, 0.9]), [0.0, 1.0, 0.0]));
+    let gun = stands.gun.map(|_| (IN_THE_AIR.0, unit(IN_THE_AIR.1), [0.0, 1.0, 0.0]));
+    // He paddles for his balance as long as it lasts.
+    let s = (steps.saturating_sub(9) as f32 * 0.33).sin();
     let falls = Pose {
         hips: [0.0, 0.92, -0.08],
         neck: [0.0, 1.475, 0.05],
         head: [0.0, 1.635, 0.08],
         looks: unit([0.0, -0.6, 1.0]),
-        hand: [[-0.66, 1.46, 0.14], if gun.is_some() { [0.5, 1.15, 0.2] } else { [0.64, 1.52, 0.02] }],
+        hand: [[-0.66, 1.46 + 0.1 * s, 0.14 - 0.1 * s], if gun.is_some() { [0.5, 1.15 - 0.04 * s, 0.2] } else { [0.64, 1.52 - 0.1 * s, 0.02 + 0.1 * s] }],
         elbow_to: [[-0.2, -1.0, -0.5], [0.2, -1.0, -0.5]],
-        foot: [[-0.21, 0.24, 0.16], [0.22, 0.34, -0.3]],
-        knee_to: [[-0.3, 0.2, 1.0], [0.35, 0.0, 1.0]],
-        toe: [unit([-0.1, -0.7, 0.8]), unit([0.1, -1.0, 0.4])],
+        foot: [[-0.21, 0.34 + 0.05 * s, -0.3 + 0.13 * s], [0.22, 0.24 + 0.05 * s, 0.16 - 0.13 * s]],
+        knee_to: [[-0.35, 0.0, 1.0], [0.3, 0.2, 1.0]],
+        toe: [unit([-0.1, -1.0, 0.4]), unit([0.1, -0.7, 0.8])],
         gun,
         ..stands
     };
@@ -949,7 +949,7 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     let long = if f.swims { 1.6 } else if f.stance == 2 { 0.9 } else if f.stance == 1 { DOUBLE[2] } else if runs { DOUBLE[0] } else { DOUBLE[1] };
     let turn = f.gone / long + (hash2(seed, who as i32, 77) & 255) as f32 / 255.0;
     // Over a sill his legs do something else.
-    let way = ((f.moving || f.swims) && !f.vault.is_some_and(|v| v.of > 0)).then(|| doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)));
+    let way = ((f.moving || f.swims) && !f.vault.is_some_and(|v| v.over.is_some())).then(|| doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)));
     let stands = |aims: bool| holds(f, aims, runs, way, turn, lean, doing.room.unwrap_or(9.0), odd);
     let raised = if f.armed { doing.raised.clamp(0.0, 1.0) } else { 0.0 };
     let pose = match raised { 0.0 => stands(false), 1.0 => stands(true), t => between(&stands(false), &stands(true), t * t * (3.0 - 2.0 * t)) };
