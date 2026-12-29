@@ -62,6 +62,13 @@ impl QuickEye {
     }
 
     pub(super) fn say(&self, frame: &GameFrame) -> Result<Said> {
+        let all = self.answers(frame)?;
+        let row = |i: usize| all[i * ROWS * COLS..(i + 1) * ROWS * COLS].to_vec();
+        Ok(Said { sure: [row(0), row(1)], aside: row(2), down: row(3), ways: all[4 * ROWS * COLS..].iter().map(|v| WAY_M / (1.0 + (-v).exp())).collect() })
+    }
+
+    /// Four numbers for every patch, then one for every way, before they are made metres.
+    fn answers(&self, frame: &GameFrame) -> Result<Vec<f32>> {
         let (high, wide) = (ROWS * PATCH, frame.width as usize);
         let below = &frame.rgb[SKY_ROWS * PATCH * wide * 3..];
         let x = Tensor::from_slice(below, (high, wide, 3), &Device::Cpu)?.permute((2, 0, 1))?.contiguous()?.to_device(&self.device)?;
@@ -78,9 +85,7 @@ impl QuickEye {
         let strips = (0..WAYS).map(|i| c.narrow(3, i, 3)?.flatten_from(1)).collect::<candle_core::Result<Vec<_>>>()?;
         let ways = self.way[1].forward(&self.way[0].forward(&Tensor::cat(&strips, 0)?)?.relu()?)?.flatten_all()?;
         // One way back from the graphics card, not two.
-        let all = Tensor::cat(&[&out.flatten_all()?, &ways], 0)?.to_device(&Device::Cpu)?.to_vec1::<f32>()?;
-        let row = |i: usize| all[i * ROWS * COLS..(i + 1) * ROWS * COLS].to_vec();
-        Ok(Said { sure: [row(0), row(1)], aside: row(2), down: row(3), ways: all[4 * ROWS * COLS..].iter().map(|v| WAY_M / (1.0 + (-v).exp())).collect() })
+        Ok(Tensor::cat(&[&out.flatten_all()?, &ways], 0)?.to_device(&Device::Cpu)?.to_vec1::<f32>()?)
     }
 }
 
@@ -90,8 +95,8 @@ mod tests {
     use crate::battleground::{FRAME_H, FRAME_W};
 
     /// What the net that was taught (tools/distill/island_eye.py) says of three made pictures: how sure of people on the whole, the surest
-    /// thing, the places in one patch, and how far it is open on the whole and to one side. Written by its export.
-    const TAUGHT: [[f32; 6]; 3] = [[-4.150571, 1.46743, 0.273102, -0.309941, 9.999979, 10.0], [-5.959038, -2.396233, 0.51964, 0.162629, 9.999999, 10.0], [-10.42768, -3.012019, 0.399793, -0.045872, 9.994836, 10.0]];
+    /// thing, the places in one patch, and two ways that differ, before they are made metres: open ones are all ten there. Written by its export.
+    const TAUGHT: [[f32; 6]; 3] = [[-4.150571, 1.46743, 0.273102, -0.309941, 33.491173, 34.221958], [-5.959038, -2.396233, 0.51964, 0.162629, 36.107796, 37.194492], [-10.42768, -3.012019, 0.399793, -0.045872, 31.806868, 18.631565]];
 
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {
@@ -102,11 +107,11 @@ mod tests {
                 let (x, y, c) = (i / 3 % FRAME_W as usize, i / 3 / FRAME_W as usize, i % 3);
                 *v = ((x * (seed + 1) + y * 3 + c * 40) % 251) as u8;
             }
-            let said = eye.say(&frame).unwrap();
+            let (said, all) = (eye.say(&frame).unwrap(), eye.answers(&frame).unwrap());
             let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
-            let here = [mean(&said.sure[0]), said.sure[1].iter().copied().fold(f32::NEG_INFINITY, f32::max), said.aside[900], said.down[900], mean(&said.ways), said.ways[7]];
+            let here = [mean(&said.sure[0]), said.sure[1].iter().copied().fold(f32::NEG_INFINITY, f32::max), said.aside[900], said.down[900], all[4 * ROWS * COLS + 7], all[4 * ROWS * COLS + 24]];
             for (a, b) in here.iter().zip(taught) {
-                assert!((a - b).abs() < 0.03, "{here:?} and not {taught:?}");
+                assert!((a - b).abs() < (b.abs() * 0.004).max(0.03), "{here:?} and not {taught:?}");
             }
         }
     }

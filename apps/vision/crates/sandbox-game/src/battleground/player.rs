@@ -76,8 +76,10 @@ fn signs_say(frame: &GameFrame, at: (usize, usize)) -> bool {
 /// The bar of our own island: white or red on a dark frame. None when the frame is not there.
 fn own_bar(frame: &GameFrame) -> Option<f32> {
     let (x, y, w, h) = HEALTH_BAR;
-    let framed = |at: usize| frame.pixel(at as u32, (y + h / 2) as u32).iter().all(|c| *c < 95);
-    if !framed(x - 1) || !framed(x + w) {
+    // The frame itself, along both of its long sides. Two dark points were asked before: dark ground has them too, and on the official screen, where
+    // no frame is drawn, somebody in a wood took it for an empty bar.
+    let along = (0..16).flat_map(|k| { let at = x + (2 * k + 1) * w / 32; [(at, y - 1), (at, y + h)] });
+    if along.filter(|(a, b)| close(frame.pixel(*a as u32, *b as u32), [30; 3], 40)).count() < 28 {
         return None;
     }
     let full = (0..w).take_while(|i| frame.pixel((x + i) as u32, (y + h / 2) as u32)[0] > 200).count();
@@ -96,6 +98,11 @@ fn official_bar(frame: &GameFrame) -> Option<f32> {
         light || r > 190.0 && g > 160.0 && b > 90.0 || r > 180.0 && g > 70.0 && g < 150.0 && b > 50.0 && b < 140.0
     };
     if !columns[..4].iter().all(filled) {
+        // Less than four points of it are left.
+        let low = columns.iter().take_while(|c| c.iter().zip(&OFFICIAL_FILLS[2].1).all(|(p, q)| (p - q).abs() <= 16.0)).count();
+        if low > 0 {
+            return Some(low as f32 / w as f32 * 100.0);
+        }
         // All of it just lost, or no bar.
         let red = columns.iter().filter(|[r, g, _]| *r > 110.0 && *g < 75.0 && r - g > 60.0).count();
         return (red * 5 > w).then_some(0.0);
@@ -513,6 +520,23 @@ impl Walker {
 mod tests {
     use super::super::{check_act, Battle, BattleConfig};
     use super::*;
+
+    #[test]
+    fn dark_ground_beside_the_official_bar_is_no_frame_of_an_empty_one() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, official_screen: true, ..BattleConfig::official_like() });
+        let mut dark = 0;
+        for i in 0..60 {
+            game.set_down(900.0 + (i % 10) as f32 * 260.0, 900.0 + (i / 10) as f32 * 400.0, i as f32);
+            for health in [100.0f32, 30.0, 1.0] {
+                game.fighters[0].health = health;
+                let frame = game.frame();
+                dark += usize::from([391, 632].iter().all(|x| frame.pixel(*x, 549).iter().all(|c| *c < 95)));
+                let signs = read_signs(&frame);
+                assert!(signs.health_read && (signs.health - health).abs() < 5.0, "place {i}: {health} read as {} ({})", signs.health, signs.health_read);
+            }
+        }
+        assert!(dark > 5, "only {dark} dark places");
+    }
 
     #[test]
     fn both_health_bars_are_read_and_a_missing_one_is_not_an_empty_one() {

@@ -15,6 +15,7 @@ use sandbox_game::battleground::{Battle, BattleConfig, Level};
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (seed, rules) = (args[1].parse::<u64>()?, args[2].as_str());
+    anyhow::ensure!(matches!(rules, "official_like" | "official_screen"), "RULES is official_like or official_screen, not {rules}");
     let level = Level::from_id(args.get(3).map_or("high", String::as_str)).expect("low, middle, high");
     let config = BattleConfig { bots_play: level, streamed: true, official_screen: rules == "official_screen", ..BattleConfig::official_like() };
     let mut senses = Learned::own(&lv_core::device::select_device()?)?;

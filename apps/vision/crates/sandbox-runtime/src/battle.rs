@@ -175,7 +175,7 @@ impl Runtime {
         Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last(), "risk": guest.player.risk, "pictures": guest.player.risk.pictures()}))
     }
 
-    /// `battle_sense { rgb_base64, audio_base64 }`: 그림 한 장과 1초까지의 소리에서 놀이꾼이 무엇을 읽고 보고 듣는지만 돌려줍니다. 행동은 없습니다.
+    /// `battle_sense { rgb_base64, audio_base64, rules? }`: 그림 한 장과 1초까지의 소리에서 놀이꾼이 무엇을 읽고 보고 듣는지만 돌려줍니다. 행동은 없습니다.
     /// 어디서 온 그림인지는 모릅니다. 녹화한 화면을 얼마나 읽는지 재는 데 씁니다.
     pub fn api_battle_sense(&mut self, args: &Value) -> Result<Value, String> {
         let (frame, audio) = seen_and_heard(args)?;
@@ -185,7 +185,9 @@ impl Runtime {
             BattleSenses::Learned(learned) => learned.as_mut(),
             _ => &mut numb,
         };
-        let look = senses.look_at_picture(&frame);
+        let mut look = senses.look_at_picture(&frame);
+        // 눈은 80도 그림으로 배웠습니다. 90도인 화면은 rules=official_screen 으로 알려 줍니다
+        Survivor::of(&config_of(args)?).as_wide(&mut look);
         let sights: Vec<Value> = look.sights.iter().map(|s| json!({"kind": if s.kind == SightKind::Person { "person" } else { "thing" }, "right_deg": s.right.to_degrees(), "up_deg": s.up.to_degrees()})).collect();
         // 앞뒤는 가만히 있는 머리로 알 수 없어, 가장 그럴듯한 방향 하나만 냅니다
         let noises: Vec<Value> = senses

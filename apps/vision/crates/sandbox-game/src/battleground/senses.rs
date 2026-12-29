@@ -137,7 +137,7 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
         return Vec::new();
     }
     let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
-    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < 0.8) {
+    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < if game.config.official_screen { 0.9 } else { 0.8 }) {
         return Vec::new();
     }
     let found = super::view::View::of(game).shown();

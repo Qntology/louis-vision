@@ -184,6 +184,9 @@ struct Scan {
 pub struct Survivor {
     /// Rounds in its rifle and beside it as last read, and how many looks in a row said so.
     rifle: (u32, u32, u32),
+    /// Its last act loaded; and for how many steps that act held the trigger.
+    loads: bool,
+    fires: u32,
     lies: bool,
     pitch: f32,
     chart: Chart,
@@ -252,7 +255,10 @@ pub struct Survivor {
     focal: f32,
     /// Which ways to heal did nothing: the key of the first aid kit, of the med kit, of the bandage, the wheel; and what was tried at which health.
     no_use: [bool; 4],
-    tried: Option<(usize, f32)>,
+    /// What, at which health, and when.
+    tried: Option<(usize, f32, u64)>,
+    /// All ways did nothing: not before this step again.
+    heals_again_at: u64,
     /// On trial: it lies down before it listens for somebody it does not see. Upright and turning it was attacked as often as in a run
     /// (120 matches, 2026-12-29).
     pub ducks: bool,
@@ -331,6 +337,9 @@ pub struct Survivor {
     stood: u32,
 }
 
+/// Steps a way to heal takes with the longest of them.
+const HEALS_STEPS: u32 = 186;
+
 /// Whether a rule is tried: `BATTLE_TRY=settle,cover`. One program then plays both ways, and the island stays the same.
 fn on_trial(rule: &str) -> bool {
     std::env::var("BATTLE_TRY").is_ok_and(|names| names.split(',').any(|name| name == rule))
@@ -339,7 +348,7 @@ fn on_trial(rule: &str) -> bool {
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
-            size_m: 800.0, rifle: (0, 0, 0), settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
+            size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
             door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
@@ -860,7 +869,7 @@ impl Survivor {
     }
 
     /// What the eyes say in a picture of another width of view than they were taught at.
-    fn as_wide(&self, look: &mut Look) {
+    pub fn as_wide(&self, look: &mut Look) {
         let part = super::view::focal() / self.focal;
         if part != 1.0 {
             look.sights.iter_mut().for_each(|s| (s.right, s.up) = ((s.right.tan() * part).atan(), (s.up.tan() * part).atan()));
@@ -868,17 +877,31 @@ impl Survivor {
     }
 
     /// Something to heal with, when it is not known what there is. The keys 8, 7 and 9 and the wheel are the organiser's own words (client
-    /// 0.1.6, lessons.md); what did nothing is not tried again until all did nothing.
-    fn heals(&mut self, health: f32) -> Vec<StepInput> {
-        if let Some((what, before)) = self.tried.take() {
-            self.no_use[what] = health < before + 5.0;
+    /// 0.1.6, lessons.md); what did nothing is not tried again until all did nothing. Then it goes on for a minute: there is nothing, and who
+    /// stands and presses keys is overtaken by the zone.
+    fn heals(&mut self, health: f32) -> Option<Vec<StepInput>> {
+        if self.now < self.heals_again_at {
+            return None;
         }
-        let what = (0..4).find(|w| !self.no_use[*w] && !(*w < 1 && health >= 74.0)).unwrap_or_else(|| { self.no_use = [false; 4]; 1 });
-        self.tried = Some((what, health));
-        // In pieces: a match that does not wait cannot be called back from a long act.
-        match what {
-            3 => vec![StepInput::hold(&["GraveAccent"], super::like::WHEEL_STEPS), StepInput { dy: -60, ..StepInput::hold(&["GraveAccent"], 3) }, StepInput::wait(186)],
-            key => vec![StepInput::hold(&[["8", "7", "9"][key]], 2), StepInput::wait(186)],
+        let Some(what) = (0..4).find(|w| !self.no_use[*w] && !(*w < 1 && health >= 74.0)) else {
+            (self.no_use, self.heals_again_at) = ([false; 4], self.now + 60 * u64::from(STEPS_PER_S));
+            return None;
+        };
+        self.tried = Some((what, health, self.now));
+        // In pieces: a match that does not wait cannot be called back from a long act. The mouse goes sideways, as the compass tells what came of it.
+        Some(match what {
+            3 => vec![StepInput::hold(&["GraveAccent"], super::like::WHEEL_STEPS), StepInput { dx: 60, ..StepInput::hold(&["GraveAccent"], 3) }, StepInput::wait(HEALS_STEPS)],
+            key => vec![StepInput::hold(&[["8", "7", "9"][key]], 2), StepInput::wait(HEALS_STEPS)],
+        })
+    }
+
+    /// Whether the way to heal that was tried last did something, by the first health read after it. A wound meanwhile says nothing of it.
+    fn judges_what_it_tried(&mut self, signs: &Signs) {
+        if let Some((what, before, _)) = self.tried.filter(|(_, _, at)| signs.health_read && self.now >= at + u64::from(HEALS_STEPS)) {
+            self.tried = None;
+            if !signs.hurt {
+                self.no_use[what] = signs.health < before + 5.0;
+            }
         }
     }
 
@@ -994,7 +1017,7 @@ impl Survivor {
             self.peeks_from_a_run(signs, &mut act);
         }
         if self.recalls && !signs.map_open && act.iter().any(|s| s.has("LeftShift") && s.repeat.0 >= 12) {
-            self.glance = Some((super::player::Glance::at(frame), act.iter().map(|s| s.dx * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT));
+            self.glance = Some((super::player::Glance::at(frame), act.iter().filter(|s| !s.has("LeftAlt")).map(|s| s.dx * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT));
         }
         // From which place the next look is taken. The key goes down with the first step and costs nothing.
         let third = signs.aloft.is_none() && signs.speed.is_none() && self.wants_shoulder(look);
@@ -1011,6 +1034,7 @@ impl Survivor {
             act.insert(0, first);
             self.third = third;
         }
+        self.remembers_the_rifle_in(&act);
         act
     }
 
@@ -1032,6 +1056,7 @@ impl Survivor {
     fn choose_act(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {
         // The open map hides the ways: whether it has eyes for them is known from the looks before.
         self.sees_ways |= !look.ways.is_empty();
+        self.judges_what_it_tried(signs);
         self.meant = 0.0;
         self.on_the_way = false;
         if let Some(metres) = signs.aloft {
@@ -1255,8 +1280,10 @@ impl Survivor {
             self.last_way = None;
             return act;
         }
-        if signs.health < 75.0 && signs.health_read && self.like && !signs.medkits_read {
-            return self.heals(signs.health);
+        if signs.health < 75.0 && signs.health_read && self.like && !signs.medkits_read && !self.hurry {
+            if let Some(act) = self.heals(signs.health) {
+                return act;
+            }
         }
         if signs.health < 75.0 && signs.medkits > 0 {
             let steps = if self.real { super::real::HEAL_STEPS + 5 } else { 125 };
@@ -1288,7 +1315,8 @@ impl Survivor {
     /// Steps that went by before its last act began to play were steps without a key, and it held its head still.
     pub fn answer(&mut self, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], step: u64, gone: usize) -> Vec<StepInput> {
         let begun = Instant::now();
-        let signs = read_signs(frame);
+        let mut signs = read_signs(frame);
+        self.keeps_its_rifle(&mut signs);
         let read = begun.elapsed().as_secs_f32() * 1000.0;
         let looks = Instant::now();
         let mut look = if signs.map_open { Look::default() } else { senses.look_at_picture(frame) };
@@ -1316,12 +1344,25 @@ impl Survivor {
         said.into_iter().filter(|(times, _)| *times > 0).map(|(_, line)| line).collect::<Vec<_>>().join("\n")
     }
 
+    /// What an act does to the rifle, for the time its number cannot be read. Ten rounds a second, three steps for one.
+    fn remembers_the_rifle_in(&mut self, act: &[StepInput]) {
+        self.loads = act.iter().any(|s| s.has("r"));
+        self.fires = act.iter().filter(|s| s.presses("0")).map(|s| s.repeat.0).sum();
+    }
+
     /// A number that cannot be read is no missing rifle: nobody loses his here. What was read twice in a row stays until something else is read;
     /// one reading alone may be a pattern on the ground.
     fn keeps_its_rifle(&mut self, signs: &mut Signs) {
         match signs.mag {
             Some(mag) => self.rifle = (mag, signs.spare, self.rifle.2 + 1),
-            None if self.rifle.2 >= 2 => (signs.mag, signs.spare) = (Some(self.rifle.0), self.rifle.1),
+            // What it did since then counts, or it would load for ever, or pull the trigger of an empty rifle.
+            None if self.rifle.2 >= 2 => {
+                if self.loads {
+                    self.rifle.0 = 30;
+                }
+                self.rifle.0 = self.rifle.0.saturating_sub(self.fires / 3);
+                (signs.mag, signs.spare) = (Some(self.rifle.0), self.rifle.1);
+            }
             None => self.rifle.2 = 0,
         }
     }
@@ -1416,7 +1457,8 @@ impl Survivor {
         let steps = self.went.len();
         let begun = step - steps.min(step as usize) as u64;
         self.now = step;
-        let Some(heading) = heading.filter(|_| steps > 0) else { return 0 };
+        // The compass is that of the body; with the eyes aside the ears were aside too.
+        let Some(heading) = heading.filter(|_| steps > 0).map(|h| h + self.peeked.unwrap_or(0.0)) else { return 0 };
         let sample = |step: usize| (begun + step as u64) * u64::from(AUDIO_RATE) / 30;
         let pieces = held(&self.went);
         for &(from, n, still_to_turn) in &pieces {
@@ -1531,7 +1573,7 @@ fn from_the_eye(look: &Look) -> Look {
 fn heads(act: &[StepInput]) -> Vec<f32> {
     let mut at = 0.0;
     act.iter()
-        .flat_map(|s| std::iter::repeat_n(if s.has("LeftAlt") { 0.0 } else { s.dx as f32 * RAD_PER_COUNT * if s.presses("1") { 0.5 } else { 1.0 } }, s.repeat.0 as usize))
+        .flat_map(|s| std::iter::repeat_n(s.dx as f32 * RAD_PER_COUNT * if s.presses("1") { 0.5 } else { 1.0 }, s.repeat.0 as usize))
         .map(|by| {
             at += by;
             at
@@ -1624,12 +1666,12 @@ mod tests {
                 let frame = game.frame();
                 let act = player.decide(&frame, &read_signs(&frame), &Look::default());
                 check_act(&act).unwrap();
-                assert!(settles || player.settled == 0);
-                (near, player.hold > 0)
+                (near, player.hold > 0, player.settled)
             });
             if !went[0].0 {
                 far += 1;
                 assert_eq!((went[0].1, went[1].1), (false, true), "seed {seed}");
+                assert_eq!((went[0].2, went[1].2), (0, 1), "the log says so");
             }
         }
         assert!(far >= 2, "{far} places without a house nearby");
@@ -1725,14 +1767,24 @@ mod tests {
     fn not_knowing_what_it_has_it_tries_one_way_to_heal_after_the_other_and_remembers_what_did_nothing() {
         let mut player = Survivor { like: true, ..Survivor::default() };
         let key = |act: Vec<StepInput>| act[0].keys[0].clone();
-        assert_eq!((0..5).map(|_| key(player.heals(40.0))).collect::<Vec<_>>(), ["8", "7", "9", "GraveAccent", "7"]);
-        // What helped is used again.
+        // As the match asks it: a picture in which its health is read and the number of its kits is not.
+        let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
+        let signs = |health: f32| Signs { heading: Some(1.0), health, health_read: true, ..Signs::default() };
+        let asks = |player: &mut Survivor, health: f32| {
+            player.now += 200;
+            key(player.decide(&blank, &signs(health), &Look::default()))
+        };
+        assert_eq!((0..4).map(|_| asks(&mut player, 40.0)).collect::<Vec<_>>(), ["8", "7", "9", "GraveAccent"]);
+        // There is nothing: it goes on, and tries again after a minute.
+        assert_eq!((0..3).map(|_| asks(&mut player, 40.0)).collect::<Vec<_>>(), ["m"; 3]);
+        player.now += 1800;
+        assert_eq!(asks(&mut player, 40.0), "8");
+        // What helped is used again, also when it made it whole and the next wound comes much later.
         let mut player = Survivor { like: true, ..Survivor::default() };
-        assert_eq!(key(player.heals(30.0)), "8");
-        assert_eq!(key(player.heals(70.0)), "8");
+        assert_eq!([30.0, 100.0, 30.0].map(|health| asks(&mut player, health)), ["8", "m", "8"]);
         // A bar that was not read heals nobody.
-        let signs = Signs { health: 100.0, health_read: false, ..Signs::default() };
-        assert!(!(signs.health < 75.0 && signs.health_read));
+        let mut player = Survivor { like: true, now: 200, ..Survivor::default() };
+        assert_eq!(key(player.decide(&blank, &Signs { health_read: false, ..signs(40.0) }, &Look::default())), "m");
     }
 
     #[test]
@@ -1774,9 +1826,9 @@ mod tests {
         assert_eq!(seen.len(), 1, "looked {} aside", game.looks_aside);
         let me = game.player();
         assert!(me.z - z > 7.0 && (me.x - x).abs() < 0.2 && me.yaw.abs() < 1e-3, "the body ran on: {} {} {}", me.x - x, me.z - z, me.yaw);
-        // The compass and the ears stay with the body, and it turns to him.
-        assert_eq!(heads(&act).last(), Some(&0.0));
+        // The compass stays with the body, the ears go with the eyes, and it turns to him.
         let aside = player.peeked.unwrap();
+        assert!((heads(&act).last().unwrap() - aside).abs() < 1e-3);
         assert!((aside - game.looks_aside).abs() < 0.01);
         let (right, up) = super::super::senses::turn_by(seen[0].x, seen[0].y, 0.0, game.focal());
         let look = Look { sights: vec![super::super::senses::Sight { kind: SightKind::Person, right, up }], ..Look::default() };
@@ -1977,8 +2029,16 @@ mod tests {
         says(Some(30), 60);
         says(Some(28), 60);
         assert_eq!(says(None, 0), (Some(28), 60), "the number is hidden, the rifle is there");
-        assert_eq!(says(None, 0), (Some(28), 60));
         assert_eq!(says(Some(12), 30), (Some(12), 30));
+        // It fired nine steps and loaded in the dark.
+        player.remembers_the_rifle_in(&[StepInput { buttons: vec!["0".into()], repeat: Repeat(9), ..Default::default() }]);
+        let mut signs = Signs::default();
+        player.keeps_its_rifle(&mut signs);
+        assert_eq!(signs.mag, Some(9));
+        player.remembers_the_rifle_in(&press("r", 74));
+        signs.mag = None;
+        player.keeps_its_rifle(&mut signs);
+        assert_eq!(signs.mag, Some(30));
     }
 
     #[test]
