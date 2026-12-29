@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
         "green" => BattleConfig { green: true, ..BattleConfig::official_like() },
         _ => BattleConfig::official_like(),
     };
-    let (mut spent, mut sum) = (Vec::new(), 0xcbf2_9ce4_8422_2325u64);
+    let (mut spent, mut again, mut sum) = (Vec::new(), Vec::new(), 0xcbf2_9ce4_8422_2325u64);
     for seed in 7000..7004u64 {
         let mut game = Battle::new(seed, config.clone());
         // Over every kind of ground: the player is set down somewhere else before every look.
@@ -32,6 +32,10 @@ fn main() -> anyhow::Result<()> {
             let begun = Instant::now();
             let frame = game.frame();
             spent.push(begun.elapsed().as_secs_f32() * 1000.0);
+            // From the same place once more: what is kept about it is there now, as for somebody who walks.
+            let begun = Instant::now();
+            let _ = game.frame();
+            again.push(begun.elapsed().as_secs_f32() * 1000.0);
             for v in &frame.rgb {
                 sum = (sum ^ u64::from(*v)).wrapping_mul(0x0100_0000_01b3);
             }
@@ -41,7 +45,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
     spent.sort_by(f32::total_cmp);
-    println!("{rules}: {} pictures, middle {:.1} ms, 95% {:.1} ms, sum {sum:016x}", spent.len(), spent[spent.len() / 2], spent[spent.len() * 95 / 100]);
+    again.sort_by(f32::total_cmp);
+    println!("{rules}: {} pictures, middle {:.1} ms, 95% {:.1} ms, from the same place again {:.1} and {:.1} ms, sum {sum:016x}", spent.len(), spent[spent.len() / 2], spent[spent.len() * 95 / 100], again[again.len() / 2], again[again.len() * 95 / 100]);
     Ok(())
 }
 

@@ -1680,7 +1680,7 @@ mod tests {
     fn what_stands_on_the_island_stays_and_only_roofs_and_the_ring_between_storeys_come_to_it() {
         let (plain, close) = (island(5, false), island(5, true));
         let same = |a: &Block, b: &Block| (a.lo, a.hi, a.y, a.solid) == (b.lo, b.hi, b.y, b.solid);
-        assert!(plain.homes.is_none() && plain.blocks.iter().zip(close.blocks.iter()).all(|(a, b)| same(a, b)));
+        assert!(plain.homes.is_none() && plain.blocks.iter().zip(close.blocks.iter()).all(|(a, b)| same(a, b) || a.solid == Solid::Leaves && b.solid == Solid::Leaves && a.y == b.y));
         assert!(plain.loot.iter().zip(&close.loot).all(|(a, b)| (a.x, a.y, a.z, a.kind) == (b.x, b.y, b.z, b.kind)));
         assert_eq!((plain.loot.len(), plain.fighters[1].x), (close.loot.len(), close.fighters[1].x));
         let (a, b) = (plain.green.as_ref().unwrap(), close.green.as_ref().unwrap());

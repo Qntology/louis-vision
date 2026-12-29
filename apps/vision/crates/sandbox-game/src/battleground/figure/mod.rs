@@ -568,13 +568,14 @@ mod tests {
     use super::super::{Battle, BattleConfig};
     use sandbox_world::rng::Rng;
 
-    /// As the pictures of `green` show him, so many points of him have to be there with `close`: who is hidden stays hidden and who is seen is seen.
+    /// As the flat pictures show him, so many points of him have to be there with `close`: who is hidden stays hidden and who is seen is seen. On an
+    /// island without grass and bushes, for those are drawn anew as well, and what they hide has tests of its own.
     #[test]
     fn who_is_hidden_or_seen_stays_so() {
         let mut dice = Rng::new(77);
         let (mut both, mut seen, mut hidden, mut sum) = (0, 0, 0, [0u32; 2]);
         for seed in 0..6 {
-            let mut game = Battle::new(seed, BattleConfig { size_m: 400.0, bots: 1, green: true, ..BattleConfig::default() });
+            let mut game = Battle::new(seed, BattleConfig { size_m: 400.0, bots: 1, ..BattleConfig::default() });
             for _ in 0..60 {
                 let (x, z, way, far) = (dice.range_f32(40.0, 360.0), dice.range_f32(40.0, 360.0), dice.range_f32(-3.1, 3.1), dice.range_f32(4.0, 45.0));
                 let (tx, tz) = (x + way.sin() * far, z + way.cos() * far);
