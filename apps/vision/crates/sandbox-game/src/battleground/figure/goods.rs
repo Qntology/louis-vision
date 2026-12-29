@@ -33,6 +33,58 @@ pub fn crate_of(at: V, yaw: f32, seed: u64, who: usize, point: f32) -> Model {
     m
 }
 
+/// How many pieces of a pane are drawn, and how high they are thrown up at most, metres a second.
+const PIECES: i32 = 46;
+
+/// The pieces of a pane `since` seconds after it was struck along `way`: they fall out of their places, turning, most of them the way the blow went,
+/// and lie flat where they come down. `lies`: how high the ground or a floor is under a place, for what comes from a height.
+pub fn shards(at: V, pane: &super::super::world::Block, way: [f32; 2], since: f32, lies: &dyn Fn(f32, f32, f32) -> f32, point: f32) -> Model {
+    let key = hash2(91, (pane.lo[0] * 16.0) as i32, (pane.lo[1] * 16.0 + pane.y[0]) as i32);
+    let along = if pane.hi[0] - pane.lo[0] > pane.hi[1] - pane.lo[1] { 0 } else { 1 };
+    let mut all = Heap { all: Vec::with_capacity(PIECES as usize), least: point * 0.12, ..Heap::default() };
+    // Thin as they are, a shadow of them would only cost time.
+    all.fine = true;
+    for k in 0..PIECES {
+        let one = |n: i32| (hash2(key, k, n) & 0xffff) as f32 / 65535.0;
+        // Where it was in the pane, when it comes loose, and how it goes.
+        let (s, up) = (pane.lo[along] + (pane.hi[along] - pane.lo[along]) * one(1), pane.y[0] + (pane.y[1] - pane.y[0]) * one(2));
+        let mut from = [(pane.lo[0] + pane.hi[0]) / 2.0, up, (pane.lo[1] + pane.hi[1]) / 2.0];
+        from[along * 2] = s;
+        let fast = if one(3) < 0.8 { 0.3 + 2.0 * one(4) } else { -0.3 - 0.7 * one(4) };
+        let goes = [way[0] * fast + 0.5 * (one(5) - 0.5), 0.5 * one(6), way[1] * fast + 0.5 * (one(7) - 0.5)];
+        let t = (since - 0.16 * one(8) * one(8)).max(0.0);
+        let place = |t: f32| [from[0] + goes[0] * t, from[1] + goes[1] * t - 4.9 * t * t, from[2] + goes[2] * t];
+        // It comes down where it is after the time that so high a fall takes; on the sill, if it has not got past that by then.
+        let falls = |high: f32| (goes[1] + (goes[1] * goes[1] + 19.6 * high.max(0.0)).sqrt()) / 9.8;
+        let over = falls(up - pane.y[0]);
+        let bed = if (goes[(1 - along) * 2] * over).abs() < 0.13 { pane.y[0] } else { let p = place(falls(up - at[1])); lies(p[0], p[2], pane.y[0]) };
+        let down = falls(up - bed);
+        let p = place(t.min(down));
+        // It turns as it falls and lies flat then.
+        let (round, lies_so) = (one(9) * std::f32::consts::TAU, t >= down);
+        let tilt = if lies_so { std::f32::consts::FRAC_PI_2 } else { (one(10) - 0.5) * 9.0 * t };
+        let axis = if along == 0 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let aside = if along == 0 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] };
+        let n = if lies_so { [0.0, 1.0, 0.0] } else { unit(add(mul(axis, tilt.cos()), mul([0.0, 1.0, 0.0], tilt.sin()))) };
+        let [x, y, z] = frame(n, if lies_so { aside } else { unit(add(mul(aside, 0.3), [0.0, tilt.cos(), 0.0])) });
+        let o = add([p[0] - at[0], p[1].max(bed) + 0.006 - at[1], p[2] - at[2]], [0.0; 3]);
+        // Three uneven corners.
+        let big = 0.03 + 0.1 * one(11) * one(12);
+        let corner = |k: i32| { let a = round + (k as f32 + 0.55 * one(13 + k)) * std::f32::consts::TAU / 3.0; add(mul(x, a.cos() * big * (0.6 + 0.8 * one(16 + k))), mul(y, a.sin() * big)) };
+        let c = [corner(0), corner(1), corner(2)];
+        let flat = |v: V| v[0] * o[0] + v[1] * o[1] + v[2] * o[2];
+        let mut planes = vec![(z, flat(z) + 0.003), (mul(z, -1.0), 0.003 - flat(z))];
+        for i in 0..3 {
+            let (a, b) = (c[i], c[(i + 1) % 3]);
+            let out = unit(super::solid::cross(super::solid::sub(b, a), z));
+            planes.push((out, flat(out) + out[0] * a[0] + out[1] * a[1] + out[2] * a[2]));
+        }
+        let r = big * 1.45;
+        all.hull(planes, o.map(|v| v - r), o.map(|v| v + r), paint(Kind::Glass, [176.0, 198.0, 200.0]));
+    }
+    Model::new(at, 0.0, all.all)
+}
+
 /// A car: an off-road one with an upright cabin, or a small one with a hatch. Four metres long, and no higher than the flat picture of one was,
 /// so that nobody more is hidden behind it.
 pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2], point: f32) -> Model {

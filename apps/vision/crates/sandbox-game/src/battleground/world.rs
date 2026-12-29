@@ -358,6 +358,14 @@ pub struct Flying {
     touched: bool,
 }
 
+/// A pane that broke: its number among the blocks, when, and which way it was struck, over the ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Shards {
+    pub pane: u32,
+    pub step: u64,
+    pub way: [f32; 2],
+}
+
 /// Something that struck the player or went by close to it. For scoring only.
 #[derive(Clone, Debug, Serialize)]
 pub struct UnderFire {
@@ -431,6 +439,8 @@ pub struct BattleTruth {
     pub landed_s: Option<f32>,
     pub landed_from_house_m: Option<f32>,
     pub rifle_s: Option<f32>,
+    /// By the player: window panes, by his rounds and by himself.
+    pub panes_broken: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -449,6 +459,7 @@ pub(super) struct Tally {
     pub landed: Option<u64>,
     pub lands_from_house: f32,
     rifle: Option<u64>,
+    panes: u32,
 }
 
 #[derive(Clone)]
@@ -464,6 +475,8 @@ pub struct Battle {
     pub homes: Option<Arc<super::houses::Homes>>,
     /// Panes that are broken, by their number among the blocks.
     pub broken: std::collections::HashSet<u32>,
+    /// The same in the order they broke, with the way that what broke them went: their shards lie there. With `close`.
+    pub shards: Vec<Shards>,
     pub loot: Vec<Loot>,
     /// Number 0 is the player.
     pub fighters: Vec<Fighter>,
@@ -611,7 +624,7 @@ impl Battle {
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
         let land = Land::new(seed, size, &mut rng);
-        let (mut blocks, mut loot, houses) = lay_out(&land, &mut rng, config.floors);
+        let (mut blocks, mut loot, mut houses) = lay_out(&land, &mut rng, config.floors);
         if config.throwables {
             // With dice of their own: the island itself and what lay on it stay as they were.
             let mut dice = Rng::new(seed ^ 0x7468_726f_77);
@@ -637,7 +650,7 @@ impl Battle {
             }
         }
         // After the things: nothing that was laid out by the roofs changes.
-        let homes = config.close.then(|| Arc::new(super::houses::Homes::build(seed, &houses, &mut blocks, cells)));
+        let homes = config.close.then(|| Arc::new(super::houses::Homes::build(seed, &mut houses, &mut blocks, cells)));
         if config.close {
             super::green::fuller(&land, &mut blocks);
         }
@@ -654,7 +667,7 @@ impl Battle {
         let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells).closer(config.close)));
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
-            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
@@ -821,6 +834,7 @@ impl Battle {
             under_fire: self.under_fire.clone(),
             stuck_s: t.stuck as f32 * STEP_S, empty_s: t.empty as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
+            panes_broken: t.panes,
         }
     }
 
@@ -934,6 +948,11 @@ impl Battle {
         for pane in hit {
             let b = self.blocks[pane as usize];
             self.broken.insert(pane);
+            self.tally.panes += u32::from(by == 0);
+            if self.config.close {
+                let flat = d[0].hypot(d[2]).max(1e-3);
+                self.shards.push(Shards { pane, step: self.step, way: [d[0] / flat, d[2] / flat] });
+            }
             self.sound(SoundKind::Glass, by, [(b.lo[0] + b.hi[0]) / 2.0, b.y[0] + 0.4, (b.lo[1] + b.hi[1]) / 2.0]);
         }
     }

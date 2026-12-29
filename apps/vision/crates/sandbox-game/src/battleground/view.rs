@@ -168,6 +168,8 @@ enum What<'a> {
     Thing(LootKind),
     /// Of this radius.
     Smoke(f32),
+    /// Of a pane that broke, falling or on the ground.
+    Shards(&'a super::world::Shards),
     Car(&'a super::cars::Car),
 }
 
@@ -398,7 +400,9 @@ impl<'a> View<'a> {
             let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
             Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box, model: None }
         });
-        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+        let shards = game.shards.iter().map(|s| (s, &game.blocks[s.pane as usize])).map(|(s, b)| (s, [(b.lo[0] + b.hi[0]) / 2.0 + s.way[0] * 0.5, (b.lo[1] + b.hi[1]) / 2.0 + s.way[1] * 0.5], b.y[0]));
+        let shards = shards.filter(|(_, at, _)| near(at[0], at[1], 30.0)).map(|(s, at, y)| Card { x: at[0], y: game.lies_at(at[0], at[1], y), z: at[1], half: 2.0, what: What::Shards(s), model: None });
+        people.chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
     }
 
     fn look(&self) -> Option<Look<'_>> {
@@ -427,6 +431,7 @@ impl<'a> View<'a> {
                 What::Person(f, 0) if f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
                 What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
                 What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
+                What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
                 What::Thing(kind) => {
                     let gun = game.loot.iter().find(|l| l.x == c.x && l.z == c.z && l.kind == kind).map_or(0, |l| l.gun);
@@ -486,7 +491,8 @@ impl<'a> View<'a> {
                 let there = near <= far;
                 let near = near.max(0.02);
                 let far = far.max(near); // the eye may stand at its very face
-                if there && near <= shut && !(b.solid == Solid::Glass && game.broken.contains(&i)) {
+                // With `close` splinters stay in the frame.
+                if there && near <= shut && !(b.solid == Solid::Glass && game.homes.is_none() && game.broken.contains(&i)) {
                     hits.push((near, far, i));
                     if b.solid == Solid::Wall && row_of(b.y[1], near) <= -1.0 && b.y[0] <= game.land.height(ex + dx * near, ez + dz * near) - 0.02 {
                         shut = near;
@@ -890,6 +896,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
+            What::Shards(_) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -904,6 +911,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
+                What::Shards(_) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };

@@ -251,6 +251,8 @@ struct Design {
     shift: [f32; 2],
     /// Whether the plaster has come off in places.
     bricks: bool,
+    /// A shed, a store or a hut: only its doors are open to the outside.
+    blind: bool,
     /// The middles of the openings of each storey, how large they are, and the way out through them.
     lights: [Vec<([f32; 3], f32, [f32; 3])>; 2],
     /// Along which axis the stairs run, where they begin, how far they go and which way.
@@ -393,17 +395,19 @@ impl Design {
         let lies = |dice: &mut Rng| match dice.below(5) { 0 | 1 => Floor::Tiles, 2 | 3 => Floor::Planks, _ => Floor::Screed };
         let floors = [if made == Made::Metal { Floor::Screed } else { lies(&mut dice) }, if dice.next_f32() < 0.7 { Floor::Planks } else { Floor::Tiles }];
         let mut gaps = [[None; 4]; 2];
-        // Which side an opening is on, from the way out through it.
-        let side = |out: f32| ((out / std::f32::consts::FRAC_PI_2).round() as i32).rem_euclid(4) as usize;
-        let doors: Vec<usize> = home.openings.iter().filter(|o| !o.window).map(|o| side(o.out)).collect();
-        for o in &home.openings {
-            let k = side(o.out);
+        let doors: Vec<usize> = home.openings.iter().filter(|o| !o.window).map(|o| side_of(o.out)).collect();
+        // People live in houses of plaster and in those with two storeys; of what is built of sheets, bare blocks or boards most only keeps things.
+        let stores = match made { Made::Metal => 1.0, Made::Blocks => 0.9, Made::Timber(_) => 0.8, Made::Plaster => 0.0 };
+        let blind = home.storeys == 1 && dice01(place, 5, 90) < stores;
+        let open = || home.openings.iter().filter(|o| !(blind && o.window));
+        for o in open() {
+            let k = side_of(o.out);
             let half = if doors.contains(&k) { 1.1 } else { 0.9 };
             let s = if k % 2 == 0 { o.at[0] - home.lo[0] } else { o.at[2] - home.lo[1] };
             gaps[(o.storey as usize).min(1)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
         }
         let mut lights = [Vec::new(), Vec::new()];
-        for o in &home.openings {
+        for o in open() {
             lights[(o.storey as usize).min(1)].push((o.at, if o.window { 2.2 } else { 4.8 }, [o.out.sin(), 0.0, o.out.cos()]));
         }
         let stairs = home.stairs.map(|(foot, head)| {
@@ -415,6 +419,7 @@ impl Design {
         Design {
             shift: [dice01(place, 1, 90) * 47.0, dice01(place, 2, 90) * 31.0],
             bricks: dice01(place, 3, 90) < 0.5,
+            blind,
             lights,
             stairs,
             seed: place,
@@ -510,10 +515,16 @@ pub struct Homes {
     cells: usize,
 }
 
+/// Which side of its house an opening is on, from the way out through it: 0 to z, 1 to x, 2 and 3 the other way.
+pub(super) fn side_of(out: f32) -> usize {
+    ((out / std::f32::consts::FRAC_PI_2).round() as i32).rem_euclid(4) as usize
+}
+
 impl Homes {
     /// Lays the slabs of pitched roofs behind all other blocks, so that those keep their numbers, and before them what closes the wall at the
     /// height of the upper floor: over the stairs one saw, and shot, through a slit from side to side of a house.
-    pub fn build(seed: u64, houses: &[House], blocks: &mut Vec<Block>, cells: usize) -> Self {
+    /// Every window that is left gets a pane, and in houses that have none the wall is whole.
+    pub fn build(seed: u64, houses: &mut [House], blocks: &mut Vec<Block>, cells: usize) -> Self {
         let designs: Vec<Design> = houses.iter().map(|h| Design::of(h, seed)).collect();
         // The blocks of a house lie one after the other and end with its roof.
         let mut of = Vec::new();
@@ -524,6 +535,22 @@ impl Homes {
             }
             of.push(home as u32);
             home += usize::from(b.solid == Solid::Roof);
+        }
+        let mut first = 0;
+        for (i, h) in houses.iter_mut().enumerate() {
+            let last = first + of[first..].iter().take_while(|k| **k == i as u32).count();
+            if designs[i].blind {
+                for o in h.openings.iter().filter(|o| o.window) {
+                    // The sill goes up to the lintel. A pane that was there becomes a part of the wall about it.
+                    let sill = blocks[first..last].iter_mut().find(|b| b.solid == Solid::Wall && b.y[1] < o.at[1] && [(0, 0), (1, 2)].iter().all(|(k, a)| o.at[*a] > b.lo[*k] && o.at[*a] < b.hi[*k]));
+                    sill.expect("every window has a sill").y[1] = o.at[1] - 1.6 + 2.2;
+                    if let Some(pane) = o.pane {
+                        blocks[pane as usize].solid = Solid::Wall;
+                    }
+                }
+                h.openings.retain(|o| !o.window);
+            }
+            first = last;
         }
         let (mut rocks, mut rock_of) = (Vec::new(), std::collections::HashMap::new());
         for (i, b) in blocks.iter().enumerate().filter(|(_, b)| b.solid == Solid::Rock) {
@@ -548,6 +575,18 @@ impl Homes {
             for (k, at) in [(0, h.lo[0]), (0, h.hi[0]), (1, h.lo[1]), (1, h.hi[1])] {
                 let mut b = Block { lo: h.lo, hi: h.hi, y, solid: Solid::Wall };
                 (b.lo[k], b.hi[k]) = (at - HALF_WALL, at + HALF_WALL);
+                blocks.push(b);
+                rims.push(i as u32);
+            }
+        }
+        for (i, h) in houses.iter_mut().enumerate() {
+            for o in h.openings.iter_mut().filter(|o| o.window && o.pane.is_none()) {
+                let k = side_of(o.out);
+                let Some(g) = designs[i].gaps[(o.storey as usize).min(1)][k] else { continue };
+                let (base, along) = (o.at[1] - 1.6, k % 2);
+                let mut b = Block { lo: [o.at[0] - 0.02, o.at[2] - 0.02], hi: [o.at[0] + 0.02, o.at[2] + 0.02], y: [base + g.low, base + g.high], solid: Solid::Glass };
+                (b.lo[along], b.hi[along]) = (h.lo[along] + g.a, h.lo[along] + g.b);
+                o.pane = Some(blocks.len() as u32);
                 blocks.push(b);
                 rims.push(i as u32);
             }
@@ -1345,6 +1384,9 @@ impl View<'_> {
         }
         let up_at = |y: usize| ey + (self.horizon - y as f32 - 0.5) * pv;
         if b.solid == Solid::Glass {
+            if self.game.broken.contains(&i) {
+                return self.splinters(to, style, b, rows, &up_at, if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, facing_x, (near, ps, pv), home, curtain);
+            }
             return self.pane(to, style, b, rows, &up_at, if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, facing_x, meets, (near, ps, pv), home, curtain);
         }
         let mut air = Air::new();
@@ -1484,6 +1526,43 @@ impl View<'_> {
             let c = over(through, self.lit(mirrored, near, curtain), part);
             let c = over(c, self.lit([0, 1, 2].map(|k| [176.0, 168.0, 150.0][k] * light[k]), near, curtain), 0.22 * dust);
             to.out[y] = over(c, self.lit([0, 1, 2].map(|k| trim[k] * light[k] * 1.25), near, curtain), bar);
+            if bar > 0.5 {
+                to.whose[y] = 0;
+            }
+        }
+    }
+
+    /// What is left of a pane in its frame: teeth of glass along all four sides, long in one place and gone in the next.
+    #[allow(clippy::too_many_arguments)]
+    fn splinters(&self, to: &mut Canvas, style: &Style, b: &Block, rows: std::ops::Range<usize>, up_at: &dyn Fn(usize) -> f32, s: f32, facing_x: bool, (near, ps, pv): (f32, f32, f32), home: Option<&Design>, curtain: f32) {
+        let long = if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] };
+        let (trim, tall) = (home.map_or(CONCRETE, |h| h.trim), b.y[1] - b.y[0]);
+        let key = hash2(77, (b.lo[0] * 16.0) as i32, (b.lo[1] * 16.0 + b.y[0]) as i32);
+        // How far the glass still stands into the opening at a place along one of its sides.
+        let tooth = |x: f32, side: i32| {
+            // A few large ones and small ones between them, no two alike.
+            let one = |wide: f32, most: f32, there: f32, n: i32| {
+                let k = floor(x / wide);
+                let (peak, high) = (0.12 + 0.76 * dice01(key, k, side + n), dice01(key, k, side + n + 4));
+                let part = x / wide - k as f32;
+                if high > there { 0.0 } else { most * (0.25 + 0.75 * high / there) * (part / peak).min((1.0 - part) / (1.0 - peak)) }
+            };
+            0.05 + one(0.29, 0.3, 0.42, 0).max(one(0.17, 0.11, 0.6, 10)).max(one(0.07, 0.03, 0.8, 20))
+        };
+        let upright = band(s, -0.1, 0.05, ps).max(band(s, long - 0.05, long + 0.1, ps));
+        let (light, below, above) = (in_a_room(style, [0.0, 0.0, 0.0], 0.0, 1.0), tooth(s, 0), tooth(s, 1));
+        for y in rows.filter(|y| to.depth[*y] >= near && to.front[*y] >= near) {
+            let v = up_at(y) - b.y[0];
+            let bar = upright.max(band(v, -0.1, 0.05, pv)).max(band(v, tall - 0.05, tall + 0.1, pv));
+            let deep = (below - v).max(above - (tall - v)).max(tooth(v, 2) - s).max(tooth(v, 3) - (long - s));
+            let glass = (deep / ps.max(pv) + 0.5).clamp(0.0, 1.0);
+            if glass > 0.0 {
+                // Its edge catches the light.
+                let edge = 1.0 - (deep / 0.008f32.max(pv)).clamp(0.0, 1.0);
+                let c = over(to.out[y], self.lit(mix(style.sky[1], [214.0, 226.0, 222.0], 0.5), near, curtain), glass * (0.34 + 0.4 * edge));
+                to.out[y] = c;
+            }
+            to.out[y] = over(to.out[y], self.lit([0, 1, 2].map(|k| trim[k] * light[k] * 1.25), near, curtain), bar);
             if bar > 0.5 {
                 to.whose[y] = 0;
             }
@@ -1680,13 +1759,19 @@ mod tests {
     fn what_stands_on_the_island_stays_and_only_roofs_and_the_ring_between_storeys_come_to_it() {
         let (plain, close) = (island(5, false), island(5, true));
         let same = |a: &Block, b: &Block| (a.lo, a.hi, a.y, a.solid) == (b.lo, b.hi, b.y, b.solid);
-        assert!(plain.homes.is_none() && plain.blocks.iter().zip(close.blocks.iter()).all(|(a, b)| same(a, b) || a.solid == Solid::Leaves && b.solid == Solid::Leaves && a.y == b.y));
+        // In a house without windows the sill is as high as the lintel, and what was a pane is a part of the wall.
+        let walled_up = |a: &Block, b: &Block| (a.lo, a.hi, a.y[0], b.solid) == (b.lo, b.hi, b.y[0], Solid::Wall) && (a.solid == Solid::Wall && (b.y[1] - a.y[1] - 1.2).abs() < 1e-3 || a.solid == Solid::Glass);
+        assert!(plain.homes.is_none() && plain.blocks.iter().zip(close.blocks.iter()).all(|(a, b)| same(a, b) || walled_up(a, b) || a.solid == Solid::Leaves && b.solid == Solid::Leaves && a.y == b.y));
         assert!(plain.loot.iter().zip(&close.loot).all(|(a, b)| (a.x, a.y, a.z, a.kind) == (b.x, b.y, b.z, b.kind)));
         assert_eq!((plain.loot.len(), plain.fighters[1].x), (close.loot.len(), close.fighters[1].x));
         let (a, b) = (plain.green.as_ref().unwrap(), close.green.as_ref().unwrap());
         assert!(a.plants.len() == b.plants.len() && a.plants.iter().zip(&b.plants).all(|(a, b)| (a.x, a.z, a.r) == (b.x, b.z, b.r)));
         let homes = close.homes.as_ref().unwrap();
         for (i, b) in close.blocks.iter().enumerate().skip(plain.blocks.len()) {
+            if b.solid == Solid::Glass {
+                assert!(close.houses.iter().flat_map(|h| &h.openings).any(|o| o.pane == Some(i as u32)));
+                continue;
+            }
             assert_eq!(b.solid, if homes.is_slab(i as u32) { Solid::Slope } else { Solid::Wall });
             // Nothing of it stands in anybody's way, and no house grows on the map.
             // But for the posts that fill the corners of the walls, a hand wide.
@@ -1727,7 +1812,6 @@ mod tests {
             let walls: Vec<&Block> = game.blocks.iter().filter(|b| b.solid == Solid::Wall && b.lo[0] > d.lo[0] - 0.2 && b.hi[0] < d.hi[0] + 0.2 && b.lo[1] > d.lo[1] - 0.2 && b.hi[1] < d.hi[1] + 0.2).collect();
             for storey in 0..if d.eaves - d.floor > STOREY + 0.1 { 2 } else { 1 } {
                 for side in 0..4 {
-                    let g = d.gaps[storey][side].expect("every side has an opening");
                     let base = d.floor + storey as f32 * STOREY;
                     // From the middle of the room outwards at a height: through the opening, and against the wall beside it.
                     let at = |s: f32, v: f32| {
@@ -1736,6 +1820,11 @@ mod tests {
                         let out = if side < 2 { 1.0 } else { -1.0 };
                         let (o, w) = if k == 0 { ([d.lo[0] + s, base + v, to - out * 0.5], [0.0, 0.0, out]) } else { ([to - out * 0.5, base + v, d.lo[1] + s], [out, 0.0, 0.0]) };
                         walls.iter().filter_map(|b| super::super::world::ray_box(o, w, b)).fold(0.7, f32::min)
+                    };
+                    let Some(g) = d.gaps[storey][side] else {
+                        let long = d.hi[side % 2] - d.lo[side % 2];
+                        assert!(d.blind && (0.15..long - 0.1).step(0.3).all(|s| [0.4, 1.3, 1.9, 2.4].iter().all(|v| at(s, *v) < 0.7)), "a hole in the wall of {d:?}");
+                        continue;
                     };
                     assert!((g.a + 0.05..g.b).step(0.2).all(|s| at(s, 2.1) >= 0.7), "{g:?}");
                     assert!(at(g.a - 0.05, 2.1) < 0.7 && at(g.b + 0.05, 2.1) < 0.7 && at((g.a + g.b) / 2.0, 2.3) < 0.7);
@@ -1765,6 +1854,61 @@ mod tests {
             assert!((near / far - 1.0).abs() < 0.12, "{:?}: {near} near, {far} far", d.made);
             assert!(smooth < rough * 0.7 && smooth < far * 0.08, "{:?}: {rough} near, {smooth} of {far} far", d.made);
         }
+    }
+
+    #[test]
+    fn every_window_is_glazed_and_a_quarter_to_a_third_of_the_houses_have_none() {
+        // A crown may hang before one of them.
+        let (mut clear, mut all) = (0, 0);
+        for seed in 0..4 {
+            let game = island(seed, true);
+            let designs = &game.homes.as_ref().unwrap().designs;
+            let blind = designs.iter().filter(|d| d.blind).count() as f32 / designs.len() as f32;
+            assert!((0.2..0.36).contains(&blind), "{blind} of the houses of island {seed} have no window");
+            for (h, d) in game.houses.iter().zip(designs) {
+                assert!(!d.blind || h.storeys == 1 && d.made != Made::Plaster);
+                assert_eq!(h.openings.iter().filter(|o| o.window).count(), if d.blind { 0 } else { h.storeys as usize * 4 - 2 });
+                assert_eq!(h.openings.iter().filter(|o| !o.window).count(), 2);
+                for o in h.openings.iter().filter(|o| o.window) {
+                    let b = &game.blocks[o.pane.expect("a pane in every window") as usize];
+                    assert!(b.solid == Solid::Glass && (b.y[0] - o.at[1] + 0.6).abs() < 1e-3 && (0..2).all(|k| ((b.lo[k] + b.hi[k]) / 2.0 - o.at[k * 2]).abs() < 1e-3), "{b:?} for {o:?}");
+                    // It lets a look through and no feet.
+                    let step = |by: f32| [o.at[0] + o.out.sin() * by, o.at[1], o.at[2] + o.out.cos() * by];
+                    (clear, all) = (clear + u32::from(!game.blocked(step(-0.09), step(0.09))), all + 1);
+                    assert!(!game.is_free_at(o.at[0], o.at[2], o.at[1] - 0.6), "feet pass {o:?}");
+                }
+            }
+        }
+        assert!(clear * 100 > all * 95, "{clear} of {all} panes let a look through");
+        // By every other rule the windows are as they were: most without glass.
+        let plain = island(1, false);
+        let windows = || plain.houses.iter().flat_map(|h| &h.openings).filter(|o| o.window);
+        assert!(windows().filter(|o| o.pane.is_none()).count() * 2 > windows().count());
+    }
+
+    #[test]
+    fn a_pane_that_breaks_throws_shards_and_leaves_splinters_in_its_frame() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+        // Somebody a few metres before a window, looking at it.
+        let place = |game: &Battle, o: &super::super::rooms::Opening| { let (x, z) = (o.at[0] + o.out.sin() * 4.0, o.at[2] + o.out.cos() * 4.0); (game.free(x, z) && !game.blocked([x, o.at[1], z], [o.at[0] + o.out.sin() * 0.2, o.at[1], o.at[2] + o.out.cos() * 0.2])).then_some((x, z)) };
+        let (o, at) = game.houses.iter().flat_map(|h| &h.openings).filter(|o| o.window && o.storey == 0).find_map(|o| place(&game, o).map(|at| (*o, at))).unwrap();
+        game.set_down(at.0, at.1, o.out + std::f32::consts::PI);
+        game.third = false;
+        let whole = game.clear_frame();
+        let eye = game.player().eye();
+        game.breaks_panes(eye, [-o.out.sin(), 0.0, -o.out.cos()], 5.0, 0);
+        assert!(game.broken.contains(&o.pane.unwrap()) && game.truth().panes_broken == 1);
+        let mut looks = vec![whole];
+        for steps in [6, 60, 60] {
+            looks.push(game.clear_frame());
+            game.act(&[super::super::StepInput::wait(steps)]).unwrap();
+        }
+        looks.push(game.clear_frame());
+        // The part of the picture below the horizon and the frame of the window: they fall for a while and lie then.
+        let apart = |a: usize, b: usize| looks[a].rgb.chunks(3).zip(looks[b].rgb.chunks(3)).skip(1024 * 290).filter(|(p, q)| p.iter().zip(q.iter()).any(|(a, b)| a.abs_diff(*b) > 12)).count();
+        assert!(apart(0, 1) > 300 && apart(1, 2) > 300, "{} {}", apart(0, 1), apart(1, 2));
+        assert!(apart(3, 4) < apart(1, 2) / 8, "{} still move", apart(3, 4));
+        assert!(apart(0, 4) > 100, "nothing is left of it");
     }
 
     #[test]
@@ -1902,7 +2046,7 @@ mod tests {
         }
         assert_eq!(island(9, true).clear_frame().rgb, game.clear_frame().rgb);
         // The sun falls in only where there is an opening towards it.
-        let d = &all[0];
+        let d = all.iter().find(|d| !d.blind && !d.gaps[0][0].unwrap().door).unwrap();
         let below = [(d.lo[0] + d.hi[0]) / 2.0, d.floor + 1.0, (d.lo[1] + d.hi[1]) / 2.0];
         assert!(!d.let_in(below, [0.0, 1.0, 0.0]));
         let g = d.gaps[0][0].unwrap();
