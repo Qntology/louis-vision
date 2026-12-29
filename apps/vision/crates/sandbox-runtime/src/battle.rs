@@ -252,6 +252,10 @@ impl Runtime {
             "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}{}{}",
             senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, if config.like { ", official-like" } else { "" }
         );
+        let rules = player.rules_used();
+        if !rules.is_empty() {
+            eprintln!("{rules}");
+        }
         eprintln!("[BATTLE TIME] {}{}", say_spent(&player.spent), pace.map(|p| format!("; played with always {}, eyes {}, ear {} ms", p.always, p.eyes, p.ear)).unwrap_or_default());
         Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
     }

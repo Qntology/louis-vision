@@ -234,6 +234,8 @@ pub struct Survivor {
     pub views: u8,
     /// Rules on trial: inside the next zone it stays where it is instead of running on to a house far away; hurt by somebody it does not see, it first gets out of his line.
     pub settles: bool,
+    /// How often that held it back.
+    pub settled: u32,
     pub covers: bool,
     covered_at: u64,
     /// Also on trial: it remembers which ways did not let it through where it stands, and does not run the same way again at once.
@@ -337,7 +339,7 @@ fn on_trial(rule: &str) -> bool {
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
-            size_m: 800.0, rifle: (0, 0, 0), lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
+            size_m: 800.0, rifle: (0, 0, 0), settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
             door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
@@ -672,7 +674,11 @@ impl Survivor {
             Some(h) => (*h, true),
             None if in_zone(at, 0.8) && self.chart.in_house(at) => (at, false),
             // In a wide zone the way to a far house is the danger, not the open ground: 14 of 22 died running inside the next zone (2026-12-28).
-            None if self.settles && signs.mag.is_some() && in_zone(at, 0.9) && r * metres > SETTLE_ABOVE_M && !self.chart.in_water(frame, at) => (shelter().copied().filter(|h| apart(*h, at) * metres < SHELTER_NEAR_M).unwrap_or(at), false),
+            None if self.settles && signs.mag.is_some() && in_zone(at, 0.9) && r * metres > SETTLE_ABOVE_M && !self.chart.in_water(frame, at) => {
+                let near = shelter().copied().filter(|h| apart(*h, at) * metres < SHELTER_NEAR_M);
+                self.settled += u32::from(near.is_none());
+                (near.unwrap_or(at), false)
+            }
             None => (shelter().copied().unwrap_or((zx, zy)), false),
         };
         self.door_tries = if to_search && apart(goal, at) < 6.0 { self.door_tries + 1 } else { 0 };
@@ -1303,6 +1309,13 @@ impl Survivor {
     }
 
     /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
+    /// Which of its newer rules did something in this match, for the log.
+    pub fn rules_used(&self) -> String {
+        let (settled, soft, (aside, met)) = (self.settled, self.hushed, self.peeks_done);
+        let said = [(settled, format!("[BATTLE SETTLES] stayed {settled} times in a wide zone")), (soft, format!("[BATTLE HUSH] {soft} runs became soft steps")), (aside, format!("[BATTLE PEEKS] {aside} looks aside, somebody there {met} times"))];
+        said.into_iter().filter(|(times, _)| *times > 0).map(|(_, line)| line).collect::<Vec<_>>().join("\n")
+    }
+
     /// A number that cannot be read is no missing rifle: nobody loses his here. What was read twice in a row stays until something else is read;
     /// one reading alone may be a pattern on the ground.
     fn keeps_its_rifle(&mut self, signs: &mut Signs) {
@@ -1610,6 +1623,7 @@ mod tests {
                 let frame = game.frame();
                 let act = player.decide(&frame, &read_signs(&frame), &Look::default());
                 check_act(&act).unwrap();
+                assert!(settles || player.settled == 0);
                 (near, player.hold > 0)
             });
             if !went[0].0 {

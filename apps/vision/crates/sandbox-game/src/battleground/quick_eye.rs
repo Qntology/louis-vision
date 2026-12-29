@@ -91,7 +91,7 @@ mod tests {
 
     /// What the net that was taught (tools/distill/island_eye.py) says of three made pictures: how sure of people on the whole, the surest
     /// thing, the places in one patch, and how far it is open on the whole and to one side. Written by its export.
-    const TAUGHT: [[f32; 6]; 3] = [[-4.908608, -0.198934, 0.240248, -0.368624, 9.999993, 10.0], [-7.629088, -2.59431, 0.611425, 0.087463, 9.864281, 9.863383], [-13.565696, -4.241924, 0.251044, 0.037731, 5.113927, 5.088495]];
+    const TAUGHT: [[f32; 6]; 3] = [[-4.150571, 1.46743, 0.273102, -0.309941, 9.999979, 10.0], [-5.959038, -2.396233, 0.51964, 0.162629, 9.999999, 10.0], [-10.42768, -3.012019, 0.399793, -0.045872, 9.994836, 10.0]];
 
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {
