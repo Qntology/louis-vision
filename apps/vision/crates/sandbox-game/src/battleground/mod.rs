@@ -15,6 +15,7 @@ pub mod cars;
 pub mod drills;
 pub mod ears;
 pub mod onsets;
+pub mod outdoors;
 pub mod rooms;
 pub mod green;
 pub mod hearing;

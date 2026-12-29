@@ -461,6 +461,8 @@ pub struct Battle {
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
     pub(super) from_above: Arc<std::sync::OnceLock<Vec<[f32; 3]>>>,
+    /// Shadows on the ground and the sky, kept when they were first looked at. With `close` only.
+    pub(super) outdoors: Arc<super::outdoors::Outdoors>,
     grid: Arc<Vec<Vec<u32>>>,
     cells: usize,
     phase: u32,
@@ -609,7 +611,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -638,6 +640,7 @@ impl Battle {
         self.land = Arc::new(Land::flat(self.config.size_m));
         self.blocks = Arc::default();
         self.houses = Arc::default();
+        self.outdoors = Arc::default();
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         // Whoever stood on a hill stands on the plain now.
         let ground = self.land.clone();
@@ -671,6 +674,7 @@ impl Battle {
     #[cfg(test)]
     pub(super) fn lays_bare(&mut self) {
         self.land = Arc::new(Land::flat(self.config.size_m));
+        self.outdoors = Arc::default();
         Arc::make_mut(&mut self.blocks).clear();
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         let (x, z) = (self.fighters[0].x, self.fighters[0].z);
@@ -689,6 +693,11 @@ impl Battle {
 
     pub fn cells_across(&self) -> usize {
         self.cells
+    }
+
+    /// The blocks that reach into one of these squares.
+    pub(super) fn grid_at(&self, cx: usize, cz: usize) -> &[u32] {
+        &self.grid[cz * self.cells + cx]
     }
 
     pub fn player(&self) -> &Fighter {

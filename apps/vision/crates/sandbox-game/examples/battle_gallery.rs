@@ -102,5 +102,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         game.set_down(cx - 5.0, cz - 6.0, 0.7);
         save("car_8m", &game)?;
     }
+    // Ground, water and sky by themselves.
+    let mut game = new();
+    let size = game.config.size_m;
+    let look = |game: &mut Battle, x: f32, z: f32, yaw: f32, pitch: f32| {
+        game.set_down(x, z, yaw);
+        game.fighters[0].pitch = pitch;
+    };
+    let all: Vec<(f32, f32)> = (0..60_000u32).map(|i| (size * (f64::from(i) * 0.754_877_666).fract() as f32, size * (f64::from(i) * 0.569_840_29).fract() as f32)).collect();
+    let clear = |game: &Battle, x: f32, z: f32| !game.blocks.iter().any(|b| b.lo[0] < x + 5.0 && b.hi[0] > x - 5.0 && b.lo[1] < z + 5.0 && b.hi[1] > z - 5.0);
+    if let Some(&(x, z)) = all.iter().find(|(x, z)| *x < size * 0.12 && (0.7..1.0).contains(&game.land.height(*x, *z)) && game.land.height(x - 25.0, *z) < -1.0 && clear(&game, *x, *z)) {
+        look(&mut game, x, z, -1.57, -0.12);
+        save("sea", &game)?;
+        look(&mut game, x, z, -0.5, -0.35);
+        save("sand", &game)?;
+    }
+    if let Some(&(x, z)) = all.iter().find(|(x, z)| *x > size * 0.2 && *x < size * 0.8 && *z > size * 0.2 && *z < size * 0.8 && (0.4..1.2).contains(&game.land.height(*x, *z)) && clear(&game, *x, *z)) {
+        let way = (0..16).map(|k| k as f32 * 0.393).min_by(|a, b| game.land.height(x + a.sin() * 12.0, z + a.cos() * 12.0).total_cmp(&game.land.height(x + b.sin() * 12.0, z + b.cos() * 12.0))).unwrap_or(0.0);
+        look(&mut game, x, z, way + 0.6, -0.15);
+        save("river", &game)?;
+    }
+    let (a, b) = (game.land.villages[1], game.land.villages[0]);
+    let far = (a.x - b.x).hypot(a.z - b.z);
+    let t = (a.r + 12.0) / far;
+    look(&mut game, a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, (b.x - a.x).atan2(b.z - a.z) + 0.12, -0.18);
+    save("road", &game)?;
+    let top = all.iter().copied().filter(|(x, z)| clear(&game, *x, *z)).max_by(|a, b| game.land.height(a.0, a.1).total_cmp(&game.land.height(b.0, b.1))).unwrap_or((x, z));
+    look(&mut game, top.0, top.1, (size / 2.0 - top.0).atan2(size / 2.0 - top.1), -0.12);
+    save("overlook", &game)?;
+    // The bare ground under the grass.
+    game.green = None;
+    let (x, z) = place(&game, Cover::Forest, 4.0);
+    look(&mut game, x, z, 0.4, -0.25);
+    save("bare_wood", &game)?;
+    let (x, z) = place(&game, Cover::Field, 14.0);
+    look(&mut game, x, z, 0.9, -0.25);
+    save("bare_field", &game)?;
+    let steep = |x: f32, z: f32| (game.land.height(x + 3.0, z) - game.land.height(x - 3.0, z)).hypot(game.land.height(x, z + 3.0) - game.land.height(x, z - 3.0)) / 6.0;
+    if let Some(&(x, z)) = all.iter().find(|(x, z)| steep(*x, *z) > 0.5 && game.land.height(*x, *z) > 6.0 && clear(&game, *x, *z)) {
+        let up = (game.land.height(x + 3.0, z) - game.land.height(x - 3.0, z)).atan2(game.land.height(x, z + 3.0) - game.land.height(x, z - 3.0));
+        look(&mut game, x, z, up + 1.0, 0.0);
+        save("bare_slope", &game)?;
+    }
     Ok(())
 }
