@@ -121,4 +121,25 @@ mod tests {
         }
         assert!(right * 100 >= asked * 97, "{right} of {asked}: {}", wrong[..wrong.len().min(4)].join("\n"));
     }
+
+    #[test]
+    fn the_clock_is_read_through_a_stream_while_the_zone_waits_and_while_it_shrinks() {
+        // It was asked for at the beginning of a match only, when it is white. In matches a fifth of the clocks could not be read.
+        let mut wrong = Vec::new();
+        for seed in 0..60 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 1, streamed: true, ..BattleConfig::official_like() });
+            let (x, y, z) = (game.fighters[1].x, game.fighters[1].y, game.fighters[1].z);
+            (game.fighters[1].alive, game.air) = (false, None);
+            (game.fighters[0].x, game.fighters[0].y, game.fighters[0].z, game.fighters[0].yaw) = (x, y, z, seed as f32);
+            (game.shrinking, game.phase_left) = (seed % 3 > 0, 30 * (7 + seed as u32 * 5));
+            let clean = View::of(&game).draw();
+            let (there, read) = (read_signs(&clean).clock.unwrap(), read_signs(&streamed(&clean, 10.0)).clock);
+            assert_eq!(there.1, seed % 3 > 0);
+            assert!(there.0.abs_diff(7 + seed as u32 * 5) <= 1, "{there:?}");
+            if read != Some(there) {
+                wrong.push((seed, read));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of 60: {wrong:?}", wrong.len());
+    }
 }

@@ -1445,6 +1445,7 @@ impl Survivor {
             (signs.health - me.health).abs() < 1.5,
             signs.medkits == me.medkits,
             signs.mag == me.armed.then_some(me.mag),
+            signs.clock == Some({ let (shrinks, left) = game.zone_clock_s(); (left.ceil() as u32, shrinks) }),
         ];
         if signs.map_open && game.config.size_m > MAP_NEAR_M {
             let cell = MAP_NEAR_M / GRID as f32;

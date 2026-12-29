@@ -102,6 +102,18 @@ pub fn read_number(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -
     number_of(at, &exact).or_else(|| number_of(at, &like))
 }
 
+/// The same by how light it is: a stream keeps the light of every point and the colour of four together, and dots of three points in a colour
+/// lose it to what is around them. Only for numbers on a dark plate; the colour of the whole has to lean to that of the ink.
+pub fn read_number_by_light(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
+    let light = |p: [u8; 3]| (i32::from(p[0]) * 77 + i32::from(p[1]) * 150 + i32::from(p[2]) * 29) / 256;
+    let px = at.2;
+    let n = number_of(at, &|x, y| (light(frame.pixel((x + px / 2) as u32, (y + px / 2) as u32)) - light(ink)).abs())?;
+    let last = at.0 - 4 * px;
+    let lean = |p: [u8; 3]| i32::from(p[2]) - i32::from(p[0]);
+    let all: Vec<i32> = (0..15 * px * px).map(|i| (i % (3 * px), i / (3 * px))).map(|(x, y)| lean(frame.pixel((last + x) as u32, (at.1 + y) as u32))).collect();
+    (all.iter().sum::<i32>() * lean(ink).signum() >= all.len() as i32 * lean(ink).abs() / 6).then_some(n)
+}
+
 /// `off`: how far a dot is from the ink.
 fn number_of((right, top, px): (usize, usize, usize), off: &dyn Fn(usize, usize) -> i32) -> Option<u32> {
     let (mut n, mut digits) = (0, 0);
@@ -691,6 +703,10 @@ impl<'a> View<'a> {
         let size = game.config.size_m;
         self.chart(MAP_AT, MAP_PX, (me.x, me.z), MAP_SHOWS_M / MAP_PX as f32);
         let (shrinking, left) = game.zone_clock_s();
+        if game.config.like || game.config.streamed {
+            // Over open ground a stream left nothing of its blue: 60 of 300 pictures could not be read (2026-12-29).
+            self.fill(CLOCK_AT.0 - 50, CLOCK_AT.1 - 4, 52, 23, [30.0; 3]);
+        }
         self.number(CLOCK_AT.0, CLOCK_AT.1, left.ceil() as u32, CLOCK_AT.2, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
         if game.map_open {
             self.fill(BIG_AT.0 - 4, BIG_AT.1 - 4, BIG_PX + 8, BIG_PX + 8, [252.0; 3]);

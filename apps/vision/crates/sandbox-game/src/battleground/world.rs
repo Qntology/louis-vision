@@ -458,7 +458,7 @@ pub struct Battle {
     cells: usize,
     phase: u32,
     pub(super) phase_left: u32,
-    shrinking: bool,
+    pub(super) shrinking: bool,
     from_zone: Zone,
     pub(super) rng: Rng,
     held: Vec<String>,
