@@ -185,6 +185,11 @@ impl Battle {
             self.fighters[i].moving = false;
             return;
         }
+        // It stands to throw: in a run the throw would fly past.
+        if f.throw_left > 0 && self.config.real {
+            self.fighters[i].moving = false;
+            return;
+        }
         // Away from a grenade that lies near and can be seen or was heard.
         if skill.cover > 0.0 {
             if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0).map(|g| (g.at[0], g.at[2])) {
@@ -382,7 +387,7 @@ impl Battle {
             }
             // Blinds him first, then goes in.
             if self.fighters[i].stuns > 0 && (7.0..17.0).contains(&far) && now - known.step > 20 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
-                self.fighters[i].throw_hard = (far / 29.0).sqrt().clamp(0.4, 1.0);
+                self.fighters[i].throw_hard = (far / self.throws_to()).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
                 self.pull_pin(i, LootKind::Stun);
                 mind.pushed = now + 40;
@@ -391,7 +396,7 @@ impl Battle {
             }
             // Somebody behind something at the length of a throw, and still there.
             if grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
-                self.fighters[i].throw_hard = (far / 29.0).sqrt().clamp(0.4, 1.0);
+                self.fighters[i].throw_hard = (far / self.throws_to()).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
                 self.pull_pin(i, LootKind::Grenade);
                 return;
@@ -454,7 +459,7 @@ impl Battle {
         self.blocked([from.0, e + 1.6, from.1], [at.0, y + TALL[0] * 0.75, at.1])
     }
 
-    fn nearest_cover(&self, here: (f32, f32), from: (f32, f32), reach: f32) -> Option<(f32, f32)> {
+    pub(super) fn nearest_cover(&self, here: (f32, f32), from: (f32, f32), reach: f32) -> Option<(f32, f32)> {
         let mut best: Option<(f32, (f32, f32))> = None;
         self.around(here.0, here.1, reach, |b| {
             if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.land.surface(b.lo[0], b.lo[1]) + 1.3 {
@@ -474,7 +479,7 @@ impl Battle {
     }
 
     /// Whether one can walk there without turning. Behind a wall there may be a room, and its door elsewhere.
-    fn straight(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+    pub(super) fn straight(&self, from: (f32, f32), to: (f32, f32)) -> bool {
         let steps = ((from.0 - to.0).hypot(from.1 - to.1) / 0.4).ceil().max(1.0);
         (1..=steps as u32).all(|k| {
             let t = k as f32 / steps;

@@ -3,7 +3,7 @@
 
 use super::hearing::{Noise, NoiseKind};
 use super::sound::{Heard, SoundKind};
-use super::view::{focal, under_map, FRAME_H, FRAME_W};
+use super::view::{focal, under_map, under_signs, FRAME_H, FRAME_W};
 use super::world::{turn_between, Battle};
 use crate::render::GameFrame;
 
@@ -97,7 +97,7 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let mut there: Vec<(SightKind, f32, f32, f32)> = people_shown(game).into_iter().map(|p| (SightKind::Person, p.x, p.y, p.metres)).collect();
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
-    let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at)).filter(|(x, y, _)| !under_map(*x, *y)).map(|(x, y, far)| (kind, x, y, far)));
+    let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, at))).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).map(|(x, y, far)| (kind, x, y, far)));
     there.extend(things);
     there
 }
@@ -148,7 +148,7 @@ pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
         let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
         [x, game.lies_at(x, z, f.y + 0.1) + 0.23, z]
     });
-    lies.chain(boxes).filter(|at| (at[0] - eye[0]).hypot(at[2] - eye[2]) < PEOPLE_M && !game.blocked(eye, *at) && !game.smoked(eye, *at)).filter_map(|at| pixel_of(game, at)).filter(|(x, y, _)| !under_map(*x, *y)).collect()
+    lies.chain(boxes).filter(|at| (at[0] - eye[0]).hypot(at[2] - eye[2]) < PEOPLE_M && !game.blocked(eye, *at) && !game.smoked(eye, *at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, *at))).filter_map(|at| pixel_of(game, at)).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).collect()
 }
 
 /// Diagnosis only: told what is there instead of sensing it. Never a score.

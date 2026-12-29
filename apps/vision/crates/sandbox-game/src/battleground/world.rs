@@ -33,9 +33,32 @@ const SHOT_EVERY: u32 = 3;
 const THROW_AFTER: u32 = 18;
 const FUSE: u32 = 135;
 const BLAST_M: f32 = 9.0;
+/// By the published rules: five seconds, begun as it leaves the hand unless it is held on to with the pin out.
+const REAL_FUSE: u32 = 150;
+/// A stun grenade bursts 0.7 s after it first touched anything, or at the end of its fuse (update 6.2).
+const STUN_AFTER_TOUCH: u32 = 21;
+/// Read frame by frame from three standing throws in the training place of the PC version, landing after 3.0 to 3.3 s at about 45 m
+/// (docs of the benchmark harness, battleground_frames.md): 19 to 22 m/s at 9.8 m/s², and it leaves the hand 14 to 20 degrees above the look.
+const REAL_THROW: (f32, f32) = (20.5, 0.30);
+const THROW: (f32, f32) = (17.0, 0.35);
+/// The part of its own speed over the ground a throw takes along: from the 55 to 60 m the same people name for a throw in a run. Assumed.
+const TAKES_ALONG: f32 = 0.65;
+/// Harm by metres. One site has the table; that it ends at ten metres is what the game says, how it gets there is assumed.
+const BLAST: [(f32, f32); 7] = [(0.0, 500.0), (1.0, 386.0), (2.0, 271.0), (3.0, 157.0), (5.0, 85.0), (7.5, 60.0), (10.0, 0.0)];
+
+pub(super) fn blast_at(far: f32) -> f32 {
+    BLAST.windows(2).find(|w| far <= w[1].0).map_or(0.0, |w| w[0].1 + (w[1].1 - w[0].1) * (far - w[0].0) / (w[1].0 - w[0].0))
+}
 /// The player's view rises with every shot and has to be brought down again.
 const TRAIL: usize = 16;
 const KICK: f32 = 0.0045;
+/// How far rounds stray from the hip, at the shoulder and through the sights. Public tables name a part for each of the three, but none could be
+/// read: that at the shoulder is assumed to lie between the others.
+const STRAYS: [f32; 3] = [0.012, 0.006, 0.002];
+/// A right button let go within so many steps was a tap.
+const TAP: u32 = 6;
+/// So many steps after a round leaves and grass hide nobody from who looks there. Assumed.
+const GIVEN_AWAY: u64 = 45;
 const RELOAD_STEPS: u32 = 66;
 const HEAL_STEPS: u32 = 120;
 const BODY_DAMAGE: f32 = 34.0;
@@ -48,7 +71,7 @@ const UNHURT: f32 = 9.0;
 /// A body lies there for 45 seconds, its box for good. Players say 30 to 60 seconds; nobody publishes it: assumed.
 pub const BODY_LIES_STEPS: u64 = 45 * STEPS_PER_S as u64;
 const HEAD_TIMES: f32 = 2.2;
-const CELL: f32 = 8.0;
+pub(super) const CELL: f32 = 8.0;
 /// Side of the square that the open map shows when it was drawn nearer.
 pub const MAP_NEAR_M: f32 = 1020.0;
 
@@ -80,6 +103,9 @@ pub struct BattleConfig {
     /// Two of five houses have a second storey.
     #[serde(default = "yes")]
     pub floors: bool,
+    /// Bushes and grass that hide, and trees, houses and ground drawn with more of what they are made of (green.rs).
+    #[serde(default)]
+    pub green: bool,
 }
 
 fn yes() -> bool {
@@ -88,7 +114,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false }
     }
 }
 
@@ -185,7 +211,7 @@ pub struct Fighter {
     pub blind: u32,
     in_hand: LootKind,
     /// Steps until the grenade in the hand leaves it; it lives already.
-    throw_left: u32,
+    pub(super) throw_left: u32,
     pub kills: u32,
     pub place: u32,
     pub died_of: Option<DeathCause>,
@@ -194,6 +220,8 @@ pub struct Fighter {
     pub flash_left: u32,
     cooldown: u32,
     recoil: f32,
+    /// When it last fired: for a while its flash and its rounds say where it is, whatever grows about it.
+    fired_at: Option<u64>,
     /// 0 to 1: how far a grenade is meant to go.
     pub throw_hard: f32,
     stride: f32,
@@ -246,7 +274,7 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
-            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, throw_hard: 1.0,
+            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
             stride: 0.0, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
@@ -273,6 +301,26 @@ pub struct Flying {
     speed: [f32; 3],
     left: u32,
     by: usize,
+    touched: bool,
+}
+
+/// Something that struck the player or went by close to it. For scoring only.
+#[derive(Clone, Debug, Serialize)]
+pub struct UnderFire {
+    pub step: u64,
+    /// `hit`, `by` (a bullet that went past within two metres), `strikes` (one that struck something within two metres), `blast`.
+    pub what: &'static str,
+    pub who: usize,
+    /// Degrees from where the player looks to who fired, to the right; and how far he is.
+    pub off: f32,
+    pub far: f32,
+    /// Metres from the chest, of a bullet that did not hit.
+    pub misses: f32,
+    pub harm: f32,
+    pub health: f32,
+    pub stance: usize,
+    /// How fast the player goes across the line of fire, m/s.
+    pub across: f32,
 }
 
 /// Smoke that hides who stands in or behind it. Nobody publishes how long and how wide it is on the PC: both are assumed.
@@ -322,6 +370,7 @@ pub struct BattleTruth {
     pub outside_zone_s: f32,
     pub walked_m: f32,
     pub stuck_s: f32,
+    pub under_fire: Vec<UnderFire>,
     /// When it came down from the plane, how far from a house, and when it had its first rifle. Only of matches that begin in a plane.
     pub landed_s: Option<f32>,
     pub landed_from_house_m: Option<f32>,
@@ -365,6 +414,8 @@ pub struct Battle {
     /// Steps since a shot of the player last hit someone, and since the player was last hit.
     pub hit_mark: u32,
     pub hurt_mark: u32,
+    pub green: Option<Arc<super::green::Green>>,
+    pub(super) under_fire: Vec<UnderFire>,
     pub aiming: bool,
     /// The whole island lies open over the picture.
     pub map_open: bool,
@@ -376,6 +427,10 @@ pub struct Battle {
     pub looks_aside: f32,
     /// The picture is taken from behind the right shoulder, not from the eye. `v` changes it; aiming and driving are seen by the eye.
     pub third: bool,
+    /// The rifle at the shoulder with the view still behind it: the right button held in the third person. A tap of it takes the sights.
+    pub shouldered: bool,
+    sights: bool,
+    right_for: u32,
     pub flying: Vec<Flying>,
     pub clouds: Vec<Cloud>,
     pub bullets: Vec<real::Bullet>,
@@ -437,6 +492,44 @@ pub fn turn_between(from: f32, to: f32) -> f32 {
     (to - from + t / 2.0).rem_euclid(t) - t / 2.0
 }
 
+/// The squares under a line from near to far, each with how far it goes: until `each` says enough.
+#[allow(clippy::too_many_arguments)]
+pub fn walk_cells(grid: &[Vec<u32>], cells: usize, x: f32, z: f32, dx: f32, dz: f32, reach: f32, mut each: impl FnMut(&[u32], f32) -> bool) {
+    let flat = dx.hypot(dz);
+    let cell_of = |x: f32, z: f32| { let (cx, cz) = ((x / CELL).floor(), (z / CELL).floor()); (cx >= 0.0 && cz >= 0.0 && cx < cells as f32 && cz < cells as f32).then(|| cz as usize * cells + cx as usize) };
+    if flat < 1e-6 {
+        if let Some(c) = cell_of(x, z) {
+            each(&grid[c], reach);
+        }
+        return;
+    }
+    let (dx, dz) = (dx / flat, dz / flat);
+    let (mut cx, mut cz) = ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
+    let (sx, sz) = (if dx >= 0.0 { 1 } else { -1 }, if dz >= 0.0 { 1 } else { -1 });
+    let edge = |c: i32, s: i32| (c + i32::from(s > 0)) as f32 * CELL;
+    let gap = |d: f32| if d.abs() < 1e-9 { f32::INFINITY } else { CELL / d.abs() };
+    let first = |at: f32, c: i32, s: i32, d: f32| if d.abs() < 1e-9 { f32::INFINITY } else { (edge(c, s) - at) / d };
+    let (mut tx, mut tz) = (first(x, cx, sx, dx), first(z, cz, sz, dz));
+    let (gx, gz) = (gap(dx), gap(dz));
+    let n = cells as i32;
+    loop {
+        if cx < 0 || cz < 0 || cx >= n || cz >= n {
+            return;
+        }
+        let leaves = tx.min(tz);
+        if each(&grid[(cz * n + cx) as usize], leaves) || leaves > reach {
+            return;
+        }
+        if tx < tz {
+            cx += sx;
+            tx += gx;
+        } else {
+            cz += sz;
+            tz += gz;
+        }
+    }
+}
+
 impl Battle {
     pub fn new(seed: u64, config: BattleConfig) -> Self {
         let size = config.size_m.clamp(80.0, 4100.0);
@@ -478,10 +571,11 @@ impl Battle {
                 }
             }
         }
+        let green = config.green.then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells)));
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
-            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: false, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -529,6 +623,28 @@ impl Battle {
     /// Teaching only: from here on chance falls otherwise, so that a copy does not foretell what the game itself will do.
     pub fn other_dice(&mut self, seed: u64) {
         self.rng = Rng::new(seed ^ 0x6469_6365);
+    }
+
+    /// Puts the player down on the ground somewhere, looking some way: for pictures of every kind of place, not for matches.
+    pub fn set_down(&mut self, x: f32, z: f32, yaw: f32) {
+        self.air = None;
+        let y = self.land.surface(x, z);
+        let f = &mut self.fighters[0];
+        (f.x, f.y, f.z, f.yaw, f.pitch, f.health) = (x, y, z, yaw, 0.0, 100.0);
+    }
+
+    /// A flat empty island.
+    #[cfg(test)]
+    pub(super) fn lays_bare(&mut self) {
+        self.land = Arc::new(Land::flat(self.config.size_m));
+        Arc::make_mut(&mut self.blocks).clear();
+        Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
+        let (x, z) = (self.fighters[0].x, self.fighters[0].z);
+        (self.fighters[0].y, self.fighters[0].swims) = (self.land.surface(x, z), false);
+    }
+
+    pub fn cells_across(&self) -> usize {
+        self.cells
     }
 
     pub fn player(&self) -> &Fighter {
@@ -592,6 +708,7 @@ impl Battle {
             step: self.step, alive: self.alive(), place, kills: me.kills, points: placement_points(place) + me.kills,
             survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots, shots_at_dead: t.at_dead,
             hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
+            under_fire: self.under_fire.clone(),
             stuck_s: t.stuck as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
         }
@@ -604,39 +721,8 @@ impl Battle {
     }
 
     /// Calls `each` with the blocks of every cell the ray passes, nearest cells first, until it returns true.
-    pub fn along(&self, x: f32, z: f32, dx: f32, dz: f32, reach: f32, mut each: impl FnMut(&[u32], f32) -> bool) {
-        let flat = dx.hypot(dz);
-        if flat < 1e-6 {
-            if let Some(c) = self.cell_of(x, z) {
-                each(&self.grid[c], reach);
-            }
-            return;
-        }
-        let (dx, dz) = (dx / flat, dz / flat);
-        let (mut cx, mut cz) = ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
-        let (sx, sz) = (if dx >= 0.0 { 1 } else { -1 }, if dz >= 0.0 { 1 } else { -1 });
-        let edge = |c: i32, s: i32| (c + i32::from(s > 0)) as f32 * CELL;
-        let gap = |d: f32| if d.abs() < 1e-9 { f32::INFINITY } else { CELL / d.abs() };
-        let first = |at: f32, c: i32, s: i32, d: f32| if d.abs() < 1e-9 { f32::INFINITY } else { (edge(c, s) - at) / d };
-        let (mut tx, mut tz) = (first(x, cx, sx, dx), first(z, cz, sz, dz));
-        let (gx, gz) = (gap(dx), gap(dz));
-        let n = self.cells as i32;
-        loop {
-            if cx < 0 || cz < 0 || cx >= n || cz >= n {
-                return;
-            }
-            let leaves = tx.min(tz);
-            if each(&self.grid[(cz * n + cx) as usize], leaves) || leaves > reach {
-                return;
-            }
-            if tx < tz {
-                cx += sx;
-                tx += gx;
-            } else {
-                cz += sz;
-                tz += gz;
-            }
-        }
+    pub fn along(&self, x: f32, z: f32, dx: f32, dz: f32, reach: f32, each: impl FnMut(&[u32], f32) -> bool) {
+        walk_cells(&self.grid, self.cells, x, z, dx, dz, reach, each);
     }
 
     /// Distance to the first wall, rock or tree, or to the ground, at most `reach`.
@@ -650,9 +736,11 @@ impl Battle {
         let mut best = reach;
         self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
             for &i in ids {
-                if let Some(t) = ray_box(o, d, &self.blocks[i as usize]).filter(|_| self.blocks[i as usize].solid != Solid::Glass) {
-                    best = best.min(t);
-                }
+                let b = &self.blocks[i as usize];
+                let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
+                // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
+                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best) } else { Some(t) };
+                best = best.min(t.unwrap_or(best));
             }
             best * flat <= leaves
         });
@@ -1064,6 +1152,26 @@ impl Battle {
         [from[0] + back[0] * far, from[1] + back[1] * far, from[2] + back[2] * far]
     }
 
+    /// Yaw and pitch of a round of the player: to what the cross in the middle of the picture lies on. From behind the shoulder that is not
+    /// straight on from the eye.
+    fn to_the_cross(&self) -> (f32, f32) {
+        let me = &self.fighters[0];
+        let (eye, cam) = (me.eye(), self.camera());
+        // By the rules of the old island, and with the head turned aside, it goes where the body looks.
+        if cam == eye || !self.config.real || self.looks_aside != 0.0 {
+            return (me.yaw, me.pitch);
+        }
+        let d = heading(me.yaw, me.pitch);
+        let wall = self.first_block(cam, d, 400.0);
+        let far = self.fighters[1..].iter().filter(|f| f.alive).filter_map(|f| hits(cam, d, f)).map(|(t, _)| t).fold(wall, f32::min);
+        let to = [cam[0] + d[0] * far - eye[0], cam[1] + d[1] * far - eye[1], cam[2] + d[2] * far - eye[2]];
+        // What stands between the camera and itself is no mark.
+        if to[0] * d[0] + to[1] * d[1] + to[2] * d[2] < 1.0 {
+            return (me.yaw, me.pitch);
+        }
+        (to[0].atan2(to[2]), (to[1] / to[0].hypot(to[2])).atan())
+    }
+
     /// `m` opens and closes the map; the wheel draws a big one nearer and farther.
     pub(super) fn turn_map(&mut self, input: &StepInput) {
         self.map_open ^= self.pressed(input, "m");
@@ -1095,9 +1203,21 @@ impl Battle {
             heal = !held && self.wheel >= super::like::WHEEL_STEPS;
             self.wheel = if held { self.wheel + 1 } else { 0 };
         }
+        let right = input.presses("1") && self.to_throw.is_none();
+        if self.third && self.config.real {
+            if !right && (1..=TAP).contains(&self.right_for) {
+                self.sights = !self.sights;
+            }
+            (self.right_for, self.shouldered) = (if right { self.right_for + 1 } else { 0 }, right && !self.sights);
+            self.aiming = self.sights && self.to_throw.is_none();
+        } else {
+            (self.right_for, self.shouldered, self.sights) = (0, false, false);
+            self.aiming = right;
+        }
+        // Through sights that stay up the hand is as slow and the feet are too.
+        let steadies = input.presses("1") || self.aiming || self.shouldered;
+        let zoom = if steadies { 0.5 } else { 1.0 };
         let me = &mut self.fighters[0];
-        let zoom = if input.presses("1") { 0.5 } else { 1.0 };
-        self.aiming = input.presses("1") && self.to_throw.is_none();
         self.aims_for = if self.aiming { self.aims_for + 1 } else { 0 };
         if input.has("LeftAlt") {
             self.looks_aside = (self.looks_aside + input.dx as f32 * RAD_PER_COUNT).clamp(-2.4, 2.4);
@@ -1118,7 +1238,7 @@ impl Battle {
         let (speeds, sprint, slow) = if self.config.real { (real::SPEED, if me.armed { real::SPRINT_ARMED } else { real::SPRINT }, real::WALK) } else { (SPEED, SPRINT, WALK_SLOWLY) };
         let speed = if input.has("LeftControl") {
             slow.min(speeds[me.stance])
-        } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !input.presses("1") {
+        } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !steadies {
             sprint
         } else {
             speeds[me.stance]
@@ -1164,7 +1284,7 @@ impl Battle {
         let goes_on = real::GUNS[self.fighters[0].gun as usize].auto || !self.shot_held;
         self.shot_held = input.presses("0");
         if input.presses("0") && self.to_throw.is_none() && goes_on {
-            let spread = if input.presses("1") { 0.002 } else { 0.012 };
+            let spread = STRAYS[if self.aiming { 2 } else if self.shouldered { 1 } else { 0 }];
             self.fire(0, spread);
         }
     }
@@ -1222,19 +1342,48 @@ impl Battle {
 
     fn throw(&mut self, i: usize) {
         let f = &self.fighters[i];
-        let d = heading(f.yaw, (f.pitch + 0.35).min(1.2));
-        let force = 17.0 * f.throw_hard;
-        // Smoke comes a second after it left the hand, a stun grenade after two and a half.
-        let left = match f.in_hand {
+        self.flying.push(self.leaves_the_hand(i, f.in_hand, f.yaw, f.pitch, f.throw_hard));
+    }
+
+    fn leaves_the_hand(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32, hard: f32) -> Flying {
+        let f = &self.fighters[i];
+        let (fast, lift) = if self.config.real { REAL_THROW } else { THROW };
+        let mut speed = heading(yaw, (pitch + lift).min(1.2)).map(|v| v * fast * hard);
+        if self.config.real {
+            let at = |ago: u64| f.trail[(self.step.saturating_sub(ago) % TRAIL as u64) as usize];
+            let (now, then) = (at(1), at(4));
+            speed[0] += (now.0 - then.0) / (3.0 * STEP_S) * TAKES_ALONG;
+            speed[2] += (now.1 - then.1) / (3.0 * STEP_S) * TAKES_ALONG;
+        }
+        Flying { kind, at: f.eye(), speed, left: self.fuse(kind), by: i, touched: false }
+    }
+
+    /// How far a throw goes at the pitch the bots use.
+    pub(super) fn throws_to(&self) -> f32 {
+        if self.config.real { 41.0 } else { 29.0 }
+    }
+
+    /// Steps from the hand to the burst, if nothing is touched. Smoke comes a second after it left the hand.
+    fn fuse(&self, kind: LootKind) -> u32 {
+        match kind {
             LootKind::Smoke => 36,
+            _ if self.config.real => REAL_FUSE,
             LootKind::Stun => 75,
             _ => FUSE - THROW_AFTER,
-        };
-        self.flying.push(Flying { kind: f.in_hand, at: f.eye(), speed: d.map(|v| v * force), left, by: i });
+        }
     }
 
     /// One step of what was thrown.
     fn flight(&self, g: &mut Flying) {
+        let touched = g.touched;
+        self.moves(g);
+        g.left -= 1;
+        if g.touched && !touched && g.kind == LootKind::Stun && self.config.real {
+            g.left = g.left.min(STUN_AFTER_TOUCH);
+        }
+    }
+
+    fn moves(&self, g: &mut Flying) {
         g.speed[1] -= 9.8 * STEP_S;
         let speed = (g.speed[0] * g.speed[0] + g.speed[1] * g.speed[1] + g.speed[2] * g.speed[2]).sqrt();
         let way = speed * STEP_S;
@@ -1242,6 +1391,7 @@ impl Battle {
             let d = g.speed.map(|v| v / speed);
             if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
                 // Off a wall it drops and rolls out.
+                g.touched = true;
                 g.speed = [-g.speed[0] * 0.25, g.speed[1].min(0.0) * 0.3, -g.speed[2] * 0.25];
             } else {
                 g.at = [g.at[0] + g.speed[0] * STEP_S, g.at[1] + g.speed[1] * STEP_S, g.at[2] + g.speed[2] * STEP_S];
@@ -1250,16 +1400,15 @@ impl Battle {
         let ground = self.lies_at(g.at[0], g.at[2], g.at[1]) + 0.05;
         if g.at[1] < ground {
             g.at[1] = ground;
+            g.touched = true;
             g.speed = [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55];
         }
     }
 
     /// Where something bursts that is thrown so.
     pub(super) fn flies_to(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32) -> [f32; 3] {
-        let d = heading(yaw, (pitch + 0.35).min(1.2));
-        let left = match kind { LootKind::Smoke => 36, LootKind::Stun => 75, _ => FUSE - THROW_AFTER };
-        let mut g = Flying { kind, at: self.fighters[i].eye(), speed: d.map(|v| v * 17.0), left, by: i };
-        for _ in 0..left {
+        let mut g = self.leaves_the_hand(i, kind, yaw, pitch, 1.0);
+        while g.left > 0 {
             self.flight(&mut g);
         }
         g.at
@@ -1280,7 +1429,6 @@ impl Battle {
                     g.speed = g.speed.map(|v| v * 0.6);
                 }
             }
-            g.left -= 1;
             if g.left == 0 {
                 self.burst(*g);
             }
@@ -1315,10 +1463,32 @@ impl Battle {
         for j in 0..self.fighters.len() {
             let v = &self.fighters[j];
             let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
-            if v.alive && far < BLAST_M && !self.blocked(at, v.chest()) {
-                self.hurt(j, g.by, 150.0 * (1.0 - far / BLAST_M).powf(0.8));
+            let reach = if self.config.real { 10.0 } else { BLAST_M };
+            if v.alive && far < reach && !self.blocked(at, v.chest()) {
+                let harm = if self.config.real {
+                    blast_at(far) * if !v.vest { 1.0 } else if v.vest_left > 0.0 { 0.6 } else { 0.8 } * if v.stance == 2 { 0.8 } else { 1.0 }
+                } else {
+                    150.0 * (1.0 - far / BLAST_M).powf(0.8)
+                };
+                self.hurt(j, g.by, harm);
+                if j == 0 {
+                    self.notes("blast", g.by, 0.0, harm);
+                }
             }
         }
+    }
+
+    /// Writes down for the scorer what came at the player.
+    pub(super) fn notes(&mut self, what: &'static str, who: usize, misses: f32, harm: f32) {
+        let (me, he) = (&self.fighters[0], &self.fighters[who]);
+        let (dx, dz) = (he.x - me.x, he.z - me.z);
+        let far = dx.hypot(dz);
+        let at = |ago: u64| me.trail[(self.step.saturating_sub(ago) % TRAIL as u64) as usize];
+        let (now, then) = (at(1), at(4));
+        let across = ((now.0 - then.0) * dz - (now.1 - then.1) * dx).abs() / far.max(0.1) / (3.0 * STEP_S);
+        let off = turn_between(me.yaw, dx.atan2(dz)).to_degrees();
+        let note = UnderFire { step: self.step, what, who, off, far, misses, harm, health: me.health, stance: me.stance, across };
+        self.under_fire.push(note);
     }
 
     /// Takes health from `j`; whoever falls counts for `by`, unless it was itself.
@@ -1434,9 +1604,10 @@ impl Battle {
             return;
         }
         let o = f.eye();
+        let way = if i == 0 { self.to_the_cross() } else { (f.yaw, f.pitch) };
         let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
         let f = &mut self.fighters[i];
-        let d = heading(f.yaw + a * spread, f.pitch + if i == 0 { 0.0 } else { f.recoil } + b * spread);
+        let d = heading(way.0 + a * spread, way.1 + if i == 0 { 0.0 } else { f.recoil } + b * spread);
         if i == 0 {
             f.pitch = (f.pitch + KICK).min(1.3);
         }
@@ -1447,6 +1618,7 @@ impl Battle {
         (f.cooldown, f.flash_left, f.heal_left) = (every, 2, 0);
         f.mag -= 1;
         f.recoil += 0.008;
+        f.fired_at = Some(self.step);
         let muzzle = [o[0] + d[0] * 0.6, o[1], o[2] + d[2] * 0.6];
         self.sound(SoundKind::Shot, i, muzzle);
         if i == 0 {
@@ -1506,15 +1678,27 @@ impl Battle {
         dead && !self.fighters.iter().skip(1).any(|f| f.alive && near(f.chest(), 0.5, 0.06))
     }
 
-    pub(super) fn sees(&self, i: usize, j: usize, reach: f32) -> bool {
+    pub fn sees(&self, i: usize, j: usize, reach: f32) -> bool {
         let (a, b) = (&self.fighters[i], &self.fighters[j]);
         let (dx, dz) = (b.x - a.x, b.z - a.z);
-        dx.hypot(dz) < reach * [1.0, 0.75, 0.4][b.stance]
+        // Where things grow, they alone hide who ducks; on the bare island ducking hides by itself.
+        dx.hypot(dz) < reach * if self.green.is_some() { 1.0 } else { [1.0, 0.75, 0.4][b.stance] }
             && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
             && a.blind == 0
             && !(self.air.is_some() && (i == 0 || j == 0))
             && !self.blocked(a.eye(), b.chest())
             && !self.smoked(a.eye(), b.chest())
+            && !self.in_the_green(a.eye(), b)
+    }
+
+    /// Whether it fired a moment ago: then leaves and grass do not hide it, neither from a bot nor in the picture.
+    pub fn given_away(&self, who: &Fighter) -> bool {
+        who.fired_at.is_some_and(|at| self.step.saturating_sub(at) < GIVEN_AWAY)
+    }
+
+    /// Whether leaves and grass hide all of somebody.
+    pub fn in_the_green(&self, eye: [f32; 3], who: &Fighter) -> bool {
+        !self.given_away(who) && self.green.as_ref().is_some_and(|g| g.hides(&self.land, eye, who.chest()) && g.hides(&self.land, eye, who.eye()))
     }
 
     /// Whether smoke hangs between two places, or about one of them.
@@ -1802,6 +1986,155 @@ mod tests {
         back(&mut b);
         b.act(&[StepInput::wait(24)]).unwrap();
         assert!(b.fighters[1].blind > 20 && !b.sees(1, 0, 90.0), "blind for {}", b.fighters[1].blind);
+    }
+
+    #[test]
+    fn thrown_things_burst_by_the_published_rules() {
+        // From the hand five seconds; a stun grenade 0.7 s after it touched the ground.
+        let bursts = |kind: LootKind, pitch: f32| {
+            let mut b = field(75.0);
+            b.config.real = true;
+            let mut g = b.leaves_the_hand(0, kind, 0.0, pitch, 1.0);
+            let (mut steps, mut touched) = (0, 0);
+            while g.left > 0 {
+                b.flight(&mut g);
+                steps += 1;
+                if !g.touched { touched = steps; }
+            }
+            (steps, touched + 1, g.at)
+        };
+        assert_eq!(bursts(LootKind::Grenade, 0.3).0, 150);
+        let (steps, touched, _) = bursts(LootKind::Stun, 0.3);
+        assert_eq!(steps, touched + STUN_AFTER_TOUCH);
+        let b = { let mut b = field(75.0); b.config.real = true; b };
+        let (_, _, at) = bursts(LootKind::Stun, 0.0);
+        assert!((b.flies_to(0, LootKind::Stun, 0.0, 0.0)[2] - at[2]).abs() < 0.1, "what is reckoned is what happens");
+        // As in the training place: looking up by 29 degrees about 45 m after 3.0 to 3.3 s, and ten to fifteen more in a run.
+        let (_, touched, at) = bursts(LootKind::Grenade, 0.5);
+        assert!((43.0..47.0).contains(&(at[2] - 60.0)) && (89..=100).contains(&touched), "{at:?} after {touched}");
+        let mut b = field(75.0);
+        b.config.real = true;
+        (b.step, b.fighters[0].trail) = (TRAIL as u64, std::array::from_fn(|k| (80.0, k as f32 * 0.21)));
+        let more = b.flies_to(0, LootKind::Grenade, 0.0, 0.5)[2] - at[2];
+        assert!((9.0..16.0).contains(&more), "{more}");
+        // Deadly to three and a half metres, felt to ten.
+        assert!(blast_at(3.4) > 100.0 && blast_at(4.0) < 125.0 && blast_at(9.9) > 0.0 && blast_at(10.1) == 0.0);
+        assert!((1..100).all(|k| blast_at(k as f32 / 10.0) <= blast_at((k - 1) as f32 / 10.0)));
+        // A vest and lying down take their part.
+        let harm = |vest: bool, stance: usize| {
+            let mut b = field(75.0);
+            b.config.real = true;
+            (b.fighters[0].vest, b.fighters[0].vest_left, b.fighters[0].stance) = (vest, real::VEST, stance);
+            let at = b.fighters[0].chest();
+            b.burst(Flying { kind: LootKind::Grenade, at: [at[0] + 6.0, at[1] - 0.3, at[2]], speed: [0.0; 3], left: 0, by: 1, touched: true });
+            let note = b.under_fire.last().unwrap();
+            assert_eq!((note.what, note.who), ("blast", 1));
+            100.0 - b.fighters[0].health
+        };
+        assert!((harm(true, 0) / harm(false, 0) - 0.6).abs() < 0.01 && (harm(false, 2) / harm(false, 0) - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn bullets_that_hit_or_pass_the_player_are_written_down() {
+        use super::super::real::Bullet;
+        let shot = |aside: f32| {
+            let mut b = field(20.0);
+            let (from, to) = (b.fighters[1].eye(), b.fighters[0].chest());
+            let d = [to[0] + aside - from[0], to[1] - from[1], to[2] - from[2]];
+            let long = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let gun = super::super::real::GUNS[0];
+            b.bullets.push(Bullet::leaves(1, from, d.map(|v| v / long), gun));
+            for _ in 0..10 { b.fly_bullets(); }
+            b.under_fire.iter().map(|n| (n.what, n.who)).collect::<Vec<_>>()
+        };
+        assert_eq!(shot(0.0), [("hit", 1)]);
+        assert_eq!(shot(1.2), [("by", 1)]);
+        assert!(shot(4.0).is_empty());
+    }
+
+    #[test]
+    fn behind_the_shoulder_a_held_button_shoulders_and_a_tap_takes_the_sights() {
+        let mut b = field(20.0);
+        b.config.real = true;
+        armed(&mut b.fighters[0]);
+        let right = |n: u32| StepInput { buttons: vec!["1".into()], repeat: super::super::Repeat(n), ..Default::default() };
+        b.act(&[right(10)]).unwrap();
+        assert!(b.aiming && !b.shouldered, "by the eye the button is the sights");
+        b.act(&[StepInput::wait(2), StepInput::hold(&["v"], 1), right(12)]).unwrap();
+        assert!(b.third && b.shouldered && !b.aiming && b.camera() != b.player().eye());
+        b.act(&[StepInput::wait(2)]).unwrap();
+        assert!(!b.shouldered && !b.aiming, "let go after a hold");
+        b.act(&[right(3), StepInput::wait(2)]).unwrap();
+        assert!(b.aiming && b.camera() == b.player().eye(), "a tap");
+        let was = b.player().z;
+        b.act(&[StepInput::hold(&["w", "LeftShift"], 30)]).unwrap();
+        assert!(b.player().z - was < 5.0, "nobody sprints through the sights: {}", b.player().z - was);
+        b.act(&[right(3), StepInput::wait(2)]).unwrap();
+        assert!(!b.aiming, "and a tap again");
+    }
+
+    #[test]
+    fn behind_the_shoulder_a_round_goes_to_the_cross() {
+        for far in [6.0f32, 15.0, 40.0] {
+            let mut b = field(far);
+            armed(&mut b.fighters[0]);
+            (b.third, b.config.real) = (true, true);
+            // The cross on his chest, as the picture shows it.
+            let (cam, at) = (b.camera(), b.fighters[1].chest());
+            let to = |cam: [f32; 3]| ((at[0] - cam[0]).atan2(at[2] - cam[2]), ((at[1] - cam[1]) / (at[0] - cam[0]).hypot(at[2] - cam[2])).atan());
+            let _ = cam;
+            for _ in 0..8 {
+                let (yaw, pitch) = to(b.camera());
+                (b.fighters[0].yaw, b.fighters[0].pitch) = (yaw, pitch);
+            }
+            let eye = b.fighters[0].eye();
+            let (yaw, pitch) = b.to_the_cross();
+            assert!(hits(eye, heading(yaw, pitch), &b.fighters[1]).is_some(), "{far} m");
+        }
+    }
+
+    #[test]
+    fn one_turn_brings_the_cross_onto_somebody_seen_from_behind_the_shoulder() {
+        for (far, side, pitch) in [(6.0f32, 4.0f32, 0.0f32), (12.0, -6.0, 0.1), (25.0, 10.0, -0.1), (40.0, -15.0, 0.0)] {
+            let mut b = field(far);
+            armed(&mut b.fighters[0]);
+            (b.third, b.config.real) = (true, true);
+            b.fighters[1].x += side;
+            b.fighters[0].pitch = pitch;
+            let p = super::super::senses::people_shown(&b)[0];
+            let (right, up) = super::super::senses::turn_to_pixel(p.x, p.y, pitch);
+            let (right, up) = super::super::tactics::round_the_shoulder(right, up, pitch, p.metres);
+            b.fighters[0].yaw += right;
+            b.fighters[0].pitch += up;
+            let eye = b.fighters[0].eye();
+            let (yaw, pitch) = b.to_the_cross();
+            assert!(hits(eye, heading(yaw, pitch), &b.fighters[1]).is_some(), "{far} m, {side} m aside");
+        }
+    }
+
+    #[test]
+    fn who_fires_from_a_bush_is_given_away() {
+        let mut b = small(11, 1);
+        b.config.green = true;
+        let grown = super::super::green::Green::grow(11, &b.land, &b.blocks, &b.grid, b.cells);
+        b.green = Some(Arc::new(grown));
+        let hidden = b.green.clone().unwrap().near(80.0, 80.0, 80.0).into_iter().find_map(|p| {
+            let y = b.land.height(p.x, p.z);
+            (b.fighters[0].x, b.fighters[0].y, b.fighters[0].z, b.fighters[0].stance, b.fighters[0].swims) = (p.x, y, p.z, 1, false);
+            [(20.0f32, 0.0f32), (-20.0, 0.0), (0.0, 20.0), (0.0, -20.0)].into_iter().find(|(dx, dz)| {
+                let (x, z) = (p.x + dx, p.z + dz);
+                let f = &mut b.fighters[1];
+                (f.x, f.z, f.yaw, f.stance) = (x, z, (-dx).atan2(-dz), 0);
+                b.fighters[1].y = b.land.height(x, z);
+                let (eye, chest) = (b.fighters[1].eye(), b.fighters[0].chest());
+                !b.blocked(eye, chest) && !b.sees(1, 0, 95.0)
+            })
+        });
+        assert!(hidden.is_some());
+        b.fighters[0].fired_at = Some(b.step);
+        assert!(b.sees(1, 0, 95.0), "after a round");
+        b.step += GIVEN_AWAY;
+        assert!(!b.sees(1, 0, 95.0), "and hidden again");
     }
 
     #[test]

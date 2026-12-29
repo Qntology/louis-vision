@@ -10,7 +10,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (first, count) = (args[1].parse::<u64>().unwrap(), args[2].parse::<u64>().unwrap());
     let level = Level::from_id(&args[3]).unwrap();
-    for (scene, way) in [(Scene::Room, 0), (Scene::Cover, 0), (Scene::Crossfire, 0), (Scene::Crossfire, 1), (Scene::Crossfire, 2), (Scene::Above, 0), (Scene::Above, 1), (Scene::Above, 2)] {
+    for (scene, way) in [(Scene::Room, 0), (Scene::Cover, 0), (Scene::Crossfire, 0), (Scene::Crossfire, 1), (Scene::Crossfire, 2), (Scene::Passing, 0), (Scene::Passing, 1), (Scene::Passing, 2), (Scene::Outnumbered, 0), (Scene::Outnumbered, 1), (Scene::Outnumbered, 2), (Scene::Above, 0), (Scene::Above, 1), (Scene::Above, 2)] {
         if args.get(4).is_some_and(|only| !only.split(',').any(|o| o == format!("{scene:?}{way}").to_lowercase())) {
             continue;
         }

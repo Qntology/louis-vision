@@ -13,6 +13,10 @@ pub const FRAME_H: u32 = 576;
 const W: usize = FRAME_W as usize;
 const H: usize = FRAME_H as usize;
 const FAR: f32 = 320.0;
+/// Farther than this the grain of leaves, planks and grass is not drawn: it would be smaller than a point.
+const FINE_M: f32 = 70.0;
+/// Marks a hit of a bush among the hits of blocks.
+const PLANT: u32 = 1 << 31;
 const SKY: [f32; 3] = [150.0, 186.0, 220.0];
 const BLUE: [f32; 3] = [40.0, 90.0, 235.0];
 const SHIRTS: [[f32; 3]; 8] = [
@@ -25,6 +29,13 @@ pub const MAP_AT: (usize, usize) = (W - MAP_PX - 12, H - MAP_PX - 12);
 pub fn under_map(x: f32, y: f32) -> bool {
     let inside = |v: f32, from: usize| v >= from as f32 - 4.0 && v < (from + MAP_PX) as f32 + 4.0;
     inside(x, MAP_AT.0) && inside(y, MAP_AT.1)
+}
+
+/// Whether the plate with the firing mode and the rounds would lie over this place. The three white marks of the mode look like something to pick up;
+/// without a rifle they are not drawn, and then a rifle may lie there.
+pub fn under_signs(x: f32, y: f32) -> bool {
+    let (from, to) = (MODE_AT.0 as f32 - 8.0, (MAG_AT.0 + 76) as f32);
+    x >= from && x < to && y >= MODE_AT.1 as f32 - 8.0 && y < HEALTH_BAR.1 as f32
 }
 
 /// How many metres of the ground around the player the small map shows from side to side.
@@ -218,11 +229,16 @@ impl<'a> View<'a> {
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
         let (columns, _) = self.columns(false);
-        for (y, row) in self.rgb.chunks_exact_mut(W * 3).enumerate() {
-            for (pixel, column) in row.chunks_exact_mut(3).zip(&columns) {
-                pixel.copy_from_slice(&column[y]);
+        // A few rows at a time, so that the lines stay near at hand; it took a quarter of the drawing one point after the other.
+        const BAND: usize = 16;
+        self.rgb.par_chunks_mut(W * 3 * BAND).enumerate().for_each(|(band, rows)| {
+            let (high, first) = (rows.len() / (W * 3), band * BAND);
+            for (x, column) in columns.iter().enumerate() {
+                for (k, c) in column[first..first + high].iter().enumerate() {
+                    rows[(k * W + x) * 3..][..3].copy_from_slice(c);
+                }
             }
-        }
+        });
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb }
     }
 
@@ -302,12 +318,81 @@ impl<'a> View<'a> {
         };
         let (horizon, focal) = (self.horizon, self.focal);
         let row_of = |h: f32, far: f32| horizon - focal * (h - ey) / (far * square);
+        // What this line of sight meets, from near to far. A wall that stands on the ground and rises out of the picture shuts off
+        // everything behind it: neither ground nor things nor people are looked at there.
+        let mut shut = f32::INFINITY;
+        game.along(ex, ez, dx, dz, FAR, |ids, leaves| {
+            for &i in ids {
+                let b = &game.blocks[i as usize];
+                let (mut near, mut far) = (0.0f32, f32::INFINITY);
+                for (o, d, lo, hi) in [(ex, dx, b.lo[0], b.hi[0]), (ez, dz, b.lo[1], b.hi[1])] {
+                    if d.abs() < 1e-7 {
+                        if o < lo || o > hi {
+                            far = -1.0;
+                        }
+                        continue;
+                    }
+                    let (p, q) = ((lo - o) / d, (hi - o) / d);
+                    near = near.max(p.min(q));
+                    far = far.min(p.max(q));
+                }
+                let there = near <= far;
+                let near = near.max(0.02);
+                if there && near <= shut && !(b.solid == Solid::Glass && game.broken.contains(&i)) {
+                    hits.push((near, far, i));
+                    if b.solid == Solid::Wall && row_of(b.y[1], near) <= -1.0 && b.y[0] <= game.land.height(ex + dx * near, ez + dz * near) - 0.02 {
+                        shut = near;
+                    }
+                }
+            }
+            shut <= leaves
+        });
+        if let Some(green) = &game.green {
+            super::world::walk_cells(&green.grid, game.cells_across(), ex, ez, dx, dz, FAR.min(shut), |ids, leaves| {
+                for &i in ids {
+                    let p = &green.plants[i as usize];
+                    let (px, pz) = (p.x - ex, p.z - ez);
+                    let (along, aside) = (px * dx + pz * dz, px * dz - pz * dx);
+                    if aside.abs() < p.r && along > 0.0 && !p.holds(self.eye) {
+                        let half = (p.r * p.r - aside * aside).sqrt();
+                        hits.push(((along - half * 0.7).max(0.05), along + half, i | PLANT));
+                    }
+                }
+                shut <= leaves
+            });
+        }
+        hits.retain(|h| h.0 <= shut);
         // The ground from the feet to the horizon: every step fills the rows it rises above the ones before.
         let mut depth = [f32::INFINITY; H];
+        let mut grassy = [false; H];
         let (mut filled, mut far) = (H, 0.35f32);
-        while far < FAR * 1.4 && filled > 0 {
+        while far < FAR * 1.4 && filled > 0 && far < shut + 1.0 {
             let (gx, gz) = (ex + dx * far, ez + dz * far);
             let bed = game.land.height(gx, gz);
+            // Blades that stand up from the ground, near by.
+            let grass = match &game.green {
+                Some(green) if bed > 0.3 && far > 1.2 && far < super::green::GRASS_FAR => {
+                    let blade = grain(11, gx * 9.0, gz * 9.0);
+                    green.grass(&game.land, gx, gz) * (0.3 + 0.7 * blade)
+                }
+                _ => 0.0,
+            };
+            if grass > 0.06 {
+                let row = (row_of(bed + grass, far) + 0.5).clamp(0.0, H as f32) as usize;
+                if row < filled {
+                    let root = ground(game, gx, gz, bed, far);
+                    let blade = mix(root, [96.0, 128.0, 52.0], 0.55).map(|v| v * (0.72 + 0.5 * grain(12, gx * 14.0, gz * 14.0)));
+                    let foot = row_of(bed, far);
+                    for y in row..filled {
+                        // Dark at the root and light at the tip.
+                        let up = ((foot - y as f32) / (foot - row as f32).max(1.0)).clamp(0.0, 1.0);
+                        out[y] = ink(self.lit(blade.map(|v| v * (0.7 + 0.35 * up)), far, curtain));
+                        depth[y] = far;
+                    }
+                    grassy[row..filled].fill(true);
+                    filled = row;
+                }
+            }
             let row = (row_of(bed.max(0.0), far) + 0.5).clamp(0.0, H as f32) as usize;
             if row < filled {
                 let c = self.lit(ground(game, gx, gz, bed, far), far, curtain);
@@ -324,27 +409,6 @@ impl<'a> View<'a> {
             let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
             out[y] = ink(if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
         }
-        game.along(ex, ez, dx, dz, FAR, |ids, _| {
-            for &i in ids {
-                let b = &game.blocks[i as usize];
-                let (mut near, mut far) = (0.0f32, f32::INFINITY);
-                for (o, d, lo, hi) in [(ex, dx, b.lo[0], b.hi[0]), (ez, dz, b.lo[1], b.hi[1])] {
-                    if d.abs() < 1e-7 {
-                        if o < lo || o > hi {
-                            far = -1.0;
-                        }
-                        continue;
-                    }
-                    let (p, q) = ((lo - o) / d, (hi - o) / d);
-                    near = near.max(p.min(q));
-                    far = far.min(p.max(q));
-                }
-                if near <= far && !(b.solid == Solid::Glass && game.broken.contains(&i)) {
-                    hits.push((near.max(0.02), far, i));
-                }
-            }
-            false
-        });
         hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
         hits.dedup_by_key(|h| h.2);
         // First what lies flat, seen from above or from below, by how far every point of it is: on a floor stand walls and people.
@@ -357,27 +421,56 @@ impl<'a> View<'a> {
             Solid::Trunk => [92.0, 68.0, 44.0],
             Solid::Glass => [190.0, 214.0, 224.0],
         };
-        for &(near, far, i) in hits.iter() {
+        let rich = game.green.is_some();
+        // A shape between two distances is looked for from the highest to the lowest row it can have.
+        let upper = |h: f32, a: f32, b: f32| row_of(h, a).min(row_of(h, b));
+        let lower = |h: f32, a: f32, b: f32| row_of(h, a).max(row_of(h, b));
+        for &(near, far, i) in hits.iter().filter(|h| h.2 & PLANT == 0) {
             let b = &game.blocks[i as usize];
+            if rich && b.solid == Solid::Leaves {
+                continue;
+            }
             let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
             if let Some((a, z, high, light)) = flat {
                 for y in rows(a, z) {
                     let at = (focal * (ey - high) / ((y as f32 + 0.5 - horizon) * square)).clamp(near, far);
                     if depth[y] >= at {
-                        out[y] = ink(self.lit(base(b).map(|v| v * light), at, curtain));
+                        let ridge = if rich && at < FINE_M { flat_grain(b, ex + dx * at, ez + dz * at) } else { 1.0 };
+                        out[y] = ink(self.lit(base(b).map(|v| v * light * ridge), at, curtain));
                         depth[y] = at + 0.02;
                     }
                 }
             }
         }
-        let mut cards_left: Vec<&(f32, u32)> = seen.iter().collect();
+        let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
         for &(near, _, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth);
+                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+            }
+            if i & PLANT != 0 {
+                let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
+                let aside = (p.x - ex) * dz - (p.z - ez) * dx;
+                let (middle, half) = p.egg();
+                let at = (p.x - ex) * dx + (p.z - ez) * dz;
+                let crown = Crown { seed: 31 + u64::from(i & !PLANT), aside: aside / p.r, r: p.r, middle, half, shape: 0 };
+                self.leaves(&mut out, &mut whose, &depth, &crown, near, at.max(near), upper(middle + half, near, at.max(near)), lower(p.y - 0.05, near, at.max(near)), curtain, square);
+                continue;
             }
             let b = &game.blocks[i as usize];
+            if rich && b.solid == Solid::Leaves {
+                let r = (b.hi[0] - b.lo[0]) / 2.0;
+                let (cx, cz) = ((b.lo[0] + b.hi[0]) / 2.0 - ex, (b.lo[1] + b.hi[1]) / 2.0 - ez);
+                let (at, aside) = (cx * dx + cz * dz, cx * dz - cz * dx);
+                if aside.abs() < r && at > 0.0 {
+                    let near = (at - (r * r - aside * aside).sqrt() * 0.7).max(0.05);
+                    let (kind, shape) = (hash2(17, b.lo[0] as i32, b.lo[1] as i32), super::green::crown_of(&game.land, b));
+                    let crown = Crown { seed: kind >> 8, aside: aside / r, r, middle: (b.y[0] + b.y[1]) / 2.0, half: (b.y[1] - b.y[0]) / 2.0, shape };
+                    self.leaves(&mut out, &mut whose, &depth, &crown, near, at, upper(b.y[1], near, at), lower(b.y[0], near, at), curtain, square);
+                }
+                continue;
+            }
             let (hx, hz) = (ex + dx * near, ez + dz * near);
             let facing_x = (hx - b.lo[0]).abs().min((hx - b.hi[0]).abs()) < (hz - b.lo[1]).abs().min((hz - b.hi[1]).abs());
             let shade = if facing_x { 0.78 } else { 1.0 };
@@ -393,20 +486,45 @@ impl<'a> View<'a> {
                 }
                 continue;
             }
+            // How far from the middle of a trunk, and where the ground is under a wall.
+            let round = ((b.lo[0] + b.hi[0]) / 2.0 - ex) * dz - ((b.lo[1] + b.hi[1]) / 2.0 - ez) * dx;
+            let rises = if rich && b.solid == Solid::Wall { game.land.height(hx, hz) } else { 0.0 };
             for y in rows(top, bottom).filter(|y| depth[*y] >= near) {
                 let h = ey + (horizon - y as f32 - 0.5) * near * square / focal;
-                let mark = 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0);
+                let mark = if rich { side_grain(b, i, along, h, near, round, rises) } else { 0.86 + 0.14 * grain(4 + i as u64, along * 3.0, h * 4.0) };
                 out[y] = ink(self.lit(base.map(|v| v * shade * mark), near, curtain));
                 whose[y] = 0;
             }
         }
         for (at, c) in cards_left {
-            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth);
+            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
         }
         (out, whose)
     }
 
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
+    /// A line of leaves: a bush or the crown of a tree, ragged at its edge, lighter above than below.
+    #[allow(clippy::too_many_arguments)]
+    fn leaves(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], depth_of: &[f32; H], crown: &Crown, near: f32, at: f32, top: f32, bottom: f32, curtain: f32, square: f32) {
+        let fine = at < FINE_M;
+        let tint = (hash2(crown.seed, 5, 5) & 255) as f32 / 255.0;
+        let base = match crown.shape { 1 => mix([38.0, 70.0, 42.0], [54.0, 84.0, 44.0], tint), 2 => mix([84.0, 118.0, 52.0], [104.0, 130.0, 60.0], tint), _ => mix([54.0, 92.0, 38.0], [86.0, 118.0, 50.0], tint) };
+        for y in rows(top, bottom).filter(|y| depth_of[*y] >= near) {
+            let h = self.eye[1] + (self.horizon - y as f32 - 0.5) * at * square / self.focal;
+            let up = (h - crown.middle) / crown.half;
+            let u = crown.aside;
+            let clump = grain(crown.seed, u * crown.r * 3.0 + 40.0, h * 3.0);
+            let inside = super::green::leaves_at(crown.shape, u, up, clump);
+            if !inside || whose[y] > 1 && self.game.given_away(&self.game.fighters[whose[y] as usize - 1]) {
+                continue;
+            }
+            let leaf = if fine { 0.82 + 0.36 * grain(crown.seed ^ 3, u * crown.r * 11.0 + 90.0, h * 11.0) } else { 1.0 };
+            let light = (0.78 + 0.26 * up + 0.1 * u) * (0.84 + 0.24 * clump) * leaf;
+            out[y] = ink(self.lit(base.map(|v| v * light), at, curtain));
+            whose[y] = 0;
+        }
+    }
+
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -421,12 +539,13 @@ impl<'a> View<'a> {
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
         for y in rows(row(tall), row(0.0)) {
-            if depth_of[y] < far - 0.4 {
+            // Who has just fired is seen through grass.
+            if depth_of[y] < far - 0.4 && !(grassy[y] && matches!(card.what, What::Person(f, _) if self.game.given_away(f))) {
                 continue;
             }
             let h = self.eye[1] - card.y + (self.horizon - y as f32 - 0.5) * depth / self.focal;
             let c = match card.what {
-                What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
+                What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw), self.game.green.is_some()),
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
@@ -657,13 +776,68 @@ fn ground(game: &Battle, x: f32, z: f32, bed: f32, far: f32) -> [f32; 3] {
     mix(a, b, 0.6 * grain(2, x / 3.0, z / 3.0) + 0.4 * fine).map(|v| v * (1.0 - slope * 0.16).clamp(0.6, 1.3))
 }
 
+/// The leaves of a bush or a tree as one line of sight meets them: `aside` from -1 to 1 over its width.
+struct Crown {
+    seed: u64,
+    aside: f32,
+    r: f32,
+    middle: f32,
+    half: f32,
+    /// 0 round, 1 pointed, 2 fronds.
+    shape: u32,
+}
+
+/// Ridges of a roof and boards of a floor.
+fn flat_grain(b: &super::world::Block, x: f32, z: f32) -> f32 {
+    let long_x = b.hi[0] - b.lo[0] > b.hi[1] - b.lo[1];
+    let (across, along) = if long_x { (z, x) } else { (x, z) };
+    match b.solid {
+        Solid::Roof => (if (across * 2.6).fract().abs() < 0.2 { 0.78 } else { 1.0 }) * (0.9 + 0.14 * grain(13, across * 2.6, along * 1.4)),
+        Solid::Floor => (if (across * 5.0).fract().abs() < 0.1 { 0.72 } else { 1.0 }) * (0.9 + 0.16 * grain(14, across * 5.0, along * 0.6)),
+        Solid::Rock => 0.86 + 0.22 * grain(15, x * 3.0, z * 3.0),
+        _ => 1.0,
+    }
+}
+
+/// Bricks or boards of a wall, its dark foot and the shadow under the eaves; a trunk that is round, with bark; the cracks of a rock.
+fn side_grain(b: &super::world::Block, i: u32, along: f32, h: f32, far: f32, round: f32, ground: f32) -> f32 {
+    let fine = far < FINE_M / 2.0;
+    match b.solid {
+        Solid::Trunk => {
+            let u = (round / ((b.hi[0] - b.lo[0]) * 0.6)).clamp(-1.0, 1.0);
+            (1.08 - 0.5 * u * u + 0.12 * u) * if fine { 0.78 + 0.34 * grain(16 + u64::from(i), u * 7.0 + 20.0, h * 1.6) } else { 1.0 }
+        }
+        Solid::Wall => {
+            let foot = if h < ground + 0.35 { 0.74 } else if h < ground + 0.9 { 0.93 } else { 1.0 };
+            let eaves = if b.y[1] - b.y[0] > 1.2 && h > b.y[1] - 0.14 { 0.8 } else { 1.0 };
+            let boards = hash2(18, (b.lo[0] / 24.0) as i32, (b.lo[1] / 24.0) as i32) & 1 == 0;
+            let marks = if !fine {
+                0.96
+            } else if boards {
+                let k = along * 5.5;
+                (if k.rem_euclid(1.0) < 0.1 { 0.72 } else { 1.0 }) * (0.88 + 0.16 * grain(19, k, h * 0.8))
+            } else {
+                let row = (h * 6.5).floor();
+                let k = along * 3.2 + 0.5 * row.rem_euclid(2.0);
+                if (h * 6.5).rem_euclid(1.0) < 0.12 || k.rem_euclid(1.0) < 0.06 { 0.8 } else { 0.88 + 0.16 * grain(20, k, row) }
+            };
+            foot * eaves * marks
+        }
+        Solid::Rock => {
+            let up = ((h - b.y[0]) / (b.y[1] - b.y[0])).clamp(0.0, 1.0);
+            (0.72 + 0.34 * up) * (0.84 + 0.2 * grain(4 + u64::from(i), along * 2.2, h * 2.2)) * if fine { 0.9 + 0.16 * grain(22, along * 9.0, h * 9.0) } else { 1.0 }
+        }
+        _ => 0.86 + 0.14 * grain(4 + u64::from(i), along * 3.0, h * 4.0),
+    }
+}
+
 fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
     let clip = |v: f32| (v + 0.5).clamp(0.0, H as f32) as usize;
     clip(top)..clip(bottom)
 }
 
 /// The colour of a person `u` metres aside and `h` metres up, seen from an angle, and whether it shines by itself.
-fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3], bool)> {
+fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32, rich: bool) -> Option<([f32; 3], bool)> {
     let tall = TALL[f.stance];
     let shirt = SHIRTS[i % SHIRTS.len()];
     let trousers = SHIRTS[(i / SHIRTS.len() + 3) % SHIRTS.len()].map(|v| v * 0.7);
@@ -675,6 +849,9 @@ fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3
     }
     if f.armed && (h - gun_y).abs() < 0.045 && u * reach > 0.0 && u.abs() < reach.abs().max(0.1) {
         return Some(([34.0, 34.0, 36.0], false));
+    }
+    if f.stance == 2 && rich {
+        return lies(f, u, h, turned, shirt, trousers);
     }
     if f.stance == 2 {
         let long = 0.25 + 0.6 * turned.sin().abs();
@@ -693,6 +870,34 @@ fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3
     let swing = if f.moving { ((f.x + f.z) * 3.0).sin() * 0.14 } else { 0.03 };
     let spread = 0.07 + swing.abs() * (1.0 - h / hip);
     ((u - spread).abs() < 0.075 || (u + spread).abs() < 0.075).then_some((trousers, false))
+}
+
+/// Somebody who lies on his front: head up at one end, shoulders and arms, the back, and legs a little apart. From before or behind it is all
+/// one behind the other.
+fn lies(f: &Fighter, u: f32, h: f32, turned: f32, shirt: [f32; 3], trousers: [f32; 3]) -> Option<([f32; 3], bool)> {
+    let skin = [206.0, 164.0, 132.0];
+    let hat = if f.helmet { [66.0, 78.0, 58.0] } else { [74.0, 54.0, 38.0] };
+    let side = turned.sin();
+    // The head, seen from every side.
+    let head = side * 0.72;
+    if (u - head).hypot(h - 0.3) < 0.135 {
+        return Some((if h > 0.31 || turned.cos() > 0.3 { hat } else { skin }, false));
+    }
+    let back = if f.vest { [58.0, 66.0, 78.0] } else { shirt };
+    // Along the body from the feet (-0.95) to the neck (0.6), as wide across the picture as it is turned.
+    let along = if side.abs() > 0.2 { u / side } else { 0.3 };
+    let broad = 0.26 * turned.cos().abs();
+    if side.abs() > 0.2 {
+        if (-0.05..0.62).contains(&along) && h < 0.3 - 0.06 * (0.4 - along).abs() {
+            return Some((if along > 0.4 && h < 0.14 { shirt.map(|v| v * 0.8) } else { back }, false));
+        }
+        return ((-0.95..-0.05).contains(&along) && h < 0.24 + 0.1 * along.max(-0.8) && !(along < -0.4 && (h - 0.1).abs() < 0.012)).then_some((if along < -0.85 { [40.0, 34.0, 30.0] } else { trousers }, false));
+    }
+    // End on: shoulders with the arms before them, or the soles of his boots.
+    if u.abs() < broad && h < 0.28 {
+        return Some((if turned.cos() > 0.0 && h < 0.16 { [40.0, 34.0, 30.0] } else { back }, false));
+    }
+    (u.abs() < broad + 0.12 && h < 0.13).then_some((shirt.map(|v| v * 0.8), false))
 }
 
 /// Somebody who fell: flat on the ground as he fell, arms and legs apart, without a rifle.

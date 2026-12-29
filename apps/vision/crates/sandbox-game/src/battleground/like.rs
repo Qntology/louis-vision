@@ -188,8 +188,13 @@ mod tests {
         for seed in 0..3 {
             let mut game = Battle::new(970_100 + seed, BattleConfig { streamed: true, bots: 1, ..BattleConfig::official_like() });
             (game.map_open, game.air) = (true, None);
-            for _ in 0..6 {
-                let zone = super::super::player::read_zone(&game.frame());
+            // With a rifle in hand, as in every match: its rounds are drawn over the map.
+            let me = &mut game.fighters[0];
+            (me.armed, me.mag, me.spare) = (true, 30, 90);
+            let mut before = None;
+            for _ in 0..7 {
+                let zone = super::super::player::read_zone(&game.frame(), before);
+                before = zone;
                 let part = game.config.size_m / super::super::player::GRID as f32;
                 asked += 1;
                 right += u32::from(zone.is_some_and(|z| (z.0 * part - game.next_zone.x).hypot(z.1 * part - game.next_zone.z) < 40.0));

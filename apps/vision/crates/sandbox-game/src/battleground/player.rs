@@ -64,10 +64,19 @@ fn is_ring(p: [u8; 3], clean: bool) -> bool {
     p.iter().all(|v| *v > 196) && p[0].abs_diff(p[2]) < 40
 }
 
+/// Whether the sign that something can be done stands at this place.
+fn signs_say(frame: &GameFrame, at: (usize, usize)) -> bool {
+    close(frame.pixel(at.0 as u32 + 3, at.1 as u32 + 22), WHITE, 30) && close(frame.pixel(at.0 as u32 + 9, at.1 as u32 + 14), [20; 3], 45)
+}
+
 pub fn read_signs(frame: &GameFrame) -> Signs {
     let (x, y, w, h) = HEALTH_BAR;
     let full = (0..w).take_while(|i| frame.pixel((x + i) as u32, (y + h / 2) as u32)[0] > 200).count();
-    let map_open = [(2, 2), (BIG_PX + 5, 2), (2, BIG_PX + 5)].iter().all(|(a, b)| close(frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32), [252; 3], 40));
+    // The white frame, at sixteen places of every side. Three corners were asked before: behind a stream the ground outside runs into them, and a
+    // player that did not see its map pressed the key for minutes (14 of 288 matches, 3,491 s, 2026-12-29).
+    let far = BIG_PX + 5;
+    let sides = (0..16).flat_map(|k| { let along = 2 + (2 * k + 1) * (BIG_PX + 3) / 32; [(along, 2), (along, far), (2, along), (far, along)] });
+    let map_open = sides.filter(|(a, b)| close(frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32), [252; 3], 40)).count() >= 48;
     let clock = |ink: [u8; 3], shrinks: bool| read_number(frame, CLOCK_AT, ink).map(|n| (n, shrinks));
     Signs {
         heading: read_number(frame, HEADING_AT, WHITE).map(|d| (d as f32).to_radians()),
@@ -76,14 +85,14 @@ pub fn read_signs(frame: &GameFrame) -> Signs {
         grenades: read_number(frame, GRENADES_AT, WHITE).or_else(|| read_number(frame, GRENADES_AT, [150, 180, 90])).unwrap_or(0),
         smokes: read_number(frame, SMOKES_AT, WHITE).or_else(|| read_number(frame, SMOKES_AT, [200; 3])).unwrap_or(0),
         stuns: read_number(frame, STUNS_AT, WHITE).or_else(|| read_number(frame, STUNS_AT, [110, 150, 220])).unwrap_or(0),
-        can_pick: close(frame.pixel(PICK_AT.0 as u32 + 3, PICK_AT.1 as u32 + 22), WHITE, 30) && close(frame.pixel(PICK_AT.0 as u32 + 9, PICK_AT.1 as u32 + 14), [20; 3], 45),
+        can_pick: signs_say(frame, PICK_AT),
         mag: read_number(frame, MAG_AT, WHITE).or_else(|| read_number(frame, MAG_AT, [230, 60, 50])),
         spare: read_number(frame, SPARE_AT, [190; 3]).unwrap_or(0),
         clock: clock(WHITE, false).or_else(|| clock([90, 140, 255], true)),
         map_open,
         hurt: close(frame.pixel(5, 300), [190, 20, 20], 40) && close(frame.pixel(1018, 300), [190, 20, 20], 40),
         aloft: read_number(frame, ALOFT_AT, ALOFT_INK),
-        can_drive: close(frame.pixel(DRIVE_AT.0 as u32 + 3, DRIVE_AT.1 as u32 + 22), WHITE, 30) && close(frame.pixel(DRIVE_AT.0 as u32 + 9, DRIVE_AT.1 as u32 + 14), [20; 3], 45),
+        can_drive: signs_say(frame, DRIVE_AT),
         speed: read_number(frame, SPEED_AT, WHITE).filter(|_| close(frame.pixel(SPEED_AT.0 as u32 + 2, SPEED_AT.1 as u32 + 10), [30; 3], 45)),
         single: close(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), WHITE, 50) && close(frame.pixel(MODE_AT.0 as u32 + 15, MODE_AT.1 as u32 + 3), [30; 3], 60) && close(frame.pixel(MODE_AT.0 as u32 + 27, MODE_AT.1 as u32 + 3), [30; 3], 60),
         tile: read_number(frame, TILE_AT[0], WHITE).zip(read_number(frame, TILE_AT[1], WHITE)).filter(|_| map_open),
@@ -111,11 +120,50 @@ pub fn read_place(frame: &GameFrame, heading: f32) -> Option<(f32, f32)> {
     (!end.is_empty()).then(|| (end.iter().map(|p| p.0).sum::<f32>() / end.len() as f32, end.iter().map(|p| p.1).sum::<f32>() / end.len() as f32))
 }
 
+/// Two pictures nearer to each other than this were taken from the same place.
+pub const SAME_PICTURE: f32 = 3.0;
+
+/// How light the middle of a picture is, every fourth point: enough to see whether a run changed anything.
+#[derive(Clone, Debug)]
+pub struct Glance(Vec<u8>);
+
+const GLANCE: (usize, usize) = (WIDE / 4, 76);
+const WIDE: usize = 1024;
+
+impl Glance {
+    pub fn at(frame: &GameFrame) -> Self {
+        let light = |x: usize, y: usize| { let p = frame.pixel(x as u32, y as u32); ((u32::from(p[0]) * 2 + u32::from(p[1]) * 5 + u32::from(p[2])) / 8) as u8 };
+        Glance((0..GLANCE.1).flat_map(|j| (0..GLANCE.0).map(move |i| (i, j))).map(|(i, j)| light(i * 4, 140 + j * 4)).collect())
+    }
+
+    /// How much this picture differs from one taken after a turn of the head to the right by ``turned``: 0 for the same.
+    pub fn differs(&self, after: &Glance, turned: f32) -> f32 {
+        let shift = (super::view::focal() * turned / 4.0).round() as i32;
+        let (from, to) = (GLANCE.0 as i32 / 5, GLANCE.0 as i32 * 4 / 5);
+        let row = |g: &Glance, i: i32, j: usize| f32::from(g.0[j * GLANCE.0 + i.clamp(0, GLANCE.0 as i32 - 1) as usize]);
+        // A turn is not a whole number of points: the best of three.
+        (-1..=1).map(|more| {
+            let sum: f32 = (0..GLANCE.1).flat_map(|j| (from..to).map(move |i| (i, j))).map(|(i, j)| (row(self, i + shift + more, j) - row(after, i, j)).abs()).sum();
+            sum / ((to - from) as f32 * GLANCE.1 as f32)
+        }).fold(f32::INFINITY, f32::min)
+    }
+}
+
 /// The next zone on the open map, also where the player's own mark is washed out: a stream leaves little of its two points.
-pub fn read_zone(frame: &GameFrame) -> Option<(f32, f32, f32)> {
+/// `within`: the zone before it, in the same cells. The next one always lies inside that; what is white elsewhere is a sign drawn over the map: the
+/// rounds beside a small zone were taken for it, and players in the second and fourth place ran out of the last zones.
+pub fn read_zone(frame: &GameFrame, within: Option<(f32, f32, f32)>) -> Option<(f32, f32, f32)> {
     let clean = is_clean(frame);
+    let (pick, drive) = (signs_say(frame, PICK_AT), signs_say(frame, DRIVE_AT));
+    let sign = |x: usize, y: usize| {
+        let over = |at: (usize, usize), wide: usize| (at.0..at.0 + wide).contains(&(BIG_AT.0 + x + 4)) && (at.1..at.1 + 38).contains(&(BIG_AT.1 + y + 4));
+        pick && over(PICK_AT, 96) || drive && over(DRIVE_AT, 40)
+    };
     let inner = 4..BIG_PX - 4;
-    let ring: Vec<(f32, f32)> = inner.clone().flat_map(|y| inner.clone().map(move |x| (x, y))).filter(|(x, y)| is_ring(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
+    let ring: Vec<(f32, f32)> = inner.clone().flat_map(|y| inner.clone().map(move |x| (x, y))).filter(|(x, y)| !sign(*x, *y)).filter(|(x, y)| is_ring(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
+    let inside: Vec<_> = within.map_or(Vec::new(), |(x, y, r)| ring.iter().filter(|p| (p.0 - x).hypot(p.1 - y) < r + 2.0).copied().collect());
+    // So few that nothing can be read from them: then the zone before was read wrongly, and all count again.
+    let ring = if inside.len() >= 8 { inside } else { ring };
     if ring.is_empty() { None } else if clean { Some(span(&ring)) } else { circle(&ring) }
 }
 
@@ -236,6 +284,21 @@ impl Chart {
         }
     }
 
+    /// Whether the open map shows water around this place, close to it. The player's own mark lies over the middle.
+    pub fn in_water(&self, frame: &GameFrame, at: (f32, f32)) -> bool {
+        const RING: f32 = 3.5;
+        let blue = (0..12).filter(|k| {
+            let way = *k as f32 * TAU / 12.0;
+            let (x, y) = (at.0 - self.origin.0 + RING * way.sin(), at.1 - self.origin.1 + RING * way.cos());
+            x >= 0.0 && y >= 0.0 && x < GRID as f32 && y < GRID as f32 && {
+                let p = frame.pixel((BIG_AT.0 + (2.0 * x) as usize) as u32, (BIG_AT.1 + BIG_PX - 1 - (2.0 * y) as usize) as u32);
+                i32::from(p[2]) > i32::from(p[0]) + 25
+            }
+        }).count();
+        // A river is hardly wider than the ring: a third of it is enough.
+        blue >= 5
+    }
+
     pub fn known(&self) -> bool {
         !self.walls.is_empty()
     }
@@ -253,8 +316,31 @@ impl Chart {
         }
     }
 
-    /// The cheapest way round houses and bumps: the place on it a few cells ahead.
+    /// Whether one can go straight there, with a little room to both sides.
+    fn clear(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+        let far = (to.0 - from.0).hypot(to.1 - from.1);
+        let (dx, dy) = ((to.0 - from.0) / far.max(1e-3), (to.1 - from.1) / far.max(1e-3));
+        (0..=(far * 3.0) as usize).all(|k| {
+            let at = (from.0 + dx * k as f32 / 3.0, from.1 + dy * k as f32 / 3.0);
+            [-0.45, 0.0, 0.45].iter().all(|side| {
+                let (x, y) = (at.0 - dy * side - self.origin.0, at.1 + dx * side - self.origin.1);
+                let own = (x - from.0 + self.origin.0).abs() < 1.0 && (y - from.1 + self.origin.1).abs() < 1.0;
+                own || x >= 0.0 && y >= 0.0 && (x as usize) < GRID && (y as usize) < GRID && { let i = y as usize * GRID + x as usize; !self.walls[i] && self.bumps[i] == 0 }
+            })
+        })
+    }
+
+    /// The place on the straight line to ``to`` where the chart ends. It knows one tile of a big island only.
+    fn on_chart(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        let part = |a: f32, b: f32, low: f32| if b < low + 0.5 { (low + 0.5 - a) / (b - a) } else if b > low + GRID as f32 - 0.5 { (low + GRID as f32 - 0.5 - a) / (b - a) } else { 1.0 };
+        let k = part(from.0, to.0, self.origin.0).min(part(from.1, to.1, self.origin.1));
+        if (1e-3..1.0).contains(&k) { (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k) } else { to }
+    }
+
+    /// The cheapest way round houses and bumps: a place a few cells ahead, straight towards the farthest cell of the way that can be reached in a line.
+    /// Cell by cell it went slantwise first and straight afterwards, and held each for fifty metres: 8 to 23 % longer than need be (2026-12-28).
     pub fn ahead(&self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        let to = if self.known() { self.on_chart(from, to) } else { to };
         let cell = |p: (f32, f32)| (((p.0 - self.origin.0).max(0.0) as usize).min(GRID - 1), ((p.1 - self.origin.1).max(0.0) as usize).min(GRID - 1));
         let ((x0, y0), goal) = (cell(from), cell(to));
         if !self.known() || (x0, y0) == goal {
@@ -288,6 +374,23 @@ impl Chart {
                     open.push(std::cmp::Reverse((c, j)));
                 }
             }
+        }
+        let middle = |i: usize| ((i % GRID) as f32 + 0.5 + self.origin.0, (i / GRID) as f32 + 0.5 + self.origin.1);
+        let (mut at, mut seen, mut steps) = (id(x0, y0), None, 0);
+        while at != id(goal.0, goal.1) {
+            at = next[at];
+            steps += 1;
+            let there = if at == id(goal.0, goal.1) { to } else { middle(at) };
+            if self.clear(from, there) {
+                seen = Some((there, steps));
+            } else if steps > 8 && seen.is_none() {
+                break;
+            }
+        }
+        if let Some((there, _)) = seen.filter(|(_, steps)| *steps >= 4) {
+            let far = (there.0 - from.0).hypot(there.1 - from.1);
+            let k = (4.0 / far.max(1e-3)).min(1.0);
+            return (from.0 + (there.0 - from.0) * k, from.1 + (there.1 - from.1) * k);
         }
         let mut at = id(x0, y0);
         for _ in 0..4 {
@@ -396,6 +499,99 @@ mod tests {
             through |= chart.in_house(at);
         }
         assert_eq!((at, through), ((60.5, 50.5), false));
+    }
+
+    #[test]
+    fn the_open_map_is_known_before_any_ground() {
+        let mut rng = 7u32;
+        let mut dice = || { rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (rng >> 24) as u8 };
+        for round in 0..60 {
+            // Ground in blocks of its own colours, and the frame drawn over it as the screen does.
+            let blocks: Vec<[u8; 3]> = (0..(1024 / 4) * (576 / 4)).map(|_| if round < 2 { [82, 68, 225] } else { [dice(), dice(), dice()] }).collect();
+            let picture = |frame: bool| {
+                let mut rgb = Vec::with_capacity(1024 * 576 * 3);
+                for (y, x) in (0..576).flat_map(|y| (0..1024).map(move |x| (y, x))) {
+                    let in_box = |more: usize| x + more >= BIG_AT.0 && y + more >= BIG_AT.1 && x < BIG_AT.0 + BIG_PX + more && y < BIG_AT.1 + BIG_PX + more;
+                    rgb.extend(if frame && in_box(0) { [90, 115, 70] } else if frame && in_box(4) { [252; 3] } else { blocks[y / 4 * 256 + x / 4] });
+                }
+                super::super::video::streamed(&GameFrame { width: 1024, height: 576, rgb }, 10.0)
+            };
+            assert!(read_signs(&picture(true)).map_open, "round {round}");
+            assert!(!read_signs(&picture(false)).map_open, "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_did_not_get_on_is_seen_in_the_picture() {
+        let (mut stood, mut went) = (Vec::new(), Vec::new());
+        for seed in 0..40 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 2, streamed: true, like: true, ..BattleConfig::default() });
+            game.air = None;
+            let (x, z) = (game.fighters[1 + seed as usize % 2].x, game.fighters[1 + seed as usize % 2].z);
+            for f in 1..3 {
+                game.fighters[f].alive = false;
+            }
+            let yaw = seed as f32 * 0.7;
+            let put = |game: &mut Battle, by: f32, turned: f32| {
+                let (x, z) = (x + yaw.sin() * by, z + yaw.cos() * by);
+                let y = game.land.height(x, z);
+                let me = &mut game.fighters[0];
+                (me.x, me.y, me.z, me.yaw, me.armed, me.mag) = (x, y, z, yaw + turned, true, 30);
+                Glance::at(&game.frame())
+            };
+            let turned = [0.0, 0.03, -0.05][seed as usize % 3];
+            let before = put(&mut game, 0.0, 0.0);
+            stood.push(before.differs(&put(&mut game, 0.0, turned), turned));
+            went.push(before.differs(&put(&mut game, 3.0, turned), turned));
+        }
+        stood.sort_by(f32::total_cmp);
+        went.sort_by(f32::total_cmp);
+        println!("GLANCE stood {stood:.1?}\nGLANCE went {went:.1?}");
+        let (seen, wrong) = (stood.iter().filter(|d| **d < SAME_PICTURE).count(), went.iter().filter(|d| **d < SAME_PICTURE).count());
+        assert!(seen >= 34 && wrong <= 1, "{seen} of 40 that stood still are seen, {wrong} of 40 that went on are taken for it: stood {stood:.1?} went {went:.1?}");
+    }
+
+    #[test]
+    fn it_sees_on_the_map_whether_it_stands_in_the_water() {
+        let (mut wet, mut found, mut dry, mut wrong) = (0, 0, 0, 0);
+        for seed in 0..8 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 1, ..BattleConfig::default() });
+            game.map_open = true;
+            let (frame, cell) = (game.frame(), game.config.size_m / GRID as f32);
+            for (i, j) in (8..112).flat_map(|i| (8..112).map(move |j| (i, j))) {
+                let at = (i as f32 * 2.0 + 0.5, j as f32 * 2.0 + 0.5);
+                let said = Chart::default().in_water(&frame, at);
+                if game.land.swims(at.0 * cell, at.1 * cell) {
+                    (wet, found) = (wet + 1, found + u32::from(said));
+                } else if (0..12).all(|k| { let way = k as f32 * TAU / 12.0; game.land.height((at.0 + 5.0 * way.sin()) * cell, (at.1 + 5.0 * way.cos()) * cell) > 0.6 }) {
+                    (dry, wrong) = (dry + 1, wrong + u32::from(said));
+                }
+            }
+        }
+        assert!(wet > 100 && dry > 1000 && found * 10 >= wet * 8 && wrong * 50 <= dry, "{found} of {wet} places to swim, {wrong} of {dry} dry ones");
+    }
+
+    #[test]
+    fn over_open_ground_it_goes_straight() {
+        let open = |origin: (f32, f32)| Chart { walls: vec![false; GRID * GRID], bumps: vec![0; GRID * GRID], origin, ..Chart::default() };
+        let way = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).atan2(b.1 - a.1);
+        // To the middle of a house, as every goal of the player is.
+        for degrees in [5.0f32, 20.0, 33.0, 50.0, 71.0] {
+            let mut chart = open((0.0, 0.0));
+            let (from, turned) = ((20.5, 20.5), degrees.to_radians());
+            let goal = (from.0 + 60.0 * turned.sin(), from.1 + 60.0 * turned.cos());
+            for (dx, dy) in (0..9).map(|k| (k % 3, k / 3)) {
+                chart.walls[(goal.1 as usize - 1 + dy) * GRID + goal.0 as usize - 1 + dx] = true;
+            }
+            assert!((way(from, chart.ahead(from, goal)) - turned).abs() < 0.05, "{degrees}: {:?}", chart.ahead(from, goal));
+        }
+        // From the very rim of what the chart knows.
+        let (from, goal) = ((239.5, 140.5), (300.0, 20.0));
+        assert_ne!(open((0.0, 0.0)).ahead(from, goal), from);
+        // Beyond the tile that the chart knows.
+        let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
+        let chart = open((240.0, 240.0));
+        assert!((way(from, chart.ahead(from, goal)) - way(from, goal)).abs() < 0.05, "{:?}", chart.ahead(from, goal));
     }
 
     #[test]

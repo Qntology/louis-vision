@@ -12,7 +12,7 @@ use super::ears::Ears;
 use super::hearing::{Noise, NoiseKind};
 use super::onsets::Onsets;
 use super::quick_eye::QuickEye;
-use super::view::under_map;
+use super::view::{under_map, under_signs, MODE_AT};
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
@@ -131,7 +131,15 @@ impl Learned {
 
     /// `gemma`: the folder of `embeddinggemma-2`.
     pub fn patient(gemma: &Path, device: &Device) -> Result<Self> {
-        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), Reader::load(OWN_READER)?), ears: Ears::own()?, onsets: Onsets::own()? })
+        // Another reader than its own, to set two beside each other before one goes into the program.
+        let reader = match std::env::var_os("BATTLE_READER") {
+            Some(file) => {
+                eprintln!("[BATTLE READER] not its own: {}", file.to_string_lossy());
+                Reader::load(&std::fs::read(file)?)?
+            }
+            None => Reader::load(OWN_READER)?,
+        };
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// What it says of the picture, and the limits above which a patch counts.
@@ -145,12 +153,14 @@ impl Learned {
     fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
         let (said, limits) = self.say(frame)?;
         let mut sights = Vec::new();
+        let near = |at: [u8; 3], ink: u8, wide: u8| at.iter().all(|c| c.abs_diff(ink) < wide);
+        let marks = near(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), 255, 60) && near(frame.pixel(MODE_AT.0 as u32 - 2, MODE_AT.1 as u32 - 2), 30, 60);
         for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], limits[0]), (SightKind::Thing, &said.sure[1], limits[1])] {
             for i in peaks(sure, limit) {
                 let (row, col) = (i / COLS, i % COLS);
                 let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
                 let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
-                if under_map(x, y) {
+                if under_map(x, y) || marks && kind == SightKind::Thing && under_signs(x, y) {
                     continue;
                 }
                 let (right, up) = turn_to_pixel(x, y, 0.0);
@@ -211,6 +221,26 @@ mod tests {
             let there = look.sights.iter().filter(|s| s.kind == SightKind::Person && s.right > 0.4 && s.up < -0.2).count();
             assert_eq!(there, 0, "seed {seed}: {look:?}");
         }
+    }
+
+    #[test]
+    fn the_signs_of_its_own_screen_are_nothing_to_pick_up() {
+        // The three white marks of the firing mode were a thing 3.7 m away in 84 of 480 pictures, and a thing comes before healing and the zone.
+        let mut eyes = Learned::own(&Device::Cpu).unwrap();
+        let mut found = Vec::new();
+        for seed in 0..24 {
+            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, streamed: true, ..super::super::BattleConfig::official_like() });
+            // Where a bot begins one can stand.
+            let (x, y, z) = (game.fighters[1].x, game.fighters[1].y, game.fighters[1].z);
+            (game.fighters[1].alive, game.air) = (false, None);
+            game.loot.clear();
+            let me = &mut game.fighters[0];
+            (me.x, me.y, me.z, me.pitch) = (x, y, z, 0.0);
+            (me.armed, me.mag, me.spare, me.yaw, me.gun) = (true, 30, 60, seed as f32 * 0.7, 0);
+            let look = eyes.look_at_picture(&game.frame());
+            found.extend(look.sights.iter().filter(|s| s.kind == SightKind::Thing && s.right.abs() < 0.15 && s.up < -0.35).map(|s| (seed, s.right, s.up)));
+        }
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
