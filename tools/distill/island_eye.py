@@ -66,7 +66,7 @@ def found(o,D,k,lim):
 def limits(o,D): return [float(max((lambda h,t,i,b:(h/(t+i),l))(*found(o,D,k,l)) for l in np.linspace(-3,7,31))[1]) for k in range(2)]
 def say(n,o,w,D,lim):
     for k,kn in enumerate(['people','things']):
-        h,t,i,by=found(o,D,k,lim[k]); print(f"{n:6s} {kn}: {h}/{t} there, {i} invented in {len(D['x'])} looks; both {h/(t+i):.3f} |",' '.join(f"{a*(20 if k==0 else 9)}m+ {b[0]}/{b[1]}" for a,b in sorted(by.items())))
+        h,t,i,by=found(o,D,k,lim[k]); print(f"{n:6s} {kn}: {h}/{t} there, {i} invented in {len(D['x'])} looks; both {h/max(1,t+i):.3f} |",' '.join(f"{a*(20 if k==0 else 9)}m+ {b[0]}/{b[1]}" for a,b in sorted(by.items())))
     a=D['ways']; ok=(a-w).abs()<.8+.2*torch.minimum(a,w); shut=a<5; print(f"{n:6s} ways right {ok.float().mean():.3f}, of the shut ones {ok[shut].float().mean():.3f} ({shut.float().mean():.2f} are shut)",flush=True)
 L=['low','middle','high']
 if __name__=='__main__':

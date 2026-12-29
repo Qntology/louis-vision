@@ -186,30 +186,53 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
     let up = [0.0, 1.0, 0.0];
     let turned = |a: f32| [a.cos(), 0.0, -a.sin()];
     if f.stance == 2 {
-        // On his front: the head over the place where a round meets it, on his elbows with the back a little hollow, both knees drawn out to the
-        // sides. So most of him lies in the box that a round meets.
-        let crawl = if way.is_some() { (turn * std::f32::consts::TAU).sin() } else { 0.0 };
+        // On his front: the head over the place where a round meets it, on his elbows with the back a little hollow, the legs behind him.
+        let phase = turn * std::f32::consts::TAU;
+        let crawl = if way.is_some() { phase.sin() } else { 0.0 };
         let armed = f.armed;
-        // One knee is drawn up further than the other, on the side that he likes.
+        // One knee is drawn up a little, on the side that he likes.
         let side = if part(1) < 0.5 { 0 } else { 1 };
-        // With a wall behind him he draws them in, and sets the toes aside.
+        // With a wall behind him he draws the legs in, the knees go out, and he sets the toes aside.
         let behind = |z: f32| z.max(0.14 - room);
-        let wide = if room < 1.0 { 0.16 } else { 0.24 };
-        let mut foot = [[-wide, 0.07, behind(-1.12 + 0.12 * crawl)], [wide, 0.07, behind(-1.12 - 0.12 * crawl)]];
-        foot[side][2] = behind(-0.9 - 0.06 * part(2) + 0.12 * if side == 0 { crawl } else { -crawl });
+        let tight = room < 1.45;
+        let reach = -1.33;
+        let mut foot = [[-0.15, 0.07, behind(reach)], [0.17, 0.07, behind(reach + 0.02)]];
+        if way.is_some() {
+            // The left knee with the right elbow, then the other two: a leg is drawn up beside him and pushes him on.
+            for (k, push) in [crawl, -crawl].into_iter().enumerate() {
+                let drawn = push.max(0.0);
+                let aside = if k == 0 { -1.0 } else { 1.0 };
+                foot[k] = [aside * (0.15 + 0.13 * drawn), 0.07 + 0.02 * drawn, behind(reach + 0.36 * drawn)];
+            }
+        } else {
+            foot[side][2] = behind(reach + 0.1 + 0.1 * part(2));
+            foot[side][0] *= 1.35;
+        }
+        if tight {
+            foot[0][0] = -0.17;
+            foot[1][0] = 0.17;
+        }
+        // The body rolls from one elbow to the other.
+        let sway = 0.035 * crawl;
         return Pose {
-            hips: [0.0, 0.125, (-0.5f32).max(0.24 - room)],
-            neck: [0.0, 0.225, -0.02],
-            across: [turned(0.1 * crawl), turned(-0.12 * crawl)],
+            hips: [-sway, 0.125 + 0.012 * crawl.abs(), (-0.5f32).max(0.24 - room)],
+            neck: [sway, 0.225, -0.02],
+            across: [turned(0.2 * crawl), turned(-0.24 * crawl)],
             head: [0.0, 0.33, 0.08],
             looks: unit([0.0, slant.sin().max(-0.2) + 0.05, 1.0]),
             crown: [0.0, 1.0, -0.15],
-            hand: if armed { [[-0.04, 0.2, 0.5], [0.09, 0.2, 0.3]] } else { [[-0.2, 0.06, 0.32 + 0.1 * crawl], [0.2, 0.06, 0.32 - 0.1 * crawl]] },
+            // Crawling he has the rifle across his forearms, and one arm after the other goes before him.
+            hand: match (armed, way.is_some()) {
+                (true, false) => [[-0.04, 0.2, 0.5], [0.09, 0.2, 0.3]],
+                (true, true) => [[-0.17, 0.11, 0.4 - 0.12 * crawl], [0.15, 0.11, 0.34 + 0.12 * crawl]],
+                _ => [[-0.2, 0.06, 0.36 - 0.14 * crawl], [0.2, 0.06, 0.36 + 0.14 * crawl]],
+            },
             elbow_to: [[-0.7, -1.0, 0.2], [0.8, -1.0, 0.1]],
             foot,
-            knee_to: [[-1.0, -0.2, 0.0], [1.0, -0.2, 0.0]],
-            toe: { let back = if room < 1.4 { -0.2 } else { -0.8 }; [[-0.6, -0.5, back], [0.6, -0.5, back]] },
-            gun: armed.then(|| ([0.08, 0.26, 0.28], unit([0.0, slant.sin().clamp(-0.1, 0.5), 1.0]), up)),
+            // Flat on the ground a leg bends to the side.
+            knee_to: [[-1.0, -0.3, 0.15], [1.0, -0.3, 0.15]],
+            toe: { let back = if room < 1.4 { -0.2 } else { -1.0 }; [[-0.45, -0.35, back], [0.45, -0.35, back]] },
+            gun: armed.then(|| if way.is_some() { ([0.15, 0.17, 0.3 + 0.12 * crawl], unit([-0.8, 0.12, 0.42 - 0.25 * crawl]), up) } else { ([0.08, 0.26, 0.28], unit([0.0, slant.sin().clamp(-0.1, 0.5), 1.0]), up) }),
         };
     }
     let low = f.stance == 1;
@@ -815,6 +838,7 @@ mod tests {
     fn one(stance: usize) -> Fighter {
         let mut f = Battle::new(3, BattleConfig { size_m: 200.0, bots: 1, ..BattleConfig::default() }).fighters[1].clone();
         (f.x, f.y, f.z, f.yaw, f.pitch, f.stance, f.alive, f.moving, f.swims, f.armed) = (0.0, 0.0, 0.0, 0.0, 0.0, stance, true, false, false, true);
+        f.stretched = true;
         f
     }
 

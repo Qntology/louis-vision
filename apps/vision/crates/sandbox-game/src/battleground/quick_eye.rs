@@ -11,6 +11,8 @@ use super::senses::{WAYS, WAY_M};
 use crate::render::GameFrame;
 
 const OWN: &[u8] = include_bytes!("../../assets/island_eye.safetensors");
+/// Taught on what `close` draws, as wide as the official screen shows it.
+const CLOSER: &[u8] = include_bytes!("../../assets/closer_eye.safetensors");
 
 /// Which layers halve the picture. The others add to what comes in.
 const HALVES: [bool; 8] = [true, true, false, true, false, true, false, false];
@@ -28,14 +30,15 @@ pub struct QuickEye {
 }
 
 impl QuickEye {
-    pub fn own(device: &Device) -> Result<Self> {
+    /// `closer`: for pictures drawn with `close`.
+    pub fn own(device: &Device, closer: bool) -> Result<Self> {
         // Another eye than its own, to set two beside each other before one goes into the program.
         match std::env::var_os("BATTLE_EYE") {
             Some(file) => {
                 eprintln!("[BATTLE EYE] not its own: {}", file.to_string_lossy());
                 Self::load(&std::fs::read(file)?, device)
             }
-            None => Self::load(OWN, device),
+            None => Self::load(if closer { CLOSER } else { OWN }, device),
         }
     }
 
@@ -100,7 +103,7 @@ mod tests {
 
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {
-        let eye = QuickEye::own(&Device::Cpu).unwrap();
+        let eye = QuickEye::own(&Device::Cpu, false).unwrap();
         for (seed, taught) in TAUGHT.iter().enumerate() {
             let mut frame = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![0; (FRAME_W * FRAME_H * 3) as usize] };
             for (i, v) in frame.rgb[SKY_ROWS * PATCH * FRAME_W as usize * 3..].iter_mut().enumerate() {

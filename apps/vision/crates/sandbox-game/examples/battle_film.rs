@@ -1,4 +1,4 @@
-//! Plays a match of our own island as the app does and hands out every step of it: `battle_film SEED RULES [LEVEL]`, RULES `official_like` or `official_screen`.
+//! Plays a match of our own island as the app does and hands out every step of it: `battle_film SEED RULES [LEVEL]`, RULES `official_like`, `official_screen` or `official_close`.
 //! To the standard output for every step of 1/30 s: the picture (1024x576, 3 bytes a point), the number of samples as four bytes, the samples
 //! (32 kHz, left and right in turn, 16 bits). To the error output how it ended. scripts/film_match.py of the benchmark harness makes a film of it.
 //! BATTLE_TRUTH=FILE: beside it, a line for every step with who and what is in the picture and how it stands with the player.
@@ -15,9 +15,10 @@ use sandbox_game::battleground::{Battle, BattleConfig, Level};
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (seed, rules) = (args[1].parse::<u64>()?, args[2].as_str());
-    anyhow::ensure!(matches!(rules, "official_like" | "official_screen"), "RULES is official_like or official_screen, not {rules}");
+    anyhow::ensure!(matches!(rules, "official_like" | "official_screen" | "official_close"), "RULES is official_like, official_screen or official_close, not {rules}");
     let level = Level::from_id(args.get(3).map_or("high", String::as_str)).expect("low, middle, high");
-    let config = BattleConfig { bots_play: level, streamed: true, official_screen: rules == "official_screen", ..BattleConfig::official_like() };
+    let kind = match rules { "official_close" => BattleConfig::official_close(), _ => BattleConfig { official_screen: rules == "official_screen", ..BattleConfig::official_like() } };
+    let config = BattleConfig { bots_play: level, streamed: true, ..kind };
     let mut senses = Learned::own(&lv_core::device::select_device()?)?;
     let (mut game, mut player) = (Battle::new(seed, config), Survivor::of(&config));
     player.pace = Some(Pace { always: 33, eyes: 40, ear: 37 });

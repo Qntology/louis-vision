@@ -55,6 +55,8 @@ pub struct Look {
 
 pub trait Senses {
     fn name(&self) -> &str;
+    /// Whether the pictures that come now are drawn with `close`: some look at those with another eye.
+    fn painted(&mut self, _closer: bool) {}
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
     /// `audio`: at most a second, left and right in turn, heard with a still head.
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;

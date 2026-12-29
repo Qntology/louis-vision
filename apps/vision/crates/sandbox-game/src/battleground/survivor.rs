@@ -222,6 +222,10 @@ pub struct Survivor {
     indoors: bool,
     /// Metres to the middle of the house it wants into, by the last map and what it ran since. None: it is inside, or wants into none.
     house_m: Option<f32>,
+    /// It goes down on a knee to shoot and rises to go on: rounds stray half as far.
+    pub kneels: bool,
+    /// It is down on that knee.
+    low: bool,
     /// It fires with the rifle at the shoulder and the view still behind it, not by the eye: `v` costs nothing, and cover before it hides it as before.
     pub shoulders: bool,
     /// What the picture showed before it was turned into what the eye would see, [`from_the_eye`].
@@ -355,7 +359,7 @@ impl Default for Survivor {
     fn default() -> Self {
         Survivor {
             size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
-            left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, shown: Vec::new(), boxed: 0,
+            left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), boxed: 0,
             door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
@@ -385,7 +389,8 @@ impl Survivor {
     pub fn of(config: &super::BattleConfig) -> Self {
         let views = std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(if config.official_screen { 4 } else { 0 });
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
-        Survivor { views, shoulders, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        let kneels = config.official_screen && on_trial("kneel");
+        Survivor { views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -1035,6 +1040,16 @@ impl Survivor {
         if self.recalls && !signs.map_open && act.iter().any(|s| s.has("LeftShift") && s.repeat.0 >= 12) {
             self.glance = Some((super::player::Glance::at(frame), act.iter().filter(|s| !s.has("LeftAlt")).map(|s| s.dx * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT));
         }
+        let (fires, goes) = (act.iter().any(|s| s.presses("0")), act.iter().any(|s| ["w", "a", "s", "d"].iter().any(|k| s.has(k))));
+        self.low &= !self.lies;
+        if self.kneels && !self.lies && !signs.map_open && if self.low { goes && !fires } else { fires && !goes } {
+            act.insert(0, StepInput::hold(&["c"], 1));
+            self.low = !self.low;
+        }
+        // The rifle climbs less low down, so it is drawn down less.
+        if self.shoulders && (self.low || self.lies) {
+            act.iter_mut().filter(|s| s.presses("0")).for_each(|s| s.dy = (s.dy as f32 * if self.lies { 0.6 } else { 0.8 }).round() as i32);
+        }
         // From which place the next look is taken. The key goes down with the first step and costs nothing.
         let third = signs.aloft.is_none() && signs.speed.is_none() && self.wants_shoulder(look);
         let free = act.first().is_some_and(|s| !s.has("v") && !s.has("m") && !s.has("LeftAlt") && !s.has("LeftControl"));
@@ -1616,6 +1631,7 @@ fn heads(act: &[StepInput]) -> Vec<f32> {
 /// Plays a match on until it ends or `until` steps have gone.
 pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses, until: u64, told: Told, trace: bool) -> Result<u32, String> {
     game.signs_only = told.people && told.things && told.ways;
+    senses.painted(game.config.close);
     // What sounded during its last act is still in its ears when it goes on.
     let (mut audio, before) = std::mem::take(&mut player.in_ears);
     let mut known = if audio.is_empty() { game.mixer.heard.len() } else { before };

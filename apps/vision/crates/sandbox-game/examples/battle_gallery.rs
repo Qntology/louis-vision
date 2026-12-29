@@ -257,6 +257,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     game.fighters[0].pitch = -0.12;
     save("bare_low_4m", &game)?;
     clear(&mut game);
+    // Two crawl: each in four moments of one double step, one row from the side and one from behind.
+    for k in 0..8 {
+        stand(&mut game, 1 + k, x - 3.0 + 2.0 * (k % 4) as f32, z + 3.2 + 2.2 * (k / 4) as f32, if k < 4 { 1.57 } else { 0.0 }, 2);
+        (game.fighters[1 + k].moving, game.fighters[1 + k].armed, game.fighters[1 + k].gone) = (true, k % 2 == 0, 0.9 * 0.25 * (k % 4) as f32);
+    }
+    save("bare_crawl_4m", &game)?;
+    clear(&mut game);
+    (game.third, game.fighters[0].stance) = (true, 2);
+    save("own_lying", &game)?;
+    (game.fighters[0].moving, game.fighters[0].gone, game.fighters[0].armed) = (true, 0.3, true);
+    save("own_crawling", &game)?;
+    (game.third, game.fighters[0].stance, game.fighters[0].moving, game.fighters[0].armed) = (false, 0, false, false);
+    clear(&mut game);
     for k in 0..6 {
         let far = 3.6 + 2.0 * (k / 3) as f32;
         stand(&mut game, 1 + k, x - 2.6 + 2.4 * (k % 3) as f32, z + far, 0.9 * k as f32, 0);

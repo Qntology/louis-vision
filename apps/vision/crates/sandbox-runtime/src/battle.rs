@@ -70,14 +70,15 @@ fn say_spent(spent: &[Spent]) -> String {
     format!("in time {in_time}/{}, {parts}", spent.len())
 }
 
-/// `rules`: `island`(지금까지의 섬), `official_screen`(주최 측이 공개한 화각, 어깨 너머 시점, 체력 막대, 단추와 회복 키를 쓰는 `official_like`), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
+/// `rules`: `island`(지금까지의 섬), `official_screen`(주최 측이 공개한 화각, 어깨 너머 시점, 체력 막대, 단추와 회복 키를 쓰는 `official_like`), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`), `official_close`(`official_screen` 의 화면에 사람, 집, 나무, 땅, 빛을 가까이서 본 듯이 그린 것) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
 fn config_of(args: &Value) -> Result<BattleConfig, String> {
     let rules = match args.get("rules").and_then(Value::as_str).unwrap_or("island") {
         "island" => BattleConfig::default(),
         "official_like" => BattleConfig::official_like(),
         "official_screen" => BattleConfig { official_screen: true, ..BattleConfig::official_like() },
         "official_green" => BattleConfig { green: true, ..BattleConfig::official_like() },
-        other => return Err(format!("rules 는 island, official_like, official_screen, official_green 가운데 하나입니다 ({other} 아님)")),
+        "official_close" => BattleConfig::official_close(),
+        other => return Err(format!("rules 는 island, official_like, official_screen, official_green, official_close 가운데 하나입니다 ({other} 아님)")),
     };
     Ok(if args.get("bots").is_some() { BattleConfig { bots_play: level_of(args, "bots")?, ..rules } } else { rules })
 }
@@ -153,7 +154,11 @@ impl Runtime {
     /// `battle_guest { rules }`: 밖에서 오는 그림과 소리에 답할 놀이꾼을 새로 앉힙니다. 세계는 필요 없습니다.
     pub fn api_battle_guest(&mut self, args: &Value) -> Result<Value, String> {
         self.open_battle_senses();
-        self.battle_guest = Some(Guest { player: Survivor::of(&config_of(args)?), step: 0 });
+        let config = config_of(args)?;
+        if let BattleSenses::Learned(learned) = &mut self.battle_senses {
+            learned.painted(config.close);
+        }
+        self.battle_guest = Some(Guest { player: Survivor::of(&config), step: 0 });
         let senses = if matches!(self.battle_senses, BattleSenses::Learned(_)) { "learned" } else { "none" };
         Ok(json!({"ok": true, "senses": senses}))
     }
@@ -185,9 +190,11 @@ impl Runtime {
             BattleSenses::Learned(learned) => learned.as_mut(),
             _ => &mut numb,
         };
+        let config = config_of(args)?;
+        senses.painted(config.close);
         let mut look = senses.look_at_picture(&frame);
-        // 눈은 80도 그림으로 배웠습니다. 90도인 화면은 rules=official_screen 으로 알려 줍니다
-        Survivor::of(&config_of(args)?).as_wide(&mut look);
+        // 옛 눈은 80도 그림으로, official_close 의 눈은 90도 그림으로 배웠습니다. 화각은 rules 로 알려 줍니다
+        Survivor::of(&config).as_wide(&mut look);
         let sights: Vec<Value> = look.sights.iter().map(|s| json!({"kind": if s.kind == SightKind::Person { "person" } else { "thing" }, "right_deg": s.right.to_degrees(), "up_deg": s.up.to_degrees()})).collect();
         // 앞뒤는 가만히 있는 머리로 알 수 없어, 가장 그럴듯한 방향 하나만 냅니다
         let noises: Vec<Value> = senses

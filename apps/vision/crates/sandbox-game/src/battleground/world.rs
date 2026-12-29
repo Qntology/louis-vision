@@ -55,6 +55,15 @@ const KICK: f32 = 0.0045;
 /// How far rounds stray from the hip, at the shoulder and through the sights. Public tables name a part for each of the three, but none could be
 /// read: that at the shoulder is assumed to lie between the others.
 const STRAYS: [f32; 3] = [0.012, 0.006, 0.002];
+/// How much farther rounds stray, standing, crouched and lying; and how much the rifle climbs. The numbers of the M416 in the old data of the game as
+/// the wiki keeps it (pubg.fandom.com, M416: spread crouched 0.50, lying 0.20, walking 2.00, running 5.00; recoil 0.80 and 0.60).
+/// Only on the official screen: matches by the older rules stay what they were. The bots always stand, and how they miss is their level.
+const STEADY: [f32; 3] = [1.0, 0.5, 0.2];
+const CLIMBS: [f32; 3] = [1.0, 0.8, 0.6];
+const WALKING: f32 = 2.0;
+const RUNNING: f32 = 5.0;
+/// How far behind the place of his head the feet of somebody lie.
+const LIES_TO: f32 = -1.4;
 /// A right button let go within so many steps was a tap.
 const TAP: u32 = 6;
 /// Steps until the sights are up: 0.27 s of a public video (battleground_frames.md, 4).
@@ -252,6 +261,8 @@ pub struct Fighter {
     pub gone: f32,
     /// 0 to 1: how far its rifle has come up to its shoulder. Only the picture asks for it.
     pub raised: f32,
+    /// Drawn as long as somebody is, and met by a round as long: before, whoever lay was a square of a metre. With `close`.
+    pub stretched: bool,
     /// Metres a second downwards, while nothing carries it.
     falls: f32,
     /// Where a vault ends, and the steps to there.
@@ -308,7 +319,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, raised: 0.0, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -643,7 +654,7 @@ impl Battle {
                 f.mind.level = config.bots_play.of_bot(if config.bots_play == Level::Mixed { battle.rng.next_f32() } else { 0.0 });
                 f.mind.habits = f.mind.level.habits();
                 f.mind.peaceful = f.mind.level == Level::Calm && battle.rng.next_f32() < PEACEFUL;
-                battle.fighters.push(f);
+                battle.fighters.push(Fighter { stretched: config.close, ..f });
             }
         }
         battle.next_zone = battle.smaller_zone();
@@ -1388,7 +1399,15 @@ impl Battle {
             // The sights come up in a quarter of a second.
             let up = !self.config.official_screen || self.aims_for > SIGHTS_UP;
             let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming { 1 } else if self.shouldered { 1 } else { 0 }];
-            self.fire(0, spread);
+            let goes = ["w", "a", "s", "d"].iter().any(|k| input.has(k));
+            let stance = self.fighters[0].stance;
+            if !self.config.official_screen {
+                self.fire(0, spread);
+            } else if !(goes && stance == 2) {
+                // Who crawls has both hands on the ground. Assumed.
+                let pace = if !goes { 1.0 } else if input.has("LeftShift") && !steadies { RUNNING } else { WALKING };
+                self.fire(0, spread * STEADY[stance] * pace);
+            }
         }
     }
 
@@ -1713,7 +1732,7 @@ impl Battle {
         let f = &mut self.fighters[i];
         let d = heading(way.0 + a * spread, way.1 + if i == 0 { 0.0 } else { f.recoil } + b * spread);
         if i == 0 {
-            f.pitch = (f.pitch + KICK).min(1.3);
+            f.pitch = (f.pitch + KICK * if self.config.official_screen { CLIMBS[f.stance] } else { 1.0 }).min(1.3);
         }
         // Seven hundred rounds a minute are 2.57 steps from one to the next.
         let gun = real::GUNS[f.gun as usize];
@@ -1980,7 +1999,16 @@ pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)>
     let tall = TALL[f.stance];
     let half = if f.stance == 2 { 0.5 } else { BODY_R };
     let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [f.y + y0, f.y + y1], solid: Solid::Wall });
-    let (head, body) = (part(tall - HEAD_H, tall, 0.13), part(0.0, tall - HEAD_H, half));
+    let head = part(tall - HEAD_H, tall, 0.13);
+    let body = if f.stance == 2 && f.stretched {
+        // Turned to where he looks: shoulders, back and legs in one long box.
+        let (sin, cos) = f.yaw.sin_cos();
+        let turned = |v: [f32; 3]| [v[0] * cos - v[2] * sin, v[1], v[0] * sin + v[2] * cos];
+        let from = turned([o[0] - f.x, o[1] - f.y, o[2] - f.z]);
+        ray_box(from, turned(d), &Block { lo: [-0.27, LIES_TO], hi: [0.27, 0.2], y: [0.0, tall - HEAD_H], solid: Solid::Wall })
+    } else {
+        part(0.0, tall - HEAD_H, half)
+    };
     match (head, body) {
         (Some(h), Some(b)) => Some((h.min(b), h < b)),
         (Some(h), None) => Some((h, true)),
@@ -2213,6 +2241,38 @@ mod tests {
         assert!(b.player().z - was < 5.0, "nobody sprints through the sights: {}", b.player().z - was);
         b.act(&[right(3), StepInput::wait(2)]).unwrap();
         assert!(!b.aiming, "and a tap again");
+    }
+
+    #[test]
+    fn on_the_official_screen_who_lies_shoots_steadier_than_who_stands_and_who_goes_shoots_worst() {
+        // How far rounds stray to the side, and how far the rifle has climbed, over two hundred rounds of one kind.
+        let shots = |stance: usize, keys: &[&str]| {
+            let mut b = field(60.0);
+            (b.config.real, b.config.official_screen, b.third) = (true, true, true);
+            armed(&mut b.fighters[0]);
+            let (mut off, mut n, mut climbs) = (0.0f32, 0, 0.0f32);
+            for _ in 0..600 {
+                let me = &mut b.fighters[0];
+                (me.stance, me.mag, me.yaw, me.pitch) = (stance, 30, 0.0, 0.0);
+                (me.x, me.z, me.cooldown) = (80.0, 60.0, 0);
+                b.bullets.clear();
+                let act = StepInput { keys: keys.iter().map(|k| (*k).into()).collect(), buttons: if keys.contains(&"LeftShift") { vec!["0".into()] } else { vec!["0".into(), "1".into()] }, ..Default::default() };
+                let straight = b.to_the_cross().0;
+                b.act(&[act]).unwrap();
+                climbs = climbs.max(b.fighters[0].pitch);
+                if let Some(v) = b.bullets.first().map(|k| k.level) {
+                    (off, n) = (off + (v[0].atan2(v[1]) - straight).abs(), n + 1);
+                }
+            }
+            (off / n.max(1) as f32, n, climbs)
+        };
+        let (stands, crouches, lies, walks, crawls, runs) = (shots(0, &[]), shots(1, &[]), shots(2, &[]), shots(0, &["w"]), shots(2, &["w"]), shots(0, &["w", "LeftShift"]));
+        println!("strays: stands {stands:?}, crouches {crouches:?}, lies {lies:?}, walks {walks:?}, crawls {crawls:?}, runs {runs:?}");
+        let near = |a: f32, b: f32| (a / b - 1.0).abs() < 0.2;
+        assert!(near(crouches.0, 0.5 * stands.0) && near(lies.0, 0.2 * stands.0) && near(walks.0, 2.0 * stands.0));
+        // Running it has the rifle at the hip as well.
+        assert!(near(runs.0, 10.0 * stands.0) && crawls.1 == 0);
+        assert!(near(crouches.2, 0.8 * stands.2) && near(lies.2, 0.6 * stands.2));
     }
 
     #[test]
