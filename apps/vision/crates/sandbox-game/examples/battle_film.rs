@@ -1,0 +1,31 @@
+//! Plays a match of our own island as the app does and hands out every step of it: `battle_film SEED RULES [LEVEL]`, RULES `official_like` or `official_screen`.
+//! To the standard output for every step of 1/30 s: the picture (1024x576, 3 bytes a point), the number of samples as four bytes, the samples
+//! (32 kHz, left and right in turn, 16 bits). To the error output how it ended. scripts/film_match.py of the benchmark harness makes a film of it.
+//! The player has its own eyes and ears and does not wait, as in the matches that are counted; watching changes nothing.
+
+use std::io::Write;
+
+use sandbox_game::battleground::island_eyes::Learned;
+use sandbox_game::battleground::survivor::{play_on, Pace, Survivor, Told};
+use sandbox_game::battleground::world::films;
+use sandbox_game::battleground::{Battle, BattleConfig, Level};
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let (seed, rules) = (args[1].parse::<u64>()?, args[2].as_str());
+    let level = Level::from_id(args.get(3).map_or("high", String::as_str)).expect("low, middle, high");
+    let config = BattleConfig { bots_play: level, streamed: true, official_screen: rules == "official_screen", ..BattleConfig::official_like() };
+    let mut senses = Learned::own(&lv_core::device::select_device()?)?;
+    let (mut game, mut player) = (Battle::new(seed, config), Survivor::of(&config));
+    player.pace = Some(Pace { always: 33, eyes: 40, ear: 37 });
+    let mut out = std::io::BufWriter::with_capacity(1 << 22, std::io::stdout());
+    films(Box::new(move |game, sound| {
+        let sound: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let ok = out.write_all(&game.clear_frame().rgb).and_then(|()| out.write_all(&(sound.len() as u32 / 2).to_le_bytes())).and_then(|()| out.write_all(&sound)).and_then(|()| if game.over() { out.flush() } else { Ok(()) });
+        ok.expect("somebody reads what is filmed");
+    }));
+    play_on(&mut game, &mut player, &mut senses, u64::MAX, Told::default(), false).map_err(anyhow::Error::msg)?;
+    let t = game.truth();
+    eprintln!("[FILM] seed {seed} {rules} {level:?}: place {}, kills {}, points {}, {:.1} s, step {}", t.place, t.kills, t.points, t.survival_s, t.step);
+    Ok(())
+}

@@ -539,6 +539,17 @@ pub fn walk_cells(grid: &[Vec<u32>], cells: usize, x: f32, z: f32, dx: f32, dz: 
     }
 }
 
+/// Somebody who watches a match step by step, with the sound of that step: to film it. It changes nothing.
+pub type Film = Box<dyn FnMut(&Battle, &[i16]) + Send>;
+static FILM: std::sync::Mutex<Option<Film>> = std::sync::Mutex::new(None);
+static FILMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every match of this program is filmed from here on. Only `examples/battle_film.rs` does.
+pub fn films(film: Film) {
+    *FILM.lock().expect("nobody films twice") = Some(film);
+    FILMED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Battle {
     pub fn new(seed: u64, config: BattleConfig) -> Self {
         let size = config.size_m.clamp(80.0, 4100.0);
@@ -694,10 +705,21 @@ impl Battle {
                     break 'act;
                 }
                 self.advance(entry);
+                let before = audio.len();
                 self.mix(&mut audio);
+                if FILMED.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Some(film) = FILM.lock().expect("one match at a time is filmed").as_mut() {
+                        film(self, &audio[before..]);
+                    }
+                }
             }
         }
         Ok((self.step, audio, self.over))
+    }
+
+    /// The picture as it is drawn, before a stream takes its part.
+    pub fn clear_frame(&self) -> crate::render::GameFrame {
+        View::of(self).draw()
     }
 
     pub fn frame(&self) -> crate::render::GameFrame {
