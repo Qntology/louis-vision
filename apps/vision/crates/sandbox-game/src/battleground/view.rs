@@ -4,6 +4,7 @@
 use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
+use super::houses::Canvas;
 use super::land::Cover;
 use super::look::Style;
 use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
@@ -12,7 +13,7 @@ use crate::render::GameFrame;
 pub const FRAME_W: u32 = 1024;
 pub const FRAME_H: u32 = 576;
 const W: usize = FRAME_W as usize;
-const H: usize = FRAME_H as usize;
+pub(super) const H: usize = FRAME_H as usize;
 const FAR: f32 = 320.0;
 /// Farther than this the grain of leaves, planks and grass is not drawn: it would be smaller than a point.
 const FINE_M: f32 = 70.0;
@@ -155,15 +156,23 @@ enum What<'a> {
 }
 
 pub struct View<'a> {
-    game: &'a Battle,
-    eye: [f32; 3],
+    pub(super) game: &'a Battle,
+    pub(super) eye: [f32; 3],
     yaw: f32,
     /// Pixels per unit of tangent, and the row of the horizon.
-    focal: f32,
-    horizon: f32,
+    pub(super) focal: f32,
+    pub(super) horizon: f32,
     rgb: Vec<u8>,
     /// The paint of this match, with `close`.
-    style: Option<Style>,
+    pub(super) style: Option<Style>,
+}
+
+/// A line of sight over the ground, one long, and the cosine between it and the middle of the picture.
+#[derive(Clone, Copy)]
+pub(super) struct Line {
+    pub dx: f32,
+    pub dz: f32,
+    pub square: f32,
 }
 
 fn ink(c: [f32; 3]) -> [u8; 3] {
@@ -200,7 +209,7 @@ impl<'a> View<'a> {
     }
 
     /// Haze, the light, and the blue of the zone's wall for what lies beyond it.
-    fn lit(&self, c: [f32; 3], far: f32, curtain: f32) -> [f32; 3] {
+    pub(super) fn lit(&self, c: [f32; 3], far: f32, curtain: f32) -> [f32; 3] {
         let c = match &self.style {
             Some(s) => mix(c, s.haze, 1.0 - 0.5f32.powf(far / s.half_gone_m)),
             None => mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75),
@@ -209,8 +218,7 @@ impl<'a> View<'a> {
     }
 
     /// 1 where the sun reaches a place, 0 in the shadow of something. With `close` only.
-    #[allow(dead_code)]
-    fn sunny(&self, _at: [f32; 3]) -> f32 {
+    pub(super) fn sunny(&self, _at: [f32; 3]) -> f32 {
         1.0
     }
 
@@ -340,6 +348,7 @@ impl<'a> View<'a> {
         let aside = slope.atan();
         let (dx, dz) = ((self.yaw + aside).sin(), (self.yaw + aside).cos());
         let square = aside.cos();
+        let line = Line { dx, dz, square };
         let game = self.game;
         let (ex, ey, ez) = (self.eye[0], self.eye[1], self.eye[2]);
         // Where the way leaves the zone, or enters it when the player stands outside.
@@ -357,6 +366,9 @@ impl<'a> View<'a> {
         game.along(ex, ez, dx, dz, FAR, |ids, leaves| {
             for &i in ids {
                 let b = &game.blocks[i as usize];
+                if b.solid == Solid::Slope {
+                    continue;
+                }
                 let (mut near, mut far) = (0.0f32, f32::INFINITY);
                 for (o, d, lo, hi) in [(ex, dx, b.lo[0], b.hi[0]), (ez, dz, b.lo[1], b.hi[1])] {
                     if d.abs() < 1e-7 {
@@ -433,6 +445,7 @@ impl<'a> View<'a> {
                     out[y] = ink(c);
                     depth[y] = far;
                 }
+                self.floor_on_earth(&mut out, line, bed, far, row..filled, curtain);
                 filled = row;
             }
             far += 0.03 + far * 0.011;
@@ -448,7 +461,7 @@ impl<'a> View<'a> {
         // First what lies flat, seen from above or from below, by how far every point of it is: on a floor stand walls and people.
         let base = |b: &super::world::Block| match b.solid {
             Solid::Wall => mix([176.0, 160.0, 132.0], [140.0, 120.0, 98.0], grain(3, b.lo[0], b.lo[1])),
-            Solid::Roof => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
+            Solid::Roof | Solid::Slope => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
             Solid::Leaves => mix([52.0, 88.0, 40.0], [78.0, 112.0, 50.0], grain(6, b.lo[0], b.lo[1])),
             Solid::Floor => mix([134.0, 104.0, 72.0], [112.0, 84.0, 58.0], grain(5, b.lo[0], b.lo[1])),
             Solid::Rock => [128.0, 128.0, 132.0],
@@ -462,6 +475,10 @@ impl<'a> View<'a> {
         for &(near, far, i) in hits.iter().filter(|h| h.2 & PLANT == 0) {
             let b = &game.blocks[i as usize];
             if rich && b.solid == Solid::Leaves {
+                continue;
+            }
+            if self.style.is_some() && b.solid != Solid::Trunk {
+                self.built_flat(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth }, line, near, far, i, curtain);
                 continue;
             }
             let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
@@ -479,7 +496,7 @@ impl<'a> View<'a> {
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
-        for &(near, _, i) in hits.iter() {
+        for &(near, far, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
                 self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
@@ -503,6 +520,10 @@ impl<'a> View<'a> {
                     let crown = Crown { seed: kind >> 8, aside: aside / r, r, middle: (b.y[0] + b.y[1]) / 2.0, half: (b.y[1] - b.y[0]) / 2.0, shape };
                     self.leaves(&mut out, &mut whose, &depth, &crown, near, at, upper(b.y[1], near, at), lower(b.y[0], near, at), curtain, square);
                 }
+                continue;
+            }
+            if self.style.is_some() && b.solid != Solid::Trunk {
+                self.built(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth }, line, near, far, i, curtain);
                 continue;
             }
             let (hx, hz) = (ex + dx * near, ez + dz * near);
@@ -886,7 +907,7 @@ fn side_grain(b: &super::world::Block, i: u32, along: f32, h: f32, far: f32, rou
     }
 }
 
-fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
+pub(super) fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
     let clip = |v: f32| (v + 0.5).clamp(0.0, H as f32) as usize;
     clip(top)..clip(bottom)
 }
