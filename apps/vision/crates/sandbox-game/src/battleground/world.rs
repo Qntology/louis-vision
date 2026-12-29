@@ -694,7 +694,7 @@ impl Battle {
             }
         }
         let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells).closer(config.close)));
-        let doors = homes.as_ref().map_or(Vec::new(), |h| h.doors.iter().map(|d| super::doors::Swing { part: if d.shut { 0.0 } else { 1.0 }, opens: !d.shut }).collect());
+        let doors = homes.as_ref().map_or(Vec::new(), |h| vec![super::doors::Swing { part: 0.0, opens: false }; h.doors.len()]);
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
@@ -960,7 +960,7 @@ impl Battle {
 
     fn way_of_sound(&self, at: [f32; 3], half: f32, ear: [f32; 3], mine: Option<super::rooms::Room>) -> super::rooms::Way {
         let at = [at[0], at[1].max(self.land.surface(at[0], at[2]) + 0.3), at[2]];
-        super::rooms::way(&self.houses, self.room_of(at), mine, at, ear, half, &|a, b| !self.muffled(a, b), &|pane| if self.blocks[pane as usize].solid == Solid::Door { self.leaf_is_shut(pane) } else { !self.broken.contains(&pane) })
+        super::rooms::way(&self.houses, self.room_of(at), mine, at, ear, half, &|a, b| !self.muffled(a, b), &|pane| if self.blocks[pane as usize].solid == Solid::Door { self.doorway_is_shut(pane) } else { !self.broken.contains(&pane) })
     }
 
     /// Whether a house or a hill stands between a sound and an ear. A trunk or a crown does not dull it.
@@ -2106,16 +2106,16 @@ impl Battle {
         if self.vaults_on(i) {
             return;
         }
-        if self.opens_on_its_way(i, way) {
-            return;
-        }
+        let straight = way;
+        let Some(way) = self.goes_through_a_door(i, way) else { return };
         let f = &self.fighters[i];
         let side = f.turn_side;
         self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.15, 0.15);
         let speed = if hurry { SPRINT } else { SPEED[0] };
         if self.walk(i, way, speed) {
             let f = &self.fighters[i];
-            if (via.0 - f.x).hypot(via.1 - f.z) < dx.hypot(dz) - speed * STEP_S * 0.2 {
+            // On its way to a door it may not come nearer at once.
+            if way != straight || (via.0 - f.x).hypot(via.1 - f.z) < dx.hypot(dz) - speed * STEP_S * 0.2 {
                 return;
             }
         }

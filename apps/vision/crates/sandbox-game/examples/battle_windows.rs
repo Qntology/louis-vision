@@ -165,23 +165,30 @@ fn main() {
         s.game.act(&[StepInput::wait(steps)]).expect("a lawful act");
         s.takes(&format!("pane_{}_{steps}", k + 1), eye, to);
     }
-    // A door that is shut, half way and open, from outside and from the room.
-    let doorway = houses.iter().flat_map(|h| &h.openings).filter(|o| !o.window && s.game.door_shut(o) && clear(&s.game, beside(o, 3.4, 1.4, 0.2), beside(o, 0.5, 0.0, 0.0))).nth(2).copied();
-    if let Some(o) = doorway {
-        let me = &mut s.game.fighters[0];
-        let from = beside(&o, 1.4, 0.0, -1.2);
-        (me.x, me.y, me.z, me.yaw, me.pitch) = (from[0], from[1], from[2], o.out + std::f32::consts::PI, 0.0);
-        s.game.act(&[StepInput::wait(1)]).expect("a lawful act");
-        let own = s.game.clear_frame();
-        if "door_own".starts_with(&s.only) {
-            std::fs::write(format!("{}/door_own.ppm", s.folder), [format!("P6 {} {} 255\n", own.width, own.height).into_bytes(), own.rgb].concat()).expect("the folder is there");
-        }
-        for (k, name) in ["shut", "half", "open"].into_iter().enumerate() {
-            if k > 0 {
-                s.game.act(&[if k == 1 { StepInput::hold(&["f"], 6) } else { StepInput::wait(20) }]).expect("a lawful act");
+    // A single door and a double one, whose leaves are moved each by itself: from outside, from the room, and as he sees it who opens it.
+    for (name, two) in [("single", false), ("double", true)] {
+        let good = |o: &&Opening| { let leaves = s.game.leaves(o); !o.window && (leaves.len() == 2) == two && clear(&s.game, beside(o, 3.4, 1.4, 0.2), beside(o, 0.5, 0.0, 0.0)) && clear(&s.game, beside(o, 1.4, 0.0, -0.2), beside(o, 0.5, 0.0, 0.0)) && !s.game.loot.iter().any(|l| (l.x - o.at[0]).hypot(l.z - o.at[2]) < 5.0) };
+        let Some(o) = houses.iter().flat_map(|h| &h.openings).filter(good).nth(1).copied() else { continue };
+        let leaves = s.game.leaves(&o);
+        let ways: &[(&str, &[(usize, f32)])] = if two { &[("0_shut", &[]), ("1_left", &[(0, 1.0)]), ("2_right", &[(1, 1.0)]), ("3_both", &[(0, 1.0), (1, 1.0)])] } else { &[("0_shut", &[]), ("1_half", &[(0, 0.5)]), ("2_open", &[(0, 1.0)])] };
+        for (how, open) in ways {
+            for d in &leaves {
+                s.game.sets_door(*d, 0.0);
             }
-            s.takes(&format!("door_{k}_{name}"), beside(&o, 3.4, 1.4, 0.3), beside(&o, 0.0, 0.0, 0.0));
-            s.takes(&format!("door_{k}_{name}_inside"), beside(&o, -3.2, 0.9, 0.3), beside(&o, 0.0, 0.0, 0.0));
+            for (k, part) in *open {
+                s.game.sets_door(leaves[*k], *part);
+            }
+            s.takes(&format!("door_{name}_{how}_a_outside"), beside(&o, 3.4, 1.4, 0.3), beside(&o, 0.0, 0.0, 0.0));
+            s.takes(&format!("door_{name}_{how}_b_inside"), beside(&o, -3.2, 0.9, 0.3), beside(&o, 0.0, 0.0, 0.0));
+            let was = s.game.fighters[0].clone();
+            let from = beside(&o, 1.5, if two { 0.4 } else { 0.0 }, -1.2);
+            let me = &mut s.game.fighters[0];
+            (me.x, me.y, me.z, me.yaw, me.pitch) = (from[0], from[1], from[2], o.out + std::f32::consts::PI, 0.0);
+            s.game.third = true;
+            if format!("door_{name}").starts_with(&s.only) || s.only.starts_with("door") {
+                save(&s.game, &s.folder, &format!("door_{name}_{how}_c_own"));
+            }
+            s.game.fighters[0] = was;
         }
     }
 }

@@ -708,8 +708,10 @@ impl Survivor {
     fn opens_the_door(&mut self, heading: f32, want: f32) -> Option<Vec<StepInput>> {
         let right = self.at_door.take().filter(|right| turn_between(heading + right, want).abs() < if self.indoors { 1.9 } else { 1.2 })?;
         self.opened += 1;
-        let mut act = vec![StepInput::hold(&["f"], 1), StepInput::wait(9)];
-        self.run(&mut act, right, heading + right, 3.2);
+        // It looks at the leaf it wants: the key moves that one alone.
+        let mut act = turn(right, &[]);
+        act.extend([StepInput::hold(&["f"], 1), StepInput::wait(9)]);
+        self.run(&mut act, 0.0, heading + right, 3.2);
         // The door stays its way until the map says that it is through.
         (self.last_way, self.want, self.scan) = (None, None, None);
         Some(act)
@@ -731,8 +733,9 @@ impl Survivor {
                 self.no_window.extend(place(&hole));
                 return None;
             }
-            self.run(&mut act, hole.right, heading + hole.right, hole.metres - 1.0);
-            (self.last_way, self.want) = (None, Some(heading + hole.right));
+            let (right, metres) = hole.leaf();
+            self.run(&mut act, right, heading + right, metres - 1.0);
+            (self.last_way, self.want) = (None, Some(heading + right));
             return Some(act);
         }
         let slant = turn_between(hole.square, hole.right);
@@ -1251,7 +1254,7 @@ impl Survivor {
         if self.vaults && signs.door == Some(true) && (self.indoors || self.house_m.is_some_and(|m| m < 16.0)) {
             // Its middle, if the picture shows it whole; else straight on.
             let near = self.holes.iter().filter(|w| !w.window && w.metres < 3.5).min_by(|a, b| a.metres.total_cmp(&b.metres));
-            self.at_door = Some(near.map_or(0.0, |w| w.right));
+            self.at_door = Some(near.map_or(0.0, |w| w.leaf().0));
         }
         let armed = signs.mag.is_some();
         let of = |kind: SightKind| look.sights.iter().filter(move |s| s.kind == kind).copied();
@@ -2483,7 +2486,7 @@ mod tests {
     fn it_gets_into_a_house_whose_doors_are_shut() {
         let config = BattleConfig { bots: 1, ..BattleConfig::official_close() };
         let island = Battle::new(12, config);
-        let shut: Vec<usize> = (0..island.houses.len()).filter(|h| island.shut_sides(*h as u32).iter().filter(|s| **s).count() == 2 && island.houses[*h].openings.iter().any(|o| o.window)).step_by(17).take(10).collect();
+        let shut: Vec<usize> = (0..island.houses.len()).filter(|h| island.shut_sides(*h as u32).iter().filter(|s| s[0]).count() == 2 && island.houses[*h].openings.iter().any(|o| o.window)).step_by(17).take(10).collect();
         let ends: Vec<_> = shut.iter().map(|h| {
             let mut game = island.clone();
             let home = game.houses[*h].clone();

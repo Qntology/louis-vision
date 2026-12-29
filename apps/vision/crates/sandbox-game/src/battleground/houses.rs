@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use sandbox_world::rng::{hash2, value_noise, Rng};
 
-use super::doors::{Door, Leaf, BELOW, LEAF};
+use super::doors::{Door, Leaf, BELOW, HALF_GAP, HALF_SINGLE};
 use super::look::Style;
 use super::rooms::{House, HIGH, STOREY};
 use super::view::{Line, View, H};
@@ -256,11 +256,16 @@ struct Design {
     bricks: bool,
     /// A shed, a store or a hut: only its doors are open to the outside.
     blind: bool,
+    /// Half of how wide its doorways are: one leaf or two hang in them.
+    doorway: f32,
     /// The middles of the openings of each storey, how large they are, and the way out through them.
     lights: [Vec<([f32; 3], f32, [f32; 3])>; 2],
     /// Along which axis the stairs run, where they begin, how far they go and which way.
     stairs: Option<(usize, f32, f32, f32)>,
 }
+
+/// How much light a window lets in.
+const WINDOW_LIGHT: f32 = 2.2;
 
 const PAINTS: [C; 9] = [
     [214.0, 209.0, 196.0], [196.0, 158.0, 96.0], [134.0, 180.0, 172.0], [198.0, 148.0, 134.0], [164.0, 161.0, 153.0], [162.0, 184.0, 196.0], [206.0, 188.0, 150.0], [156.0, 170.0, 138.0], [188.0, 124.0, 92.0],
@@ -402,16 +407,19 @@ impl Design {
         // People live in houses of plaster and in those with two storeys; of what is built of sheets, bare blocks or boards most only keeps things.
         let stores = match made { Made::Metal => 1.0, Made::Blocks => 0.9, Made::Timber(_) => 0.8, Made::Plaster => 0.0 };
         let blind = home.storeys == 1 && dice01(place, 5, 90) < stores;
+        // Where people live a door has one leaf; a shed, a store and a larger house have two.
+        let one_leaf = if blind { if matches!(made, Made::Timber(_)) { 0.55 } else { 0.0 } } else if w * d > 130.0 { 0.75 } else { 1.0 };
+        let doorway = if dice01(place, 6, 90) < one_leaf { HALF_SINGLE } else { HALF_GAP };
         let open = || home.openings.iter().filter(|o| !(blind && o.window));
         for o in open() {
             let k = side_of(o.out);
-            let half = if doors.contains(&k) { 1.1 } else { 0.9 };
+            let half = if !o.window { doorway } else if doors.contains(&k) { 1.1 } else { 0.9 };
             let s = if k % 2 == 0 { o.at[0] - home.lo[0] } else { o.at[2] - home.lo[1] };
             gaps[(o.storey as usize).min(1)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
         }
         let mut lights = [Vec::new(), Vec::new()];
         for o in open() {
-            lights[(o.storey as usize).min(1)].push((o.at, if o.window { 2.2 } else { 4.8 }, [o.out.sin(), 0.0, o.out.cos()]));
+            lights[(o.storey as usize).min(1)].push((o.at, if o.window { WINDOW_LIGHT } else { 2.18 * 2.0 * doorway }, [o.out.sin(), 0.0, o.out.cos()]));
         }
         let stairs = home.stairs.map(|(foot, head)| {
             let axis = usize::from((head[2] - foot[2]).abs() > (head[0] - foot[0]).abs());
@@ -423,6 +431,7 @@ impl Design {
             shift: [dice01(place, 1, 90) * 47.0, dice01(place, 2, 90) * 31.0],
             bricks: dice01(place, 3, 90) < 0.5,
             blind,
+            doorway,
             lights,
             stairs,
             seed: place,
@@ -480,9 +489,10 @@ impl Design {
     }
 
     /// How light it is at a place inside that looks along `n`: 1 on the whole, more near a door or a window that it faces, less at the back.
-    /// `shut`: the sides with a shut door, through which nothing comes in.
-    fn daylight(&self, storey: usize, p: [f32; 3], n: [f32; 3], shut: [bool; 4]) -> f32 {
-        let glow: f32 = self.lights[storey].iter().filter(|(_, large, out)| storey > 0 || *large < 3.0 || !shut[side_of(out[0].atan2(out[2]))]).map(|(at, large, _)| {
+    /// `shut`: the halves of its doorways, side by side, through which nothing comes in.
+    fn daylight(&self, storey: usize, p: [f32; 3], n: [f32; 3], shut: [[bool; 2]; 4]) -> f32 {
+        let glow: f32 = self.lights[storey].iter().map(|(at, large, out)| {
+            let large = if storey > 0 || *large == WINDOW_LIGHT { *large } else { large * shut[side_of(out[0].atan2(out[2]))].iter().map(|s| if *s { 0.0 } else { 0.5 }).sum::<f32>() };
             let way: [f32; 3] = std::array::from_fn(|k| at[k] - p[k]);
             let square = way.iter().map(|v| v * v).sum::<f32>();
             let faces = (way[0] * n[0] + way[1] * n[1] + way[2] * n[2]) / square.max(0.01).sqrt();
@@ -492,14 +502,14 @@ impl Design {
     }
 
     /// Whether the sun falls through a door or a window onto a place inside.
-    fn let_in(&self, p: [f32; 3], sun: [f32; 3], shut: [bool; 4]) -> bool {
+    fn let_in(&self, p: [f32; 3], sun: [f32; 3], shut: [[bool; 2]; 4]) -> bool {
         let storey = self.storey(p[1]);
         let base = self.floor + storey as f32 * STOREY;
         let way = |k: usize| { let (o, d) = (p[k * 2], sun[k * 2]); if d.abs() < 1e-4 { f32::INFINITY } else { (if d > 0.0 { self.hi[k] } else { self.lo[k] } - o) / d } };
         let (tx, tz) = (way(0), way(1));
         let (t, side) = if tx < tz { (tx, if sun[0] > 0.0 { 1 } else { 3 }) } else { (tz, if sun[2] > 0.0 { 0 } else { 2 }) };
         let (v, s) = (p[1] + sun[1] * t - base, if side % 2 == 0 { p[0] + sun[0] * t - self.lo[0] } else { p[2] + sun[2] * t - self.lo[1] });
-        !(storey == 0 && shut[side]) && self.gaps[storey][side].is_some_and(|g| s > g.a && s < g.b && v > g.low && v < g.high)
+        self.gaps[storey][side].is_some_and(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)]) && s > g.a && s < g.b && v > g.low && v < g.high)
     }
 }
 
@@ -561,6 +571,20 @@ impl Homes {
             }
             first = last;
         }
+        // The wall comes nearer from both sides to where a single leaf hangs.
+        let mut first = 0;
+        for (i, h) in houses.iter().enumerate() {
+            let last = first + of[first..].iter().take_while(|k| **k == i as u32).count();
+            let less = HALF_GAP - designs[i].doorway;
+            for o in h.openings.iter().filter(|o| !o.window && less > 0.0) {
+                let (k, floor) = (side_of(o.out) % 2, o.at[1] - 1.2);
+                for b in blocks[first..last].iter_mut().filter(|b| b.solid == Solid::Wall && b.y[0] < floor && b.y[1] > floor + 2.5 && (b.lo[1 - k] + b.hi[1 - k] - 2.0 * o.at[(1 - k) * 2]).abs() < 0.02) {
+                    if (b.hi[k] - o.at[k * 2] + HALF_GAP).abs() < 0.01 { b.hi[k] += less }
+                    if (b.lo[k] - o.at[k * 2] - HALF_GAP).abs() < 0.01 { b.lo[k] -= less }
+                }
+            }
+            first = last;
+        }
         let (mut rocks, mut rock_of) = (Vec::new(), std::collections::HashMap::new());
         for (i, b) in blocks.iter().enumerate().filter(|(_, b)| b.solid == Solid::Rock) {
             rock_of.insert(i as u32, rocks.len() as u32);
@@ -601,11 +625,11 @@ impl Homes {
             }
         }
         let first_leaf = blocks.len() as u32;
-        let doors = super::doors::hang(houses, |i, side| dice01(designs[i].seed, side as i32, 8), first_leaf);
+        let doors = super::doors::hang(houses, |i| designs[i].doorway, first_leaf, |i, side| dice01(designs[i].seed, side as i32, 8) < 0.5);
         let doors_from = (0..houses.len() as u32).map(|i| doors.partition_point(|d| d.house < i) as u32).collect();
         for d in &doors {
-            blocks.extend([d.block(0), d.block(1)]);
-            rims.extend([d.house; 2]);
+            blocks.push(d.block());
+            rims.push(d.house);
             // What keeps a sound in is shut with it.
             houses[d.house as usize].openings.iter_mut().filter(|o| !o.window && side_of(o.out) == d.side).for_each(|o| o.pane = Some(d.leaf));
         }
@@ -741,9 +765,9 @@ impl Design {
     }
 
     /// The outer side of a wall with all that is on it.
-    /// `flat`: its door stands open and lies on the wall.
+    /// `flat`: which leaves of its door lie open on the wall.
     #[allow(clippy::too_many_arguments)]
-    fn outside(&self, side: usize, storey: usize, long: f32, at: &Spot, worn: f32, flat: bool) -> Drawn {
+    fn outside(&self, side: usize, storey: usize, long: f32, at: &Spot, worn: f32, flat: [bool; 2]) -> Drawn {
         let mut c = self.bare(side, at);
         let (ps, pv) = (at.ps, at.pv);
         let p = ps.max(pv);
@@ -841,7 +865,7 @@ impl Design {
     }
 
     /// The frame about a door or a window with its sill, the shutters or the open leaves beside it. All of them stand out of the wall.
-    fn around_a_gap(&self, it: &mut Drawn, storey: usize, long: f32, at: &Spot, g: Gap, flat: bool) {
+    fn around_a_gap(&self, it: &mut Drawn, storey: usize, long: f32, at: &Spot, g: Gap, flat: [bool; 2]) {
         let (ps, pv) = (at.ps, at.pv);
         let broad = 0.11;
         if at.s < g.a - 1.8 || at.s > g.b + 1.8 || at.v > g.high + 0.5 {
@@ -864,10 +888,11 @@ impl Design {
                 }
             }
         }
-        if g.door && storey == 0 && flat {
-            // Two leaves shut a door as wide as this. Open they lie flat on the wall, wherever there is room for one.
-            for (a, b, left) in [(g.a - broad - 1.12, g.a - broad - 0.02, true), (g.b + broad + 0.02, g.b + broad + 1.12, false)] {
-                if a > 0.1 && b < long - 0.1 {
+        if g.door && storey == 0 {
+            // Open they lie flat on the wall. A single leaf is a little broader than one of two.
+            let wide = if self.doorway < 0.8 { 2.0 * self.doorway } else { self.doorway };
+            for (a, b, left) in [(g.a - broad - 0.02 - wide, g.a - broad - 0.02, true), (g.b + broad + 0.02, g.b + broad + 0.02 + wide, false)] {
+                if flat[usize::from(!left)] {
                     let leaf = at.stands([a, b, 0.03, 2.16], 0.06);
                     if leaf.front + leaf.side + leaf.shade > 0.0 {
                         // Its hinges are beside the door, whichever side that is.
@@ -1447,7 +1472,7 @@ impl View<'_> {
         let slides = if facing_x { line.dz } else { line.dx } / meets;
         let sun_way = (falls > 0.02).then(|| [if facing_x { style.sun[2] } else { style.sun[0] } / falls, style.sun[1] / falls].map(|v| v.clamp(-6.0, 6.0)));
         let mut day = 1.0;
-        let (shut, flat) = (self.game.shut_sides(h.number), self.game.open_sides(h.number)[side]);
+        let (shut, flat) = (self.game.shut_sides(h.number), self.game.open_sides(h.number, side));
         let (mut sun, mut asked) = (0.0, usize::MAX);
         let mut plain: Option<C> = None;
         // Slabs lie edge to edge: what is hidden by the next one's underside must not shine through the joint.
@@ -1557,7 +1582,7 @@ impl View<'_> {
     /// One leaf of a door that is shut, or on its way, or stands out from the wall because that has no room for it.
     fn leaf_of_a_door(&self, to: &mut Canvas, style: &Style, line: Line, i: u32, curtain: f32) {
         let (Some(h), Some(leaf)) = (self.game.homes.as_ref().and_then(|h| h.design(i)), self.game.leaf_as_it_stands(i)) else { return };
-        let Leaf { floor: bed, face, along, .. } = leaf;
+        let Leaf { floor: bed, face, along, wide, .. } = leaf;
         let Some(met) = leaf.crossed([self.eye[0], self.eye[2]], [line.dx, line.dz]) else { return };
         let near = met.near.max(0.02);
         let row = |y: f32| self.horizon - self.focal * (y - self.eye[1]) / (near * line.square);
@@ -1569,7 +1594,6 @@ impl View<'_> {
         let outer = met.n[0] * face[0] + met.n[1] * face[1];
         let edge = (met.n[0] * along[0] + met.n[1] * along[1]).abs() > 0.5;
         let inside = !edge && outer < 0.0 && self.game.leaf_is_shut(i);
-        let wide = LEAF;
         let old = cloud(met.s / 0.8 + h.shift[0], bed / 3.0, ps / 0.8);
         let (mut sun, mut asked) = (0.0, usize::MAX);
         let shut = self.game.shut_sides(h.number);
@@ -1826,7 +1850,9 @@ mod tests {
         let same = |a: &Block, b: &Block| (a.lo, a.hi, a.y, a.solid) == (b.lo, b.hi, b.y, b.solid);
         // In a house without windows the sill is as high as the lintel, and what was a pane is a part of the wall.
         let walled_up = |a: &Block, b: &Block| (a.lo, a.hi, a.y[0], b.solid) == (b.lo, b.hi, b.y[0], Solid::Wall) && (a.solid == Solid::Wall && (b.y[1] - a.y[1] - 1.2).abs() < 1e-3 || a.solid == Solid::Glass);
-        assert!(plain.homes.is_none() && plain.blocks.iter().zip(close.blocks.iter()).all(|(a, b)| same(a, b) || walled_up(a, b) || a.solid == Solid::Leaves && b.solid == Solid::Leaves && a.y == b.y));
+        // Beside a single leaf the wall goes on for half a metre more.
+        let narrower = |a: &Block, b: &Block| a.solid == Solid::Wall && b.solid == Solid::Wall && a.y == b.y && (0..2).all(|k| (0.0..0.53).contains(&(a.lo[k] - b.lo[k])) && (0.0..0.53).contains(&(b.hi[k] - a.hi[k])));
+        assert!(plain.homes.is_none() && plain.blocks.iter().zip(close.blocks.iter()).all(|(a, b)| same(a, b) || walled_up(a, b) || narrower(a, b) || a.solid == Solid::Leaves && b.solid == Solid::Leaves && a.y == b.y));
         assert!(plain.loot.iter().zip(&close.loot).all(|(a, b)| (a.x, a.y, a.z, a.kind) == (b.x, b.y, b.z, b.kind)));
         assert_eq!((plain.loot.len(), plain.fighters[1].x), (close.loot.len(), close.fighters[1].x));
         let (a, b) = (plain.green.as_ref().unwrap(), close.green.as_ref().unwrap());
@@ -2098,7 +2124,7 @@ mod tests {
             }
             let (at, _, out) = d.lights[0][0];
             let step = |by: f32| [at[0] - out[0] * by, at[1], at[2] - out[2] * by];
-            assert!(d.daylight(0, step(0.8), out, [false; 4]) > d.daylight(0, step(4.0), out, [false; 4]));
+            assert!(d.daylight(0, step(0.8), out, [[false; 2]; 4]) > d.daylight(0, step(4.0), out, [[false; 2]; 4]));
         }
     }
 
@@ -2116,9 +2142,9 @@ mod tests {
         // The sun falls in only where there is an opening towards it.
         let d = all.iter().find(|d| !d.blind && !d.gaps[0][0].unwrap().door).unwrap();
         let below = [(d.lo[0] + d.hi[0]) / 2.0, d.floor + 1.0, (d.lo[1] + d.hi[1]) / 2.0];
-        assert!(!d.let_in(below, [0.0, 1.0, 0.0], [false; 4]));
+        assert!(!d.let_in(below, [0.0, 1.0, 0.0], [[false; 2]; 4]));
         let g = d.gaps[0][0].unwrap();
         let sill = [d.lo[0] + (g.a + g.b) / 2.0, d.floor + 1.0, d.hi[1] - 1.0];
-        assert!(d.let_in(sill, [0.0, 0.6, 0.8], [false; 4]) && !d.let_in(sill, [0.0, 0.97, 0.24], [false; 4]));
+        assert!(d.let_in(sill, [0.0, 0.6, 0.8], [[false; 2]; 4]) && !d.let_in(sill, [0.0, 0.97, 0.24], [[false; 2]; 4]));
     }
 }

@@ -16,6 +16,23 @@ pub struct WayIn {
     pub metres: f32,
     /// How far to the right one has to look to face its wall squarely.
     pub square: f32,
+    /// How wide it is. Behind a wide door there are two leaves, and each is opened by itself.
+    pub wide: f32,
+}
+
+impl WayIn {
+    /// The middle of one leaf of it, as this one lies in the picture: how far to the right and away. Of two the one nearer to the middle of the view.
+    pub fn leaf(&self) -> (f32, f32) {
+        if self.window || self.wide < 1.7 {
+            return (self.right, self.metres);
+        }
+        let of = |side: f32| {
+            let at = [self.right.sin() * self.metres + self.square.cos() * side, self.right.cos() * self.metres - self.square.sin() * side];
+            (at[0].atan2(at[1]), at[0].hypot(at[1]))
+        };
+        let (a, b) = (of(-0.52), of(0.52));
+        if a.0.abs() < b.0.abs() { a } else { b }
+    }
 }
 
 /// So wide is an upright strip of the picture that is looked at as one.
@@ -137,13 +154,13 @@ fn of_a_wall(wall: &[Strip], found: &mut Vec<WayIn>) {
         let same = kinds[i..=end].iter().filter(|k| **k == kind).count() * 10 > (end - i + 1) * if kind == 1 { 2 } else { 7 };
         // Of what runs out of the wall or the picture nobody knows what it is.
         let whole = i > 0 && end + 1 < kinds.len();
-        let fits = if kind == 1 { (1.5..2.5).contains(&wide) || (3.1..4.3).contains(&wide) } else { (1.5..3.0).contains(&wide) };
+        let fits = if kind == 1 { (1.5..2.5).contains(&wide) || (3.1..4.3).contains(&wide) } else { (0.85..1.6).contains(&wide) || (1.7..3.0).contains(&wide) };
         if same && whole && fits {
             let at = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
             // The wall runs from left to right; what looks at it squarely looks across it.
             let (left, right) = (wall[0].at, wall[wall.len() - 1].at);
             let along = [right[0] - left[0], right[1] - left[1]];
-            found.push(WayIn { window: kind == 1, right: at[0].atan2(at[1]), metres: at[0].hypot(at[1]), square: (-along[1]).atan2(along[0]) });
+            found.push(WayIn { window: kind == 1, right: at[0].atan2(at[1]), metres: at[0].hypot(at[1]), square: (-along[1]).atan2(along[0]), wide });
         }
         i = end + 1;
     }
