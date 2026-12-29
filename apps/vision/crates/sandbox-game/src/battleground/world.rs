@@ -802,7 +802,12 @@ impl Battle {
                 let b = &self.blocks[i as usize];
                 let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
-                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best) } else { Some(t) };
+                // So does a rock, with the closer look.
+                let t = match (b.solid, &self.green, &self.homes) {
+                    (Solid::Leaves, Some(_), _) => super::green::meets_a_crown(&self.land, o, d, b, t, best),
+                    (Solid::Rock, _, Some(homes)) => homes.meets_a_rock(i, o, d),
+                    _ => Some(t),
+                };
                 best = best.min(t.unwrap_or(best));
             }
             best * flat <= leaves

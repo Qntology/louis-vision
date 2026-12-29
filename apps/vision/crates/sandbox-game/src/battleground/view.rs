@@ -407,6 +407,7 @@ impl<'a> View<'a> {
             });
         }
         hits.retain(|h| h.0 <= shut);
+        let front = self.nearest_walls(&hits, line);
         // The ground from the feet to the horizon: every step fills the rows it rises above the ones before.
         let mut depth = [f32::INFINITY; H];
         let mut grassy = [false; H];
@@ -445,7 +446,7 @@ impl<'a> View<'a> {
                     out[y] = ink(c);
                     depth[y] = far;
                 }
-                self.floor_on_earth(&mut out, line, bed, far, row..filled, curtain);
+                self.floor_on_earth(&mut out, line, bed, far, row..filled, &front, curtain);
                 filled = row;
             }
             far += 0.03 + far * 0.011;
@@ -478,7 +479,7 @@ impl<'a> View<'a> {
                 continue;
             }
             if self.style.is_some() && b.solid != Solid::Trunk {
-                self.built_flat(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth }, line, near, far, i, curtain);
+                self.built_flat(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front }, line, near, far, i, curtain);
                 continue;
             }
             let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
@@ -523,7 +524,7 @@ impl<'a> View<'a> {
                 continue;
             }
             if self.style.is_some() && b.solid != Solid::Trunk {
-                self.built(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth }, line, near, far, i, curtain);
+                self.built(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front }, line, near, far, i, curtain);
                 continue;
             }
             let (hx, hz) = (ex + dx * near, ez + dz * near);

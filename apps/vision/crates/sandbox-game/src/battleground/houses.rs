@@ -111,6 +111,64 @@ fn cloud(u: f32, v: f32, px: f32) -> f32 {
     a + (b - a) * fy
 }
 
+/// Two sheets of cloud over each other, `a` and `b` metres wide and the second one turned: a single one comes back after some metres, and on a
+/// long wall one sees that.
+fn two(u: f32, v: f32, px: f32, a: f32, b: f32) -> f32 {
+    let other = cloud((0.87 * u + 0.49 * v) / b + 0.37, (0.87 * v - 0.49 * u) / b, px / b);
+    0.5 + (cloud(u / a, v / a, px / a) + other - 1.0) * 0.72
+}
+
+/// The part of the way from `p` to `q` that lies in a field from `r[0]` to `r[1]` and from `r[2]` to `r[3]`, and the side it comes in by: one of
+/// [`Drawn::face`], or 0 if it begins inside.
+fn crosses(p: [f32; 2], q: [f32; 2], r: [f32; 4]) -> (f32, f32, usize) {
+    let (mut from, mut to, mut by) = (0.0f32, 1.0f32, 0);
+    for k in 0..2 {
+        let (o, way, lo, hi) = (p[k], q[k] - p[k], r[k * 2], r[k * 2 + 1]);
+        if way.abs() < 1e-6 {
+            if o < lo || o > hi {
+                return (0.0, 0.0, 0);
+            }
+            continue;
+        }
+        let (a, b) = ((lo - o) / way, (hi - o) / way);
+        let first = [[LEFT, RIGHT], [DOWN, UP]][k][usize::from(way < 0.0)];
+        if a.min(b) > from {
+            (from, by) = (a.min(b), first);
+        }
+        to = to.min(a.max(b));
+    }
+    if from < to { (from, to, by) } else { (0.0, 0.0, 0) }
+}
+
+/// The sides of what stands out of a wall: against the way the wall is measured, along it, up and down.
+const LEFT: usize = 1;
+const RIGHT: usize = 2;
+const UP: usize = 3;
+const DOWN: usize = 4;
+/// Farther than this what stands out of a wall is flat: it would stand out by less than a point.
+const DEEP_M: f32 = 45.0;
+
+/// What a point of an outer wall shows.
+struct Drawn {
+    c: C,
+    /// How much of the sky reaches it, and how much of the sun that comes to this wall.
+    sky: f32,
+    open: f32,
+    /// 0: it looks where the wall looks, else where one of the four sides of a fitting does.
+    face: usize,
+}
+
+/// Something that stands out of a wall, at one point of the wall: how much of the point its front and its side cover, where on the front the
+/// look meets it, which side that is, and how much of the point lies in its shadow.
+struct Stands {
+    front: f32,
+    side: f32,
+    s: f32,
+    v: f32,
+    face: usize,
+    shade: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Made {
     Plaster,
@@ -189,10 +247,18 @@ struct Design {
     cable: bool,
     /// By storey and side: 0 to z, 1 to x, 2 and 3 the other way.
     gaps: [[Option<Gap>; 4]; 2],
+    /// Where its clouds begin: no two houses are stained alike.
+    shift: [f32; 2],
+    /// Whether the plaster has come off in places.
+    bricks: bool,
+    /// The middles of the openings of each storey, how large they are, and the way out through them.
+    lights: [Vec<([f32; 3], f32, [f32; 3])>; 2],
+    /// Along which axis the stairs run, where they begin, how far they go and which way.
+    stairs: Option<(usize, f32, f32, f32)>,
 }
 
 const PAINTS: [C; 9] = [
-    [214.0, 209.0, 196.0], [196.0, 158.0, 96.0], [122.0, 168.0, 162.0], [198.0, 148.0, 134.0], [164.0, 161.0, 153.0], [146.0, 168.0, 182.0], [206.0, 188.0, 150.0], [156.0, 170.0, 138.0], [188.0, 124.0, 92.0],
+    [214.0, 209.0, 196.0], [196.0, 158.0, 96.0], [134.0, 180.0, 172.0], [198.0, 148.0, 134.0], [164.0, 161.0, 153.0], [162.0, 184.0, 196.0], [206.0, 188.0, 150.0], [156.0, 170.0, 138.0], [188.0, 124.0, 92.0],
 ];
 
 /// Seen from inside or outside, a side of a house and what is above its floor.
@@ -205,6 +271,54 @@ struct Spot {
     /// How much of the wall a point covers, along and up.
     ps: f32,
     pv: f32,
+    /// How far the look slides along the wall, and up, for every metre something stands out of it.
+    lean: [f32; 2],
+    /// The same for the way to the sun, if that shines on this side.
+    sun: Option<[f32; 2]>,
+    /// 1 where one sees how far things stand out, 0 far away.
+    deep: f32,
+}
+
+impl Spot {
+    /// Looks at something that stands `out` metres out of the wall, from `r[0]` to `r[1]` along it and `r[2]` to `r[3]` above the floor.
+    fn stands(&self, r: [f32; 4], out: f32) -> Stands {
+        let out = out * self.deep;
+        let (s, v) = (self.s - self.lean[0] * out, self.v - self.lean[1] * out);
+        let front = band(s, r[0], r[1], self.ps) * band(v, r[2], r[3], self.pv);
+        let mut it = Stands { front, side: 0.0, s, v, face: 0, shade: 0.0 };
+        if out > 0.0 {
+            let (from, to, face) = crosses([s, v], [self.s, self.v], r);
+            if face > 0 {
+                it.side = ((to - from) * ((self.s - s).abs() / self.ps + (self.v - v).abs() / self.pv)).min(1.0) * (1.0 - front);
+                it.face = face;
+            }
+            if let Some(sun) = self.sun {
+                let way = [sun[0] * out, sun[1] * out];
+                let (from, to, _) = crosses([self.s, self.v], [self.s + way[0], self.v + way[1]], r);
+                it.shade = ((to - from) * way[0].hypot(way[1]) / (0.015 + self.ps.max(self.pv))).min(1.0);
+            }
+        }
+        it
+    }
+}
+
+impl Drawn {
+    /// Puts something on the wall: its shadow first, then its side, then its front.
+    fn put(&mut self, it: &Stands, front: C, side: C) {
+        self.open *= 1.0 - it.shade;
+        if it.side > 0.0 {
+            self.c = mix(self.c, side, it.side);
+            if it.side > 0.5 {
+                (self.face, self.open, self.sky) = (it.face, 1.0, 0.9);
+            }
+        }
+        if it.front > 0.0 {
+            self.c = mix(self.c, front, it.front);
+            if it.front > 0.5 {
+                (self.face, self.open, self.sky) = (0, 1.0, 1.0);
+            }
+        }
+    }
 }
 
 impl Design {
@@ -225,13 +339,13 @@ impl Design {
             Made::Plaster => { let c = tint(&mut dice, paint, 0.12); mix(c, [0.36 * c[0] + 0.5 * c[1] + 0.14 * c[2]; 3], dice.range_f32(0.05, 0.4)) }
             Made::Blocks => tint(&mut dice, [174.0, 168.0, 156.0], 0.12),
             // Some wood was painted once.
-            Made::Timber(_) => { let old = [138.0, 118.0, 96.0]; let c = if dice.next_f32() < 0.5 { mix(old, paint, 0.75) } else { old }; tint(&mut dice, c, 0.2) }
+            Made::Timber(_) => { let old = [164.0, 142.0, 116.0]; let c = if dice.next_f32() < 0.5 { mix(old, paint, 0.75) } else { old }; tint(&mut dice, c, 0.2) }
             Made::Metal => { let c = [[150.0, 156.0, 158.0], [122.0, 146.0, 158.0], [128.0, 144.0, 122.0], [164.0, 118.0, 94.0]][dice.below(4) as usize]; tint(&mut dice, c, 0.12) }
         };
         let trims = [[218.0, 214.0, 202.0], [116.0, 92.0, 68.0], [84.0, 104.0, 112.0], [150.0, 144.0, 132.0], [88.0, 108.0, 84.0]];
         let trim = trims[dice.below(5) as usize];
         let trim = tint(&mut dice, trim, 0.1);
-        let doors = [[104.0, 74.0, 50.0], [70.0, 96.0, 108.0], [82.0, 104.0, 78.0], [138.0, 128.0, 112.0], [120.0, 58.0, 46.0]];
+        let doors = [[130.0, 96.0, 68.0], [78.0, 108.0, 122.0], [92.0, 116.0, 88.0], [138.0, 128.0, 112.0], [120.0, 58.0, 46.0]];
         let door = doors[dice.below(5) as usize];
         let door = tint(&mut dice, door, 0.15);
         let worn = (0.25 + 0.75 * dice.next_f32()).min(1.0);
@@ -288,7 +402,21 @@ impl Design {
             let s = if k % 2 == 0 { o.at[0] - home.lo[0] } else { o.at[2] - home.lo[1] };
             gaps[(o.storey as usize).min(1)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
         }
+        let mut lights = [Vec::new(), Vec::new()];
+        for o in &home.openings {
+            lights[(o.storey as usize).min(1)].push((o.at, if o.window { 2.2 } else { 4.8 }, [o.out.sin(), 0.0, o.out.cos()]));
+        }
+        let stairs = home.stairs.map(|(foot, head)| {
+            let axis = usize::from((head[2] - foot[2]).abs() > (head[0] - foot[0]).abs());
+            let run = head[axis * 2] - foot[axis * 2];
+            // Foot and head lie a step before and behind them.
+            (axis, foot[axis * 2] + 0.6 * run.signum(), run.abs() - 1.2, run.signum())
+        });
         Design {
+            shift: [dice01(place, 1, 90) * 47.0, dice01(place, 2, 90) * 31.0],
+            bricks: dice01(place, 3, 90) < 0.5,
+            lights,
+            stairs,
             seed: place,
             lo: home.lo,
             hi: home.hi,
@@ -342,6 +470,17 @@ impl Design {
         usize::from(y - self.floor > HIGH + 0.1)
     }
 
+    /// How light it is at a place inside that looks along `n`: 1 on the whole, more near a door or a window that it faces, less at the back.
+    fn daylight(&self, storey: usize, p: [f32; 3], n: [f32; 3]) -> f32 {
+        let glow: f32 = self.lights[storey].iter().map(|(at, large, _)| {
+            let way: [f32; 3] = std::array::from_fn(|k| at[k] - p[k]);
+            let square = way.iter().map(|v| v * v).sum::<f32>();
+            let faces = (way[0] * n[0] + way[1] * n[1] + way[2] * n[2]) / square.max(0.01).sqrt();
+            large * (0.4 + 0.6 * faces.max(0.0)) / (1.6 + square)
+        }).sum();
+        (0.76 + 0.62 * glow).min(1.5)
+    }
+
     /// Whether the sun falls through a door or a window onto a place inside.
     fn let_in(&self, p: [f32; 3], sun: [f32; 3]) -> bool {
         let storey = self.storey(p[1]);
@@ -363,6 +502,9 @@ pub struct Homes {
     first_rim: u32,
     rims: Vec<u32>,
     first_slab: u32,
+    /// The shape of every rock, by the number of its block.
+    rocks: Vec<Boulder>,
+    rock_of: std::collections::HashMap<u32, u32>,
     /// Which houses stand on a square of the grid.
     near: Vec<Vec<u32>>,
     cells: usize,
@@ -383,8 +525,24 @@ impl Homes {
             of.push(home as u32);
             home += usize::from(b.solid == Solid::Roof);
         }
+        let (mut rocks, mut rock_of) = (Vec::new(), std::collections::HashMap::new());
+        for (i, b) in blocks.iter().enumerate().filter(|(_, b)| b.solid == Solid::Rock) {
+            rock_of.insert(i as u32, rocks.len() as u32);
+            rocks.push(Boulder::of(b, seed));
+        }
         let first_rim = blocks.len() as u32;
         let mut rims = Vec::new();
+        // The walls end in the middle of each other, so outside a corner was missing at every edge of a house: a post fills it.
+        for (i, h) in houses.iter().enumerate() {
+            for (storey, corner) in (0..h.storeys).flat_map(|s| (0..4).map(move |c| (s, c))) {
+                let base = h.floor + storey as f32 * STOREY;
+                let k = [corner & 1, corner >> 1];
+                let edge: [[f32; 2]; 2] = std::array::from_fn(|a| if k[a] == 0 { [h.lo[a] - HALF_WALL, h.lo[a]] } else { [h.hi[a], h.hi[a] + HALF_WALL] });
+                let y = [if storey == 0 { base - 1.0 } else { base }, base + if storey + 1 < h.storeys { STOREY } else { HIGH }];
+                blocks.push(Block { lo: [edge[0][0], edge[1][0]], hi: [edge[0][1], edge[1][1]], y, solid: Solid::Wall });
+                rims.push(i as u32);
+            }
+        }
         for (i, h) in houses.iter().enumerate().filter(|(_, h)| h.storeys > 1) {
             let y = [h.floor + HIGH, h.floor + STOREY];
             for (k, at) in [(0, h.lo[0]), (0, h.hi[0]), (1, h.lo[1]), (1, h.hi[1])] {
@@ -405,12 +563,21 @@ impl Homes {
                 }
             }
         }
-        Homes { designs, of, first_rim, rims, first_slab, near, cells }
+        Homes { designs, of, first_rim, rims, first_slab, rocks, rock_of, near, cells }
     }
 
     /// Slabs are not drawn themselves: the roof on them is.
     pub fn is_slab(&self, i: u32) -> bool {
         i >= self.first_slab
+    }
+
+    fn rock(&self, i: u32) -> Option<&Boulder> {
+        self.rock_of.get(&i).map(|k| &self.rocks[*k as usize])
+    }
+
+    /// Where a ray meets the rock with this number, in lengths of `d`: what one sees beside a stone one can also hit. Feet stay out of its box.
+    pub fn meets_a_rock(&self, i: u32, o: [f32; 3], d: [f32; 3]) -> Option<f32> {
+        self.rock(i)?.meets(o, d).map(|m| m.t)
     }
 
     fn design(&self, i: u32) -> Option<&Design> {
@@ -482,178 +649,192 @@ impl Design {
     /// The wall as it is made, without what hangs on it.
     fn bare(&self, side: usize, at: &Spot) -> C {
         let p = at.ps.max(at.pv);
-        let far = (at.s + side as f32 * 17.3, at.up);
-        let broad = cloud(far.0 / 7.0, far.1 / 7.0 + 0.3, p / 7.0);
-        let fine = cloud(far.0 / 1.3, far.1 / 1.3, p / 1.3);
+        // Clouds begin elsewhere on every house and on every side of it. Rows of blocks and of boards are counted from the floor.
+        let (s, u, v) = (at.s + side as f32 * 17.3, at.s + side as f32 * 17.3 + self.shift[0], at.up + self.shift[1]);
+        let broad = two(u, v, p, 6.1, 13.7);
+        let fine = cloud(u / 1.3, v / 1.3, p / 1.3);
         match self.made {
             Made::Plaster => {
-                let c = times(self.wall, (0.88 + 0.24 * broad) * (0.95 + 0.1 * fine));
-                // Where the plaster has come off there are bricks.
-                let off = cloud(far.0 / 4.3 + 0.5, far.1 / 4.3, p / 4.3) + 0.14 * (1.0 - at.g / 1.4).max(0.0) + 0.1 * (at.v / HIGH - 0.75).max(0.0);
-                let from = 1.0 - 0.27 * self.worn;
+                let c = times(self.wall, (0.93 + 0.14 * broad) * (0.96 + 0.08 * fine));
+                // Where the plaster has come off there are bricks: in few places, low on the wall and under the roof rather than in the middle.
+                let off = two(u, v, p, 4.3, 11.7) + 0.05 * (cloud(u / 0.47, v / 0.47, p / 0.47) - 0.5) + 0.12 * (1.0 - at.g / 1.2).clamp(0.0, 1.0) + 0.07 * (at.v / HIGH - 0.75).max(0.0) * 4.0;
+                let from = 0.98 - 0.13 * self.worn;
+                if !self.bricks {
+                    // Elsewhere somebody has mended it, in another grey.
+                    return mix(c, times([170.0, 166.0, 156.0], 0.9 + 0.2 * fine), 0.45 * rise(from - 0.05, from - 0.02 + p * 0.3, off));
+                }
                 let hole = rise(from, from + 0.025 + p * 0.3, off);
                 if hole > 0.0 {
                     let rim = 1.0 - 0.28 * (4.0 * hole * (1.0 - hole));
-                    times(mix(c, bricks(self.seed, far.0, far.1, at.ps, at.pv), hole), rim)
+                    times(mix(c, bricks(self.seed, s, at.up, at.ps, at.pv), hole), rim)
                 } else {
                     // A paler rim, where it is about to.
-                    times(c, 1.0 + 0.1 * rise(from - 0.06, from, off))
+                    times(c, 1.0 + 0.08 * rise(from - 0.05, from, off))
                 }
             }
-            Made::Blocks => times(stones(self.seed, self.wall, far.0, far.1, at.ps, at.pv), (0.84 + 0.32 * broad) * (0.92 + 0.16 * fine)),
+            Made::Blocks => times(stones(self.seed, self.wall, s, at.up, at.ps, at.pv), (0.88 + 0.24 * broad) * (0.94 + 0.12 * fine)),
             Made::Timber(upright) => {
-                let old = [132.0, 116.0, 98.0];
+                let old = [172.0, 156.0, 134.0];
                 let c = mix(self.wall, old, rise(0.55, 0.7, fine * 0.5 + broad * 0.5 + 0.12 * self.worn));
-                let c = if upright { boards(self.seed, c, far.0, far.1, at.ps, at.pv, 0.19, false) } else { boards(self.seed, c, far.1, far.0, at.pv, at.ps, 0.17, true) };
-                times(c, 0.84 + 0.32 * broad)
+                let c = if upright { boards(self.seed, c, s, at.up, at.ps, at.pv, 0.19, false) } else { boards(self.seed, c, at.up, s, at.pv, at.ps, 0.17, true) };
+                times(c, 0.9 + 0.2 * broad)
             }
-            Made::Metal => times(sheets(self.seed, self.wall, far.0, far.1, at.ps, at.pv, 0.2 + 0.6 * self.worn), 0.88 + 0.24 * broad),
+            Made::Metal => times(sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn), 0.9 + 0.2 * broad),
         }
     }
 
-    /// The outer side of a wall with all that is on it, and how much of the sky reaches it.
-    fn outside(&self, side: usize, storey: usize, long: f32, at: &Spot, worn: f32) -> (C, f32) {
+    /// The outer side of a wall with all that is on it.
+    fn outside(&self, side: usize, storey: usize, long: f32, at: &Spot, worn: f32) -> Drawn {
         let mut c = self.bare(side, at);
         let (ps, pv) = (at.ps, at.pv);
-        let two = self.eaves - self.floor > STOREY + 0.1;
+        let p = ps.max(pv);
+        let two_storeys = self.eaves - self.floor > STOREY + 0.1;
         let to_eaves = self.eaves - 0.25 - self.floor - at.up;
-        let wave = |v: f32, by: f32| (v * by + side as f32 * 2.1).sin();
+        let (u, w) = (at.s + self.shift[0] + side as f32 * 9.7, at.up + self.shift[1]);
         // Corner posts, and the foot.
         if self.corners {
             let post = band(at.s, -0.2, 0.32, ps).max(band(at.s, long - 0.32, long + 0.2, ps));
             if post > 0.0 {
                 let stuff = if self.made == Made::Blocks { times(CONCRETE, 0.94) } else { self.trim };
                 let edge = band(at.s, 0.32, 0.36, ps).max(band(at.s, long - 0.36, long - 0.32, ps));
-                c = times(mix(c, times(stuff, 0.9 + 0.2 * cloud(at.s / 2.0, at.up / 3.0, ps.max(pv) / 2.0)), post), 1.0 - 0.3 * edge);
+                c = times(mix(c, times(stuff, 0.92 + 0.16 * cloud(u / 2.0, w / 3.0, p / 2.0)), post), 1.0 - 0.3 * edge);
             }
         }
         if self.made == Made::Blocks {
             // A beam of concrete over the openings.
             let beam = band(at.v, 2.34, 2.62, pv);
-            c = mix(c, times(CONCRETE, 0.86 + 0.24 * cloud(at.s / 5.0, at.up / 1.0, ps.max(pv))), beam);
+            c = mix(c, times(CONCRETE, 0.9 + 0.2 * cloud(u / 5.0, w, p)), beam);
             c = times(c, 1.0 - 0.3 * band(at.v, 2.31, 2.34, pv));
         }
         if let (Some(foot), 0) = (self.foot, storey) {
             let high = 0.55;
-            c = mix(c, times(foot, 0.84 + 0.3 * cloud(at.s / 2.7, at.up / 2.7, ps.max(pv) / 2.7)), band(at.g, -2.0, high, pv));
+            c = mix(c, times(foot, 0.88 + 0.24 * two(u, w, p, 2.7, 6.9)), band(at.g, -2.0, high, pv));
             c = times(c, 1.0 + 0.16 * band(at.g, high - 0.03, high, pv) - 0.22 * band(at.g, high - 0.07, high - 0.03, pv));
         }
-        if two {
+        if two_storeys {
             let ring = band(at.up, HIGH, STOREY, pv);
-            c = mix(c, times(mix(self.trim, CONCRETE, 0.6), 0.84 + 0.3 * cloud(at.s / 3.0, at.up / 1.2, ps.max(pv) / 1.2)), ring);
+            c = mix(c, times(mix(self.trim, CONCRETE, 0.6), 0.88 + 0.24 * cloud(u / 3.0, w / 1.2, p / 1.2)), ring);
             c = times(c, (1.0 + 0.1 * band(at.up, STOREY - 0.03, STOREY, pv)) * (1.0 - 0.3 * band(at.up, HIGH - 0.05, HIGH, pv)));
         }
         // Rain draws dirt down from the roof and from under every sill.
         let dirty = 0.35 + 0.65 * (0.5 * self.worn + 0.5 * worn);
         let gap = self.gaps[storey][side];
         let under = |g: Gap, below: f32| { let down = g.low + below - at.v; !g.door && down > 0.0 && down < 1.5 && at.s > g.a - 0.3 && at.s < g.b + 0.3 };
-        let runs = to_eaves < 1.9 || gap.is_some_and(|g| under(g, 0.0)) || two && storey == 0 && self.gaps[1][side].is_some_and(|g| under(g, STOREY));
-        let streak = if !runs { 0.0 } else { cloud(at.s / 1.7 + 0.13 * side as f32, at.up / 19.0, (ps / 1.7).max(pv / 19.0)) };
+        let above = if storey == 0 && two_storeys { self.gaps[1][side] } else { None };
+        let runs = to_eaves < 1.9 || gap.is_some_and(|g| under(g, 0.0)) || above.is_some_and(|g| under(g, STOREY));
+        let streak = if !runs { 0.0 } else { 0.5 + 0.72 * (cloud(u / 1.7, w / 19.0, (ps / 1.7).max(pv / 19.0)) + cloud(u / 4.9 + 0.3, w / 27.0, (ps / 4.9).max(pv / 27.0)) - 1.0) };
         let mut stain = rise(0.42, 0.85, streak) * (1.0 - to_eaves / 1.9).clamp(0.0, 1.0);
-        for (g, below) in [(gap, 0.0), (if storey == 0 && two { self.gaps[1][side] } else { None }, STOREY)] {
-            if let Some(g) = g {
+        for (g, below) in [(gap, 0.0), (above, STOREY)] {
+            if let Some(g) = g.filter(|g| under(*g, below)) {
                 let down = g.low + below - at.v;
-                if under(g, below) {
-                    let ends = band(at.s, g.a - 0.22, g.a + 0.12, ps.max(0.1)).max(band(at.s, g.b - 0.12, g.b + 0.22, ps.max(0.1)));
-                    stain = stain.max((0.35 + 0.65 * ends) * rise(0.3, 0.7, streak + 0.12 * ends) * (1.0 - down / 1.5).max(0.0));
-                }
+                // Most runs off at the ends of a sill, and beside them the stain fades out.
+                let ends = rise(g.a - 0.3, g.a - 0.05, at.s) * rise(g.a + 0.3, g.a, at.s) + rise(g.b + 0.3, g.b + 0.05, at.s) * rise(g.b - 0.3, g.b, at.s);
+                let fades = rise(g.a - 0.3, g.a, at.s) * rise(g.b + 0.3, g.b, at.s);
+                stain = stain.max((0.35 + 0.65 * ends) * fades * rise(0.3, 0.7, streak + 0.12 * ends) * (1.0 - down / 1.5).max(0.0));
             }
         }
-        c = mix(c, times(mix(c, [70.0, 68.0, 58.0], 0.7), 0.9), stain * 0.62 * dirty);
-        let mut sky = 1.0 - 0.34 * (1.0 - to_eaves / 0.7).clamp(0.0, 1.0).powi(2);
-        if let Some(g) = gap {
-            c = self.around_a_gap(c, side, storey, long, at, g, &mut sky);
+        c = mix(c, times(mix(c, [88.0, 84.0, 72.0], 0.6), 0.92), stain * 0.62 * dirty);
+        // Splashes of earth and the green of what is always damp.
+        let mut sky = 1.0 - 0.26 * (1.0 - to_eaves / 0.7).clamp(0.0, 1.0).powi(2);
+        if storey == 0 && at.g < 1.5 {
+            let damp = two(u, w + 0.8, p, 3.3, 7.9);
+            let foot = (1.0 - at.g / (0.35 + 1.1 * damp)).clamp(0.0, 1.0);
+            c = mix(c, mix(DIRT, [96.0, 100.0, 70.0], rise(0.5, 0.7, damp)), foot * 0.65 * dirty);
+            sky *= 1.0 - 0.3 * (1.0 - at.g / 0.3).clamp(0.0, 1.0).powi(2);
         }
-        // A pipe from the roof to the ground, a cable from house to house, a box and a vent.
-        if self.pipe && side == (self.seed >> 9) as usize % 4 {
-            let d = (at.s - 0.5) / 0.05;
-            let on = band(at.s, 0.45, 0.55, ps);
-            c = times(c, 1.0 - 0.25 * band(at.s, 0.55, 0.62, ps));
-            c = mix(c, times([150.0, 148.0, 142.0], 1.02 - 0.3 * d.clamp(-1.0, 1.0)), on);
-            c = times(c, 1.0 - 0.3 * on * lines(at.up, 1.5, 0.05, pv));
+        let mut it = Drawn { c, sky, open: 1.0, face: 0 };
+        if let Some(g) = gap {
+            self.around_a_gap(&mut it, side, storey, long, at, g);
+        }
+        // A pipe from the roof to the ground, a cable from house to house, a box and a cooler or a vent.
+        if self.pipe && side == (self.seed >> 9) as usize % 4 && at.s < 1.6 {
+            let pipe = at.stands([0.45, 0.55, -2.0, 4.0], 0.09);
+            let d = ((pipe.s - 0.5) / 0.05).clamp(-1.0, 1.0);
+            let paint = times([158.0, 155.0, 148.0], 1.0 - 0.3 * lines(at.up, 1.5, 0.05, pv));
+            it.put(&pipe, times(paint, 1.04 - 0.22 * d.abs()), times(paint, 0.8));
         }
         if self.cable && side != (self.seed >> 13) as usize % 4 && storey == 0 {
-            let hangs = 2.74 + 0.03 * wave(at.s, 2.4);
-            let on = band(at.v, hangs, hangs + 0.022, pv);
-            c = mix(c, [44.0, 42.0, 40.0], on * 0.9);
+            let hangs = 2.74 + 0.03 * (at.s * 2.4 + side as f32 * 2.1).sin();
             let down = long - 0.75;
-            let meter = band(at.s, down - 0.14, down + 0.14, ps) * band(at.v, 1.3, 1.72, pv);
-            c = mix(c, [44.0, 42.0, 40.0], band(at.s, down - 0.011, down + 0.011, ps) * band(at.v, 1.7, 2.76, pv) * 0.9);
-            c = mix(c, times([168.0, 168.0, 160.0], 1.0 - 0.4 * band(at.v, 1.3, 1.34, pv) - 0.5 * band(at.s, down - 0.06, down + 0.06, ps) * band(at.v, 1.52, 1.64, pv)), meter);
+            let line = band(at.v, hangs, hangs + 0.022, pv).max(band(at.s, down - 0.011, down + 0.011, ps) * band(at.v, 1.7, 2.76, pv));
+            it.c = mix(it.c, [44.0, 42.0, 40.0], line * 0.9);
+            if (at.s - down).abs() < 1.0 {
+                let meter = at.stands([down - 0.14, down + 0.14, 1.3, 1.72], 0.12);
+                let glass = band(meter.s, down - 0.06, down + 0.06, ps) * band(meter.v, 1.52, 1.64, pv);
+                it.put(&meter, times([176.0, 176.0, 168.0], 1.0 - 0.5 * glass), [160.0, 160.0, 152.0]);
+            }
         }
         let kind = dice01(self.seed, side as i32, 40 + storey as i32);
         if kind < 0.3 && self.made != Made::Metal {
             // The cooler of a room, with its fan behind a grid; elsewhere a vent of slats.
-            let free = gap.map_or(long * 0.5, |g| if g.a > long - g.b { g.a - 1.3 } else { g.b + 1.3 });
-            if (0.9..long - 0.9).contains(&free) && self.shutter.is_none() {
-                let (wide, low, high) = if kind < 0.16 { (0.42, 2.0, 2.58) } else { (0.2, 2.2, 2.5) };
-                let on = band(at.s, free - wide, free + wide, ps) * band(at.v, low, high, pv);
-                c = times(c, 1.0 - 0.35 * band(at.s, free - wide, free + wide + 0.08, ps) * band(at.v, low - 0.09, low, pv));
-                if on > 0.0 {
-                    let fan = (at.s - free + 0.1).hypot(at.v - (low + high) / 2.0);
-                    let body = if wide > 0.3 { times([186.0, 184.0, 174.0], if fan < 0.23 { 0.45 + 0.2 * lines(fan, 0.05, 0.02, pv) } else { 1.0 }) } else { times([150.0, 146.0, 136.0], 1.0 - 0.55 * lines(at.v, 0.06, 0.03, pv)) };
-                    c = mix(c, body, on);
-                }
+            let aside = if gap.is_some_and(|g| g.door) { 1.75 } else { 1.3 };
+            let free = gap.map_or(long * 0.5, |g| if g.a > long - g.b { g.a - aside } else { g.b + aside });
+            if (0.9..long - 0.9).contains(&free) && self.shutter.is_none() && (at.s - free).abs() < 2.2 {
+                let cooler = kind < 0.16;
+                let (wide, low, high, out) = if cooler { (0.42, 2.0, 2.58, 0.3) } else { (0.2, 2.2, 2.5, 0.03) };
+                let box_ = at.stands([free - wide, free + wide, low, high], out);
+                let fan = (box_.s - free + 0.1).hypot(box_.v - (low + high) / 2.0);
+                let front = if cooler { times([196.0, 194.0, 184.0], if fan < 0.23 { 0.45 + 0.2 * lines(fan, 0.05, 0.02, pv) } else { 1.0 }) } else { times([164.0, 160.0, 148.0], 1.0 - 0.55 * lines(box_.v, 0.06, 0.03, pv)) };
+                it.put(&box_, front, [178.0, 176.0, 166.0]);
             }
         }
-        // Splashes of earth and the green of what is always damp.
-        if storey == 0 && at.g < 1.5 {
-            let damp = cloud(at.s / 3.3, at.up / 1.9 + 0.4, ps.max(pv) / 1.9);
-            let foot = (1.0 - at.g / (0.35 + 1.1 * damp)).clamp(0.0, 1.0);
-            c = mix(c, mix(DIRT, [88.0, 92.0, 62.0], rise(0.5, 0.7, damp)), foot * 0.75 * dirty);
-            sky *= 1.0 - 0.3 * (1.0 - at.g / 0.3).clamp(0.0, 1.0).powi(2);
-        }
-        (c, sky)
+        it
     }
 
-    /// The frame about a door or a window with its sill, the shutters or the open leaf beside it.
-    #[allow(clippy::too_many_arguments)]
-    fn around_a_gap(&self, mut c: C, side: usize, storey: usize, long: f32, at: &Spot, g: Gap, sky: &mut f32) -> C {
+    /// The frame about a door or a window with its sill, the shutters or the open leaves beside it. All of them stand out of the wall.
+    fn around_a_gap(&self, it: &mut Drawn, side: usize, storey: usize, long: f32, at: &Spot, g: Gap) {
         let (ps, pv) = (at.ps, at.pv);
         let broad = 0.11;
-        if at.s < g.a - 1.4 || at.s > g.b + 1.4 || at.v > g.high + 0.3 {
-            return c;
+        if at.s < g.a - 1.8 || at.s > g.b + 1.8 || at.v > g.high + 0.5 {
+            return;
         }
-        // Dark below and beside it, as it stands out a little.
-        let rim = band(at.s, g.a - broad - 0.03, g.b + broad + 0.05, ps) * band(at.v, g.low - 0.17, g.high + broad + 0.02, pv);
-        *sky *= 1.0 - 0.3 * rim;
-        let c0 = c;
-        let frame = band(at.s, g.a - broad, g.b + broad, ps) * band(at.v, if g.door { -1.0 } else { g.low }, g.high + broad, pv);
         let old = cloud(at.s / 0.8, at.up / 1.9, ps.max(pv) / 0.8);
-        let edge = band(at.s, g.a - 0.03, g.b + 0.03, ps) * band(at.v, -1.0, g.high + 0.03, pv);
-        c = mix(c, times(self.trim, (0.8 + 0.36 * old) * (1.0 - 0.22 * edge)), frame);
-        if !g.door {
-            let sill = band(at.s, g.a - broad - 0.07, g.b + broad + 0.07, ps) * band(at.v, g.low - 0.1, g.low, pv);
-            c = mix(c, times(mix(self.trim, CONCRETE, 0.5), 1.14 - 0.3 * band(at.v, g.low - 0.1, g.low - 0.07, pv)), sill);
-        }
-        *sky = 1.0 - (1.0 - *sky) * (1.0 - frame);
+        // Dirt and little sky in the corner between the frame and the wall.
+        let rim = band(at.s, g.a - broad - 0.04, g.b + broad + 0.04, ps) * band(at.v, g.low - 0.15, g.high + broad + 0.04, pv);
+        it.sky *= 1.0 - 0.22 * rim;
         if let (Some(paint), false) = (self.shutter, g.door) {
-            for (a, b) in [(g.a - broad - 0.86, g.a - broad - 0.02), (g.b + broad + 0.02, g.b + broad + 0.86)] {
+            for (a, b) in [(g.a - broad - 0.88, g.a - broad - 0.04), (g.b + broad + 0.04, g.b + broad + 0.88)] {
                 if a > 0.15 && b < long - 0.15 {
-                    let on = band(at.s, a, b, ps) * band(at.v, g.low - 0.02, g.high + 0.02, pv);
-                    let shade = band(at.s, a, b + 0.05, ps) * band(at.v, g.low - 0.08, g.high, pv);
-                    c = times(c, 1.0 - 0.35 * shade * (1.0 - on));
-                    if on > 0.0 {
-                        let inner = band(at.s, a + 0.08, b - 0.08, ps) * band(at.v, g.low + 0.08, g.high - 0.08, pv) * (1.0 - band(at.v, 1.56, 1.64, pv));
-                        let slats = 1.0 - inner * (0.12 + 0.42 * lines(at.v, 0.07, 0.03, pv));
-                        c = mix(c, times(mix(paint, [150.0, 138.0, 120.0], rise(0.62, 0.8, old)), slats * (0.85 + 0.3 * old)), on);
+                    let leaf = at.stands([a, b, g.low - 0.02, g.high + 0.02], 0.05);
+                    if leaf.front + leaf.side + leaf.shade > 0.0 {
+                        let inner = band(leaf.s, a + 0.08, b - 0.08, ps) * band(leaf.v, g.low + 0.08, g.high - 0.08, pv) * (1.0 - band(leaf.v, 1.56, 1.64, pv));
+                        let slats = 1.0 - inner * (0.1 + 0.4 * lines(leaf.v, 0.07, 0.03, pv));
+                        let paint = times(mix(paint, [160.0, 148.0, 130.0], 0.4 * rise(0.6, 0.85, old)), 0.9 + 0.2 * old);
+                        it.put(&leaf, times(paint, slats), paint);
                     }
                 }
             }
         }
         if g.door && storey == 0 && dice01(self.seed, side as i32, 3) < 0.8 {
-            // The leaf stands open, flat on the wall, on the side with more room.
-            let (a, b) = if g.a > long - g.b { (g.a - broad - 1.12, g.a - broad - 0.02) } else { (g.b + broad + 0.02, g.b + broad + 1.12) };
-            if a > 0.1 && b < long - 0.1 {
-                let on = band(at.s, a, b, ps) * band(at.v, 0.03, 2.16, pv);
-                c = times(c, 1.0 - 0.42 * band(at.s, a, b + 0.07, ps) * band(at.v, -0.05, 2.12, pv) * (1.0 - on));
-                if on > 0.0 {
-                    c = mix(c, self.leaf(at.s - a, at.v, b - a, ps, pv, old), on);
+            // Two leaves shut a door as wide as this. They stand open, flat on the wall, wherever there is room for one.
+            for (a, b, left) in [(g.a - broad - 1.12, g.a - broad - 0.02, true), (g.b + broad + 0.02, g.b + broad + 1.12, false)] {
+                if a > 0.1 && b < long - 0.1 {
+                    let leaf = at.stands([a, b, 0.03, 2.16], 0.06);
+                    if leaf.front + leaf.side + leaf.shade > 0.0 {
+                        // Its hinges are beside the door, whichever side that is.
+                        let s = if left { b - leaf.s } else { leaf.s - a };
+                        it.put(&leaf, self.leaf(s, leaf.v, b - a, ps, pv, old), times(self.door, 0.95));
+                    }
                 }
             }
         }
-        // What was no part of all this keeps its own colour.
-        if frame == 0.0 && rim == 0.0 && c == c0 { c0 } else { c }
+        let low = if g.door { -1.0 } else { g.low };
+        let mut frame = at.stands([g.a - broad, g.b + broad, low, g.high + broad], 0.045);
+        // Through the hole in the middle of it one sees its inner sides.
+        let hole = band(frame.s, g.a, g.b, ps) * band(frame.v, low, g.high, pv) * frame.front;
+        if hole > frame.side {
+            frame.side = hole;
+            frame.face = if at.s >= g.b { LEFT } else if at.s <= g.a { RIGHT } else if at.v >= g.high { DOWN } else { UP };
+        }
+        frame.front -= hole;
+        let paint = times(self.trim, 0.86 + 0.28 * old);
+        let edge = band(frame.s, g.a - 0.03, g.b + 0.03, ps) * band(frame.v, -1.0, g.high + 0.03, pv);
+        it.put(&frame, times(paint, 1.0 - 0.15 * edge), times(paint, 0.96));
+        if !g.door {
+            let sill = at.stands([g.a - broad - 0.07, g.b + broad + 0.07, g.low - 0.1, g.low], 0.1);
+            let stone = times(mix(self.trim, CONCRETE, 0.5), 1.05);
+            it.put(&sill, stone, stone);
+        }
     }
 
     fn leaf(&self, s: f32, v: f32, wide: f32, ps: f32, pv: f32, old: f32) -> C {
@@ -677,7 +858,7 @@ impl Design {
     /// The inner side of a wall.
     fn inside(&self, side: usize, storey: usize, long: f32, at: &Spot) -> (C, f32) {
         let (ps, pv, p) = (at.ps, at.pv, at.ps.max(at.pv));
-        let far = (at.s + side as f32 * 13.7 + 5.0, at.up);
+        let far = (at.s + side as f32 * 13.7 + 5.0 + self.shift[1], at.up + storey as f32 * 7.7 + self.shift[0]);
         let (broad, fine) = (cloud(far.0 / 5.0, far.1 / 5.0, p / 5.0), cloud(far.0 / 1.1, far.1 / 1.1, p / 1.1));
         let paint = self.rooms[storey];
         let mut c = match self.made {
@@ -689,10 +870,10 @@ impl Design {
                     Some(low) => mix(paint, low, band(at.v, -2.0, 1.2, pv)),
                     None => paint,
                 };
-                let c = times(c, (0.91 + 0.18 * broad) * (0.96 + 0.08 * fine));
+                let c = times(c, (0.94 + 0.12 * broad) * (0.97 + 0.06 * fine));
                 // Damp corners and plaster that has come off.
-                let off = cloud(far.0 / 3.7 + 0.2, far.1 / 3.7, p / 3.7) + 0.12 * (at.v / HIGH - 0.6).max(0.0);
-                let from = 1.04 - 0.24 * self.worn;
+                let off = two(far.0, far.1, p, 3.7, 9.1) + 0.12 * (at.v / HIGH - 0.6).max(0.0);
+                let from = 1.04 - 0.19 * self.worn;
                 let hole = rise(from, from + 0.03 + p * 0.3, off);
                 mix(times(c, 1.0 - 0.07 * rise(from - 0.12, from, off)), times([164.0, 154.0, 138.0], 0.8 + 0.4 * fine), hole)
             }
@@ -706,9 +887,10 @@ impl Design {
                 c = mix(c, times(self.trim, 0.9), band(at.v, 1.2, 1.24, pv));
             }
             // A skirting board, a light switch, the paler place where a picture hung, a cable to the lamp.
-            let foot = band(at.v, -1.0, 0.13, pv);
-            c = mix(c, times(self.trim, 0.82), foot);
-            c = times(c, 1.0 - 0.3 * band(at.v, 0.12, 0.14, pv));
+            // The board goes with what one stands on: the floor of the ground storey lies on the land.
+            let foot = band(at.g, -1.0, 0.13, pv);
+            c = mix(c, times(self.trim, 0.9), foot);
+            c = times(c, 1.0 - 0.3 * band(at.g, 0.12, 0.14, pv));
             let hung = 1.2 + dice01(self.seed, side as i32, 60 + storey as i32) * (long - 2.4);
             let free = self.gaps[storey][side].is_none_or(|g| hung < g.a - 0.8 || hung > g.b + 0.8);
             if free && at.v > 1.2 && (at.s - hung).abs() < 0.7 {
@@ -736,7 +918,7 @@ impl Design {
             }
         }
         let corner = |d: f32, wide: f32| (1.0 - d / wide).clamp(0.0, 1.0).powi(2);
-        sky *= (1.0 - 0.3 * corner(at.s.min(long - at.s), 0.9)) * (1.0 - 0.28 * corner(HIGH - at.v, 0.8)) * (1.0 - 0.26 * corner(at.v.max(0.0), 0.6));
+        sky *= (1.0 - 0.3 * corner(at.s.min(long - at.s), 0.9)) * (1.0 - 0.28 * corner(HIGH - at.v, 0.8)) * (1.0 - 0.26 * corner(at.g.max(0.0), 0.6));
         (c, sky)
     }
 
@@ -787,14 +969,14 @@ impl Design {
             let shade = lines(b - 0.16, 1.15, 0.12, pb);
             return times(mix(times(c, 0.86), times([112.0, 84.0, 58.0], 0.85 + 0.3 * fine), beam), 1.0 - 0.25 * shade);
         }
-        let damp = rise(0.7, 0.85, cloud(x / 4.1 + 0.7, z / 4.1, p / 4.1) + 0.05 * self.worn);
+        let damp = rise(0.74, 0.88, two(x + self.shift[0], z + self.shift[1], p, 4.1, 9.7) + 0.08 * self.worn);
         mix(times(self.ceiling, 0.92 + 0.16 * fine), [150.0, 132.0, 100.0], damp * 0.5)
     }
 
     /// A slope of the roof: `u` along the eaves, `w` down from the ridge.
     fn covered(&self, u: f32, w: f32, pu: f32, pw: f32, to_eaves: f32) -> C {
         let p = pu.max(pw);
-        let broad = cloud(u / 6.7, w / 6.7, p / 6.7);
+        let broad = two(u + self.shift[1], w + self.shift[0], p, 6.7, 15.1);
         let c = match self.cover {
             Cover::Tiles => {
                 let row = floor(w / 0.34);
@@ -803,7 +985,7 @@ impl Design {
                 let round = ((u / 0.23 + 0.5 * (row & 1) as f32) * std::f32::consts::TAU).cos() * seen(0.23, pu);
                 let step = lines(w, 0.34, 0.05, pw);
                 let c = times(self.roof, (0.74 + 0.52 * tone) * (1.0 - 0.17 * round) * (1.0 - 0.45 * step));
-                let moss = rise(0.72 - 0.2 * self.rust, 0.95 - 0.2 * self.rust, cloud(u / 3.1, w / 3.1, p / 3.1) + 0.12 * step);
+                let moss = rise(0.72 - 0.2 * self.rust, 0.95 - 0.2 * self.rust, two(u + self.shift[0], w + self.shift[1], p, 3.1, 8.3) + 0.12 * step);
                 mix(c, [92.0, 96.0, 66.0], moss * 0.7)
             }
             Cover::Sheets => sheets(self.seed ^ 3, self.roof, u, w, pu, pw, self.rust),
@@ -821,11 +1003,29 @@ impl Design {
     }
 }
 
-/// A rock as a body with flat faces, rounded off: planes about a middle, in halves of its box.
+/// A rock as a body with flat faces, a little worn at the edges: planes about a middle, in halves of its box.
+#[derive(Debug)]
 struct Boulder {
     middle: [f32; 3],
     half: [f32; 3],
-    planes: [([f32; 3], f32); 15],
+    planes: [([f32; 3], f32); 22],
+    /// Planes it is cracked along, and dice for its paint.
+    cracks: [([f32; 3], f32); 3],
+    key: u64,
+}
+
+/// Where a look meets a rock: how far, which way the stone looks there, which of its faces it is, and how far off the next one begins, in halves
+/// of its box.
+struct Met {
+    t: f32,
+    n: [f32; 3],
+    face: usize,
+    edge: f32,
+}
+
+/// What is rough on a stone, about 0: the small half of a large cloud. A small cloud would come back every hand and look like dots.
+fn grain_of_stone(u: f32, v: f32, px: f32) -> f32 {
+    cloud(u / 1.9, v / 1.9, px / 1.9) - cloud(u / 1.9, v / 1.9, 0.08f32.max(px / 1.9))
 }
 
 /// How far a rock swells over the round of its box: 1 would be an egg, 1.7 the box itself.
@@ -843,19 +1043,38 @@ impl Boulder {
             [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [r, 0.0, r], [-r, 0.0, r], [r, 0.0, -r], [-r, 0.0, -r],
             [S, S, S], [-S, S, S], [S, S, -S], [-S, S, -S], [0.3, 0.9, 0.3], [-0.3, 0.9, -0.3],
         ];
+        let one = |n: [f32; 3]| { let long = n.iter().map(|v| v * v).sum::<f32>().sqrt(); n.map(|v| v / long) };
+        // One upper corner has broken off deep, and often a second: the peak is seldom in the middle.
+        let (first, second) = ((key >> 40) as usize % 4, (key >> 44) as usize % 6);
         let planes = std::array::from_fn(|i| {
+            if i >= ways.len() {
+                // Smaller pieces are off anywhere.
+                let round = die(std::f32::consts::PI);
+                let up = 0.35 + die(0.45);
+                return (one([round.sin(), up, round.cos()]), 1.2 + die(0.1));
+            }
             let mut n: [f32; 3] = ways[i];
-            n.iter_mut().for_each(|v| *v += die(0.2));
-            let long = n.iter().map(|v| v * v).sum::<f32>().sqrt();
+            n.iter_mut().for_each(|v| *v += die(0.22));
+            if i < 4 {
+                // Its sides rise inwards.
+                n[1] += 0.12 + die(0.12);
+            }
+            if i == 4 {
+                // The top leans to one side, so that the rock is highest there and low across from it.
+                let (round, steep) = (die(std::f32::consts::PI), 0.3 + die(0.14));
+                let n = one([round.sin() * steep, 1.0, round.cos() * steep]);
+                return (n, n[1] * (1.0 - 0.5 * steep));
+            }
             // The corners of the box lie farther out than its sides, and are cut off more.
-            let c = match i { 0..=4 => 0.97 + die(0.06), 5..=8 => 1.24 + die(0.07), 9..=12 => 1.3 + die(0.12), _ => 1.04 + die(0.08) };
-            (n.map(|v| v / long), c)
+            let c = match i { 0..=3 => 0.97 + die(0.05), 5..=8 => 1.2 + die(0.1), _ if i == 9 + first => 1.02 + die(0.08), _ if i == 9 + second => 1.12 + die(0.08), 9..=12 => 1.26 + die(0.12), _ => 0.98 + die(0.1) };
+            (one(n), c)
         });
-        Boulder { middle: [(b.lo[0] + b.hi[0]) / 2.0, b.y[1] - half_up, (b.lo[1] + b.hi[1]) / 2.0], half: [(b.hi[0] - b.lo[0]) / 2.0, half_up, (b.hi[1] - b.lo[1]) / 2.0], planes }
+        let cracks = std::array::from_fn(|_| (one([die(1.0), die(0.7), die(1.0)]), die(0.45)));
+        Boulder { middle: [(b.lo[0] + b.hi[0]) / 2.0, b.y[1] - half_up, (b.lo[1] + b.hi[1]) / 2.0], half: [(b.hi[0] - b.lo[0]) / 2.0, half_up, (b.hi[1] - b.lo[1]) / 2.0], planes, cracks, key }
     }
 
-    /// Where a look from `o` along `d` meets it, as long as `d` is, and which way its side looks there.
-    fn meets(&self, o: [f32; 3], d: [f32; 3]) -> Option<(f32, [f32; 3])> {
+    /// Where a look from `o` along `d` meets it, in lengths of `d`.
+    fn meets(&self, o: [f32; 3], d: [f32; 3]) -> Option<Met> {
         let (o, d): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| (o[k] - self.middle[k]) / self.half[k]), std::array::from_fn(|k| d[k] / self.half[k]));
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         // The round first: most looks that miss, miss this.
@@ -867,8 +1086,8 @@ impl Boulder {
         let root = under.sqrt();
         let (mut t, mut out) = ((-od - root) / dd, (-od + root) / dd);
         let at: [f32; 3] = std::array::from_fn(|k| o[k] + d[k] * t);
-        let (mut n, mut next, mut other) = (at.map(|v| v / SWELLS), f32::NEG_INFINITY, [0.0f32; 3]);
-        let mut side = |way: [f32; 3], c: f32| {
+        let (mut n, mut next, mut other, mut face) = (at.map(|v| v / SWELLS), f32::NEG_INFINITY, [0.0f32; 3], 99);
+        let mut side = |i: usize, way: [f32; 3], c: f32| {
             let (down, room) = (dot(way, d), c - dot(way, o));
             if down.abs() < 1e-9 {
                 return room >= 0.0;
@@ -878,7 +1097,7 @@ impl Boulder {
                 out = out.min(at);
             } else if at > t {
                 (next, other) = (t, n);
-                (t, n) = (at, way);
+                (t, n, face) = (at, way, i);
             } else if at > next {
                 (next, other) = (at, way);
             }
@@ -888,20 +1107,20 @@ impl Boulder {
         for k in 0..3 {
             let mut way = [0.0; 3];
             way[k] = 1.0;
-            if !side(way, 1.0) || k != 1 && !side(way.map(|v: f32| -v), 1.0) {
+            if !side(50 + k, way, 1.0) || k != 1 && !side(60 + k, way.map(|v: f32| -v), 1.0) {
                 return None;
             }
         }
-        if !self.planes.iter().all(|(way, c)| side(*way, *c)) || t >= out || t <= 0.0 {
+        if !self.planes.iter().enumerate().all(|(i, (way, c))| side(i, *way, *c)) || t >= out || t <= 0.0 {
             return None;
         }
         // Edges are worn round: near one the side looks half the way of the next.
-        let long = dd.sqrt();
-        let blend = 0.5 * (1.0 - (t - next) * long / 0.22).clamp(0.0, 1.0);
-        let round: [f32; 3] = std::array::from_fn(|k| (o[k] + d[k] * t) * 0.35);
+        let edge = (t - next) * dd.sqrt();
+        let blend = 0.5 * (1.0 - edge / 0.12).clamp(0.0, 1.0);
+        let round: [f32; 3] = std::array::from_fn(|k| (o[k] + d[k] * t) * 0.16);
         let n: [f32; 3] = std::array::from_fn(|k| (n[k] + (other[k] - n[k]) * blend + round[k]) / self.half[k]);
         let len = dot(n, n).sqrt().max(1e-6);
-        Some((t, n.map(|v| v / len)))
+        Some(Met { t, n: n.map(|v| v / len), face, edge })
     }
 }
 
@@ -910,6 +1129,8 @@ pub(super) struct Canvas<'c> {
     pub out: &'c mut [[u8; 3]; H],
     pub whose: &'c mut [u16; H],
     pub depth: &'c mut [f32; H],
+    /// How far the nearest wall is that will be drawn over a row: what lies behind it need not be painted first.
+    pub front: &'c [f32; H],
 }
 
 /// The haze at a distance as one factor and one addition: rows that are about as far share it.
@@ -942,23 +1163,39 @@ fn over(under: [u8; 3], c: C, part: f32) -> [u8; 3] {
     std::array::from_fn(|k| (f32::from(under[k]) * (1.0 - part) + c[k] * part).clamp(0.0, 255.0) as u8)
 }
 
-/// The light on a house or a rock outside: the sun and the sky, and what warm ground throws back from below. Without that a side in the
-/// shadow would be as dark and blue as at night, which no camera shows.
-fn outdoors(style: &Style, n: [f32; 3], sun: f32) -> C {
-    let (light, back) = (style.light(n, sun), 0.5 - 0.5 * n[1]);
-    let given = [0, 1, 2].map(|k| 0.8 * style.sunlight[k] * style.sun[1] + 0.25 * style.skylight[k]);
-    [0, 1, 2].map(|k| light[k] + back * given[k] * [0.94, 0.8, 0.6][k])
+/// The light on a house or a rock outside: the sun and the sky, and what warm ground and other walls throw back. Without that a side in the
+/// shadow would be as dark and blue as at night, which no camera shows: in the tropics a white wall in the shade is still half as light as in
+/// the sun.
+pub(super) fn outdoors(style: &Style, n: [f32; 3], sun: f32) -> C {
+    // What looks straight down sees ground that lies in its own shadow.
+    let (light, back) = (style.light(n, sun), 0.5 - 0.5 * n[1].max(0.0) - 0.12 * n[1].min(0.0));
+    let level = 1.0 - n[1].abs();
+    [0, 1, 2].map(|k| light[k] + back * (1.48 * style.sunlight[k] * style.sun[1] + 0.34 * style.skylight[k]) * [0.94, 0.84, 0.68][k] + 0.1 * level * style.skylight[k])
 }
 
-/// The light in a room: less of the sky, more thrown back from its walls, and the sun only where it comes in.
-fn in_a_room(style: &Style, n: [f32; 3], sun: f32) -> C {
+/// The light in a room: less of the sky, more thrown back from its walls, and the sun only where it comes in. `day`: [`Design::daylight`].
+fn in_a_room(style: &Style, n: [f32; 3], sun: f32, day: f32) -> C {
     let (sky, all) = (style.light(n, 0.0), style.light(n, 1.0));
     // One wall of a room is always nearer to its window than the next.
-    let turned = 1.0 + 0.08 * n[0] - 0.05 * n[2];
-    [0, 1, 2].map(|k| ([0.31, 0.28, 0.24][k] + 0.7 * sky[k]) * turned + (all[k] - sky[k]) * sun)
+    let turned = (1.0 + 0.08 * n[0] - 0.05 * n[2]) * day;
+    [0, 1, 2].map(|k| ([0.6, 0.565, 0.51][k] + 0.66 * sky[k]) * turned + (all[k] - sky[k]) * sun)
 }
 
 impl View<'_> {
+    /// The nearest wall on every row of a line of sight, for [`Canvas::front`]. In a village three or four stand behind each other.
+    pub(super) fn nearest_walls(&self, hits: &[(f32, f32, u32)], line: Line) -> [f32; H] {
+        let mut front = [f32::INFINITY; H];
+        if self.style.is_none() {
+            return front;
+        }
+        for &(near, _, i) in hits {
+            let Some(b) = self.game.blocks.get(i as usize).filter(|b| b.solid == Solid::Wall) else { continue };
+            let row = |h: f32| self.horizon - self.focal * (h - self.eye[1]) / (near * line.square);
+            front[super::view::rows(row(b.y[1]), row(b.y[0]))].iter_mut().for_each(|f| *f = f.min(near));
+        }
+        front
+    }
+
     fn sun_on(&self, style: &Style, home: Option<&Design>, inside: bool, p: [f32; 3], n: [f32; 3]) -> f32 {
         if n[0] * style.sun[0] + n[1] * style.sun[1] + n[2] * style.sun[2] <= 0.0 || inside && !home.is_some_and(|h| h.let_in(p, style.sun)) {
             return 0.0;
@@ -968,7 +1205,7 @@ impl View<'_> {
 
     /// The floor of a house over the earth, on those of the rows from `from` to `to` that lie in it. Every row looks at a place of its own, not
     /// all at that of the step, so that the edge at a door is straight.
-    pub(super) fn floor_on_earth(&self, out: &mut [[u8; 3]; H], line: Line, bed: f32, far: f32, rows: std::ops::Range<usize>, curtain: f32) {
+    pub(super) fn floor_on_earth(&self, out: &mut [[u8; 3]; H], line: Line, bed: f32, far: f32, rows: std::ops::Range<usize>, front: &[f32; H], curtain: f32) {
         let (Some(style), Some(homes)) = (&self.style, &self.game.homes) else { return };
         let place = |at: f32| [self.eye[0] + line.dx * at, bed, self.eye[2] + line.dz * at];
         // The step before this one may still have been inside.
@@ -979,6 +1216,9 @@ impl View<'_> {
         let mut air = Air::new();
         for y in rows {
             let at = (self.focal * up / ((y as f32 + 0.5 - self.horizon).max(0.5) * line.square)).clamp(near, far * 1.01 + 0.02);
+            if front[y] < at - 0.01 {
+                continue;
+            }
             let p = place(at);
             // A sill of stone lies in the door, as deep as the wall.
             let deep = (p[0] - home.lo[0]).min(home.hi[0] - p[0]).min(p[2] - home.lo[1]).min(home.hi[1] - p[2]);
@@ -986,7 +1226,7 @@ impl View<'_> {
                 out[y] = point(air.through(self, self.on_the_floor(style, home, 0, p, at, up, line), at, curtain));
             } else if deep > -HALF_WALL {
                 let n = [0.0, 1.0, 0.0];
-                let light = in_a_room(style, n, 0.4 * self.sun_on(style, None, false, p, n));
+                let light = in_a_room(style, n, 0.4 * self.sun_on(style, None, false, p, n), 1.2);
                 out[y] = point(air.through(self, [0, 1, 2].map(|k| CONCRETE[k] * light[k] * 0.86), at, curtain));
             }
         }
@@ -1007,7 +1247,7 @@ impl View<'_> {
         let wall = x.min(z).min(home.hi[0] - p[0]).min(home.hi[1] - p[2]) - HALF_WALL;
         let sky = 1.0 - 0.34 * (1.0 - wall / 0.7).clamp(0.0, 1.0).powi(2);
         let n = [0.0, 1.0, 0.0];
-        let light = in_a_room(style, n, self.sun_on(style, Some(home), true, p, n));
+        let light = in_a_room(style, n, self.sun_on(style, Some(home), true, p, n), home.daylight(storey, p, n));
         [0, 1, 2].map(|k| c[k] * light[k] * sky)
     }
 
@@ -1031,7 +1271,7 @@ impl View<'_> {
         let mut air = Air::new();
         for y in super::view::rows(row(far).min(row(near)), row(far).max(row(near))) {
             let at = (self.focal * (ey - high) / ((y as f32 + 0.5 - self.horizon) * line.square)).clamp(near, far);
-            if to.depth[y] < at {
+            if to.depth[y] < at || to.front[y] < at {
                 continue;
             }
             let p = [self.eye[0] + line.dx * at, high, self.eye[2] + line.dz * at];
@@ -1041,7 +1281,7 @@ impl View<'_> {
                     let step = b.y[1] - b.y[0] > 0.3;
                     if step {
                         let c = times(mix([150.0, 120.0, 86.0], CONCRETE, (h.seed >> 5 & 1) as f32), 0.8 + 0.4 * cloud(p[0] / 1.1, p[2] / 1.1, px.max(pz)));
-                        let light = in_a_room(style, n, self.sun_on(style, home, true, p, n));
+                        let light = in_a_room(style, n, self.sun_on(style, home, true, p, n), h.daylight(0, p, n));
                         [0, 1, 2].map(|k| c[k] * light[k] * 0.92)
                     } else {
                         self.on_the_floor(style, h, 1, p, at, ey - high, line)
@@ -1051,7 +1291,7 @@ impl View<'_> {
                     let (x, z) = (p[0] - h.lo[0], p[2] - h.lo[1]);
                     let wall = x.min(z).min(h.hi[0] - p[0]).min(h.hi[1] - p[2]);
                     let c = h.overhead(x, z, px, pz, wall < 0.0);
-                    let light = in_a_room(style, n, 0.0);
+                    let light = if wall < 0.0 { outdoors(style, n, 0.0) } else { in_a_room(style, n, 0.0, h.daylight(h.storey(high - 0.1), p, n)) };
                     // Light comes in from the windows: it is darkest in the corners.
                     let sky = if wall < 0.0 { 1.0 } else { 1.0 - 0.32 * (1.0 - (wall - HALF_WALL) / 0.9).clamp(0.0, 1.0).powi(2) };
                     [0, 1, 2].map(|k| c[k] * light[k] * sky)
@@ -1082,7 +1322,7 @@ impl View<'_> {
         let (Some(style), b) = (&self.style, &self.game.blocks[i as usize]) else { return };
         let home = self.game.homes.as_ref().and_then(|h| h.design(i));
         match b.solid {
-            Solid::Rock => return self.boulder(to, style, line, near, far, b, curtain),
+            Solid::Rock => return self.boulder(to, style, line, near, far, i, curtain),
             Solid::Roof => if let Some(h) = home.filter(|h| !h.planes.is_empty()) { self.pitched(to, style, line, near, far, h, curtain) },
             _ => {}
         }
@@ -1129,14 +1369,24 @@ impl View<'_> {
         let falls = n[0] * style.sun[0] + n[2] * style.sun[2];
         // How far down the eaves throw their shadow on this wall.
         let eaves = if falls > 0.0 { 0.2 * style.sun[1] / falls } else { 0.0 };
-        // The light of a whole side: only how much of the sun comes to it differs.
-        let (dark, full) = if outer { (outdoors(style, n, 0.0), outdoors(style, n, 1.0)) } else { (in_a_room(style, n, 0.0), in_a_room(style, n, 1.0)) };
+        // The light of a whole side: only how much of the sun comes to it differs. Then that of the sides of what stands out of it.
+        let mut lights = [if outer { (outdoors(style, n, 0.0), outdoors(style, n, 1.0)) } else { (in_a_room(style, n, 0.0, 1.0), in_a_room(style, n, 1.0, 1.0)) }; 5];
+        let deep = if outer && b.solid == Solid::Wall { 1.0 - rise(DEEP_M * 0.7, DEEP_M, near) } else { 0.0 };
+        if deep > 0.0 {
+            let along = if facing_x { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+            for (face, n) in [(LEFT, along.map(|v: f32| -v)), (RIGHT, along), (UP, [0.0, 1.0, 0.0]), (DOWN, [0.0, -1.0, 0.0])] {
+                lights[face] = (outdoors(style, n, 0.0), outdoors(style, n, 1.0));
+            }
+        }
+        let slides = if facing_x { line.dz } else { line.dx } / meets;
+        let sun_way = (falls > 0.02).then(|| [if facing_x { style.sun[2] } else { style.sun[0] } / falls, style.sun[1] / falls].map(|v| v.clamp(-6.0, 6.0)));
+        let mut day = 1.0;
         let (mut sun, mut asked) = (0.0, usize::MAX);
         let mut plain: Option<C> = None;
         // Slabs lie edge to edge: what is hidden by the next one's underside must not shine through the joint.
         let joint = if b.solid == Solid::Wall { 0.0 } else { 0.03 };
         for y in rows {
-            if to.depth[y] < near + joint {
+            if to.depth[y] < near + joint || to.front[y] < near {
                 continue;
             }
             let up = up_at(y);
@@ -1144,20 +1394,25 @@ impl View<'_> {
             if asked != y / SUN_ROWS {
                 asked = y / SUN_ROWS;
                 sun = self.sun_on(style, home, !outer, p, n);
+                if !outer {
+                    day = h.daylight(storey, p, n);
+                }
             }
-            let spot = Spot { s, up: up - h.floor, v: up - base, g: up - land, ps, pv };
+            let spot = Spot { s, up: up - h.floor, v: up - base, g: up - land, ps, pv, lean: [slides, (up - ey) / near / meets], sun: sun_way, deep };
+            let mut face = 0;
             let (c, sky, open) = match b.solid {
                 Solid::Wall if outer => {
-                    let (c, sky) = if near > PLAIN_M {
-                        (times(*plain.get_or_insert_with(|| h.bare(side, &spot)), 0.96), if h.eaves - up < 0.6 { 0.8 } else { 1.0 })
+                    let under = ((h.eaves - 0.25 - up - eaves) / 0.06).clamp(0.0, 1.0);
+                    if near > PLAIN_M {
+                        (times(*plain.get_or_insert_with(|| h.bare(side, &spot)), 0.96), if h.eaves - up < 0.6 { 0.85 } else { 1.0 }, sun * under)
                     } else {
-                        h.outside(side, storey, long, &spot, style.worn)
-                    };
-                    let under = (h.eaves - 0.25 - up - eaves) / 0.06;
-                    (c, sky, sun * under.clamp(0.0, 1.0))
+                        let it = h.outside(side, storey, long, &spot, style.worn);
+                        face = it.face;
+                        (it.c, it.sky, sun * under * it.open)
+                    }
                 }
                 Solid::Wall if inner => {
-                    let (c, sky) = h.inside(side, storey, long, &Spot { v: if storey == 0 { spot.v.min(spot.g) } else { spot.v }, ..spot });
+                    let (c, sky) = h.inside(side, storey, long, &Spot { g: if storey == 0 { spot.g } else { spot.v }, ..spot });
                     (c, sky, sun)
                 }
                 // The depth of a door or a window in its wall.
@@ -1167,7 +1422,20 @@ impl View<'_> {
                     let wood = h.seed >> 5 & 1 == 0;
                     let c = if wood { boards(h.seed ^ 13, [146.0, 114.0, 80.0], up, s, pv, ps, 0.3, false) } else { times(CONCRETE, 0.8 + 0.3 * cloud(s / 1.7, up / 1.7, pv)) };
                     // Every step has a lip with a shadow under it.
-                    (times(c, 1.0 + 0.16 * band(down, 0.0, 0.035, pv) - 0.35 * band(down, 0.035, 0.07, pv)), 0.92, sun)
+                    let c = times(c, 1.0 + 0.16 * band(down, 0.0, 0.035, pv) - 0.35 * band(down, 0.035, 0.07, pv));
+                    match h.stairs {
+                        // From the side: a slanting board that carries the steps, and what closes the room under them.
+                        Some((axis, begin, run, way)) if usize::from(!facing_x) != axis => {
+                            let line = (if axis == 0 { hx } else { hz } - begin) * way / run * STOREY;
+                            let v = up - h.floor;
+                            let below = if wood { boards(h.seed ^ 21, times(h.trim, 0.9), s, up, ps, pv, 0.16, false) } else { times(h.rooms[0], 0.92 + 0.12 * cloud(s / 2.7, up / 2.7, pv)) };
+                            let below = times(mix(below, times(h.trim, 0.85), band(v, -2.0, 0.13, pv)), 1.0 - 0.3 * (1.0 - (line - 0.3 - v) / 0.35).clamp(0.0, 1.0));
+                            let carries = times(if wood { h.trim } else { CONCRETE }, 0.95 + 0.15 * cloud(s / 1.9, up / 1.9, pv));
+                            let c = mix(c, below, band(v, -2.0, line - 0.28, pv));
+                            (mix(c, carries, band(v, line - 0.28, line + 0.02, pv)), 0.95, sun)
+                        }
+                        _ => (c, 0.95, sun),
+                    }
                 }
                 Solid::Floor => (times(if h.made == Made::Blocks || h.made == Made::Plaster { CONCRETE } else { [120.0, 94.0, 68.0] }, 0.85 + 0.3 * cloud(s / 2.0, up, ps.max(pv))), 0.72, if outer { sun } else { 0.0 }),
                 _ => {
@@ -1177,15 +1445,16 @@ impl View<'_> {
                         Cover::Slab => { let wet = cloud(s / 1.3, up / 7.0, (ps / 1.3).max(pv / 7.0)); mix(times(CONCRETE, 1.02), [84.0, 80.0, 70.0], rise(0.4, 0.8, wet) * 0.6 * band(down, 0.05, 1.0, pv)) }
                         Cover::Straw => times(h.roof, (0.5 + 0.6 * cloud(s / 0.4, up / 1.5, ps / 0.4)) * (1.0 - 0.5 * down)),
                         cover => {
-                            let lip = if cover == Cover::Tiles { 0.09 } else { 0.05 } * (1.0 + 0.4 * (s / 0.23 * std::f32::consts::TAU).cos() * seen(0.23, ps));
+                            let lip = if cover == Cover::Tiles { 0.09 } else { 0.05 } * (1.0 + (0.15 * (s / 0.23 * std::f32::consts::TAU).cos() + 0.2 * (dice01(h.seed, floor(s / 0.23 + 0.5), 77) - 0.5)) * seen(0.23, ps));
                             let board = times(mix(h.trim, [118.0, 94.0, 70.0], 0.35), 0.8 + 0.4 * cloud(s / 2.2, up / 0.9, ps / 2.2));
-                            mix(times(board, 1.0 - 0.45 * band(down, lip, lip + 0.05, pv)), times(h.roof, 0.86), band(down, -1.0, lip, pv))
+                            mix(times(board, 1.0 - 0.28 * band(down, lip, lip + 0.05, pv)), times(h.roof, 0.86), band(down, -1.0, lip, pv))
                         }
                     };
                     (c, 0.95, sun)
                 }
             };
-            to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * (dark[k] + (full[k] - dark[k]) * open) * sky), near, curtain));
+            let (dark, full) = lights[face];
+            to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * (dark[k] * day + (full[k] - dark[k]) * open) * sky), near, curtain));
             to.whose[y] = 0;
         }
     }
@@ -1196,8 +1465,8 @@ impl View<'_> {
         let long = if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] };
         let trim = home.map_or(CONCRETE, |h| h.trim);
         let upright = band(s, -0.1, 0.05, ps).max(band(s, long - 0.05, long + 0.1, ps)).max(band(s, long / 2.0 - 0.03, long / 2.0 + 0.03, ps));
-        let light = in_a_room(style, [0.0, 0.0, 0.0], 0.0);
-        for y in rows.filter(|y| to.depth[*y] >= near) {
+        let light = in_a_room(style, [0.0, 0.0, 0.0], 0.0, 1.0);
+        for y in rows.filter(|y| to.depth[*y] >= near && to.front[*y] >= near) {
             let up = up_at(y);
             let v = up - b.y[0];
             let tall = b.y[1] - b.y[0];
@@ -1218,13 +1487,19 @@ impl View<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Goes down the rows a body may be on and asks for each what is there. The upper and lower edge are as soft as they cut through a point.
-    fn body(&self, to: &mut Canvas, line: Line, top: f32, bottom: f32, meets: &dyn Fn(f32) -> Option<f32>, colour: &mut dyn FnMut(f32, f32) -> C, curtain: f32) {
+    fn body(&self, to: &mut Canvas, line: Line, nearest: f32, top: f32, bottom: f32, meets: &dyn Fn(f32) -> Option<f32>, colour: &mut dyn FnMut(f32, f32) -> C, curtain: f32) {
         let rises = |y: f32| (self.horizon - y) * line.square / self.focal;
         let mut before = false;
         let mut air = Air::new();
         let rows = super::view::rows(top - 1.0, bottom + 1.0);
         for y in rows {
+            // No nearer than the box it stands in, which is all that is asked here.
+            if to.front[y] < nearest {
+                before = false;
+                continue;
+            }
             let middle = y as f32 + 0.5;
             let hit = meets(rises(middle));
             let there = hit.is_some();
@@ -1281,7 +1556,7 @@ impl View<'_> {
         };
         let (mut sun, mut asked) = (0.0, (usize::MAX, 0));
         let mut rows = 0usize;
-        self.body(to, line, top, bottom, &|r| enters(r).map(|v| v.0), &mut |at, rises| {
+        self.body(to, line, near, top, bottom, &|r| enters(r).map(|v| v.0), &mut |at, rises| {
             let k = enters(rises).map_or(0, |v| v.1);
             let plane = &h.planes[k];
             let p = [e[0] + line.dx * at, e[1] + rises * at, e[2] + line.dz * at];
@@ -1313,9 +1588,10 @@ impl View<'_> {
             } else {
                 // A gable: the wall goes on behind the boards that end the roof.
                 let to_slope = h.planes.iter().filter(|q| q.slope).map(|q| q.c - q.n[0] * p[0] - q.n[1] * p[1] - q.n[2] * p[2]).fold(f32::INFINITY, f32::min);
-                let side = axis * 2 + 1;
-                let spot = Spot { s: u, up: p[1] - h.floor, v: 1.5, g: 9.0, ps: pu, pv: wide };
-                let c = h.bare(side % 4, &spot);
+                // The numbers of the sides: 0 to z, 1 to x, 2 and 3 the other way.
+                let side = 1 - axis + if plane.n[axis * 2] > 0.0 { 0 } else { 2 };
+                let spot = Spot { s: u, up: p[1] - h.floor, v: 1.5, g: 9.0, ps: pu, pv: wide, lean: [0.0; 2], sun: None, deep: 0.0 };
+                let c = h.bare(side, &spot);
                 let rake = band(to_slope, -1.0, 0.17, wide);
                 let shade = 1.0 - 0.45 * (1.0 - (to_slope - 0.17).max(0.0) / 0.35).clamp(0.0, 1.0);
                 let middle = u - (if axis == 0 { h.hi[1] - h.lo[1] } else { h.hi[0] - h.lo[0] }) / 2.0;
@@ -1328,23 +1604,23 @@ impl View<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn boulder(&self, to: &mut Canvas, style: &Style, line: Line, near: f32, far: f32, b: &Block, curtain: f32) {
-        let e = self.eye;
+    fn boulder(&self, to: &mut Canvas, style: &Style, line: Line, near: f32, far: f32, i: u32, curtain: f32) {
+        let (e, b) = (self.eye, &self.game.blocks[i as usize]);
         let row = |up: f32, d: f32| self.horizon - self.focal * (up - e[1]) / (d * line.square);
         let (top, bottom) = (row(b.y[1], near).min(row(b.y[1], far)), row(b.y[0], near).max(row(b.y[0], far)));
         if super::view::rows(top, bottom).is_empty() {
             return;
         }
-        let rock = Boulder::of(b, style.seed);
-        let key = hash2(style.seed ^ 0x7374_6f6e, (b.lo[0] * 16.0) as i32, (b.lo[1] * 16.0) as i32);
-        let one = |k: i32| dice01(key, k, 9);
-        let base = times(mix(mix([160.0, 155.0, 146.0], [172.0, 154.0, 128.0], one(1)), [148.0, 147.0, 145.0], one(2) * 0.7), 0.9 + 0.25 * one(3));
-        let shift = one(4) * 7.0;
+        let Some(rock) = self.game.homes.as_ref().and_then(|h| h.rock(i)) else { return };
+        let one = |k: i32| dice01(rock.key, k, 9);
+        let base = times(mix(mix([176.0, 171.0, 161.0], [186.0, 168.0, 142.0], one(1)), [160.0, 160.0, 158.0], one(2) * 0.7), 0.96 + 0.18 * one(3));
+        let shift = one(4) * 47.0;
         let land = self.game.land.height(rock.middle[0], rock.middle[2]);
         let (mut sun, mut rows) = (0.0, 0usize);
-        self.body(to, line, top, bottom, &|r| rock.meets(e, [line.dx, r, line.dz]).map(|v| v.0), &mut |at, rises| {
+        self.body(to, line, near, top, bottom, &|r| rock.meets(e, [line.dx, r, line.dz]).map(|v| v.t), &mut |at, rises| {
             // On the rim the middle of the point may miss it: it looks towards the eye there.
-            let n = rock.meets(e, [line.dx, rises, line.dz]).map_or([-line.dx, 0.0, -line.dz], |v| v.1);
+            let met = rock.meets(e, [line.dx, rises, line.dz]).unwrap_or(Met { t: at, n: [-line.dx, 0.0, -line.dz], face: 99, edge: 1.0 });
+            let n = met.n;
             let p = [e[0] + line.dx * at, e[1] + rises * at, e[2] + line.dz * at];
             if rows % SUN_ROWS == 0 {
                 sun = self.sun_on(style, None, false, p, n);
@@ -1352,29 +1628,36 @@ impl View<'_> {
             rows += 1;
             let px = at / self.focal * 1.4;
             let (u, v) = if n[1] > 0.7 { (p[0] + shift, p[2]) } else if n[0].abs() > n[2].abs() { (p[2] + shift, p[1] + 0.3 * p[0]) } else { (p[0] + shift + 3.0, p[1] + 0.3 * p[2]) };
-            let (broad, fine) = (cloud(u / 3.9, v / 3.9, px / 3.9), cloud(u / 0.7, v / 0.7, px / 0.7));
-            // Where pieces have broken off the face is made of small flat ones, each leaning its own way.
-            let (a, b) = ((u + 0.45 * v) / 0.62 + 2.2 * broad, (v - 0.3 * u) / 0.42 + 1.6 * cloud(v / 2.9 + 0.5, u / 2.9, px / 2.9));
-            let (ia, ib) = (floor(a), floor(b));
-            let chips = seen(0.4, px);
-            let (fa, fb) = (a - ia as f32, b - ib as f32);
-            // Flat in the middle, and gone at the edge, where the next one begins.
-            let flat = (fa.min(1.0 - fa) * 7.0).min(1.0) * (fb.min(1.0 - fb) * 5.0).min(1.0) * chips;
-            let lean = (dice01(key, ia, ib) - 0.5) * 0.75 * flat + (cloud(u / 1.7, (v + 0.05) / 1.7, px / 1.7) - cloud(u / 1.7, (v - 0.05) / 1.7, px / 1.7)) * 2.5 * seen(0.12, px);
-            let aside = (dice01(key, ib, ia + 500) - 0.5) * 0.6 * flat;
-            let n = { let n = [n[0] + aside * n[2], n[1] - lean, n[2] - aside * n[0]]; let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(); n.map(|v| v / long) };
-            let mut c = times(base, (0.86 + 0.28 * broad) * (0.76 + 0.48 * fine));
-            // The joints between them are dark, but not everywhere.
-            let joint = lines(b + 0.02, 1.0, 0.05, px / 0.42).max(lines(a + 0.02, 1.0, 0.03, px / 0.62)) * chips * rise(0.45, 0.65, fine * 0.4 + 0.6 * cloud(u / 3.3 + 0.4, v / 3.3, px / 3.3));
-            c = times(c, 1.0 - 0.5 * joint);
+            let (broad, fine, grit) = (two(u, v, px, 2.9, 7.1), cloud(u / 0.83, v / 0.83, px / 0.83), 0.5 + 1.6 * grain_of_stone(u + 7.0, v, px));
+            // Small steps in the stone, and what is rough on it: the light falls on both.
+            let bed = (v + 0.25 * u + 0.5 * (broad - 0.5) + 0.2 * (fine - 0.5)) / 0.31;
+            let (layer, part) = (floor(bed), bed - floor(bed) as f32);
+            let steps = seen(0.31, px) * (1.0 - n[1].abs()).max(0.0) * rise(0.4, 0.6, broad);
+            let rough = |a: f32, b: f32| (grain_of_stone(u + a, v + b, px) - grain_of_stone(u, v, px)) * 4.2 * seen(0.1, px);
+            let (lean, aside) = ((dice01(rock.key, layer, floor(u / 0.9 + 0.7 * dice01(rock.key, layer, 3))) - 0.5) * 0.4 * steps + rough(0.0, 0.035), rough(0.035, 0.0));
+            let n = { let n = [n[0] - aside * n[2].abs(), n[1] - lean * (1.0 - n[1].abs()), n[2] - aside * n[0].abs() - lean * n[1].abs()]; let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(); n.map(|v| v / long) };
+            // Every face weathers in a tone of its own, and its edge is pale where it was knocked.
+            let tone = 0.9 + 0.2 * dice01(rock.key, met.face as i32, 21);
+            let half = rock.half[0];
+            let pale = (1.0 - met.edge * half / 0.05).clamp(0.0, 1.0) * seen(0.05, px) * rise(0.35, 0.65, fine);
+            let mut c = times(base, tone * (0.92 + 0.16 * broad) * (0.88 + 0.24 * fine) * (0.82 + 0.36 * grit) * (1.0 + 0.16 * pale) * (1.0 - 0.16 * band(part, 0.0, 0.1, px / 0.31) * steps));
+            // Cracks go straight through it, wide here and closed there: dark, with a light lip above.
+            for (k, (way, off)) in rock.cracks.iter().enumerate() {
+                let q: [f32; 3] = std::array::from_fn(|k| p[k] - rock.middle[k]);
+                let lies = way[0] * q[0] + way[1] * q[1] + way[2] * q[2] - off * half + 0.16 * (fine - 0.5) + 0.05 * (grit - 0.5);
+                let wide = 0.045 * rise(0.4, 0.62, cloud(u / 2.3 + 0.31 * k as f32, v / 2.3, px / 2.3));
+                if wide > 0.0 && lies.abs() < 0.12 + px {
+                    c = times(c, (1.0 - 0.62 * band(lies, -wide / 2.0, wide / 2.0, px)) * (1.0 + 0.14 * band(lies, wide / 2.0, wide / 2.0 + 0.03, px)));
+                }
+            }
             // Lichen in pale and in yellow specks, moss on what looks up.
-            let grows = cloud(u / 2.3 + 0.7, v / 2.3, px / 2.3) * 0.6 + 0.4 * cloud(u / 0.4 + 0.3, v / 0.4, px / 0.4);
-            c = mix(c, [188.0, 186.0, 172.0], rise(0.56, 0.72, grows) * 0.55);
-            c = mix(c, [166.0, 150.0, 104.0], rise(0.68, 0.78, cloud(u / 0.9 + 0.2, v / 0.9 + 0.5, px / 0.9)) * 0.4);
-            c = mix(c, [92.0, 100.0, 62.0], rise(0.55, 0.75, broad * 0.5 + fine * 0.5) * rise(0.45, 0.8, n[1]) * 0.6);
+            let grows = two(u + 5.0, v, px, 1.9, 4.3) * 0.7 + 0.3 * (0.5 + 1.8 * grain_of_stone(u, v + 5.0, px));
+            c = mix(c, [198.0, 197.0, 184.0], rise(0.62, 0.7, grows) * 0.5);
+            c = mix(c, [176.0, 158.0, 106.0], rise(0.68, 0.76, two(u, v + 9.0, px, 0.7, 2.9)) * 0.4);
+            c = mix(c, [104.0, 112.0, 70.0], rise(0.55, 0.75, broad * 0.5 + fine * 0.5) * rise(0.45, 0.8, n[1]) * 0.55);
             let g = p[1] - land;
-            c = mix(c, DIRT, 0.55 * (1.0 - g / 0.35).clamp(0.0, 1.0));
-            let sky = 1.0 - 0.4 * (1.0 - g / 0.5).clamp(0.0, 1.0).powi(2);
+            c = mix(c, DIRT, 0.5 * (1.0 - g / 0.35).clamp(0.0, 1.0));
+            let sky = 1.0 - 0.35 * (1.0 - g / 0.5).clamp(0.0, 1.0).powi(2);
             let light = outdoors(style, n, sun);
             [0, 1, 2].map(|k| c[k] * light[k] * sky)
         }, curtain);
@@ -1403,7 +1686,9 @@ mod tests {
         for (i, b) in close.blocks.iter().enumerate().skip(plain.blocks.len()) {
             assert_eq!(b.solid, if homes.is_slab(i as u32) { Solid::Slope } else { Solid::Wall });
             // Nothing of it stands in anybody's way, and no house grows on the map.
-            assert!(close.houses.iter().any(|h| b.y[0] >= h.floor + HIGH - 0.01 && (0..2).all(|k| b.lo[k] >= h.lo[k] - 0.31 && b.hi[k] <= h.hi[k] + 0.31)));
+            // But for the posts that fill the corners of the walls, a hand wide.
+            let post = b.hi[0] - b.lo[0] < 0.11 && b.hi[1] - b.lo[1] < 0.11;
+            assert!(close.houses.iter().any(|h| (post || b.y[0] >= h.floor + HIGH - 0.01) && (0..2).all(|k| b.lo[k] >= h.lo[k] - 0.31 && b.hi[k] <= h.hi[k] + 0.31)));
         }
     }
 
@@ -1471,7 +1756,7 @@ mod tests {
     fn a_far_wall_has_the_colour_of_a_near_one_and_does_not_sparkle() {
         let game = island(6, true);
         for d in game.homes.as_ref().unwrap().designs.iter().take(60) {
-            let look = |px: f32, k: usize| { let (s, up) = ((k % 60) as f32 * 0.117, 0.6 + (k / 60) as f32 * 0.041); d.bare(0, &Spot { s, up, v: up, g: 5.0, ps: px, pv: px }) };
+            let look = |px: f32, k: usize| { let (s, up) = ((k % 60) as f32 * 0.117, 0.6 + (k / 60) as f32 * 0.041); d.bare(0, &Spot { s, up, v: up, g: 5.0, ps: px, pv: px, lean: [0.0; 2], sun: None, deep: 0.0 }) };
             let mean = |px: f32| { let all: Vec<f32> = (0..3600).map(|k| look(px, k)).map(|c| (c[0] + c[1] + c[2]) / 3.0).collect(); let m = all.iter().sum::<f32>() / 3600.0; (m, (all.iter().map(|v| (v - m).powi(2)).sum::<f32>() / 3600.0).sqrt()) };
             let ((near, rough), (far, smooth)) = (mean(0.01), mean(1.0));
             assert!((near / far - 1.0).abs() < 0.12, "{:?}: {near} near, {far} far", d.made);
@@ -1496,7 +1781,7 @@ mod tests {
                     let o = [mid[0] - d[0] * 20.0 + d[2] * aside, up, mid[2] - d[2] * 20.0 - d[0] * aside];
                     let by_box = super::super::world::ray_box(o, d, b);
                     boxed += u32::from(by_box.is_some());
-                    if let Some((t, n)) = rock.meets(o, d) {
+                    if let Some(Met { t, n, .. }) = rock.meets(o, d) {
                         assert!(by_box.is_some_and(|near| t >= near - 1e-2), "out of its box");
                         assert!((n.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-3);
                         both += 1;
@@ -1508,7 +1793,98 @@ mod tests {
         }
         let (least, mean) = (parts.iter().copied().fold(1.0, f32::min), parts.iter().sum::<f32>() / parts.len() as f32);
         println!("rocks fill {mean:.3} of their boxes, the slimmest {least:.3}");
-        assert!(least > 0.68 && mean > 0.76, "{least} at least, {mean} in the middle");
+        // The rest of the box stops nobody's look any more: rays meet the stone itself.
+        assert!(least > 0.45 && mean > 0.65, "{least} at least, {mean} in the middle");
+    }
+
+    #[test]
+    fn a_look_past_a_rock_is_stopped_where_the_rock_is_drawn() {
+        let game = island(2, true);
+        let rocks: Vec<(u32, &Block)> = game.blocks.iter().enumerate().filter(|(_, b)| b.solid == Solid::Rock).map(|(i, b)| (i as u32, b)).collect();
+        let homes = game.homes.as_ref().unwrap();
+        let (mut met, mut past) = (0, 0);
+        for k in 0..1000i32 {
+            let (i, b) = rocks[k as usize * 7 % rocks.len()];
+            let round = dice01(5, k, 1) * 6.28;
+            let o = [(b.lo[0] + b.hi[0]) / 2.0 + round.sin() * 4.0, b.y[1] + 0.5 * dice01(5, k, 2), (b.lo[1] + b.hi[1]) / 2.0 + round.cos() * 4.0];
+            let to: [f32; 3] = [b.lo[0] + (b.hi[0] - b.lo[0]) * dice01(5, k, 3), b.y[1] - 0.8 * dice01(5, k, 4), b.lo[1] + (b.hi[1] - b.lo[1]) * dice01(5, k, 5)];
+            let d: [f32; 3] = std::array::from_fn(|a| to[a] - o[a]);
+            let long = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let d = d.map(|v| v / long);
+            let first = game.first_solid(o, d, 9.0);
+            match homes.meets_a_rock(i, o, d) {
+                // Something else may stand before it, but never the empty part of its box.
+                Some(t) => { met += 1; assert!(first <= t + 1e-3, "{first} for {t}"); }
+                None => {
+                    past += 1;
+                    let other = game.blocks.iter().enumerate().filter(|(j, q)| *j as u32 != i && q.solid != Solid::Glass && super::super::world::ray_box(o, d, q).is_some_and(|t| t < 9.0)).count();
+                    assert!(first >= 9.0 || other > 0, "stopped by the air beside a rock at {first}");
+                }
+            }
+        }
+        assert!(met > 400 && past > 60, "{met} met, {past} went past");
+    }
+
+    #[test]
+    fn no_wall_repeats_itself_and_no_two_houses_are_stained_alike() {
+        let game = island(6, true);
+        let plastered: Vec<&Design> = game.homes.as_ref().unwrap().designs.iter().filter(|d| d.made == Made::Plaster).collect();
+        let look = |d: &Design, s: f32, up: f32| { let c = d.bare(0, &Spot { s, up, v: up, g: 5.0, ps: 0.05, pv: 0.05, lean: [0.0; 2], sun: None, deep: 0.0 }); (c[0] + c[1] + c[2]) / (d.wall[0] + d.wall[1] + d.wall[2]) };
+        // How alike two walls are: 1 the same, 0 nothing to do with each other.
+        let alike = |a: &dyn Fn(f32, f32) -> f32, b: &dyn Fn(f32, f32) -> f32| {
+            let pairs: Vec<(f32, f32)> = (0..900).map(|k| ((k % 30) as f32 * 0.21, 0.3 + (k / 30) as f32 * 0.09)).map(|(s, up)| (a(s, up), b(s, up))).collect();
+            let n = pairs.len() as f32;
+            let (ma, mb) = (pairs.iter().map(|p| p.0).sum::<f32>() / n, pairs.iter().map(|p| p.1).sum::<f32>() / n);
+            let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+            for (p, q) in pairs { let (p, q) = (p - ma, q - mb); (ab, aa, bb) = (ab + p * q, aa + p * p, bb + q * q); }
+            ab / (aa * bb).sqrt()
+        };
+        for d in plastered.iter().take(20) {
+            for period in [1.3f32, 4.3, 6.1, 11.7, 13.7] {
+                let one = alike(&|s, up| look(d, s, up), &|s, up| look(d, s + period, up));
+                assert!(one < 0.93, "the wall comes back after {period} m: {one}");
+            }
+        }
+        let mean = plastered.windows(2).map(|w| alike(&|s, up| look(w[0], s, up), &|s, up| look(w[1], s, up)).abs()).sum::<f32>() / (plastered.len() - 1) as f32;
+        assert!(mean < 0.35, "two houses are {mean} alike");
+        let bare = plastered.iter().filter(|d| d.bricks).count();
+        assert!((plastered.len() / 4..plastered.len() * 3 / 4).contains(&bare));
+    }
+
+    #[test]
+    fn what_stands_out_of_a_wall_shows_its_side_and_throws_a_shadow() {
+        let spot = |s: f32, lean: f32, sun: Option<[f32; 2]>| Spot { s, up: 1.0, v: 1.0, g: 1.0, ps: 0.01, pv: 0.01, lean: [lean, 0.0], sun, deep: 1.0 };
+        let field = [1.0, 2.0, 0.5, 1.5];
+        // Straight on there is only its front.
+        let it = spot(1.5, 0.0, None).stands(field, 0.3);
+        assert!(it.front > 0.999 && it.side == 0.0 && (it.s - 1.5).abs() < 1e-6);
+        assert_eq!(spot(0.9, 0.0, None).stands(field, 0.3).front, 0.0);
+        // A look that goes along the wall slides over 0.3 m of it: it meets the front beside where the thing is fixed, and behind that its side.
+        let before = spot(2.2, 1.0, None).stands(field, 0.3);
+        assert!(before.front > 0.999 && (before.s - 1.9).abs() < 1e-5);
+        let side = spot(1.1, 1.0, None).stands(field, 0.3);
+        assert!(side.front == 0.0 && side.side > 0.999 && side.face == LEFT);
+        assert_eq!(spot(2.4, 1.0, None).stands(field, 0.3).side, 0.0);
+        // The sun from the right throws the shadow to the left.
+        let sun = Some([1.0, 0.2]);
+        assert!(spot(0.85, 0.0, sun).stands(field, 0.3).shade > 0.9 && spot(2.1, 0.0, sun).stands(field, 0.3).shade == 0.0 && spot(0.6, 0.0, sun).stands(field, 0.3).shade == 0.0);
+    }
+
+    #[test]
+    fn a_house_has_no_gap_at_its_corners_and_is_lighter_by_its_windows() {
+        let game = island(4, true);
+        for (d, h) in game.homes.as_ref().unwrap().designs.iter().zip(game.houses.iter()) {
+            for k in 0..4 {
+                let sign = [if k & 1 == 0 { -1.0f32 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }];
+                let at = [0, 1].map(|a| if sign[a] < 0.0 { d.lo[a] - 0.05 } else { d.hi[a] + 0.05 });
+                for up in (0..h.storeys).flat_map(|s| [0.5, 1.6, 2.9].map(|v| s as f32 * STOREY + v)) {
+                    assert!(game.blocks.iter().any(|b| b.solid == Solid::Wall && (0..2).all(|a| at[a] > b.lo[a] && at[a] < b.hi[a]) && b.y[0] < h.floor + up && b.y[1] > h.floor + up), "corner {k} at {up}");
+                }
+            }
+            let (at, _, out) = d.lights[0][0];
+            let step = |by: f32| [at[0] - out[0] * by, at[1], at[2] - out[2] * by];
+            assert!(d.daylight(0, step(0.8), out) > d.daylight(0, step(4.0), out));
+        }
     }
 
     #[test]
