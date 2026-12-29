@@ -19,6 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         game
     };
     let save = |name: &str, game: &Battle| -> std::io::Result<()> {
+        // The middle of five: one alone says more of what else runs on the computer.
+        let mut took: Vec<f32> = (0..5).map(|_| { let t = std::time::Instant::now(); let _ = game.clear_frame(); t.elapsed().as_secs_f32() * 1000.0 }).collect();
+        took.sort_by(f32::total_cmp);
+        println!("{name}: {:.1} ms", took[2]);
         let f = game.clear_frame();
         let mut out = std::fs::File::create(folder.join(format!("{name}.ppm")))?;
         write!(out, "P6\n{} {}\n255\n", f.width, f.height)?;
@@ -101,6 +105,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (cx, cz) = (car.x, car.z);
         game.set_down(cx - 5.0, cz - 6.0, 0.7);
         save("car_8m", &game)?;
+    }
+
+    // On bare ground, where nothing stands before their feet.
+    let mut game = new();
+    let size = game.config.size_m;
+    let (x, z) = (0..400_000u32)
+        .map(|i| (size * (0.1 + 0.8 * (f64::from(i) * 0.754_877_666).fract() as f32), size * (0.1 + 0.8 * (f64::from(i) * 0.569_840_29).fract() as f32)))
+        .find(|(x, z)| {
+            let around = || (-2..=2).flat_map(|a| (0..5).map(move |b| (x + 1.7 * a as f32, z + 2.4 * b as f32)));
+            let h = game.land.height(*x, *z);
+            h > 0.6 && around().all(|(a, b)| (game.land.height(a, b) - h).abs() < 0.35 && matches!(game.land.cover(a, b), Cover::Sand | Cover::Road)) && !game.blocks.iter().any(|b| b.lo[0] < x + 5.0 && b.hi[0] > x - 5.0 && b.lo[1] < z + 12.0 && b.hi[1] > z - 6.0)
+        })
+        .unwrap_or_else(|| place(&game, Cover::Sand, 12.0));
+    game.set_down(x, z, 0.0);
+    let clear = |game: &mut Battle| (1..12).for_each(|k| (game.fighters[k].x, game.fighters[k].z, game.fighters[k].fell) = (5.0, 5.0, None));
+    for (k, yaw) in [3.14f32, 3.14, 2.6, 1.57, -1.57, 0.4, 3.9, 0.0].into_iter().enumerate() {
+        stand(&mut game, 1 + k, x - 3.5 + k as f32, z + 3.8, yaw, 0);
+        game.fighters[1 + k].armed = k != 4;
+        game.fighters[1 + k].flash_left = u32::from(k == 2 || k == 3);
+        game.fighters[1 + k].gun = k as u8 % 4;
+    }
+    save("bare_standing_4m", &game)?;
+    clear(&mut game);
+    for (k, (yaw, stance)) in [(3.14f32, 1), (1.57, 1), (0.5, 1), (-1.57, 2), (3.14, 2), (0.3, 2)].into_iter().enumerate() {
+        stand(&mut game, 1 + k, x - 3.4 + 1.3 * k as f32, z + 3.8 + 0.3 * (k % 2) as f32, yaw, stance);
+        game.fighters[1 + k].flash_left = u32::from(k == 1);
+    }
+    game.fighters[0].pitch = -0.12;
+    save("bare_low_4m", &game)?;
+    clear(&mut game);
+    for k in 0..6 {
+        let far = 3.6 + 2.0 * (k / 3) as f32;
+        stand(&mut game, 1 + k, x - 2.6 + 2.4 * (k % 3) as f32, z + far, 0.9 * k as f32, 0);
+        game.fighters[1 + k].alive = false;
+        game.fighters[1 + k].fell = Some(game.step);
+    }
+    game.fighters[0].pitch = -0.25;
+    save("bare_fallen_4m", &game)?;
+    clear(&mut game);
+    for (k, kind) in LootKind::ALL.into_iter().chain([LootKind::Scope, LootKind::Rifle, LootKind::Rifle, LootKind::Rifle]).enumerate() {
+        let (lx, lz) = (x - 1.6 + 0.8 * (k % 5) as f32, z + 1.8 + 1.0 * (k / 5) as f32);
+        game.loot.push(Loot { kind, x: lx, y: game.land.height(lx, lz), z: lz, taken: false, gun: (k % 4) as u8 });
+    }
+    game.fighters[0].pitch = -0.6;
+    save("bare_things_2m", &game)?;
+    game.fighters[0].pitch = -0.1;
+    game.set_down(x, z - 5.0, 0.0);
+    save("bare_things_7m", &game)?;
+    game.loot.clear();
+    for (k, far) in [12.0f32, 18.0, 25.0, 35.0, 50.0, 50.0, 70.0, 100.0].into_iter().enumerate() {
+        stand(&mut game, 1 + k, x + (k as f32 - 3.5) * far * 0.12, z + far, 1.3 * k as f32, usize::from(k == 5));
+    }
+    game.set_down(x, z, 0.0);
+    save("bare_12_to_100m", &game)?;
+    clear(&mut game);
+    if game.cars.len() > 3 {
+        for (k, yaw) in [2.3f32, 0.8, 1.57, 3.0].into_iter().enumerate() {
+            (game.cars[k].x, game.cars[k].z, game.cars[k].yaw) = (x - 6.0 + 4.2 * k as f32, z + 8.0 + 1.5 * (k % 2) as f32, yaw);
+        }
+        save("bare_cars_8m", &game)?;
+        (0..4).for_each(|k| (game.cars[k].x, game.cars[k].z) = (5.0, 5.0));
+    }
+    // One double step in six pictures, seen from the side; the same from above; and in the water.
+    for k in 0..6 {
+        stand(&mut game, 1 + k, x - 4.0 + 1.6 * k as f32, z + 5.0, 1.57, 0);
+        (game.fighters[1 + k].moving, game.fighters[1 + k].armed, game.fighters[1 + k].gone) = (true, k % 3 != 2, 0.45 * k as f32);
+    }
+    save("bare_running_5m", &game)?;
+    (game.fighters[0].y, game.fighters[0].pitch) = (game.fighters[0].y + 5.0, -0.75);
+    save("bare_from_above", &game)?;
+    clear(&mut game);
+    if let Some((x, z)) = (0..200_000u32).map(|i| (size * (f64::from(i) * 0.754_877_666).fract() as f32, size * (f64::from(i) * 0.569_840_29).fract() as f32)).find(|(x, z)| (0..6).all(|k| game.land.swims(*x, z + 2.0 * k as f32))) {
+        game.set_down(x, z, 0.0);
+        game.fighters[0].y = -0.6;
+        for k in 0..4 {
+            stand(&mut game, 1 + k, x - 2.5 + 1.7 * k as f32, z + 4.0 + k as f32, 1.1 * k as f32, 0);
+            (game.fighters[1 + k].y, game.fighters[1 + k].swims, game.fighters[1 + k].gone) = (-1.35, true, k as f32 * 0.5);
+        }
+        save("bare_swimming", &game)?;
     }
     Ok(())
 }

@@ -1,0 +1,244 @@
+//! Cars, the box with what somebody had, and the things that lie about, each as large as it is.
+
+use sandbox_world::rng::{hash2, Rng};
+
+use super::super::world::LootKind;
+use super::solid::{add, frame, lerp, mul, paint, unit, Heap, Kind, Paint, V};
+use super::{people, Model};
+
+const UPRIGHT: [V; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn heap(point: f32) -> Heap {
+    Heap { all: Vec::with_capacity(40), least: point * 0.3 }
+}
+
+/// The crate that is left of somebody: boards with a lid, two ledges and metal at the corners.
+pub fn crate_of(at: V, yaw: f32, seed: u64, who: usize, point: f32) -> Model {
+    let odd = hash2(seed ^ 0x6372_6174, who as i32, 1);
+    let mut all = heap(point);
+    let boards = Paint { seed: odd as u32, ..paint(Kind::Wood, [[128.0, 104.0, 70.0], [96.0, 98.0, 66.0], [112.0, 92.0, 66.0]][(hash2(seed, 6, 6) % 3) as usize]) };
+    let (dark, iron) = (Paint { c: mul(boards.c, 0.78), ..boards }, paint(Kind::Metal, [70.0, 68.0, 64.0]));
+    all.cube([0.0, 0.17, 0.0], [0.34, 0.16, 0.2], UPRIGHT, boards);
+    all.cube([0.0, 0.375, 0.0], [0.36, 0.045, 0.22], UPRIGHT, dark);
+    for x in [-0.2, 0.2] {
+        all.cube([x, 0.18, 0.0], [0.035, 0.15, 0.216], UPRIGHT, dark);
+        all.cube([x, 0.33, 0.22], [0.02, 0.05, 0.012], UPRIGHT, iron);
+    }
+    for (x, z) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        all.cube([x * 0.335, 0.05, z * 0.195], [0.02, 0.05, 0.02], UPRIGHT, iron);
+    }
+    all.cube([0.0, 0.012, 0.0], [0.33, 0.012, 0.19], UPRIGHT, dark);
+    let mut m = Model::new(at, yaw + (odd % 100) as f32 * 0.012 - 0.6, all.all);
+    m.dark = vec![([-0.22, 0.0], [0.22, 0.0], 0.34, 0.5)];
+    m
+}
+
+/// A car: an off-road one with an upright cabin, or a small one with a hatch. Four metres long, and no higher than the flat picture of one was,
+/// so that nobody more is hidden behind it.
+pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2], point: f32) -> Model {
+    let mut dice = Rng::new(hash2(seed ^ 0x6361_7273, number as i32, 9));
+    let rough = dice.below(2) == 0;
+    let paints: [V; 9] = [[214.0, 214.0, 208.0], [104.0, 110.0, 78.0], [168.0, 148.0, 108.0], [140.0, 52.0, 42.0], [62.0, 92.0, 124.0], [136.0, 140.0, 144.0], [58.0, 74.0, 62.0], [196.0, 156.0, 62.0], [52.0, 54.0, 60.0]];
+    let c = mul(paints[dice.below(9) as usize], dice.range_f32(0.88, 1.08));
+    let lacquer = Paint { c, c2: [128.0, 108.0, 82.0], kind: Kind::Lacquer, seed: dice.next_u64() as u32 };
+    let dark = Paint { seed: 8, ..paint(Kind::Rubber, [40.0, 40.0, 42.0]) };
+    let hole = paint(Kind::Rubber, [20.0, 20.0, 21.0]);
+    let bright = paint(Kind::Metal, [150.0, 152.0, 154.0]);
+    let mut all = heap(point);
+    let slope = |x: f32, y: f32, z: f32, on: V| { let n = unit([x, y, z]); (n, n[0] * on[0] + n[1] * on[1] + n[2] * on[2]) };
+    // Half its width, how high the body lies and ends, where the axles are, how large the wheels.
+    let (w, low, belt, axle, wheel) = if rough { (0.82f32, 0.42f32, 1.0f32, 1.2f32, 0.37f32) } else { (0.8, 0.3, 0.88, 1.2, 0.3) };
+    let (tail, nose) = if rough { (-1.95f32, 1.92f32) } else { (-1.85, 1.95) };
+    // The body, drawn in a little above and below; the bonnet falls to the front.
+    let falls = if rough { 0.05 } else { 0.17 };
+    let mut body = vec![
+        ([0.0, -1.0, 0.0], -low),
+        slope(0.0, 0.0, -1.0, [0.0, 0.0, tail]),
+        slope(0.0, 0.12, 1.0, [0.0, 0.7, nose]),
+        slope(0.0, 1.0, falls, [0.0, belt, 0.75]),
+        ([0.0, 1.0, 0.0], belt),
+    ];
+    for s in [-1.0f32, 1.0] {
+        body.push(slope(s, 0.1, 0.0, [s * w, 0.75, 0.0]));
+        body.push(slope(s, -0.35, 0.0, [s * w, 0.55, 0.0]));
+        body.push(slope(s, 0.0, 0.28, [s * w, 0.0, nose - 0.3]));
+        body.push(slope(s, 0.0, -0.18, [s * w, 0.0, tail + 0.25]));
+    }
+    all.hull(body, [-w - 0.03, low, tail], [w + 0.03, belt, nose + 0.06], lacquer);
+    // The cabin: panes between pillars.
+    let (back, front, roof) = if rough { (-1.88f32, 0.52f32, 1.5f32) } else { (-1.72, 0.72, 1.4) };
+    let (rake, hatch) = if rough { (0.42, 0.06) } else { (0.95, 0.42) };
+    let mut cabin = vec![([0.0, -1.0, 0.0], -(belt - 0.04)), ([0.0, 1.0, 0.0], roof), slope(0.0, rake, 1.0, [0.0, belt, front]), slope(0.0, hatch, -1.0, [0.0, belt, back])];
+    let inward = if rough { 0.1 } else { 0.26 };
+    for s in [-1.0f32, 1.0] {
+        cabin.push(slope(s, inward, 0.0, [s * (w - 0.03), belt, 0.0]));
+        cabin.push(slope(s, 1.6, 0.0, [s * (w - 0.1), roof - 0.02, 0.0]));
+    }
+    all.hull(cabin, [-w, belt - 0.04, back], [w, roof, front], Paint { kind: Kind::Cabin, ..lacquer });
+    // The panes stand a hair out of it.
+    let glass = paint(Kind::Glass, [30.0, 38.0, 42.0]);
+    let up = roof - 0.09;
+    let (sill, high) = (belt + 0.035, up - belt - 0.035);
+    for s in [-1.0f32, 1.0] {
+        // In front of the middle pillar and behind it, cut along the slope of the windscreen and the hatch.
+        for (a, b, ra, rb) in if rough { [(-1.76f32, -0.78f32, 0.02f32, 0.0f32), (-0.68, 0.42, 0.0, rake)] } else { [(-1.45, -0.42, hatch, 0.0), (-0.33, 0.6, 0.0, rake)] } {
+            let out = slope(s, inward, 0.0, [s * (w - 0.026), belt, 0.0]);
+            let inner = ([-out.0[0], -out.0[1], 0.0], -(out.1 - 0.02));
+            all.hull(vec![out, inner, ([0.0, -1.0, 0.0], -sill), ([0.0, 1.0, 0.0], up), slope(0.0, ra, -1.0, [0.0, belt, a]), slope(0.0, rb, 1.0, [0.0, belt, b])], [s * w - 0.2, sill, a], [s * w + 0.2, up, b], glass);
+        }
+    }
+    for (z, lies, way) in [(front, rake, 1.0f32), (back, hatch, -1.0)] {
+        let n = unit([0.0, lies, way]);
+        let along = unit([0.0, way * -n[2] * -1.0, -n[1] * way]);
+        let (along, half) = (if along[1] < 0.0 { mul(along, -1.0) } else { along }, high / 2.0 / n[2].abs().max(0.2));
+        let foot = add([0.0, belt, z], mul(along, 0.045 + half));
+        all.cube(add(foot, mul(n, 0.0)), [w - 0.16 - if rough { 0.0 } else { 0.06 }, half, 0.006], frame(n, along), glass);
+    }
+    // Wheels in dark arches, tyres with a bright middle.
+    for (z, s) in [(axle, -1.0f32), (axle, 1.0), (-axle, -1.0), (-axle, 1.0)] {
+        let turn = if z > 0.0 { steer } else { 0.0 };
+        let (out, mid) = ([turn.cos() * s, 0.0, -turn.sin() * s], [s * (w - 0.1), wheel, z]);
+        all.drum([s * (w - 0.3), wheel + 0.03, z], [s * (w + 0.022), wheel + 0.03, z], wheel * 1.2, hole);
+        all.drum(add(mid, mul(out, -0.1)), add(mid, mul(out, 0.135)), wheel, dark);
+        all.drum(add(mid, mul(out, 0.0)), add(mid, mul(out, 0.142)), wheel * 0.6, if rough { Paint { c: mul(c, 0.7), ..bright } } else { bright });
+        all.drum(add(mid, mul(out, 0.0)), add(mid, mul(out, 0.152)), wheel * 0.2, hole);
+    }
+    // Bumpers, lights, a grille, plates, mirrors.
+    let lamp = paint(Kind::Lamp, [232.0, 230.0, 214.0]);
+    let red = paint(Kind::Lamp, [168.0, 28.0, 24.0]);
+    let face = nose + if rough { 0.0 } else { -0.01 };
+    let strip = if rough { dark } else { Paint { c: mul(c, 0.9), ..lacquer } };
+    all.cube([0.0, low + 0.09, nose + 0.0], [w - 0.12, 0.085, 0.07], UPRIGHT, strip);
+    all.cube([0.0, low + 0.09, tail - 0.02], [w - 0.06, 0.085, 0.06], UPRIGHT, strip);
+    let eyes = if rough { 0.78 } else { 0.62 };
+    all.cube([0.0, eyes, face], [0.36, if rough { 0.09 } else { 0.05 }, 0.022], UPRIGHT, hole);
+    all.cube([0.0, low + 0.1, nose + 0.07], [0.22, 0.05, 0.008], UPRIGHT, paint(Kind::Plain, [206.0, 206.0, 196.0]));
+    all.cube([0.0, low + 0.22, tail - 0.012], [0.22, 0.05, 0.008], UPRIGHT, paint(Kind::Plain, [206.0, 206.0, 196.0]));
+    for s in [-1.0f32, 1.0] {
+        if rough {
+            all.drum([s * 0.54, eyes, face - 0.05], [s * 0.54, eyes, face + 0.03], 0.095, lamp);
+        } else {
+            all.cube([s * 0.55, eyes + 0.02, face - 0.035], [0.14, 0.05, 0.05], frame([s * 0.4, 0.0, 1.0], [0.0, 1.0, 0.0]), lamp);
+        }
+        all.cube([s * (w - 0.1), belt - 0.18, tail + 0.005], [0.06, 0.1, 0.022], UPRIGHT, red);
+        all.cube([s * (w + 0.09), belt + 0.08, front - 0.08], [0.075, 0.055, 0.03], UPRIGHT, dark);
+    }
+    if rough {
+        // The spare wheel on its back and two rails on the roof.
+        all.drum([0.0, 0.86, tail - 0.18], [0.0, 0.86, tail - 0.0], 0.33, dark);
+        all.drum([0.0, 0.86, tail - 0.19], [0.0, 0.86, tail - 0.1], 0.18, Paint { c: mul(c, 0.7), ..bright });
+        for s in [-1.0f32, 1.0] {
+            all.limb([s * 0.6, roof + 0.02, -1.6], [s * 0.6, roof + 0.02, 0.1], 0.018, 0.018, dark);
+        }
+    }
+    let mut m = Model::new(at, yaw, all.all);
+    (m.stands, m.lean) = (false, lean);
+    m.ground = lean;
+    m.dark = vec![([-0.35, -1.45], [-0.35, 1.45], 0.72, 0.7), ([0.35, -1.45], [0.35, 1.45], 0.72, 0.7)];
+    m
+}
+
+/// Something that lies there to be picked up. A few are a little larger than they are in the hand, as such games draw them.
+pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
+    let odd = hash2(seed ^ 0x7468_696e, (at[0] * 50.0) as i32, (at[2] * 50.0) as i32);
+    let mut all = heap(point);
+    let part = |k: u32| (odd >> (k * 8) & 255) as f32 / 255.0;
+    let metal = |c: V| Paint { seed: 3, ..paint(Kind::Metal, c) };
+    let mut wide = 0.16;
+    match kind {
+        LootKind::Rifle => {
+            // On its side.
+            people::rifle(&mut all, [0.0, 0.032, -0.12], [0.0, 0.0, 1.0], [if odd & 1 == 0 { 1.0 } else { -1.0 }, 0.0, 0.0], gun, false, odd >> 8);
+            wide = 0.2;
+        }
+        LootKind::Ammo => {
+            // Two cartons, one open with rounds in it.
+            let carton = Paint { seed: 4, ..paint(Kind::Rubber, [[118.0, 116.0, 72.0], [150.0, 122.0, 78.0], [84.0, 98.0, 70.0]][(odd % 3) as usize]) };
+            let label = paint(Kind::Plain, [214.0, 184.0, 88.0]);
+            all.cube([-0.065, 0.06, 0.0], [0.06, 0.06, 0.09], UPRIGHT, carton);
+            all.cube([-0.065, 0.07, 0.0], [0.0615, 0.022, 0.0915], UPRIGHT, label);
+            let turned = frame([0.35, 0.0, 1.0], [0.0, 1.0, 0.0]);
+            all.cube([0.085, 0.045, 0.02], [0.06, 0.045, 0.085], turned, carton);
+            for k in 0..8 {
+                let p = add([0.085, 0.085, 0.02], add(mul(turned[0], (k % 2) as f32 * 0.05 - 0.025), mul(turned[2], (k / 2) as f32 * 0.038 - 0.057)));
+                all.drum(p, add(p, [0.0, 0.022, 0.0]), 0.013, metal([204.0, 158.0, 72.0]));
+            }
+        }
+        LootKind::Vest => {
+            let c = Paint { seed: odd as u32, ..paint(Kind::Canvas, lerp([72.0, 80.0, 62.0], [58.0, 66.0, 84.0], part(1))) };
+            let dark = Paint { c: mul(c.c, 0.74), ..c };
+            // On its back, the opening for the neck at one end.
+            all.flat_limb([0.0, 0.055, -0.06], [0.0, 0.055, 0.05], 0.18, 0.18, [1.0, 0.0, 0.0], 0.3, c);
+            all.cube([0.0, 0.085, -0.02], [0.145, 0.04, 0.17], UPRIGHT, c);
+            for x in [-0.09, 0.0, 0.09] {
+                all.cube([x, 0.138, -0.07], [0.037, 0.02, 0.065], UPRIGHT, dark);
+            }
+            for s in [-1.0f32, 1.0] {
+                all.flat_limb([s * 0.1, 0.1, 0.13], [s * 0.095, 0.05, 0.27], 0.036, 0.034, [1.0, 0.0, 0.0], 0.6, c);
+            }
+            all.ball([0.0, 0.05, 0.215], [0.062, 0.035, 0.06], UPRIGHT, paint(Kind::Rubber, [30.0, 30.0, 30.0]));
+            wide = 0.3;
+        }
+        LootKind::Helmet => {
+            let c = Paint { seed: odd as u32, ..paint(if odd & 2 == 0 { Kind::Cloth } else { Kind::Metal }, lerp([78.0, 92.0, 62.0], [92.0, 90.0, 80.0], part(1))) };
+            all.dome([0.0, 0.055, 0.0], [0.12, 0.118, 0.138], UPRIGHT, Some((unit([0.0, 1.0, -0.2]), -0.42)), c);
+            all.drum([0.0, 0.03, 0.0], [0.0, 0.034, 0.0], 0.118, paint(Kind::Rubber, [26.0, 26.0, 26.0]));
+            all.cube([0.0, 0.1, 0.13], [0.025, 0.028, 0.012], UPRIGHT, metal([46.0, 46.0, 46.0]));
+            for s in [-1.0f32, 1.0] {
+                all.cube([s * 0.122, 0.055, 0.0], [0.008, 0.014, 0.07], UPRIGHT, metal([48.0, 48.0, 46.0]));
+            }
+            wide = 0.2;
+        }
+        LootKind::Grenade => {
+            let c = Paint { seed: 2, ..paint(Kind::Rubber, [74.0, 86.0, 52.0]) };
+            all.ball([0.0, 0.055, 0.0], [0.046, 0.058, 0.046], UPRIGHT, c);
+            all.drum([0.0, 0.1, 0.0], [0.0, 0.132, 0.0], 0.018, metal([128.0, 126.0, 116.0]));
+            all.cube([0.03, 0.1, 0.0], [0.007, 0.042, 0.012], frame([0.0, 0.0, 1.0], [-0.35, 1.0, 0.0]), metal([150.0, 146.0, 128.0]));
+            all.limb([-0.022, 0.125, -0.016], [-0.022, 0.125, 0.016], 0.008, 0.008, metal([196.0, 188.0, 150.0]));
+            wide = 0.09;
+        }
+        LootKind::Smoke | LootKind::Stun => {
+            let smoke = kind == LootKind::Smoke;
+            let (c, band) = if smoke { ([112.0, 122.0, 112.0], [220.0, 220.0, 210.0]) } else { ([62.0, 66.0, 72.0], [84.0, 118.0, 176.0]) };
+            all.drum([0.0, 0.0, 0.0], [0.0, 0.135, 0.0], 0.034, metal(c));
+            all.drum([0.0, 0.082, 0.0], [0.0, 0.112, 0.0], 0.0355, paint(Kind::Plain, band));
+            if !smoke {
+                all.drum([0.0, 0.0, 0.0], [0.0, 0.016, 0.0], 0.04, metal(c));
+                all.drum([0.0, 0.126, 0.0], [0.0, 0.142, 0.0], 0.04, metal(c));
+            }
+            all.drum([0.0, 0.135, 0.0], [0.0, 0.165, 0.0], 0.014, metal([150.0, 146.0, 132.0]));
+            all.cube([0.026, 0.12, 0.0], [0.006, 0.05, 0.011], frame([0.0, 0.0, 1.0], [-0.12, 1.0, 0.0]), metal([164.0, 160.0, 142.0]));
+            wide = 0.09;
+        }
+        LootKind::Medkit => {
+            let shell = Paint { seed: 6, ..paint(Kind::Plain, [226.0, 224.0, 216.0]) };
+            let red = paint(Kind::Plain, [196.0, 40.0, 38.0]);
+            all.cube([0.0, 0.08, 0.0], [0.16, 0.078, 0.11], UPRIGHT, shell);
+            all.cube([0.0, 0.098, 0.0], [0.162, 0.005, 0.112], UPRIGHT, paint(Kind::Rubber, [126.0, 124.0, 118.0]));
+            // The cross on its lid and on both long sides.
+            all.cube([0.0, 0.1585, 0.0], [0.055, 0.0015, 0.017], UPRIGHT, red);
+            all.cube([0.0, 0.1585, 0.0], [0.017, 0.0015, 0.055], UPRIGHT, red);
+            all.cube([0.0, 0.055, 0.0], [0.034, 0.011, 0.1125], UPRIGHT, red);
+            all.cube([0.0, 0.055, 0.0], [0.011, 0.034, 0.1125], UPRIGHT, red);
+            for (a, b) in [([-0.05, 0.158, 0.09], [-0.05, 0.185, 0.09]), ([-0.05, 0.185, 0.09], [0.05, 0.185, 0.09]), ([0.05, 0.185, 0.09], [0.05, 0.158, 0.09])] {
+                all.limb(a, b, 0.009, 0.009, paint(Kind::Rubber, [70.0, 70.0, 72.0]));
+            }
+            wide = 0.2;
+        }
+        LootKind::Scope => {
+            let black = metal([44.0, 45.0, 48.0]);
+            all.drum([0.0, 0.055, -0.1], [0.0, 0.055, 0.1], 0.022, black);
+            all.drum([0.0, 0.055, 0.05], [0.0, 0.055, 0.13], 0.038, black);
+            all.drum([0.0, 0.055, -0.13], [0.0, 0.055, -0.07], 0.032, black);
+            for z in [0.131, -0.131] {
+                all.drum([0.0, 0.055, z - 0.002], [0.0, 0.055, z + 0.002], 0.029, paint(Kind::Glass, [58.0, 74.0, 120.0]));
+            }
+            all.drum([0.0, 0.055, 0.0], [0.0, 0.098, 0.0], 0.016, black);
+            all.cube([0.0, 0.017, 0.0], [0.022, 0.017, 0.05], UPRIGHT, black);
+            wide = 0.14;
+        }
+    }
+    let mut m = Model::new(at, part(0) * std::f32::consts::TAU, all.all);
+    m.dark = vec![([0.0, -wide], [0.0, wide], wide * 0.8, 0.4)];
+    m
+}

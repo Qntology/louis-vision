@@ -4,6 +4,7 @@
 use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
+use super::figure::{self, Look, Model};
 use super::land::Cover;
 use super::look::Style;
 use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
@@ -141,6 +142,8 @@ struct Card<'a> {
     z: f32,
     half: f32,
     what: What<'a>,
+    /// The same as true solids, with `close`.
+    model: Option<Model>,
 }
 
 enum What<'a> {
@@ -291,13 +294,20 @@ impl<'a> View<'a> {
     /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
     /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody.
     fn columns(&self, people: bool) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
-        let cards = self.cards();
+        let mut cards = self.cards();
+        self.shapes(&mut cards);
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
         for (i, card) in cards.iter().enumerate() {
             let (dx, dz) = (card.x - self.eye[0], card.z - self.eye[2]);
             let far = dx.hypot(dz).max(0.05);
+            if let Some(m) = &card.model {
+                if let Some((a, b)) = m.columns {
+                    by_column[a as usize..=b as usize].iter_mut().for_each(|column| column.push((far, i as u32)));
+                }
+                continue;
+            }
             let off = turn_between(self.yaw, dx.atan2(dz));
-            if off.abs() > 1.2 {
+            if off.abs() > 1.2 || card.half < 0.0 {
                 continue;
             }
             let depth = far * off.cos();
@@ -319,17 +329,61 @@ impl<'a> View<'a> {
         // Behind its own shoulder it sees itself.
         let own = usize::from(self.eye == game.player().eye());
         let people = game.fighters.iter().enumerate().skip(own).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
-        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
+        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
-        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind) });
-        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()) });
-        let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c) });
-        let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i) });
+        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
+        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()), model: None });
+        let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c), model: None });
+        let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i), model: None });
         let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
             let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
-            Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box }
+            Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box, model: None }
         });
-        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+    }
+
+    fn look(&self) -> Option<Look<'_>> {
+        self.style.as_ref().map(|style| Look { eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style })
+    }
+
+    /// Gives everybody and everything that may be in the picture its true shape.
+    fn shapes(&self, cards: &mut Vec<Card<'a>>) {
+        let Some(look) = self.look() else { return };
+        let game = self.game;
+        let (sy, cy) = self.yaw.sin_cos();
+        cards.retain(|c| {
+            let (dx, dz) = (c.x - self.eye[0], c.z - self.eye[2]);
+            let (ahead, aside) = (dx * sy + dz * cy, dx * cy - dz * sy);
+            ahead > -c.half - 4.0 && aside.abs() < (ahead + 6.0) * (W as f32 / 2.0 / self.focal) + 6.0
+        });
+        // How the ground rises to the right and before what lies there; a floor of a house does not.
+        let lean = |c: &Card, yaw: f32| {
+            let h = |r: f32, u: f32| game.land.height(c.x + r * yaw.cos() + u * yaw.sin(), c.z - r * yaw.sin() + u * yaw.cos());
+            if (h(0.0, 0.0) - c.y).abs() > 0.12 { [0.0; 2] } else { [(h(0.8, 0.0) - h(-0.8, 0.0)) / 1.6, (h(0.0, 0.8) - h(0.0, -0.8)) / 1.6].map(|v| v.clamp(-0.7, 0.7)) }
+        };
+        for (n, c) in cards.iter_mut().enumerate() {
+            let at = [c.x, c.y, c.z];
+            let far = (c.x - self.eye[0]).hypot(c.z - self.eye[2]);
+            let point = far / self.focal;
+            let mut model = match c.what {
+                What::Smoke(_) => continue,
+                // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
+                What::Person(f, 0) if self.eye != f.eye() && far < 0.75 && (self.eye[1] - f.eye()[1]).abs() < 0.8 => { c.half = -1.0; continue }
+                What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
+                What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
+                What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
+                What::Thing(kind) => {
+                    let gun = game.loot.iter().find(|l| l.x == c.x && l.z == c.z && l.kind == kind).map_or(0, |l| l.gun);
+                    figure::goods::thing(kind, gun, at, game.seed, point)
+                }
+                What::Car(car) => {
+                    let number = game.cars.iter().position(|other| std::ptr::eq(other, car)).unwrap_or(n);
+                    figure::goods::car(at, car.yaw, game.seed, number, 0.0, lean(c, car.yaw).map(|v| v.clamp(-0.4, 0.4)), point)
+                }
+            };
+            model.seen_from(&look, &|p| self.sunny(p));
+            c.model = Some(model);
+        }
     }
 
     /// One upright line of the picture, from the top.
@@ -476,12 +530,14 @@ impl<'a> View<'a> {
                 }
             }
         }
+        self.shadows(&mut out, &depth, &grassy, x, cards, seen);
+        let mut nearest = [f32::INFINITY; H];
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
         for &(near, _, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+                self.card(&mut out, &mut whose, &mut nearest, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -531,7 +587,7 @@ impl<'a> View<'a> {
             }
         }
         for (at, c) in cards_left {
-            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+            self.card(&mut out, &mut whose, &mut nearest, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
         }
         (out, whose)
     }
@@ -558,7 +614,62 @@ impl<'a> View<'a> {
         }
     }
 
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    /// Dark ground at the feet of everybody and under everything, before anybody is drawn on it.
+    fn shadows(&self, out: &mut [[u8; 3]; H], depth_of: &[f32; H], grassy: &[bool; H], x: usize, cards: &[Card], seen: &[(f32, u32)]) {
+        let Some(look) = self.look() else { return };
+        let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
+        let (square, (sy, cy)) = ((1.0 + slope * slope).sqrt(), self.yaw.sin_cos());
+        for (far, c) in seen {
+            let card = &cards[*c as usize];
+            let Some(m) = &card.model else { continue };
+            // Who lies in the grass is not given away by what is dark about him.
+            let hides = matches!(card.what, What::Person(f, _) if f.stance == 2);
+            for y in 0..H {
+                if (depth_of[y] - far).abs() > 4.5 || grassy[y] && hides {
+                    continue;
+                }
+                let t = depth_of[y] / square;
+                let at = |part: f32| {
+                    let d = [sy + cy * slope, (self.horizon - y as f32 - part) / self.focal, cy - sy * slope];
+                    // The ground is known in steps; the plane on which he stands is known everywhere.
+                    let even = m.on_ground(self.eye, d);
+                    let t = if !grassy[y] && (even - t).abs() < 0.3 + 0.03 * t { even } else { t };
+                    m.darkens(look.style, [self.eye[0] + d[0] * t, self.eye[1] + d[1] * t, self.eye[2] + d[2] * t], *far)
+                };
+                // Twice, so that the edge of a shadow is not a saw.
+                let by = if grassy[y] { at(0.5) } else { let (a, b) = (at(0.25), at(0.75)); std::array::from_fn(|k| (a[k] + b[k]) / 2.0) };
+                if by != [1.0; 3] {
+                    out[y] = std::array::from_fn(|k| (f32::from(out[y][k]) * by[k]) as u8);
+                }
+            }
+        }
+    }
+
+    /// One upright line of a true shape.
+    #[allow(clippy::too_many_arguments)]
+    fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+        let Some(look) = self.look() else { return };
+        let (who, seen_through) = match card.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
+        // Grass hides him as a whole, as it does for the bots; the ground hides what is behind it.
+        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 } else { depth_of[y] < at - 0.4 };
+        m.draw(&look, x, &hidden, &mut |y, dot| {
+            if dot.far >= nearest[y] {
+                return;
+            }
+            let glows = dot.far.is_nan();
+            let c = if glows { dot.c } else { self.lit(dot.c, dot.far, curtain) };
+            out[y] = ink(mix(out[y].map(f32::from), c, dot.fills));
+            if !glows && dot.fills >= 0.5 {
+                (whose[y], nearest[y]) = (who, dot.far);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+        if let Some(m) = &card.model {
+            return self.shape(out, whose, nearest, x, card, m, far, curtain, depth_of, grassy);
+        }
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -892,7 +1003,7 @@ fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
 }
 
 /// The colour of a person `u` metres aside and `h` metres up, seen from an angle, and whether it shines by itself.
-fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32, rich: bool) -> Option<([f32; 3], bool)> {
+pub(super) fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32, rich: bool) -> Option<([f32; 3], bool)> {
     let tall = TALL[f.stance];
     let shirt = SHIRTS[i % SHIRTS.len()];
     let trousers = SHIRTS[(i / SHIRTS.len() + 3) % SHIRTS.len()].map(|v| v * 0.7);
