@@ -145,6 +145,10 @@ pub fn among(seed: u64, level: Level, foes: u32) -> Result<Battle, String> {
     }
     game.config.throwables = true;
     game.config.real = std::env::var_os("REAL").is_some();
+    // The wide picture from behind the shoulder, and the right button as the official benchmark has it.
+    if std::env::var_os("OFFICIAL").is_some() {
+        (game.config.real, game.config.official_screen, game.third) = (true, true, true);
+    }
     Ok(game)
 }
 
