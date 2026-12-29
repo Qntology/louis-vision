@@ -519,7 +519,7 @@ impl<'a> View<'a> {
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
         // Every row of a step gets the look of its own place, else the steps would show as bands.
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
-        let meadow = |out: &mut [[u8; 3]; H], over: &mut [f32; H], rungs: &mut plants::Rungs, g: &Growth, rows: std::ops::Range<usize>, bed: f32, before: f32, far: f32| {
+        let meadow = |out: &mut [[u8; 3]; H], over: &mut [f32; H], rungs: &mut plants::Rungs, g: &Growth, rows: std::ops::Range<usize>, before: f32, far: f32| {
             let part = (far - before) / rows.len() as f32;
             let grain = rungs.grain(far, (far / focal * part).sqrt());
             rungs.paint(sod_at);
@@ -528,11 +528,11 @@ impl<'a> View<'a> {
                 let (x, z) = (ex + dx * at, ez + dz * at);
                 // Towards a border and on steep ground the earth takes over, and that is painted after.
                 let closed = rungs.closed(at);
-                if closed <= 0.0 {
+                if closed < 0.05 {
                     continue;
                 }
-                over[y..(y + grain.every).min(rows.end)].fill(closed);
-                out[y..(y + grain.every).min(rows.end)].fill(ink(rungs.at(&grain, at, x, z, self.sunny([x, bed, z]), g.shade(x, z))));
+                over[y..(y + grain.every).min(rows.end)].fill(if closed > 0.95 { 1.0 } else { closed });
+                out[y..(y + grain.every).min(rows.end)].fill(ink(rungs.at(&grain, at, x, z, game.outdoors.open(game, self.style.as_ref().expect("with `close`"), x, z, at), g.shade(x, z))));
             }
         };
         // With `close` every row finds its own place between two steps, so they may be longer.
@@ -569,7 +569,7 @@ impl<'a> View<'a> {
                 let row = (row_of(bed + grass, far) + 0.5).clamp(0.0, H as f32) as usize;
                 if row < filled {
                     if let Some(g) = grows {
-                        meadow(&mut out, &mut over, &mut rungs, g, row..filled, bed, before, far);
+                        meadow(&mut out, &mut over, &mut rungs, g, row..filled, before, far);
                         depth[row..filled].fill(far);
                         since[row..filled].fill(before);
                         grassy[row..filled].fill(true);
@@ -600,7 +600,7 @@ impl<'a> View<'a> {
                 since[row..filled].fill(before);
                 // Where grass grows, what lies between its tufts; far off the earth says it all.
                 if let Some(g) = grows.filter(|_| bed > 0.0 && far < FAR * 0.9 && !rungs.bare()) {
-                    meadow(&mut out, &mut over, &mut rungs, g, row..filled, bed, before, far);
+                    meadow(&mut out, &mut over, &mut rungs, g, row..filled, before, far);
                 }
                 self.floor_on_earth(&mut out, &mut over, line, bed, far, row..filled, &front, curtain);
                 filled = row;

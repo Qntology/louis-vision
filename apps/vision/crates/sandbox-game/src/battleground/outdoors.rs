@@ -243,6 +243,11 @@ impl Outdoors {
         [of(0) / 255.0, of(1) / 255.0, (of(2) - 128.0) / 80.0, (of(3) - 128.0) / 80.0]
     }
 
+    /// How much of the sun reaches the ground at a place so far off, as it was kept.
+    pub fn open(&self, game: &Battle, style: &Style, x: f32, z: f32, far: f32) -> f32 {
+        if far > CARPET_M { 1.0 } else { self.carpet(game, style, usize::from(far > NEAR_CARPET_M[1]), x, z)[0] }
+    }
+
     /// The sky in a direction, one long.
     pub fn sky(&self, style: &Style, d: [f32; 3]) -> [f32; 3] {
         let sky = &self.sky.get_or_init(|| Sky::of(style)).0;
