@@ -668,6 +668,11 @@ impl Battle {
         if self.config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }
     }
 
+    /// Where the picture looks: with the key for free look held not where the body does.
+    pub fn looks(&self) -> f32 {
+        self.fighters[0].yaw + self.looks_aside
+    }
+
     pub fn cells_across(&self) -> usize {
         self.cells
     }

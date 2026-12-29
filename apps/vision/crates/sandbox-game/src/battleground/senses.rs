@@ -91,7 +91,7 @@ pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
     let me = game.player();
     let eye = game.camera();
     let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
-    let (far, off) = (dx.hypot(dz), turn_between(me.yaw, dx.atan2(dz)));
+    let (far, off) = (dx.hypot(dz), turn_between(game.looks(), dx.atan2(dz)));
     let focal = game.focal();
     if off.abs() > if game.config.official_screen { 0.78 } else { 0.69 } || far < 0.3 {
         return None;
@@ -137,7 +137,7 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
         return Vec::new();
     }
     let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
-    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(me.yaw, (f.x - eye[0]).atan2(f.z - eye[2])).abs() < 0.8) {
+    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < 0.8) {
         return Vec::new();
     }
     let found = super::view::View::of(game).shown();
@@ -172,7 +172,7 @@ pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
 pub fn told_ways(game: &Battle) -> Vec<f32> {
     let me = game.player();
     let free = |i: usize| {
-        let way = me.yaw + way_by(i, game.focal());
+        let way = game.looks() + way_by(i, game.focal());
         let (sx, sz) = (way.sin(), way.cos());
         let from = |aside: f32| [me.x + sz * aside, me.y + 0.6, me.z - sx * aside];
         [-0.34, 0.0, 0.34].into_iter().map(|a| game.first_solid(from(a), [sx, 0.0, sz], WAY_M)).fold(WAY_M, f32::min)

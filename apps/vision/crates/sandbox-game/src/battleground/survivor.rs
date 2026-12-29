@@ -43,6 +43,11 @@ fn stands_alone(ways: &[f32], towards: f32, way_at: impl Fn(usize) -> f32) -> Op
     found.min_by(|a, b| (a.0 - towards).abs().total_cmp(&(b.0 - towards).abs()))
 }
 
+/// How far aside it looks in a run.
+const PEEK: f32 = 1.25;
+/// How fast one goes crouched. Such feet are heard at 23 m, running ones at 45 and more.
+const SOFT_M_PER_S: f32 = 3.4;
+
 /// How far a throw goes by how high one looks, on flat ground: from the flight of the real rules.
 const THROWS: [(f32, f32); 9] = [(6.8, -0.5), (12.5, -0.3), (17.1, -0.2), (22.9, -0.1), (28.9, 0.0), (34.8, 0.1), (39.1, 0.2), (42.4, 0.3), (44.5, 0.4)];
 
@@ -247,6 +252,17 @@ pub struct Survivor {
     /// On trial: it lies down before it listens for somebody it does not see. Upright and turning it was attacked as often as in a run
     /// (120 matches, 2026-12-29).
     pub ducks: bool,
+    /// On trial: in a run it turns its eyes aside now and then with the key for free look, and the body runs on.
+    pub peeks: bool,
+    /// How far aside the picture that comes was taken, when it last looked so, and on which side.
+    peeked: Option<f32>,
+    peeked_at: u64,
+    peeks_left: bool,
+    /// How often it looked aside, and how often somebody was there.
+    pub peeks_done: (u32, u32),
+    /// On trial: with somebody heard near by it goes crouched, so that it is not heard itself; and how often it did.
+    pub hushes: bool,
+    pub hushed: u32,
     /// On trial: behind a trunk or a rock near by it waits for whom it heard. In the open waiting loses.
     pub waits: bool,
     /// How often it went behind something, and how many looks it waited there.
@@ -321,7 +337,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -889,14 +905,85 @@ impl Survivor {
         }
     }
 
+    /// Whether an act is nothing but a turn and a run on a way it can go on with.
+    fn only_runs(&self, act: &[StepInput]) -> bool {
+        self.on_the_way && act.last().is_some_and(|s| s.has("w")) && act.iter().all(|s| s.buttons.is_empty() && s.keys.iter().all(|k| k == "w" || k == "LeftShift"))
+    }
+
+    /// The end of a long run is seen from the side: the key for free look goes down, the eyes turn and the feet go on. The picture that comes
+    /// back shows what is there; between two acts the keys are let go and the eyes are before it again.
+    fn peeks_from_a_run(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
+        const TURNS: u32 = 4;
+        const STAYS: u32 = 3;
+        let long = act.last().map_or(0, |s| s.repeat.0);
+        if signs.map_open || signs.mag.is_none() || !self.only_runs(act) || long < 16 || self.now < self.peeked_at + 60 {
+            return;
+        }
+        let run = act.last_mut().expect("it runs");
+        run.repeat = Repeat(long - TURNS - STAYS);
+        let keys = [run.keys.clone(), vec!["LeftAlt".into()]].concat();
+        // As far as the next picture still joins the one before it.
+        let side = if self.peeks_left { -1.0 } else { 1.0 };
+        let each = (side * PEEK / RAD_PER_COUNT / TURNS as f32).round() as i32;
+        act.push(StepInput { keys: keys.clone(), dx: each, repeat: Repeat(TURNS), ..Default::default() });
+        act.push(StepInput { keys, repeat: Repeat(STAYS), ..Default::default() });
+        self.peeked = Some((each * TURNS as i32) as f32 * RAD_PER_COUNT);
+        (self.peeked_at, self.peeks_left, self.peeks_done.0) = (self.now, !self.peeks_left, self.peeks_done.0 + 1);
+    }
+
+    /// After a look aside: to whom it saw there, or on as before. The ways of that picture are not those before its feet.
+    fn after_a_peek(&mut self, aside: f32, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
+        if signs.map_open || signs.aloft.is_some() {
+            return None;
+        }
+        self.on_the_way = false;
+        self.meant = 0.0;
+        if let Some(foe) = look.sights.iter().filter(|s| s.kind == SightKind::Person).min_by(|a, b| a.right.abs().total_cmp(&b.right.abs())) {
+            self.peeks_done.1 += 1;
+            let (right, up) = (aside + foe.right, foe.up);
+            return Some(self.aim(right, up));
+        }
+        // One stride on, straight ahead, and then it looks before itself again. Hurt it does the same: the picture says nothing of who it was.
+        self.meant = 8.0 / STEPS_PER_S as f32 * RUN_M_PER_S;
+        Some(vec![StepInput { repeat: Repeat(8), ..StepInput::hold(&["w", "LeftShift"], 1) }])
+    }
+
+    /// With somebody near who has not seen it, a run becomes a crouched walk: running feet are heard twice as far.
+    fn goes_softly(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
+        let near = |kind: NoiseKind, metres: f32| self.sounds.belief(kind, self.now).is_some_and(|b| b.metres > 12.0 && b.metres < metres && b.age < 6.0);
+        if signs.map_open || self.hurry || signs.hurt || self.risk == Risk::Fight || !self.only_runs(act) || !(near(NoiseKind::Steps, 60.0) || near(NoiseKind::Reload, 45.0) || near(NoiseKind::Shot, 60.0)) {
+            return;
+        }
+        let run = act.last_mut().expect("it runs");
+        // As far as before takes longer; not longer than a run without a look may be.
+        let steps = ((run.repeat.0 as f32 * RUN_M_PER_S / SOFT_M_PER_S) as u32).min(RUN_STEPS);
+        self.meant *= steps as f32 * SOFT_M_PER_S / (run.repeat.0 as f32 * RUN_M_PER_S);
+        self.ran_m = self.meant;
+        *run = StepInput { repeat: Repeat(steps), ..StepInput::hold(&["w"], 1) };
+        act.insert(0, StepInput::hold(&["c"], 1));
+        act.push(StepInput::hold(&["c"], 1));
+        self.hushed += 1;
+    }
+
     pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {
         let seen;
         let look = if self.third && !signs.map_open { seen = from_the_eye(look); &seen } else { look };
         self.risk = self.risk_of(signs, look);
         self.risks[self.risk as usize] += 1;
+        if let Some(aside) = self.peeked.take() {
+            if let Some(act) = self.after_a_peek(aside, signs, look) {
+                return act;
+            }
+        }
         let mut act = self.choose_act(frame, signs, look);
         if self.looks_out {
             self.cuts_a_run(&mut act);
+        }
+        if self.hushes {
+            self.goes_softly(signs, &mut act);
+        }
+        if self.peeks {
+            self.peeks_from_a_run(signs, &mut act);
         }
         if self.recalls && !signs.map_open && act.iter().any(|s| s.has("LeftShift") && s.repeat.0 >= 12) {
             self.glance = Some((super::player::Glance::at(frame), act.iter().map(|s| s.dx * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT));
@@ -1417,7 +1504,7 @@ fn from_the_eye(look: &Look) -> Look {
 fn heads(act: &[StepInput]) -> Vec<f32> {
     let mut at = 0.0;
     act.iter()
-        .flat_map(|s| std::iter::repeat_n(s.dx as f32 * RAD_PER_COUNT * if s.presses("1") { 0.5 } else { 1.0 }, s.repeat.0 as usize))
+        .flat_map(|s| std::iter::repeat_n(if s.has("LeftAlt") { 0.0 } else { s.dx as f32 * RAD_PER_COUNT * if s.presses("1") { 0.5 } else { 1.0 } }, s.repeat.0 as usize))
         .map(|by| {
             at += by;
             at
@@ -1636,6 +1723,69 @@ mod tests {
         // Down, armed, and in the first person once it stands on the ground: that is what its eyes were taught.
         assert!(game.aloft().is_none() && !game.third, "third {}", game.third);
         assert!(game.truth().rifle_s.is_some(), "{:?}", game.truth());
+    }
+
+    #[test]
+    fn a_look_aside_in_a_run_shows_the_side_and_the_feet_go_on() {
+        let mut game = Battle::new(14, BattleConfig { bots: 1, real: true, ..BattleConfig::default() });
+        game.lays_bare();
+        game.set_down(400.0, 400.0, 0.0);
+        let mut player = Survivor { peeks: true, on_the_way: true, now: 900, ..Survivor::default() };
+        let signs = Signs { mag: Some(30), ..Signs::default() };
+        let run = || vec![StepInput { repeat: Repeat(40), ..StepInput::hold(&["w", "LeftShift"], 1) }];
+        let mut act = run();
+        player.peeks_from_a_run(&signs, &mut act);
+        assert_eq!(act.iter().map(|s| s.repeat.0).sum::<u32>(), 40);
+        // Somebody to its right, whom it does not see before itself.
+        let (x, y, z) = (game.player().x, game.player().y, game.player().z);
+        let him = &mut game.fighters[1];
+        (him.x, him.y, him.z, him.stance, him.armed) = (x + 25.0, y, z + 10.0, 0, false);
+        assert!(super::super::senses::people_shown(&game).is_empty());
+        game.act(&act).unwrap();
+        let seen = super::super::senses::people_shown(&game);
+        assert_eq!(seen.len(), 1, "looked {} aside", game.looks_aside);
+        let me = game.player();
+        assert!(me.z - z > 7.0 && (me.x - x).abs() < 0.2 && me.yaw.abs() < 1e-3, "the body ran on: {} {} {}", me.x - x, me.z - z, me.yaw);
+        // The compass and the ears stay with the body, and it turns to him.
+        assert_eq!(heads(&act).last(), Some(&0.0));
+        let aside = player.peeked.unwrap();
+        assert!((aside - game.looks_aside).abs() < 0.01);
+        let (right, up) = super::super::senses::turn_by(seen[0].x, seen[0].y, 0.0, game.focal());
+        let look = Look { sights: vec![super::super::senses::Sight { kind: SightKind::Person, right, up }], ..Look::default() };
+        let act = player.after_a_peek(aside, &signs, &look).unwrap();
+        game.act(&act).unwrap();
+        let (me, him) = (game.player(), &game.fighters[1]);
+        assert!(turn_between(me.yaw, (him.x - me.x).atan2(him.z - me.z)).abs() < 0.15);
+        // Not twice at once, and then to the other side.
+        let mut act = run();
+        (player.peeked, player.on_the_way) = (None, true);
+        player.peeks_from_a_run(&signs, &mut act);
+        assert_eq!(act.len(), 1);
+        player.now += 90;
+        player.peeks_from_a_run(&signs, &mut act);
+        assert!(player.peeked.unwrap() < 0.0);
+    }
+
+    #[test]
+    fn with_somebody_near_it_goes_so_that_he_does_not_hear_it() {
+        let steps = |hushes: bool| {
+            let mut game = Battle::new(14, BattleConfig { bots: 1, real: true, ..BattleConfig::default() });
+            game.lays_bare();
+            game.set_down(400.0, 400.0, 0.0);
+            let mut player = Survivor { hushes, on_the_way: true, now: 900, ..Survivor::default() };
+            player.sounds.add(&Noise::known(NoiseKind::Steps, 1.0, 35.0), 0.0, 890);
+            let mut act = vec![StepInput { repeat: Repeat(30), ..StepInput::hold(&["w", "LeftShift"], 1) }];
+            if hushes {
+                player.goes_softly(&Signs { mag: Some(30), ..Signs::default() }, &mut act);
+                assert_eq!(player.hushed, 1);
+            }
+            game.act(&act).unwrap();
+            assert_eq!(game.player().stance, 0, "it stands again");
+            game.mixer.heard.iter().filter(|h| h.own).map(|h| h.kind).collect::<Vec<_>>()
+        };
+        assert!(steps(false).contains(&super::super::SoundKind::Run));
+        let soft = steps(true);
+        assert!(!soft.is_empty() && !soft.contains(&super::super::SoundKind::Run), "{soft:?}");
     }
 
     #[test]
