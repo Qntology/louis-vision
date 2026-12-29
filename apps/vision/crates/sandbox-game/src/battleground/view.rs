@@ -604,13 +604,15 @@ impl<'a> View<'a> {
         if let Some(car) = game.drives {
             self.fill(SPEED_AT.0 - 52, SPEED_AT.1 - 4, 56, 28, [30.0; 3]);
             self.number(SPEED_AT.0, SPEED_AT.1, (game.cars[car].speed.abs() * 3.6).round() as u32, SPEED_AT.2, white);
-        } else if game.car_near().is_some() {
+        }
+        self.map();
+        // Over the map, as the sign for a thing.
+        if game.drives.is_none() && game.car_near().is_some() {
             self.fill(DRIVE_AT.0, DRIVE_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
                 self.fill(DRIVE_AT.0 + a, DRIVE_AT.1 + b, c, d, [20.0; 3]);
             }
         }
-        self.map();
         let (x, y, w, h) = HEALTH_BAR;
         if game.config.official_screen {
             // No frame about it: what is empty lets the ground through, darker.
@@ -665,8 +667,8 @@ impl<'a> View<'a> {
         self.number(W - 100, 14, me.kills, 4, [230.0, 90.0, 70.0]);
         let degrees = me.yaw.to_degrees().rem_euclid(360.0).round() as u32 % 360;
         self.number(HEADING_AT.0, HEADING_AT.1, degrees, HEADING_AT.2, white);
-        // Something to pick up lies at the feet.
-        let near = game.loot.iter().filter(|l| !l.taken).map(|l| (l, (l.x - me.x).hypot(l.z - me.z))).filter(|(_, d)| *d < 1.8);
+        // Something to pick up lies at the feet: not a floor above or below, where the key does nothing.
+        let near = game.loot.iter().filter(|l| l.in_reach_of(me)).map(|l| (l, (l.x - me.x).hypot(l.z - me.z)));
         if let Some((loot, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
             self.fill(PICK_AT.0, PICK_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {

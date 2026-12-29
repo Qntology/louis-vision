@@ -182,6 +182,8 @@ struct Scan {
 
 #[derive(Clone, Debug)]
 pub struct Survivor {
+    /// Rounds in its rifle and beside it as last read, and how many looks in a row said so.
+    rifle: (u32, u32, u32),
     lies: bool,
     pitch: f32,
     chart: Chart,
@@ -335,7 +337,7 @@ fn on_trial(rule: &str) -> bool {
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
-            size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
+            size_m: 800.0, rifle: (0, 0, 0), lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
             door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
@@ -1301,10 +1303,21 @@ impl Survivor {
     }
 
     /// One look, one answer. `told` replaces senses by the truth; `trace` writes what was sensed next to what was there.
+    /// A number that cannot be read is no missing rifle: nobody loses his here. What was read twice in a row stays until something else is read;
+    /// one reading alone may be a pattern on the ground.
+    fn keeps_its_rifle(&mut self, signs: &mut Signs) {
+        match signs.mag {
+            Some(mag) => self.rifle = (mag, signs.spare, self.rifle.2 + 1),
+            None if self.rifle.2 >= 2 => (signs.mag, signs.spare) = (Some(self.rifle.0), self.rifle.1),
+            None => self.rifle.2 = 0,
+        }
+    }
+
     pub fn turn_of(&mut self, game: &mut Battle, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], known: usize, told: Told, trace: bool) -> Result<super::Shown, String> {
         let begun = Instant::now();
         let since = |at: Instant| at.elapsed().as_secs_f32() * 1000.0;
-        let signs = read_signs(frame);
+        let mut signs = read_signs(frame);
+        self.keeps_its_rifle(&mut signs);
         let read = since(begun);
         let looks = Instant::now();
         let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
@@ -1933,6 +1946,24 @@ mod tests {
         play_on(&mut game, &mut Survivor::default(), &mut Numb, 7_000, all, false).unwrap();
         // What it meets on this seed changes with every rule; that a room holds it until the zone kills it must not come back.
         assert!(game.truth().outside_zone_s < 60.0 && game.truth().died_of != Some(super::super::DeathCause::Zone), "{:?}", game.truth());
+    }
+
+    #[test]
+    fn a_number_it_cannot_read_takes_no_rifle_away() {
+        let mut player = Survivor::default();
+        let mut says = |mag: Option<u32>, spare: u32| {
+            let mut signs = Signs { mag, spare, ..Signs::default() };
+            player.keeps_its_rifle(&mut signs);
+            (signs.mag, signs.spare)
+        };
+        assert_eq!(says(None, 0), (None, 0), "nothing was ever read");
+        assert_eq!(says(Some(4), 0), (Some(4), 0));
+        assert_eq!(says(None, 0), (None, 0), "read once: a pattern on the ground");
+        says(Some(30), 60);
+        says(Some(28), 60);
+        assert_eq!(says(None, 0), (Some(28), 60), "the number is hidden, the rifle is there");
+        assert_eq!(says(None, 0), (Some(28), 60));
+        assert_eq!(says(Some(12), 30), (Some(12), 30));
     }
 
     #[test]

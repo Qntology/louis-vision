@@ -207,7 +207,7 @@ pub fn read_zone(frame: &GameFrame, within: Option<(f32, f32, f32)>) -> Option<(
     let inside: Vec<_> = within.map_or(Vec::new(), |(x, y, r)| ring.iter().filter(|p| (p.0 - x).hypot(p.1 - y) < r + 2.0).copied().collect());
     // So few that nothing can be read from them: then the zone before was read wrongly, and all count again.
     let ring = if inside.len() >= 8 { inside } else { ring };
-    if ring.is_empty() { None } else if clean { Some(span(&ring)) } else { circle(&ring) }
+    ring_of(&ring, clean)
 }
 
 /// Reads the open map. `heading` tells the thick end of the player's mark from the thin one.
@@ -231,7 +231,20 @@ pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     let back = dot.iter().map(ahead).fold(f32::INFINITY, f32::min);
     let end: Vec<_> = dot.iter().filter(|p| ahead(p) < back + 0.9).collect();
     let n = end.len() as f32;
-    Some(Whole { place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n), next_zone: if clean { span(&ring) } else { circle(&ring)? } })
+    Some(Whole { place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n), next_zone: ring_of(&ring, clean)? })
+}
+
+/// The zone these places are the edge of. In a clear picture a whole circle is read by its ends; of one that runs off the map only an arc is there,
+/// and its ends are not those of the circle (a near map, 2026-12-29: the middle of the zone 280 cells beside its place).
+fn ring_of(ring: &[(f32, f32)], clean: bool) -> Option<(f32, f32, f32)> {
+    let off = |v: f32| v < 2.6 || v > GRID as f32 - 2.6;
+    if ring.is_empty() {
+        None
+    } else if clean && !ring.iter().any(|p| off(p.0) || off(p.1)) {
+        Some(span(ring))
+    } else {
+        circle(ring)
+    }
 }
 
 /// The middle and radius of a whole circle.
@@ -661,6 +674,31 @@ mod tests {
         let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
         let chart = open((240.0, 240.0));
         assert!((way(from, chart.ahead(from, goal)) - way(from, goal)).abs() < 0.05, "{:?}", chart.ahead(from, goal));
+    }
+
+    #[test]
+    fn a_zone_that_runs_off_the_map_is_read_from_its_arc() {
+        // Middle and radius in cells, seen on a map that ends before the circle does.
+        let (x, y, r) = (-60.0f32, 160.0f32, 150.0f32);
+        let on = |p: &(f32, f32)| (0.0..GRID as f32).contains(&p.0) && (0.0..GRID as f32).contains(&p.1);
+        let arc: Vec<(f32, f32)> = (0..2000).map(|i| i as f32 / 2000.0 * std::f32::consts::TAU).map(|a| (x + r * a.cos(), y + r * a.sin())).filter(on).collect();
+        for clean in [true, false] {
+            let (a, b, c) = ring_of(&arc, clean).unwrap();
+            assert!((a - x).abs() < 2.0 && (b - y).abs() < 2.0 && (c - r).abs() < 2.0, "{clean}: {a} {b} {c}");
+        }
+        assert_eq!(ring_of(&[], true), None);
+    }
+
+    #[test]
+    fn the_sign_for_a_thing_stands_only_where_the_key_takes_it() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, ..Default::default() });
+        let me = (game.fighters[0].x, game.fighters[0].y, game.fighters[0].z);
+        game.loot.truncate(1);
+        for (up, there) in [(0.0, true), (1.5, true), (2.8, false), (-2.8, false)] {
+            (game.loot[0].x, game.loot[0].y, game.loot[0].z, game.loot[0].taken) = (me.0, me.1 + up, me.2, false);
+            assert_eq!(read_signs(&game.frame()).can_pick, there, "{up} m above");
+            assert_eq!(game.loot[0].in_reach_of(game.player()), there);
+        }
     }
 
     #[test]

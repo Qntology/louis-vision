@@ -178,6 +178,13 @@ pub struct Loot {
     pub gun: u8,
 }
 
+impl Loot {
+    /// The key picks it up, and the screen says so.
+    pub fn in_reach_of(&self, f: &Fighter) -> bool {
+        !self.taken && (self.y - f.y).abs() < 1.6 && (self.x - f.x).hypot(self.z - f.z) < 1.8
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeathCause {
@@ -1578,8 +1585,8 @@ impl Battle {
     }
 
     fn pick_up(&mut self, i: usize) {
-        let (x, y, z) = (self.fighters[i].x, self.fighters[i].y, self.fighters[i].z);
-        let near = self.loot.iter().enumerate().filter(|(_, l)| !l.taken && (l.y - y).abs() < 1.6).map(|(n, l)| (n, (l.x - x).hypot(l.z - z))).filter(|(_, d)| *d < 1.8);
+        let (x, z) = (self.fighters[i].x, self.fighters[i].z);
+        let near = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(&self.fighters[i])).map(|(n, l)| (n, (l.x - x).hypot(l.z - z)));
         let Some((n, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
         self.loot[n].taken = true;
         let f = &mut self.fighters[i];
