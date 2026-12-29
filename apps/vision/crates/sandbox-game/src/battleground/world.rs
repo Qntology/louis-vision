@@ -248,6 +248,8 @@ pub struct Fighter {
     /// 0 to 1: how far a grenade is meant to go.
     pub throw_hard: f32,
     stride: f32,
+    /// All the metres it went, so that its legs keep step with the ground. Only the picture asks for it.
+    pub gone: f32,
     /// Metres a second downwards, while nothing carries it.
     falls: f32,
     /// Where a vault ends, and the steps to there.
@@ -268,6 +270,12 @@ pub struct Fighter {
 impl Fighter {
     pub fn eye(&self) -> [f32; 3] {
         [self.x, self.y + EYE[self.stance], self.z]
+    }
+
+    /// The rifle is at its shoulder: it has somebody before it, or has just fired. Only the picture asks for it.
+    pub(super) fn takes_aim(&self, step: u64) -> bool {
+        let sees = self.target.is_some() || self.mind.known.is_some_and(|k| k.seen);
+        self.armed && (sees || self.flash_left > 0 || self.fired_at.is_some_and(|at| step.saturating_sub(at) < GIVEN_AWAY))
     }
 
     /// Where it wants to go, for whoever looks for what went wrong.
@@ -298,7 +306,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
-            stride: 0.0, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -1659,6 +1667,7 @@ impl Battle {
             (f.stance, f.reload_left) = (0, 0);
         }
         f.stride += (nx - x).hypot(nz - z);
+        f.gone += (nx - x).hypot(nz - z);
         // Running feet are heard from far, crouched and slow ones hardly.
         let (reach, kind) = if speed > 3.5 { (2.1, SoundKind::Run) } else { (1.5, SoundKind::Walk) };
         if f.stride > reach {
@@ -1776,6 +1785,17 @@ impl Battle {
     /// Whether it fired a moment ago: then leaves and grass do not hide it, neither from a bot nor in the picture.
     pub fn given_away(&self, who: &Fighter) -> bool {
         who.fired_at.is_some_and(|at| self.step.saturating_sub(at) < GIVEN_AWAY)
+    }
+
+    /// What the picture has to know of somebody beyond what he says himself: whether his rifle is up, and which way and how fast he goes.
+    pub(super) fn doing(&self, i: usize) -> super::figure::people::Doing {
+        let f = &self.fighters[i];
+        let (now, then) = (f.taken_to_be(self.step, 1, 0.0), f.taken_to_be(self.step, 4, 0.0));
+        let (x, z) = (now.0 - then.0, now.1 - then.1);
+        let speed = x.hypot(z) / (3.0 * STEP_S);
+        // Set down somewhere else he did not go there.
+        let goes = (f.moving && (0.3..9.0).contains(&speed) && (now.0 - f.x).hypot(now.1 - f.z) < 1.0).then(|| (x.atan2(z), speed));
+        super::figure::people::Doing { aims: if i == 0 { f.armed && (self.shouldered || self.aiming || f.flash_left > 0) } else { f.takes_aim(self.step) }, goes }
     }
 
     /// Whether leaves and grass hide all of somebody.

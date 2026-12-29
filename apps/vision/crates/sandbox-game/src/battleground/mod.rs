@@ -13,6 +13,7 @@ pub mod island_eyes;
 pub mod bots;
 pub mod cars;
 pub mod drills;
+pub mod figure;
 pub mod ears;
 pub mod onsets;
 pub mod outdoors;
