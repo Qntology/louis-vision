@@ -545,7 +545,7 @@ impl<'a> View<'a> {
             }
             let h = self.eye[1] - card.y + (self.horizon - y as f32 - 0.5) * depth / self.focal;
             let c = match card.what {
-                What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
+                What::Person(f, i) => person(f, i, u, h, turn_between(self.yaw + off, f.yaw), self.game.green.is_some()),
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
@@ -837,7 +837,7 @@ fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
 }
 
 /// The colour of a person `u` metres aside and `h` metres up, seen from an angle, and whether it shines by itself.
-fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3], bool)> {
+fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32, rich: bool) -> Option<([f32; 3], bool)> {
     let tall = TALL[f.stance];
     let shirt = SHIRTS[i % SHIRTS.len()];
     let trousers = SHIRTS[(i / SHIRTS.len() + 3) % SHIRTS.len()].map(|v| v * 0.7);
@@ -849,6 +849,9 @@ fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3
     }
     if f.armed && (h - gun_y).abs() < 0.045 && u * reach > 0.0 && u.abs() < reach.abs().max(0.1) {
         return Some(([34.0, 34.0, 36.0], false));
+    }
+    if f.stance == 2 && rich {
+        return lies(f, u, h, turned, shirt, trousers);
     }
     if f.stance == 2 {
         let long = 0.25 + 0.6 * turned.sin().abs();
@@ -867,6 +870,34 @@ fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32) -> Option<([f32; 3
     let swing = if f.moving { ((f.x + f.z) * 3.0).sin() * 0.14 } else { 0.03 };
     let spread = 0.07 + swing.abs() * (1.0 - h / hip);
     ((u - spread).abs() < 0.075 || (u + spread).abs() < 0.075).then_some((trousers, false))
+}
+
+/// Somebody who lies on his front: head up at one end, shoulders and arms, the back, and legs a little apart. From before or behind it is all
+/// one behind the other.
+fn lies(f: &Fighter, u: f32, h: f32, turned: f32, shirt: [f32; 3], trousers: [f32; 3]) -> Option<([f32; 3], bool)> {
+    let skin = [206.0, 164.0, 132.0];
+    let hat = if f.helmet { [66.0, 78.0, 58.0] } else { [74.0, 54.0, 38.0] };
+    let side = turned.sin();
+    // The head, seen from every side.
+    let head = side * 0.72;
+    if (u - head).hypot(h - 0.3) < 0.135 {
+        return Some((if h > 0.31 || turned.cos() > 0.3 { hat } else { skin }, false));
+    }
+    let back = if f.vest { [58.0, 66.0, 78.0] } else { shirt };
+    // Along the body from the feet (-0.95) to the neck (0.6), as wide across the picture as it is turned.
+    let along = if side.abs() > 0.2 { u / side } else { 0.3 };
+    let broad = 0.26 * turned.cos().abs();
+    if side.abs() > 0.2 {
+        if (-0.05..0.62).contains(&along) && h < 0.3 - 0.06 * (0.4 - along).abs() {
+            return Some((if along > 0.4 && h < 0.14 { shirt.map(|v| v * 0.8) } else { back }, false));
+        }
+        return ((-0.95..-0.05).contains(&along) && h < 0.24 + 0.1 * along.max(-0.8) && !(along < -0.4 && (h - 0.1).abs() < 0.012)).then_some((if along < -0.85 { [40.0, 34.0, 30.0] } else { trousers }, false));
+    }
+    // End on: shoulders with the arms before them, or the soles of his boots.
+    if u.abs() < broad && h < 0.28 {
+        return Some((if turned.cos() > 0.0 && h < 0.16 { [40.0, 34.0, 30.0] } else { back }, false));
+    }
+    (u.abs() < broad + 0.12 && h < 0.13).then_some((shirt.map(|v| v * 0.8), false))
 }
 
 /// Somebody who fell: flat on the ground as he fell, arms and legs apart, without a rifle.

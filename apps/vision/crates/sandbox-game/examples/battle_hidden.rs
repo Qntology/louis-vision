@@ -30,7 +30,7 @@ fn main() {
             .map_init(eyes_of, |eyes, seed| {
                 let mut sum = [[[0u32; 5]; 3]; 8];
                 let mut dice = Rng::new(seed ^ 0x6869_6465);
-                let mut game = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 1, real: true, green, ..BattleConfig::default() });
+                let mut game = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 8, real: true, green, ..BattleConfig::default() });
                 let mut done = 0;
                 for _ in 0..places * 60 {
                     if done == places {
@@ -44,10 +44,13 @@ fn main() {
                     }
                     game.set_down(x, z, way + dice.range_f32(-0.2, 0.2));
                     let y = game.land.height(tx, tz);
-                    let him = &mut game.fighters[1];
+                    // Every one of them in clothes of another colour.
+                    let who = 1 + done as usize % 8;
+                    game.fighters.iter_mut().skip(1).enumerate().for_each(|(i, f)| f.alive = i + 1 == who);
+                    let him = &mut game.fighters[who];
                     (him.x, him.y, him.z, him.yaw, him.stance, him.swims) = (tx, y, tz, dice.range_f32(-3.1, 3.1), 0, false);
                     // Open ground between them, as far as earth, walls and trunks go.
-                    if game.blocked(game.player().eye(), game.fighters[1].chest()) {
+                    if game.blocked(game.player().eye(), game.fighters[who].chest()) {
                         continue;
                     }
                     let cover = game.land.cover(tx, tz);
@@ -56,12 +59,12 @@ fn main() {
                     }
                     done += 1;
                     for stance in 0..3 {
-                        game.fighters[1].stance = stance;
-                        if game.blocked(game.player().eye(), game.fighters[1].chest()) {
+                        game.fighters[who].stance = stance;
+                        if game.blocked(game.player().eye(), game.fighters[who].chest()) {
                             continue;
                         }
-                        let bot = game.sees(0, 1, REACH);
-                        let points = View::of(&game).shown().iter().find(|s| s.0 == 1).map_or(0, |s| s.1);
+                        let bot = game.sees(0, who, REACH);
+                        let points = View::of(&game).shown().iter().find(|s| s.0 == who).map_or(0, |s| s.1);
                         // As much as a head and shoulders of him: a sixth of his standing size.
                         let shown = points as f32 > (focal() / FAR[k]).powi(2) * 0.75 / 6.0 && points >= 4;
                         let look = if args.get(3).is_some_and(|a| a == "blind") { Default::default() } else { eyes.look_at_picture(&game.frame()) };

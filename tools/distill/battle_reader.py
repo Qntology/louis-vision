@@ -3,7 +3,8 @@
     battle_sights EMBEDDINGGEMMA_FOLDER 8 SEED PICTURES LIGHT LOOKS/NAME   (example of sandbox-game; LIGHT 1 for the names other*)
     python battle_reader.py LOOKS OUT.safetensors [ROUNDS]
 
-Names in LOOKS: train_a, train_b, train_c are taught from, dev and dev_c choose the limits, test*, other* are only asked at the end.
+Names in LOOKS: all train* are taught from, all dev* choose the limits, test*, other* are only asked at the end.
+The names that end in _g are of the island with bushes and grass, those in _p have more people who crouch and lie (battle_sights ... green,low).
 Every picture and every answer comes from our own island. The reader of 2026-12-27: train 51, 52 (330 each), 61 (1500), dev 53, 63, test 54, 64, other 55, 65.
 """
 import json,time,sys,numpy as np,torch,torch.nn as nn,torch.nn.functional as F
@@ -53,7 +54,9 @@ def found(o,D,k,lim):       # peaks as in Rust, set beside what is there
             if j: hit+=1; b[0]+=1; p.remove(j[0])
         inv+=len(p)
     return hit,tot,inv,by
-T=load(['train_a','train_b','train_c']); Dv=load(['dev','dev_c']); print('looks',len(T['v']),'people',int(T['y'][:,0].sum()),'things',int(T['y'][:,1].sum()),round(time.time()-t0),'s',flush=True)
+import glob,os
+names=lambda k:sorted(os.path.basename(f)[:-6] for f in glob.glob(S+k+'*.jsonl'))
+T=load(names('train')); Dv=load(names('dev')); print('looks',len(T['v']),'people',int(T['y'][:,0].sum()),'things',int(T['y'][:,1].sum()),round(time.time()-t0),'s',flush=True)
 net=Reader(); E=int(sys.argv[3]) if len(sys.argv)>3 else 14; B=16; n=len(T['v']); opt=torch.optim.AdamW(net.parameters(),1.5e-3,weight_decay=.03); sch=torch.optim.lr_scheduler.OneCycleLR(opt,2e-3,total_steps=E*(n//B)); print('weights',sum(p.numel() for p in net.parameters()))
 for e in range(E):
     net.train(); P=torch.randperm(n)
@@ -71,7 +74,5 @@ def say(n,D):
         h,t,i,by=found(o,D,k,lim[k]); print(f"{n:6s} {kn}: {h}/{t} there, {i} invented in {len(D['v'])} looks |",' '.join(f"{a*(20 if k==0 else 9)}m+ {b[0]}/{b[1]}" for a,b in sorted(by.items())))
     a=D['ways']; ok=(a-w).abs()<.8+.2*torch.minimum(a,w); shut=a<5; print(f"{n:6s} ways right {ok.float().mean():.3f}, of the shut ones {ok[shut].float().mean():.3f} ({shut.float().mean():.2f} are shut)",flush=True)
 say('dev',Dv)
-for x in ['test','other','test_c','other_c']:
-    try: say(x,load([x]))
-    except FileNotFoundError: pass
+for x in names('test')+names('other'): say(x,load([x]))
 sd=dict(net.state_dict()); sd['narrow.weight']=(sd['narrow.weight'][:,:,0,0]@P0.T)[:,:,None,None]; sd={k:v.half().contiguous() for k,v in sd.items()}; sd['limits']=torch.tensor(lim); save_file(sd,OUT); print('limits',lim,round(time.time()-t0),'s')
