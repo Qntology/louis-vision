@@ -13,7 +13,6 @@
 use std::io::Write;
 
 use sandbox_game::battleground::island_eyes::{PATCH, SKY_ROWS};
-use sandbox_game::battleground::player::read_signs;
 use sandbox_game::battleground::senses::{dead_in_picture, in_picture, people_shown, told_ways, Numb, SightKind};
 use sandbox_game::battleground::survivor::{Survivor, Told};
 use sandbox_game::battleground::video::streamed;
@@ -26,8 +25,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let level = Level::from_id(&args[3]).expect("old, low, middle, high, mixed");
     let make = |end: &str| std::fs::File::create(format!("{out}.{end}")).map(std::io::BufWriter::new);
     let (mut rgb, mut told) = (make("rgb")?, make("jsonl")?);
-    // STREAMED: the pictures as a stream leaves them, and beside them in OUT.clean.rgb as they were.
-    let mut clean = std::env::var_os("STREAMED").map(|_| make("clean.rgb")).transpose()?;
+    // STREAMED: the pictures as a stream leaves them, and beside them in OUT.clean.rgb as they were; not those with STREAMED=alone.
+    let through_a_stream = std::env::var_os("STREAMED").is_some();
+    let mut clean = std::env::var_os("STREAMED").filter(|v| v != "alone").map(|_| make("clean.rgb")).transpose()?;
     let below = SKY_ROWS * PATCH * FRAME_W as usize * 3;
     let all = Told { people: true, things: true, ways: true, sounds: true };
     for seed in first..first + matches {
@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let config = if like { BattleConfig::official_like() } else { BattleConfig::default() };
         let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN"), close: on("CLOSE"), strange: on("STRANGE"), official_screen: on("OFFICIAL"), ..config });
         let mut player = Survivor::of(&game.config);
+        game.signs_only = true;
         let (mut frame, mut audio, mut known, mut kept, mut last) = (game.frame(), Vec::new(), 0, 0, 0);
         let shoulder = std::env::var_os("SHOULDER").is_some();
         while !game.over() && kept < most {
@@ -50,18 +51,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 game.fighters.iter_mut().skip(1).for_each(|f| f.stance = [0, 0, 0, 1, 1, 2][rng.below(6) as usize]);
             }
             let hidden = people_shown(&game).iter().any(|s| s.part < 0.5);
-            let taken = if turn || posed { game.frame() } else { frame.clone() };
             let there = in_picture(&game);
             let dead = dead_in_picture(&game);
             let someone = !dead.is_empty() || there.iter().any(|s| s.0 == SightKind::Person);
             // Looks that follow each other show nearly the same.
-            if !read_signs(&taken).map_open && game.aloft().is_none() && (game.step >= last + if hidden { 6 } else { 20 } || last == 0) && (someone || hidden || rng.below(4) == 0) {
+            if !game.map_open && game.aloft().is_none() && (game.step >= last + if hidden { 6 } else { 20 } || last == 0) && (someone || hidden || rng.below(4) == 0) {
+                // Only now the scenery is drawn: who is told everything needs no more of a picture than its signs.
+                game.signs_only = false;
+                let taken = game.frame();
+                game.signs_only = true;
                 if let Some(clean) = &mut clean {
                     clean.write_all(&taken.rgb[below..])?;
-                    rgb.write_all(&streamed(&taken, 10.0).rgb[below..])?;
-                } else {
-                    rgb.write_all(&taken.rgb[below..])?;
                 }
+                let seen = if through_a_stream { streamed(&taken, 10.0) } else { taken };
+                rgb.write_all(&seen.rgb[below..])?;
                 let of = |kind: SightKind| there.iter().filter(|s| s.0 == kind).map(|s| [s.1, s.2, s.3]).collect::<Vec<_>>();
                 writeln!(told, "{}", serde_json::json!({"people": of(SightKind::Person), "things": of(SightKind::Thing), "dead": dead, "shown": people_shown(&game).iter().map(|s| serde_json::json!([s.x, s.y, s.metres, s.points, s.part, game.fighters[s.who].stance])).collect::<Vec<_>>(), "third": game.third, "ways": told_ways(&game), "seed": seed, "step": game.step}))?;
                 (kept, last) = (kept + 1, game.step);
