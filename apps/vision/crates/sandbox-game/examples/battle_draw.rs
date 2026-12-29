@@ -1,4 +1,4 @@
-//! How long a picture takes and whether it is the same picture as before: `battle_draw [LOOKS] [island|like|green]`.
+//! How long a picture takes and whether it is the same picture as before: `battle_draw [LOOKS] [island|like|green|close]`.
 //! The number at the end is made of every point of every picture: two programs that print the same one draw the same.
 
 use std::time::Instant;
@@ -11,6 +11,7 @@ fn main() -> anyhow::Result<()> {
     let rules = args.get(2).map_or("island", String::as_str);
     let config = match rules {
         "island" => BattleConfig::default(),
+        "close" => BattleConfig { green: true, close: true, ..BattleConfig::official_like() },
         "green" => BattleConfig { green: true, ..BattleConfig::official_like() },
         _ => BattleConfig::official_like(),
     };

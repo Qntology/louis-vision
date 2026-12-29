@@ -5,6 +5,7 @@ use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
 use super::land::Cover;
+use super::look::Style;
 use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
 use crate::render::GameFrame;
 
@@ -161,6 +162,8 @@ pub struct View<'a> {
     focal: f32,
     horizon: f32,
     rgb: Vec<u8>,
+    /// The paint of this match, with `close`.
+    style: Option<Style>,
 }
 
 fn ink(c: [f32; 3]) -> [u8; 3] {
@@ -180,7 +183,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
-        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)) }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -198,18 +201,28 @@ impl<'a> View<'a> {
 
     /// Haze, the light, and the blue of the zone's wall for what lies beyond it.
     fn lit(&self, c: [f32; 3], far: f32, curtain: f32) -> [f32; 3] {
-        let c = mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75);
+        let c = match &self.style {
+            Some(s) => mix(c, s.haze, 1.0 - 0.5f32.powf(far / s.half_gone_m)),
+            None => mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75),
+        };
         if far > curtain { mix(c, BLUE, 0.4) } else { c }
+    }
+
+    /// 1 where the sun reaches a place, 0 in the shadow of something. With `close` only.
+    #[allow(dead_code)]
+    fn sunny(&self, _at: [f32; 3]) -> f32 {
+        1.0
     }
 
     /// Through a scope: the picture as before, and in the lens in the middle what lies far.
     fn through_scope(self, black: bool) -> GameFrame {
         let game = self.game;
         let (eye, yaw, pitch) = (self.eye, self.yaw, game.player().pitch);
+        let style = self.style;
         let near = View { focal: game.focal() * 1.2, horizon: H as f32 / 2.0 + game.focal() * 1.2 * pitch.tan(), ..View::of(game) };
         let mut out = near.scene();
         let far = game.focal() * super::real::SCOPE_TIMES;
-        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3] }.scene();
+        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3], style }.scene();
         let r = H as f32 * super::real::LENS;
         for y in 0..H {
             for x in 0..W {
@@ -222,7 +235,7 @@ impl<'a> View<'a> {
                 out.rgb[(y * W + x) * 3..][..3].copy_from_slice(&c);
             }
         }
-        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb };
+        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb, style };
         over.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: over.rgb }
     }
@@ -232,7 +245,7 @@ impl<'a> View<'a> {
         if game.aiming && game.player().scope && !game.signs_only && game.player().blind == 0 {
             return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK);
         }
-        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, rgb: self.scene().rgb };
+        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, rgb: self.scene().rgb };
         view.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb }
     }
@@ -426,7 +439,8 @@ impl<'a> View<'a> {
         }
         for y in 0..filled {
             let below = y as f32 + 0.5 - horizon;
-            let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
+            let (high, low) = self.style.as_ref().map_or(([96.0, 140.0, 200.0], SKY), |s| (s.sky[0], s.sky[1]));
+            let sky = mix(low, high, (-below / H as f32).clamp(0.0, 1.0));
             out[y] = ink(if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
         }
         hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));

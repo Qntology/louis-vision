@@ -113,6 +113,13 @@ pub struct BattleConfig {
     /// sights in either view, `7` heals, and the wheel wants the mouse to pick.
     #[serde(default)]
     pub official_screen: bool,
+    /// People with limbs, houses with frames and plaster, trees with branches, and a sun that throws shadows (look.rs). What stands where, what
+    /// hides and what a round meets stay as they are with `green`, which goes with it.
+    #[serde(default)]
+    pub close: bool,
+    /// With `close`: light and colours beyond those the eye was taught in, to see whether it knows a thing or only its paint.
+    #[serde(default)]
+    pub strange: bool,
 }
 
 fn yes() -> bool {
@@ -121,7 +128,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false }
     }
 }
 
@@ -598,7 +605,7 @@ impl Battle {
                 }
             }
         }
-        let green = config.green.then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells)));
+        let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells)));
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
