@@ -16,6 +16,7 @@ pub mod drills;
 pub mod ears;
 pub mod onsets;
 pub mod outdoors;
+pub mod soils;
 pub mod rooms;
 pub mod green;
 pub mod hearing;

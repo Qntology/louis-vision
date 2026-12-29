@@ -144,5 +144,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         look(&mut game, x, z, up + 1.0, 0.0);
         save("bare_slope", &game)?;
     }
+    // Along a road from its middle, where it is most level.
+    let mut game = new();
+    let all = game.land.villages.clone();
+    let near = |i: usize| (0..i).min_by(|a, b| (all[*a].x - all[i].x).hypot(all[*a].z - all[i].z).total_cmp(&(all[*b].x - all[i].x).hypot(all[*b].z - all[i].z))).unwrap_or(0);
+    let ways = (1..all.len()).flat_map(|i| (1..20).map(move |k| (i, k as f32 / 20.0))).map(|(i, t)| (all[i], all[near(i)], t));
+    let uneven = |(a, b, t): &(sandbox_game::battleground::land::Village, sandbox_game::battleground::land::Village, f32)| {
+        let far = (a.x - b.x).hypot(a.z - b.z);
+        let at = |m: f32, side: f32| (a.x + (b.x - a.x) * (t + m / far) + side * (b.z - a.z) / far, a.z + (b.z - a.z) * (t + m / far) - side * (b.x - a.x) / far);
+        let high = |m: f32, side: f32| { let (x, z) = at(m, side); game.land.height(x, z) };
+        let away = (t * far < a.r + 10.0 || (1.0 - t) * far < b.r + 60.0 || high(0.0, 0.0) < 1.5) as u32 as f32;
+        away * 1000.0 + [10.0f32, 25.0, 45.0].iter().map(|m| (high(*m, 0.0) - high(0.0, 0.0)).abs()).sum::<f32>() + (high(10.0, 7.0) - high(10.0, -7.0)).abs()
+    };
+    if let Some((a, b, t)) = ways.min_by(|p, q| uneven(p).total_cmp(&uneven(q))) {
+        look(&mut game, a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, (b.x - a.x).atan2(b.z - a.z), -0.16);
+        save("road_along", &game)?;
+    }
+    // The wall of the zone, near and farther off.
+    let (x, z) = place(&game, Cover::Field, 26.0);
+    look(&mut game, x, z, 0.6, 0.05);
+    for (name, far) in [("zone_40m", 40.0f32), ("zone_250m", 250.0)] {
+        (game.zone.x, game.zone.z, game.zone.r) = (x, z, far);
+        save(name, &game)?;
+    }
     Ok(())
 }

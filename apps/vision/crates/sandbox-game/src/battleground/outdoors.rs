@@ -11,6 +11,7 @@ use sandbox_world::rng::{fbm, hash2, value_noise};
 
 use super::land::Cover;
 use super::look::Style;
+use super::soils::{cloth, Feel, Point, Soil};
 use super::world::{Battle, Block, Solid, CELL};
 
 /// Marks a bush among the blocks that throw shadows.
@@ -26,9 +27,13 @@ const NEAR_CARPET_M: [f32; 2] = [34.0, 44.0];
 /// Farther than this the ground has no shadows on it but its own.
 const CARPET_M: f32 = 450.0;
 /// So high above the lowest ground of a square a thing may stand and still be asked for its shadow.
-const HIGHEST_M: f32 = 14.0;
+const HIGHEST_M: f32 = 40.0;
+/// How strong the blue wall of the zone is close by, and how much of it is left however far it is.
+const WALL: [f32; 2] = [0.4, 0.12];
 /// Trees are drawn one by one as far as this; behind it woods are one dark skin over the ground.
 const CANOPY_M: [f32; 2] = [300.0, 340.0];
+/// No top of a far wood is higher than this.
+pub const CANOPY_HIGH_M: f32 = 12.0;
 pub const LAND_ENDS_M: f32 = 2600.0;
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -86,6 +91,8 @@ struct Casts {
     hill: Vec<f32>,
     /// The roads that run through, end to end.
     roads: Vec<[f32; 4]>,
+    /// The floors of the houses: their corners.
+    floors: Vec<[f32; 4]>,
 }
 
 /// The ground of a square, point by point: how much of the sun and of the sky reaches it, and how it rises to the east and to the north.
@@ -251,10 +258,14 @@ impl Outdoors {
     pub fn prepare(&self, style: &Style) {
         self.sky.get_or_init(|| Sky::of(style));
         sheet();
+        super::soils::weave();
     }
 
-    /// Land or water at a place on the ground, in its light but without the haze. `focal`: points of the picture to a unit of tangent.
-    pub fn earth(&self, game: &Battle, style: &Style, eye: [f32; 3], focal: f32, x: f32, z: f32) -> [f32; 3] {
+    /// Land or water at a place on the ground and the light on it: the one times the other is what is seen without the haze. `focal`: points of the
+    /// picture to a unit of tangent. `rise`: how far over the ground the look meets it, where woods are drawn as one skin.
+    /// `bare`: whether one sees the ground itself; under grass its mean colour is enough.
+    #[allow(clippy::too_many_arguments)]
+    pub fn earth(&self, game: &Battle, style: &Style, eye: [f32; 3], focal: f32, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
         let bed = game.land.height(x, z);
         let to = [x - eye[0], bed.max(0.0) - eye[1], z - eye[2]];
         let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
@@ -274,29 +285,31 @@ impl Outdoors {
             }
         };
         if bed < 0.0 {
-            return self.water(style, to, far, focal, x, z, -bed, lie);
+            return [self.water(style, to, far, focal, x, z, -bed, lie), [1.0; 3]];
         }
-        self.land(game, style, to, far, focal, [x, bed, z], lie)
+        self.land(game, style, to, far, focal, [x, bed, z], lie, rise, bare)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn land(&self, game: &Battle, style: &Style, to: [f32; 3], far: f32, focal: f32, [x, bed, z]: [f32; 3], [open, above, east, north]: [f32; 4]) -> [f32; 3] {
+    fn land(&self, game: &Battle, style: &Style, to: [f32; 3], far: f32, focal: f32, [x, bed, z]: [f32; 3], [open, above, east, north]: [f32; 4], rise: f32, seen: bool) -> [[f32; 3]; 2] {
+        let casts = if far < CARPET_M { self.casts(game, style, x, z) } else { None };
+        if let Some(f) = casts.and_then(|c| c.floors.iter().find(|f| x > f[0] && x < f[2] && z > f[1] && z < f[3])) {
+            return floor(style, f, x, z, far / focal, open, above);
+        }
+        let flat = to[0].hypot(to[2]).max(1e-3);
         let long = (1.0 + east * east + north * north).sqrt();
-        let normal = [-east / long, 1.0 / long, -north / long];
-        // Metres of ground in one point of the picture, away from the eye.
-        let faces = (-(to[0] * normal[0] + to[1] * normal[1] + to[2] * normal[2]) / far).max(0.02);
-        let point = far / focal / faces.powf(0.6);
+        // Metres of ground in one point of the picture: across the look, along it, and between the two.
+        let faces = (-(to[1] - to[0] * east - to[2] * north) / (far * long)).max(0.02);
+        let across = far / focal;
+        let point = Point { across, along: across / faces, way: [to[0] / flat, to[2] / flat] };
+        let wide = across / faces.powf(0.6);
         let s = sheet();
         // Hills of the sheet that are smaller than some points are left out.
         let rough = |wave: f32, lies: f32| {
-            let part = 1.5 - 4.2 * point / wave;
+            let part = 1.5 - 4.2 * wide / wave;
             if part <= 0.0 { 0.0 } else { hills(s, x, z, wave, lies) * part.min(1.0) }
         };
-        let (broad, patch, tuft, clod, fine) = (hills(s, x, z, 38.0, 1.0), rough(7.0, 2.0), rough(1.6, 3.0), rough(0.42, 4.0), rough(0.13, 5.0));
-        // Grains, and in grass the threads of it, a hand long and a finger wide.
-        let grains = rough(0.045, 14.0);
-        let part = (1.5 - 4.2 * point / 0.1).clamp(0.0, 1.0);
-        let thread = if part > 0.0 { hills(s, x * 0.4, z * 1.25, 0.10, 13.0) * part } else { 0.0 };
+        let (broad, patch, tuft) = (hills(s, x, z, 38.0, 1.0), rough(7.0, 2.0), rough(1.6, 3.0));
         // What covers it: the four nearest corners, their borders bent and broken up.
         let (wx, wz) = (x + 2.6 * patch + 1.1 * tuft, z + 2.6 * rough(6.0, 6.0) + 1.1 * rough(1.5, 7.0));
         let mut is = [0.0f32; 5];
@@ -308,123 +321,174 @@ impl Outdoors {
                 is[game.land.cover((iu + a) * PART_M, (iv + b) * PART_M) as usize] += w;
             }
         }
-        let [mut field, forest, mut sand, beside, village] = is;
-        // Steep ground is bare stone and earth, and low ground at the water is sand whatever grows behind it.
-        let steep = step(0.38, 0.75, east.hypot(north) + 0.25 * patch + 0.12 * tuft) * (1.0 - sand);
-        let beach = step(0.85, 0.35, bed + 0.5 * patch + 0.25 * tuft);
+        let [mut field, mut forest, mut sand, beside, mut village] = is;
+        // Off the road what was marked as road is grass again.
+        field += beside;
+        // Steep ground is bare rock and earth, and low ground at the water is sand whatever grows behind it.
+        let slope = east.hypot(north);
+        let steep = step(0.46, 0.86, slope + 0.24 * patch + 0.2 * tuft) * (1.0 - sand);
+        let beach = step(0.85, 0.35, bed + 0.4 * patch + 0.2 * tuft);
         sand += (1.0 - sand) * beach;
-        let rest = 1.0 - beach;
-        let mut verge = beside * rest;
+        let rest = (1.0 - beach) * (1.0 - steep);
         // The road by its true middle, not by the corners it was marked at.
-        let mut road = 0.0f32;
-        let mut rut = 0.0f32;
-        if beside + village > 0.02 && far < CARPET_M {
-            if let Some(casts) = self.casts(game, style, x, z) {
-                for r in &casts.roads {
-                    let (dx, dz) = (r[2] - r[0], r[3] - r[1]);
-                    let wide = dx.hypot(dz).max(1.0);
-                    let t = ((x - r[0]) * dx + (z - r[1]) * dz) / (wide * wide);
-                    let off = ((x - r[0]) * dz - (z - r[1]) * dx) / wide;
-                    if !(0.0..=1.0).contains(&t) || off.abs() > 5.5 {
-                        continue;
-                    }
-                    // It winds a little.
-                    let off = off + 0.7 * hills(s, x, z, 30.0, 8.0);
-                    let is = step(3.0, 2.2, off.abs() + 0.9 * tuft + 0.8 * clod);
-                    if is >= road {
-                        road = is;
-                        let track = (off.abs() - 0.82).abs();
-                        rut = step(0.42, 0.1, track + 0.16 * clod) * (1.0 - step(0.12, 0.45, point));
-                    }
+        let (mut road, mut edge, mut rut, mut middle) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut groove = [0.0f32; 2];
+        if beside + village > 0.02 {
+            for r in casts.iter().flat_map(|c| &c.roads) {
+                let (dx, dz) = (r[2] - r[0], r[3] - r[1]);
+                let whole = dx.hypot(dz).max(1.0);
+                let t = ((x - r[0]) * dx + (z - r[1]) * dz) / (whole * whole);
+                let off = ((x - r[0]) * dz - (z - r[1]) * dx) / whole;
+                if !(0.0..=1.0).contains(&t) || off.abs() > 5.5 {
+                    continue;
+                }
+                // It winds a little.
+                let off = off + 0.35 * hills(s, x, z, 30.0, 8.0);
+                let torn = off.abs() + 0.5 * tuft;
+                let on = step(2.35, 1.95, torn);
+                if on >= road {
+                    road = on;
+                    edge = (step(2.9, 2.4, torn) - on) * step(-0.35, 0.2, patch + tuft) * step(0.6, 0.3, slope);
+                    let track = (off.abs() - 0.82) / 0.24;
+                    rut = (-track * track).exp();
+                    middle = step(0.60, 0.1, off.abs()).max(step(1.3, 2.1, off.abs()));
+                    // Wheels have pressed two grooves into it: one flank lies in the light and the other in the dark.
+                    let falls = 0.07 * 2.0 * track / 0.24 * rut * off.signum() * step(0.3, 0.1, wide);
+                    groove = [falls * dz / whole, -falls * dx / whole];
                 }
             }
         }
-        road *= 1.0 - 0.45 * village;
-        // Off the road what was marked as road is grass again, with gravel at the edge.
-        let edge = step(0.0, 0.4, road) * (1.0 - road);
-        field += verge * (1.0 - edge);
-        verge *= edge;
+        let paved = 1.0 - 0.4 * village;
+        (road, edge) = (road * paved * (1.0 - beach * 0.7), edge * paved * (1.0 - beach) * (1.0 - village));
+        let left = 1.0 - road - edge;
+        for w in [&mut field, &mut forest, &mut village] {
+            *w *= rest * left;
+        }
+        sand *= left;
+        let steep = steep * (1.0 - beach) * left;
 
-        let grass = mix(mix([104.0, 106.0, 58.0], [128.0, 120.0, 72.0], (0.5 + broad + 0.6 * patch).clamp(0.0, 1.0)), [84.0, 92.0, 48.0], (0.5 * tuft + clod).max(0.0) * 1.3).map(|v| v * (1.0 + 0.5 * thread));
-        let grass = [0, 1, 2].map(|k| grass[k] * (1.0 + (style.leaf[k] - 1.0) * 0.8));
-        let dry = mix([158.0, 138.0, 92.0], [132.0, 112.0, 74.0], (0.5 + clod + 0.9 * thread).clamp(0.0, 1.0));
-        let soil = mix([130.0, 110.0, 82.0], [100.0, 83.0, 62.0], (0.5 + 0.7 * clod + 0.5 * tuft).clamp(0.0, 1.0));
-        let meadow = mix(mix(grass, dry, step(0.02, 0.42, broad * 0.5 + 0.8 * patch + 0.4 * tuft)), soil, step(0.24, 0.5, 0.9 * tuft + 0.5 * clod + 0.2 * patch) * 0.8);
         // From far one sees what stands on it more than the earth between.
-        let overgrown = step(45.0, 110.0, far) * 0.65;
-        let meadow = mix(meadow, grass, overgrown);
-        let litter = || {
-            // Leaves of three ages, each as large as a hand.
-            let leaf = rough(0.17, 9.0) + 0.4 * clod;
-            let c = mix([112.0, 92.0, 66.0], [78.0, 66.0, 48.0], step(-0.1, 0.3, leaf));
-            let c = mix(c, [156.0, 130.0, 88.0], step(0.3, 0.42, -leaf) * 0.7);
-            mix(c, grass, step(-0.12, 0.3, patch + 0.6 * tuft + 0.3 * clod) * (0.75 - overgrown) + overgrown)
-        };
-        let shore = || {
-            let ripple = if point < 0.12 { ((x * 0.6 + z * 0.8) * 13.0 + 9.0 * patch + 5.0 * tuft).sin() * (1.0 - point / 0.12) * step(0.3, 0.7, bed) } else { 0.0 };
-            let c = mix([208.0, 190.0, 150.0], [186.0, 164.0, 124.0], (0.5 + 0.7 * patch + 0.35 * tuft).clamp(0.0, 1.0)).map(|v| v * (1.0 + 0.035 * ripple + 0.1 * fine + 0.05 * clod));
-            // What the last tide left, and below it the sand is wet.
-            let c = mix(c, [104.0, 84.0, 58.0], step(0.1, 0.02, (bed - 0.62 - 0.24 * patch - 0.1 * tuft).abs()) * step(0.0, 0.35, clod + 0.5 * tuft + 0.5 * fine) * 0.55);
-            let wet = step(0.34, 0.12, bed + 0.16 * patch + 0.05 * tuft);
-            mix(c, [c[0] * 0.68, c[1] * 0.68, c[2] * 0.71], wet)
-        };
-        let yard = || mix(mix([152.0, 132.0, 100.0], [128.0, 110.0, 82.0], (0.5 + 0.8 * patch + 0.4 * tuft).clamp(0.0, 1.0)), meadow, step(0.12, 0.4, 0.7 * patch + 0.6 * tuft + 0.3 * broad) * step(0.55, 0.8, above) * 0.8);
-        let track = || {
-            let c = mix([178.0, 158.0, 124.0], [150.0, 130.0, 100.0], (0.5 + 0.6 * patch + 0.5 * tuft + 0.3 * clod).clamp(0.0, 1.0));
-            let c = mix(c, [c[0] * 0.84, c[1] * 0.82, c[2] * 0.8], rut);
-            // Between the ruts something still grows.
-            mix(c, meadow, (1.0 - rut) * step(0.18, 0.45, tuft + 0.4 * clod) * 0.55)
-        };
-        let gravel = || mix([150.0, 138.0, 118.0], [112.0, 100.0, 84.0], (0.5 + 1.1 * clod + 0.7 * fine).clamp(0.0, 1.0));
-        let stony = || mix(mix([146.0, 134.0, 116.0], [106.0, 94.0, 80.0], (0.5 + 0.8 * tuft + 0.8 * clod).clamp(0.0, 1.0)), soil, step(0.0, 0.4, patch) * 0.6);
+        let overgrown = step(35.0, 90.0, far);
+        let bare = step(0.05, 0.60, 0.9 * tuft + 0.45 * patch) * (1.0 - overgrown);
+        let moss = step(-0.25, 0.45, patch + 0.6 * tuft);
+        let weedy = step(0.0, 0.5, 0.7 * patch + 0.6 * tuft + 0.3 * broad) * step(0.55, 0.8, above);
+        let grows = middle * step(-0.45, 0.4, tuft + 0.5 * patch) * road * 0.75;
+        let turf = field * (1.0 - bare) + forest * moss + village * weedy * 0.85 + grows;
+        let grit = field * bare + village * (1.0 - weedy * 0.85) + road - grows + steep * 0.25;
 
-        let mut c = [0.0f32; 3];
-        let mut all = 0.0;
-        for (w, m) in [(field * rest, &(|| meadow) as &dyn Fn() -> [f32; 3]), (forest * rest, &litter), (sand, &shore), (verge, &gravel), (village * rest, &yard)] {
-            if w > 0.004 {
-                let m = m();
-                all += w;
-                (0..3).for_each(|k| c[k] += w * m[k]);
+        // Every cloth is taken from one of two places, by patches, so that one does not see it repeat.
+        let other = step(-0.03, 0.03, hills(s, x, z, 5.0, 15.0));
+        let feel = |soil: Soil| -> Feel {
+            let c = cloth(soil);
+            if !seen {
+                return c.mean;
             }
+            let lies = |a: f32, b: f32| c.feel(x + a, z + b, point);
+            if other <= 0.0 {
+                lies(0.0, 0.0)
+            } else if other >= 1.0 {
+                lies(1.13, 0.71)
+            } else {
+                blend(lies(0.0, 0.0), lies(1.13, 0.71), other)
+            }
+        };
+        let tint = |c: [f32; 3]| [0, 1, 2].map(|k| c[k] * (1.0 + (style.leaf[k] - 1.0) * 0.8));
+        let green = || mix(tint([92.0, 113.0, 50.0]), tint([118.0, 126.0, 62.0]), (0.5 + broad + 0.5 * patch).clamp(0.0, 1.0));
+        let straw = (0.24 + 0.8 * broad + 0.7 * patch + 0.4 * tuft).clamp(0.05, 0.75);
+
+        let mut parts = [([0.0f32; 3], 0.0f32, Feel { tone: 1.0, kind: 0.5, lean: [0.0; 2] }, 0.0f32); 6];
+        let mut n = 0;
+        let mut add = |w: f32, c: [f32; 3], f: Feel, deep: f32| {
+            parts[n] = (c.map(|v| v * f.tone), w, f, deep);
+            n += 1;
+        };
+        const SEEN: f32 = 0.012;
+        if turf > SEEN {
+            let f = feel(Soil::Turf);
+            // Some blades are dry, and in dry places most of them.
+            let c = mix(green(), [168.0, 150.0, 96.0], step(-0.12, 0.12, straw - f.kind) * 0.75);
+            add(turf, c, f, 0.55);
         }
-        let mut c = c.map(|v| v / all.max(1e-3));
-        if steep > 0.0 {
-            c = mix(c, stony(), steep * 0.85);
+        if grit > SEEN {
+            let f = feel(Soil::Grit);
+            let trodden = (road + village).min(1.0);
+            let c = mix(mix([122.0, 98.0, 72.0], [140.0, 116.0, 86.0], 0.5 + 0.6 * patch), mix([166.0, 144.0, 110.0], [178.0, 158.0, 124.0], 0.5 + 0.6 * patch), trodden);
+            // Where wheels go it is smooth and paler, and its stones are pressed in.
+            let pressed = rut * road;
+            let c = mix(c, [c[0] * 1.08, c[1] * 1.08, c[2] * 1.09], pressed).map(|v| v * (1.0 + 0.1 * tuft + 0.06 * broad));
+            let c = mix(c, [150.0, 142.0, 130.0], step(0.55, 0.9, f.kind) * 0.5);
+            add(grit, c, Feel { tone: 1.0 + (f.tone - 1.0) * (1.0 - 0.45 * pressed), ..f }, 0.6 * (1.0 - 0.5 * pressed));
         }
-        if road > 0.0 {
-            c = mix(c, track(), road);
+        if forest * (1.0 - moss) > SEEN {
+            let f = feel(Soil::Litter);
+            let c = mix(mix([92.0, 70.0, 48.0], [138.0, 108.0, 70.0], f.kind * 1.6), [172.0, 142.0, 88.0], step(0.62, 0.95, f.kind));
+            add(forest * (1.0 - moss), c, f, 0.6);
         }
-        c = c.map(|v| v * (1.0 + 0.16 * fine + 0.08 * clod + 0.2 * grains));
-        // How bumpy it is: the sheet a little towards the sun is higher or lower.
-        let mut bump = 0.0;
-        if point < 0.2 {
-            let (tx, tz) = (style.sun[0], style.sun[2]);
-            let dents = |wave: f32, lies: f32, here: f32| {
-                let part = (1.5 - 4.2 * point / wave).clamp(0.0, 1.0);
-                if part <= 0.0 { 0.0 } else { here - hills(s, x + tx * wave * 0.16, z + tz * wave * 0.16, wave, lies) * part }
-            };
-            let smooth = 1.0 - 0.55 * sand - 0.5 * rut;
-            bump = (0.9 * dents(0.42, 4.0, clod) + 0.7 * dents(0.13, 5.0, fine) + 0.5 * dents(0.045, 14.0, grains)) * smooth + 0.5 * dents(1.6, 3.0, tuft);
+        if sand > SEEN {
+            let f = feel(Soil::Sand);
+            let c = mix([216.0, 197.0, 156.0], [202.0, 181.0, 140.0], (0.5 + 0.55 * broad + 0.35 * patch + 0.1 * tuft).clamp(0.0, 1.0));
+            // What the last tide left, and below it the sand is wet, dark and smooth.
+            let left = step(0.09, 0.02, (bed - 0.62 - 0.2 * patch - 0.08 * tuft).abs()) * step(-0.05, 0.6, rough(0.42, 4.0) + 0.7 * tuft);
+            let wet = step(0.34, 0.14, bed + 0.14 * patch + 0.04 * tuft);
+            let c = mix(mix(c, [112.0, 92.0, 66.0], left * 0.4), [c[0] * 0.66, c[1] * 0.66, c[2] * 0.69], wet);
+            add(sand, c, f, 0.75 * (1.0 - 0.8 * wet));
         }
-        let mut dip = 1.0;
-        if point < 0.035 {
-            let many = 0.10 + 0.5 * verge + 0.35 * steep + 0.22 * road * (1.0 - rut) + 0.12 * village - 0.08 * sand - 0.08 * forest;
-            let part = 1.0 - step(0.015, 0.035, point);
-            pebble(x, z, many, style, &mut c, &mut bump, &mut dip, part);
+        if edge > SEEN {
+            let f = feel(Soil::Gravel);
+            add(edge, mix([164.0, 146.0, 118.0], [146.0, 136.0, 120.0], f.kind), Feel { tone: 0.5 + 0.5 * f.tone, ..f }, 0.55);
         }
-        let sky = style.light(normal, 0.0);
-        let full = style.light(normal, 1.0);
-        // Hollows between clods see less of the sky, and what the sun shines on beside a shadow throws warm light into it.
-        let above = above * dip * (1.0 + 0.22 * clod + 0.16 * tuft.min(0.0) + 0.2 * fine);
-        let out = [0, 1, 2].map(|k| c[k] * (sky[k] * above * (1.0 + (1.0 - open) * [0.24, 0.13, 0.0][k]) + (full[k] - sky[k]) * open * (1.0 + 1.15 * bump).clamp(0.4, 1.6) * (0.5 + 0.5 * dip)));
+        if steep > SEEN {
+            // On a slope the cloth hangs down along the height, seen from the side the slope looks to.
+            let c = cloth(Soil::Rock);
+            let hung = |along: f32, way: f32| c.feel(along, bed * 1.8, Point { way: [way, 0.0], ..point });
+            let side = step(0.35, 0.65, east * east / (slope * slope).max(1e-6));
+            let f = if side >= 1.0 { hung(z, point.way[1]) } else if side <= 0.0 { hung(x + 0.9, point.way[0]) } else { blend(hung(x + 0.9, point.way[0]), hung(z, point.way[1]), side) };
+            let up = [east / slope.max(1e-3), north / slope.max(1e-3)];
+            let lean = [f.lean[1] * up[0] + f.lean[0] * (1.0 - side), f.lean[1] * up[1] + f.lean[0] * side];
+            let c = mix(mix([126.0, 106.0, 84.0], [178.0, 164.0, 142.0], f.kind), [142.0, 114.0, 86.0], (0.2 + 0.8 * patch).clamp(0.0, 0.6));
+            add(steep * 0.75 + 0.004, c, Feel { lean, ..f }, 0.7);
+        }
+
+        // Where two kinds meet, what stands higher shows first: stones out of the grass, leaves over the earth.
+        let all: f32 = parts[..n].iter().map(|p| p.1).sum::<f32>().max(1e-3);
+        let height = |p: &([f32; 3], f32, Feel, f32)| p.1 / all + 0.6 * (p.2.tone - 1.0).clamp(-1.0, 1.0) * (p.1 / all * 4.0).min(1.0);
+        let top = parts[..n].iter().map(height).fold(0.0, f32::max) - 0.5;
+        let (mut c, mut lean, mut sum) = ([0.0f32; 3], [east + groove[0], north + groove[1]], 1e-4f32);
+        let mut tone = 0.0;
+        for p in &parts[..n] {
+            // Where the kinds are smooth, as far away, they flow into each other.
+            let w = (height(p) - top).max(0.0) * p.1;
+            sum += w;
+            tone += w * p.2.tone;
+            (0..3).for_each(|k| c[k] += w * p.0[k]);
+            (0..2).for_each(|k| lean[k] += w * p.2.lean[k] * p.3);
+        }
+        (0..3).for_each(|k| c[k] /= sum);
+        (0..2).for_each(|k| lean[k] = [east + groove[0], north + groove[1]][k] + (lean[k] - [east + groove[0], north + groove[1]][k]) / sum);
+        tone /= sum;
+        // A meadow far off has the mean colour of its blades.
+        let meadow = ((field + forest) / all).min(1.0) * overgrown;
+        let c = mix(c, sward(style, c), meadow);
+
+        let long = (1.0 + lean[0] * lean[0] + lean[1] * lean[1]).sqrt();
+        let normal = [-lean[0] / long, 1.0 / long, -lean[1] / long];
+        let (sky, full) = (style.light(normal, 0.0), style.light(normal, 1.0));
+        // Hollows see less of the sky, but it is never night in them: the lit ground about throws warm light into every shadow.
+        let hollow = (above * (0.55 + 0.45 * tone.min(1.0))).max(0.6);
+        let turned = 1.0 - (0..3).map(|k| style.sun[k] * normal[k]).sum::<f32>().max(0.0) * open;
+        let mut light = [0, 1, 2].map(|k| sky[k] * hollow + style.sunlight[k] * [0.17, 0.14, 0.10][k] * turned * above + (full[k] - sky[k]) * open);
         // Woods far off: their tops, for the trees are not drawn one by one there.
-        let wood = forest * rest * step(CANOPY_M[0], CANOPY_M[1], to[0].hypot(to[2]));
-        if wood > 0.0 {
-            let leaf = [0, 1, 2].map(|k| [72.0, 88.0, 46.0][k] * style.leaf[k]);
-            let lumps = 0.86 + 0.5 * hills(s, x, z, 14.0, 11.0) + 0.3 * hills(s, x, z, 5.0, 12.0);
-            return mix(out, [0, 1, 2].map(|k| leaf[k] * full[k] * lumps), wood);
+        let wood = if flat > CANOPY_M[0] { step(CANOPY_M[0], CANOPY_M[1], flat) * step(0.1, 0.5, wooded(game, x, z)) } else { 0.0 };
+        if wood > 0.0 && bed > 0.5 {
+            let single = 1.0 - step(700.0, 1300.0, flat);
+            // The side towards the sun is lighter, and low between the trees it is dark.
+            let faces = if single > 0.0 { (dome(x, z) - dome(x + style.sun[0] * 2.2, z + style.sun[2] * 2.2)) * single } else { 0.0 };
+            let tops = 0.62 + 0.42 * (rise / 7.0).min(1.0) + 0.5 * faces.clamp(-0.6, 0.6) + 0.3 * hills(s, x, z, 60.0, 12.0) + 0.25 * hills(s, x + z, bed + rise, 9.0, 16.0) * single;
+            let leaf = [0, 1, 2].map(|k| [74.0, 92.0, 46.0][k] * style.leaf[k] * tops);
+            light = [0, 1, 2].map(|k| light[k] + (full[k] - light[k]) * wood);
+            return [mix(c, leaf, wood), light];
         }
-        out
+        [c, light]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -480,37 +544,95 @@ impl Outdoors {
     }
 }
 
-/// How far the tops of a wood stand over the ground where its trees are no longer drawn one by one.
-pub fn canopy(game: &Battle, x: f32, z: f32, bed: f32, far: f32) -> f32 {
-    if far < CANOPY_M[0] || bed < 0.5 || game.land.cover(x, z) != Cover::Forest {
-        return 0.0;
-    }
-    step(CANOPY_M[0], CANOPY_M[1], far) * (4.6 + 4.0 * hills(sheet(), x, z, 14.0, 11.0) + 2.4 * hills(sheet(), x, z, 5.0, 12.0))
+fn blend(a: Feel, b: Feel, t: f32) -> Feel {
+    let of = |a: f32, b: f32| a + (b - a) * t;
+    Feel { tone: of(a.tone, b.tone), kind: of(a.kind, b.kind), lean: [of(a.lean[0], b.lean[0]), of(a.lean[1], b.lean[1])] }
 }
 
-/// A small stone here and there: its lit side, its dark side, and the dark at its foot.
-#[allow(clippy::too_many_arguments)]
-fn pebble(x: f32, z: f32, many: f32, style: &Style, c: &mut [f32; 3], bump: &mut f32, dip: &mut f32, part: f32) {
-    const WIDE: f32 = 0.24;
-    let (i, j) = ((x / WIDE).floor(), (z / WIDE).floor());
-    let dice = hash2(91, i as i32, j as i32);
-    let of = |shift: u32| (dice >> shift & 255) as f32 / 255.0;
-    if of(0) > many {
-        return;
+/// The floor of a house on the ground: boards of a hand and a half, with straight joints, along its longer side.
+fn floor(style: &Style, [x0, z0, x1, z1]: &[f32; 4], x: f32, z: f32, point: f32, open: f32, above: f32) -> [[f32; 3]; 2] {
+    let (u, v) = if x1 - x0 > z1 - z0 { (x - x0, z - z0) } else { (z - z0, x - x0) };
+    const WIDE: f32 = 0.16;
+    let row = (v / WIDE).floor();
+    let of = |k: i32, n: f32| (hash2(63 + (x0 * 7.0) as u64, row as i32 * 8 + k, n as i32) & 255) as f32 / 255.0;
+    // Boards end somewhere, each row at another place.
+    let along = u / 2.6 + of(0, 0.0);
+    let board = of(1, along.floor());
+    let fades = |wide: f32| (1.5 - 1.6 * point / wide).clamp(0.0, 1.0);
+    let joint = |off: f32, wide: f32| 1.0 - 0.6 * step(wide + point, wide * 0.4, off) * (wide / (wide + point)).min(1.0);
+    let edge = (v / WIDE - row - 0.5).abs();
+    let end = (along - along.floor()).min(along.ceil() - along) * 2.6;
+    let vein = hills(sheet(), u * 0.12, v, 0.05, 31.0) * fades(0.03) + 0.7 * hills(sheet(), u * 0.2, v, 0.35, 32.0) * fades(0.12);
+    let tone = (1.0 + (0.26 * (board - 0.5)) * fades(WIDE) + 0.3 * vein) * joint((0.5 - edge) * WIDE, 0.004) * joint(end, 0.004);
+    let c = mix([176.0, 142.0, 102.0], [150.0, 126.0, 98.0], style.worn).map(|v| v * tone * (1.0 + 0.12 * hills(sheet(), x, z, 1.8, 33.0)));
+    let (sky, full) = (style.light([0.0, 1.0, 0.0], 0.0), style.light([0.0, 1.0, 0.0], 1.0));
+    [c, [0, 1, 2].map(|k| sky[k] * (0.9 * above).max(0.6) + style.sunlight[k] * [0.22, 0.18, 0.13][k] + (full[k] - sky[k]) * open)]
+}
+
+/// Which part of the land about a place is wood, 0 to 1: it runs out over the width of a tree, not along the squares of the map.
+fn wooded(game: &Battle, x: f32, z: f32) -> f32 {
+    const WIDE: f32 = 8.0;
+    let s = sheet();
+    let (u, v) = ((x + 7.0 * hills(s, x, z, 19.0, 6.0)) / WIDE, (z + 7.0 * hills(s, x, z, 19.0, 7.0)) / WIDE);
+    let (iu, iv) = (u.floor(), v.floor());
+    let (fu, fv) = (u - iu, v - iv);
+    let is = |a: f32, b: f32| if game.land.cover((iu + a) * WIDE, (iv + b) * WIDE) == Cover::Forest { 1.0 } else { 0.0 };
+    (is(0.0, 0.0) * (1.0 - fu) + is(1.0, 0.0) * fu) * (1.0 - fv) + (is(0.0, 1.0) * (1.0 - fu) + is(1.0, 1.0) * fu) * fv
+}
+
+/// The round top of the nearest tree of a far wood: 0 in the gaps, 1 at its highest.
+fn dome(x: f32, z: f32) -> f32 {
+    const WIDE: f32 = 6.0;
+    let (i, j) = ((x / WIDE).floor() as i32, (z / WIDE).floor() as i32);
+    let mut top = 0.0f32;
+    for (a, b) in (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))) {
+        let dice = hash2(57, i + a, j + b);
+        let of = |shift: u32| (dice >> shift & 255) as f32 / 255.0;
+        let (cx, cz, r) = (((i + a) as f32 + of(0)) * WIDE, ((j + b) as f32 + of(8)) * WIDE, 3.2 + 2.2 * of(16));
+        let off = ((x - cx).powi(2) + (z - cz).powi(2)) / (r * r);
+        if off < 1.0 {
+            top = top.max((1.0 - off).sqrt() * (0.55 + 0.45 * of(24)));
+        }
     }
-    let r = 0.012 + 0.042 * of(8) * of(16) * of(56);
-    let (px, pz) = ((i + 0.3 + 0.4 * of(24)) * WIDE, (j + 0.3 + 0.4 * of(32)) * WIDE);
-    let turn = of(40) * 3.1;
-    let (u, v) = ((x - px) * turn.cos() + (z - pz) * turn.sin(), ((z - pz) * turn.cos() - (x - px) * turn.sin()) * 1.45);
-    // No two alike, and none quite round.
-    let off = u.hypot(v) / r * (1.0 + 0.16 * (u.atan2(v) * 3.0 + of(48) * 9.0).sin());
-    if off < 1.0 {
-        let is = step(1.0, 0.8, off) * part;
-        *c = mix(*c, mix(mix([170.0, 160.0, 142.0], [118.0, 107.0, 94.0], of(48)), *c, 0.35), is);
-        *bump = *bump * (1.0 - is) + is * 0.45 * ((x - px) * style.sun[0] + (z - pz) * style.sun[2]) / r;
-    } else {
-        *dip = 1.0 - 0.32 * step(1.6, 0.9, off) * part;
+    top
+}
+
+/// How far the tops of a wood stand over the ground where its trees are no longer drawn one by one.
+pub fn canopy(game: &Battle, x: f32, z: f32, bed: f32, far: f32) -> f32 {
+    if far < CANOPY_M[0] || bed < 0.5 {
+        return 0.0;
     }
+    let wood = wooded(game, x, z);
+    if wood < 0.1 {
+        return 0.0;
+    }
+    // Farther off single trees are smaller than a point.
+    let single = 1.0 - step(700.0, 1300.0, far);
+    let top = if single > 0.0 { 0.6 + (dome(x, z) - 0.6) * single } else { 0.6 };
+    step(CANOPY_M[0], CANOPY_M[1], far) * step(0.1, 0.75, wood) * (2.0 + 7.5 * top + 3.0 * hills(sheet(), x, z, 40.0, 11.0))
+}
+
+/// How strongly the blue wall of the zone lies over what is behind it, the wall being so far away: haze takes it like everything else.
+pub fn wall(style: &Style, far: f32) -> f32 {
+    WALL[1] + (WALL[0] - WALL[1]) * 0.5f32.powf(far / style.half_gone_m)
+}
+
+/// The same against the sky, `up` metres above the eye and `round` metres along the wall: it runs out above, in faint upright streaks.
+pub fn wall_in_the_sky(style: &Style, far: f32, up: f32, round: f32) -> f32 {
+    let high = (up / 60.0).clamp(0.0, 1.0);
+    let streak = value_noise(71, round / 5.0, 0.5) + 0.5 * value_noise(72, round / 1.7, 0.5) - 0.75;
+    let part = 1.0 - step(700.0, 1500.0, far);
+    wall(style, far) * (1.0 - step(0.25, 1.0, high + 0.16 * streak * part * high)) * (1.0 + 0.5 * streak * part * high)
+}
+
+/// The colour of a meadow whose blades are not told apart: between them one sees the earth.
+pub fn sward(style: &Style, earth: [f32; 3]) -> [f32; 3] {
+    mix(earth, blades(style), 0.55).map(|v| v * 0.85)
+}
+
+/// The blades of the grass of a match.
+pub fn blades(style: &Style) -> [f32; 3] {
+    [0, 1, 2].map(|k| [94.0, 122.0, 52.0][k] * (1.0 + (style.leaf[k] - 1.0) * 0.8))
 }
 
 impl Casts {
@@ -521,10 +643,12 @@ impl Casts {
         let climb = sun[1] / sun[0].hypot(sun[2]).max(1e-3);
         let flat = sun[0].hypot(sun[2]).max(1e-3);
         let mut hill = Vec::with_capacity((PARTS + 1) * (PARTS + 1));
+        let mut ground = Vec::with_capacity((PARTS + 1) * (PARTS + 1));
         let mut lowest = f32::INFINITY;
         for j in 0..=PARTS {
             for i in 0..=PARTS {
                 let (x, z) = (x0 + i as f32 * PART_M, z0 + j as f32 * PART_M);
+                ground.push(land.surface(x, z));
                 lowest = lowest.min(land.surface(x, z));
                 let (mut dark, mut t) = (f32::NEG_INFINITY, 5.0f32);
                 while t < 260.0 && t * climb < 110.0 {
@@ -561,7 +685,10 @@ impl Casts {
                             (near, far) = (near.max(p.min(q)), far.min(p.max(q)));
                         }
                     }
-                    if near <= far {
+                    // Where its shadow comes to this part it may already lie below the ground.
+                    let k = j * (PARTS + 1) + i;
+                    let bottom = ground[k].min(ground[k + 1]).min(ground[k + PARTS + 1]).min(ground[k + PARTS + 2]);
+                    if near <= far && top - long * near > bottom - 0.05 {
                         parts[j * PARTS + i].push(id);
                     }
                 }
@@ -580,7 +707,8 @@ impl Casts {
             let t = (((middle.0 - r[0]) * dx + (middle.1 - r[1]) * dz) / (dx * dx + dz * dz).max(1.0)).clamp(0.0, 1.0);
             (r[0] + dx * t - middle.0).hypot(r[1] + dz * t - middle.1) < CAST_M * 0.71 + 6.0
         });
-        Casts { from, ids, hill, roads: roads.collect() }
+        let floors = game.houses.iter().map(|h| [h.lo[0], h.lo[1], h.hi[0], h.hi[1]]).filter(|h| h[0] < x0 + CAST_M && h[2] > x0 && h[1] < z0 + CAST_M && h[3] > z0);
+        Casts { from, ids, hill, roads: roads.collect(), floors: floors.collect() }
     }
 }
 
@@ -719,9 +847,9 @@ impl Tone {
         Tone(std::array::from_fn(|i| {
             let v = i as f32 / 255.0;
             // A little longer in the light, then steepest in the middle and flat at both ends.
-            let v = v.powf(0.76);
+            let v = v.powf(0.74);
             let bent = v * v * (3.0 - 2.0 * v);
-            let c = v + (bent - v) * 0.42;
+            let c = v + (bent - v) * 0.34;
             255.0 * (0.018 + 0.952 * c)
         }))
     }
@@ -744,6 +872,27 @@ mod tests {
     use super::super::BattleConfig;
     use super::*;
 
+    /// Whatever stands towards the sun, tried against every block of the island.
+    fn shadows_told_wrong(game: &Battle, style: &Style, all: impl Iterator<Item = [f32; 3]>) -> (usize, usize, Vec<([f32; 3], f32)>) {
+        let (mut lit, mut dark, mut wrong) = (0, 0, Vec::new());
+        for (i, p) in all.enumerate() {
+            let at = [p[0], p[1] + 0.05 + (i % 5) as f32 * 0.9, p[2]];
+            // Leaves let some of it through, and what a place is inside of does not count.
+            let inside = game.blocks.iter().any(|b| at[0] > b.lo[0] && at[0] < b.hi[0] && at[2] > b.lo[1] && at[2] < b.hi[1] && at[1] > b.y[0] && at[1] < b.y[1]);
+            let hit = |leaves: bool| game.blocks.iter().filter(|b| b.solid != Solid::Glass && (b.solid == Solid::Leaves) == leaves).any(|b| super::super::world::ray_box(at, style.sun, b).is_some_and(|t| t > 0.0));
+            if inside || hit(true) {
+                continue;
+            }
+            let (open, stands) = (game.outdoors.sunny(game, style, at), hit(false));
+            if stands { dark += 1 } else { lit += 1 }
+            // Bushes and hills are not among the blocks, so what is free of blocks may be dark all the same, but seldom.
+            if stands && open > 0.95 || !stands && open < 0.05 {
+                wrong.push((at, open));
+            }
+        }
+        (lit, dark, wrong)
+    }
+
     fn island(close: bool) -> Battle {
         Battle::new(11, BattleConfig { size_m: 300.0, bots: 1, green: true, close, ..BattleConfig::default() })
     }
@@ -757,24 +906,43 @@ mod tests {
     fn a_shadow_lies_where_something_stands_before_the_sun_at_any_height() {
         let game = island(true);
         let style = Style::of(game.seed, false);
-        let (mut lit, mut dark, mut wrong) = (0, 0, Vec::new());
-        for (i, p) in dry(&game, 12_000).into_iter().enumerate() {
-            let at = [p[0], p[1] + 0.05 + (i % 5) as f32 * 0.9, p[2]];
-            // Leaves let some of it through, and what a place is inside of does not count.
-            let inside = game.blocks.iter().any(|b| at[0] > b.lo[0] && at[0] < b.hi[0] && at[2] > b.lo[1] && at[2] < b.hi[1] && at[1] > b.y[0] && at[1] < b.y[1]);
-            let hit = |leaves: bool| game.blocks.iter().filter(|b| b.solid != Solid::Glass && (b.solid == Solid::Leaves) == leaves).any(|b| super::super::world::ray_box(at, style.sun, b).is_some_and(|t| t > 0.0));
-            if inside || hit(true) {
-                continue;
-            }
-            let (open, stands) = (game.outdoors.sunny(&game, &style, at), hit(false));
-            if stands { dark += 1 } else { lit += 1 }
-            // Bushes and hills are not among the blocks, so what is free of blocks may be dark all the same, but seldom.
-            if stands && open > 0.95 || !stands && open < 0.05 {
-                wrong.push((at, open));
-            }
-        }
+        let (lit, dark, wrong) = shadows_told_wrong(&game, &style, dry(&game, 12_000).into_iter());
         assert!(lit > 1000 && dark > 100, "{lit} lit, {dark} dark");
         assert!(wrong.len() * 100 < lit + dark, "{} of {}: {:?}", wrong.len(), lit + dark, &wrong[..wrong.len().min(5)]);
+    }
+
+    #[test]
+    fn what_stands_high_on_a_bank_throws_its_shadow_down_to_its_foot_under_a_low_sun() {
+        let game = Battle::new(7002, BattleConfig { green: true, close: true, strange: true, ..BattleConfig::official_like() });
+        let style = Style::of(game.seed, true);
+        // From the middle of everything solid down along the light, to where its shadow lies far below it.
+        let mut fell = 0;
+        for b in game.blocks.iter().filter(|b| matches!(b.solid, Solid::Rock | Solid::Trunk | Solid::Wall | Solid::Roof)) {
+            let from = [(b.lo[0] + b.hi[0]) / 2.0, (b.y[0] + b.y[1]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0];
+            let at = |t: f32| [0, 1, 2].map(|k| from[k] - style.sun[k] * t);
+            let Some(t) = (1..260).map(|t| t as f32 * 0.5).find(|t| at(*t)[1] < game.land.surface(at(*t)[0], at(*t)[2]) + 0.3) else { continue };
+            // Not so far below that the edge of the shadow is all there is.
+            if (16.0..30.0).contains(&(style.sun[1] * t)) {
+                fell += 1;
+                let open = game.outdoors.sunny(&game, &style, at(t - 0.5));
+                assert!(open < 0.95, "{:?} at {from:?} throws none on {:?}: {open}", b.solid, at(t));
+            }
+        }
+        assert!(fell > 20, "{fell}");
+    }
+
+    #[test]
+    fn the_wall_of_the_zone_fades_with_its_distance_and_ends_softly_above() {
+        for style in (0..20).map(|seed| Style::of(seed, seed % 2 == 0)) {
+            let far: Vec<f32> = (0..30).map(|k| wall(&style, k as f32 * 100.0)).collect();
+            assert!(far[0] == WALL[0] && far.windows(2).all(|p| p[1] < p[0]) && far[29] >= WALL[1]);
+            // Where it meets the land it is as strong as over the land, and its end cannot be seen.
+            for d in [50.0, 800.0] {
+                assert!((wall_in_the_sky(&style, d, 0.0, 7.0) - wall(&style, d)).abs() < 1e-3);
+                let up: Vec<f32> = (0..=70).map(|h| wall_in_the_sky(&style, d, h as f32, 7.0)).collect();
+                assert!(up[70] == 0.0 && up.windows(2).all(|p| (p[1] - p[0]).abs() < 0.03));
+            }
+        }
     }
 
     #[test]
