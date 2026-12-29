@@ -4,7 +4,7 @@ use sandbox_world::rng::{hash2, Rng};
 
 use super::super::world::{turn_between, Fighter};
 use super::solid::{add, cross, frame, lerp, mul, paint, sub, unit, Heap, Kind, Paint, V};
-use super::Model;
+use super::{dark, Model};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Head {
@@ -50,7 +50,13 @@ fn pick(dice: &mut Rng, of: &[V]) -> V {
     let c = of[dice.below(of.len() as u32) as usize];
     // Dyed and washed: never quite the same colour twice.
     let (light, warm) = (dice.range_f32(0.82, 1.16), dice.range_f32(-0.05, 0.05));
-    [c[0] * light * (1.0 + warm), c[1] * light, c[2] * light * (1.0 - warm)].map(|v| v.min(238.0))
+    lifted([c[0] * light * (1.0 + warm), c[1] * light, c[2] * light * (1.0 - warm)].map(|v| v.min(238.0)))
+}
+
+/// No cloth in the open is as dark as a hole: arms, vest and rifle have to stay apart on the side away from the sun.
+fn lifted(c: V) -> V {
+    let most = c[0].max(c[1]).max(c[2]);
+    if most < 66.0 { lerp(c, [66.0, 66.0, 68.0], 0.75 * (1.0 - most / 66.0).max(0.12)) } else { c }
 }
 
 const FIELD: [V; 8] = [[86.0, 88.0, 62.0], [104.0, 94.0, 68.0], [70.0, 78.0, 58.0], [124.0, 112.0, 84.0], [92.0, 76.0, 56.0], [62.0, 64.0, 60.0], [142.0, 128.0, 100.0], [78.0, 84.0, 74.0]];
@@ -66,21 +72,21 @@ impl Wear {
         let skins: [V; 6] = [[222.0, 178.0, 148.0], [206.0, 160.0, 126.0], [188.0, 140.0, 104.0], [152.0, 108.0, 78.0], [112.0, 76.0, 54.0], [82.0, 56.0, 42.0]];
         let k = d.next_f32() * 4.99;
         let skin = lerp(skins[k as usize], skins[k as usize + 1], k.fract());
-        let hair = [[34.0, 28.0, 26.0], [62.0, 44.0, 32.0], [100.0, 74.0, 48.0], [166.0, 134.0, 86.0], [120.0, 60.0, 36.0], [140.0, 138.0, 134.0]][d.below(6) as usize];
+        let hair = [[34.0, 28.0, 26.0], [62.0, 44.0, 32.0], [100.0, 74.0, 48.0], [166.0, 134.0, 86.0], [120.0, 60.0, 36.0], [140.0, 138.0, 134.0]][if k > 3.0 { [0, 0, 0, 1, 1, 5] } else { [0, 1, 2, 3, 4, 5] }[d.below(6) as usize]];
         let seeds = |d: &mut Rng, p: Paint| Paint { seed: d.next_u64() as u32, ..p };
         // Half of them come from the army shop, the others as they went out of the house.
         let army = d.next_f32() < 0.5;
         let kind = d.below(10);
         let (top, short_sleeves, jacket) = if army {
             let (a, b) = (pick(d, &FIELD), pick(d, &FIELD));
-            (Paint { c2: mul(b, 0.8), ..paint(if kind < 5 { Kind::Camo } else { Kind::Cloth }, a) }, kind % 4 == 3, kind % 2 == 0)
+            (Paint { c2: lifted(mul(b, 0.8)), ..paint(if kind < 5 { Kind::Camo } else { Kind::Cloth }, a) }, kind % 4 == 3, kind % 2 == 0)
         } else {
             let (a, b) = (pick(d, &TOWN), pick(d, &TOWN));
             match kind {
                 0..=2 => (paint(Kind::Cloth, a), true, false),
                 3 | 4 => (Paint { c2: b, ..paint(Kind::Check, a) }, kind == 4, false),
                 5 | 6 => (Paint { c2: [212.0; 3], ..paint(Kind::Striped, a) }, false, true),
-                7 => (paint(Kind::Rubber, [58.0, 42.0, 34.0]), false, true),
+                7 => (paint(Kind::Rubber, [76.0, 56.0, 44.0]), false, true),
                 _ => (paint(Kind::Cloth, a), false, true),
             }
         };
@@ -170,9 +176,9 @@ fn stride(turn: f32, long: f32, double: f32, lift: f32) -> (f32, f32) {
     if t < stands { (long * 0.5 - double * t, 0.0) } else { let s = (t - stands) / (1.0 - stands); (long * (-0.5 + s * s * (3.0 - 2.0 * s)), lift * (s * std::f32::consts::PI).sin()) }
 }
 
-/// How somebody holds himself. `way`: the way he goes, against where he looks; `turn`: the part of a double step gone.
+/// How somebody holds himself. `room`: how far behind him something stands, for who lies. `way`: the way he goes, against where he looks; `turn`: the part of a double step gone.
 #[allow(clippy::too_many_arguments)]
-fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, ground: [f32; 2], odd: u64) -> Pose {
+fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, ground: [f32; 2], room: f32, odd: u64) -> Pose {
     let bed = |x: f32, z: f32| (x * ground[0] + z * ground[1]).clamp(-0.35, 0.35);
     let part = |k: u32| (odd >> (k * 8) & 255) as f32 / 255.0;
     let slant = f.pitch.clamp(-1.0, 1.0);
@@ -180,21 +186,29 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
     let up = [0.0, 1.0, 0.0];
     let turned = |a: f32| [a.cos(), 0.0, -a.sin()];
     if f.stance == 2 {
-        // On his front: the head over the place where a round meets it, on his elbows, the legs behind him.
+        // On his front: the head over the place where a round meets it, on his elbows with the back a little hollow, both knees drawn out to the
+        // sides. So most of him lies in the box that a round meets.
         let crawl = if way.is_some() { (turn * std::f32::consts::TAU).sin() } else { 0.0 };
         let armed = f.armed;
+        // One knee is drawn up further than the other, on the side that he likes.
+        let side = if part(1) < 0.5 { 0 } else { 1 };
+        // With a wall behind him he draws them in, and sets the toes aside.
+        let behind = |z: f32| z.max(0.14 - room);
+        let wide = if room < 1.0 { 0.16 } else { 0.24 };
+        let mut foot = [[-wide, 0.07, behind(-1.12 + 0.12 * crawl)], [wide, 0.07, behind(-1.12 - 0.12 * crawl)]];
+        foot[side][2] = behind(-0.9 - 0.06 * part(2) + 0.12 * if side == 0 { crawl } else { -crawl });
         return Pose {
-            hips: [0.0, 0.12, -0.66],
-            neck: [0.0, 0.2, -0.1],
+            hips: [0.0, 0.125, (-0.5f32).max(0.24 - room)],
+            neck: [0.0, 0.225, -0.02],
             across: [turned(0.1 * crawl), turned(-0.12 * crawl)],
-            head: [0.0, 0.33, 0.06],
+            head: [0.0, 0.33, 0.08],
             looks: unit([0.0, slant.sin().max(-0.2) + 0.05, 1.0]),
             crown: [0.0, 1.0, -0.15],
             hand: if armed { [[-0.04, 0.2, 0.5], [0.09, 0.2, 0.3]] } else { [[-0.2, 0.06, 0.32 + 0.1 * crawl], [0.2, 0.06, 0.32 - 0.1 * crawl]] },
             elbow_to: [[-0.7, -1.0, 0.2], [0.8, -1.0, 0.1]],
-            foot: [[-0.2 - 0.05 * part(1), 0.07, -1.42 + 0.12 * crawl.max(0.0)], [0.18 + 0.06 * part(2), 0.07, -1.42 + 0.12 * (-crawl).max(0.0)]],
+            foot,
             knee_to: [[-1.0, -0.2, 0.0], [1.0, -0.2, 0.0]],
-            toe: [[-0.6, -0.5, -0.8], [0.6, -0.5, -0.8]],
+            toe: { let back = if room < 1.4 { -0.2 } else { -0.8 }; [[-0.6, -0.5, back], [0.6, -0.5, back]] },
             gun: armed.then(|| ([0.08, 0.26, 0.28], unit([0.0, slant.sin().clamp(-0.1, 0.5), 1.0]), up)),
         };
     }
@@ -285,6 +299,28 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
     Pose { hips, neck, across: [turned(twist * 0.4 - 0.1 * swing), shoulders], head, looks, crown: up, hand, elbow_to, foot, knee_to, toe, gun }
 }
 
+/// Between two ways to hold oneself: a rifle comes up in a moment, not from one picture to the next.
+fn between(a: &Pose, b: &Pose, t: f32) -> Pose {
+    let two = |a: [V; 2], b: [V; 2]| [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+    Pose {
+        hips: lerp(a.hips, b.hips, t),
+        neck: lerp(a.neck, b.neck, t),
+        across: two(a.across, b.across).map(unit),
+        head: lerp(a.head, b.head, t),
+        looks: unit(lerp(a.looks, b.looks, t)),
+        crown: b.crown,
+        hand: two(a.hand, b.hand),
+        elbow_to: two(a.elbow_to, b.elbow_to),
+        foot: two(a.foot, b.foot),
+        knee_to: two(a.knee_to, b.knee_to),
+        toe: two(a.toe, b.toe),
+        gun: match (a.gun, b.gun) {
+            (Some(a), Some(b)) => Some((lerp(a.0, b.0, t), unit(lerp(a.1, b.1, t)), b.2)),
+            (_, b) => b,
+        },
+    }
+}
+
 /// How somebody who fell lies: on his back, on his front or on his side, arms and legs where they came to be.
 fn lies(odd: u64) -> Pose {
     let part = |k: u32| (odd >> (8 + k * 7) & 127) as f32 / 127.0 - 0.5;
@@ -351,17 +387,23 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
     let coat = if w.jacket { 0.014 } else { 0.0 };
     let long = super::solid::len(spine);
     all.flat_limb(on(0.03), on(0.24), 0.156 * b, 0.14 * b, low, 0.74, w.legs);
+    let from = all.all.len();
     all.flat_limb(on(0.22), add(p.neck, mul(up, -0.17)), 0.148 * b + coat, 0.176 * b + coat, high, 0.66, w.top);
+    all.with(from, |s| s.crease = [0.7, 0.0]);
+    all.fine = true;
     if w.jacket || w.loose {
-        // It hangs over the hips and ends in a hem.
-        all.flat_drum(add(p.hips, mul(up, if w.jacket { -0.07 } else { -0.03 })), on(0.32), 0.166 * b + coat, low, 0.76, w.top);
+        // It hangs over the hips and ends in an uneven hem.
+        let from = all.all.len();
+        all.flat_drum(add(p.hips, mul(up, if w.jacket { -0.09 } else { -0.05 })), on(0.32), 0.166 * b + coat, low, 0.76, w.top);
+        all.with(from, |s| s.rag = 0.42);
         if w.jacket {
-            all.cube(chest(0.0, -0.31, 0.122 * b + coat), [0.008, 0.25, 0.004], [high, up, fore], Paint { c: mul(w.top.c, 0.55), ..w.top });
+            all.cube(chest(0.0, -0.29, 0.122 * b + coat), [0.007, 0.23, 0.004], [high, up, fore], Paint { c: mul(w.top.c, 0.55), ..w.top });
         }
     } else {
-        all.flat_drum(on(0.15), on(0.225), 0.163 * b, low, 0.76, leather([44.0, 38.0, 32.0]));
+        all.flat_drum(on(0.15), on(0.225), 0.163 * b, low, 0.76, leather([52.0, 46.0, 38.0]));
         all.cube(add(on(0.187), mul(fore, 0.125 * b)), [0.025, 0.02, 0.006], [high, up, fore], paint(Kind::Metal, [128.0, 122.0, 104.0]));
     }
+    all.fine = false;
     all.limb(add(p.neck, mul(up, -0.05)), sub(p.head, mul(p.crown, 0.05)), 0.056, 0.05, skin);
     // Collar, or the hood that lies on the back.
     if w.head == Head::Hood && !helmet {
@@ -370,6 +412,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
         all.limb(chest(0.0, -0.035, 0.0), chest(0.0, 0.03, 0.005), 0.078, 0.064, w.top);
     }
     head(all, w, p, helmet);
+    all.fine = false;
     // Arms.
     for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
         let shoulder = chest(side * (SHOULDER * b - 0.012), -0.075, 0.0);
@@ -377,41 +420,60 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
         let elbow = bend(shoulder, &mut hand, UPPER, FORE + 0.03, p.elbow_to[k]);
         let wrist = lerp(elbow, hand, 0.9);
         all.limb(chest(side * 0.07, -0.035, 0.0), add(shoulder, mul(up, 0.012)), 0.058, 0.06 * b, w.top);
+        // The outer side of a sleeve stays the outer side below the elbow. The ball of the forearm is a little smaller than that of the upper arm, so
+        // that at the elbow only one of them is seen.
+        let out = mul(high, side);
         if w.short_sleeves {
             let hem = lerp(shoulder, elbow, 0.62);
-            all.limb(shoulder, hem, 0.066 * b, 0.06 * b, w.top);
+            all.sleeve(shoulder, hem, 0.066 * b, 0.063 * b, out, 0.0, [0.4, 0.8], w.top);
             all.limb(shoulder, elbow, 0.05, 0.043, skin);
-            all.limb(elbow, wrist, 0.043, 0.03, skin);
+            all.limb(elbow, wrist, 0.0415, 0.03, skin);
         } else {
-            all.limb(shoulder, elbow, 0.064 * b + coat * 0.6, 0.053 + coat * 0.6, w.top);
-            all.limb(elbow, wrist, 0.053 + coat * 0.6, 0.041 + coat * 0.4, w.top);
+            let (r, thin) = (0.053 + coat * 0.6, 0.039 + coat * 0.4);
+            all.sleeve(shoulder, elbow, 0.064 * b + coat * 0.6, r, out, 0.0, [0.5, 1.0], w.top);
+            all.sleeve(elbow, wrist, r - 0.0015, thin, out, UPPER, [1.0, 0.7], w.top);
+            // The cuff.
+            all.fine = true;
+            all.sleeve(lerp(elbow, hand, 0.8), lerp(elbow, hand, 0.86), thin + 0.0055, thin + 0.004, out, UPPER + 0.22, [0.0; 2], Paint { c: mul(w.top.c, 0.86), ..w.top });
+            all.fine = false;
         }
         let c = if w.gloves { leather([46.0, 44.0, 42.0]) } else { skin };
         let palm = add(hand, mul(unit(sub(hand, elbow)), 0.03));
-        all.limb(wrist, palm, 0.032, 0.04, c);
+        all.limb(wrist, palm, 0.03, 0.038, c);
+        all.fine = true;
         // Fingers close about what is held.
         if p.gun.is_some() {
             all.limb(palm, add(palm, mul(unit(sub([0.0, p.head[1], palm[2] + 0.2], palm)), 0.045)), 0.03, 0.02, c);
         } else {
-            all.limb(palm, add(palm, mul(unit(sub(hand, elbow)), 0.05)), 0.03, 0.018, c);
+            // The open hand: flat fingers and a thumb before them.
+            let ahead = unit(sub(hand, elbow));
+            all.flat_limb(palm, add(palm, mul(ahead, 0.075)), 0.036, 0.024, fore, 0.45, c);
+            all.limb(add(palm, mul(fore, 0.02)), add(palm, add(mul(ahead, 0.04), mul(fore, 0.045))), 0.014, 0.01, c);
         }
+        all.fine = false;
     }
     // Legs.
     for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
         let hip = add(add(p.hips, mul(low, side * HIP * b)), mul(up, -0.02));
         let mut foot = p.foot[k];
         let knee = bend(hip, &mut foot, THIGH, SHIN, p.knee_to[k]);
+        let out = mul(low, side);
         if w.short_legs {
-            all.limb(hip, lerp(hip, knee, 0.85), 0.098 * b, 0.082, w.legs);
+            all.sleeve(hip, lerp(hip, knee, 0.85), 0.098 * b, 0.084, out, 0.0, [0.8, 0.5], w.legs);
             all.limb(hip, knee, 0.08, 0.056, skin);
-            all.limb(knee, lerp(knee, foot, 0.4), 0.054, 0.057, skin);
-            all.limb(lerp(knee, foot, 0.35), foot, 0.057, 0.038, skin);
+            all.limb(knee, foot, 0.0545, 0.038, skin);
+            // The calf.
+            all.fine = true;
+            all.ball(add(lerp(knee, foot, 0.3), mul(unit(p.knee_to[k]), -0.014)), [0.05, 0.12, 0.052], frame(out, sub(knee, foot)), skin);
+            all.fine = false;
         } else {
-            all.limb(hip, knee, 0.097 * b, 0.069, w.legs);
-            all.limb(knee, lerp(knee, foot, 0.4), 0.068, 0.068, w.legs);
-            all.limb(lerp(knee, foot, 0.35), lerp(knee, foot, 0.95), 0.068, 0.056, w.legs);
+            all.sleeve(hip, knee, 0.097 * b, 0.069, out, 0.0, [1.0, 1.0], w.legs);
+            // Over the boot the cloth lies in heavy folds, or it is tucked in and bulges above it.
+            let end = if w.high_boots { 0.64 } else { 0.93 };
+            all.sleeve(knee, lerp(knee, foot, end), 0.0675, if w.high_boots { 0.066 } else { 0.058 }, out, THIGH, [0.9, 1.0], w.legs);
         }
         let ahead = unit(sub(p.knee_to[k], mul(unit(sub(foot, hip)), super::solid::dot(p.knee_to[k], unit(sub(foot, hip))))));
+        all.fine = true;
         if w.pockets && !w.short_legs {
             let along = unit(sub(hip, knee));
             let out = unit(cross(along, ahead));
@@ -425,6 +487,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
         if w.high_boots {
             all.limb(lerp(knee, foot, 0.62), foot, 0.061, 0.05, shoe);
         }
+        all.fine = false;
         let toe = unit(p.toe[k]);
         let sole = sub(shin, mul(toe, super::solid::dot(shin, toe)));
         let sole = if super::solid::len(sole) > 0.2 { unit(sole) } else { [0.0, -1.0, 0.0] };
@@ -432,7 +495,9 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
         let tip = add(foot, add(mul(toe, 0.155), mul(sole, 0.043)));
         all.limb(heel, tip, 0.046, 0.036, shoe);
         let axes = frame(toe, mul(sole, -1.0));
-        all.cube(add(foot, add(mul(toe, 0.055), mul(sole, 0.076))), [0.042, 0.013, 0.135], axes, leather([34.0, 32.0, 30.0]));
+        all.fine = true;
+        all.cube(add(foot, add(mul(toe, 0.055), mul(sole, 0.076))), [0.042, 0.013, 0.135], axes, leather([44.0, 41.0, 38.0]));
+        all.fine = false;
     }
     // What is worn over it.
     let axes = [high, up, fore];
@@ -442,6 +507,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
         all.flat_limb(chest(0.0, -long * 0.62, 0.0), chest(0.0, -0.215, 0.0), 0.165 * b + coat, 0.183 * b + coat, high, 0.72, c);
         all.cube(chest(0.0, -0.235, 0.118 * b + coat), [0.128 * b, 0.145, 0.026], axes, c);
         all.cube(chest(0.0, -0.225, -0.122 * b - coat), [0.135 * b, 0.155, 0.024], axes, c);
+        all.fine = true;
         for x in [-0.085, 0.0, 0.085] {
             all.cube(chest(x * b, -0.3, 0.158 * b + coat), [0.036, 0.062, 0.022], axes, dark);
         }
@@ -451,6 +517,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
             all.limb(chest(s * 0.1, 0.0, 0.0), chest(s * 0.095, -0.12, -0.115), 0.03, 0.028, c);
             all.cube(chest(s * (0.17 * b + coat), -long * 0.62, 0.0), [0.022, 0.06, 0.055], axes, dark);
         }
+        all.fine = false;
     }
     if let Some((big, c)) = w.pack.filter(|_| pack) {
         let c = Paint { seed: w.top.seed ^ 13, ..paint(Kind::Canvas, c) };
@@ -462,6 +529,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
         all.cube(mid, [0.135 * big, half, deep], axes, c);
         all.ball(chest(0.0, -0.22, back - deep), [0.158 * big, half * 1.08, deep * 1.36], axes, c);
         all.limb(chest(-0.1 * big, half - 0.19, back - deep), chest(0.1 * big, half - 0.19, back - deep), deep * 1.02, deep * 1.02, dark);
+        all.fine = true;
         all.cube(chest(0.0, -0.29, back - deep * 2.2), [0.09 * big, 0.085, 0.03], axes, dark);
         for s in [-1.0f32, 1.0] {
             all.cube(chest(s * 0.152 * big, -0.29, back - deep), [0.024, 0.085, deep * 0.7], axes, dark);
@@ -469,6 +537,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
             all.limb(chest(s * 0.112, -0.005, -0.05), chest(s * 0.118, -0.1, 0.108 + out + coat), 0.022, 0.02, dark);
             all.limb(chest(s * 0.118, -0.1, 0.108 + out + coat), chest(s * 0.158, -0.29, 0.05), 0.02, 0.016, dark);
         }
+        all.fine = false;
     }
 }
 
@@ -476,14 +545,28 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, helmet: bool) {
     let axes = frame(p.looks, p.crown);
     let at = |x: f32, y: f32, z: f32| add(add(add(p.head, mul(axes[0], x)), mul(axes[1], y)), mul(axes[2], z));
     let hair = Paint { seed: w.top.seed ^ 3, ..paint(Kind::Hair, w.hair) };
-    let face = Paint { c2: if w.beard { mul(w.hair, 0.9) } else { w.skin }, ..paint(Kind::Face, w.skin) };
-    let skin = paint(Kind::Skin, w.skin);
-    all.ball(at(0.0, 0.012, 0.0), [0.082, 0.117, 0.101], axes, face);
-    all.ball(at(0.0, -0.06, 0.02), [0.057, 0.06, 0.068], axes, if w.beard { hair } else { Paint { c2: lerp(w.skin, [120.0, 50.0, 46.0], 0.55), ..paint(Kind::Jaw, w.skin) } });
-    all.limb(at(0.0, 0.008, 0.096), at(0.0, -0.024, 0.109), 0.01, 0.015, skin);
+    let bald = w.head == Head::Bald;
+    let face = Paint {
+        // Shaved, the head still shows where hair would grow.
+        c2: if bald { lerp(w.skin, w.hair, 0.22) } else { w.hair },
+        c3: if w.beard { mul(w.hair, 0.95) } else { lerp(w.skin, w.hair, if w.head == Head::Long { 0.0 } else { (hair.seed >> 9 & 3) as f32 * 0.07 }) },
+        seed: hair.seed,
+        ..paint(Kind::Face, w.skin)
+    };
+    // The skull is the only part of the head that throws a shadow, so that no hair darkens the brow.
+    all.on = Some((axes, p.head));
+    all.ball(at(0.0, 0.028, -0.008), [0.084, 0.103, 0.105], axes, face);
+    all.fine = true;
+    all.ball(at(0.0, -0.022, 0.012), [0.071, 0.095, 0.082], axes, face);
     for s in [-1.0f32, 1.0] {
-        all.ball(at(s * 0.082, -0.004, -0.008), [0.013, 0.031, 0.021], axes, skin);
+        // Corners of the jaw, cheekbones, brows, ears.
+        all.limb(at(s * 0.052, -0.054, 0.0), at(s * 0.014, -0.095, 0.057), 0.024, 0.021, face);
+        all.ball(at(s * 0.037, -0.013, 0.049), [0.0245, 0.021, 0.0245], axes, face);
+        all.limb(at(s * 0.012, 0.027, 0.082), at(s * 0.045, 0.025, 0.06), 0.0115, 0.011, face);
+        all.ball(at(s * 0.085, -0.004, -0.006), [0.012, 0.031, 0.02], axes, face);
     }
+    all.limb(at(0.0, 0.01, 0.088), at(0.0, -0.026, 0.104), 0.0085, 0.013, face);
+    all.on = None;
     if helmet {
         let (kind, c) = w.helmet;
         let shell = Paint { seed: 5, ..paint(if kind == 0 { Kind::Cloth } else { Kind::Metal }, c) };
@@ -508,22 +591,68 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, helmet: bool) {
         return;
     }
     let cloth = Paint { seed: w.top.seed ^ 31, ..paint(Kind::Cloth, w.pack.map_or([54.0, 56.0, 60.0], |p| p.1)) };
-    // Hair lies over the crown and the back of the head and leaves the face free.
-    let mane = (unit([0.0, 0.62, -0.78]), -0.12);
+    // Hair lies over the crown and the back of the head and leaves the face free. It grows out of the painted edge: at the front it is as thin as a
+    // finger nail, on the crown it is thick, and its rim is torn.
+    let mane = (unit([0.0, 0.62, -0.78]), -0.33);
+    let from = all.all.len();
+    let tuft = |all: &mut Heap, a: V, b: V, ra: f32, rb: f32| all.flat_limb(at(a[0], a[1], a[2]), at(b[0], b[1], b[2]), ra, rb, axes[1], 0.8, hair);
     match w.head {
         Head::Bald => {}
-        Head::Short | Head::Hood => all.dome(at(0.0, 0.022, -0.006), [0.094, 0.124, 0.114], axes, Some(mane), hair),
+        Head::Short | Head::Hood => {
+            let cut = hair.seed >> 5 & 3;
+            let thick = if cut == 3 { 0.0 } else { 0.004 };
+            all.dome(at(0.0, 0.034 + thick * 0.5, -0.014 - thick * 0.5), [0.087 + thick, 0.104 + thick, 0.107 + thick], axes, Some(mane), hair);
+            let s = if hair.seed & 1 == 0 { 1.0f32 } else { -1.0 };
+            match cut {
+                // Combed up at the front.
+                0 => {
+                    tuft(all, [-0.04, 0.104, 0.052], [0.04, 0.11, 0.05], 0.02, 0.022);
+                    tuft(all, [-0.03, 0.118, 0.02], [0.03, 0.12, 0.015], 0.021, 0.021);
+                }
+                // Parted at one side and laid over.
+                1 => {
+                    tuft(all, [s * 0.042, 0.098, 0.058], [s * -0.05, 0.088, 0.045], 0.016, 0.021);
+                    tuft(all, [s * 0.03, 0.115, 0.02], [s * -0.058, 0.09, 0.0], 0.02, 0.024);
+                    tuft(all, [s * 0.02, 0.118, -0.03], [s * -0.055, 0.092, -0.05], 0.02, 0.022);
+                }
+                // As he got up.
+                2 => {
+                    for k in 0..7 {
+                        let v = |n: u32| (hair.seed.rotate_left(k * 5 + n * 11) & 255) as f32 / 255.0 - 0.5;
+                        let (x, z) = (v(0) * 0.1, 0.05 - 0.02 * k as f32);
+                        tuft(all, [x, 0.108 - x.abs() * 0.3, z], [x + v(1) * 0.05, 0.12 - x.abs() * 0.5, z + v(2) * 0.05], 0.017, 0.014);
+                    }
+                }
+                _ => {}
+            }
+        }
         Head::Long => {
-            all.dome(at(0.0, 0.022, -0.006), [0.099, 0.125, 0.119], axes, Some(mane), hair);
-            all.flat_limb(at(0.0, 0.02, -0.075), at(0.0, -0.17, -0.1), 0.066, 0.045, axes[0], 0.55, hair);
+            all.dome(at(0.0, 0.034, -0.014), [0.093, 0.108, 0.113], axes, Some(mane), hair);
+            tuft(all, [0.02, 0.11, 0.045], [-0.066, 0.05, 0.03], 0.018, 0.018);
+            tuft(all, [0.02, 0.11, 0.045], [0.07, 0.05, 0.03], 0.018, 0.018);
+            if hair.seed & 8 == 0 {
+                // Loose over the neck.
+                all.flat_limb(at(0.0, 0.02, -0.07), at(0.0, -0.16, -0.085), 0.075, 0.056, axes[0], 0.55, hair);
+                for s in [-1.0f32, 1.0] {
+                    all.limb(at(s * 0.076, 0.03, -0.01), at(s * 0.066, -0.13, -0.035), 0.021, 0.015, hair);
+                }
+            } else {
+                // Tied at the back.
+                all.ball(at(0.0, 0.03, -0.118), [0.026, 0.026, 0.022], axes, hair);
+                all.flat_limb(at(0.0, 0.02, -0.13), at(0.0, -0.15, -0.115), 0.027, 0.015, axes[0], 0.7, hair);
+            }
         }
         Head::Cap => {
-            all.dome(at(0.0, 0.018, -0.004), [0.09, 0.116, 0.108], axes, Some(mane), hair);
-            all.dome(at(0.0, 0.03, -0.002), [0.097, 0.108, 0.115], axes, Some(([0.0, 1.0, 0.0], 0.22)), cloth);
-            all.cube(at(0.0, 0.054, 0.135), [0.06, 0.006, 0.05], axes, Paint { c: mul(cloth.c, 0.8), ..cloth });
+            all.dome(at(0.0, 0.034, -0.014), [0.088, 0.103, 0.108], axes, Some(mane), hair);
+            all.dome(at(0.0, 0.03, -0.004), [0.095, 0.112, 0.114], axes, Some((unit([0.0, 1.0, -0.12]), 0.2)), cloth);
+            // The peak bends down at its sides.
+            for s in [-1.0f32, 1.0] {
+                all.cube(at(s * 0.032, 0.052, 0.13), [0.036, 0.005, 0.046], frame(add(axes[2], mul(axes[1], -0.12)), add(axes[1], mul(axes[0], s * 0.22))), Paint { c: mul(cloth.c, 0.85), ..cloth });
+            }
         }
         Head::Beanie => all.dome(at(0.0, 0.028, -0.004), [0.096, 0.118, 0.115], axes, Some((unit([0.0, 1.0, -0.35]), 0.05)), cloth),
     }
+    all.with(from, |s| if s.paint.kind == Kind::Hair { (s.rag, s.on) = (0.26, Some((axes, p.head))) });
 }
 
 /// How far before its grip a rifle ends, by its number.
@@ -567,6 +696,7 @@ pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: 
         2 => all.flat_limb(at(0.0, -0.03, 0.12), at(0.0, -0.2, 0.125), 0.024, 0.024, axes[2], 0.5, black),
         _ => all.flat_limb(at(0.0, -0.03, 0.09), at(0.0, -0.165, 0.115), 0.029, 0.029, axes[2], 0.4, black),
     }
+    let small = std::mem::replace(&mut all.fine, true);
     // Sights: a tube with a lens, or a small housing and a post.
     if scope {
         all.drum(at(0.0, 0.07, -0.05), at(0.0, 0.07, 0.13), 0.015, black);
@@ -576,33 +706,55 @@ pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: 
         cube(all, 0.0, 0.055, [0.02, 0.08], 0.015, 0.021, black);
     }
     cube(all, 0.0, 0.038, [hand - 0.03, hand - 0.015], 0.005, 0.022, black);
+    all.fine = small;
 }
 
 /// What somebody does with his body beyond what the fighter says of himself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Doing {
-    pub aims: bool,
+    /// 0 to 1: how far the rifle has come up to his shoulder.
+    pub raised: f32,
     /// The way he goes in the world and how fast, when it is known.
     pub goes: Option<(f32, f32)>,
+    /// How far behind him a wall stands, if one is near.
+    pub room: Option<f32>,
+}
+
+/// What somebody always does his own way: how low he lets the muzzle hang, how he sets his feet.
+fn habits(seed: u64, who: usize) -> u64 {
+    hash2(seed ^ 0x706f_7365, who as i32, 11)
+}
+
+/// Three of ten go about with the rifle up although they see nobody. Not while they run, and not the player.
+pub fn carries_it_up(seed: u64, who: usize) -> bool {
+    who > 0 && habits(seed, who) >> 50 & 15 < 5
+}
+
+fn runs(f: &Fighter, goes: Option<(f32, f32)>) -> bool {
+    f.stance == 0 && goes.is_none_or(|g| g.1 > 3.2)
+}
+
+/// Where the rifle of somebody goes to: 1 to his shoulder.
+pub fn raises(seed: u64, f: &Fighter, who: usize, aims: bool, goes: Option<(f32, f32)>) -> f32 {
+    f32::from(u8::from(f.armed && (aims || carries_it_up(seed, who) && !(f.moving && runs(f, goes)))))
 }
 
 /// So many metres a point of the picture has at him: less of him is made when he is far.
 fn heap(point: f32) -> Heap {
-    Heap { all: Vec::with_capacity(72), least: point * 0.3 }
+    Heap { all: Vec::with_capacity(88), least: (point * 0.4).min(0.035), ..Heap::default() }
 }
 
 /// Somebody alive. `lean`: how the ground rises a metre to his right and before him.
 pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2], point: f32) -> Model {
     let wear = Wear::of(seed, who);
-    let odd = hash2(seed ^ 0x706f_7365, who as i32, (f.x / 24.0) as i32 * 64 + (f.z / 24.0) as i32);
-    let runs = doing.goes.map_or(f.stance == 0, |g| g.1 > 3.2 && f.stance == 0);
+    let (odd, runs) = (habits(seed, who), runs(f, doing.goes));
     // Metres of a double step.
     let long = if f.swims { 1.6 } else if f.stance == 2 { 0.9 } else if f.stance == 1 { DOUBLE[2] } else if runs { DOUBLE[0] } else { DOUBLE[1] };
     let turn = f.gone / long + (hash2(seed, who as i32, 77) & 255) as f32 / 255.0;
     let way = (f.moving || f.swims).then(|| doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)));
-    // Three of ten go about with the rifle up although they see nobody.
-    let ready = f.armed && odd >> 50 & 15 < 5 && !(runs && f.moving) && who > 0;
-    let pose = holds(f, doing.aims || ready, runs, way, turn, lean, odd);
+    let stands = |aims: bool| holds(f, aims, runs, way, turn, lean, doing.room.unwrap_or(9.0), odd);
+    let raised = if f.armed { doing.raised.clamp(0.0, 1.0) } else { 0.0 };
+    let pose = match raised { 0.0 => stands(false), 1.0 => stands(true), t => between(&stands(false), &stands(true), t * t * (3.0 - 2.0 * t)) };
     let mut all = heap(point);
     // Who lies has it flat on his back, so that it does not look out of the grass that hides him.
     let mut wear = wear;
@@ -623,10 +775,10 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     m.flash = flash.map(|p| mul(p, if f.stance == 0 { wear.tall } else { 1.0 }));
     if f.stance == 2 {
         (m.stands, m.lean) = (false, lean);
-        m.dark = vec![([0.0, -1.3], [0.0, 0.1], 0.32, 0.5)];
+        m.dark = vec![dark([0.0, pose.hips[2] - 0.35], [0.0, 0.1], 0.32, 0.26, 0.5)];
     } else if !f.swims {
-        m.dark = pose.foot.iter().map(|p| ([p[0], p[2] - 0.05], [p[0], p[2] + 0.12], 0.16, 0.6 * (1.0 - (p[1] - 0.09).clamp(0.0, 0.2) * 4.0))).collect();
-        m.dark.push(([0.0, 0.0], [0.0, 0.0], 0.5, 0.25));
+        m.dark = pose.foot.iter().map(|p| dark([p[0], p[2] - 0.05], [p[0], p[2] + 0.12], 0.13, 0.12, 0.6 * (1.0 - (p[1] - 0.09).clamp(0.0, 0.2) * 4.0))).collect();
+        m.dark.push(dark([0.0; 2], [0.0; 2], 0.45, 0.45, 0.25));
     } else {
         m.from_y = 0.0;
     }
@@ -648,7 +800,7 @@ pub fn fallen(seed: u64, f: &Fighter, who: usize, lean: [f32; 2], point: f32) ->
     let mut m = Model::new([f.x, f.y, f.z], f.yaw, all.all);
     (m.stands, m.lean) = (false, lean);
     m.ground = lean;
-    m.dark = vec![([0.0, -0.75], [0.0, 0.65], 0.32, 0.5)];
+    m.dark = vec![dark([0.0, -0.75], [0.0, 0.65], 0.3, 0.25, 0.5)];
     m
 }
 
@@ -675,7 +827,7 @@ mod tests {
             f.moving = who % 3 == 0;
             f.gone = who as f32 * 0.37;
             (f.vest, f.helmet) = (who % 2 == 0, who % 4 == 0);
-            let m = somebody(5, &f, who, Doing { aims: who % 2 == 1, goes: None }, [0.0; 2], 0.0);
+            let m = somebody(5, &f, who, Doing { raised: (who % 2) as f32, ..Doing::default() }, [0.0; 2], 0.0);
             for side in 0..6 {
                 let a = side as f32 * 1.047;
                 let (dx, dz) = (a.sin(), a.cos());
@@ -723,6 +875,69 @@ mod tests {
                         assert!(5.0 - t < TALL[stance] + 0.05, "stance {stance}, {who}: {} at {x} {z}", 5.0 - t);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn little_of_a_figure_lies_where_no_round_meets_it() {
+        // Of all lines that meet somebody from the side, those that pass the boxes of a round. The rest is arms, rifle, pack and spread legs.
+        for (stance, most) in [(0, 0.08), (1, 0.12), (2, 0.32)] {
+            let mut n = [0u32; 2];
+            for who in 0..24 {
+                let mut f = one(stance);
+                (f.yaw, f.moving, f.gone) = (who as f32 * 0.9, who % 3 == 0, who as f32 * 0.37);
+                (f.vest, f.helmet) = (who % 2 == 0, who % 4 == 0);
+                let m = somebody(5, &f, who, Doing { raised: (who % 2) as f32, ..Doing::default() }, [0.0; 2], 0.0);
+                for side in 0..6 {
+                    let (dx, dz) = (side as f32 * 1.047).sin_cos();
+                    for (i, k) in (0..70).flat_map(|i| (0..40).map(move |k| (i, k))) {
+                        let u = (i as f32 - 34.5) * 0.05;
+                        let (o, d) = ([-dx * 8.0 + dz * u, (k as f32 + 0.5) * 0.05, -dz * 8.0 - dx * u], [dx, 0.0, dz]);
+                        if m.first(o, d).is_some() {
+                            n[0] += 1;
+                            n[1] += u32::from(hits(o, d, &f).is_none());
+                        }
+                    }
+                }
+            }
+            let part = n[1] as f32 / n[0] as f32;
+            println!("stance {stance}: {part:.3} of the figure lies outside");
+            assert!(part < most, "stance {stance}: {part}");
+        }
+    }
+
+    #[test]
+    fn legs_of_who_lies_do_not_go_into_the_wall_behind_him() {
+        for who in 0..20 {
+            for room in [0.6f32, 0.8, 1.0] {
+                let mut f = one(2);
+                (f.moving, f.gone) = (who % 2 == 0, who as f32 * 0.1);
+                let m = somebody(5, &f, who, Doing { room: Some(room), ..Doing::default() }, [0.0; 2], 0.0);
+                // Looked at from above, nothing of him lies more than a hand's breadth behind the face of the wall.
+                for (i, k) in (0..60).flat_map(|i| (0..30).map(move |k| (i, k))) {
+                    let (x, z) = ((i as f32 - 29.5) * 0.025, -room - 0.05 - k as f32 * 0.025);
+                    assert!(m.first([x, 3.0, z], [0.0, -1.0, 0.0]).is_none(), "{who}: {x} {z} with {room}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_leaps_from_one_picture_to_the_next() {
+        // Over the lines of any net on the ground, and while a rifle comes up in four pictures.
+        let ends = |f: &Fighter, raised: f32| somebody(5, f, 7, Doing { raised, ..Doing::default() }, [0.0; 2], 0.0).all.iter().flat_map(|s| s.ends).map(|e| e.0).collect::<Vec<_>>();
+        let most = |a: &[V], b: &[V]| a.iter().zip(b).map(|(a, b)| super::super::solid::len(sub(*a, *b))).fold(0.0, f32::max);
+        for stance in 0..2 {
+            let mut f = one(stance);
+            let still = ends(&f, 0.0);
+            for k in 1..200 {
+                (f.x, f.z) = (k as f32 * 0.7, k as f32 * 0.4);
+                assert!(most(&still, &ends(&f, 0.0)) < 1e-6);
+            }
+            for k in 0..10 {
+                let (a, b) = (ends(&f, k as f32 / 10.0), ends(&f, (k + 1) as f32 / 10.0));
+                assert!(a.len() == b.len() && most(&a, &b) < 0.3, "{}", most(&a, &b));
             }
         }
     }

@@ -361,14 +361,14 @@ impl<'a> View<'a> {
             let h = |r: f32, u: f32| game.land.height(c.x + r * yaw.cos() + u * yaw.sin(), c.z - r * yaw.sin() + u * yaw.cos());
             if (h(0.0, 0.0) - c.y).abs() > 0.12 { [0.0; 2] } else { [(h(0.8, 0.0) - h(-0.8, 0.0)) / 1.6, (h(0.0, 0.8) - h(0.0, -0.8)) / 1.6].map(|v| v.clamp(-0.7, 0.7)) }
         };
-        for (n, c) in cards.iter_mut().enumerate() {
+        cards.par_iter_mut().enumerate().for_each(|(n, c)| {
             let at = [c.x, c.y, c.z];
             let far = (c.x - self.eye[0]).hypot(c.z - self.eye[2]);
             let point = far / self.focal;
             let mut model = match c.what {
-                What::Smoke(_) => continue,
+                What::Smoke(_) => return,
                 // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
-                What::Person(f, 0) if self.eye != f.eye() && far < 0.75 && (self.eye[1] - f.eye()[1]).abs() < 0.8 => { c.half = -1.0; continue }
+                What::Person(f, 0) if self.eye != f.eye() && far < 0.75 && (self.eye[1] - f.eye()[1]).abs() < 0.8 => { c.half = -1.0; return }
                 What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
                 What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
@@ -383,7 +383,7 @@ impl<'a> View<'a> {
             };
             model.seen_from(&look, &|p| self.sunny(p));
             c.model = Some(model);
-        }
+        });
     }
 
     /// One upright line of the picture, from the top.
@@ -616,28 +616,30 @@ impl<'a> View<'a> {
 
     /// Dark ground at the feet of everybody and under everything, before anybody is drawn on it.
     fn shadows(&self, out: &mut [[u8; 3]; H], depth_of: &[f32; H], grassy: &[bool; H], x: usize, cards: &[Card], seen: &[(f32, u32)]) {
-        let Some(look) = self.look() else { return };
+        if self.style.is_none() {
+            return;
+        }
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
         let (square, (sy, cy)) = ((1.0 + slope * slope).sqrt(), self.yaw.sin_cos());
+        // Where a point meets the land: looked for once, whoever throws a shadow there.
+        let mut land = [Err(f32::NAN); H];
         for (far, c) in seen {
             let card = &cards[*c as usize];
             let Some(m) = &card.model else { continue };
             // Who lies in the grass is not given away by what is dark about him.
             let hides = matches!(card.what, What::Person(f, _) if f.stance == 2);
-            for y in 0..H {
-                if (depth_of[y] - far).abs() > 4.5 || grassy[y] && hides {
+            for y in m.rows.0..m.rows.1 {
+                let t = depth_of[y] / square;
+                if !m.may_darken(self.eye[0] + (sy + cy * slope) * t, self.eye[2] + (cy - sy * slope) * t, 0.05 + 0.015 * t) || grassy[y] && hides {
                     continue;
                 }
-                let t = depth_of[y] / square;
-                let at = |part: f32| {
-                    let d = [sy + cy * slope, (self.horizon - y as f32 - part) / self.focal, cy - sy * slope];
-                    // The ground is known in steps; the plane on which he stands is known everywhere.
-                    let even = m.on_ground(self.eye, d);
-                    let t = if !grassy[y] && (even - t).abs() < 0.3 + 0.03 * t { even } else { t };
-                    m.darkens(look.style, [self.eye[0] + d[0] * t, self.eye[1] + d[1] * t, self.eye[2] + d[2] * t], *far)
-                };
-                // Twice, so that the edge of a shadow is not a saw.
-                let by = if grassy[y] { at(0.5) } else { let (a, b) = (at(0.25), at(0.75)); std::array::from_fn(|k| (a[k] + b[k]) / 2.0) };
+                let d = [sy + cy * slope, (self.horizon - y as f32 - 0.5) / self.focal, cy - sy * slope];
+                if matches!(land[y], Err(t) if t.is_nan()) {
+                    land[y] = if grassy[y] { Ok(t) } else { self.on_land(d, t) };
+                }
+                // On a floor the plane on which it stands is known everywhere.
+                let t = land[y].unwrap_or_else(|t| { let even = m.on_ground(self.eye, d); if (even - t).abs() < 0.3 + 0.03 * t { even } else { t } });
+                let by = m.darkens([self.eye[0] + d[0] * t, self.eye[1] + d[1] * t, self.eye[2] + d[2] * t], *far);
                 if by != [1.0; 3] {
                     out[y] = std::array::from_fn(|k| (f32::from(out[y][k]) * by[k]) as u8);
                 }
@@ -645,20 +647,40 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Where a line from the eye along `d` meets the land near `t`, which the picture knows only in steps. Err with `t` where it meets something else.
+    fn on_land(&self, d: [f32; 3], t: f32) -> Result<f32, f32> {
+        let over = |t: f32| self.eye[1] + d[1] * t - self.game.land.height(self.eye[0] + d[0] * t, self.eye[2] + d[2] * t);
+        let high = over(t);
+        if high.abs() > 0.1 + 0.03 * t {
+            return Err(t);
+        }
+        let falls = (over(t + 0.05) - high) / 0.05;
+        if falls > -1e-3 {
+            return Ok(t);
+        }
+        Ok((t - high / falls).clamp(t - 0.2 - 0.03 * t, t + 0.2 + 0.03 * t))
+    }
+
     /// One upright line of a true shape.
     #[allow(clippy::too_many_arguments)]
     fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
         let Some(look) = self.look() else { return };
         let (who, seen_through) = match card.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
-        // Grass hides him as a whole, as it does for the bots; the ground hides what is behind it.
-        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 } else { depth_of[y] < at - 0.4 };
+        // Grass hides him as a whole, as it does for the bots; the ground hides what is behind it. His legs are hidden by every blade that stands
+        // before them, so that no boot floats among the leaves.
+        let square = (1.0 + ((x as f32 + 0.5 - W as f32 / 2.0) / self.focal).powi(2)).sqrt();
+        let high = |y: usize, at: f32| self.eye[1] + (self.horizon - y as f32 - 0.5) / self.focal * at / square - card.y;
+        let legs = match card.what { What::Person(f, _) => [0.8, 0.45, 0.25][f.stance], _ => 0.0 };
+        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && (depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 || depth_of[y] < at - 0.05 && high(y, at) < legs) } else { depth_of[y] < at - 0.4 };
         m.draw(&look, x, &hidden, &mut |y, dot| {
             if dot.far >= nearest[y] {
                 return;
             }
             let glows = dot.far.is_nan();
+            // Between the blades the lowest part of him goes over into the grass.
+            let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills };
             let c = if glows { dot.c } else { self.lit(dot.c, dot.far, curtain) };
-            out[y] = ink(mix(out[y].map(f32::from), c, dot.fills));
+            out[y] = ink(mix(out[y].map(f32::from), c, fills));
             if !glows && dot.fills >= 0.5 {
                 (whose[y], nearest[y]) = (who, dot.far);
             }

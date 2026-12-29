@@ -248,6 +248,8 @@ pub struct Fighter {
     stride: f32,
     /// All the metres it went, so that its legs keep step with the ground. Only the picture asks for it.
     pub gone: f32,
+    /// 0 to 1: how far its rifle has come up to its shoulder. Only the picture asks for it.
+    pub raised: f32,
     /// Metres a second downwards, while nothing carries it.
     falls: f32,
     /// Where a vault ends, and the steps to there.
@@ -304,7 +306,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, raised: 0.0, falls: 0.0, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -1118,6 +1120,12 @@ impl Battle {
     fn wear(&mut self, i: usize) {
         let harm = if self.config.real { real::ZONE_HARM[(self.phase as usize).min(8)] } else { [0.6, 1.0, 2.0, 4.0, 7.0, 11.0][(self.phase as usize).min(5)] } * STEP_S;
         let full = if self.config.real { 100.0 } else { 80.0 };
+        if self.config.close {
+            // Up or down in a fifth of a second.
+            let to = self.raises(i);
+            let f = &mut self.fighters[i];
+            f.raised += (to - f.raised).clamp(-STEP_S / 0.2, STEP_S / 0.2);
+        }
         let f = &mut self.fighters[i];
         if !f.alive {
             return;
@@ -1765,15 +1773,42 @@ impl Battle {
         who.fired_at.is_some_and(|at| self.step.saturating_sub(at) < GIVEN_AWAY)
     }
 
-    /// What the picture has to know of somebody beyond what he says himself: whether his rifle is up, and which way and how fast he goes.
-    pub(super) fn doing(&self, i: usize) -> super::figure::people::Doing {
+    /// Where the rifle of somebody goes to: 1 to his shoulder, 0 down.
+    pub(super) fn raises(&self, i: usize) -> f32 {
+        let f = &self.fighters[i];
+        let aims = if i == 0 { f.armed && (self.shouldered || self.aiming || f.flash_left > 0) } else { f.takes_aim(self.step) };
+        super::figure::people::raises(self.seed, f, i, aims, self.goes(i))
+    }
+
+    /// Which way and how fast somebody goes, when it is known.
+    fn goes(&self, i: usize) -> Option<(f32, f32)> {
         let f = &self.fighters[i];
         let (now, then) = (f.taken_to_be(self.step, 1, 0.0), f.taken_to_be(self.step, 4, 0.0));
         let (x, z) = (now.0 - then.0, now.1 - then.1);
         let speed = x.hypot(z) / (3.0 * STEP_S);
         // Set down somewhere else he did not go there.
-        let goes = (f.moving && (0.3..9.0).contains(&speed) && (now.0 - f.x).hypot(now.1 - f.z) < 1.0).then(|| (x.atan2(z), speed));
-        super::figure::people::Doing { aims: if i == 0 { f.armed && (self.shouldered || self.aiming || f.flash_left > 0) } else { f.takes_aim(self.step) }, goes }
+        (f.moving && (0.3..9.0).contains(&speed) && (now.0 - f.x).hypot(now.1 - f.z) < 1.0).then(|| (x.atan2(z), speed))
+    }
+
+    /// What the picture has to know of somebody beyond what he says himself.
+    pub(super) fn doing(&self, i: usize) -> super::figure::people::Doing {
+        let f = &self.fighters[i];
+        // Nobody fires from the hip.
+        let raised = if f.flash_left > 0 { 1.0 } else { f.raised };
+        super::figure::people::Doing { raised, goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
+    }
+
+    /// How far behind somebody who lies the first thing stands that his legs would go into.
+    fn room_behind(&self, f: &Fighter) -> Option<f32> {
+        let (dx, dz) = (-f.yaw.sin(), -f.yaw.cos());
+        let mut room = 1.4f32;
+        self.along(f.x, f.z, dx, dz, 1.4, |ids, leaves| {
+            for b in ids.iter().map(|i| &self.blocks[*i as usize]).filter(|b| b.y[0] < f.y + 0.3 && b.y[1] > f.y + 0.15) {
+                room = ray_box([f.x, f.y + 0.2, f.z], [dx, 0.0, dz], &Block { y: [f.y, f.y + 0.5], ..*b }).map_or(room, |t| room.min(t));
+            }
+            room <= leaves
+        });
+        (room < 1.4).then_some(room.max(0.5))
     }
 
     /// Whether leaves and grass hide all of somebody.
