@@ -6,6 +6,7 @@ use sandbox_world::rng::hash2;
 
 use super::land::Cover;
 use super::look::Style;
+use super::outdoors;
 use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
 use crate::render::GameFrame;
 
@@ -205,13 +206,18 @@ impl<'a> View<'a> {
             Some(s) => mix(c, s.haze, 1.0 - 0.5f32.powf(far / s.half_gone_m)),
             None => mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75),
         };
-        if far > curtain { mix(c, BLUE, 0.4) } else { c }
+        if far > curtain { mix(c, BLUE, self.style.as_ref().map_or(0.4, |s| outdoors::wall(s, curtain))) } else { c }
     }
 
     /// 1 where the sun reaches a place, 0 in the shadow of something. With `close` only.
     #[allow(dead_code)]
-    fn sunny(&self, _at: [f32; 3]) -> f32 {
-        1.0
+    fn sunny(&self, at: [f32; 3]) -> f32 {
+        self.style.as_ref().map_or(1.0, |s| self.game.outdoors.sunny(self.game, s, at))
+    }
+
+    /// Land or water at a place and the light on it, with `close`. `rise`: how far over the ground, among the tops of a far wood.
+    fn earth(&self, style: &Style, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
+        self.game.outdoors.earth(self.game, style, self.eye, self.focal, x, z, rise, bare)
     }
 
     /// Through a scope: the picture as before, and in the lens in the middle what lies far.
@@ -261,14 +267,18 @@ impl<'a> View<'a> {
             self.rgb.fill(shade);
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
+        if let Some(style) = &self.style {
+            self.game.outdoors.prepare(style);
+        }
         let (columns, _) = self.columns(false);
+        let tone = self.style.map(|_| outdoors::Tone::new());
         // A few rows at a time, so that the lines stay near at hand; it took a quarter of the drawing one point after the other.
         const BAND: usize = 16;
         self.rgb.par_chunks_mut(W * 3 * BAND).enumerate().for_each(|(band, rows)| {
             let (high, first) = (rows.len() / (W * 3), band * BAND);
             for (x, column) in columns.iter().enumerate() {
                 for (k, c) in column[first..first + high].iter().enumerate() {
-                    rows[(k * W + x) * 3..][..3].copy_from_slice(c);
+                    rows[(k * W + x) * 3..][..3].copy_from_slice(&tone.as_ref().map_or(*c, |t| t.of(*c)));
                 }
             }
         });
@@ -399,9 +409,19 @@ impl<'a> View<'a> {
         let mut depth = [f32::INFINITY; H];
         let mut grassy = [false; H];
         let (mut filled, mut far) = (H, 0.35f32);
-        while far < FAR * 1.4 && filled > 0 && far < shut + 1.0 {
+        let ends = if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        let mut under = (0.0f32, [[0.0f32; 3]; 2], [0.0f32; 3]);
+        // The highest the ground rises in the picture, to a part of a row.
+        let mut crest = H as f32;
+        while far < ends && filled > 0 && far < shut + 1.0 {
             let (gx, gz) = (ex + dx * far, ez + dz * far);
-            let bed = game.land.height(gx, gz);
+            let mut bed = game.land.height(gx, gz);
+            if self.style.is_some() {
+                if row_of(bed + outdoors::CANOPY_HIGH_M, far) < filled as f32 + 1.0 {
+                    bed += outdoors::canopy(game, gx, gz, bed, far);
+                }
+                crest = crest.min(row_of(bed.max(0.0), far));
+            }
             // Blades that stand up from the ground, near by.
             let grass = match &game.green {
                 Some(green) if bed > 0.3 && far > 1.2 && far < super::green::GRASS_FAR => {
@@ -413,13 +433,21 @@ impl<'a> View<'a> {
             if grass > 0.06 {
                 let row = (row_of(bed + grass, far) + 0.5).clamp(0.0, H as f32) as usize;
                 if row < filled {
-                    let root = ground(game, gx, gz, bed, far);
-                    let blade = mix(root, [96.0, 128.0, 52.0], 0.55).map(|v| v * (0.72 + 0.5 * grain(12, gx * 14.0, gz * 14.0)));
+                    // With `close` the earth between the blades is asked about once for every few steps.
+                    if let Some(s) = self.style.as_ref().filter(|_| far > under.0) {
+                        under = (far * if far < 30.0 { 1.03 } else { 1.012 } + 0.05, self.earth(s, gx, gz, 0.0, false), outdoors::blades(s));
+                    }
+                    let own = self.style.is_some().then_some((under.1, under.2));
+                    let (root, tip, sun) = own.map_or_else(|| (ground(game, gx, gz, bed, far), [96.0, 128.0, 52.0], [1.0; 3]), |([root, sun], tip)| (root, tip, sun));
+                    // With `close` single blades are lost in the meadow before they are no longer drawn.
+                    let lost = if own.is_some() { ((far - 45.0) / 50.0).clamp(0.0, 1.0) } else { 0.0 };
+                    let blade = mix(root, tip, 0.55 * (1.0 - lost)).map(|v| v * (0.72 + 0.5 * grain(12, gx * 14.0, gz * 14.0)) * (1.0 - lost) + v * lost);
+                    let blade: [f32; 3] = std::array::from_fn(|k| blade[k] * sun[k]);
                     let foot = row_of(bed, far);
                     for y in row..filled {
                         // Dark at the root and light at the tip.
                         let up = ((foot - y as f32) / (foot - row as f32).max(1.0)).clamp(0.0, 1.0);
-                        out[y] = ink(self.lit(blade.map(|v| v * (0.7 + 0.35 * up)), far, curtain));
+                        out[y] = ink(self.lit(blade.map(|v| v * (0.7 + 0.35 * up + (0.3 - 0.35 * up) * lost)), far, curtain));
                         depth[y] = far;
                     }
                     grassy[row..filled].fill(true);
@@ -428,19 +456,44 @@ impl<'a> View<'a> {
             }
             let row = (row_of(bed.max(0.0), far) + 0.5).clamp(0.0, H as f32) as usize;
             if row < filled {
-                let c = self.lit(ground(game, gx, gz, bed, far), far, curtain);
-                for y in row..filled {
-                    out[y] = ink(c);
-                    depth[y] = far;
+                if self.style.is_none() {
+                    out[row..filled].fill(ink(self.lit(ground(game, gx, gz, bed, far), far, curtain)));
                 }
+                depth[row..filled].fill(far);
                 filled = row;
             }
-            far += 0.03 + far * 0.011;
+            far += 0.03 + far * if far > FAR * 1.4 { 0.02 } else { 0.011 };
+        }
+        // The steps only say what hides. Every point of the ground is painted where its own look meets it, or the steps would show as bands.
+        if let Some(style) = &self.style {
+            for y in (filled..H).filter(|y| !grassy[*y]) {
+                let (after, falls) = (depth[y], (horizon - y as f32 - 0.5) * square / focal);
+                let before = ((after - 0.03) / if after > FAR * 1.42 { 1.02 } else { 1.011 }).max(0.35);
+                let over = |t: f32| ey + falls * t - game.land.surface(ex + dx * t, ez + dz * t);
+                let (a, b) = (over(before).max(0.0), over(after));
+                let at = if b < a { (before + (after - before) * a / (a - b)).clamp(before, after) } else { after };
+                let (x, z) = (ex + dx * at, ez + dz * at);
+                let rise = if at > FAR * 0.9 { (ey + falls * at - game.land.surface(x, z)).max(0.0) } else { 0.0 };
+                let [c, light] = self.earth(style, x, z, rise, true);
+                out[y] = ink(self.lit([0, 1, 2].map(|k| c[k] * light[k]), at, curtain));
+            }
         }
         for y in 0..filled {
+            if let Some(style) = &self.style {
+                let up = (horizon - y as f32 - 0.5) * square / focal;
+                let long = (1.0 + up * up).sqrt();
+                let mut sky = game.outdoors.sky(style, [dx / long, up / long, dz / long]);
+                if up * curtain < 75.0 {
+                    let round = (ex + dx * curtain - game.zone.x).atan2(ez + dz * curtain - game.zone.z) * game.zone.r;
+                    sky = mix(sky, BLUE, outdoors::wall_in_the_sky(style, curtain, up.max(0.0) * curtain, round));
+                }
+                // The edge of a hill against the sky, no harder than a point.
+                let part = if y + 1 == filled && filled < H { (filled as f32 - crest).clamp(0.0, 0.5) } else { 0.0 };
+                out[y] = ink(if part > 0.0 { mix(sky, out[filled].map(f32::from), part) } else { sky });
+                continue;
+            }
             let below = y as f32 + 0.5 - horizon;
-            let (high, low) = self.style.as_ref().map_or(([96.0, 140.0, 200.0], SKY), |s| (s.sky[0], s.sky[1]));
-            let sky = mix(low, high, (-below / H as f32).clamp(0.0, 1.0));
+            let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
             out[y] = ink(if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
         }
         hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
