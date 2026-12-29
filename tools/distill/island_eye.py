@@ -14,6 +14,9 @@ on 965001 to 965208.
 The eye of 2026-12-29 goes on from it for 40 minutes with looks as a stream leaves them (LIKE=1 STREAMED=1, names that end in _stream; ONLY=_stream, so
 that half of what it sees are those and the limits are chosen on them): taught on 985001 to 985026 and 986001 to 986026, limits on 987001 to 987007,
 asked on 988001 to 988010.
+
+The eye for the closer look goes on from that one: LIKE=1 OFFICIAL=1 CLOSE=1 GREEN=1 STREAMED=alone SHOULDER=1 POSED=1, with ALONE=1 here, so that it sees
+only the looks of its folder (train_*, dev_*). Test looks whose names have _strange were drawn with STRANGE=1: a light and colours that no lesson has.
 """
 import json,os,sys,time,numpy as np,torch,torch.nn as nn,torch.nn.functional as F
 R,C,W=28,64,32
@@ -74,9 +77,10 @@ if __name__=='__main__':
     green=lambda k:sorted(f[:-6] for e in ('_green','_stream') for f in glob.glob(k+'_*'+e+'.jsonl') if os.path.exists(f[:-6]+'.rgb'))
     left=[f for e in ('_green','_stream') for k in ('train','dev') for f in glob.glob(k+'_*'+e+'.jsonl') if not os.path.exists(f[:-6]+'.rgb')]; left and print('without pictures, left out:',*sorted(left),flush=True)
     streamed=lambda k:[n for n in green(k) if n.endswith(os.environ.get('ONLY','_stream'))]
-    use=['train_'+l+k for l in L for k in ('','2')]+green('train'); T=data(use); NAMES=[n for n in use for _ in range(min(len(open(n+'.jsonl').readlines()),os.path.getsize(n+'.rgb')//(448*1024*3)))]; Dv=data(streamed('dev') if 'ONLY' in os.environ else ['dev_'+l for l in L]+green('dev')); assert len(Dv['x']),'no looks to choose the limits on'; net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
+    alone='ALONE' in os.environ
+    use=([] if alone else ['train_'+l+k for l in L for k in ('','2')])+green('train'); T=data(use); NAMES=[n for n in use for _ in range(min(len(open(n+'.jsonl').readlines()),os.path.getsize(n+'.rgb')//(448*1024*3)))]; Dv=data(streamed('dev') if 'ONLY' in os.environ else ['dev_'+l for l in L]+green('dev')); assert len(Dv['x']),'no looks to choose the limits on'; net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
     n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); 
-    if 'ONLY' in os.environ: s=np.array([n.endswith(os.environ['ONLY']) for n in NAMES]); p=np.where(s,p/p[s].sum(),p/p[~s].sum())
+    if 'ONLY' in os.environ and not alone: s=np.array([n.endswith(os.environ['ONLY']) for n in NAMES]); p=np.where(s,p/p[s].sum(),p/p[~s].sum())
     p/=p.sum(); peak=2e-3; ways_only='WAYS_ONLY' in os.environ
     if ways_only:  # what sees people stays as it is, its norms too; only the part that sees the ways learns
         for q in (*net.net.parameters(),*net.out.parameters()): q.requires_grad_(False)
@@ -97,6 +101,7 @@ if __name__=='__main__':
     net.eval(); f=lambda j:net(norm(pic(Dv,j)).to(memory_format=torch.channels_last)); o,w=out(f,Dv); lim=limits(o,Dv); torch.save(dict(sd=net.state_dict(),lim=lim),sys.argv[1]); say('dev',o,w,Dv,lim)
     for g in green('test'):
         Tg=data([g]); o,w=out(lambda j:net(norm(pic(Tg,j)).to(memory_format=torch.channels_last)),Tg); say(g,o,w,Tg,lim)
+    if alone: sys.exit()
     Te=data(['test_'+l for l in L]); o,w=out(lambda j:net(norm(pic(Te,j)).to(memory_format=torch.channels_last)),Te); say('test',o,w,Te,lim)
     gen=torch.Generator().manual_seed(5)
     def lit(j): x=pic(Te,j); k=len(x); g=torch.rand(k,3,1,1,generator=gen)*.8+.55; l=torch.rand(k,1,1,1,generator=gen)*50-25; return net(norm((x*g+l+(torch.rand(x.shape,generator=gen)-.5)*28).clamp(0,255)))
