@@ -29,7 +29,14 @@ pub struct QuickEye {
 
 impl QuickEye {
     pub fn own(device: &Device) -> Result<Self> {
-        Self::load(OWN, device)
+        // Another eye than its own, to set two beside each other before one goes into the program.
+        match std::env::var_os("BATTLE_EYE") {
+            Some(file) => {
+                eprintln!("[BATTLE EYE] not its own: {}", file.to_string_lossy());
+                Self::load(&std::fs::read(file)?, device)
+            }
+            None => Self::load(OWN, device),
+        }
     }
 
     pub fn load(bytes: &[u8], device: &Device) -> Result<Self> {

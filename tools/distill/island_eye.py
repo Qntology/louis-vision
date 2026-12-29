@@ -64,7 +64,10 @@ def say(n,o,w,D,lim):
 L=['low','middle','high']
 if __name__=='__main__':
     torch.set_num_threads(int(sys.argv[3]) if len(sys.argv)>3 else 6); torch.manual_seed(0); rng=np.random.default_rng(0); t0=time.time(); most=float(sys.argv[2])*60
-    T=data(['train_'+l+k for l in L for k in ('','2')]); Dv=data(['dev_'+l for l in L]); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
+    # Looks of the island with bushes and grass (GREEN=1) have names that end in _green.
+    import glob
+    green=lambda k:sorted(f[:-6] for f in glob.glob(k+'_*_green.jsonl'))
+    T=data(['train_'+l+k for l in L for k in ('','2')]+green('train')); Dv=data(['dev_'+l for l in L]+green('dev')); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
     n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); p/=p.sum(); peak=2e-3; ways_only='WAYS_ONLY' in os.environ
     if ways_only:  # what sees people stays as it is, its norms too; only the part that sees the ways learns
         for q in (*net.net.parameters(),*net.out.parameters()): q.requires_grad_(False)
@@ -83,6 +86,8 @@ if __name__=='__main__':
         opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),5); opt.step(); step+=1; run=.98*run+.02*loss.item()
         if step%200==0: print(step,round(t),'s loss',round(run,3),flush=True)
     net.eval(); f=lambda j:net(norm(pic(Dv,j)).to(memory_format=torch.channels_last)); o,w=out(f,Dv); lim=limits(o,Dv); torch.save(dict(sd=net.state_dict(),lim=lim),sys.argv[1]); say('dev',o,w,Dv,lim)
+    for g in green('test'):
+        Tg=data([g]); o,w=out(lambda j:net(norm(pic(Tg,j)).to(memory_format=torch.channels_last)),Tg); say(g,o,w,Tg,lim)
     Te=data(['test_'+l for l in L]); o,w=out(lambda j:net(norm(pic(Te,j)).to(memory_format=torch.channels_last)),Te); say('test',o,w,Te,lim)
     gen=torch.Generator().manual_seed(5)
     def lit(j): x=pic(Te,j); k=len(x); g=torch.rand(k,3,1,1,generator=gen)*.8+.55; l=torch.rand(k,1,1,1,generator=gen)*50-25; return net(norm((x*g+l+(torch.rand(x.shape,generator=gen)-.5)*28).clamp(0,255)))
