@@ -6,6 +6,7 @@
 //! `f`, `GraveAccent`, the lost keys, the falls, the zone's clock. **Assumed:** the plane's speed and height, how long the wheel is held,
 //! and the island itself. docs/battleground_frames.md.
 
+use super::moves::KNEES;
 use super::world::{turn_between, Battle, BattleConfig, Solid};
 use super::{Level, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S, STEP_S};
 
@@ -113,6 +114,8 @@ impl Battle {
         let f = &mut self.fighters[0];
         (f.x, f.y, f.z, f.pitch) = (x, y, z, f.pitch);
         f.stays_put();
+        // The canopy lets him down at five metres a second, and his knees give way.
+        self.comes_down(0, KNEES);
         self.air = None;
         let far = |b: &super::world::Block| (x.clamp(b.lo[0], b.hi[0]) - x).hypot(z.clamp(b.lo[1], b.hi[1]) - z);
         let house = self.blocks.iter().filter(|b| b.solid == Solid::Roof).map(far).fold(f32::INFINITY, f32::min);

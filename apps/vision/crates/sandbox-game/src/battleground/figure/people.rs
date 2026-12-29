@@ -2,6 +2,7 @@
 
 use sandbox_world::rng::{hash2, Rng};
 
+use super::super::moves::Lands;
 use super::super::world::{turn_between, Fighter};
 use super::solid::{add, cross, frame, lerp, mul, paint, sub, unit, Heap, Kind, Paint, V};
 use super::{dark, Model};
@@ -341,6 +342,109 @@ fn between(a: &Pose, b: &Pose, t: f32) -> Pose {
             (Some(a), Some(b)) => Some((lerp(a.0, b.0, t), unit(lerp(a.1, b.1, t)), b.2)),
             (_, b) => b,
         },
+    }
+}
+
+/// Over a sill, through the air and down on the ground: what becomes of the way he stands or runs.
+fn moves(f: &Fighter, stands: Pose) -> Pose {
+    if let Some(v) = f.vault.filter(|v| v.of > 0) {
+        // One hand on the sill, the hips beside it, and the legs drawn up and over on the other side. The rifle goes with the other hand.
+        let (over, part) = (v.over(), v.part());
+        let high = 1.78 - f.dips() - 0.27;
+        let hold = v.hold(f);
+        // First the knees come up before him, then the feet go out behind the wall.
+        let out = ((part - 0.3) / 0.35).clamp(0.0, 1.0);
+        let up = [0.0, 1.0, 0.0];
+        let sits = Pose {
+            hips: [0.07, 0.5, -0.16],
+            neck: [-0.03, high - 0.035, 0.05],
+            across: [unit([1.0, 0.14, -0.25]), unit([1.0, 0.1, -0.35])],
+            head: [-0.02, high + 0.125, 0.07],
+            looks: unit([0.0, -0.15, 1.0]),
+            crown: unit([-0.08, 1.0, 0.12]),
+            hand: [[hold[0], hold[1].min(high - 0.1), hold[2].clamp(-0.42, 0.42)], [0.38, high - 0.3, 0.26]],
+            elbow_to: [[-1.0, 0.1, -0.3], [1.0, -0.5, -0.5]],
+            foot: [[-0.02, 0.33 - 0.03 * out, 0.12 + 0.45 * out], [0.26, 0.4 - 0.08 * out, 0.02 + 0.42 * out]],
+            knee_to: [[-0.15, 1.0, 0.7], [0.5, 1.0, 0.5]],
+            toe: [unit([0.0, -0.25, 1.0]), unit([0.2, -0.3, 1.0])],
+            gun: stands.gun.map(|_| ([0.38, high - 0.25, 0.26], unit([-0.35, 0.25, 0.9]), up)),
+        };
+        return between(&stands, &sits, over);
+    }
+    if let Some(l) = f.lands {
+        // He comes to the ground as he flew.
+        let stands = flies(stands, l.spread * (1.0 - (l.part() * 3.5).min(1.0)));
+        let high = 1.0 - 0.27;
+        let up = [0.0, 1.0, 0.0];
+        let gun = stands.gun.map(|_| ([0.34, 0.34, 0.12], unit([-0.25, -0.12, 1.0]), up));
+        let both = l.how == Lands::Hard;
+        // Deep in the knees, the left hand on the ground; who comes down hard goes on both.
+        let deep = Pose {
+            hips: [0.0, 0.36, -0.27],
+            neck: [0.0, high - 0.05, 0.06],
+            across: [[1.0, 0.0, 0.0], unit([1.0, 0.16, 0.0])],
+            head: [0.0, high + 0.12, 0.09],
+            looks: unit([0.0, -0.25, 1.0]),
+            crown: unit([0.0, 1.0, 0.25]),
+            hand: [[-0.2, 0.06, 0.27], if both && gun.is_none() { [0.22, 0.06, 0.25] } else if gun.is_some() { [0.34, 0.29, 0.12] } else { [0.52, 0.42, -0.12] }],
+            elbow_to: [[-1.0, 0.2, 0.0], [1.0, -0.2, -0.4]],
+            foot: [[-0.17, 0.09, 0.1], [0.18, 0.12, -0.2]],
+            knee_to: [[-0.55, 0.4, 1.0], [0.6, 0.1, 1.0]],
+            toe: [unit([-0.3, 0.0, 1.0]), unit([0.3, -0.4, 0.9])],
+            gun,
+        };
+        if l.how == Lands::Rolls {
+            // Drawn together he goes over his shoulder once, and comes up on his feet.
+            let ball = Pose {
+                hips: [0.05, 0.36, -0.2],
+                neck: [0.0, 0.62, 0.14],
+                head: [0.0, 0.7, 0.24],
+                looks: unit([0.0, -0.8, 0.6]),
+                crown: unit([0.0, 0.6, 0.8]),
+                hand: [[-0.16, 0.3, 0.34], [0.2, 0.32, 0.3]],
+                foot: [[-0.1, 0.1, 0.06], [0.12, 0.1, 0.0]],
+                knee_to: [[-0.2, 0.6, 1.0], [0.2, 0.6, 1.0]],
+                gun: gun.map(|_| ([0.18, 0.36, 0.24], unit([-0.9, 0.2, 0.2]), up)),
+                ..deep
+            };
+            let turn = ((l.part() - 0.2) / 0.55).clamp(0.0, 1.0) * std::f32::consts::TAU;
+            return tumbles(between(&stands, &ball, l.deep()), turn, 0.38 * l.deep());
+        }
+        return between(&stands, &deep, l.deep());
+    }
+    flies(stands, f.spreads())
+}
+
+/// In the air: arms out to the sides for balance, legs bent under him and apart, and he looks where he comes down.
+fn flies(stands: Pose, part: f32) -> Pose {
+    if part <= 0.0 {
+        return stands;
+    }
+    let gun = stands.gun.map(|_| ([0.5, 1.2, 0.2], unit([-0.1, 0.35, 0.9]), [0.0, 1.0, 0.0]));
+    let falls = Pose {
+        hips: [0.0, 0.92, -0.08],
+        neck: [0.0, 1.475, 0.05],
+        head: [0.0, 1.635, 0.08],
+        looks: unit([0.0, -0.6, 1.0]),
+        hand: [[-0.66, 1.46, 0.14], if gun.is_some() { [0.5, 1.15, 0.2] } else { [0.64, 1.52, 0.02] }],
+        elbow_to: [[-0.2, -1.0, -0.5], [0.2, -1.0, -0.5]],
+        foot: [[-0.21, 0.24, 0.16], [0.22, 0.34, -0.3]],
+        knee_to: [[-0.3, 0.2, 1.0], [0.35, 0.0, 1.0]],
+        toe: [unit([-0.1, -0.7, 0.8]), unit([0.1, -1.0, 0.4])],
+        gun,
+        ..stands
+    };
+    between(&stands, &falls, part)
+}
+
+/// Head over heels, forwards, by so much about a middle that lies `high`.
+fn tumbles(p: Pose, by: f32, high: f32) -> Pose {
+    let (s, c) = by.sin_cos();
+    let way = |v: V| [v[0], v[1] * c - v[2] * s, v[2] * c + v[1] * s];
+    let at = |v: V| add(way(sub(v, [0.0, high, 0.0])), [0.0, high, 0.0]);
+    Pose {
+        hips: at(p.hips), neck: at(p.neck), across: p.across.map(way), head: at(p.head), looks: way(p.looks), crown: way(p.crown), hand: p.hand.map(at), elbow_to: p.elbow_to.map(way),
+        foot: p.foot.map(at), knee_to: p.knee_to.map(way), toe: p.toe.map(way), gun: p.gun.map(|(grip, dir, up)| (at(grip), way(dir), way(up))),
     }
 }
 
@@ -739,6 +843,8 @@ pub struct Doing {
     pub raised: f32,
     /// The way he goes in the world and how fast, when it is known.
     pub goes: Option<(f32, f32)>,
+    /// How far his body is turned from where he looks, over a sill and in a roll.
+    pub turned: f32,
     /// How far behind him a wall stands, if one is near.
     pub room: Option<f32>,
 }
@@ -774,10 +880,12 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     // Metres of a double step.
     let long = if f.swims { 1.6 } else if f.stance == 2 { 0.9 } else if f.stance == 1 { DOUBLE[2] } else if runs { DOUBLE[0] } else { DOUBLE[1] };
     let turn = f.gone / long + (hash2(seed, who as i32, 77) & 255) as f32 / 255.0;
-    let way = (f.moving || f.swims).then(|| doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)));
+    // Over a sill his legs do something else.
+    let way = ((f.moving || f.swims) && !f.vault.is_some_and(|v| v.of > 0)).then(|| doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)));
     let stands = |aims: bool| holds(f, aims, runs, way, turn, lean, doing.room.unwrap_or(9.0), odd);
     let raised = if f.armed { doing.raised.clamp(0.0, 1.0) } else { 0.0 };
     let pose = match raised { 0.0 => stands(false), 1.0 => stands(true), t => between(&stands(false), &stands(true), t * t * (3.0 - 2.0 * t)) };
+    let pose = moves(f, pose);
     let mut all = heap(point);
     // Who lies has it flat on his back, so that it does not look out of the grass that hides him.
     let mut wear = wear;
@@ -793,7 +901,7 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     if wear.tall < 1.0 && f.stance == 0 && !f.swims {
         shrink(&mut all, wear.tall);
     }
-    let mut m = Model::new([f.x, f.y, f.z], f.yaw, all.all);
+    let mut m = Model::new([f.x, f.y, f.z], f.yaw + doing.turned, all.all);
     m.ground = lean;
     m.flash = flash.map(|p| mul(p, if f.stance == 0 { wear.tall } else { 1.0 }));
     if f.stance == 2 {

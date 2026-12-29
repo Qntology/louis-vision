@@ -24,6 +24,7 @@ pub mod hearing;
 pub mod houses;
 pub mod land;
 pub mod look;
+pub mod moves;
 pub mod like;
 pub mod plants;
 pub mod player;
