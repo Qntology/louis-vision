@@ -167,6 +167,12 @@ impl Land {
         self.height(x, z).max(WATER)
     }
 
+    /// A rise as wide as said on both sides, for tests.
+    #[cfg(test)]
+    pub fn raise(&mut self, x: f32, z: f32, wide: f32, by: f32) {
+        self.each_in((x - wide, z - wide, x + wide, z + wide), |_, _, h, _| *h += by);
+    }
+
     pub fn cover(&self, x: f32, z: f32) -> Cover {
         let at = |v: f32| ((v / CELL).round().max(0.0) as usize).min(self.n - 1);
         self.cover[at(z) * self.n + at(x)]

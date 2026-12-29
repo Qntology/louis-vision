@@ -211,7 +211,7 @@ pub struct Fighter {
     pub blind: u32,
     in_hand: LootKind,
     /// Steps until the grenade in the hand leaves it; it lives already.
-    throw_left: u32,
+    pub(super) throw_left: u32,
     pub kills: u32,
     pub place: u32,
     pub died_of: Option<DeathCause>,
@@ -736,9 +736,11 @@ impl Battle {
         let mut best = reach;
         self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
             for &i in ids {
-                if let Some(t) = ray_box(o, d, &self.blocks[i as usize]).filter(|_| self.blocks[i as usize].solid != Solid::Glass) {
-                    best = best.min(t);
-                }
+                let b = &self.blocks[i as usize];
+                let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
+                // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
+                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best) } else { Some(t) };
+                best = best.min(t.unwrap_or(best));
             }
             best * flat <= leaves
         });
@@ -1155,7 +1157,8 @@ impl Battle {
     fn to_the_cross(&self) -> (f32, f32) {
         let me = &self.fighters[0];
         let (eye, cam) = (me.eye(), self.camera());
-        if cam == eye {
+        // By the rules of the old island, and with the head turned aside, it goes where the body looks.
+        if cam == eye || !self.config.real || self.looks_aside != 0.0 {
             return (me.yaw, me.pitch);
         }
         let d = heading(me.yaw, me.pitch);
@@ -1200,10 +1203,8 @@ impl Battle {
             heal = !held && self.wheel >= super::like::WHEEL_STEPS;
             self.wheel = if held { self.wheel + 1 } else { 0 };
         }
-        let me = &mut self.fighters[0];
-        let zoom = if input.presses("1") { 0.5 } else { 1.0 };
         let right = input.presses("1") && self.to_throw.is_none();
-        if self.third {
+        if self.third && self.config.real {
             if !right && (1..=TAP).contains(&self.right_for) {
                 self.sights = !self.sights;
             }
@@ -1213,6 +1214,10 @@ impl Battle {
             (self.right_for, self.shouldered, self.sights) = (0, false, false);
             self.aiming = right;
         }
+        // Through sights that stay up the hand is as slow and the feet are too.
+        let steadies = input.presses("1") || self.aiming || self.shouldered;
+        let zoom = if steadies { 0.5 } else { 1.0 };
+        let me = &mut self.fighters[0];
         self.aims_for = if self.aiming { self.aims_for + 1 } else { 0 };
         if input.has("LeftAlt") {
             self.looks_aside = (self.looks_aside + input.dx as f32 * RAD_PER_COUNT).clamp(-2.4, 2.4);
@@ -1233,7 +1238,7 @@ impl Battle {
         let (speeds, sprint, slow) = if self.config.real { (real::SPEED, if me.armed { real::SPRINT_ARMED } else { real::SPRINT }, real::WALK) } else { (SPEED, SPRINT, WALK_SLOWLY) };
         let speed = if input.has("LeftControl") {
             slow.min(speeds[me.stance])
-        } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !input.presses("1") {
+        } else if input.has("LeftShift") && along > 0.0 && me.stance == 0 && !steadies {
             sprint
         } else {
             speeds[me.stance]
@@ -1461,7 +1466,7 @@ impl Battle {
             let reach = if self.config.real { 10.0 } else { BLAST_M };
             if v.alive && far < reach && !self.blocked(at, v.chest()) {
                 let harm = if self.config.real {
-                    blast_at(far) * if v.vest { 0.6 } else { 1.0 } * if v.stance == 2 { 0.8 } else { 1.0 }
+                    blast_at(far) * if !v.vest { 1.0 } else if v.vest_left > 0.0 { 0.6 } else { 0.8 } * if v.stance == 2 { 0.8 } else { 1.0 }
                 } else {
                     150.0 * (1.0 - far / BLAST_M).powf(0.8)
                 };
@@ -1686,10 +1691,14 @@ impl Battle {
             && !self.in_the_green(a.eye(), b)
     }
 
+    /// Whether it fired a moment ago: then leaves and grass do not hide it, neither from a bot nor in the picture.
+    pub fn given_away(&self, who: &Fighter) -> bool {
+        who.fired_at.is_some_and(|at| self.step.saturating_sub(at) < GIVEN_AWAY)
+    }
+
     /// Whether leaves and grass hide all of somebody.
     pub fn in_the_green(&self, eye: [f32; 3], who: &Fighter) -> bool {
-        let given_away = who.fired_at.is_some_and(|at| self.step.saturating_sub(at) < GIVEN_AWAY);
-        !given_away && self.green.as_ref().is_some_and(|g| g.hides(&self.land, eye, who.chest()) && g.hides(&self.land, eye, who.eye()))
+        !self.given_away(who) && self.green.as_ref().is_some_and(|g| g.hides(&self.land, eye, who.chest()) && g.hides(&self.land, eye, who.eye()))
     }
 
     /// Whether smoke hangs between two places, or about one of them.
@@ -2015,7 +2024,7 @@ mod tests {
         let harm = |vest: bool, stance: usize| {
             let mut b = field(75.0);
             b.config.real = true;
-            (b.fighters[0].vest, b.fighters[0].stance) = (vest, stance);
+            (b.fighters[0].vest, b.fighters[0].vest_left, b.fighters[0].stance) = (vest, real::VEST, stance);
             let at = b.fighters[0].chest();
             b.burst(Flying { kind: LootKind::Grenade, at: [at[0] + 6.0, at[1] - 0.3, at[2]], speed: [0.0; 3], left: 0, by: 1, touched: true });
             let note = b.under_fire.last().unwrap();
@@ -2046,6 +2055,7 @@ mod tests {
     #[test]
     fn behind_the_shoulder_a_held_button_shoulders_and_a_tap_takes_the_sights() {
         let mut b = field(20.0);
+        b.config.real = true;
         armed(&mut b.fighters[0]);
         let right = |n: u32| StepInput { buttons: vec!["1".into()], repeat: super::super::Repeat(n), ..Default::default() };
         b.act(&[right(10)]).unwrap();
@@ -2056,6 +2066,9 @@ mod tests {
         assert!(!b.shouldered && !b.aiming, "let go after a hold");
         b.act(&[right(3), StepInput::wait(2)]).unwrap();
         assert!(b.aiming && b.camera() == b.player().eye(), "a tap");
+        let was = b.player().z;
+        b.act(&[StepInput::hold(&["w", "LeftShift"], 30)]).unwrap();
+        assert!(b.player().z - was < 5.0, "nobody sprints through the sights: {}", b.player().z - was);
         b.act(&[right(3), StepInput::wait(2)]).unwrap();
         assert!(!b.aiming, "and a tap again");
     }
@@ -2065,7 +2078,7 @@ mod tests {
         for far in [6.0f32, 15.0, 40.0] {
             let mut b = field(far);
             armed(&mut b.fighters[0]);
-            b.third = true;
+            (b.third, b.config.real) = (true, true);
             // The cross on his chest, as the picture shows it.
             let (cam, at) = (b.camera(), b.fighters[1].chest());
             let to = |cam: [f32; 3]| ((at[0] - cam[0]).atan2(at[2] - cam[2]), ((at[1] - cam[1]) / (at[0] - cam[0]).hypot(at[2] - cam[2])).atan());
@@ -2085,7 +2098,7 @@ mod tests {
         for (far, side, pitch) in [(6.0f32, 4.0f32, 0.0f32), (12.0, -6.0, 0.1), (25.0, 10.0, -0.1), (40.0, -15.0, 0.0)] {
             let mut b = field(far);
             armed(&mut b.fighters[0]);
-            b.third = true;
+            (b.third, b.config.real) = (true, true);
             b.fighters[1].x += side;
             b.fighters[0].pitch = pitch;
             let p = super::super::senses::people_shown(&b)[0];

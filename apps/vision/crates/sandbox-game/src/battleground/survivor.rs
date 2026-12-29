@@ -219,6 +219,9 @@ pub struct Survivor {
     hurt_at: Option<u64>,
     /// On trial: shorter runs where it is dangerous, so that it looks more often.
     looks_out: bool,
+    /// The run of this act goes on a way it can go on with at the next look; and how far the last run was meant to go.
+    on_the_way: bool,
+    ran_m: f32,
     /// On trial: pictures come 15 a second, or as many as the danger asks for.
     few_pictures: bool,
     pictures_by_risk: bool,
@@ -285,7 +288,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -333,7 +336,7 @@ impl Survivor {
             self.far_zone = None;
         }
         self.clock_was = Some(clock);
-        // Longer without the map than any zone waits or shrinks: the one it knows may be gone.
+        // As long as the late zones wait: after that the one it knows may be gone. Earlier it only looks again more often than it must.
         if self.now > self.map_at + 45 * STEPS_PER_S as u64 {
             self.far_zone = None;
         }
@@ -498,6 +501,7 @@ impl Survivor {
         let steps = ((metres / RUN_M_PER_S * STEPS_PER_S as f32) as u32).clamp(4, RUN_STEPS);
         act.push(StepInput { repeat: Repeat(steps), ..StepInput::hold(&["w", "LeftShift"], 1) });
         self.meant = steps as f32 / STEPS_PER_S as f32 * RUN_M_PER_S;
+        self.ran_m = self.meant;
         self.last_way = Some(way);
         self.want = (self.legs > 0).then_some(self.towards);
         self.legs = self.legs.saturating_sub(1);
@@ -510,6 +514,7 @@ impl Survivor {
     }
 
     fn go(&mut self, heading: f32, want: f32, ways: &[f32]) -> Vec<StepInput> {
+        self.on_the_way = true;
         let mut act = Vec::new();
         let off = turn_between(heading, want);
         if ways.is_empty() {
@@ -581,7 +586,9 @@ impl Survivor {
         }
         self.shut.extend(self.failed.take());
         if let Some((from, way)) = self.ran.take() {
-            if apart(from, at) < 0.7 {
+            // Where runs are cut short they need not come so far.
+            let least = if self.looks_out { (0.5 * self.ran_m / self.cell_m()).min(0.7) } else { 0.7 };
+            if apart(from, at) < least {
                 self.stuck += 1;
                 self.chart.bump(at.0 + way.sin() * 1.2, at.1 + way.cos() * 1.2);
                 // Wider and wider to one side, then to the other.
@@ -805,12 +812,14 @@ impl Survivor {
     /// Cuts a run short where it is dangerous. Everything else, as a turn, a burst, a pause to listen or a bandage, is left whole.
     fn cuts_a_run(&mut self, act: &mut [StepInput]) {
         let longest = self.risk.longest_run();
-        if act.iter().any(|s| !s.buttons.is_empty() || s.keys.iter().any(|k| k != "w" && k != "LeftShift")) {
+        // Away from a grenade, or out of somebody's sight, it runs all of it.
+        if !self.on_the_way || act.iter().any(|s| !s.buttons.is_empty() || s.keys.iter().any(|k| k != "w" && k != "LeftShift")) {
             return;
         }
         if let Some(run) = act.last_mut().filter(|s| s.has("w") && s.repeat.0 > longest) {
             self.meant *= longest as f32 / run.repeat.0 as f32;
             run.repeat = Repeat(longest);
+            self.ran_m = self.meant;
         }
     }
 
@@ -863,6 +872,7 @@ impl Survivor {
         // The open map hides the ways: whether it has eyes for them is known from the looks before.
         self.sees_ways |= !look.ways.is_empty();
         self.meant = 0.0;
+        self.on_the_way = false;
         if let Some(metres) = signs.aloft {
             return self.drop_in(signs, frame, metres);
         }
@@ -1486,6 +1496,7 @@ mod tests {
         }
         // A run is cut, a burst is not.
         player.risk = Risk::Fight;
+        player.on_the_way = true;
         let mut run = vec![StepInput { repeat: Repeat(40), ..StepInput::hold(&["w", "LeftShift"], 1) }];
         player.meant = 8.0;
         player.cuts_a_run(&mut run);
@@ -1493,6 +1504,11 @@ mod tests {
         let mut burst = vec![StepInput { buttons: vec!["0".into()], repeat: Repeat(20), ..Default::default() }];
         player.cuts_a_run(&mut burst);
         assert_eq!(burst[0].repeat.0, 20);
+        // Away from a pin it runs all of it.
+        player.on_the_way = false;
+        let mut away = vec![StepInput { repeat: Repeat(40), ..StepInput::hold(&["w", "LeftShift"], 1) }];
+        player.cuts_a_run(&mut away);
+        assert_eq!(away[0].repeat.0, 40);
     }
 
     #[test]

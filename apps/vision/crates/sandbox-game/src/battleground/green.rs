@@ -2,7 +2,7 @@
 //! protect: rounds and feet go through it.
 //!
 //! What is drawn and what hides come from the same shapes, so nobody is seen by a bot who is not in its picture, and the other way
-//! round. How thick and how high things grow is ours; no number of another game is in it.
+//! round. Who has just fired is shown through leaves and grass to both. How thick and how high things grow is ours; no number of another game is in it.
 
 use sandbox_world::rng::{hash2, Rng};
 
@@ -54,6 +54,44 @@ impl Plant {
         let (s, e) = (((-fd - under.sqrt()) / dd).clamp(0.0, 1.0), ((-fd + under.sqrt()) / dd).clamp(0.0, 1.0));
         (e - s) * ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
     }
+}
+
+/// Which crown a tree has: 0 round, 1 pointed in tiers, 2 fronds.
+pub fn crown_of(land: &Land, b: &Block) -> u32 {
+    let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+    if land.cover(x, z) == Cover::Sand { 2 } else { u32::from(hash2(17, b.lo[0] as i32, b.lo[1] as i32) & 3 == 0) }
+}
+
+/// Whether there are leaves in a crown so far from its middle line (0 to 1 of its half width) and so high (-1 to 1 of its half height).
+/// `clump`: 0 to 1, how full they are just there.
+pub fn leaves_at(shape: u32, u: f32, up: f32, clump: f32) -> bool {
+    match shape {
+        // Wide below and pointed above, in tiers.
+        1 => {
+            let t = (1.0 - up) / 2.0;
+            up.abs() < 1.0 && u.abs() < t * (0.72 + 0.28 * (t * 4.0).fract()) + 0.05
+        }
+        // Fronds that hang down from the top.
+        2 => {
+            let hangs = 0.75 - 1.3 * u * u;
+            up < hangs + 0.22 && up > hangs - 0.25 - 0.5 * clump * u.abs()
+        }
+        _ => u * u + up * up < 0.8 + 0.2 * clump,
+    }
+}
+
+/// Where a look or a round from `o` along `d` meets the leaves of a crown, whose box it enters after `near` metres.
+pub fn meets_a_crown(land: &Land, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reach: f32) -> Option<f32> {
+    let shape = crown_of(land, b);
+    let (cx, cz, r) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.hi[0] - b.lo[0]) / 2.0);
+    let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
+    // Through the box from side to side it is never farther than this.
+    let through = 2.0 * (2.0 * r * r + half * half).sqrt();
+    (0..=(through / 0.12) as u32).map(|k| near + k as f32 * 0.12).take_while(|t| *t < reach).find(|t| {
+        let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+        let u = (p[0] - cx).hypot(p[2] - cz) / r;
+        u < 1.0 && leaves_at(shape, u, (p[1] - middle) / half, 0.5)
+    })
 }
 
 #[derive(Debug)]
@@ -167,17 +205,17 @@ impl Green {
         if far > GRASS_FAR {
             return false;
         }
-        // Grass hides only where the look comes close to the ground: at its two ends.
+        // Grass hides only where the look comes close to the ground: near him who stands low, or over a rise.
         let steps = (far / 0.4) as usize;
         let mut blades = 0.0;
         for k in 3..=steps {
-            if k > 25 && k + 25 < steps {
-                continue;
-            }
             let t = k as f32 / steps.max(1) as f32;
             let (x, y, z) = (a[0] + dx * t, a[1] + (b[1] - a[1]) * t, a[2] + dz * t);
             if y - land.height(x, z) < 0.85 && y < land.height(x, z) + 0.95 * self.grass(land, x, z) {
                 blades += 0.4;
+                if blades > BLADES_M {
+                    return true;
+                }
             }
         }
         blades > BLADES_M
@@ -238,6 +276,27 @@ mod tests {
         // Where it stands highest one finds him two steps away.
         assert!(!g.hides(&land, [x, y + 1.62, z - 2.0], [x, y + 0.15, z]));
         assert!(!g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 1.3, z]), "who stands is seen");
+    }
+
+    #[test]
+    fn grass_on_a_rise_between_two_hides_as_well() {
+        let (g, mut land) = bare(Vec::new());
+        let (x, z) = (0..4000).map(|k| (40.0 + (k % 60) as f32, 70.0 + (k / 60) as f32)).max_by(|p, q| g.grass(&land, p.0, p.1).total_cmp(&g.grass(&land, q.0, q.1))).unwrap();
+        let y = land.height(x, z);
+        // Two who stand sixty metres apart, and halfway a rise as high as their chests.
+        let (a, b) = ([x, y + 1.62, z - 30.0], [x, y + 1.62, z + 30.0]);
+        assert!(!g.hides(&land, a, b));
+        land.raise(x, z, 6.0, 1.3);
+        assert!(g.hides(&land, a, b), "grass {}", g.grass(&land, x, z));
+    }
+
+    #[test]
+    fn a_look_goes_through_where_no_leaves_are_drawn() {
+        let land = Land::flat(160.0);
+        let b = Block { lo: [79.0, 79.0], hi: [81.0, 81.0], y: [4.0, 8.0], solid: Solid::Leaves };
+        let through = |x: f32, y: f32| meets_a_crown(&land, [x, y, 60.0], [0.0, 0.0, 1.0], &b, 19.0, 100.0).is_some();
+        assert!(through(80.0, 6.0 - if crown_of(&land, &b) == 2 { -1.5 } else { 0.5 }));
+        assert!(!through(80.95, 7.8), "beside its top there is sky");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Is it better to fire from hiding by the eye or from behind the shoulder? `battle_ambush FIRST COUNT [bush|trunk]`: the same islands and the same people who
-//! come by (a fourth word, `usual`: the player as it is, told what is in the picture, against lying in wait by the eye), in a bush and behind a trunk, one or two of them, at three levels.
+//! come by (a fourth word, `usual`: the player as it is, told what is in the picture, against lying in wait by the eye), in a bush and behind a trunk, one or two of them, at two levels.
 
 use rayon::prelude::*;
 use sandbox_game::battleground::island_eyes::Learned;

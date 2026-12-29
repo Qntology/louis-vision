@@ -185,6 +185,11 @@ impl Battle {
             self.fighters[i].moving = false;
             return;
         }
+        // It stands to throw: in a run the throw would fly past.
+        if f.throw_left > 0 && self.config.real {
+            self.fighters[i].moving = false;
+            return;
+        }
         // Away from a grenade that lies near and can be seen or was heard.
         if skill.cover > 0.0 {
             if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0).map(|g| (g.at[0], g.at[2])) {

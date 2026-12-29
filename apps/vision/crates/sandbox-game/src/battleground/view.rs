@@ -364,6 +364,7 @@ impl<'a> View<'a> {
         hits.retain(|h| h.0 <= shut);
         // The ground from the feet to the horizon: every step fills the rows it rises above the ones before.
         let mut depth = [f32::INFINITY; H];
+        let mut grassy = [false; H];
         let (mut filled, mut far) = (H, 0.35f32);
         while far < FAR * 1.4 && filled > 0 && far < shut + 1.0 {
             let (gx, gz) = (ex + dx * far, ez + dz * far);
@@ -388,6 +389,7 @@ impl<'a> View<'a> {
                         out[y] = ink(self.lit(blade.map(|v| v * (0.7 + 0.35 * up)), far, curtain));
                         depth[y] = far;
                     }
+                    grassy[row..filled].fill(true);
                     filled = row;
                 }
             }
@@ -420,6 +422,9 @@ impl<'a> View<'a> {
             Solid::Glass => [190.0, 214.0, 224.0],
         };
         let rich = game.green.is_some();
+        // A shape between two distances is looked for from the highest to the lowest row it can have.
+        let upper = |h: f32, a: f32, b: f32| row_of(h, a).min(row_of(h, b));
+        let lower = |h: f32, a: f32, b: f32| row_of(h, a).max(row_of(h, b));
         for &(near, far, i) in hits.iter().filter(|h| h.2 & PLANT == 0) {
             let b = &game.blocks[i as usize];
             if rich && b.solid == Solid::Leaves {
@@ -437,12 +442,12 @@ impl<'a> View<'a> {
                 }
             }
         }
-        let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut).collect();
+        let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
         for &(near, _, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth);
+                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -450,7 +455,7 @@ impl<'a> View<'a> {
                 let (middle, half) = p.egg();
                 let at = (p.x - ex) * dx + (p.z - ez) * dz;
                 let crown = Crown { seed: 31 + u64::from(i & !PLANT), aside: aside / p.r, r: p.r, middle, half, shape: 0 };
-                self.leaves(&mut out, &mut whose, &depth, &crown, near, at.max(near), row_of(middle + half, near), row_of(p.y - 0.05, near), curtain, square);
+                self.leaves(&mut out, &mut whose, &depth, &crown, near, at.max(near), upper(middle + half, near, at.max(near)), lower(p.y - 0.05, near, at.max(near)), curtain, square);
                 continue;
             }
             let b = &game.blocks[i as usize];
@@ -460,10 +465,9 @@ impl<'a> View<'a> {
                 let (at, aside) = (cx * dx + cz * dz, cx * dz - cz * dx);
                 if aside.abs() < r && at > 0.0 {
                     let near = (at - (r * r - aside * aside).sqrt() * 0.7).max(0.05);
-                    let kind = hash2(17, b.lo[0] as i32, b.lo[1] as i32);
-                    let shape = if game.land.cover(cx + ex, cz + ez) == Cover::Sand { 2 } else { u32::from(kind & 3 == 0) };
+                    let (kind, shape) = (hash2(17, b.lo[0] as i32, b.lo[1] as i32), super::green::crown_of(&game.land, b));
                     let crown = Crown { seed: kind >> 8, aside: aside / r, r, middle: (b.y[0] + b.y[1]) / 2.0, half: (b.y[1] - b.y[0]) / 2.0, shape };
-                    self.leaves(&mut out, &mut whose, &depth, &crown, near, at, row_of(b.y[1], near), row_of(b.y[0], near), curtain, square);
+                    self.leaves(&mut out, &mut whose, &depth, &crown, near, at, upper(b.y[1], near, at), lower(b.y[0], near, at), curtain, square);
                 }
                 continue;
             }
@@ -493,7 +497,7 @@ impl<'a> View<'a> {
             }
         }
         for (at, c) in cards_left {
-            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth);
+            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
         }
         (out, whose)
     }
@@ -509,14 +513,8 @@ impl<'a> View<'a> {
             let up = (h - crown.middle) / crown.half;
             let u = crown.aside;
             let clump = grain(crown.seed, u * crown.r * 3.0 + 40.0, h * 3.0);
-            let inside = match crown.shape {
-                // Wide below and pointed above, in tiers.
-                1 => { let t = (1.0 - up) / 2.0; up.abs() < 1.0 && u.abs() < t * (0.72 + 0.28 * (t * 4.0).fract()) + 0.05 }
-                // Fronds that hang down from the top.
-                2 => { let hangs = 0.75 - 1.3 * u * u; up < hangs + 0.22 && up > hangs - 0.25 - 0.5 * clump * u.abs() }
-                _ => u * u + up * up < 0.8 + 0.2 * clump,
-            };
-            if !inside {
+            let inside = super::green::leaves_at(crown.shape, u, up, clump);
+            if !inside || whose[y] > 1 && self.game.given_away(&self.game.fighters[whose[y] as usize - 1]) {
                 continue;
             }
             let leaf = if fine { 0.82 + 0.36 * grain(crown.seed ^ 3, u * crown.r * 11.0 + 90.0, h * 11.0) } else { 1.0 };
@@ -526,7 +524,7 @@ impl<'a> View<'a> {
         }
     }
 
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H]) {
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -541,7 +539,8 @@ impl<'a> View<'a> {
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
         for y in rows(row(tall), row(0.0)) {
-            if depth_of[y] < far - 0.4 {
+            // Who has just fired is seen through grass.
+            if depth_of[y] < far - 0.4 && !(grassy[y] && matches!(card.what, What::Person(f, _) if self.game.given_away(f))) {
                 continue;
             }
             let h = self.eye[1] - card.y + (self.horizon - y as f32 - 0.5) * depth / self.focal;

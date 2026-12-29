@@ -273,8 +273,14 @@ pub fn ambush(mut b: Battle, third: bool, trunk: bool, near: f32, seconds: u64) 
     }
     let (mut planned, mut out) = (0, 0i32);
     while !b.over() && b.player().alive && b.step < seconds * 30 && b.fighters[1..].iter().any(|f| f.alive) {
-        let seen = super::senses::people_shown(&b).into_iter().filter(|p| p.metres < near && p.part > 0.15).min_by(|p, q| p.metres.total_cmp(&q.metres));
+        let seen = super::senses::people_shown(&b).into_iter().filter(|p| (b.fighters[p.who].x - b.player().x).hypot(b.fighters[p.who].z - b.player().z) < near && p.part > 0.15).min_by(|p, q| p.metres.total_cmp(&q.metres));
         let me = b.player();
+        if me.mag < 5 && me.spare > 0 {
+            if b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(95)]).is_err() {
+                break;
+            }
+            continue;
+        }
         let act = match seen {
             Some(p) => {
                 let (right, up) = super::senses::turn_to_pixel(p.x, p.y, me.pitch);

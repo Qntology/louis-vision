@@ -80,9 +80,9 @@ fn main() {
                 a.iter_mut().flatten().flatten().zip(b.iter().flatten().flatten()).for_each(|(p, q)| *p += q);
                 a
             }));
-        println!("{}: seen by a bot / shown in the picture / found by the eyes, in percent (places)", if green { "GREEN" } else { "BARE" });
+        println!("{}: seen by a bot / shown in the picture / found by the eyes, not both: by exactly one of bot and picture, in percent (places)", if green { "GREEN" } else { "BARE" });
         for (k, far) in FAR.iter().enumerate() {
-            let cell = |c: &[u32; 5]| { let p = |i: usize| c[i] * 100 / c[0].max(1); format!("{:>3} /{:>3} /{:>3} ({:>3})", p(1), p(2), p(3), c[0]) };
+            let cell = |c: &[u32; 5]| { let p = |i: usize| c[i] * 100 / c[0].max(1); format!("{:>3} /{:>3} /{:>3} not both {:>3} ({:>3})", p(1), p(2), p(3), p(4), c[0]) };
             println!("{far:>4} m   stands {}   crouches {}   lies {}", cell(&counts[k][0]), cell(&counts[k][1]), cell(&counts[k][2]));
         }
     }

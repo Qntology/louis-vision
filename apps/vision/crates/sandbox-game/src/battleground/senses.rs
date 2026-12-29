@@ -148,7 +148,7 @@ pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
         let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
         [x, game.lies_at(x, z, f.y + 0.1) + 0.23, z]
     });
-    lies.chain(boxes).filter(|at| (at[0] - eye[0]).hypot(at[2] - eye[2]) < PEOPLE_M && !game.blocked(eye, *at) && !game.smoked(eye, *at)).filter_map(|at| pixel_of(game, at)).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).collect()
+    lies.chain(boxes).filter(|at| (at[0] - eye[0]).hypot(at[2] - eye[2]) < PEOPLE_M && !game.blocked(eye, *at) && !game.smoked(eye, *at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, *at))).filter_map(|at| pixel_of(game, at)).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).collect()
 }
 
 /// Diagnosis only: told what is there instead of sensing it. Never a score.
