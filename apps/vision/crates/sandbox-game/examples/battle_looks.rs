@@ -5,7 +5,8 @@
 //!
 //! POSED: some of the bots crouch or lie while the picture is taken; by themselves they always stand.
 //! SHOULDER: every other look is taken from behind the shoulder, as the player will see it.
-//! LIKE plays by the rules like the official ones. GREEN: where bushes and grass grow.
+//! LIKE plays by the rules like the official ones. GREEN: where bushes and grass grow. OFFICIAL: the wide picture of the official screen.
+//! CLOSE: drawn with the closer look, STRANGE: in a light and in colours that the eyes were never taught, to ask them and not to teach them.
 //!
 //! `OUT.rgb`: the rows below the sky, 1024x448. `OUT.jsonl`: people and things (x, y of the whole picture, metres), open ways, seed, step.
 
@@ -32,7 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for seed in first..first + matches {
         let mut rng = Rng::new(seed ^ 0x5eed);
         let like = std::env::var_os("LIKE").is_some();
-        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: std::env::var_os("GREEN").is_some(), ..if like { BattleConfig::official_like() } else { BattleConfig::default() } });
+        let on = |name: &str| std::env::var_os(name).is_some();
+        let config = if like { BattleConfig::official_like() } else { BattleConfig::default() };
+        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN"), close: on("CLOSE"), strange: on("STRANGE"), official_screen: on("OFFICIAL"), ..config });
         let mut player = Survivor::of(&game.config);
         let (mut frame, mut audio, mut known, mut kept, mut last) = (game.frame(), Vec::new(), 0, 0, 0);
         let shoulder = std::env::var_os("SHOULDER").is_some();
