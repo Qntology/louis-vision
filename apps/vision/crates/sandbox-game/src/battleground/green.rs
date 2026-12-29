@@ -56,9 +56,19 @@ impl Plant {
     }
 }
 
-/// Which crown a tree has: 0 round, 1 pointed in tiers, 2 fronds.
-pub fn crown_of(land: &Land, b: &Block) -> u32 {
+/// Which crown a tree has: 0 round, 1 pointed in tiers, 2 fronds; with `close` also 3 slender and 4 a flat roof of leaves on bare branches.
+pub fn crown_of(land: &Land, b: &Block, close: bool) -> u32 {
     let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+    if close {
+        let (dice, high) = (hash2(17, (x * 8.0) as i32, (z * 8.0) as i32) % 100, land.height(x, z));
+        return match land.cover(x, z) {
+            Cover::Sand => 2,
+            _ if high < 4.0 && dice < 24 => 2,
+            _ if high > 13.0 && dice < 34 => 1,
+            Cover::Forest => [0, 3, 4, 2][usize::from(dice >= 56) + usize::from(dice >= 86) + usize::from(dice >= 96)],
+            _ => [0, 4, 2, 3][usize::from(dice >= 50) + usize::from(dice >= 74) + usize::from(dice >= 86)],
+        };
+    }
     if land.cover(x, z) == Cover::Sand { 2 } else { u32::from(hash2(17, b.lo[0] as i32, b.lo[1] as i32) & 3 == 0) }
 }
 
@@ -80,9 +90,177 @@ pub fn leaves_at(shape: u32, u: f32, up: f32, clump: f32) -> bool {
     }
 }
 
+/// Small dice for what grows: always the same for the same place.
+pub struct Dice(u64);
+
+impl Dice {
+    pub fn at(seed: u64, x: f32, z: f32) -> Self {
+        Dice(hash2(seed, (x * 16.0).floor() as i32, (z * 16.0).floor() as i32) | 1)
+    }
+
+    /// 0 to 1.
+    pub fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        ((self.0 ^ self.0 >> 29) >> 32 & 0xff_ffff) as f32 / 16_777_216.0
+    }
+
+    pub fn within(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next()
+    }
+}
+
+/// A cluster of leaves of a crown, with `close`: its middle, half its width and half its height.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    pub at: [f32; 3],
+    pub r: f32,
+    pub v: f32,
+}
+
+/// A frond of a palm: where to it points (one long over the ground), how it hangs, and its length in metres.
+#[derive(Clone, Copy, Debug)]
+pub struct Frond {
+    pub way: [f32; 2],
+    pub hangs: usize,
+    pub long: f32,
+}
+
+/// How far out, how much up and how much down again the three ages of a frond go, in lengths: young, grown and old.
+pub const HANGS: [[f32; 3]; 3] = [[0.72, 1.15, 0.62], [0.98, 0.62, 0.92], [0.66, 0.12, 0.98]];
+pub const FRONDS: usize = 17;
+
+/// The heart of a palm, from which its fronds go: a little beside the foot, for its trunk is bent.
+pub fn heart(b: &Block) -> [f32; 3] {
+    let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+    let mut dice = Dice::at(23, x, z);
+    let (way, off) = (dice.within(0.0, std::f32::consts::TAU), dice.within(0.1, 0.45));
+    [x + way.sin() * off, b.y[0] + (b.y[1] - b.y[0]) * 0.6, z + way.cos() * off]
+}
+
+pub fn fronds(b: &Block) -> [Frond; FRONDS] {
+    let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+    let mut dice = Dice::at(24, x, z);
+    let (first, r) = (dice.within(0.0, 6.0), (b.hi[0] - b.lo[0]) / 2.0 - 0.3);
+    std::array::from_fn(|i| {
+        let way = first + i as f32 * 2.4 + dice.within(-0.25, 0.25);
+        Frond { way: [way.sin(), way.cos()], hangs: if i < 5 { 0 } else if i < 13 { 1 } else { 2 }, long: r * dice.within(0.85, 1.05) }
+    })
+}
+
+/// The clusters of leaves a crown is made of. What is drawn and what hides both come from here.
+pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
+    let (cx, cz, r) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.hi[0] - b.lo[0]) / 2.0);
+    let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
+    let mut dice = Dice::at(25, cx, cz);
+    let first = dice.within(0.0, 6.0);
+    let mut put = |way: f32, out: f32, up: f32, wide: f32, high: f32| each(Part { at: [cx + way.sin() * out * r, middle + up * half, cz + way.cos() * out * r], r: wide * r, v: high * r });
+    match shape {
+        // Boughs in tiers, short ones above.
+        1 => {
+            for tier in 0..7 {
+                let t = (tier as f32 + 0.35) / 7.0;
+                for k in 0..if tier < 5 { 5 } else { 3 } {
+                    let way = first + tier as f32 * 0.9 + k as f32 * std::f32::consts::TAU / if tier < 5 { 5.0 } else { 3.0 } + dice.within(-0.3, 0.3);
+                    let wide = (1.0 - t) * 0.92 + 0.08;
+                    put(way, wide * dice.within(0.42, 0.58), -0.92 + 1.86 * t + dice.within(-0.07, 0.07), wide * dice.within(0.4, 0.54), 0.13 + 0.1 * (1.0 - t));
+                }
+            }
+        }
+        2 => {
+            let (h, all) = (heart(b), fronds(b));
+            each(Part { at: h, r: r * 0.2, v: r * 0.2 });
+            for f in all {
+                let [out, lift, drop] = HANGS[f.hangs];
+                for s in [0.35f32, 0.62, 0.88] {
+                    let along = s * out * f.long;
+                    each(Part { at: [h[0] + f.way[0] * along, h[1] + (lift * s - drop * s * s) * f.long, h[2] + f.way[1] * along], r: f.long * 0.15, v: f.long * 0.15 });
+                }
+            }
+        }
+        // Clusters one over the other about a thin stem, with gaps.
+        3 => {
+            for k in 0..15 {
+                let up = -0.88 + 1.74 * (k as f32 + dice.within(0.2, 0.8)) / 15.0;
+                let slim = (1.0 - up * up * 0.72).max(0.1).sqrt();
+                put(first + k as f32 * 2.4, 0.5 * slim, up, dice.within(0.38, 0.52) * (0.55 + 0.45 * slim), dice.within(0.38, 0.5) * (0.55 + 0.45 * slim));
+            }
+        }
+        // A flat roof.
+        4 => {
+            for k in 0..17 {
+                let out = ((k as f32 + 0.5) / 17.0).sqrt() * 0.74;
+                let wide = dice.within(0.24, 0.34);
+                put(first + k as f32 * 2.4, out, 0.72 - 0.55 * out * out + dice.within(-0.14, 0.12), wide, wide * 0.62);
+            }
+        }
+        // Clusters over the skin of an egg, fuller above, and some in the middle.
+        _ => {
+            let flat = (half / r).clamp(0.7, 1.3);
+            for k in 0..21 {
+                let up = -0.72 + 1.62 * (k as f32 + 0.5) / 21.0;
+                let ring = (1.0 - up * up).max(0.02).sqrt() * dice.within(0.5, 0.7);
+                let wide = dice.within(0.3, 0.42);
+                if dice.next() > 0.18 {
+                    put(first + k as f32 * 2.4, ring, up * 0.74, wide, wide * 0.8 * flat);
+                }
+            }
+            for k in 0..4 {
+                put(first + k as f32 * 1.7, 0.2, -0.25 + 0.22 * k as f32, 0.36, 0.34 * flat);
+            }
+        }
+    }
+}
+
+/// How wide a crown of a shape is beside the one of a bare island.
+const WIDER: [f32; 5] = [1.55, 1.2, 1.65, 0.95, 1.9];
+
+/// Gives every tree the width its kind has, unless a house is in the way. Before the grid is made: the box is what a round is asked about first.
+pub fn fuller(land: &Land, blocks: &mut [Block]) {
+    let square = |v: f32| (v / 16.0).floor() as i32;
+    let mut walls: std::collections::HashMap<(i32, i32), Vec<Block>> = Default::default();
+    for b in blocks.iter().filter(|b| !matches!(b.solid, Solid::Leaves | Solid::Trunk | Solid::Rock)) {
+        for z in square(b.lo[1] - 5.0)..=square(b.hi[1] + 5.0) {
+            for x in square(b.lo[0] - 5.0)..=square(b.hi[0] + 5.0) {
+                walls.entry((x, z)).or_default().push(*b);
+            }
+        }
+    }
+    for b in blocks.iter_mut().filter(|b| b.solid == Solid::Leaves) {
+        let (x, z, r) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.hi[0] - b.lo[0]) / 2.0);
+        let by = WIDER[crown_of(land, b, true) as usize];
+        let near = walls.get(&(square(x), square(z)));
+        let free = |r: f32| near.is_none_or(|w| w.iter().all(|w| w.lo[0] > x + r || w.hi[0] < x - r || w.lo[1] > z + r || w.hi[1] < z - r));
+        let r = if by < 1.0 { r * by } else { [by, 1.0 + (by - 1.0) * 0.5, 1.0, 0.7].into_iter().map(|k| r * k).find(|r| free(*r)).unwrap_or(r * 0.5) };
+        (b.lo, b.hi) = ([x - r, z - r], [x + r, z + r]);
+    }
+}
+
+/// The first cluster on the way that is thick enough where it is passed.
+fn meets_a_part(shape: u32, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reach: f32) -> Option<f32> {
+    let mut first = reach;
+    parts_of(shape, b, |p| {
+        let (r, v) = (p.r * DENSE, p.v * DENSE);
+        let from = [(o[0] - p.at[0]) / r, (o[1] - p.at[1]) / v, (o[2] - p.at[2]) / r];
+        let way = [d[0] / r, d[1] / v, d[2] / r];
+        let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        let (dd, fd) = (dot(way, way).max(1e-9), dot(from, way));
+        let under = fd * fd - dd * (dot(from, from) - 1.0);
+        if under > 0.0 {
+            let (s, e) = (((-fd - under.sqrt()) / dd).max(near), (-fd + under.sqrt()) / dd);
+            if e - s > 0.35 * p.r && s < first {
+                first = s;
+            }
+        }
+    });
+    (first < reach).then_some(first)
+}
+
 /// Where a look or a round from `o` along `d` meets the leaves of a crown, whose box it enters after `near` metres.
-pub fn meets_a_crown(land: &Land, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reach: f32) -> Option<f32> {
-    let shape = crown_of(land, b);
+pub fn meets_a_crown(land: &Land, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reach: f32, close: bool) -> Option<f32> {
+    let shape = crown_of(land, b, close);
+    if close {
+        return meets_a_part(shape, o, d, b, near, reach);
+    }
     let (cx, cz, r) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.hi[0] - b.lo[0]) / 2.0);
     let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
     // Through the box from side to side it is never farther than this.
@@ -103,9 +281,15 @@ pub struct Green {
     /// Square metres under a roof, a bit each: nothing grows there.
     roofed: Vec<u64>,
     across: usize,
+    /// Whether the grass is that of a closer look: thinner here and there, and lower towards sand and roads.
+    close: bool,
 }
 
 impl Green {
+    pub fn closer(self, close: bool) -> Self {
+        Green { close, ..self }
+    }
+
     /// With dice of its own: the island itself stays as it was.
     pub fn grow(seed: u64, land: &Land, blocks: &[Block], block_grid: &[Vec<u32>], cells: usize) -> Self {
         let mut dice = Rng::new(seed ^ 0x6772_6565_6e);
@@ -146,7 +330,7 @@ impl Green {
                 }
             }
         }
-        Green { seed, plants, grid, cells, roofed, across }
+        Green { seed, plants, grid, cells, roofed, across, close: false }
     }
 
     fn under_a_roof(&self, x: f32, z: f32) -> bool {
@@ -157,21 +341,44 @@ impl Green {
     /// How high the grass stands about a place, in patches. In public pictures from an eye near the ground the blades stand over it, and
     /// elsewhere they reach the knee; nobody has published a height, so these are assumed.
     pub fn grass(&self, land: &Land, x: f32, z: f32) -> f32 {
-        let (low, high) = match land.cover(x, z) {
+        let of = |cover: Cover| match cover {
             Cover::Field => (0.22, 0.85),
             Cover::Forest => (0.2, 0.8),
             Cover::Village => (0.0, 0.12),
-            Cover::Sand | Cover::Road => return 0.0,
+            Cover::Sand | Cover::Road => (0.0, 0.0),
         };
+        let (low, high) = if self.close {
+            // It grows lower towards a road, not in steps of the squares the ground is kept in.
+            let (u, v) = (x / 4.0, z / 4.0);
+            let (iu, iv) = (u.floor(), v.floor());
+            let c = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(a, b)| of(land.cover((iu + a) * 4.0, (iv + b) * 4.0)));
+            if c.iter().all(|k| *k == c[0]) {
+                c[0]
+            } else {
+                let (fu, fv) = (u - iu, v - iv);
+                let w = [(1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv];
+                (0..4).fold((0.0, 0.0), |a, k| (a.0 + c[k].0 * w[k], a.1 + c[k].1 * w[k]))
+            }
+        } else {
+            of(land.cover(x, z))
+        };
+        if high <= 0.0 {
+            return 0.0;
+        }
         if self.under_a_roof(x, z) {
             return 0.0;
         }
-        let (u, v) = (x / 7.0, z / 7.0);
-        let (iu, iv) = (u.floor(), v.floor());
-        let at = |a: i32, b: i32| (hash2(self.seed ^ 21, iu as i32 + a, iv as i32 + b) & 255) as f32 / 255.0;
-        let (fu, fv) = (u - iu, v - iv);
-        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        low + (high - low) * mix(mix(at(0, 0), at(1, 0), fu), mix(at(0, 1), at(1, 1), fu), fv)
+        let patch = |seed: u64, wide: f32| {
+            let (u, v) = (x / wide, z / wide);
+            let (iu, iv) = (u.floor(), v.floor());
+            let at = |a: i32, b: i32| (hash2(self.seed ^ seed, iu as i32 + a, iv as i32 + b) & 255) as f32 / 255.0;
+            let (fu, fv) = (u - iu, v - iv);
+            let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            mix(mix(at(0, 0), at(1, 0), fu), mix(at(0, 1), at(1, 1), fu), fv)
+        };
+        let grown = low + (high - low) * patch(21, 7.0);
+        // Worn and bare in places of a step or two.
+        if self.close { grown * (patch(22, 1.9) * 4.0 - 0.45).clamp(0.08, 1.0) } else { grown }
     }
 
     /// Whether leaves or grass hide `b` from an eye at `a`. Out of the bush one crouches in, one sees.
@@ -239,7 +446,7 @@ mod tests {
     use super::super::{Battle, BattleConfig};
     use super::*;
 
-    fn bare(plants: Vec<Plant>) -> (Green, Land) {
+    fn bare(plants: Vec<Plant>, close: bool) -> (Green, Land) {
         let cells = 20;
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, p) in plants.iter().enumerate() {
@@ -249,99 +456,116 @@ mod tests {
                 }
             }
         }
-        (Green { seed: 3, plants, grid, cells, roofed: vec![0; 401], across: 160 }, Land::flat(160.0))
+        (Green { seed: 3, plants, grid, cells, roofed: vec![0; 401], across: 160, close }, Land::flat(160.0))
     }
 
     #[test]
     fn a_bush_hides_who_crouches_in_it_and_he_sees_out() {
-        let ground = Land::flat(160.0).height(80.0, 80.0);
-        let (g, land) = bare(vec![Plant { x: 80.0, z: 80.0, y: ground, r: 1.2, high: 1.5 }]);
-        let eye = [80.0, ground + 1.62, 50.0];
-        let (crouched, head) = ([80.0, ground + 0.8, 80.0], [80.0, ground + 1.7, 80.0]);
-        assert!(g.hides(&land, eye, crouched));
-        assert!(!g.hides(&land, crouched, eye), "out of it he sees");
-        assert!(!g.hides(&land, eye, head), "over it a head is seen");
-        assert!(g.hides(&land, eye, [80.0, ground + 0.8, 90.0]), "and behind it");
-        assert!(!g.hides(&land, eye, [84.0, ground + 1.3, 80.0]), "beside it nobody is hidden");
+        for close in [false, true] {
+            let ground = Land::flat(160.0).height(80.0, 80.0);
+            let (g, land) = bare(vec![Plant { x: 80.0, z: 80.0, y: ground, r: 1.2, high: 1.5 }], close);
+            let eye = [80.0, ground + 1.62, 50.0];
+            let (crouched, head) = ([80.0, ground + 0.8, 80.0], [80.0, ground + 1.7, 80.0]);
+            assert!(g.hides(&land, eye, crouched));
+            assert!(!g.hides(&land, crouched, eye), "out of it he sees");
+            assert!(!g.hides(&land, eye, head), "over it a head is seen");
+            assert!(g.hides(&land, eye, [80.0, ground + 0.8, 90.0]), "and behind it");
+            assert!(!g.hides(&land, eye, [84.0, ground + 1.3, 80.0]), "beside it nobody is hidden");
+        }
     }
 
     #[test]
     fn grass_hides_who_lies_in_it_from_far_and_not_from_near() {
-        let (g, land) = bare(Vec::new());
-        // A place where it is high.
-        let (x, z) = (0..4000).map(|k| (40.0 + (k % 60) as f32, 70.0 + (k / 60) as f32)).max_by(|p, q| g.grass(&land, p.0, p.1).total_cmp(&g.grass(&land, q.0, q.1))).unwrap();
-        let y = land.height(x, z);
-        assert!(g.grass(&land, x, z) > 0.35, "{}", g.grass(&land, x, z));
-        assert!(g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 0.15, z]));
-        // Where it stands highest one finds him two steps away.
-        assert!(!g.hides(&land, [x, y + 1.62, z - 2.0], [x, y + 0.15, z]));
-        assert!(!g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 1.3, z]), "who stands is seen");
+        for close in [false, true] {
+            let (g, land) = bare(Vec::new(), close);
+            // A place where it is high.
+            let (x, z) = (0..4000).map(|k| (40.0 + (k % 60) as f32, 70.0 + (k / 60) as f32)).max_by(|p, q| g.grass(&land, p.0, p.1).total_cmp(&g.grass(&land, q.0, q.1))).unwrap();
+            let y = land.height(x, z);
+            assert!(g.grass(&land, x, z) > 0.35, "{}", g.grass(&land, x, z));
+            assert!(g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 0.15, z]));
+            // Where it stands highest one finds him two steps away.
+            assert!(!g.hides(&land, [x, y + 1.62, z - 2.0], [x, y + 0.15, z]));
+            assert!(!g.hides(&land, [x, y + 1.62, z - 45.0], [x, y + 1.3, z]), "who stands is seen");
+        }
     }
 
     #[test]
     fn grass_on_a_rise_between_two_hides_as_well() {
-        let (g, mut land) = bare(Vec::new());
-        let (x, z) = (0..4000).map(|k| (40.0 + (k % 60) as f32, 70.0 + (k / 60) as f32)).max_by(|p, q| g.grass(&land, p.0, p.1).total_cmp(&g.grass(&land, q.0, q.1))).unwrap();
-        let y = land.height(x, z);
-        // Two who stand sixty metres apart, and halfway a rise as high as their chests.
-        let (a, b) = ([x, y + 1.62, z - 30.0], [x, y + 1.62, z + 30.0]);
-        assert!(!g.hides(&land, a, b));
-        land.raise(x, z, 6.0, 1.3);
-        assert!(g.hides(&land, a, b), "grass {}", g.grass(&land, x, z));
+        for close in [false, true] {
+            let (g, mut land) = bare(Vec::new(), close);
+            let (x, z) = (0..4000).map(|k| (40.0 + (k % 60) as f32, 70.0 + (k / 60) as f32)).max_by(|p, q| g.grass(&land, p.0, p.1).total_cmp(&g.grass(&land, q.0, q.1))).unwrap();
+            let y = land.height(x, z);
+            // Two who stand sixty metres apart, and halfway a rise as high as their chests.
+            let (a, b) = ([x, y + 1.62, z - 30.0], [x, y + 1.62, z + 30.0]);
+            assert!(!g.hides(&land, a, b));
+            land.raise(x, z, 6.0, 1.3);
+            assert!(g.hides(&land, a, b), "grass {}", g.grass(&land, x, z));
+        }
     }
 
     #[test]
     fn a_look_goes_through_where_no_leaves_are_drawn() {
         let land = Land::flat(160.0);
-        let b = Block { lo: [79.0, 79.0], hi: [81.0, 81.0], y: [4.0, 8.0], solid: Solid::Leaves };
-        let through = |x: f32, y: f32| meets_a_crown(&land, [x, y, 60.0], [0.0, 0.0, 1.0], &b, 19.0, 100.0).is_some();
-        assert!(through(80.0, 6.0 - if crown_of(&land, &b) == 2 { -1.5 } else { 0.5 }));
-        assert!(!through(80.95, 7.8), "beside its top there is sky");
+        for (close, r) in [(false, 1.0), (true, 3.0)] {
+            let b = Block { lo: [80.0 - r, 80.0 - r], hi: [80.0 + r, 80.0 + r], y: [4.0, 8.0], solid: Solid::Leaves };
+            let through = |x: f32, y: f32| meets_a_crown(&land, [x, y, 60.0], [0.0, 0.0, 1.0], &b, 20.0 - r, 100.0, close).is_some();
+            if close {
+                // Its clusters have gaps, but not all the way up.
+                assert!((0..12).filter(|k| through(80.0, 4.7 + 0.27 * *k as f32)).count() > 2);
+            } else {
+                assert!(through(80.0, 6.0 - if crown_of(&land, &b, false) == 2 { -1.5 } else { 0.5 }));
+            }
+            assert!(!through(80.0 + 0.95 * r, 7.8), "beside its top there is sky");
+        }
     }
 
     #[test]
     fn nothing_grows_in_a_house() {
-        let game = Battle::new(11, BattleConfig { size_m: 300.0, bots: 1, green: true, ..BattleConfig::default() });
-        let green = game.green.clone().unwrap();
-        for h in game.houses.iter() {
-            let middle = ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
-            assert_eq!(green.grass(&game.land, middle.0, middle.1), 0.0);
-            assert!(green.near(middle.0, middle.1, 3.0).is_empty());
+        for close in [false, true] {
+            let game = Battle::new(11, BattleConfig { size_m: 300.0, bots: 1, green: true, close, ..BattleConfig::default() });
+            let green = game.green.clone().unwrap();
+            for h in game.houses.iter() {
+                let middle = ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
+                assert_eq!(green.grass(&game.land, middle.0, middle.1), 0.0);
+                assert!(green.near(middle.0, middle.1, 3.0).is_empty());
+            }
         }
     }
 
     #[test]
     fn who_is_hidden_from_a_bot_is_not_in_a_picture_from_there_either() {
-        let mut game = Battle::new(11, BattleConfig { size_m: 300.0, bots: 1, green: true, real: true, ..BattleConfig::default() });
-        let (mut agree, mut all, mut hidden) = (0, 0, 0);
-        for k in 0..400u32 {
-            let at = |s: u32| 40.0 + (hash2(9, k as i32, s as i32) % 2200) as f32 / 10.0;
-            let (x, z) = (at(1), at(2));
-            let way = at(3);
-            let far = 8.0 + (k % 40) as f32;
-            let (tx, tz) = (x + way.sin() * far, z + way.cos() * far);
-            if game.land.height(x, z) < 0.6 || game.land.height(tx, tz) < 0.6 || !game.free(x, z) || !game.free(tx, tz) {
-                continue;
+        for close in [false, true] {
+            let mut game = Battle::new(11, BattleConfig { size_m: 300.0, bots: 1, green: true, close, real: true, ..BattleConfig::default() });
+            let (mut agree, mut all, mut hidden) = (0, 0, 0);
+            for k in 0..400u32 {
+                let at = |s: u32| 40.0 + (hash2(9, k as i32, s as i32) % 2200) as f32 / 10.0;
+                let (x, z) = (at(1), at(2));
+                let way = at(3);
+                let far = 8.0 + (k % 40) as f32;
+                let (tx, tz) = (x + way.sin() * far, z + way.cos() * far);
+                if game.land.height(x, z) < 0.6 || game.land.height(tx, tz) < 0.6 || !game.free(x, z) || !game.free(tx, tz) {
+                    continue;
+                }
+                game.set_down(x, z, way);
+                let y = game.land.surface(tx, tz);
+                let him = &mut game.fighters[1];
+                (him.x, him.y, him.z, him.stance) = (tx, y, tz, (k % 3) as usize);
+                let (eye, head, chest) = (game.player().eye(), game.fighters[1].eye(), game.fighters[1].chest());
+                if game.blocked(eye, chest) || game.blocked(eye, head) {
+                    continue;
+                }
+                let green = game.green.clone().unwrap();
+                let away = green.hides(&game.land, eye, chest) && green.hides(&game.land, eye, head);
+                let points = super::super::view::View::of(&game).shown().iter().find(|s| s.0 == 1).map_or(0, |s| s.1);
+                // Of the size he would have in the open.
+                let whole = (super::super::view::focal() / far).powi(2) * [0.7, 0.45, 0.3][(k % 3) as usize];
+                let seen = points as f32 / whole;
+                all += 1;
+                hidden += u32::from(away);
+                agree += u32::from(if away { seen < 0.35 } else { seen > 0.08 });
             }
-            game.set_down(x, z, way);
-            let y = game.land.surface(tx, tz);
-            let him = &mut game.fighters[1];
-            (him.x, him.y, him.z, him.stance) = (tx, y, tz, (k % 3) as usize);
-            let (eye, head, chest) = (game.player().eye(), game.fighters[1].eye(), game.fighters[1].chest());
-            if game.blocked(eye, chest) || game.blocked(eye, head) {
-                continue;
-            }
-            let green = game.green.clone().unwrap();
-            let away = green.hides(&game.land, eye, chest) && green.hides(&game.land, eye, head);
-            let points = super::super::view::View::of(&game).shown().iter().find(|s| s.0 == 1).map_or(0, |s| s.1);
-            // Of the size he would have in the open.
-            let whole = (super::super::view::focal() / far).powi(2) * [0.7, 0.45, 0.3][(k % 3) as usize];
-            let seen = points as f32 / whole;
-            all += 1;
-            hidden += u32::from(away);
-            agree += u32::from(if away { seen < 0.35 } else { seen > 0.08 });
+            assert!(all > 120 && hidden > 10, "{all} places, {hidden} hidden");
+            assert!(agree * 100 >= all * 88, "{agree} of {all}, {hidden} hidden");
         }
-        assert!(all > 120 && hidden > 10, "{all} places, {hidden} hidden");
-        assert!(agree * 100 >= all * 88, "{agree} of {all}, {hidden} hidden");
     }
 }

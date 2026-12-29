@@ -21,6 +21,7 @@ pub mod hearing;
 pub mod land;
 pub mod look;
 pub mod like;
+pub mod plants;
 pub mod player;
 pub mod quick_eye;
 pub mod real;

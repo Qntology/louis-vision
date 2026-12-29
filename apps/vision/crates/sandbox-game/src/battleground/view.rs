@@ -6,6 +6,7 @@ use sandbox_world::rng::hash2;
 
 use super::land::Cover;
 use super::look::Style;
+use super::plants::{self, Growth};
 use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
 use crate::render::GameFrame;
 
@@ -310,7 +311,19 @@ impl<'a> View<'a> {
             }
         }
         let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i > 0));
-        by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen) }).unzip()
+        let grows = self.growth(&|x| !people || others(&by_column[x]));
+        by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
+    }
+
+    /// Trees, bushes and tufts of this picture, with `close`.
+    fn growth(&self, lines: &(dyn Fn(usize) -> bool + Sync)) -> Option<Growth> {
+        let (style, green) = (self.style?, self.game.green.as_ref()?);
+        if !(0..W).any(lines) {
+            return None;
+        }
+        let (sunny, hazy) = (|at: [f32; 3]| self.sunny(at), |c: [f32; 3], far: f32| self.lit(c, far, f32::INFINITY));
+        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy };
+        Some(Growth::around(self.game, green, &eye, lines))
     }
 
     fn cards(&self) -> Vec<Card<'a>> {
@@ -333,7 +346,7 @@ impl<'a> View<'a> {
     }
 
     /// One upright line of the picture, from the top.
-    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)]) -> ([[u8; 3]; H], [u16; H]) {
+    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>) -> ([[u8; 3]; H], [u16; H]) {
         let (mut out, mut whose) = ([[0u8; 3]; H], [0u16; H]);
         let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
@@ -380,7 +393,7 @@ impl<'a> View<'a> {
             }
             shut <= leaves
         });
-        if let Some(green) = &game.green {
+        if let Some(green) = game.green.as_ref().filter(|_| grows.is_none()) {
             super::world::walk_cells(&green.grid, game.cells_across(), ex, ez, dx, dz, FAR.min(shut), |ids, leaves| {
                 for &i in ids {
                     let p = &green.plants[i as usize];
@@ -399,11 +412,19 @@ impl<'a> View<'a> {
         let mut depth = [f32::INFINITY; H];
         let mut grassy = [false; H];
         let (mut filled, mut far) = (H, 0.35f32);
+        // With `close` the grass is asked about once for every few steps.
+        let mut turf = plants::Turf::default();
         while far < FAR * 1.4 && filled > 0 && far < shut + 1.0 {
             let (gx, gz) = (ex + dx * far, ez + dz * far);
             let bed = game.land.height(gx, gz);
             // Blades that stand up from the ground, near by.
             let grass = match &game.green {
+                Some(green) if grows.is_some() => {
+                    if let Some(style) = self.style.as_ref().filter(|_| far >= turf.until) {
+                        turf = turf.next(green, &game.land, style, gx, gz, far);
+                    }
+                    if bed > 0.3 { turf.skin(gx, gz, far) } else { 0.0 }
+                }
                 Some(green) if bed > 0.3 && far > 1.2 && far < super::green::GRASS_FAR => {
                     let blade = grain(11, gx * 9.0, gz * 9.0);
                     green.grass(&game.land, gx, gz) * (0.3 + 0.7 * blade)
@@ -414,6 +435,15 @@ impl<'a> View<'a> {
                 let row = (row_of(bed + grass, far) + 0.5).clamp(0.0, H as f32) as usize;
                 if row < filled {
                     let root = ground(game, gx, gz, bed, far);
+                    if grows.is_some() {
+                        let c = ink(self.lit(self.sward(&turf, root, gx, gz, bed, far), far, curtain));
+                        out[row..filled].fill(c);
+                        depth[row..filled].fill(far);
+                        grassy[row..filled].fill(true);
+                        filled = row;
+                        far += 0.03 + far * 0.011;
+                        continue;
+                    }
                     let blade = mix(root, [96.0, 128.0, 52.0], 0.55).map(|v| v * (0.72 + 0.5 * grain(12, gx * 14.0, gz * 14.0)));
                     let foot = row_of(bed, far);
                     for y in row..filled {
@@ -428,7 +458,11 @@ impl<'a> View<'a> {
             }
             let row = (row_of(bed.max(0.0), far) + 0.5).clamp(0.0, H as f32) as usize;
             if row < filled {
-                let c = self.lit(ground(game, gx, gz, bed, far), far, curtain);
+                let mut c = ground(game, gx, gz, bed, far);
+                if grows.is_some() && bed > 0.3 {
+                    c = self.sward(&turf, c, gx, gz, bed, far);
+                }
+                let c = self.lit(c, far, curtain);
                 for y in row..filled {
                     out[y] = ink(c);
                     depth[y] = far;
@@ -461,7 +495,7 @@ impl<'a> View<'a> {
         let lower = |h: f32, a: f32, b: f32| row_of(h, a).max(row_of(h, b));
         for &(near, far, i) in hits.iter().filter(|h| h.2 & PLANT == 0) {
             let b = &game.blocks[i as usize];
-            if rich && b.solid == Solid::Leaves {
+            if rich && b.solid == Solid::Leaves || grows.is_some() && b.solid == Solid::Trunk {
                 continue;
             }
             let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
@@ -479,8 +513,14 @@ impl<'a> View<'a> {
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
+        // What grows is painted between the walls and the people, as far as the next of them.
+        let mut line = grows.map_or_else(plants::Line::default, |g| g.line(x, shut, square));
+        let beyond = |far: f32| (far > curtain).then_some(BLUE);
         for &(near, _, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
+                if let Some(g) = grows {
+                    g.paint(x, *at, &mut line, &mut out, &mut whose, &depth, square, &beyond);
+                }
                 self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
             if i & PLANT != 0 {
@@ -493,13 +533,19 @@ impl<'a> View<'a> {
                 continue;
             }
             let b = &game.blocks[i as usize];
+            if let Some(g) = grows {
+                if matches!(b.solid, Solid::Leaves | Solid::Trunk) {
+                    continue;
+                }
+                g.paint(x, near, &mut line, &mut out, &mut whose, &depth, square, &beyond);
+            }
             if rich && b.solid == Solid::Leaves {
                 let r = (b.hi[0] - b.lo[0]) / 2.0;
                 let (cx, cz) = ((b.lo[0] + b.hi[0]) / 2.0 - ex, (b.lo[1] + b.hi[1]) / 2.0 - ez);
                 let (at, aside) = (cx * dx + cz * dz, cx * dz - cz * dx);
                 if aside.abs() < r && at > 0.0 {
                     let near = (at - (r * r - aside * aside).sqrt() * 0.7).max(0.05);
-                    let (kind, shape) = (hash2(17, b.lo[0] as i32, b.lo[1] as i32), super::green::crown_of(&game.land, b));
+                    let (kind, shape) = (hash2(17, b.lo[0] as i32, b.lo[1] as i32), super::green::crown_of(&game.land, b, false));
                     let crown = Crown { seed: kind >> 8, aside: aside / r, r, middle: (b.y[0] + b.y[1]) / 2.0, half: (b.y[1] - b.y[0]) / 2.0, shape };
                     self.leaves(&mut out, &mut whose, &depth, &crown, near, at, upper(b.y[1], near, at), lower(b.y[0], near, at), curtain, square);
                 }
@@ -531,9 +577,21 @@ impl<'a> View<'a> {
             }
         }
         for (at, c) in cards_left {
+            if let Some(g) = grows {
+                g.paint(x, *at, &mut line, &mut out, &mut whose, &depth, square, &beyond);
+            }
             self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
         }
+        if let Some(g) = grows {
+            g.paint(x, 0.0, &mut line, &mut out, &mut whose, &depth, square, &beyond);
+        }
         (out, whose)
+    }
+
+    /// Ground with grass on it, with `close`.
+    fn sward(&self, turf: &plants::Turf, root: [f32; 3], x: f32, z: f32, bed: f32, far: f32) -> [f32; 3] {
+        let Some(style) = self.style.as_ref().filter(|_| turf.grown > 0.0) else { return root };
+        turf.over(root, style.light([0.0, 1.0, 0.0], self.sunny([x, bed, z])), x, z, far)
     }
 
     /// A line of leaves: a bush or the crown of a tree, ragged at its edge, lighter above than below.

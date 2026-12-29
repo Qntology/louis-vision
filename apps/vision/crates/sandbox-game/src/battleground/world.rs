@@ -571,7 +571,7 @@ impl Battle {
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
         let land = Land::new(seed, size, &mut rng);
-        let (blocks, mut loot, houses) = lay_out(&land, &mut rng, config.floors);
+        let (mut blocks, mut loot, houses) = lay_out(&land, &mut rng, config.floors);
         if config.throwables {
             // With dice of their own: the island itself and what lay on it stay as they were.
             let mut dice = Rng::new(seed ^ 0x7468_726f_77);
@@ -596,6 +596,9 @@ impl Battle {
                 }
             }
         }
+        if config.close {
+            super::green::fuller(&land, &mut blocks);
+        }
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -605,7 +608,7 @@ impl Battle {
                 }
             }
         }
-        let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells)));
+        let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells).closer(config.close)));
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
@@ -689,6 +692,11 @@ impl Battle {
 
     pub fn cells_across(&self) -> usize {
         self.cells
+    }
+
+    /// The blocks that reach into one of these squares.
+    pub(super) fn grid_at(&self, cx: usize, cz: usize) -> &[u32] {
+        &self.grid[cz * self.cells + cx]
     }
 
     pub fn player(&self) -> &Fighter {
@@ -794,7 +802,7 @@ impl Battle {
                 let b = &self.blocks[i as usize];
                 let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
-                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best) } else { Some(t) };
+                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best, self.config.close) } else { Some(t) };
                 best = best.min(t.unwrap_or(best));
             }
             best * flat <= leaves
