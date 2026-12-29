@@ -133,18 +133,127 @@ pub const FRONDS: usize = 17;
 pub fn heart(b: &Block) -> [f32; 3] {
     let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
     let mut dice = Dice::at(23, x, z);
-    let (way, off) = (dice.within(0.0, std::f32::consts::TAU), dice.within(0.1, 0.45));
+    let (way, off) = (dice.within(0.0, std::f32::consts::TAU), dice.within(0.35, 1.2));
     [x + way.sin() * off, b.y[0] + (b.y[1] - b.y[0]) * 0.6, z + way.cos() * off]
 }
 
 pub fn fronds(b: &Block) -> [Frond; FRONDS] {
     let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
     let mut dice = Dice::at(24, x, z);
-    let (first, r) = (dice.within(0.0, 6.0), (b.hi[0] - b.lo[0]) / 2.0 - 0.3);
+    let (first, r) = (dice.within(0.0, 6.0), (b.hi[0] - b.lo[0]) / 2.0 - 0.4);
     std::array::from_fn(|i| {
         let way = first + i as f32 * 2.4 + dice.within(-0.25, 0.25);
         Frond { way: [way.sin(), way.cos()], hangs: if i < 5 { 0 } else if i < 13 { 1 } else { 2 }, long: r * dice.within(0.85, 1.05) }
     })
+}
+
+/// The parts a broad crown falls into, each about its own bough: the middle of each and its radius. The first is the top.
+pub fn lobes(b: &Block) -> [([f32; 3], f32); 5] {
+    let (cx, cz, r) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.hi[0] - b.lo[0]) / 2.0);
+    let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
+    let mut dice = Dice::at(26, cx, cz);
+    let first = dice.within(0.0, 6.0);
+    std::array::from_fn(|i| {
+        let way = first + i as f32 * 1.57 + dice.within(-0.4, 0.4);
+        let (out, up, wide) = if i == 0 { (dice.within(0.05, 0.2), dice.within(0.3, 0.45), dice.within(0.5, 0.6)) } else { (dice.within(0.42, 0.58), dice.within(-0.42, 0.22), dice.within(0.38, 0.52)) };
+        ([cx + way.sin() * out * r, middle + up * half, cz + way.cos() * out * r], wide * r)
+    })
+}
+
+/// A round piece of wood: from where to where, and how thick at both ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Wood {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub r: [f32; 2],
+}
+
+/// As high as this above the ground a trunk is as thick as the box one takes cover behind; over it, it tapers.
+pub const COVER_M: f32 = 2.0;
+
+/// The stem of a tree and its great limbs, from below, for the picture and for the rounds alike.
+pub fn wood_of(shape: u32, trunk: &Block, crown: &Block, mut each: impl FnMut(Wood)) {
+    let (x, z, r) = ((trunk.lo[0] + trunk.hi[0]) / 2.0, (trunk.lo[1] + trunk.hi[1]) / 2.0, (trunk.hi[0] - trunk.lo[0]) / 2.0);
+    let (foot, top) = (trunk.y[0] + 0.6, crown.y[1]);
+    let mut dice = Dice::at(28, x, z);
+    let mut before = ([x, foot + 0.5, z], 1.1 * r);
+    let mut to = |at: [f32; 3], by: f32| {
+        each(Wood { a: before.0, b: at, r: [before.1, by * r] });
+        before = (at, by * r);
+    };
+    to([x, foot + COVER_M, z], if shape == 1 { 0.96 } else { 1.0 });
+    let from = foot + COVER_M;
+    if shape == 2 {
+        // Straight at the height of a man, then bent to its heart.
+        let h = heart(crown);
+        for (s, by) in [(0.3f32, 0.72), (0.65, 0.5), (1.0, 0.44)] {
+            to([x + (h[0] - x) * s * s, from + (h[1] - from) * s, z + (h[2] - z) * s * s], by);
+        }
+        return;
+    }
+    let (kx, kz) = (x + dice.within(-0.12, 0.12), z + dice.within(-0.12, 0.12));
+    if shape == 1 || shape == 3 {
+        let up = if shape == 1 { top - 0.25 } else { top - 0.12 * (top - from) };
+        to([kx, from + (up - from) * 0.45, kz], 0.62);
+        to([x, up, z], 0.14);
+        return;
+    }
+    // Two or three great limbs leave it at different heights, and what is left goes on, thinner.
+    let low = crown.y[0].max(from + 0.1);
+    let fork = [low, low + (top - low) * dice.within(0.12, 0.24)];
+    let ends: [[f32; 3]; 4] = if shape == 4 {
+        let (r, way) = ((crown.hi[0] - crown.lo[0]) / 2.0, dice.within(0.0, 6.0));
+        std::array::from_fn(|i| {
+            let (way, out) = (way + i as f32 * 2.2, if i == 0 { 0.1 } else { 0.42 + 0.05 * i as f32 });
+            [x + way.sin() * out * r, crown.y[0] + (top - crown.y[0]) * (0.84 - 0.05 * i as f32), z + way.cos() * out * r]
+        })
+    } else {
+        let l = lobes(crown);
+        std::array::from_fn(|i| l[i].0)
+    };
+    to([kx, fork[0], kz], 0.74);
+    to([x, fork[1], z], 0.56);
+    to(ends[0], 0.2);
+    for (i, (from, by)) in [([kx, fork[0], kz], 0.55), ([x, fork[1], z], 0.46), ([kx, fork[0] - 0.12, kz], 0.4)].into_iter().enumerate() {
+        let e = ends[i + 1];
+        // Out first a little, then up.
+        let half = [from[0] + (e[0] - from[0]) * 0.55, from[1] + (e[1] - from[1]) * 0.42, from[2] + (e[2] - from[2]) * 0.55];
+        each(Wood { a: from, b: half, r: [by * r, by * 0.75 * r] });
+        each(Wood { a: half, b: e, r: [by * 0.75 * r, by * 0.3 * r] });
+    }
+}
+
+/// Where a way from `o` along `d` meets a round piece of wood.
+fn meets_wood(o: [f32; 3], d: [f32; 3], w: &Wood) -> Option<f32> {
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let less = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let (along, from) = (less(w.b, w.a), less(o, w.a));
+    let (dd, aa, da, fd, fa) = (dot(d, d), dot(along, along).max(1e-9), dot(d, along), dot(from, d), dot(from, along));
+    let even = dd * aa - da * da;
+    let s = if even > 1e-6 { ((dd * fa - da * fd) / even).clamp(0.0, 1.0) } else { 0.5 };
+    // The place on the way nearest to that one of the wood.
+    let t = (s * da - fd) / dd;
+    let off = [0, 1, 2].map(|k| from[k] + d[k] * t - along[k] * s);
+    let (r, far) = (w.r[0] + (w.r[1] - w.r[0]) * s, dot(off, off));
+    // A slanting way is longer inside of it.
+    (far < r * r).then(|| t - ((r * r - far) / (even / (dd * aa)).max(0.05) / dd).sqrt()).filter(|t| *t > 0.0)
+}
+
+/// Where a round meets a trunk, whose box it enters after `near` metres: with `close` it is thinner over the head of a man.
+pub fn meets_a_trunk(land: &Land, o: [f32; 3], d: [f32; 3], trunk: &Block, crown: &Block, near: f32) -> Option<f32> {
+    let high = trunk.y[0] + 0.6 + COVER_M;
+    if o[1] + d[1] * near <= high {
+        return Some(near);
+    }
+    let mut first = f32::INFINITY;
+    wood_of(crown_of(land, crown, true), trunk, crown, |w| first = first.min(meets_wood(o, d, &w).unwrap_or(first)));
+    // Or it comes from above into the part that is as wide as the box.
+    let down = (high - o[1]) / d[1];
+    let there = |k: usize, c: usize| (trunk.lo[k]..=trunk.hi[k]).contains(&(o[c] + d[c] * down));
+    if d[1] < 0.0 && there(0, 0) && there(1, 2) {
+        first = first.min(down);
+    }
+    first.is_finite().then_some(first)
 }
 
 /// The clusters of leaves a crown is made of. What is drawn and what hides both come from here.
@@ -153,7 +262,7 @@ pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
     let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
     let mut dice = Dice::at(25, cx, cz);
     let first = dice.within(0.0, 6.0);
-    let mut put = |way: f32, out: f32, up: f32, wide: f32, high: f32| each(Part { at: [cx + way.sin() * out * r, middle + up * half, cz + way.cos() * out * r], r: wide * r, v: high * r });
+    let part = |way: f32, out: f32, up: f32, wide: f32, high: f32| Part { at: [cx + way.sin() * out * r, middle + up * half, cz + way.cos() * out * r], r: wide * r, v: high * r };
     match shape {
         // Boughs in tiers, short ones above.
         1 => {
@@ -162,7 +271,7 @@ pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
                 for k in 0..if tier < 5 { 5 } else { 3 } {
                     let way = first + tier as f32 * 0.9 + k as f32 * std::f32::consts::TAU / if tier < 5 { 5.0 } else { 3.0 } + dice.within(-0.3, 0.3);
                     let wide = (1.0 - t) * 0.92 + 0.08;
-                    put(way, wide * dice.within(0.42, 0.58), -0.92 + 1.86 * t + dice.within(-0.07, 0.07), wide * dice.within(0.4, 0.54), 0.13 + 0.1 * (1.0 - t));
+                    each(part(way, wide * dice.within(0.42, 0.58), -0.92 + 1.86 * t + dice.within(-0.07, 0.07), wide * dice.within(0.4, 0.54), 0.13 + 0.1 * (1.0 - t)));
                 }
             }
         }
@@ -182,7 +291,7 @@ pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
             for k in 0..15 {
                 let up = -0.88 + 1.74 * (k as f32 + dice.within(0.2, 0.8)) / 15.0;
                 let slim = (1.0 - up * up * 0.72).max(0.1).sqrt();
-                put(first + k as f32 * 2.4, 0.5 * slim, up, dice.within(0.38, 0.52) * (0.55 + 0.45 * slim), dice.within(0.38, 0.5) * (0.55 + 0.45 * slim));
+                each(part(first + k as f32 * 2.4, 0.5 * slim, up, dice.within(0.38, 0.52) * (0.55 + 0.45 * slim), dice.within(0.38, 0.5) * (0.55 + 0.45 * slim)));
             }
         }
         // A flat roof.
@@ -190,29 +299,26 @@ pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
             for k in 0..17 {
                 let out = ((k as f32 + 0.5) / 17.0).sqrt() * 0.74;
                 let wide = dice.within(0.24, 0.34);
-                put(first + k as f32 * 2.4, out, 0.72 - 0.55 * out * out + dice.within(-0.14, 0.12), wide, wide * 0.62);
+                each(part(first + k as f32 * 2.4, out, 0.72 - 0.55 * out * out + dice.within(-0.14, 0.12), wide, wide * 0.62));
             }
         }
-        // Clusters over the skin of an egg, fuller above, and some in the middle.
+        // Clusters over every part of it, with sky between the parts.
         _ => {
-            let flat = (half / r).clamp(0.7, 1.3);
-            for k in 0..21 {
-                let up = -0.72 + 1.62 * (k as f32 + 0.5) / 21.0;
-                let ring = (1.0 - up * up).max(0.02).sqrt() * dice.within(0.5, 0.7);
-                let wide = dice.within(0.3, 0.42);
-                if dice.next() > 0.18 {
-                    put(first + k as f32 * 2.4, ring, up * 0.74, wide, wide * 0.8 * flat);
+            for (at, wide) in lobes(b) {
+                let spin = dice.within(0.0, 6.0);
+                for k in 0..5 {
+                    let up = -0.35 + 0.33 * k as f32;
+                    let (way, ring) = (spin + k as f32 * 2.4, (1.0 - up * up).max(0.0).sqrt() * 0.6);
+                    let r = wide * dice.within(0.48, 0.68);
+                    each(Part { at: [at[0] + way.sin() * ring * wide, (at[1] + up * 0.62 * wide).min(b.y[1] - r * 0.8), at[2] + way.cos() * ring * wide], r, v: r * 0.86 });
                 }
-            }
-            for k in 0..4 {
-                put(first + k as f32 * 1.7, 0.2, -0.25 + 0.22 * k as f32, 0.36, 0.34 * flat);
             }
         }
     }
 }
 
 /// How wide a crown of a shape is beside the one of a bare island.
-const WIDER: [f32; 5] = [1.55, 1.2, 1.65, 0.95, 1.9];
+const WIDER: [f32; 5] = [1.65, 1.2, 2.1, 0.95, 1.9];
 
 /// Gives every tree the width its kind has, unless a house is in the way. Before the grid is made: the box is what a round is asked about first.
 pub fn fuller(land: &Land, blocks: &mut [Block]) {
@@ -255,11 +361,15 @@ fn meets_a_part(shape: u32, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reac
     (first < reach).then_some(first)
 }
 
-/// Where a look or a round from `o` along `d` meets the leaves of a crown, whose box it enters after `near` metres.
-pub fn meets_a_crown(land: &Land, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reach: f32, close: bool) -> Option<f32> {
+/// Where a look or a round from `o` along `d` meets the leaves of a crown, whose box it enters after `near` metres, or with `close` its great limbs.
+pub fn meets_a_crown(land: &Land, o: [f32; 3], d: [f32; 3], b: &Block, near: f32, reach: f32, close: bool, trunk: Option<&Block>) -> Option<f32> {
     let shape = crown_of(land, b, close);
     if close {
-        return meets_a_part(shape, o, d, b, near, reach);
+        let mut first = meets_a_part(shape, o, d, b, near, reach).unwrap_or(reach);
+        if let Some(trunk) = trunk {
+            wood_of(shape, trunk, b, |w| first = first.min(meets_wood(o, d, &w).unwrap_or(first)));
+        }
+        return (first < reach).then_some(first);
     }
     let (cx, cz, r) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.hi[0] - b.lo[0]) / 2.0);
     let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
@@ -508,7 +618,7 @@ mod tests {
         let land = Land::flat(160.0);
         for (close, r) in [(false, 1.0), (true, 3.0)] {
             let b = Block { lo: [80.0 - r, 80.0 - r], hi: [80.0 + r, 80.0 + r], y: [4.0, 8.0], solid: Solid::Leaves };
-            let through = |x: f32, y: f32| meets_a_crown(&land, [x, y, 60.0], [0.0, 0.0, 1.0], &b, 20.0 - r, 100.0, close).is_some();
+            let through = |x: f32, y: f32| meets_a_crown(&land, [x, y, 60.0], [0.0, 0.0, 1.0], &b, 20.0 - r, 100.0, close, None).is_some();
             if close {
                 // Its clusters have gaps, but not all the way up.
                 assert!((0..12).filter(|k| through(80.0, 4.7 + 0.27 * *k as f32)).count() > 2);

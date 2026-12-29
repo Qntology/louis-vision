@@ -311,19 +311,36 @@ impl<'a> View<'a> {
             }
         }
         let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i > 0));
-        let grows = self.growth(&|x| !people || others(&by_column[x]));
+        // For who is seen nothing that grows behind the last of them matters.
+        let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i > 0)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
+        let grows = self.growth(&|x| !people || others(&by_column[x]), if people { last + 1.0 } else { f32::INFINITY });
         by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
     }
 
     /// Trees, bushes and tufts of this picture, with `close`.
-    fn growth(&self, lines: &(dyn Fn(usize) -> bool + Sync)) -> Option<Growth> {
+    fn growth(&self, lines: &(dyn Fn(usize) -> bool + Sync), reach: f32) -> Option<Growth> {
         let (style, green) = (self.style?, self.game.green.as_ref()?);
         if !(0..W).any(lines) {
             return None;
         }
         let (sunny, hazy) = (|at: [f32; 3]| self.sunny(at), |c: [f32; 3], far: f32| self.lit(c, far, f32::INFINITY));
-        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy };
-        Some(Growth::around(self.game, green, &eye, lines))
+        let before: Vec<u32> = std::iter::once(0).chain((0..W).scan(0, |n, x| { *n += u32::from(lines(x)); Some(*n) })).collect();
+        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach };
+        let mut grows = Growth::around(self.game, green, &eye, lines);
+        // For who is seen only few lines are looked at.
+        if reach.is_infinite() {
+            let game = self.game;
+            let from = (self.eye[0], self.eye[2]);
+            let within = game.zone.outside(from.0, from.1) <= 0.0;
+            grows.fan = Some(plants::Fan::of(W, |x, far| {
+                let way = self.yaw + ((x - W as f32 / 2.0) / self.focal).atan();
+                let (x, z) = (from.0 + way.sin() * far, from.1 + way.cos() * far);
+                let turf = plants::Turf::at(green, &game.land, &style, x, z, far);
+                let curtain = if within && game.zone.outside(x, z) <= 0.0 { f32::INFINITY } else { 0.0 };
+                (turf, self.sod(&turf, x, z, far, curtain))
+            }));
+        }
+        Some(grows)
     }
 
     fn cards(&self) -> Vec<Card<'a>> {
@@ -412,18 +429,42 @@ impl<'a> View<'a> {
         let mut depth = [f32::INFINITY; H];
         let mut grassy = [false; H];
         let (mut filled, mut far) = (H, 0.35f32);
-        // With `close` the grass is asked about once for every few steps.
-        let mut turf = plants::Turf::default();
+        // With `close` the grass is asked about at a few places along the line, and between two of them it is something between.
+        let mut rungs = plants::Rungs::of(grows.and_then(|g| g.fan.as_ref()), x as f32 + 0.5);
+        let mut before = far;
+        let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
+        // Every row of a step gets the look of its own place, else the steps would show as bands.
+        let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
+        let meadow = |out: &mut [[u8; 3]; H], rungs: &mut plants::Rungs, g: &Growth, rows: std::ops::Range<usize>, bed: f32, before: f32, far: f32| {
+            let part = (far - before) / rows.len() as f32;
+            let grain = rungs.grain(far, (far / focal * part).sqrt());
+            let border = game.green.as_ref().filter(|_| rungs.mixed());
+            if border.is_none() {
+                rungs.paint(sod_at);
+            }
+            for y in rows.clone().step_by(grain.every) {
+                let at = before + part * ((rows.end - y) as f32 - 0.5);
+                let (x, z) = (ex + dx * at, ez + dz * at);
+                let own = border.map(|green| turf_at(green, at)).map(|turf| plants::Rungs::only(at, turf, sod_at(at, &turf)));
+                out[y..(y + grain.every).min(rows.end)].fill(ink(own.as_ref().unwrap_or(rungs).at(&grain, at, x, z, self.sunny([x, bed, z]), g.shade(x, z))));
+            }
+        };
+        // With `close` every row finds its own place between two steps, so they may be longer.
+        let longer = if grows.is_some() { 1.4 } else { 1.0 };
         while far < FAR * 1.4 && filled > 0 && far < shut + 1.0 {
             let (gx, gz) = (ex + dx * far, ez + dz * far);
             let bed = game.land.height(gx, gz);
+            // Not even the highest grass there would rise over what is before it.
+            if grows.is_some() && row_of(bed.max(0.0) + 1.0, far) >= filled as f32 {
+                before = far;
+                far += (0.03 + far * 0.011) * longer;
+                continue;
+            }
             // Blades that stand up from the ground, near by.
             let grass = match &game.green {
                 Some(green) if grows.is_some() => {
-                    if let Some(style) = self.style.as_ref().filter(|_| far >= turf.until) {
-                        turf = turf.next(green, &game.land, style, gx, gz, far);
-                    }
-                    if bed > 0.3 { turf.skin(gx, gz, far) } else { 0.0 }
+                    rungs.reach(far, |at| turf_at(green, at));
+                    if bed > 0.3 { rungs.skin(gx, gz, far) } else { 0.0 }
                 }
                 Some(green) if bed > 0.3 && far > 1.2 && far < super::green::GRASS_FAR => {
                     let blade = grain(11, gx * 9.0, gz * 9.0);
@@ -434,16 +475,16 @@ impl<'a> View<'a> {
             if grass > 0.06 {
                 let row = (row_of(bed + grass, far) + 0.5).clamp(0.0, H as f32) as usize;
                 if row < filled {
-                    let root = ground(game, gx, gz, bed, far);
-                    if grows.is_some() {
-                        let c = ink(self.lit(self.sward(&turf, root, gx, gz, bed, far), far, curtain));
-                        out[row..filled].fill(c);
+                    if let Some(g) = grows {
+                        meadow(&mut out, &mut rungs, g, row..filled, bed, before, far);
                         depth[row..filled].fill(far);
                         grassy[row..filled].fill(true);
                         filled = row;
-                        far += 0.03 + far * 0.011;
+                        before = far;
+                        far += (0.03 + far * 0.011) * longer;
                         continue;
                     }
+                    let root = ground(game, gx, gz, bed, far);
                     let blade = mix(root, [96.0, 128.0, 52.0], 0.55).map(|v| v * (0.72 + 0.5 * grain(12, gx * 14.0, gz * 14.0)));
                     let foot = row_of(bed, far);
                     for y in row..filled {
@@ -458,18 +499,18 @@ impl<'a> View<'a> {
             }
             let row = (row_of(bed.max(0.0), far) + 0.5).clamp(0.0, H as f32) as usize;
             if row < filled {
-                let mut c = ground(game, gx, gz, bed, far);
-                if grows.is_some() && bed > 0.3 {
-                    c = self.sward(&turf, c, gx, gz, bed, far);
+                match grows.filter(|_| bed > 0.0 && !rungs.bare()) {
+                    Some(g) => meadow(&mut out, &mut rungs, g, row..filled, bed, before, far),
+                    None => {
+                        let under = grows.map_or(1.0, |g| plants::kept(g.shade(gx, gz)));
+                        out[row..filled].fill(ink(self.lit(self.bare(gx, gz, bed, far).map(|v| v * under), far, curtain)));
+                    }
                 }
-                let c = self.lit(c, far, curtain);
-                for y in row..filled {
-                    out[y] = ink(c);
-                    depth[y] = far;
-                }
+                depth[row..filled].fill(far);
                 filled = row;
             }
-            far += 0.03 + far * 0.011;
+            before = far;
+            far += (0.03 + far * 0.011) * longer;
         }
         for y in 0..filled {
             let below = y as f32 + 0.5 - horizon;
@@ -588,10 +629,21 @@ impl<'a> View<'a> {
         (out, whose)
     }
 
+    /// The ground without what grows. With `close` its borders are torn, not cut along the squares of the map, and its green is that of the match.
+    fn bare(&self, x: f32, z: f32, bed: f32, far: f32) -> [f32; 3] {
+        let Some(style) = &self.style else { return ground(self.game, x, z, bed, far) };
+        let (u, v) = plants::torn(&self.game.land, x, z);
+        let c = ground(self.game, x + u, z + v, bed, far);
+        let green = ((c[1] - (c[0] + c[2]) / 2.0) / (0.2 * c[1])).clamp(0.0, 1.0) * f32::from(bed > 0.0);
+        [0, 1, 2].map(|k| c[k] * (1.0 + (style.leaf[k] - 1.0) * green))
+    }
+
     /// Ground with grass on it, with `close`.
-    fn sward(&self, turf: &plants::Turf, root: [f32; 3], x: f32, z: f32, bed: f32, far: f32) -> [f32; 3] {
-        let Some(style) = self.style.as_ref().filter(|_| turf.grown > 0.0) else { return root };
-        turf.over(root, style.light([0.0, 1.0, 0.0], self.sunny([x, bed, z])), x, z, far)
+    fn sod(&self, turf: &plants::Turf, x: f32, z: f32, far: f32, curtain: f32) -> plants::Sod {
+        let style = self.style.as_ref().expect("grass of its own is there only with `close`");
+        let (none, some) = (self.lit([0.0; 3], far, curtain), self.lit([100.0; 3], far, curtain));
+        let haze = [[0, 1, 2].map(|k| (some[k] - none[k]) / 100.0), none];
+        turf.sod(style, self.bare(x, z, self.game.land.height(x, z), far), x, z, far, haze)
     }
 
     /// A line of leaves: a bush or the crown of a tree, ragged at its edge, lighter above than below.

@@ -242,7 +242,7 @@ pub struct Fighter {
     cooldown: u32,
     recoil: f32,
     /// When it last fired: for a while its flash and its rounds say where it is, whatever grows about it.
-    fired_at: Option<u64>,
+    pub(super) fired_at: Option<u64>,
     /// 0 to 1: how far a grenade is meant to go.
     pub throw_hard: f32,
     stride: f32,
@@ -802,7 +802,12 @@ impl Battle {
                 let b = &self.blocks[i as usize];
                 let Some(t) = ray_box(o, d, b).filter(|t| *t < best && b.solid != Solid::Glass) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
-                let t = if b.solid == Solid::Leaves && self.green.is_some() { super::green::meets_a_crown(&self.land, o, d, b, t, best, self.config.close) } else { Some(t) };
+                let t = match b.solid {
+                    Solid::Leaves if self.green.is_some() => super::green::meets_a_crown(&self.land, o, d, b, t, best, self.config.close, (i > 0).then(|| &self.blocks[i as usize - 1]).filter(|t| t.solid == Solid::Trunk)),
+                    // Every trunk has its crown next to it in the list.
+                    Solid::Trunk if self.config.close => self.blocks.get(i as usize + 1).filter(|c| c.solid == Solid::Leaves).map_or(Some(t), |c| super::green::meets_a_trunk(&self.land, o, d, b, c, t)),
+                    _ => Some(t),
+                };
                 best = best.min(t.unwrap_or(best));
             }
             best * flat <= leaves
