@@ -75,6 +75,14 @@ pub const TILE_AT: [(usize, usize, usize); 2] = [(BIG_AT.0 + 34, BIG_AT.1 + 6, 4
 pub fn focal() -> f32 {
     W as f32 / 2.0 / 40f32.to_radians().tan()
 }
+/// The same in the third person of the official benchmark. The organiser's own text to a player (client 0.1.6, prompt.py, 2026-12-28) says that
+/// the edge of the picture is about 45 degrees away, 2.5 counts of the mouse to a point and 22 to a degree, and a standing person 18 points
+/// high at 50 m: all three make it 90 degrees across.
+pub const OFFICIAL_FOCAL: f32 = W as f32 / 2.0;
+/// Where the organiser's own reader (client 0.1.6, look.py) looks for the health bar: its left, top, width and height.
+pub const OFFICIAL_BAR: (usize, usize, usize, usize) = (402, 551, 220, 8);
+/// Its colours by the same reader: at most health, about half and when little is left. At which part they change is not said.
+pub const OFFICIAL_FILLS: [(f32, [f32; 3]); 3] = [(0.6, [236.0; 3]), (0.25, [248.0, 228.0, 168.0]), (0.0, [228.0, 88.0, 76.0])];
 /// The sign that something can be picked up.
 pub const PICK_AT: (usize, usize) = (W / 2 + 40, H / 2 + 40);
 
@@ -92,6 +100,18 @@ pub fn read_number(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -
         (0..3).map(|c| (middle.iter().map(|p| i32::from(p[c])).sum::<i32>() / 4 - i32::from(ink[c])).abs()).max().unwrap_or(255)
     };
     number_of(at, &exact).or_else(|| number_of(at, &like))
+}
+
+/// The same by how light it is: a stream keeps the light of every point and the colour of four together, and dots of three points in a colour
+/// lose it to what is around them. Only for numbers on a dark plate; the colour of the whole has to lean to that of the ink.
+pub fn read_number_by_light(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
+    let light = |p: [u8; 3]| (i32::from(p[0]) * 77 + i32::from(p[1]) * 150 + i32::from(p[2]) * 29) / 256;
+    let px = at.2;
+    let n = number_of(at, &|x, y| (light(frame.pixel((x + px / 2) as u32, (y + px / 2) as u32)) - light(ink)).abs())?;
+    let last = at.0 - 4 * px;
+    let lean = |p: [u8; 3]| i32::from(p[2]) - i32::from(p[0]);
+    let all: Vec<i32> = (0..15 * px * px).map(|i| (i % (3 * px), i / (3 * px))).map(|(x, y)| lean(frame.pixel((last + x) as u32, (at.1 + y) as u32))).collect();
+    (all.iter().sum::<i32>() * lean(ink).signum() >= all.len() as i32 * lean(ink).abs() / 6).then_some(n)
 }
 
 /// `off`: how far a dot is from the ink.
@@ -159,7 +179,7 @@ impl<'a> View<'a> {
     pub fn of(game: &'a Battle) -> Self {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
-        let focal = W as f32 / 2.0 / half_view.to_radians().tan();
+        let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
         View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
     }
 
@@ -186,9 +206,9 @@ impl<'a> View<'a> {
     fn through_scope(self, black: bool) -> GameFrame {
         let game = self.game;
         let (eye, yaw, pitch) = (self.eye, self.yaw, game.player().pitch);
-        let near = View { focal: focal() * 1.2, horizon: H as f32 / 2.0 + focal() * 1.2 * pitch.tan(), ..View::of(game) };
+        let near = View { focal: game.focal() * 1.2, horizon: H as f32 / 2.0 + game.focal() * 1.2 * pitch.tan(), ..View::of(game) };
         let mut out = near.scene();
-        let far = focal() * super::real::SCOPE_TIMES;
+        let far = game.focal() * super::real::SCOPE_TIMES;
         let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3] }.scene();
         let r = H as f32 * super::real::LENS;
         for y in 0..H {
@@ -596,17 +616,34 @@ impl<'a> View<'a> {
         if let Some(car) = game.drives {
             self.fill(SPEED_AT.0 - 52, SPEED_AT.1 - 4, 56, 28, [30.0; 3]);
             self.number(SPEED_AT.0, SPEED_AT.1, (game.cars[car].speed.abs() * 3.6).round() as u32, SPEED_AT.2, white);
-        } else if game.car_near().is_some() {
+        }
+        self.map();
+        // Over the map, as the sign for a thing.
+        if game.drives.is_none() && game.car_near().is_some() {
             self.fill(DRIVE_AT.0, DRIVE_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
                 self.fill(DRIVE_AT.0 + a, DRIVE_AT.1 + b, c, d, [20.0; 3]);
             }
         }
-        self.map();
         let (x, y, w, h) = HEALTH_BAR;
-        self.fill(x - 2, y - 2, w + 4, h + 4, [30.0; 3]);
-        let part = (me.health / 100.0 * w as f32).round() as usize;
-        self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
+        if game.config.official_screen {
+            // No frame about it: what is empty lets the ground through, darker.
+            let (x, y, w, h) = OFFICIAL_BAR;
+            let part = me.health / 100.0;
+            let fill = OFFICIAL_FILLS.iter().find(|f| part > f.0).map_or(OFFICIAL_FILLS[2].1, |f| f.1);
+            for at in 0..w {
+                let full = (at as f32 + 0.5) < part * w as f32;
+                for row in y..y + h {
+                    let i = (row * W + x + at) * 3;
+                    let under = [0, 1, 2].map(|c| f32::from(self.rgb[i + c]) * 0.45);
+                    self.put(x + at, row, if full { fill } else { under });
+                }
+            }
+        } else {
+            self.fill(x - 2, y - 2, w + 4, h + 4, [30.0; 3]);
+            let part = (me.health / 100.0 * w as f32).round() as usize;
+            self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
+        }
         if me.armed {
             if game.config.like || game.config.streamed {
                 self.fill(MAG_AT.0 - 50, MAG_AT.1 - 4, 122, 28, [30.0; 3]);
@@ -642,8 +679,8 @@ impl<'a> View<'a> {
         self.number(W - 100, 14, me.kills, 4, [230.0, 90.0, 70.0]);
         let degrees = me.yaw.to_degrees().rem_euclid(360.0).round() as u32 % 360;
         self.number(HEADING_AT.0, HEADING_AT.1, degrees, HEADING_AT.2, white);
-        // Something to pick up lies at the feet.
-        let near = game.loot.iter().filter(|l| !l.taken).map(|l| (l, (l.x - me.x).hypot(l.z - me.z))).filter(|(_, d)| *d < 1.8);
+        // Something to pick up lies at the feet: not a floor above or below, where the key does nothing.
+        let near = game.loot.iter().filter(|l| l.in_reach_of(me)).map(|l| (l, (l.x - me.x).hypot(l.z - me.z)));
         if let Some((loot, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
             self.fill(PICK_AT.0, PICK_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
@@ -666,6 +703,10 @@ impl<'a> View<'a> {
         let size = game.config.size_m;
         self.chart(MAP_AT, MAP_PX, (me.x, me.z), MAP_SHOWS_M / MAP_PX as f32);
         let (shrinking, left) = game.zone_clock_s();
+        if game.config.like || game.config.streamed {
+            // Over open ground a stream left nothing of its blue: 60 of 300 pictures could not be read (2026-12-29).
+            self.fill(CLOCK_AT.0 - 50, CLOCK_AT.1 - 4, 52, 23, [30.0; 3]);
+        }
         self.number(CLOCK_AT.0, CLOCK_AT.1, left.ceil() as u32, CLOCK_AT.2, if shrinking { [90.0, 140.0, 255.0] } else { [240.0; 3] });
         if game.map_open {
             self.fill(BIG_AT.0 - 4, BIG_AT.1 - 4, BIG_PX + 8, BIG_PX + 8, [252.0; 3]);

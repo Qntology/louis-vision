@@ -225,6 +225,8 @@ pub fn run(drill: Drill, seed: u64, level: Level, player: &mut Survivor, senses:
     let end = |passed: bool, game: &Battle, how: String| Ok(DrillEnd { drill, level, seed, passed, seconds: game.step as f32 / 30.0, how });
     match drill {
         Drill::Source => {
+            // It asks the ears. Who settles where it stands looks round in turn and comes upon the place by chance (7 of 12 without ears).
+            player.settles = false;
             game.fighters[1].alive = false;
             game.loot.clear();
             game.arm(0, 90);

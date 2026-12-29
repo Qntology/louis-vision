@@ -12,5 +12,5 @@ out=[]
 for seed in range(3):
     y,x=np.mgrid[0:448,0:1024]; p=np.stack([(x*(seed+1)+y*3+c*40)%251 for c in range(3)],-1).astype('u1')
     with torch.no_grad(): o,w=net(norm(torch.from_numpy(p.copy()).permute(2,0,1)[None].float()))
-    out.append([float(o[0,0].mean()),float(o[0,1].max()),float(o[0,2,900]),float(o[0,3,900]),float((10*torch.sigmoid(w)).mean()),float(10*torch.sigmoid(w)[0,7])])
+    out.append([float(o[0,0].mean()),float(o[0,1].max()),float(o[0,2,900]),float(o[0,3,900]),float(w[0,7]),float(w[0,24])])
 print(json.dumps(out)); print(d['lim'])

@@ -70,13 +70,14 @@ fn say_spent(spent: &[Spent]) -> String {
     format!("in time {in_time}/{}, {parts}", spent.len())
 }
 
-/// `rules`: `island`(지금까지의 섬), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
+/// `rules`: `island`(지금까지의 섬), `official_screen`(주최 측이 공개한 화각, 어깨 너머 시점, 체력 막대, 단추와 회복 키를 쓰는 `official_like`), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
 fn config_of(args: &Value) -> Result<BattleConfig, String> {
     let rules = match args.get("rules").and_then(Value::as_str).unwrap_or("island") {
         "island" => BattleConfig::default(),
         "official_like" => BattleConfig::official_like(),
+        "official_screen" => BattleConfig { official_screen: true, ..BattleConfig::official_like() },
         "official_green" => BattleConfig { green: true, ..BattleConfig::official_like() },
-        other => return Err(format!("rules 는 island, official_like, official_green 가운데 하나입니다 ({other} 아님)")),
+        other => return Err(format!("rules 는 island, official_like, official_screen, official_green 가운데 하나입니다 ({other} 아님)")),
     };
     Ok(if args.get("bots").is_some() { BattleConfig { bots_play: level_of(args, "bots")?, ..rules } } else { rules })
 }
@@ -174,7 +175,7 @@ impl Runtime {
         Ok(json!({"ok": true, "chunk": chunk, "spent_ms": guest.player.spent.last(), "risk": guest.player.risk, "pictures": guest.player.risk.pictures()}))
     }
 
-    /// `battle_sense { rgb_base64, audio_base64 }`: 그림 한 장과 1초까지의 소리에서 놀이꾼이 무엇을 읽고 보고 듣는지만 돌려줍니다. 행동은 없습니다.
+    /// `battle_sense { rgb_base64, audio_base64, rules? }`: 그림 한 장과 1초까지의 소리에서 놀이꾼이 무엇을 읽고 보고 듣는지만 돌려줍니다. 행동은 없습니다.
     /// 어디서 온 그림인지는 모릅니다. 녹화한 화면을 얼마나 읽는지 재는 데 씁니다.
     pub fn api_battle_sense(&mut self, args: &Value) -> Result<Value, String> {
         let (frame, audio) = seen_and_heard(args)?;
@@ -184,7 +185,9 @@ impl Runtime {
             BattleSenses::Learned(learned) => learned.as_mut(),
             _ => &mut numb,
         };
-        let look = senses.look_at_picture(&frame);
+        let mut look = senses.look_at_picture(&frame);
+        // 눈은 80도 그림으로 배웠습니다. 90도인 화면은 rules=official_screen 으로 알려 줍니다
+        Survivor::of(&config_of(args)?).as_wide(&mut look);
         let sights: Vec<Value> = look.sights.iter().map(|s| json!({"kind": if s.kind == SightKind::Person { "person" } else { "thing" }, "right_deg": s.right.to_degrees(), "up_deg": s.up.to_degrees()})).collect();
         // 앞뒤는 가만히 있는 머리로 알 수 없어, 가장 그럴듯한 방향 하나만 냅니다
         let noises: Vec<Value> = senses
@@ -251,8 +254,12 @@ impl Runtime {
             "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}{}{}",
             senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, if config.like { ", official-like" } else { "" }
         );
+        let rules = player.rules_used();
+        if !rules.is_empty() {
+            eprintln!("{rules}");
+        }
         eprintln!("[BATTLE TIME] {}{}", say_spent(&player.spent), pace.map(|p| format!("; played with always {}, eyes {}, ear {} ms", p.always, p.eyes, p.ear)).unwrap_or_default());
-        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
+        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
     }
 
     /// `battle_drill { drill, level, seed, trace, told }`: 한 가지 기술만 떼어 재는 짧은 훈련(source, duel, house, zone)을 난이도(low, middle, high)에 맞춰 한 번 합니다.

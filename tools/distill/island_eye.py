@@ -10,6 +10,10 @@ and of people who lie 2 of 38 were found. Looks with such people come four times
 Every picture and every answer comes from matches on our own island. The eye of 2026-12-28: 40 minutes on the first half of the looks with a
 smaller part for the ways, then 30 minutes on all 10,809 (seeds 961001 to 963025, 971001 to 973030); limits chosen on 964001 to 964206, asked
 on 965001 to 965208.
+
+The eye of 2026-12-29 goes on from it for 40 minutes with looks as a stream leaves them (LIKE=1 STREAMED=1, names that end in _stream; ONLY=_stream, so
+that half of what it sees are those and the limits are chosen on them): taught on 985001 to 985026 and 986001 to 986026, limits on 987001 to 987007,
+asked on 988001 to 988010.
 """
 import json,os,sys,time,numpy as np,torch,torch.nn as nn,torch.nn.functional as F
 R,C,W=28,64,32
@@ -64,11 +68,16 @@ def say(n,o,w,D,lim):
 L=['low','middle','high']
 if __name__=='__main__':
     torch.set_num_threads(int(sys.argv[3]) if len(sys.argv)>3 else 6); torch.manual_seed(0); rng=np.random.default_rng(0); t0=time.time(); most=float(sys.argv[2])*60
-    # Looks of the island with bushes and grass (GREEN=1) have names that end in _green.
+    # Looks of the island with bushes and grass (GREEN=1) have names that end in _green, those of matches like the official ones as a stream
+    # leaves them (LIKE=1 STREAMED=1) in _stream. Matches are played with streamed pictures: ONLY=_stream chooses the limits on those.
     import glob
-    green=lambda k:sorted(f[:-6] for f in glob.glob(k+'_*_green.jsonl'))
-    T=data(['train_'+l+k for l in L for k in ('','2')]+green('train')); Dv=data(['dev_'+l for l in L]+green('dev')); net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
-    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); p/=p.sum(); peak=2e-3; ways_only='WAYS_ONLY' in os.environ
+    green=lambda k:sorted(f[:-6] for e in ('_green','_stream') for f in glob.glob(k+'_*'+e+'.jsonl') if os.path.exists(f[:-6]+'.rgb'))
+    left=[f for e in ('_green','_stream') for k in ('train','dev') for f in glob.glob(k+'_*'+e+'.jsonl') if not os.path.exists(f[:-6]+'.rgb')]; left and print('without pictures, left out:',*sorted(left),flush=True)
+    streamed=lambda k:[n for n in green(k) if n.endswith(os.environ.get('ONLY','_stream'))]
+    use=['train_'+l+k for l in L for k in ('','2')]+green('train'); T=data(use); NAMES=[n for n in use for _ in range(min(len(open(n+'.jsonl').readlines()),os.path.getsize(n+'.rgb')//(448*1024*3)))]; Dv=data(streamed('dev') if 'ONLY' in os.environ else ['dev_'+l for l in L]+green('dev')); assert len(Dv['x']),'no looks to choose the limits on'; net=Eye(); old=torch.load(sys.argv[4])['sd'] if len(sys.argv)>4 else {}; net.load_state_dict({**net.state_dict(),**{k:v for k,v in old.items() if k.startswith(('net.','out.','wide.','column.','way'))}}); net=net.to(memory_format=torch.channels_last); print('looks',len(T['x']),'weights',sum(p.numel() for p in net.parameters()),flush=True)
+    n=len(T['x']); B=8; some=T['y'].sum((1,2)).numpy()>0; p=np.where(T['hard'],4.,np.where(some,2.,1.)); 
+    if 'ONLY' in os.environ: s=np.array([n.endswith(os.environ['ONLY']) for n in NAMES]); p=np.where(s,p/p[s].sum(),p/p[~s].sum())
+    p/=p.sum(); peak=2e-3; ways_only='WAYS_ONLY' in os.environ
     if ways_only:  # what sees people stays as it is, its norms too; only the part that sees the ways learns
         for q in (*net.net.parameters(),*net.out.parameters()): q.requires_grad_(False)
         p=np.where(T['third'],.3,1.)*np.where((T['ways']<5).float().mean(1).numpy()>.2,2.,1.); p/=p.sum()

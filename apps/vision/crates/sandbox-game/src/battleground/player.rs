@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use super::view::{read_number, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
+use super::view::{read_number, read_number_by_light, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, OFFICIAL_BAR, OFFICIAL_FILLS, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -11,8 +11,12 @@ use crate::render::GameFrame;
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Signs {
     pub heading: Option<f32>,
+    /// Of a hundred; a hundred too when no bar could be read, and then `health_read` says so. A bar that cannot be found is no empty bar.
     pub health: f32,
+    pub health_read: bool,
     pub medkits: u32,
+    /// A number of them was found on the screen.
+    pub medkits_read: bool,
     pub grenades: u32,
     pub smokes: u32,
     pub stuns: u32,
@@ -69,19 +73,65 @@ fn signs_say(frame: &GameFrame, at: (usize, usize)) -> bool {
     close(frame.pixel(at.0 as u32 + 3, at.1 as u32 + 22), WHITE, 30) && close(frame.pixel(at.0 as u32 + 9, at.1 as u32 + 14), [20; 3], 45)
 }
 
-pub fn read_signs(frame: &GameFrame) -> Signs {
+/// The bar of our own island: white or red on a dark frame. None when the frame is not there.
+fn own_bar(frame: &GameFrame) -> Option<f32> {
     let (x, y, w, h) = HEALTH_BAR;
+    // The frame itself, along both of its long sides. Two dark points were asked before: dark ground has them too, and on the official screen, where
+    // no frame is drawn, somebody in a wood took it for an empty bar.
+    let along = (0..16).flat_map(|k| { let at = x + (2 * k + 1) * w / 32; [(at, y - 1), (at, y + h)] });
+    if along.filter(|(a, b)| close(frame.pixel(*a as u32, *b as u32), [30; 3], 40)).count() < 28 {
+        return None;
+    }
     let full = (0..w).take_while(|i| frame.pixel((x + i) as u32, (y + h / 2) as u32)[0] > 200).count();
+    Some(full as f32 / w as f32 * 100.0)
+}
+
+/// The bar of the official screen, as the organiser's own reader reads it (client 0.1.6, look.py): white, cream or salmon from the left, with no
+/// frame about it. What follows the filled part can look like it, so a coloured bar is read only as far as its own colour goes.
+/// None when there is no bar.
+fn official_bar(frame: &GameFrame) -> Option<f32> {
+    let (x, y, w, h) = OFFICIAL_BAR;
+    let columns: Vec<[f32; 3]> = (0..w).map(|i| [0, 1, 2].map(|c| (y..y + h).map(|row| f32::from(frame.pixel((x + i) as u32, row as u32)[c])).sum::<f32>() / h as f32)).collect();
+    let filled = |c: &[f32; 3]| {
+        let [r, g, b] = *c;
+        let light = r.min(g).min(b) > 120.0;
+        light || r > 190.0 && g > 160.0 && b > 90.0 || r > 180.0 && g > 70.0 && g < 150.0 && b > 50.0 && b < 140.0
+    };
+    if !columns[..4].iter().all(filled) {
+        // Less than four points of it are left.
+        let low = columns.iter().take_while(|c| c.iter().zip(&OFFICIAL_FILLS[2].1).all(|(p, q)| (p - q).abs() <= 16.0)).count();
+        if low > 0 {
+            return Some(low as f32 / w as f32 * 100.0);
+        }
+        // All of it just lost, or no bar.
+        let red = columns.iter().filter(|[r, g, _]| *r > 110.0 && *g < 75.0 && r - g > 60.0).count();
+        return (red * 5 > w).then_some(0.0);
+    }
+    let middle = |c: usize| { let mut v: Vec<f32> = columns[2..6].iter().map(|p| p[c]).collect(); v.sort_by(f32::total_cmp); (v[1] + v[2]) / 2.0 };
+    let start = [middle(0), middle(1), middle(2)];
+    let apart = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max);
+    let coloured = OFFICIAL_FILLS[1..].iter().any(|f| apart(&start, &f.1) <= 16.0);
+    let whole = columns.iter().all(filled);
+    let own = coloured || start.iter().all(|c| *c >= 200.0) && !whole;
+    let full = columns.iter().enumerate().take_while(|(i, c)| filled(c) && (!own || *i < 2 || apart(c, &start) <= 30.0)).count();
+    Some(full as f32 / w as f32 * 100.0)
+}
+
+pub fn read_signs(frame: &GameFrame) -> Signs {
+    let health = own_bar(frame).or_else(|| official_bar(frame));
+    let medkits = read_number(frame, MEDKITS_AT, WHITE).or_else(|| read_number(frame, MEDKITS_AT, [230, 90, 90]));
     // The white frame, at sixteen places of every side. Three corners were asked before: behind a stream the ground outside runs into them, and a
     // player that did not see its map pressed the key for minutes (14 of 288 matches, 3,491 s, 2026-12-29).
     let far = BIG_PX + 5;
     let sides = (0..16).flat_map(|k| { let along = 2 + (2 * k + 1) * (BIG_PX + 3) / 32; [(along, 2), (along, far), (2, along), (far, along)] });
     let map_open = sides.filter(|(a, b)| close(frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32), [252; 3], 40)).count() >= 48;
-    let clock = |ink: [u8; 3], shrinks: bool| read_number(frame, CLOCK_AT, ink).map(|n| (n, shrinks));
+    let clock = |ink: [u8; 3], shrinks: bool| read_number(frame, CLOCK_AT, ink).or_else(|| read_number_by_light(frame, CLOCK_AT, ink).filter(|_| shrinks)).map(|n| (n, shrinks));
     Signs {
         heading: read_number(frame, HEADING_AT, WHITE).map(|d| (d as f32).to_radians()),
-        health: full as f32 / w as f32 * 100.0,
-        medkits: read_number(frame, MEDKITS_AT, WHITE).or_else(|| read_number(frame, MEDKITS_AT, [230, 90, 90])).unwrap_or(0),
+        health: health.unwrap_or(100.0),
+        health_read: health.is_some(),
+        medkits: medkits.unwrap_or(0),
+        medkits_read: medkits.is_some(),
         grenades: read_number(frame, GRENADES_AT, WHITE).or_else(|| read_number(frame, GRENADES_AT, [150, 180, 90])).unwrap_or(0),
         smokes: read_number(frame, SMOKES_AT, WHITE).or_else(|| read_number(frame, SMOKES_AT, [200; 3])).unwrap_or(0),
         stuns: read_number(frame, STUNS_AT, WHITE).or_else(|| read_number(frame, STUNS_AT, [110, 150, 220])).unwrap_or(0),
@@ -137,8 +187,8 @@ impl Glance {
     }
 
     /// How much this picture differs from one taken after a turn of the head to the right by ``turned``: 0 for the same.
-    pub fn differs(&self, after: &Glance, turned: f32) -> f32 {
-        let shift = (super::view::focal() * turned / 4.0).round() as i32;
+    pub fn differs(&self, after: &Glance, turned: f32, focal: f32) -> f32 {
+        let shift = (focal * turned / 4.0).round() as i32;
         let (from, to) = (GLANCE.0 as i32 / 5, GLANCE.0 as i32 * 4 / 5);
         let row = |g: &Glance, i: i32, j: usize| f32::from(g.0[j * GLANCE.0 + i.clamp(0, GLANCE.0 as i32 - 1) as usize]);
         // A turn is not a whole number of points: the best of three.
@@ -164,7 +214,7 @@ pub fn read_zone(frame: &GameFrame, within: Option<(f32, f32, f32)>) -> Option<(
     let inside: Vec<_> = within.map_or(Vec::new(), |(x, y, r)| ring.iter().filter(|p| (p.0 - x).hypot(p.1 - y) < r + 2.0).copied().collect());
     // So few that nothing can be read from them: then the zone before was read wrongly, and all count again.
     let ring = if inside.len() >= 8 { inside } else { ring };
-    if ring.is_empty() { None } else if clean { Some(span(&ring)) } else { circle(&ring) }
+    ring_of(&ring, clean)
 }
 
 /// Reads the open map. `heading` tells the thick end of the player's mark from the thin one.
@@ -188,7 +238,20 @@ pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     let back = dot.iter().map(ahead).fold(f32::INFINITY, f32::min);
     let end: Vec<_> = dot.iter().filter(|p| ahead(p) < back + 0.9).collect();
     let n = end.len() as f32;
-    Some(Whole { place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n), next_zone: if clean { span(&ring) } else { circle(&ring)? } })
+    Some(Whole { place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n), next_zone: ring_of(&ring, clean)? })
+}
+
+/// The zone these places are the edge of. In a clear picture a whole circle is read by its ends; of one that runs off the map only an arc is there,
+/// and its ends are not those of the circle (a near map, 2026-12-29: the middle of the zone 280 cells beside its place).
+fn ring_of(ring: &[(f32, f32)], clean: bool) -> Option<(f32, f32, f32)> {
+    let off = |v: f32| v < 2.6 || v > GRID as f32 - 2.6;
+    if ring.is_empty() {
+        None
+    } else if clean && !ring.iter().any(|p| off(p.0) || off(p.1)) {
+        Some(span(ring))
+    } else {
+        circle(ring)
+    }
 }
 
 /// The middle and radius of a whole circle.
@@ -459,6 +522,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dark_ground_beside_the_official_bar_is_no_frame_of_an_empty_one() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, official_screen: true, ..BattleConfig::official_like() });
+        let mut dark = 0;
+        for i in 0..60 {
+            game.set_down(900.0 + (i % 10) as f32 * 260.0, 900.0 + (i / 10) as f32 * 400.0, i as f32);
+            for health in [100.0f32, 30.0, 1.0] {
+                game.fighters[0].health = health;
+                let frame = game.frame();
+                dark += usize::from([391, 632].iter().all(|x| frame.pixel(*x, 549).iter().all(|c| *c < 95)));
+                let signs = read_signs(&frame);
+                assert!(signs.health_read && (signs.health - health).abs() < 5.0, "place {i}: {health} read as {} ({})", signs.health, signs.health_read);
+            }
+        }
+        assert!(dark > 5, "only {dark} dark places");
+    }
+
+    #[test]
+    fn both_health_bars_are_read_and_a_missing_one_is_not_an_empty_one() {
+        for official_screen in [false, true] {
+            let mut game = Battle::new(3, BattleConfig { bots: 1, official_screen, ..BattleConfig::official_like() });
+            game.set_down(2040.0, 2040.0, 0.7);
+            for health in [100.0f32, 88.0, 71.0, 55.0, 40.0, 27.0, 14.0, 5.0] {
+                game.fighters[0].health = health;
+                for streamed in [false, true] {
+                    let frame = if streamed { super::super::video::streamed(&game.frame(), 10.0) } else { game.frame() };
+                    let signs = read_signs(&frame);
+                    assert!(signs.health_read && (signs.health - health).abs() < 5.0, "official {official_screen}, streamed {streamed}: {health} read as {} ({})", signs.health, signs.health_read);
+                }
+            }
+            // Painted over with the ground beside it.
+            let mut frame = game.frame();
+            for y in 538..566usize {
+                for x in 270..640usize {
+                    let i = (y * 1024 + x) * 3;
+                    frame.rgb[i..i + 3].copy_from_slice(&[96, 112, 62]);
+                }
+            }
+            let signs = read_signs(&frame);
+            assert!(!signs.health_read && signs.health == 100.0 && !signs.medkits_read);
+        }
+    }
+
+    #[test]
     fn the_signs_and_the_map_say_what_is() {
         for seed in 0..12 {
             let mut game = Battle::new(seed, BattleConfig::default());
@@ -541,8 +647,8 @@ mod tests {
             };
             let turned = [0.0, 0.03, -0.05][seed as usize % 3];
             let before = put(&mut game, 0.0, 0.0);
-            stood.push(before.differs(&put(&mut game, 0.0, turned), turned));
-            went.push(before.differs(&put(&mut game, 3.0, turned), turned));
+            stood.push(before.differs(&put(&mut game, 0.0, turned), turned, game.focal()));
+            went.push(before.differs(&put(&mut game, 3.0, turned), turned, game.focal()));
         }
         stood.sort_by(f32::total_cmp);
         went.sort_by(f32::total_cmp);
@@ -592,6 +698,31 @@ mod tests {
         let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
         let chart = open((240.0, 240.0));
         assert!((way(from, chart.ahead(from, goal)) - way(from, goal)).abs() < 0.05, "{:?}", chart.ahead(from, goal));
+    }
+
+    #[test]
+    fn a_zone_that_runs_off_the_map_is_read_from_its_arc() {
+        // Middle and radius in cells, seen on a map that ends before the circle does.
+        let (x, y, r) = (-60.0f32, 160.0f32, 150.0f32);
+        let on = |p: &(f32, f32)| (0.0..GRID as f32).contains(&p.0) && (0.0..GRID as f32).contains(&p.1);
+        let arc: Vec<(f32, f32)> = (0..2000).map(|i| i as f32 / 2000.0 * std::f32::consts::TAU).map(|a| (x + r * a.cos(), y + r * a.sin())).filter(on).collect();
+        for clean in [true, false] {
+            let (a, b, c) = ring_of(&arc, clean).unwrap();
+            assert!((a - x).abs() < 2.0 && (b - y).abs() < 2.0 && (c - r).abs() < 2.0, "{clean}: {a} {b} {c}");
+        }
+        assert_eq!(ring_of(&[], true), None);
+    }
+
+    #[test]
+    fn the_sign_for_a_thing_stands_only_where_the_key_takes_it() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, ..Default::default() });
+        let me = (game.fighters[0].x, game.fighters[0].y, game.fighters[0].z);
+        game.loot.truncate(1);
+        for (up, there) in [(0.0, true), (1.5, true), (2.8, false), (-2.8, false)] {
+            (game.loot[0].x, game.loot[0].y, game.loot[0].z, game.loot[0].taken) = (me.0, me.1 + up, me.2, false);
+            assert_eq!(read_signs(&game.frame()).can_pick, there, "{up} m above");
+            assert_eq!(game.loot[0].in_reach_of(game.player()), there);
+        }
     }
 
     #[test]
