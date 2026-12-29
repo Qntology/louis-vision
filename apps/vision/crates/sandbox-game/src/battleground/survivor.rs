@@ -14,6 +14,7 @@ use super::hearing::{held, NoiseKind, Rounds, SoundMap};
 use super::island_eyes::{PATCH, SKY_ROWS};
 use super::senses::{dead_in_picture, in_picture, kind_of, matched, people_shown, same_sight, same_way, told_noises, told_sights, told_ways, turn_by, way_by, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
 use super::sound::AUDIO_RATE;
+use super::way_in::{ways_in, WayIn};
 use super::world::{turn_between, Battle, MAP_NEAR_M};
 use super::{Repeat, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
 use crate::render::GameFrame;
@@ -194,8 +195,8 @@ pub struct Survivor {
     odd: (f32, u32),
     fires: u32,
     lies: bool,
-    pitch: f32,
-    chart: Chart,
+    pub(super) pitch: f32,
+    pub(super) chart: Chart,
     searched: Vec<(f32, f32)>,
     /// Where it was on the map, and the way it ran from there.
     ran: Option<((f32, f32), f32)>,
@@ -249,11 +250,23 @@ pub struct Survivor {
     by_eye: u64,
     shot_at: Option<(f32, u64)>,
     boxed: u32,
+    /// It goes over sills and through panes (the closer look): what its picture shows of windows and shut doors, the window it ran for last with the
+    /// place on the map it took it to be at, places where there turned out to be none, and how often it pressed the key for one.
+    pub vaults: bool,
+    holes: Vec<WayIn>,
+    /// The sign says that it stands before a shut door: how far to the right that is, as far as the picture tells.
+    at_door: Option<f32>,
+    pub opened: u32,
+    leapt: Option<((f32, f32), bool)>,
+    no_window: Vec<(f32, f32)>,
+    pub leaps: u32,
+    /// Diagnosis only: told everything else, it still looks for windows itself, so the scenery is drawn where it does and nowhere else.
+    told_all: bool,
     /// Metres to the middle of the house it wants to get into, and the looks spent on getting in.
     door: Option<f32>,
     door_tries: u32,
     /// Steps of the match, as the player counts its own.
-    now: u64,
+    pub(super) now: u64,
     pushed_at: u64,
     /// Metres the last act was meant to bring it on, for the count.
     meant: f32,
@@ -293,7 +306,7 @@ pub struct Survivor {
     /// On trial: in a run it turns its eyes aside now and then with the key for free look, and the body runs on.
     pub peeks: bool,
     /// How far aside the picture that comes was taken, when it last looked so, and on which side.
-    peeked: Option<f32>,
+    pub(super) peeked: Option<f32>,
     peeked_at: u64,
     peeks_left: bool,
     /// How often it looked aside, and how often somebody was there.
@@ -318,7 +331,7 @@ pub struct Survivor {
     /// The picture before the last run, and how far that act turned the head.
     glance: Option<(super::player::Glance, f32)>,
     /// Presses of the map key after which no map was seen.
-    asked: u32,
+    pub(super) asked: u32,
     /// When it last read the near map, and the last zone that was truly read off the whole one.
     map_at: u64,
     zone_read: Option<(f32, f32, f32)>,
@@ -347,14 +360,16 @@ pub struct Survivor {
     pub real: bool,
     /// Metres to the nearest house below at the last look from the plane, and the house it comes down at.
     below: Option<f32>,
-    lands_at: Option<(f32, f32)>,
-    jumped: bool,
+    pub(super) lands_at: Option<(f32, f32)>,
+    pub(super) jumped: bool,
+    /// With the closer look: what it knows between two glances at the map on its way down.
+    pub(super) descent: super::fall_in::Descent,
     /// Side of the island. One bigger than [`MAP_NEAR_M`] is read in squares: the one in `chart`, those seen before, and the zone off the whole map.
     pub size_m: f32,
     tile: Option<(u32, u32)>,
     charts: std::collections::HashMap<(u32, u32), Chart>,
     far_zone: Option<(f32, f32, f32)>,
-    zone_was: Option<(f32, f32, f32)>,
+    pub(super) zone_was: Option<(f32, f32, f32)>,
     place_was: Option<(f32, f32)>,
     clock_was: Option<(u32, bool)>,
     /// Runs left in the same direction before the map is looked at again, and that direction.
@@ -378,13 +393,13 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
+            vaults: false, holes: Vec::new(), at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
 }
 
-fn press(key: &str, wait: u32) -> Vec<StepInput> {
+pub(super) fn press(key: &str, wait: u32) -> Vec<StepInput> {
     vec![StepInput::hold(&[key], 1), StepInput::wait(wait)]
 }
 
@@ -392,7 +407,7 @@ fn foe_free(look: &Look) -> bool {
     look.sights.iter().all(|s| s.kind != SightKind::Person)
 }
 
-fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(super) fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
@@ -408,17 +423,17 @@ impl Survivor {
         let views = std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(if config.official_screen { 4 } else { 0 });
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
-    fn cell_m(&self) -> f32 {
+    pub(super) fn cell_m(&self) -> f32 {
         if self.size_m > MAP_NEAR_M { MAP_NEAR_M } else { self.size_m }.max(1.0) / GRID as f32
     }
 
     /// Where it is, where the next zone is, and the houses around, off the open map. A big island takes two looks: the zone off the whole
     /// map, the houses and its own place off the near one. What it has to do for the second look comes back as an act.
-    fn read_whole(&mut self, signs: &Signs, frame: &GameFrame, heading: f32) -> Result<Whole, Vec<StepInput>> {
+    pub(super) fn read_whole(&mut self, signs: &Signs, frame: &GameFrame, heading: f32) -> Result<Whole, Vec<StepInput>> {
         if self.size_m <= MAP_NEAR_M {
             self.chart.read(frame);
             return read_map(frame, heading).ok_or_else(|| press("m", 1));
@@ -469,7 +484,7 @@ impl Survivor {
     }
 
     /// The key for the map. After three presses without one it turns a little: what stands behind the map is all that can change.
-    fn ask_map(&mut self) -> Vec<StepInput> {
+    pub(super) fn ask_map(&mut self) -> Vec<StepInput> {
         self.asked += 1;
         if self.asked % 4 == 0 { turn(0.4, &[]) } else { press("m", 1) }
     }
@@ -620,6 +635,20 @@ impl Survivor {
             let all = ways.iter().enumerate().map(|(i, open)| (player.worth(heading + player.way_at(i), *open, want, pull), heading + player.way_at(i), *open));
             all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("there are ways")
         };
+        if let Some(through) = self.opens_the_door(heading, want) {
+            return through;
+        }
+        // In a room nobody can walk out of just now: to a shut door in the picture, or where it has to be out soon through a window as well. From above
+        // that is the shortest way down.
+        if self.vaults && self.indoors && ways.iter().enumerate().all(|(i, open)| *open < 6.0 || turn_between(heading + self.way_at(i), want).abs() > 1.2) {
+            let soon = self.hurry || self.boxed > 1 || self.hurt_at.is_some_and(|at| self.now < at + 90);
+            if let Some(there) = self.goes_for_a_hole(heading, 0.8, soon) {
+                self.scan = None;
+                return there;
+            }
+            // Its picture from behind the shoulder does not show them.
+            self.by_eye = self.now + 45;
+        }
         if let Some(mut scan) = self.scan.take() {
             let here = best(self, if scan.for_door { 0.3 } else { 1.5 });
             if scan.best.is_none_or(|b| here.0 > b.0) {
@@ -644,6 +673,9 @@ impl Survivor {
             let into = ways.iter().enumerate().map(|(i, open)| (heading + self.way_at(i), *open)).filter(|(way, open)| turn_between(*way, want).abs() < 0.6 && *open >= (middle * 0.8).min(9.0));
             if let Some((way, open)) = into.min_by(|a, b| turn_between(a.0, want).abs().total_cmp(&turn_between(b.0, want).abs())) {
                 self.run(&mut act, turn_between(heading, way), way, open.min(middle));
+            } else if let Some(through) = self.goes_for_a_hole(heading, 0.7, true) {
+                self.door = Some(middle);
+                return through;
             } else {
                 let side = if self.left_side { -1.0 } else { 1.0 };
                 let way = want + side * if middle < 8.0 { 1.75 } else { 1.3 };
@@ -654,12 +686,74 @@ impl Survivor {
         let (_, way, open) = best(self, 6.0);
         if open < 3.0 {
             self.boxed += u32::from(self.indoors);
+            if self.vaults && self.indoors {
+                // So close to a wall it sees neither a door nor a window: from the middle of the room it does.
+                self.want = None;
+                return self.ask_map();
+            }
             self.scan = Some(Scan { left: 5, for_door: false, best: None });
             act.extend(turn(0.0, &[]));
             return act;
         }
         self.run(&mut act, turn_between(heading, way), way, open - 0.3);
         act
+    }
+
+    /// By a house or in one, with a picture by the eye.
+    fn looks_for_openings(&self) -> bool {
+        self.vaults && !self.third && (self.indoors || self.house_m.is_some_and(|m| m < 16.0))
+    }
+
+    /// Before a shut door on the way it wants: opens it and goes through. It never presses the key where the sign says that the door is open.
+    fn opens_the_door(&mut self, heading: f32, want: f32) -> Option<Vec<StepInput>> {
+        let right = self.at_door.take().filter(|right| turn_between(heading + right, want).abs() < if self.indoors { 1.9 } else { 1.2 })?;
+        self.opened += 1;
+        let mut act = vec![StepInput::hold(&["f"], 1), StepInput::wait(9)];
+        self.run(&mut act, right, heading + right, 3.2);
+        // The door stays its way until the map says that it is through.
+        (self.last_way, self.want, self.scan) = (None, None, None);
+        Some(act)
+    }
+
+    /// To the nearest shut door in the picture, or to the nearest window and through it, if `windows`. `aside`: how far beside the middle of the picture
+    /// it may be. From too far aside it first goes to a place before it. None: there is none, or it was there before and it was none.
+    fn goes_for_a_hole(&mut self, heading: f32, aside: f32, windows: bool) -> Option<Vec<StepInput>> {
+        let cell = self.cell_m();
+        let place = |w: &WayIn| self.place_was.map(|p| { let way = heading + w.right; (p.0 + way.sin() * w.metres / cell, p.1 + way.cos() * w.metres / cell) });
+        let new = |w: &&WayIn| place(w).is_none_or(|p| self.no_window.iter().all(|n| apart(*n, p) * cell > 2.2));
+        // A door costs less than a pane that is heard all over the village.
+        let costs = |w: &WayIn| w.metres + if w.window { 2.5 } else { 0.0 };
+        let hole = *self.holes.iter().filter(|w| (windows || !w.window) && w.right.abs() < aside && w.metres < 8.0).filter(new).min_by(|a, b| costs(a).total_cmp(&costs(b)))?;
+        let mut act = Vec::new();
+        if !hole.window {
+            // Close before it the sign says whether it is one.
+            if hole.metres < 1.6 {
+                self.no_window.extend(place(&hole));
+                return None;
+            }
+            self.run(&mut act, hole.right, heading + hole.right, hole.metres - 1.0);
+            (self.last_way, self.want) = (None, Some(heading + hole.right));
+            return Some(act);
+        }
+        let slant = turn_between(hole.square, hole.right);
+        if slant.abs() > 0.55 && hole.metres > 1.6 {
+            // Two metres before it, and then it looks again.
+            let at = [hole.right.sin() * hole.metres - hole.square.sin() * 2.0, hole.right.cos() * hole.metres - hole.square.cos() * 2.0];
+            let way = at[0].atan2(at[1]);
+            self.run(&mut act, way, heading + way, at[0].hypot(at[1]));
+            act.extend(turn(turn_between(way, hole.square), &[]));
+            (self.last_way, self.want) = (None, Some(heading + hole.square));
+            return Some(act);
+        }
+        self.leapt = place(&hole).map(|p| (p, self.indoors));
+        self.leaps += 1;
+        let way = heading + hole.right;
+        self.run(&mut act, hole.right, way, hole.metres + 0.4);
+        // A step without the key first, or the press is none. Then the vault carries it on; if there is nothing to vault this is half a second.
+        act.push(StepInput::hold(&["w", "Space"], 1));
+        act.push(StepInput::hold(&["w"], 14));
+        (self.last_way, self.want) = (None, None);
+        Some(act)
     }
 
     /// The map lies open: where to now?
@@ -721,7 +815,14 @@ impl Survivor {
             }
             None => (shelter().copied().unwrap_or((zx, zy)), false),
         };
-        self.indoors = self.chart.in_house(at);
+        // By a wall the map does not tell on which side of it: then it is where it was.
+        let beside = |d: f32| [(d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)].iter().any(|(x, y)| self.chart.in_house((at.0 + x, at.1 + y)));
+        self.indoors = self.chart.in_house(at) || self.vaults && self.indoors && beside(0.8);
+        if let Some((window, _)) = self.leapt.take_if(|l| l.1 == self.indoors) {
+            // It is on the side of the wall where it was.
+            self.no_window.push(window);
+        }
+        self.leapt = None;
         self.house_m = (!self.indoors && self.chart.in_house(goal)).then(|| apart(goal, at) * metres);
         self.door_tries = if to_search && apart(goal, at) < 6.0 { self.door_tries + 1 } else { 0 };
         let there = to_search && ((self.chart.in_house(at) && apart(goal, at) < 2.4) || self.door_tries > 16) || !to_search && apart(goal, at) < 1.6 || (!to_search && !self.chart.in_house(goal) && in_zone(at, 0.35));
@@ -737,6 +838,8 @@ impl Survivor {
         }
         self.boxed *= u32::from(self.indoors);
         if self.boxed > 0 && ways_known {
+            // Shut doors and windows show in a picture by the eye.
+            self.by_eye = if self.vaults { self.now + 90 } else { self.by_eye };
             // Shut in: from corner to corner it does not find the door. From the middle of the room only the door is open far.
             if let Some(middle) = self.chart.houses.iter().min_by(near).copied() {
                 self.ran = None;
@@ -1031,7 +1134,8 @@ impl Survivor {
     pub fn decide(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Vec<StepInput> {
         let seen;
         self.shown.clear();
-        let look = if self.third && !signs.map_open {
+        // Out of the air it sees people far below: the few metres from the camera to its eye do not matter.
+        let look = if self.third && !signs.map_open && !(self.vaults && signs.aloft.is_some()) {
             self.shown.extend(&look.sights);
             seen = from_the_eye(look);
             &seen
@@ -1118,7 +1222,7 @@ impl Survivor {
         self.meant = 0.0;
         self.on_the_way = false;
         if let Some(metres) = signs.aloft {
-            return self.drop_in(signs, frame, metres);
+            return if self.vaults { self.falls_in(signs, frame, look, metres) } else { self.drop_in(signs, frame, metres) };
         }
         if signs.speed.is_some() {
             return self.drive_on(signs, frame);
@@ -1138,6 +1242,16 @@ impl Survivor {
                     (self.failed, self.legs, self.want) = (self.last_way, 0, None);
                 }
             }
+        }
+        self.holes.clear();
+        self.at_door = None;
+        if self.looks_for_openings() && self.pitch.abs() < 0.03 {
+            self.holes = ways_in(frame, &look.ways, self.focal);
+        }
+        if self.vaults && signs.door == Some(true) && (self.indoors || self.house_m.is_some_and(|m| m < 16.0)) {
+            // Its middle, if the picture shows it whole; else straight on.
+            let near = self.holes.iter().filter(|w| !w.window && w.metres < 3.5).min_by(|a, b| a.metres.total_cmp(&b.metres));
+            self.at_door = Some(near.map_or(0.0, |w| w.right));
         }
         let armed = signs.mag.is_some();
         let of = |kind: SightKind| look.sights.iter().filter(move |s| s.kind == kind).copied();
@@ -1549,9 +1663,9 @@ impl Survivor {
             let short = look.ways.iter().step_by(4).map(|w| format!("{w:.0}")).collect::<Vec<_>>().join(",");
             eprintln!("[BATTLE WAY] t{} at {:.0},{:.0} height {:.1} yaw {:.0} next zone {:.0},{:.0} r {:.0} ways {short} want {:?} scan {:?}", game.step, me.x, me.z, me.y, me.yaw.to_degrees().rem_euclid(360.0), game.next_zone.x, game.next_zone.z, game.next_zone.r, self.want.map(|w| w.to_degrees() as i32), self.scan.map(|s| s.left));
             eprintln!(
-                "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?} risk {:?}",
+                "[BATTLE ACT] t{} yaw {:.0} map {} things {} shot {:?} steps {:?} rounds {} search {} hold {} want {:?} listens {} -> {} steps, turns {:.0}, keys {:?} risk {:?} in a house {} openings {:?}",
                 game.step, me.yaw.to_degrees(), signs.map_open, look.sights.iter().filter(|s| s.kind == SightKind::Thing).count(), say(NoiseKind::Shot), say(NoiseKind::Steps), self.rounds.fired, self.search,
-                self.hold, self.want.map(|w| w.to_degrees() as i32), self.listens, self.went.len(), self.went.last().copied().unwrap_or(0.0).to_degrees(), act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>(), self.risk
+                self.hold, self.want.map(|w| w.to_degrees() as i32), self.listens, self.went.len(), self.went.last().copied().unwrap_or(0.0).to_degrees(), act.iter().flat_map(|s| s.keys.iter()).collect::<Vec<_>>(), self.risk, self.indoors, self.holes.iter().map(|h| format!("{} {:.0} deg {:.1} m", if h.window { "window" } else { "door" }, h.right.to_degrees(), h.metres)).collect::<Vec<_>>()
             );
         }
         self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
@@ -1559,7 +1673,7 @@ impl Survivor {
             // Was there anybody where it shoots?
             let (right, up): (i32, i32) = act.iter().take_while(|s| !s.presses("0")).fold((0, 0), |(x, y), s| (x + s.dx * s.repeat.0 as i32, y - s.dy * s.repeat.0 as i32));
             // From behind the shoulder the turn that meets him is another than the angle he is seen at.
-            let (pitch, behind) = (game.player().pitch, game.third && self.third);
+            let (pitch, behind) = (game.looks_up(), game.third && self.third);
             let meets = |s: &(SightKind, f32, f32, f32)| {
                 let (r, u) = turn_by(s.1, s.2, pitch, game.focal());
                 if behind { super::tactics::round_the_shoulder(r, u, pitch, s.3) } else { (r, u) }
@@ -1568,6 +1682,9 @@ impl Survivor {
             eprintln!("[BATTLE FIRES] t{} somebody {}", game.step, near.map_or("nowhere".into(), |n| format!("{n:.3} rad beside it")));
         }
         let before = (game.player().x, game.player().z);
+        if self.told_all {
+            game.signs_only = !self.looks_for_openings();
+        }
         let shown = game.act(&act)?;
         if trace && game.zone.outside(game.player().x, game.player().z) > 0.0 {
             let me = game.player();
@@ -1781,7 +1898,8 @@ fn heads(act: &[StepInput]) -> Vec<f32> {
 
 /// Plays a match on until it ends or `until` steps have gone.
 pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses, until: u64, told: Told, trace: bool) -> Result<u32, String> {
-    game.signs_only = told.people && told.things && told.ways;
+    player.told_all = told.people && told.things && told.ways;
+    game.signs_only = player.told_all && !player.looks_for_openings();
     senses.painted(game.config.close);
     // What sounded during its last act is still in its ears when it goes on.
     let (mut audio, before) = std::mem::take(&mut player.in_ears);
@@ -1792,7 +1910,7 @@ pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses
         let shown = player.turn_of(game, senses, &frame, &audio, known, told, trace)?;
         (frame, audio, known, acts) = (shown.frame, shown.audio, now, acts + 1);
     }
-    game.signs_only = false;
+    (game.signs_only, player.told_all) = (false, false);
     player.in_ears = (audio, known);
     Ok(acts)
 }
@@ -2333,6 +2451,73 @@ mod tests {
         // Three misread figures that differ from each other are not believed, nor two with an unread one between them and another.
         assert_eq!((says(Some(19.0), 0.0), says(Some(290.0), 0.0), says(Some(9.0), 0.0)), (Some(90.0), Some(90.0), Some(90.0)));
         assert_eq!((says(Some(19.0), 0.0), says(None, 0.0), says(Some(19.0), 0.0), says(Some(19.0), 0.0)), (Some(90.0), Some(90.0), Some(90.0), Some(90.0)));
+    }
+
+    const ALL: Told = Told { people: true, things: true, ways: true, sounds: true };
+
+    /// By the closer look, at `at`, with the map it has read by then: plays for so many seconds or until `done`.
+    fn plays_from(game: &mut Battle, at: [f32; 3], yaw: f32, seconds: u64, done: &dyn Fn(&Battle) -> bool) -> Survivor {
+        game.air = None;
+        let mut player = Survivor::of(&game.config);
+        // It has read the map somewhere near by: its own mark hides the house it stands in.
+        let away = (1..60).map(|k| [at[0] + 25.0 + k as f32, at[2] + (k % 7) as f32 * 3.0]).find(|p| game.free(p[0], p[1])).expect("room");
+        game.set_down(away[0], away[1], yaw);
+        game.fighters[0].health = 100.0;
+        while player.place_was.is_none() {
+            let until = game.step + 1;
+            play_on(game, &mut player, &mut Numb, until, ALL, false).unwrap();
+        }
+        game.set_down(at[0], at[2], yaw);
+        game.fighters[0].y = at[1];
+        (player.want, player.ran, player.legs) = (None, None, 0);
+        game.map_open = false;
+        let end = game.step + 30 * seconds;
+        while game.step < end && !done(game) {
+            let until = game.step + 1;
+            play_on(game, &mut player, &mut Numb, until, ALL, false).unwrap();
+        }
+        player
+    }
+
+    #[test]
+    fn it_gets_into_a_house_whose_doors_are_shut() {
+        let config = BattleConfig { bots: 1, ..BattleConfig::official_close() };
+        let island = Battle::new(12, config);
+        let shut: Vec<usize> = (0..island.houses.len()).filter(|h| island.shut_sides(*h as u32).iter().filter(|s| **s).count() == 2 && island.houses[*h].openings.iter().any(|o| o.window)).step_by(17).take(10).collect();
+        let ends: Vec<_> = shut.iter().map(|h| {
+            let mut game = island.clone();
+            let home = game.houses[*h].clone();
+            let mid = [(home.lo[0] + home.hi[0]) / 2.0, (home.lo[1] + home.hi[1]) / 2.0];
+            let at = (0..40).map(|k| (k as f32 * 0.7, 11.0)).map(|(a, r)| [mid[0] + a.sin() * r, mid[1] + a.cos() * r]).find(|p| game.free(p[0], p[1])).expect("room beside it");
+            let inside = |b: &Battle| b.room_of([b.player().x, b.player().y + 0.3, b.player().z]).is_some();
+            let y = game.land.height(at[0], at[1]);
+            let player = plays_from(&mut game, [at[0], y, at[1]], (mid[0] - at[0]).atan2(mid[1] - at[1]), 45, &inside);
+            (inside(&game), game.step, game.truth().doors_opened, game.truth().vaults, player.opened, player.leaps)
+        }).collect();
+        println!("{ends:?}");
+        assert!(ends.iter().filter(|e| e.0).count() * 10 >= ends.len() * 8, "in, at step, doors, vaults, tried: {ends:?}");
+        assert!(ends.iter().filter(|e| e.2 > 0).count() * 2 >= ends.len(), "few opened a door: {ends:?}");
+    }
+
+    #[test]
+    fn late_for_the_zone_it_leaves_the_upper_floor_through_a_window() {
+        let island = Battle::new(12, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+        let far: Vec<usize> = (0..island.houses.len()).filter(|h| island.houses[*h].storeys == 2 && island.next_zone.outside(island.houses[*h].lo[0], island.houses[*h].lo[1]) > 300.0).step_by(3).take(8).collect();
+        let ends: Vec<_> = far.iter().map(|h| {
+            let mut game = island.clone();
+            // The zone shrinks already.
+            (game.shrinking, game.phase_left) = (true, game.shrink_steps());
+            let home = game.houses[*h].clone();
+            let head = [(home.lo[0] + home.hi[0]) / 2.0, home.floor + super::super::rooms::STOREY, (home.lo[1] + home.hi[1]) / 2.0];
+            let me = &mut game.fighters[0];
+            (me.armed, me.mag, me.spare) = (true, 30, 90);
+            let out = |b: &Battle| b.room_of([b.player().x, b.player().y + 0.3, b.player().z]).is_none() && b.player().lands.is_none() && b.player().y - b.land.height(b.player().x, b.player().z) < 0.1;
+            plays_from(&mut game, head, 0.3, 40, &out);
+            (out(&game), game.step, game.truth().drops, game.truth().vaults, game.player().health)
+        }).collect();
+        println!("{ends:?}");
+        assert!(ends.iter().filter(|e| e.0).count() * 10 >= ends.len() * 7, "out, at step, drops, vaults, health: {ends:?}");
+        assert!(ends.iter().filter(|e| e.2 > 0).count() * 2 >= ends.len(), "few came down by a window: {ends:?}");
     }
 
     #[test]

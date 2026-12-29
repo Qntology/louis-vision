@@ -90,7 +90,6 @@ pub fn turn_by(x: f32, y: f32, pitch: f32, focal: f32) -> (f32, f32) {
 
 /// Where in the picture a place is, and how far; none when it is outside.
 pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
-    let me = game.player();
     let eye = game.camera();
     let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
     let (far, off) = (dx.hypot(dz), turn_between(game.looks(), dx.atan2(dz)));
@@ -100,7 +99,7 @@ pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
     }
     let depth = far * off.cos();
     let x = FRAME_W as f32 / 2.0 + focal * off.tan();
-    let y = FRAME_H as f32 / 2.0 + focal * me.pitch.tan() - focal * (at[1] - eye[1]) / depth;
+    let y = FRAME_H as f32 / 2.0 + focal * game.looks_up().tan() - focal * (at[1] - eye[1]) / depth;
     ((0.0..FRAME_W as f32).contains(&x) && (0.0..FRAME_H as f32).contains(&y)).then_some((x, y, far))
 }
 
@@ -113,8 +112,8 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, at))).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).map(|(x, y, far)| (kind, x, y, far)));
     // What the player's own back or somebody else stands before cannot be seen either. The old rules look from the eye, and keep their counts.
     let covered = |x: f32, y: f32, far: f32| {
-        let (right, up) = turn_by(x, y, game.player().pitch, game.focal());
-        let (yaw, pitch) = (game.looks() + right, game.player().pitch + up);
+        let (right, up) = turn_by(x, y, game.looks_up(), game.focal());
+        let (yaw, pitch) = (game.looks() + right, game.looks_up() + up);
         let d = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
         let own = usize::from(eye == game.player().eye() || game.config.close && game.player().is_not_drawn_from(eye));
         game.fighters.iter().skip(own).filter(|f| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < far + 1.5).any(|f| super::world::hits(eye, d, f).is_some_and(|(t, _)| t * pitch.cos() < far - 0.1))
@@ -174,7 +173,7 @@ pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
 
 /// Diagnosis only: told what is there instead of sensing it. Never a score.
 pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
-    let pitch = game.player().pitch;
+    let pitch = game.looks_up();
     in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_by(x, y, pitch, game.focal()); Sight { kind, right, up } }).collect()
 }
 
@@ -201,7 +200,7 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
         SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
         SoundKind::Reload => Some(NoiseKind::Reload),
         SoundKind::Pin => Some(NoiseKind::Pin),
-        SoundKind::Blast | SoundKind::Glass => None,
+        SoundKind::Blast | SoundKind::Glass | SoundKind::Door => None,
     }
 }
 

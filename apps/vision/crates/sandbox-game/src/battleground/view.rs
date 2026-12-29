@@ -88,6 +88,8 @@ pub const OFFICIAL_FOCAL: f32 = W as f32 / 2.0;
 pub const OFFICIAL_BAR: (usize, usize, usize, usize) = (402, 551, 220, 8);
 /// Its colours by the same reader: at most health, about half and when little is left. At which part they change is not said.
 pub const OFFICIAL_FILLS: [(f32, [f32; 3]); 3] = [(0.6, [236.0; 3]), (0.25, [248.0, 228.0, 168.0]), (0.0, [228.0, 88.0, 76.0])];
+/// The sign that a door can be opened or shut: beside the letter the door as it stands. Not over the open map.
+pub const DOOR_AT: (usize, usize) = (W / 2 + 40, H / 2 + 120);
 /// The sign that something can be picked up.
 pub const PICK_AT: (usize, usize) = (W / 2 + 40, H / 2 + 40);
 
@@ -170,6 +172,10 @@ enum What<'a> {
     Smoke(f32),
     /// Of a pane that broke, falling or on the ground.
     Shards(&'a super::world::Shards),
+    /// The way it flies.
+    Plane(f32),
+    /// How far it has filled, and how far it has sunk after he landed.
+    Canopy(f32, f32),
     Car(&'a super::cars::Car),
 }
 
@@ -210,7 +216,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
-        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)) }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)) }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -388,7 +394,7 @@ impl<'a> View<'a> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         // Behind its own shoulder it sees itself.
-        let own = usize::from(self.eye == game.player().eye());
+        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane());
         let people = game.fighters.iter().enumerate().skip(own).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
@@ -402,7 +408,10 @@ impl<'a> View<'a> {
         });
         let shards = game.shards.iter().map(|s| (s, &game.blocks[s.pane as usize])).map(|(s, b)| (s, [(b.lo[0] + b.hi[0]) / 2.0 + s.way[0] * 0.5, (b.lo[1] + b.hi[1]) / 2.0 + s.way[1] * 0.5], b.y[0]));
         let shards = shards.filter(|(_, at, _)| near(at[0], at[1], 30.0)).map(|(s, at, y)| Card { x: at[0], y: game.lies_at(at[0], at[1], y), z: at[1], half: 2.0, what: What::Shards(s), model: None });
-        people.chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+        let me = game.player();
+        let plane = game.flies_there().filter(|(at, _)| near(at[0], at[2], 900.0)).map(|(at, way)| Card { x: at[0], y: at[1], z: at[2], half: 20.0, what: What::Plane(way), model: None });
+        let canopy = game.canopy().map(|(open, down)| Card { x: me.x, y: me.y, z: me.z, half: 7.0, what: What::Canopy(open, down), model: None });
+        people.chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
     }
 
     fn look(&self) -> Option<Look<'_>> {
@@ -431,6 +440,8 @@ impl<'a> View<'a> {
                 What::Person(f, 0) if f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
                 What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
                 What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
+                What::Plane(way) => figure::flight::plane(at, way, point),
+                What::Canopy(open, down) => figure::flight::canopy(at, game.player().yaw, game.seed, open, down, point),
                 What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
                 What::Thing(kind) => {
@@ -474,6 +485,13 @@ impl<'a> View<'a> {
             for &i in ids {
                 let b = &game.blocks[i as usize];
                 if b.solid == Solid::Slope {
+                    continue;
+                }
+                if b.solid == Solid::Door {
+                    // Where it stands just now, not where it is when it is shut.
+                    if let Some(met) = game.leaf_as_it_stands(i).and_then(|l| l.crossed([ex, ez], [dx, dz])).filter(|m| m.near <= shut) {
+                        hits.push((met.near.max(0.02), met.far.max(0.02), i));
+                    }
                     continue;
                 }
                 let (mut near, mut far) = (0.0f32, f32::INFINITY);
@@ -666,6 +684,7 @@ impl<'a> View<'a> {
             Solid::Rock => [128.0, 128.0, 132.0],
             Solid::Trunk => [92.0, 68.0, 44.0],
             Solid::Glass => [190.0, 214.0, 224.0],
+            Solid::Door => [120.0, 96.0, 72.0],
         };
         let rich = game.green.is_some();
         // A shape between two distances is looked for from the highest to the lowest row it can have.
@@ -896,7 +915,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
-            What::Shards(_) => return,
+            What::Shards(_) | What::Plane(_) | What::Canopy(..) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -911,7 +930,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
-                What::Shards(_) => None,
+                What::Shards(_) | What::Plane(_) | What::Canopy(..) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };
@@ -967,6 +986,17 @@ impl<'a> View<'a> {
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
                 self.fill(DRIVE_AT.0 + a, DRIVE_AT.1 + b, c, d, [20.0; 3]);
             }
+        }
+        if let Some(door) = game.door_before(0).filter(|_| game.drives.is_none() && game.aloft().is_none() && !game.map_open) {
+            self.fill(DOOR_AT.0, DOOR_AT.1, 26, 26, white);
+            for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
+                self.fill(DOOR_AT.0 + a, DOOR_AT.1 + b, c, d, [20.0; 3]);
+            }
+            // A frame, and in it the leaf: before the dark opening, or folded aside.
+            self.fill(DOOR_AT.0 + 32, DOOR_AT.1, 26, 26, white);
+            self.fill(DOOR_AT.0 + 35, DOOR_AT.1 + 3, 20, 23, [20.0; 3]);
+            let shut = game.is_shut(door);
+            self.fill(DOOR_AT.0 + 35, DOOR_AT.1 + 3, if shut { 20 } else { 5 }, 23, [186.0, 132.0, 74.0]);
         }
         let (x, y, w, h) = HEALTH_BAR;
         if game.config.official_screen {

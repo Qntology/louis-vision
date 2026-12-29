@@ -373,7 +373,8 @@ fn moves(f: &Fighter, stands: Pose) -> Pose {
     }
     if let Some(l) = f.lands {
         // He comes to the ground as he flew.
-        let stands = flies(stands, l.spread * (1.0 - (l.part() * 3.5).min(1.0)));
+        let comes = 1.0 - (l.part() * 3.5).min(1.0);
+        let stands = if l.hung { between(&stands, &hangs(stands), comes) } else { flies(stands, l.spread * comes) };
         let high = 1.0 - 0.27;
         let up = [0.0, 1.0, 0.0];
         let gun = stands.gun.map(|_| ([0.34, 0.34, 0.12], unit([-0.25, -0.12, 1.0]), up));
@@ -413,6 +414,64 @@ fn moves(f: &Fighter, stands: Pose) -> Pose {
         return between(&stands, &deep, l.deep());
     }
     flies(stands, f.spreads())
+}
+
+/// Under the canopy: upright, both hands up at the lines, the legs hanging a little before him.
+fn hangs(stands: Pose) -> Pose {
+    Pose {
+        hips: [0.0, 0.94, -0.02],
+        neck: [0.0, 1.475, 0.03],
+        across: [[1.0, 0.0, 0.0]; 2],
+        head: [0.0, 1.635, 0.06],
+        looks: unit([0.0, -0.35, 1.0]),
+        crown: [0.0, 1.0, 0.0],
+        hand: [[-0.24, 1.86, 0.12], [0.24, 1.86, 0.12]],
+        elbow_to: [[-1.0, -0.2, 0.3], [1.0, -0.2, 0.3]],
+        foot: [[-0.13, 0.15, 0.2], [0.12, 0.12, 0.06]],
+        knee_to: [[-0.15, 0.0, 1.0], [0.15, 0.0, 1.0]],
+        toe: [unit([-0.1, -0.9, 0.6]), unit([0.1, -1.0, 0.5])],
+        // It hangs across his chest.
+        gun: stands.gun.map(|_| ([0.12, 1.12, 0.17], unit([-0.85, 0.35, 0.1]), [0.0, 1.0, 0.0])),
+    }
+}
+
+/// On the way down from the plane.
+fn comes_down(stands: Pose, how: Aloft) -> Pose {
+    let gun = |grip: V, dir: V| stands.gun.map(|_| (grip, unit(dir), [0.0, 0.0, -1.0]));
+    // On his belly on the air, hollow in the back, arms and legs out and bent up.
+    let spread = Pose {
+        hips: [0.0, 1.12, -0.12],
+        neck: [0.0, 1.22, 0.42],
+        across: [[1.0, 0.0, 0.0]; 2],
+        head: [0.0, 1.32, 0.58],
+        looks: unit([0.0, -0.3, 1.0]),
+        crown: unit([0.0, 1.0, 0.3]),
+        hand: [[-0.6, 1.4, 0.72], [0.6, 1.4, 0.72]],
+        elbow_to: [[-1.0, -0.4, -0.2], [1.0, -0.4, -0.2]],
+        foot: [[-0.38, 1.5, -0.7], [0.38, 1.5, -0.7]],
+        knee_to: [[-0.4, -1.0, -0.5], [0.4, -1.0, -0.5]],
+        toe: [unit([-0.2, 0.5, -1.0]), unit([0.2, 0.5, -1.0])],
+        gun: gun([0.05, 1.02, 0.12], [-0.9, 0.0, 0.5]),
+    };
+    // Head first, the arms back along his sides and the legs together.
+    let dives = Pose {
+        hips: [0.0, 1.2, -0.16],
+        neck: [0.0, 0.78, 0.18],
+        across: [[1.0, 0.0, 0.0]; 2],
+        head: [0.0, 0.66, 0.29],
+        looks: unit([0.0, -1.0, 0.15]),
+        crown: unit([0.0, -0.1, 1.0]),
+        hand: [[-0.3, 1.15, -0.2], [0.3, 1.15, -0.2]],
+        elbow_to: [[-1.0, 0.2, -0.3], [1.0, 0.2, -0.3]],
+        foot: [[-0.1, 1.84, -0.62], [0.1, 1.86, -0.66]],
+        knee_to: [[-0.1, -0.6, -1.0], [0.1, -0.6, -1.0]],
+        toe: [unit([0.0, 0.8, -0.5]), unit([0.0, 0.8, -0.5])],
+        gun: gun([0.05, 1.0, -0.12], [-0.6, -0.5, 0.4]),
+    };
+    match how {
+        Aloft::Falls(down) => between(&spread, &dives, down),
+        Aloft::Hangs(part) => between(&spread, &hangs(stands), part),
+    }
 }
 
 /// In the air: arms out to the sides for balance, legs bent under him and apart, and he looks where he comes down.
@@ -836,6 +895,13 @@ pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: 
     all.fine = small;
 }
 
+/// Falling free, and how far his head is down; or hanging under a canopy.
+#[derive(Clone, Copy, Debug)]
+pub enum Aloft {
+    Falls(f32),
+    Hangs(f32),
+}
+
 /// What somebody does with his body beyond what the fighter says of himself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Doing {
@@ -845,6 +911,8 @@ pub struct Doing {
     pub goes: Option<(f32, f32)>,
     /// How far his body is turned from where he looks, over a sill and in a roll.
     pub turned: f32,
+    /// How he comes down from the plane, if he does.
+    pub aloft: Option<Aloft>,
     /// How far behind him a wall stands, if one is near.
     pub room: Option<f32>,
 }
@@ -885,7 +953,7 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     let stands = |aims: bool| holds(f, aims, runs, way, turn, lean, doing.room.unwrap_or(9.0), odd);
     let raised = if f.armed { doing.raised.clamp(0.0, 1.0) } else { 0.0 };
     let pose = match raised { 0.0 => stands(false), 1.0 => stands(true), t => between(&stands(false), &stands(true), t * t * (3.0 - 2.0 * t)) };
-    let pose = moves(f, pose);
+    let pose = if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) };
     let mut all = heap(point);
     // Who lies has it flat on his back, so that it does not look out of the grass that hides him.
     let mut wear = wear;
@@ -904,7 +972,10 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     let mut m = Model::new([f.x, f.y, f.z], f.yaw + doing.turned, all.all);
     m.ground = lean;
     m.flash = flash.map(|p| mul(p, if f.stance == 0 { wear.tall } else { 1.0 }));
-    if f.stance == 2 {
+    if doing.aloft.is_some() {
+        // Nothing is under him that could be dark.
+        m.stands = true;
+    } else if f.stance == 2 {
         (m.stands, m.lean) = (false, lean);
         m.dark = vec![dark([0.0, pose.hips[2] - 0.35], [0.0, 0.1], 0.32, 0.26, 0.5)];
     } else if !f.swims {

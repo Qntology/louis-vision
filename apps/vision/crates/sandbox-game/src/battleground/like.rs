@@ -6,7 +6,8 @@
 //! `f`, `GraveAccent`, the lost keys, the falls, the zone's clock. **Assumed:** the plane's speed and height, how long the wheel is held,
 //! and the island itself. docs/battleground_frames.md.
 
-use super::moves::KNEES;
+use super::figure::people::Aloft;
+use super::moves::{soft, KNEES};
 use super::world::{turn_between, Battle, BattleConfig, Solid};
 use super::{Level, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S, STEP_S};
 
@@ -46,7 +47,88 @@ impl BattleConfig {
     }
 }
 
+/// How far behind him and over him the picture is taken on the way down, with `close`: outside of the plane, in the free fall, under the canopy.
+/// Assumed: public videos show him whole and the ground about him, nobody publishes metres.
+const BEHIND: [(f32, f32); 3] = [(34.0, 8.0), (5.6, 1.1), (9.2, 1.7)];
+/// He sees it no deeper than this from above: looked down farther only the picture tilts, or his canopy would hide what he looks at.
+const FROM_ABOVE: f32 = 0.2;
+/// Steps the canopy lies about after he came down.
+const SINKS: u64 = 50;
+
+/// What is only looked at on the way down. With `close`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Descent {
+    /// Where the plane is and which way it flies, also after he has left it, and when he left it.
+    plane: Option<([f32; 3], f32)>,
+    left_it: Option<u64>,
+    /// 0 to 1: how far his head is down.
+    dives: f32,
+    landed: Option<u64>,
+}
+
 impl Battle {
+    /// How he hangs in the air, for the picture; nothing on the ground and in the plane.
+    pub(super) fn is_aloft(&self) -> Option<Aloft> {
+        match self.air.filter(|_| self.config.close)? {
+            Air::Plane { .. } => None,
+            Air::Falls => Some(Aloft::Falls(self.descent.dives)),
+            Air::Chute { steps } => Some(Aloft::Hangs(soft(0.0, 26.0, steps as f32))),
+        }
+    }
+
+    /// He sits in the plane and is not seen.
+    pub(super) fn is_in_the_plane(&self) -> bool {
+        self.config.close && matches!(self.air, Some(Air::Plane { .. }))
+    }
+
+    /// The plane where it flies now.
+    pub(super) fn flies_there(&self) -> Option<([f32; 3], f32)> {
+        self.descent.plane.filter(|_| self.config.close)
+    }
+
+    /// How far his canopy has filled, and how far it has sunk to the ground.
+    pub(super) fn canopy(&self) -> Option<(f32, f32)> {
+        if !self.config.close {
+            return None;
+        }
+        match (self.air, self.descent.landed) {
+            (Some(Air::Chute { steps }), _) => Some((soft(3.0, 48.0, steps as f32), 0.0)),
+            (None, Some(at)) if self.step < at + SINKS => Some((1.0, soft(0.0, 34.0, (self.step - at) as f32))),
+            _ => None,
+        }
+    }
+
+    /// Where the picture is taken from on the way down: behind and over him, wherever he looks, also with his head turned aside. For some steps after he
+    /// came down it is still on its way to its place behind his shoulder.
+    pub(super) fn camera_aloft(&self, on_foot: impl Fn(&Self) -> [f32; 3]) -> Option<[f32; 3]> {
+        if !self.config.close {
+            return None;
+        }
+        let mix = |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        let since = |at: Option<u64>| at.map_or(f32::INFINITY, |at| self.step.saturating_sub(at) as f32);
+        let (stands, comes) = match self.air {
+            Some(Air::Plane { .. }) => (BEHIND[0], 0.0),
+            Some(Air::Falls) => (mix(BEHIND[0], BEHIND[1], soft(0.0, 30.0, since(self.descent.left_it))), 0.0),
+            Some(Air::Chute { steps }) => (mix(BEHIND[1], BEHIND[2], soft(0.0, 60.0, steps as f32)), 0.0),
+            None if since(self.descent.landed) < 24.0 => (BEHIND[2], soft(0.0, 24.0, since(self.descent.landed))),
+            None => return None,
+        };
+        let me = self.player();
+        let eye = [me.x, me.y + super::world::EYE[0], me.z];
+        let yaw = self.looks() + std::f32::consts::PI;
+        let up = self.looks_up().clamp(-FROM_ABOVE, FROM_ABOVE);
+        let back = [yaw.sin() * up.cos(), -up.sin(), yaw.cos() * up.cos()];
+        // Not into a house or a hill beside which he comes down.
+        let free = if me.y - self.land.surface(me.x, me.z) < 40.0 { (self.first_block(eye, back, stands.0 + 0.3) - 0.3).max(0.0) } else { stands.0 };
+        let at = [eye[0] + back[0] * free, eye[1] + back[1] * free + stands.1 * free / stands.0, eye[2] + back[2] * free];
+        let at = [at[0], at[1].max(self.land.surface(at[0], at[2]) + 0.5), at[2]];
+        if comes == 0.0 {
+            return Some(at);
+        }
+        let to = on_foot(self);
+        Some(std::array::from_fn(|k| at[k] + (to[k] - at[k]) * comes))
+    }
+
     /// Sets the player into a plane that crosses the island near its middle.
     pub(super) fn board(&mut self) {
         let size = self.config.size_m;
@@ -69,16 +151,32 @@ impl Battle {
         self.turn_map(input);
         let jumps = self.pressed(input, "f");
         let me = &mut self.fighters[0];
-        me.yaw += input.dx as f32 * RAD_PER_COUNT;
-        me.pitch = (me.pitch - input.dy.clamp(-MAX_DY, MAX_DY) as f32 * RAD_PER_COUNT).clamp(-1.3, 1.3);
+        let (right, up) = (input.dx as f32 * RAD_PER_COUNT, -input.dy.clamp(-MAX_DY, MAX_DY) as f32 * RAD_PER_COUNT);
+        // With the key for free look held only the look turns, all the way round; body and course stay, and let go it is before him again.
+        let free = self.config.close && input.has("LeftAlt");
+        if free {
+            self.looks_aside = (self.looks_aside + right).clamp(-std::f32::consts::PI, std::f32::consts::PI);
+            self.tilts_aside = (self.tilts_aside + up).clamp(-1.3 - me.pitch, 1.3 - me.pitch);
+        } else {
+            (self.looks_aside, self.tilts_aside) = (0.0, 0.0);
+            me.yaw += right;
+            me.pitch = (me.pitch + up).clamp(-1.3, 1.3);
+        }
+        self.tally.flight += 1;
+        self.tally.flight_map += u32::from(self.map_open);
+        self.tally.free_look += u32::from(free && !self.map_open);
         let edge = |v: f32| v.clamp(1.0, self.config.size_m - 1.0);
         match air {
             Air::Plane { way, steps, left } => {
                 (me.x, me.z) = (edge(me.x + way.sin() * PLANE_M_PER_S * STEP_S), edge(me.z + way.cos() * PLANE_M_PER_S * STEP_S));
                 let out = left == 0 || jumps && steps >= DOOR_STEPS;
+                self.descent.plane = Some(([me.x, me.y, me.z], way));
+                self.descent.left_it = out.then_some(self.step);
                 self.air = Some(if out { Air::Falls } else { Air::Plane { way, steps: steps + 1, left: left - 1 } });
             }
             Air::Falls => {
+                let down = if input.has("LeftShift") { 1.0f32 } else { 0.0 };
+                self.descent.dives += (down - self.descent.dives).clamp(-0.07, 0.07);
                 let along = input.has("w");
                 let sinks = if input.has("LeftShift") { FALLS[2] } else if along { FALLS[0] } else { FALLS[1] };
                 if along {
@@ -105,6 +203,16 @@ impl Battle {
         }
     }
 
+    /// The plane flies on without him until nobody sees it any more.
+    pub(super) fn plane_goes_on(&mut self) {
+        if let Some((at, way)) = self.descent.plane.as_mut().filter(|_| !matches!(self.air, Some(Air::Plane { .. }))) {
+            (at[0], at[2]) = (at[0] + way.sin() * PLANE_M_PER_S * STEP_S, at[2] + way.cos() * PLANE_M_PER_S * STEP_S);
+        }
+        if self.descent.left_it.is_some_and(|at| self.step > at + 300) {
+            self.descent.plane = None;
+        }
+    }
+
     /// Beside a house it came down on, out of the water it fell into: the nearest place where one can stand.
     fn lands(&mut self) {
         let (x, z) = (self.fighters[0].x, self.fighters[0].z);
@@ -117,6 +225,8 @@ impl Battle {
         // The canopy lets him down at five metres a second, and his knees give way.
         self.comes_down(0, KNEES);
         self.air = None;
+        self.descent.landed = Some(self.step);
+        self.tilts_aside = 0.0;
         let far = |b: &super::world::Block| (x.clamp(b.lo[0], b.hi[0]) - x).hypot(z.clamp(b.lo[1], b.hi[1]) - z);
         let house = self.blocks.iter().filter(|b| b.solid == Solid::Roof).map(far).fold(f32::INFINITY, f32::min);
         (self.tally.landed, self.tally.lands_from_house) = (Some(self.step), house);
@@ -167,6 +277,96 @@ mod tests {
         let me = game.player();
         assert!(game.aloft().is_none() && (me.x - from.0).hypot(me.z - from.1) > 500.0);
         assert!(read_signs(&game.frame()).aloft.is_none() && game.truth().landed_s.is_some());
+    }
+
+    /// Every step of a flight with these keys: where he is and where he looks.
+    fn flight(game: &mut Battle, keys: &mut dyn FnMut(&Battle) -> StepInput) -> Vec<(u64, [f32; 3], f32, f32)> {
+        let mut way = Vec::new();
+        while game.aloft().is_some() {
+            let input = keys(game);
+            game.act_unseen(&[input]).unwrap();
+            let me = game.player();
+            way.push((game.step, [me.x, me.y, me.z], me.yaw, me.pitch));
+        }
+        way
+    }
+
+    #[test]
+    fn he_comes_down_the_same_way_whoever_looks_and_free_look_turns_only_the_look() {
+        let keys = |alt: bool| move |b: &Battle| {
+            let s = b.step;
+            let mut held = vec![];
+            if s == 90 { held.push("f") }
+            if s > 90 && s % 200 < 150 { held.push("w") }
+            if s % 200 > 170 { held.push("LeftShift") }
+            // He looks about for a while, and a turn of the body comes between.
+            let free = alt && s > 120 && s % 60 < 30;
+            if free { held.push("LeftAlt") }
+            StepInput { dx: if free { 200 } else if s % 300 == 40 { 90 } else { 0 }, dy: if free { 40 } else { 0 }, ..StepInput::hold(&held, 1) }
+        };
+        for seed in 0..2 {
+            let of = |config: BattleConfig| Battle::new(seed, BattleConfig { bots: 1, ..config });
+            let mut plain = of(BattleConfig { official_screen: true, green: true, ..BattleConfig::official_like() });
+            let before = flight(&mut plain, &mut keys(false));
+            let mut close = of(BattleConfig::official_close());
+            assert!(before == flight(&mut close, &mut keys(false)), "another way down");
+            assert_eq!(plain.truth().landed_from_house_m, close.truth().landed_from_house_m);
+            let mut free = of(BattleConfig::official_close());
+            let (mut looked, mut shown) = (0, 0);
+            let with = flight(&mut free, &mut |b| {
+                let input = keys(true)(b);
+                let me = b.player();
+                if b.looks_aside != 0.0 {
+                    looked += 1;
+                    // The camera goes round him; the compass stays that of his body.
+                    let (cam, way) = (b.camera(), b.looks());
+                    let behind = (me.x - cam[0]).atan2(me.z - cam[2]);
+                    assert!((me.x - cam[0]).hypot(me.z - cam[2]) < 1.0 || turn_between(way, behind).abs() < 0.02, "{way} {behind}");
+                    if looked % 90 == 0 {
+                        let said = read_signs(&b.frame());
+                        assert!(said.heading.is_none_or(|h| turn_between(h, me.yaw).abs() < 0.02) && said.aloft.is_some());
+                        shown += 1;
+                    }
+                }
+                input
+            });
+            assert!(looked > 200 && shown > 2 && before == with, "the look turned his course");
+            assert!((free.truth().free_look_s * 30.0 - looked as f32).abs() < 10.0 && (free.truth().flight_s * 30.0 - with.len() as f32).abs() < 1.0);
+            assert!(free.tilts_aside == 0.0);
+        }
+        // By the rules before it the key does nothing in the air.
+        let mut old = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_like() });
+        let yaw = old.player().yaw;
+        old.act_unseen(&[StepInput { dx: 100, ..StepInput::hold(&["LeftAlt"], 5) }]).unwrap();
+        assert!((old.player().yaw - yaw - 500.0 * RAD_PER_COUNT).abs() < 1e-4 && old.looks_aside == 0.0 && old.camera() == old.player().eye());
+    }
+
+    #[test]
+    fn he_sees_himself_from_behind_and_neither_he_nor_his_canopy_hides_the_middle_or_counts_as_somebody() {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+        assert!(game.is_in_the_plane());
+        game.act_unseen(&[StepInput::wait(70), StepInput::hold(&["f"], 1), StepInput::hold(&["w"], 40)]).unwrap();
+        let mut asked = 0;
+        for steps in [1, 300, 300, 60, 60, 60, 60, 60] {
+            game.act_unseen(&[StepInput::hold(&["w"], steps)]).unwrap();
+            let Some(high) = game.aloft() else { break };
+            let (me, cam) = (game.player().clone(), game.camera());
+            let far = [me.x - cam[0], me.y + 1.2 - cam[1], me.z - cam[2]].iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!((5.0..12.0).contains(&far) || high < 10.0, "{far} m behind at {high} m");
+            let model = |b: &Battle| super::super::figure::people::somebody(b.seed, b.player(), 0, b.doing(0), [0.0; 2], 0.0);
+            let turned = |v: [f32; 3]| { let (s, c) = me.yaw.sin_cos(); [v[0] * c - v[2] * s, v[1], v[0] * s + v[2] * c] };
+            for pitch in [-1.2f32, -0.8, -0.4, -0.15, 0.0, 0.2] {
+                let mut b = game.clone();
+                b.fighters[0].pitch = pitch;
+                let cam = b.camera();
+                let (o, d) = (turned([cam[0] - me.x, cam[1] - me.y, cam[2] - me.z]), turned(super::super::world::heading(me.yaw, pitch)));
+                let canopy = b.canopy().map(|(open, down)| super::super::figure::flight::canopy([0.0; 3], 0.0, b.seed, open, down, 0.01));
+                assert!(model(&b).first(o, d).is_none() && canopy.is_none_or(|c| c.first(o, d).is_none()), "hidden at {high} m with the pitch {pitch}");
+                asked += 1;
+            }
+            assert!(super::super::senses::people_shown(&game).is_empty());
+        }
+        assert!(asked > 20);
     }
 
     #[test]

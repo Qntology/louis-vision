@@ -174,7 +174,8 @@ fn past(game: &Battle, b: &Block, at: [f32; 3], sun: [f32; 3], coarse: bool) -> 
             let soft = if coarse { 0.5 } else { 0.05 + 0.012 * near };
             1.0 - step(-soft, soft, r - aside) * (r / soft).min(1.0)
         }
-        Solid::Glass => 1.0,
+        // A door moves and what is kept of a shadow does not.
+        Solid::Glass | Solid::Door => 1.0,
         // Where only a corner is in the way the edge of the shadow is soft.
         _ => 1.0 - step(0.0, (0.05 + 0.012 * near).min(0.2), far - near),
     }
@@ -699,7 +700,7 @@ impl Casts {
                 }
             }
         };
-        each_block(game, lo, hi, |i, b| if b.solid != Solid::Glass { into(i, b.lo, b.hi, b.y[1]) });
+        each_block(game, lo, hi, |i, b| if !matches!(b.solid, Solid::Glass | Solid::Door) { into(i, b.lo, b.hi, b.y[1]) });
         each_plant(game, lo, hi, |i, p| into(i | PLANT, [p.x - p.r, p.z - p.r], [p.x + p.r, p.z + p.r], p.y + p.high));
         let (mut from, mut ids) = (vec![0u32], Vec::new());
         for part in parts {

@@ -44,8 +44,59 @@ fn bare(b: &Battle, p: [f32; 2]) -> bool {
     b.land.height(p[0], p[1]) > 0.6 && matches!(b.land.cover(p[0], p[1]), Cover::Sand | Cover::Village | Cover::Road)
 }
 
+/// From the plane to the ground as the player sees it.
+fn flight(seed: u64, folder: &str) {
+    let mut b = Battle::new(seed, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+    let shot = |b: &Battle, name: &str| { let f = b.clear_frame(); std::fs::write(format!("{folder}/{name}.ppm"), [format!("P6 {} {} 255\n", f.width, f.height).into_bytes(), f.rgb].concat()).expect("the folder is there") };
+    let look = |keys: &[&str], dx: i32, dy: i32, n: u32| StepInput { dx, dy, ..StepInput::hold(&[keys, &["LeftAlt"]].concat(), n) };
+    let act = |b: &mut Battle, a: &[StepInput]| { b.act_unseen(a).expect("a lawful act"); };
+    act(&mut b, &[StepInput::wait(150)]);
+    shot(&b, "flight_00_plane");
+    act(&mut b, &[StepInput::hold(&["f"], 1), StepInput::wait(12)]);
+    shot(&b, "flight_01_out");
+    act(&mut b, &[StepInput::hold(&["w"], 60)]);
+    shot(&b, "flight_02_fall");
+    act(&mut b, &[look(&["w"], 400, 0, 5), look(&["w"], 0, 0, 1)]);
+    shot(&b, "flight_03_fall_aside");
+    act(&mut b, &[StepInput::hold(&["w"], 1), look(&["w"], 0, 127, 9), look(&["w"], 0, 0, 1)]);
+    shot(&b, "flight_04_fall_down");
+    act(&mut b, &[StepInput::hold(&["w", "LeftShift"], 30)]);
+    shot(&b, "flight_05_dive");
+    while b.aloft().is_some_and(|m| m > 249.0) {
+        act(&mut b, &[StepInput::hold(&["w"], 1)]);
+    }
+    act(&mut b, &[StepInput::hold(&["w"], 16)]);
+    shot(&b, "flight_06_opens");
+    act(&mut b, &[StepInput::hold(&["w"], 50)]);
+    shot(&b, "flight_07_canopy");
+    act(&mut b, &[look(&["w"], 400, 0, 5), look(&["w"], 0, 0, 1)]);
+    shot(&b, "flight_08_canopy_aside");
+    act(&mut b, &[StepInput::hold(&["w"], 1), look(&["w"], 0, 127, 9), look(&["w"], 0, 0, 1)]);
+    shot(&b, "flight_09_canopy_down");
+    act(&mut b, &[StepInput::hold(&["w"], 1), look(&["w"], 500, 0, 8), look(&["w"], 0, 0, 1)]);
+    shot(&b, "flight_10_canopy_behind");
+    for (high, name) in [(60.0, "11_low"), (20.0, "12_lower"), (3.0, "13_last_metres")] {
+        while b.aloft().is_some_and(|m| m > high) {
+            act(&mut b, &[StepInput::hold(&["w"], 1)]);
+        }
+        shot(&b, &format!("flight_{name}"));
+    }
+    while b.aloft().is_some() {
+        act(&mut b, &[StepInput::hold(&["w"], 1)]);
+    }
+    for (k, n) in [0, 5, 6, 8, 12, 25].into_iter().enumerate() {
+        if n > 0 {
+            act(&mut b, &[StepInput::wait(n)]);
+        }
+        shot(&b, &format!("flight_{}_landing", k + 14));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(3).is_some_and(|n| n == "flight") {
+        return flight(args[1].parse().expect("SEED"), &args[2]);
+    }
     let game = Battle::new(args[1].parse().expect("SEED"), BattleConfig { bots: 1, ..BattleConfig::official_close() });
     let mut s = Studio { game, folder: args[2].clone(), only: args.get(3).cloned().unwrap_or_default(), acts: false };
     s.game.set_down(2040.0, 2040.0, 0.0);
@@ -71,6 +122,25 @@ fn main() {
     for (k, steps) in [2, 5, 8, 60].into_iter().enumerate() {
         s.game.act(&[StepInput::wait(steps)]).expect("a lawful act");
         s.takes(&format!("pane_{}_{steps}", k + 1), eye, to);
+    }
+    // A door that is shut, half way and open, from outside and from the room.
+    let doorway = houses.iter().flat_map(|h| &h.openings).filter(|o| !o.window && s.game.door_shut(o) && clear(&s.game, beside(o, 3.4, 1.4, 0.2), beside(o, 0.5, 0.0, 0.0))).nth(2).copied();
+    if let Some(o) = doorway {
+        let me = &mut s.game.fighters[0];
+        let from = beside(&o, 1.4, 0.0, -1.2);
+        (me.x, me.y, me.z, me.yaw, me.pitch) = (from[0], from[1], from[2], o.out + std::f32::consts::PI, 0.0);
+        s.game.act(&[StepInput::wait(1)]).expect("a lawful act");
+        let own = s.game.clear_frame();
+        if "door_own".starts_with(&s.only) {
+            std::fs::write(format!("{}/door_own.ppm", s.folder), [format!("P6 {} {} 255\n", own.width, own.height).into_bytes(), own.rgb].concat()).expect("the folder is there");
+        }
+        for (k, name) in ["shut", "half", "open"].into_iter().enumerate() {
+            if k > 0 {
+                s.game.act(&[if k == 1 { StepInput::hold(&["f"], 6) } else { StepInput::wait(20) }]).expect("a lawful act");
+            }
+            s.takes(&format!("door_{k}_{name}"), beside(&o, 3.4, 1.4, 0.3), beside(&o, 0.0, 0.0, 0.0));
+            s.takes(&format!("door_{k}_{name}_inside"), beside(&o, -3.2, 0.9, 0.3), beside(&o, 0.0, 0.0, 0.0));
+        }
     }
     // Over the sill of the ground floor, in and out; and out of the upper floor. With and without a rifle.
     s.acts = true;

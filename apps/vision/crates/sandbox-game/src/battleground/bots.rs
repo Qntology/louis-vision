@@ -574,6 +574,9 @@ impl Battle {
         if self.vaults_on(i) {
             return;
         }
+        if self.opens_on_its_way(i, way) {
+            return;
+        }
         let side = self.fighters[i].turn_side;
         self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.2, 0.2);
         if !self.walk(i, way, speed) {

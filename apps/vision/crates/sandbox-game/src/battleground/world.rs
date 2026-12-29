@@ -154,6 +154,8 @@ pub enum Solid {
     Floor,
     /// Seen through, not walked through, and gone with the first round or whoever vaults through it.
     Glass,
+    /// A leaf of a door: solid while it is shut (doors.rs).
+    Door,
     Rock,
     Trunk,
     Leaves,
@@ -447,6 +449,11 @@ pub struct BattleTruth {
     pub panes_broken: u32,
     pub vaults: u32,
     pub drops: u32,
+    pub doors_opened: u32,
+    /// From the plane to the ground: how long, how long of that the map lay open, and how long it held the key for free look.
+    pub flight_s: f32,
+    pub flight_map_open_s: f32,
+    pub free_look_s: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -467,7 +474,11 @@ pub(super) struct Tally {
     rifle: Option<u64>,
     panes: u32,
     vaults: u32,
+    pub doors: u32,
     pub drops: u32,
+    pub flight: u32,
+    pub flight_map: u32,
+    pub free_look: u32,
 }
 
 #[derive(Clone)]
@@ -485,6 +496,9 @@ pub struct Battle {
     pub broken: std::collections::HashSet<u32>,
     /// The same in the order they broke, with the way that what broke them went: their shards lie there. With `close`.
     pub shards: Vec<Shards>,
+    /// How every door stands, and the numbers of those that move. With `close`.
+    pub doors: Vec<super::doors::Swing>,
+    pub(super) swinging: Vec<u32>,
     pub loot: Vec<Loot>,
     /// Number 0 is the player.
     pub fighters: Vec<Fighter>,
@@ -505,6 +519,9 @@ pub struct Battle {
     pub signs_only: bool,
     /// How far the head is turned from the body while LeftAlt is held.
     pub looks_aside: f32,
+    /// And how far up: only on the way down from the plane, with `close`.
+    pub tilts_aside: f32,
+    pub(super) descent: super::like::Descent,
     /// The picture is taken from behind the right shoulder, not from the eye. `v` changes it; aiming and driving are seen by the eye.
     pub third: bool,
     /// The rifle at the shoulder with the view still behind it: the right button held in the third person. A tap of it takes the sights.
@@ -665,7 +682,11 @@ impl Battle {
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
-            let b = if config.close { super::green::as_far_as_it_hangs(b) } else { *b };
+            let mut b = if config.close { super::green::as_far_as_it_hangs(b) } else { *b };
+            if b.solid == Solid::Door {
+                // Wherever it may swing to.
+                (0..2).for_each(|k| (b.lo[k], b.hi[k]) = (b.lo[k] - super::doors::SWEEPS, b.hi[k] + super::doors::SWEEPS));
+            }
             for cz in cell(b.lo[1])..=cell(b.hi[1]) {
                 for cx in cell(b.lo[0])..=cell(b.hi[0]) {
                     grid[cz * cells + cx].push(i as u32);
@@ -673,10 +694,11 @@ impl Battle {
             }
         }
         let green = (config.green || config.close).then(|| Arc::new(super::green::Green::grow(seed, &land, &blocks, &grid, cells).closer(config.close)));
+        let doors = homes.as_ref().map_or(Vec::new(), |h| h.doors.iter().map(|d| super::doors::Swing { part: if d.shut { 0.0 } else { 1.0 }, opens: !d.shut }).collect());
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
-            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -705,6 +727,8 @@ impl Battle {
         self.land = Arc::new(Land::flat(self.config.size_m));
         self.blocks = Arc::default();
         self.homes = None;
+        self.doors.clear();
+        self.swinging.clear();
         self.houses = Arc::default();
         self.outdoors = Arc::default();
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
@@ -743,6 +767,8 @@ impl Battle {
         self.outdoors = Arc::default();
         Arc::make_mut(&mut self.blocks).clear();
         self.homes = None;
+        self.doors.clear();
+        self.swinging.clear();
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         let (x, z) = (self.fighters[0].x, self.fighters[0].z);
         (self.fighters[0].y, self.fighters[0].swims) = (self.land.surface(x, z), false);
@@ -756,6 +782,11 @@ impl Battle {
     /// Where the picture looks: with the key for free look held not where the body does.
     pub fn looks(&self) -> f32 {
         self.fighters[0].yaw + self.looks_aside
+    }
+
+    /// How far up the picture looks.
+    pub fn looks_up(&self) -> f32 {
+        self.fighters[0].pitch + self.tilts_aside
     }
 
     pub fn cells_across(&self) -> usize {
@@ -842,7 +873,8 @@ impl Battle {
             under_fire: self.under_fire.clone(),
             stuck_s: t.stuck as f32 * STEP_S, empty_s: t.empty as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
-            panes_broken: t.panes, vaults: t.vaults, drops: t.drops,
+            panes_broken: t.panes, vaults: t.vaults, drops: t.drops, doors_opened: t.doors,
+            flight_s: t.flight as f32 * STEP_S, flight_map_open_s: t.flight_map as f32 * STEP_S, free_look_s: t.free_look as f32 * STEP_S,
         }
     }
 
@@ -878,6 +910,10 @@ impl Battle {
         self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
             for &i in ids {
                 let b = &self.blocks[i as usize];
+                if b.solid == Solid::Door {
+                    best = best.min(self.meets_a_leaf(i, o, d, through_leaves).unwrap_or(best));
+                    continue;
+                }
                 let Some(t) = ray_box(o, d, &if self.config.close { super::green::as_far_as_it_hangs(b) } else { *b }).filter(|t| *t < best && b.solid != Solid::Glass && !(through_leaves && b.solid == Solid::Leaves)) else { continue };
                 // On the green island leaves stop a look and a round where they are drawn, on the bare one the whole box does.
                 let t = match b.solid {
@@ -908,7 +944,7 @@ impl Battle {
 
     fn way_of_sound(&self, at: [f32; 3], half: f32, ear: [f32; 3], mine: Option<super::rooms::Room>) -> super::rooms::Way {
         let at = [at[0], at[1].max(self.land.surface(at[0], at[2]) + 0.3), at[2]];
-        super::rooms::way(&self.houses, self.room_of(at), mine, at, ear, half, &|a, b| !self.muffled(a, b), &|pane| !self.broken.contains(&pane))
+        super::rooms::way(&self.houses, self.room_of(at), mine, at, ear, half, &|a, b| !self.muffled(a, b), &|pane| if self.blocks[pane as usize].solid == Solid::Door { self.leaf_is_shut(pane) } else { !self.broken.contains(&pane) })
     }
 
     /// Whether a house or a hill stands between a sound and an ear. A trunk or a crown does not dull it.
@@ -925,7 +961,7 @@ impl Battle {
         }
         let mut found = false;
         self.along(ear[0], ear[2], d[0], d[2], far, |ids, _| {
-            found |= ids.iter().filter(|i| !self.broken.contains(i)).map(|i| &self.blocks[*i as usize]).any(|b| matches!(b.solid, Solid::Wall | Solid::Roof | Solid::Floor | Solid::Glass) && ray_box(ear, d, b).is_some_and(|t| t < far - 0.05));
+            found |= ids.iter().filter(|i| !self.broken.contains(i) && (self.blocks[**i as usize].solid != Solid::Door || self.leaf_is_shut(**i))).map(|i| &self.blocks[*i as usize]).any(|b| matches!(b.solid, Solid::Wall | Solid::Roof | Solid::Floor | Solid::Glass | Solid::Door) && ray_box(ear, d, b).is_some_and(|t| t < far - 0.05));
             found
         });
         found
@@ -978,7 +1014,7 @@ impl Battle {
         let over = |far: f32| {
             let (px, pz) = at(far);
             let c = self.cell_of(px, pz)?;
-            let here = self.grid[c].iter().map(|b| &self.blocks[*b as usize]).filter(|b| b.solid != Solid::Glass && !(b.solid == Solid::Leaves && self.config.close) && px > b.lo[0] - 0.05 && px < b.hi[0] + 0.05 && pz > b.lo[1] - 0.05 && pz < b.hi[1] + 0.05);
+            let here = self.grid[c].iter().filter(|b| self.blocks[**b as usize].solid != Solid::Door || self.leaf_is_shut(**b)).map(|b| &self.blocks[*b as usize]).filter(|b| b.solid != Solid::Glass && !(b.solid == Solid::Leaves && self.config.close) && px > b.lo[0] - 0.05 && px < b.hi[0] + 0.05 && pz > b.lo[1] - 0.05 && pz < b.hi[1] + 0.05);
             let (low, high): (Vec<&Block>, Vec<&Block>) = here.filter(|b| b.y[1] > feet + 0.35 && b.y[0] < feet + 2.6).partition(|b| b.y[1] < feet + 1.45);
             let top = low.iter().map(|b| b.y[1]).fold(f32::NEG_INFINITY, f32::max);
             Some((top, high.iter().all(|b| b.y[0] > top.max(feet) + 1.0)))
@@ -1059,7 +1095,7 @@ impl Battle {
         }
         let touches = |i: &u32| {
             let b = &self.blocks[*i as usize];
-            if b.solid == Solid::Glass && self.broken.contains(i) {
+            if b.solid == Solid::Glass && self.broken.contains(i) || b.solid == Solid::Door && !self.leaf_is_shut(*i) {
                 return false;
             }
             // A crown as wide as it is drawn hangs over slopes beside its tree. Leaves stop nobody's feet; the trunk does.
@@ -1073,6 +1109,13 @@ impl Battle {
             .iter()
             .filter_map(|(ox, oz)| self.cell_of(x + ox, z + oz))
             .all(|c| !self.grid[c].iter().any(touches))
+    }
+
+    /// The numbers of the blocks near a place, some of them more than once.
+    pub(super) fn ids_around(&self, x: f32, z: f32, reach: f32) -> impl Iterator<Item = u32> + '_ {
+        let cell = |v: f32| ((v / CELL).floor().max(0.0) as usize).min(self.cells - 1);
+        let (xs, zs) = (cell(x - reach)..=cell(x + reach), cell(z - reach)..=cell(z + reach));
+        zs.flat_map(move |cz| xs.clone().map(move |cx| (cx, cz))).flat_map(|(cx, cz)| self.grid[cz * self.cells + cx].iter().copied())
     }
 
     /// Calls `each` with the blocks near a place.
@@ -1163,6 +1206,8 @@ impl Battle {
             self.sound(kind, usize::MAX, at);
         }
         self.move_zone();
+        self.plane_goes_on();
+        self.swing_doors();
         if self.fighters[0].alive {
             match (self.air, self.drives) {
                 (Some(air), _) => self.fly_in(input, air),
@@ -1343,6 +1388,10 @@ impl Battle {
     /// on Sanhok (youtube FDtiWkOv27E at 150, 260, 420 and 640 s): 2.7 m back, 0.3 m aside, and 0.4 m above the eye, so that its own head stands
     /// below the middle of the picture. Within a few tenths.
     pub fn camera(&self) -> [f32; 3] {
+        self.camera_aloft(Self::camera_on_foot).unwrap_or_else(|| self.camera_on_foot())
+    }
+
+    fn camera_on_foot(&self) -> [f32; 3] {
         let me = &self.fighters[0];
         let eye = me.eye();
         if !self.third || self.aiming || self.drives.is_some() || self.air.is_some() || !me.alive {
@@ -1479,7 +1528,10 @@ impl Battle {
             let before = self.tally.picked;
             self.pick_up(0);
             if self.tally.picked == before {
-                self.drives = self.car_near();
+                match self.door_before(0) {
+                    Some(door) => self.turns_door(0, door),
+                    None => self.drives = self.car_near(),
+                }
             }
         }
         for (key, kind) in [("5", LootKind::Grenade), ("6", LootKind::Smoke), ("8", LootKind::Stun)] {
@@ -1940,7 +1992,7 @@ impl Battle {
         let f = &self.fighters[i];
         // Nobody fires from the hip.
         let raised = if f.flash_left > 0 { 1.0 } else { f.raised };
-        super::figure::people::Doing { raised, turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
+        super::figure::people::Doing { raised, aloft: self.is_aloft().filter(|_| i == 0), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
     }
 
     /// How the ground rises a metre to the right and before somebody who looks along `yaw`; a floor of a house does not.
@@ -1965,7 +2017,7 @@ impl Battle {
         let (dx, dz) = (-f.yaw.sin(), -f.yaw.cos());
         let mut room = 1.4f32;
         self.along(f.x, f.z, dx, dz, 1.4, |ids, leaves| {
-            for b in ids.iter().map(|i| &self.blocks[*i as usize]).filter(|b| b.y[0] < f.y + 0.3 && b.y[1] > f.y + 0.15 && !(self.config.close && b.solid == Solid::Leaves)) {
+            for b in ids.iter().filter(|i| self.blocks[**i as usize].solid != Solid::Door || self.leaf_is_shut(**i)).map(|i| &self.blocks[*i as usize]).filter(|b| b.y[0] < f.y + 0.3 && b.y[1] > f.y + 0.15 && !(self.config.close && b.solid == Solid::Leaves)) {
                 room = ray_box([f.x, f.y + 0.2, f.z], [dx, 0.0, dz], &Block { y: [f.y, f.y + 0.5], ..*b }).map_or(room, |t| room.min(t));
             }
             room <= leaves
@@ -2041,6 +2093,9 @@ impl Battle {
         let hurry = self.zone.outside(f.x, f.z) > 0.0;
         let way = dx.atan2(dz);
         if self.vaults_on(i) {
+            return;
+        }
+        if self.opens_on_its_way(i, way) {
             return;
         }
         let f = &self.fighters[i];

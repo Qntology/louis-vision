@@ -25,7 +25,7 @@ const DOWN: f32 = 0.7;
 /// How much of his height somebody ducks away over a sill.
 const DUCKS: f32 = 0.6;
 
-fn soft(a: f32, b: f32, v: f32) -> f32 {
+pub(super) fn soft(a: f32, b: f32, v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -74,6 +74,8 @@ pub(super) struct Landing {
     pub way: f32,
     /// 0 to 1: how far he had spread his arms by then.
     pub spread: f32,
+    /// He hung under a canopy till then.
+    pub hung: bool,
 }
 
 /// Metres a second at which one goes into the knees: from 1.8 m. From 3.8 m on who goes forward rolls, and from 8 m nobody does any more.
@@ -132,10 +134,12 @@ impl Battle {
         if !self.config.close || fast < KNEES {
             return;
         }
+        let hangs = self.air.is_some();
         let f = &mut self.fighters[i];
         let goes = f.moving && f.stance == 0;
+        let hung = i == 0 && hangs;
         let how = if fast >= HARD || fast >= ROLLS && !goes { Lands::Hard } else if fast >= ROLLS { Lands::Rolls } else { Lands::Knees };
-        f.lands = Some(Landing { how, left: how.steps(), way: f.yaw, spread });
+        f.lands = Some(Landing { how, left: how.steps(), way: f.yaw, spread, hung });
         let at = [f.x, f.y + 0.05, f.z];
         self.sound(SoundKind::Run, i, at);
         if i == 0 && self.air.is_none() {

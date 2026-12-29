@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use super::view::{read_number, read_number_by_light, read_number_whole, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, OFFICIAL_BAR, OFFICIAL_FILLS, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
+use super::view::{read_number, read_number_by_light, read_number_whole, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DOOR_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, OFFICIAL_BAR, OFFICIAL_FILLS, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -38,6 +38,8 @@ pub struct Signs {
     pub single: bool,
     /// A car stands near enough to get in; and how fast the one it drives goes, in km/h.
     pub can_drive: bool,
+    /// The key would open the door it stands before; false: it would shut it.
+    pub door: Option<bool>,
     pub speed: Option<u32>,
 }
 
@@ -143,6 +145,10 @@ pub fn read_signs(frame: &GameFrame) -> Signs {
         hurt: close(frame.pixel(5, 300), [190, 20, 20], 40) && close(frame.pixel(1018, 300), [190, 20, 20], 40),
         aloft: read_number(frame, ALOFT_AT, ALOFT_INK),
         can_drive: signs_say(frame, DRIVE_AT),
+        door: (!map_open && signs_say(frame, DOOR_AT)).then(|| {
+            let p = frame.pixel(DOOR_AT.0 as u32 + 48, DOOR_AT.1 as u32 + 14);
+            p[0] > 110 && p[0] > p[2].saturating_add(40)
+        }),
         speed: read_number(frame, SPEED_AT, WHITE).filter(|_| close(frame.pixel(SPEED_AT.0 as u32 + 2, SPEED_AT.1 as u32 + 10), [30; 3], 45)),
         single: close(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), WHITE, 50) && close(frame.pixel(MODE_AT.0 as u32 + 15, MODE_AT.1 as u32 + 3), [30; 3], 60) && close(frame.pixel(MODE_AT.0 as u32 + 27, MODE_AT.1 as u32 + 3), [30; 3], 60),
         tile: read_number(frame, TILE_AT[0], WHITE).zip(read_number(frame, TILE_AT[1], WHITE)).filter(|_| map_open),

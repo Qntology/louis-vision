@@ -26,10 +26,12 @@ pub enum SoundKind {
     Blast,
     /// A pane that breaks.
     Glass,
+    /// A door that is opened or shut, with the closer look.
+    Door,
 }
 
 impl SoundKind {
-    pub const ALL: [SoundKind; 7] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass];
+    pub const ALL: [SoundKind; 8] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass, SoundKind::Door];
 
     /// Loudness at the source, the distance at which half is left, and the distance beyond which it is dropped.
     fn carries(self) -> (f32, f32, f32) {
@@ -41,6 +43,7 @@ impl SoundKind {
             SoundKind::Pin => (0.15, 4.0, 22.0),
             SoundKind::Blast => (1.4, 40.0, 450.0),
             SoundKind::Glass => (0.4, 8.0, 90.0),
+            SoundKind::Door => (0.17, 4.0, 28.0),
         }
     }
 }
@@ -295,6 +298,7 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
         SoundKind::Pin => 0.3,
         SoundKind::Blast => 1.6,
         SoundKind::Glass => 0.6,
+        SoundKind::Door => 0.55,
     } * long;
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
@@ -343,6 +347,19 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
                     let t = i as f32 / AUDIO_RATE as f32;
                     let ring: f32 = shards.iter().filter(|s| t >= s.0).map(|&(at, hz, much)| much * (std::f32::consts::TAU * hz * (t - at)).sin() * (-(t - at) / 0.03).exp()).sum();
                     0.9 * noise[i] * (-t / 0.012).exp() + ring
+                })
+                .collect()
+        }
+        SoundKind::Door => {
+            // The latch, hinges that groan as it swings, and the dull knock of wood at the end.
+            let (thud, wood) = (low_pass(&noise, 260.0 * deep), low_pass(&noise, 900.0 * deep));
+            let (hz, end) = (rng.range_f32(210.0, 340.0) * deep, 0.36 * long);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let groans = (std::f32::consts::TAU * (hz * t + 14.0 * t * t)).sin() * (0.5 + 0.5 * (std::f32::consts::TAU * 23.0 * t).sin()) * (t / 0.08).min(1.0) * ((end - t) / 0.08).clamp(0.0, 1.0);
+                    let knock = if t < end { 0.0 } else { (-(t - end) / 0.035).exp() };
+                    0.9 * wood[i] * (-t / 0.012).exp() + 0.12 * groans + 5.0 * thud[i] * knock + 0.8 * (std::f32::consts::TAU * 118.0 * deep * t).sin() * knock
                 })
                 .collect()
         }
