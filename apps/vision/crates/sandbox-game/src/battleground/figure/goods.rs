@@ -4,12 +4,12 @@ use sandbox_world::rng::{hash2, Rng};
 
 use super::super::world::LootKind;
 use super::solid::{add, frame, lerp, mul, paint, unit, Heap, Kind, Paint, V};
-use super::{people, Model};
+use super::{dark as patch, people, Dark, Model};
 
 const UPRIGHT: [V; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 fn heap(point: f32) -> Heap {
-    Heap { all: Vec::with_capacity(40), least: point * 0.3 }
+    Heap { all: Vec::with_capacity(40), least: point * 0.3, ..Heap::default() }
 }
 
 /// The crate that is left of somebody: boards with a lid, two ledges and metal at the corners.
@@ -29,7 +29,7 @@ pub fn crate_of(at: V, yaw: f32, seed: u64, who: usize, point: f32) -> Model {
     }
     all.cube([0.0, 0.012, 0.0], [0.33, 0.012, 0.19], UPRIGHT, dark);
     let mut m = Model::new(at, yaw + (odd % 100) as f32 * 0.012 - 0.6, all.all);
-    m.dark = vec![([-0.22, 0.0], [0.22, 0.0], 0.34, 0.5)];
+    m.dark = vec![patch([-0.18, 0.0], [0.18, 0.0], 0.29, 0.14, 0.5)];
     m
 }
 
@@ -40,7 +40,7 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
     let rough = dice.below(2) == 0;
     let paints: [V; 9] = [[214.0, 214.0, 208.0], [104.0, 110.0, 78.0], [168.0, 148.0, 108.0], [140.0, 52.0, 42.0], [62.0, 92.0, 124.0], [136.0, 140.0, 144.0], [58.0, 74.0, 62.0], [196.0, 156.0, 62.0], [52.0, 54.0, 60.0]];
     let c = mul(paints[dice.below(9) as usize], dice.range_f32(0.88, 1.08));
-    let lacquer = Paint { c, c2: [128.0, 108.0, 82.0], kind: Kind::Lacquer, seed: dice.next_u64() as u32 };
+    let lacquer = Paint { c, c2: [128.0, 108.0, 82.0], c3: c, kind: Kind::Lacquer, seed: dice.next_u64() as u32 };
     let dark = Paint { seed: 8, ..paint(Kind::Rubber, [40.0, 40.0, 42.0]) };
     let hole = paint(Kind::Rubber, [20.0, 20.0, 21.0]);
     let bright = paint(Kind::Metal, [150.0, 152.0, 154.0]);
@@ -134,7 +134,7 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
     let mut m = Model::new(at, yaw, all.all);
     (m.stands, m.lean) = (false, lean);
     m.ground = lean;
-    m.dark = vec![([-0.35, -1.45], [-0.35, 1.45], 0.72, 0.7), ([0.35, -1.45], [0.35, 1.45], 0.72, 0.7)];
+    m.dark = vec![patch([-0.35, -1.45], [-0.35, 1.45], 0.62, 0.5, 0.7), patch([0.35, -1.45], [0.35, 1.45], 0.62, 0.5, 0.7)];
     m
 }
 
@@ -144,12 +144,13 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
     let mut all = heap(point);
     let part = |k: u32| (odd >> (k * 8) & 255) as f32 / 255.0;
     let metal = |c: V| Paint { seed: 3, ..paint(Kind::Metal, c) };
-    let mut wide = 0.16;
+    // What touches the ground: two ends and half its width. It is dark there and hardly beyond.
+    let mut lies: Vec<([f32; 2], [f32; 2], f32)> = Vec::new();
     match kind {
         LootKind::Rifle => {
             // On its side.
             people::rifle(&mut all, [0.0, 0.032, -0.12], [0.0, 0.0, 1.0], [if odd & 1 == 0 { 1.0 } else { -1.0 }, 0.0, 0.0], gun, false, odd >> 8);
-            wide = 0.2;
+            lies.push(([0.0, -0.36], [0.0, 0.3], 0.03));
         }
         LootKind::Ammo => {
             // Two cartons, one open with rounds in it.
@@ -163,21 +164,24 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
                 let p = add([0.085, 0.085, 0.02], add(mul(turned[0], (k % 2) as f32 * 0.05 - 0.025), mul(turned[2], (k / 2) as f32 * 0.038 - 0.057)));
                 all.drum(p, add(p, [0.0, 0.022, 0.0]), 0.013, metal([204.0, 158.0, 72.0]));
             }
+            lies.extend([([-0.065, -0.03], [-0.065, 0.03], 0.062), ([0.075, -0.01], [0.095, 0.05], 0.058)]);
         }
         LootKind::Vest => {
             let c = Paint { seed: odd as u32, ..paint(Kind::Canvas, lerp([72.0, 80.0, 62.0], [58.0, 66.0, 84.0], part(1))) };
             let dark = Paint { c: mul(c.c, 0.74), ..c };
             // On its back, the opening for the neck at one end.
-            all.flat_limb([0.0, 0.055, -0.06], [0.0, 0.055, 0.05], 0.18, 0.18, [1.0, 0.0, 0.0], 0.3, c);
-            all.cube([0.0, 0.085, -0.02], [0.145, 0.04, 0.17], UPRIGHT, c);
+            all.flat_limb([0.0, 0.035, -0.07], [0.0, 0.035, 0.05], 0.175, 0.165, [1.0, 0.0, 0.0], 0.19, c);
+            all.cube([0.0, 0.05, -0.03], [0.135, 0.026, 0.16], UPRIGHT, c);
+            all.cube([0.0, 0.066, 0.075], [0.1, 0.016, 0.05], UPRIGHT, dark);
             for x in [-0.09, 0.0, 0.09] {
-                all.cube([x, 0.138, -0.07], [0.037, 0.02, 0.065], UPRIGHT, dark);
+                all.cube([x, 0.082, -0.07], [0.037, 0.018, 0.065], UPRIGHT, dark);
+                all.cube([x, 0.1, -0.02], [0.038, 0.004, 0.018], UPRIGHT, c);
             }
             for s in [-1.0f32, 1.0] {
-                all.flat_limb([s * 0.1, 0.1, 0.13], [s * 0.095, 0.05, 0.27], 0.036, 0.034, [1.0, 0.0, 0.0], 0.6, c);
+                all.flat_limb([s * 0.1, 0.055, 0.11], [s * 0.088, 0.028, 0.25], 0.034, 0.03, [1.0, 0.0, 0.0], 0.45, c);
             }
-            all.ball([0.0, 0.05, 0.215], [0.062, 0.035, 0.06], UPRIGHT, paint(Kind::Rubber, [30.0, 30.0, 30.0]));
-            wide = 0.3;
+            all.ball([0.0, 0.022, 0.19], [0.062, 0.02, 0.07], UPRIGHT, paint(Kind::Rubber, [30.0, 30.0, 30.0]));
+            lies.extend([([-0.08, -0.1], [-0.08, 0.08], 0.08), ([0.08, -0.1], [0.08, 0.08], 0.08)]);
         }
         LootKind::Helmet => {
             let c = Paint { seed: odd as u32, ..paint(if odd & 2 == 0 { Kind::Cloth } else { Kind::Metal }, lerp([78.0, 92.0, 62.0], [92.0, 90.0, 80.0], part(1))) };
@@ -187,7 +191,7 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
             for s in [-1.0f32, 1.0] {
                 all.cube([s * 0.122, 0.055, 0.0], [0.008, 0.014, 0.07], UPRIGHT, metal([48.0, 48.0, 46.0]));
             }
-            wide = 0.2;
+            lies.push(([0.0, -0.02], [0.0, 0.02], 0.115));
         }
         LootKind::Grenade => {
             let c = Paint { seed: 2, ..paint(Kind::Rubber, [74.0, 86.0, 52.0]) };
@@ -195,7 +199,7 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
             all.drum([0.0, 0.1, 0.0], [0.0, 0.132, 0.0], 0.018, metal([128.0, 126.0, 116.0]));
             all.cube([0.03, 0.1, 0.0], [0.007, 0.042, 0.012], frame([0.0, 0.0, 1.0], [-0.35, 1.0, 0.0]), metal([150.0, 146.0, 128.0]));
             all.limb([-0.022, 0.125, -0.016], [-0.022, 0.125, 0.016], 0.008, 0.008, metal([196.0, 188.0, 150.0]));
-            wide = 0.09;
+            lies.push(([0.0; 2], [0.0; 2], 0.035));
         }
         LootKind::Smoke | LootKind::Stun => {
             let smoke = kind == LootKind::Smoke;
@@ -208,7 +212,7 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
             }
             all.drum([0.0, 0.135, 0.0], [0.0, 0.165, 0.0], 0.014, metal([150.0, 146.0, 132.0]));
             all.cube([0.026, 0.12, 0.0], [0.006, 0.05, 0.011], frame([0.0, 0.0, 1.0], [-0.12, 1.0, 0.0]), metal([164.0, 160.0, 142.0]));
-            wide = 0.09;
+            lies.push(([0.0; 2], [0.0; 2], 0.035));
         }
         LootKind::Medkit => {
             let shell = Paint { seed: 6, ..paint(Kind::Plain, [226.0, 224.0, 216.0]) };
@@ -223,7 +227,7 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
             for (a, b) in [([-0.05, 0.158, 0.09], [-0.05, 0.185, 0.09]), ([-0.05, 0.185, 0.09], [0.05, 0.185, 0.09]), ([0.05, 0.185, 0.09], [0.05, 0.158, 0.09])] {
                 all.limb(a, b, 0.009, 0.009, paint(Kind::Rubber, [70.0, 70.0, 72.0]));
             }
-            wide = 0.2;
+            lies.push(([-0.06, 0.0], [0.06, 0.0], 0.108));
         }
         LootKind::Scope => {
             let black = metal([44.0, 45.0, 48.0]);
@@ -235,10 +239,10 @@ pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
             }
             all.drum([0.0, 0.055, 0.0], [0.0, 0.098, 0.0], 0.016, black);
             all.cube([0.0, 0.017, 0.0], [0.022, 0.017, 0.05], UPRIGHT, black);
-            wide = 0.14;
+            lies.push(([0.0, -0.08], [0.0, 0.08], 0.025));
         }
     }
     let mut m = Model::new(at, part(0) * std::f32::consts::TAU, all.all);
-    m.dark = vec![([0.0, -wide], [0.0, wide], wide * 0.8, 0.4)];
+    m.dark = lies.into_iter().map(|(a, b, half)| Dark { from: a, to: b, wide: half + 0.025, soft: 0.05, deep: 0.55 }).collect();
     m
 }

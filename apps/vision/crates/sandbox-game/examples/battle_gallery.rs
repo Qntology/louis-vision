@@ -19,10 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         game
     };
     let save = |name: &str, game: &Battle| -> std::io::Result<()> {
-        // The middle of five: one alone says more of what else runs on the computer.
-        let mut took: Vec<f32> = (0..5).map(|_| { let t = std::time::Instant::now(); let _ = game.clear_frame(); t.elapsed().as_secs_f32() * 1000.0 }).collect();
+        // The quickest of seven: the others say more of what else runs on the computer.
+        let mut took: Vec<f32> = (0..7).map(|_| { let t = std::time::Instant::now(); let _ = game.clear_frame(); t.elapsed().as_secs_f32() * 1000.0 }).collect();
         took.sort_by(f32::total_cmp);
-        println!("{name}: {:.1} ms", took[2]);
+        println!("{name}: {:.1} ms", took[0]);
         let f = game.clear_frame();
         let mut out = std::fs::File::create(folder.join(format!("{name}.ppm")))?;
         write!(out, "P6\n{} {}\n255\n", f.width, f.height)?;
@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let f = &mut game.fighters[who];
         (f.x, f.y, f.z, f.yaw, f.stance, f.alive) = (x, y, z, yaw, stance, true);
         (f.armed, f.vest, f.helmet, f.moving) = (who % 5 != 4, who % 2 == 0, who % 3 == 0, stance == 0 && who % 2 == 1);
+        f.raised = f32::from(u8::from(who % 3 == 1));
     };
 
     let mut game = new();
@@ -306,5 +307,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         save("bare_swimming", &game)?;
     }
+    clear(&mut game);
+    // Heads near by, from before, aside and behind.
+    game.set_down(x, z, 0.0);
+    for (k, yaw) in [3.14f32, 2.6, 3.7, 1.57, 0.3].into_iter().enumerate() {
+        stand(&mut game, 1 + k, x - 1.2 + 0.6 * k as f32, z + 2.0, yaw, 0);
+        (game.fighters[1 + k].moving, game.fighters[1 + k].helmet, game.fighters[1 + k].raised, game.fighters[1 + k].swims) = (false, false, 0.0, false);
+    }
+    save("bare_heads_2m", &game)?;
+    for k in 0..5 {
+        stand(&mut game, 6 + k, x - 1.2 + 0.6 * k as f32, z + 2.0, 3.0, 0);
+        (game.fighters[6 + k].moving, game.fighters[6 + k].helmet, game.fighters[6 + k].raised) = (false, k == 4, 0.0);
+        (game.fighters[1 + k].x, game.fighters[1 + k].z) = (5.0, 5.0);
+    }
+    save("bare_more_heads_2m", &game)?;
+    clear(&mut game);
     Ok(())
 }

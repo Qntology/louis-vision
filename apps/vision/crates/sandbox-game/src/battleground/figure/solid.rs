@@ -5,30 +5,39 @@ use super::super::look::Style;
 
 pub type V = [f32; 3];
 
+#[inline]
 pub fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
+#[inline]
 pub fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
+#[inline]
 pub fn mul(a: V, k: f32) -> V {
     [a[0] * k, a[1] * k, a[2] * k]
 }
+#[inline]
 pub fn dot(a: V, b: V) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+#[inline]
 pub fn cross(a: V, b: V) -> V {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
+#[inline]
 pub fn len(a: V) -> f32 {
     dot(a, a).sqrt()
 }
+#[inline]
 pub fn unit(a: V) -> V {
     mul(a, 1.0 / len(a).max(1e-6))
 }
+#[inline]
 pub fn lerp(a: V, b: V, t: f32) -> V {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
+#[inline]
 fn step(a: f32, b: f32, v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -48,9 +57,8 @@ pub enum Kind {
     /// Coarse and dull: vests, packs, with bands sewn on.
     Canvas,
     Skin,
-    /// The lower part of a face, with a mouth; the second colour is that of the lips.
-    Jaw,
-    /// Skin with eyes, brows and a mouth; the second colour is that of a beard or, if there is none, of the skin.
+    /// Skin with eyes, brows, a mouth and the edge of the hair, all by their place on the head. The second colour is that of the hair, the third that
+    /// of a beard or, if there is none, of the skin.
     Face,
     Hair,
     /// Dark metal and hard plastic.
@@ -72,12 +80,13 @@ pub enum Kind {
 pub struct Paint {
     pub c: V,
     pub c2: V,
+    pub c3: V,
     pub kind: Kind,
     pub seed: u32,
 }
 
 pub fn paint(kind: Kind, c: V) -> Paint {
-    Paint { c, c2: c, kind, seed: 0 }
+    Paint { c, c2: c, c3: c, kind, seed: 0 }
 }
 
 /// A shape in a space of its own.
@@ -99,6 +108,9 @@ pub enum Shape {
 pub struct Solid {
     /// From the space of the model into its own.
     m: [V; 3],
+    /// The same ways, each one long, and how many metres one is along them.
+    axes: [V; 3],
+    long: V,
     o: V,
     shape: Shape,
     pub paint: Paint,
@@ -106,6 +118,16 @@ pub struct Solid {
     pub ends: [(V, f32); 2],
     /// One ball about all of it: its middle and the square of its size.
     round: (V, f32),
+    /// Too small or too close to the skin to throw a shadow that anybody would miss.
+    pub fine: bool,
+    /// Where it begins on what it is a part of, so that the weave runs on over a joint.
+    pub along: f32,
+    /// How much its cloth is creased at its one and its other end.
+    pub crease: [f32; 2],
+    /// How uneven the edge of a dome or the lower end of a drum is.
+    pub rag: f32,
+    /// A frame that several solids share, so that what is painted on them goes on from one to the next: a face.
+    pub on: Option<([V; 3], V)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -116,6 +138,7 @@ pub struct Hit {
     p: V,
 }
 
+#[inline]
 fn into(m: &[V; 3], v: V) -> V {
     [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
 }
@@ -137,7 +160,7 @@ fn slabs(o: V, d: V) -> Option<(f32, V)> {
 
 impl Solid {
     fn new(axes: [V; 3], o: V, shape: Shape, paint: Paint, ends: [(V, f32); 2]) -> Self {
-        let mut s = Solid { m: axes, o, shape, paint, ends, round: ([0.0; 3], 0.0) };
+        let mut s = Solid { m: axes, axes: axes.map(unit), long: axes.map(|v| 1.0 / len(v).max(1e-9)), o, shape, paint, ends, round: ([0.0; 3], 0.0), fine: false, along: 0.0, crease: [0.0; 2], rag: 0.0, on: None };
         s.rounds();
         s
     }
@@ -150,14 +173,32 @@ impl Solid {
     /// Makes it smaller about the foot of the model.
     pub fn scale(&mut self, by: f32) {
         self.m = self.m.map(|v| mul(v, 1.0 / by));
+        self.long = mul(self.long, by);
         self.o = mul(self.o, by);
         self.ends = self.ends.map(|(p, r)| (mul(p, by), r * by));
+        self.on = self.on.map(|(m, o)| (m.map(|v| mul(v, 1.0 / by)), mul(o, by)));
         self.rounds();
     }
 
     /// The least width of it that matters to the eye.
     pub fn thick(&self) -> f32 {
         self.ends[0].1.max(self.ends[1].1)
+    }
+
+    /// Whether a place is inside of it. A shadow is not asked for from there: one limb goes into the next.
+    pub fn holds(&self, o: V) -> bool {
+        let o = into(&self.m, sub(o, self.o));
+        match &self.shape {
+            Shape::Ball(_) => dot(o, o) < 1.0,
+            Shape::Limb { high, ra, rb } => {
+                let t = (o[1] / high).clamp(0.0, 1.0);
+                let r = ra + (rb - ra) * t;
+                o[0] * o[0] + (o[1] - high * t).powi(2) + o[2] * o[2] < r * r
+            }
+            Shape::Cube => o.iter().all(|v| v.abs() < 1.0),
+            Shape::Drum => o[1].abs() < 1.0 && o[0] * o[0] + o[2] * o[2] < 1.0,
+            Shape::Hull(planes) => planes.iter().all(|(n, high)| dot(*n, o) < *high),
+        }
     }
 
     /// Where a line from `o` along `d` first meets it, as a part of `d`.
@@ -174,7 +215,8 @@ impl Solid {
                 let h = h.sqrt();
                 for t in [(-b - h) / a, (-b + h) / a] {
                     let p = at(t);
-                    if t > 0.0 && cut.is_none_or(|(n, far)| dot(n, p) > far) {
+                    let ragged = || if self.rag > 0.0 { self.rag * (noise(self.paint.seed ^ 41, mul(p, 5.0)).0 - 0.5) } else { 0.0 };
+                    if t > 0.0 && cut.is_none_or(|(n, far)| dot(n, p) > far + ragged()) {
                         // From inside of the shell one sees its lining.
                         return Some(Hit { t, n: if dot(p, d) > 0.0 { mul(p, -1.0) } else { p }, p });
                     }
@@ -226,7 +268,8 @@ impl Solid {
                 }
                 let t = (-b - h.sqrt()) / a.max(1e-12);
                 let p = at(t);
-                if t > 0.0 && p[1].abs() <= 1.0 {
+                let ragged = if self.rag > 0.0 { self.rag * noise(self.paint.seed ^ 41, [p[0] * 1.6, 0.0, p[2] * 1.6]).0 } else { 0.0 };
+                if t > 0.0 && p[1] <= 1.0 && p[1] >= -1.0 + ragged {
                     return Some(Hit { t, n: [p[0], 0.0, p[2]], p });
                 }
                 let t = (-d[1].signum() - o[1]) / if d[1].abs() < 1e-9 { return None } else { d[1] };
@@ -255,16 +298,19 @@ impl Solid {
     }
 
     /// Whether a line comes so near that asking is worth it.
+    #[inline]
     pub fn may_meet(&self, o: V, d: V) -> bool {
         near_line(self.round, o, d)
     }
 
+    #[inline]
     pub fn normal(&self, h: &Hit) -> V {
         unit(add(add(mul(self.m[0], h.n[0]), mul(self.m[1], h.n[1])), mul(self.m[2], h.n[2])))
     }
 }
 
 /// Whether a line comes into a ball, given by its middle and the square of its size.
+#[inline]
 pub fn near_line((mid, square): (V, f32), o: V, d: V) -> bool {
     let to = sub(mid, o);
     let off = sub(to, mul(d, (dot(to, d) / dot(d, d)).max(0.0)));
@@ -277,13 +323,30 @@ pub struct Heap {
     pub all: Vec<Solid>,
     /// What is thinner than this is left out: nobody could see it from so far.
     pub least: f32,
+    /// What is added now throws no shadow.
+    pub fine: bool,
+    /// What is added now is painted by its place in this frame.
+    pub on: Option<([V; 3], V)>,
 }
 
 impl Heap {
     pub fn push(&mut self, s: Solid) {
         if s.thick() >= self.least {
-            self.all.push(s);
+            self.all.push(Solid { fine: self.fine, on: self.on, ..s });
         }
+    }
+
+    /// Changes what was added last, if it was not too small to be added.
+    pub fn with(&mut self, from: usize, change: impl Fn(&mut Solid)) {
+        self.all[from..].iter_mut().for_each(change);
+    }
+
+    /// A sleeve or a leg of trousers: `along` metres after where its cloth begins, creased at its ends.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sleeve(&mut self, a: V, b: V, ra: f32, rb: f32, side: V, along: f32, crease: [f32; 2], paint: Paint) {
+        let from = self.all.len();
+        self.flat_limb(a, b, ra, rb, side, 1.0, paint);
+        self.with(from, |s| (s.along, s.crease) = (along, crease));
     }
 
     pub fn limb(&mut self, a: V, b: V, ra: f32, rb: f32, paint: Paint) {
@@ -296,6 +359,8 @@ impl Heap {
         // A limb no longer than one end is thicker than the other has no waist to find.
         let high = len(sub(b, a)).max((ra - rb).abs() * 1.05 + 1e-3);
         let y = unit(sub(b, a));
+        // Asked for a side that is its own way, it takes another.
+        let side = if dot(side, y).abs() > 0.95 { [y[1], y[2], y[0]] } else { side };
         let x = unit(sub(side, mul(y, dot(side, y))));
         let z = cross(x, y);
         self.push(Solid::new([x, y, mul(z, 1.0 / deep)], a, Shape::Limb { high, ra, rb }, paint, [(a, ra), (add(a, mul(y, high)), rb)]));
@@ -351,6 +416,7 @@ pub fn frame(fore: V, up: V) -> [V; 3] {
     [x, cross(z, x), z]
 }
 
+#[inline]
 fn mess(seed: u32, x: i32, y: i32, z: i32) -> f32 {
     let mut h = seed ^ (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f);
     h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
@@ -377,16 +443,17 @@ pub fn noise(seed: u32, p: V) -> (f32, V) {
 }
 
 /// How the skin of a solid looks at a hit: its colour, its normal in the model, and how much it shines. `point` is the size of a point of the picture
-/// there, in metres: what is finer has given way to its middle.
-pub fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
+/// there, in metres: what is finer has given way to its middle. `flat`: 1 where the eye looks straight at it, 0 along its skin.
+pub fn skin(s: &Solid, h: &Hit, at: V, point: f32, flat: f32) -> (V, V, f32) {
     let (p, n) = (&s.paint, s.normal(h));
     // 1 near by, 0 when marks of this size are smaller than a point.
     let shows = |size: f32| 1.0 - step(size * 0.35, size * 1.1, point);
     // Metres along the solid in its own turn, so that marks go with a limb.
-    let own = match s.shape {
-        Shape::Limb { .. } => h.p,
-        Shape::Hull(_) => at,
-        _ => [h.p[0] / len(s.m[0]), h.p[1] / len(s.m[1]), h.p[2] / len(s.m[2])],
+    let own = match (&s.on, &s.shape) {
+        (Some((m, o)), _) => into(m, sub(at, *o)),
+        (_, Shape::Limb { .. }) => [h.p[0], h.p[1] + s.along, h.p[2]],
+        (_, Shape::Hull(_)) => at,
+        _ => [h.p[0] * s.long[0], h.p[1] * s.long[1], h.p[2] * s.long[2]],
     };
     let fold = |amp: f32, by: V, fine: f32| -> (f32, V) {
         let amp = amp * shows(fine);
@@ -394,16 +461,27 @@ pub fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
             return (0.5, n);
         }
         let (v, g) = noise(p.seed, [own[0] * by[0], own[1] * by[1], own[2] * by[2]]);
-        let g = add(add(mul(unit(s.m[0]), g[0]), mul(unit(s.m[1]), g[1])), mul(unit(s.m[2]), g[2]));
+        let g = add(add(mul(s.axes[0], g[0]), mul(s.axes[1], g[1])), mul(s.axes[2], g[2]));
         let g = sub(g, mul(n, dot(g, n)));
         (0.5 + (v - 0.5) * shows(fine), unit(sub(n, mul(g, amp))))
     };
     match p.kind {
         Kind::Cloth | Kind::Camo | Kind::Check | Kind::Striped => {
-            let (v, bent) = fold(0.42, [9.0, 12.0, 9.0], 0.08);
-            let (w, bent) = if shows(0.025) > 0.05 {
+            let (v, bent) = fold(0.42, [8.0, 13.0, 8.0], 0.08);
+            // Where a limb bends its cloth lies in rings.
+            let (mut deep, mut bent) = (1.0, bent);
+            if let Shape::Limb { high, .. } = s.shape {
+                let k = (s.crease[0] * step(0.16, 0.02, h.p[1]) + s.crease[1] * step(0.16, 0.02, high - h.p[1])) * shows(0.035);
+                if k > 0.02 {
+                    let (v, g) = noise(p.seed ^ 191, [own[0] * 9.0 + own[1] * 6.0, own[1] * 36.0, own[2] * 9.0]);
+                    let g = add(add(mul(s.axes[0], g[0] * 0.25), mul(s.axes[1], g[1])), mul(s.axes[2], g[2] * 0.25));
+                    bent = unit(sub(bent, mul(sub(g, mul(n, dot(g, n))), 0.6 * k)));
+                    deep = 1.0 - 0.45 * k * (0.62 - v).max(0.0);
+                }
+            }
+            let (w, bent) = if shows(0.02) > 0.2 {
                 let (w, g) = noise(p.seed ^ 77, [own[0] * 26.0 + own[1] * 13.0, own[1] * 27.0, own[2] * 26.0]);
-                (w, unit(sub(bent, mul(sub(g, mul(n, dot(g, n))), 0.16 * shows(0.025)))))
+                (w, unit(sub(bent, mul(sub(g, mul(n, dot(g, n))), 0.16 * shows(0.02)))))
             } else {
                 (0.5, bent)
             };
@@ -421,37 +499,28 @@ pub fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
                 let k = (line(own[1]) + line(across)) / 2.0;
                 c = lerp(c, p.c2, 0.35 + (k - 0.35) * shows(0.035));
             } else if p.kind == Kind::Striped {
-                let off = h.p[2].abs() / h.p[0].abs().max(1e-3);
-                c = lerp(c, p.c2, (1.0 - step(0.2, 0.34, off)) * shows(0.05));
+                // Three centimetres wide on the outer side. Seen at a flat angle a point holds more of the cloth than it is wide.
+                let wide = point / flat.max(0.08);
+                let part = if h.p[0] > 0.0 { ((0.015 + wide / 2.0 - own[2].abs()) / wide.max(0.004)).clamp(0.0, 1.0) * (0.03 / wide).min(1.0) } else { 0.0 };
+                c = lerp(c, p.c2, part * step(0.02, 0.2, flat));
             }
-            (mul(c, 0.86 + 0.2 * v + 0.1 * w), bent, 0.0)
+            (mul(c, (0.86 + 0.2 * v + 0.1 * w) * deep), bent, 0.0)
         }
         Kind::Canvas => {
             let (v, bent) = fold(0.3, [9.0, 9.0, 9.0], 0.08);
             let sewn = 1.0 + 0.07 * (own[1] * 150.0).sin() * shows(0.035);
             (mul(p.c, (0.84 + 0.26 * v) * sewn), bent, 0.02)
         }
-        Kind::Skin => (p.c, n, 0.05),
-        Kind::Jaw => {
-            let lips = (1.0 - (h.p[0] / 0.5).hypot((h.p[1] - 0.12) / 0.14)).clamp(0.0, 1.0) * f32::from(u8::from(h.p[2] > 0.0));
-            (lerp(p.c, p.c2, (lips * 2.0).min(1.0) * shows(0.02)), n, 0.05)
+        Kind::Skin => {
+            let (v, bent) = fold(0.1, [30.0; 3], 0.03);
+            (mul(p.c, 0.94 + 0.12 * v), bent, 0.05)
         }
-        Kind::Face => {
-            let k = shows(0.03);
-            let [x, y, z] = h.p;
-            let mut c = p.c;
-            // Redder cheeks, darker eye holes, brows and mouth.
-            let hole = |cx: f32, cy: f32, rx: f32, ry: f32| if z > 0.0 { (1.0 - ((x.abs() - cx) / rx).hypot((y - cy) / ry)).clamp(0.0, 1.0) } else { 0.0 };
-            c = lerp(c, mul(p.c, 0.72), (hole(0.42, 0.0, 0.34, 0.26) * 1.3).min(1.0) * k);
-            c = lerp(c, [226.0, 222.0, 214.0], ((hole(0.42, -0.02, 0.2, 0.09) * 6.0).min(1.0)) * k * shows(0.006));
-            c = lerp(c, [34.0, 26.0, 22.0], (hole(0.42, -0.02, 0.09, 0.1) * 6.0).min(1.0) * k * shows(0.008));
-            c = lerp(c, [52.0, 38.0, 30.0], (hole(0.42, 0.2, 0.26, 0.07) * 3.0).min(1.0) * k * 0.85);
-            c = lerp(c, p.c2, 0.85 * step(-0.42, -0.62, y) * step(-0.1, 0.2, z));
-            (c, n, 0.06)
-        }
+        Kind::Face => (face(p, own, &shows), n, 0.06),
         Kind::Hair => {
-            let (v, bent) = fold(0.5, [40.0, 14.0, 40.0], 0.03);
-            (mul(p.c, 0.75 + 0.5 * v), bent, 0.08)
+            // Strands run back over the head, a few of them lighter.
+            let (v, bent) = fold(0.45, [95.0, 38.0, 26.0], 0.02);
+            let (w, _) = noise(p.seed ^ 8, mul(own, 24.0));
+            (mul(p.c, 0.62 + 0.5 * v + 0.3 * w), bent, 0.1)
         }
         Kind::Metal => {
             let (v, bent) = fold(0.08, [30.0; 3], 0.04);
@@ -488,12 +557,45 @@ pub fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
     }
 }
 
+/// The paint of a head at a place on it: metres to its right, up, and to the front, from the middle between its ears.
+fn face(p: &Paint, [x, y, z]: V, shows: &dyn Fn(f32) -> f32) -> V {
+    let ax = x.abs();
+    let front = step(0.02, 0.05, z);
+    // 1 in the middle of a spot, 0 outside of it.
+    let spot = |cx: f32, cy: f32, rx: f32, ry: f32| (1.0 - ((ax - cx) / rx).hypot((y - cy) / ry)).clamp(0.0, 1.0) * front;
+    let (v, _) = noise(p.seed ^ 3, [x * 70.0, y * 70.0, z * 70.0]);
+    let (w, _) = noise(p.seed ^ 6, [x * 230.0, y * 160.0, z * 230.0]);
+    let (v, w) = (0.5 + (v - 0.5) * shows(0.03), 0.5 + (w - 0.5) * shows(0.008));
+    let mut c = mul(p.c, 0.95 + 0.1 * v);
+    // Blood in the cheeks, the nose and the ears; the holes of the eyes and the sides of the nose are darker.
+    let red = [c[0] * 1.03, c[1] * 0.86, c[2] * 0.84];
+    c = lerp(c, red, (spot(0.043, -0.022, 0.034, 0.03) + spot(0.0, -0.022, 0.02, 0.02) + step(0.074, 0.082, ax)).min(1.0) * 0.8);
+    c = lerp(c, mul(p.c, 0.62), (spot(0.031, 0.007, 0.031, 0.021) * 1.5).min(1.0) * shows(0.04));
+    c = lerp(c, mul(p.c, 0.74), (spot(0.021, -0.03, 0.011, 0.022) * 1.5).min(1.0) * shows(0.015));
+    c = lerp(c, mul(p.c, 0.35), (spot(0.007, -0.036, 0.005, 0.004) * 2.0).min(1.0) * shows(0.006));
+    // Lips, and the line between them.
+    c = lerp(c, [p.c[0] * 0.82, p.c[1] * 0.58, p.c[2] * 0.56], (spot(0.0, -0.057, 0.027, 0.0105) * 2.5).min(1.0) * shows(0.02));
+    c = lerp(c, mul(p.c, 0.32), (spot(0.0, -0.057, 0.025, 0.0028) * 3.0).min(1.0) * shows(0.006));
+    // A beard grows thinner to its edge.
+    let grown = (-0.05 - y + 0.55 * (ax - 0.026).max(0.0) + 0.02 * step(0.05, 0.0, z)).max(if ax < 0.03 { 0.009 - (y + 0.0435).abs() } else { -1.0 });
+    let bare = (spot(0.0, -0.057, 0.027, 0.011) * 3.0).min(1.0);
+    c = lerp(c, p.c3, step(-0.008, 0.012, grown + 0.016 * (v - 0.5)) * (0.55 + 0.45 * w) * step(-0.045, -0.015, z) * (1.0 - bare));
+    c = lerp(c, [186.0, 180.0, 172.0], (spot(0.031, 0.005, 0.0135, 0.0062) * 5.0).min(1.0) * shows(0.007));
+    c = lerp(c, [40.0, 30.0, 26.0], (spot(0.031, 0.0055, 0.0062, 0.0068) * 5.0).min(1.0) * shows(0.009));
+    // The upper lid throws a line of shadow, the brows are hair.
+    c = lerp(c, mul(p.c, 0.3), (spot(0.031, 0.0115, 0.0165, 0.0032) * 3.0).min(1.0) * shows(0.007));
+    c = lerp(c, mul(p.c2, 0.75), (spot(0.033, 0.026 - 0.12 * (ax - 0.033), 0.021, 0.0058) * 2.2).min(1.0) * 0.8 * shows(0.012));
+    // The edge of the hair: uneven over the forehead, down before the ear, and round behind it.
+    let edge = (0.62 * y - 0.78 * z + 0.0115).max((0.006 - (z - 0.006).abs()).min(y + 0.034).min(ax - 0.05)) + 0.02 * (v - 0.5) + 0.006 * (w - 0.5);
+    lerp(c, mul(p.c2, 0.8 + 0.3 * w), step(-0.004, 0.005, edge))
+}
+
 /// The colour that comes to the eye from a hit. `open`: how much of the sun gets there; `to_eye` and `n` in the world, one long.
 pub fn lights(style: &Style, kind: Kind, c: V, n: V, gloss: f32, open: f32, shut: f32, to_eye: V) -> V {
     let light = style.light(n, open).map(|v| v * 1.12);
     // Grass and sand throw a part of the day back at what does not look up: a side in the shadow is dark, not black.
     let thrown = 0.5 - 0.5 * n[1];
-    let mut out = [0, 1, 2].map(|k| c[k] * (light[k] + [0.2, 0.19, 0.14][k] * thrown * (style.sunlight[k] + style.skylight[k])) * shut);
+    let mut out = [0, 1, 2].map(|k| c[k] * (light[k] + [0.33, 0.31, 0.24][k] * thrown * (style.sunlight[k] + style.skylight[k])) * shut);
     if gloss > 0.0 {
         // The sun itself in what shines, and the sky at a flat angle.
         let half = unit(add(style.sun, to_eye));
@@ -501,7 +603,7 @@ pub fn lights(style: &Style, kind: Kind, c: V, n: V, gloss: f32, open: f32, shut
         let flat = (1.0 - dot(n, to_eye).clamp(0.0, 1.0)).powi(4);
         let back = sub(mul(n, 2.0 * dot(n, to_eye)), to_eye);
         let sky = lerp([74.0, 78.0, 62.0], lerp(style.sky[1], style.sky[0], back[1].clamp(0.0, 1.0)), step(-0.08, 0.12, back[1]));
-        let mirrors = if kind == Kind::Glass { 0.28 + 0.6 * flat } else { gloss * (0.1 + 0.55 * flat) } * shut;
+        let mirrors = if kind == Kind::Glass { 0.28 + 0.6 * flat } else { gloss * (0.1 + if kind == Kind::Metal { 1.3 } else { 0.55 } * flat) } * shut;
         out = [0, 1, 2].map(|k| out[k] * (1.0 - mirrors) + sky[k] * mirrors + 255.0 * glint * style.sunlight[k]);
     }
     out
@@ -532,6 +634,7 @@ mod tests {
             assert!(s.meets([0.6, 1.0, -5.0], [0.0, 0.0, 1.0]).is_none());
             assert!(s.meets([0.0, 1.0, 5.0], [0.0, 0.0, 1.0]).is_none(), "nothing behind the eye is met");
             assert!(s.may_meet([0.0, 1.0, -5.0], [0.0, 0.0, 1.0]));
+            assert!(s.holds([0.0, 1.0, 0.05]) && !s.holds([0.0, 1.0, 0.12]) && !s.holds([0.5, 1.0, 0.0]));
         }
     }
 
