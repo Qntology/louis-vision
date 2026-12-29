@@ -10,7 +10,7 @@ use serde::Serialize;
 use super::player::{read_map, read_place, read_signs, read_zone, turn, Chart, Signs, Whole, GRID};
 use super::advice::{Advice, Order, FACTS};
 use super::hearing::{held, NoiseKind, Rounds, SoundMap};
-use super::senses::{kind_of, matched, same_sight, same_way, told_noises, told_sights, told_ways, way_at, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
+use super::senses::{kind_of, matched, same_sight, same_way, told_noises, told_sights, told_ways, way_by, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
 use super::sound::AUDIO_RATE;
 use super::world::{turn_between, Battle, MAP_NEAR_M};
 use super::{Repeat, StepInput, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
@@ -28,7 +28,7 @@ const WAITS: u32 = 10;
 
 /// Something that stands by itself near by and hides who stands behind it from `towards`: a trunk, a rock or the end of a wall, narrower than
 /// what is open on both sides of it. Where it is and how far; the nearest to that direction.
-fn stands_alone(ways: &[f32], towards: f32) -> Option<(f32, f32)> {
+fn stands_alone(ways: &[f32], towards: f32, way_at: impl Fn(usize) -> f32) -> Option<(f32, f32)> {
     if ways.len() != WAYS {
         return None;
     }
@@ -239,6 +239,11 @@ pub struct Survivor {
     hurt_at: Option<u64>,
     /// On trial: shorter runs where it is dangerous, so that it looks more often.
     looks_out: bool,
+    /// Points to a unit of tangent in its pictures. The eyes were taught at one width of view and speak of that.
+    focal: f32,
+    /// Which ways to heal did nothing: the key of the first aid kit, of the med kit, of the bandage, the wheel; and what was tried at which health.
+    no_use: [bool; 4],
+    tried: Option<(usize, f32)>,
     /// On trial: it lies down before it listens for somebody it does not see. Upright and turning it was attacked as often as in a run
     /// (120 matches, 2026-12-29).
     pub ducks: bool,
@@ -316,7 +321,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, boxed: 0,
-            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: on_trial("settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -343,7 +348,7 @@ impl Survivor {
 
     /// The player that knows the rules of this match.
     pub fn of(config: &super::BattleConfig) -> Self {
-        Survivor { like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -549,10 +554,10 @@ impl Survivor {
             self.run(&mut act, off, want, 9.0);
             return act;
         }
-        let closed: Vec<f32> = ways.iter().enumerate().map(|(i, open)| if self.shut.iter().any(|way| turn_between(*way, heading + way_at(i)).abs() < 0.35) { open.min(1.0) } else { *open }).collect();
+        let closed: Vec<f32> = ways.iter().enumerate().map(|(i, open)| if self.shut.iter().any(|way| turn_between(*way, heading + self.way_at(i)).abs() < 0.35) { open.min(1.0) } else { *open }).collect();
         let ways = closed.as_slice();
         let best = |player: &Self, pull: f32| {
-            let all = ways.iter().enumerate().map(|(i, open)| (player.worth(heading + way_at(i), *open, want, pull), heading + way_at(i), *open));
+            let all = ways.iter().enumerate().map(|(i, open)| (player.worth(heading + player.way_at(i), *open, want, pull), heading + player.way_at(i), *open));
             all.max_by(|a, b| a.0.total_cmp(&b.0)).expect("there are ways")
         };
         if let Some(mut scan) = self.scan.take() {
@@ -576,7 +581,7 @@ impl Survivor {
         }
         if let Some(middle) = self.door.take() {
             // Open nearly as far as the middle of the house: that is a door. Else on, round the house.
-            let into = ways.iter().enumerate().map(|(i, open)| (heading + way_at(i), *open)).filter(|(way, open)| turn_between(*way, want).abs() < 0.6 && *open >= (middle * 0.8).min(9.0));
+            let into = ways.iter().enumerate().map(|(i, open)| (heading + self.way_at(i), *open)).filter(|(way, open)| turn_between(*way, want).abs() < 0.6 && *open >= (middle * 0.8).min(9.0));
             if let Some((way, open)) = into.min_by(|a, b| turn_between(a.0, want).abs().total_cmp(&turn_between(b.0, want).abs())) {
                 self.run(&mut act, turn_between(heading, way), way, open.min(middle));
             } else {
@@ -826,6 +831,33 @@ impl Survivor {
         all.filter(|b| b.age < 3.0 && b.sure > 0.6 && b.metres < reach).min_by(|a, b| a.metres.total_cmp(&b.metres)).map(|b| (b.at, b.metres))
     }
 
+    fn way_at(&self, i: usize) -> f32 {
+        way_by(i, self.focal)
+    }
+
+    /// What the eyes say in a picture of another width of view than they were taught at.
+    fn as_wide(&self, look: &mut Look) {
+        let part = super::view::focal() / self.focal;
+        if part != 1.0 {
+            look.sights.iter_mut().for_each(|s| (s.right, s.up) = ((s.right.tan() * part).atan(), (s.up.tan() * part).atan()));
+        }
+    }
+
+    /// Something to heal with, when it is not known what there is. The keys 8, 7 and 9 and the wheel are the organiser's own words (client
+    /// 0.1.6, lessons.md); what did nothing is not tried again until all did nothing.
+    fn heals(&mut self, health: f32) -> Vec<StepInput> {
+        if let Some((what, before)) = self.tried.take() {
+            self.no_use[what] = health < before + 5.0;
+        }
+        let what = (0..4).find(|w| !self.no_use[*w] && !(*w < 1 && health >= 74.0)).unwrap_or_else(|| { self.no_use = [false; 4]; 1 });
+        self.tried = Some((what, health));
+        // In pieces: a match that does not wait cannot be called back from a long act.
+        match what {
+            3 => vec![StepInput::hold(&["GraveAccent"], super::like::WHEEL_STEPS), StepInput { dy: -60, ..StepInput::hold(&["GraveAccent"], 3) }, StepInput::wait(186)],
+            key => vec![StepInput::hold(&[["8", "7", "9"][key]], 2), StepInput::wait(186)],
+        }
+    }
+
     fn risk_of(&mut self, signs: &Signs, look: &Look) -> Risk {
         if signs.hurt {
             self.hurt_at = Some(self.now);
@@ -923,7 +955,7 @@ impl Survivor {
         }
         if self.recalls {
             if let Some((before, turned)) = self.glance.take() {
-                if before.differs(&super::player::Glance::at(frame), turned) < super::player::SAME_PICTURE {
+                if before.differs(&super::player::Glance::at(frame), turned, self.focal) < super::player::SAME_PICTURE {
                     // It ran and sees what it saw: the map is asked now and not after five more such runs.
                     (self.failed, self.legs, self.want) = (self.last_way, 0, None);
                 }
@@ -1004,8 +1036,8 @@ impl Survivor {
             let off = turn_between(yaw, shot.at);
             // Of a side that is not in the picture the edge nearest to it says most.
             let open = |side: f32| {
-                let to = turn_between(0.0, off + side).clamp(way_at(0), way_at(WAYS - 1));
-                look.ways.iter().enumerate().filter(|(i, _)| (way_at(*i) - to).abs() < 0.5).map(|(_, open)| *open).fold(0.0, f32::max)
+                let to = turn_between(0.0, off + side).clamp(self.way_at(0), self.way_at(WAYS - 1));
+                look.ways.iter().enumerate().filter(|(i, _)| (self.way_at(*i) - to).abs() < 0.5).map(|(_, open)| *open).fold(0.0, f32::max)
             };
             let side = if open(PI / 2.0) > open(-PI / 2.0) { PI / 2.0 } else { -PI / 2.0 };
             self.covered_at = self.now;
@@ -1074,7 +1106,7 @@ impl Survivor {
                     return act;
                 }
                 if self.waits && !signs.hurt && noise.metres > 12.0 && signs.mag.is_some_and(|m| m >= 12) {
-                    if let Some((way, metres)) = stands_alone(&look.ways, off) {
+                    if let Some((way, metres)) = stands_alone(&look.ways, off, |i| self.way_at(i)) {
                         self.want = None;
                         if metres > 1.7 {
                             // Close behind it, with it between them.
@@ -1118,7 +1150,7 @@ impl Survivor {
         self.after_thing = self.after_thing.saturating_sub(1);
         // The lower in the picture, the nearer it lies.
         let far = |s: &Sight| (1.5 / (-s.up).max(0.05).tan()).clamp(0.4, 25.0);
-        let open = |s: &Sight| look.ways.is_empty() || (0..WAYS).min_by(|a, b| (way_at(*a) - s.right).abs().total_cmp(&(way_at(*b) - s.right).abs())).is_some_and(|i| look.ways[i] + 0.6 > far(s).min(9.0));
+        let open = |s: &Sight| look.ways.is_empty() || (0..WAYS).min_by(|a, b| (self.way_at(*a) - s.right).abs().total_cmp(&(self.way_at(*b) - s.right).abs())).is_some_and(|i| look.ways[i] + 0.6 > far(s).min(9.0));
         if let Some(thing) = of(SightKind::Thing).filter(|s| self.after_thing < 25 && open(s) && far(s) < 18.0).min_by(|a, b| far(a).total_cmp(&far(b))) {
             self.after_thing += 2;
             let mut act = Vec::new();
@@ -1128,10 +1160,13 @@ impl Survivor {
             self.last_way = None;
             return act;
         }
+        if signs.health < 75.0 && signs.health_read && self.like && !signs.medkits_read {
+            return self.heals(signs.health);
+        }
         if signs.health < 75.0 && signs.medkits > 0 {
             let steps = if self.real { super::real::HEAL_STEPS + 5 } else { 125 };
             // Officially a wheel opens while the key is held; how long it has to be is not said anywhere.
-            return if self.like { vec![StepInput::hold(&["GraveAccent"], super::like::WHEEL_STEPS + 3), StepInput::wait(steps)] } else { vec![StepInput::hold(&["7"], 1), StepInput::wait(steps)] };
+            return if self.like && self.focal == super::view::focal() { vec![StepInput::hold(&["GraveAccent"], super::like::WHEEL_STEPS + 3), StepInput::wait(steps)] } else { vec![StepInput::hold(&["7"], 1), StepInput::wait(steps)] };
         }
         if self.search > 0 {
             self.search -= 1;
@@ -1161,7 +1196,8 @@ impl Survivor {
         let signs = read_signs(frame);
         let read = begun.elapsed().as_secs_f32() * 1000.0;
         let looks = Instant::now();
-        let look = if signs.map_open { Look::default() } else { senses.look_at_picture(frame) };
+        let mut look = if signs.map_open { Look::default() } else { senses.look_at_picture(frame) };
+        self.as_wide(&mut look);
         let eyes = looks.elapsed().as_secs_f32() * 1000.0;
         let idle = gone.saturating_sub(self.went.len());
         self.went.splice(0..0, std::iter::repeat_n(0.0, idle));
@@ -1185,6 +1221,7 @@ impl Survivor {
         let read = since(begun);
         let looks = Instant::now();
         let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
+        self.as_wide(&mut look);
         let eyes = since(looks);
         // Nobody is told what the open map hides.
         for (on, kind) in [(told.people, SightKind::Person), (told.things, SightKind::Thing)] {
@@ -1410,6 +1447,7 @@ mod tests {
     use super::super::hearing::Noise;
     use super::super::senses::Numb;
     use super::super::{check_act, BattleConfig, Level};
+    use super::super::senses::way_at;
     use super::*;
 
     fn play(seed: u64, told: Told) -> (Battle, Survivor) {
@@ -1569,16 +1607,48 @@ mod tests {
     }
 
     #[test]
+    fn not_knowing_what_it_has_it_tries_one_way_to_heal_after_the_other_and_remembers_what_did_nothing() {
+        let mut player = Survivor { like: true, ..Survivor::default() };
+        let key = |act: Vec<StepInput>| act[0].keys[0].clone();
+        assert_eq!((0..5).map(|_| key(player.heals(40.0))).collect::<Vec<_>>(), ["8", "7", "9", "GraveAccent", "7"]);
+        // What helped is used again.
+        let mut player = Survivor { like: true, ..Survivor::default() };
+        assert_eq!(key(player.heals(30.0)), "8");
+        assert_eq!(key(player.heals(70.0)), "8");
+        // A bar that was not read heals nobody.
+        let signs = Signs { health: 100.0, health_read: false, ..Signs::default() };
+        assert!(!(signs.health < 75.0 && signs.health_read));
+    }
+
+    #[test]
+    fn it_plays_on_the_official_screen_as_well() {
+        let config = BattleConfig { official_screen: true, bots: 30, ..BattleConfig::official_like() };
+        let mut game = Battle::new(14, config);
+        let mut player = Survivor::of(&config);
+        assert!(player.third);
+        let told = Told { people: true, things: true, ways: true, sounds: true };
+        let (mut frame, mut audio, mut known) = (game.frame(), Vec::new(), 0);
+        while !game.over() && game.step < 3600 {
+            let heard = game.mixer.heard.len();
+            let shown = player.turn_of(&mut game, &mut super::super::senses::Numb, &frame, &audio, known, told, false).unwrap();
+            (frame, audio, known) = (shown.frame, shown.audio, heard);
+        }
+        // Down, armed, and in the first person once it stands on the ground: that is what its eyes were taught.
+        assert!(game.aloft().is_none() && !game.third, "third {}", game.third);
+        assert!(game.truth().rifle_s.is_some(), "{:?}", game.truth());
+    }
+
+    #[test]
     fn a_trunk_is_told_from_a_wall_and_from_open_ground() {
         let open = vec![10.0f32; WAYS];
-        assert!(stands_alone(&open, 0.0).is_none());
+        assert!(stands_alone(&open, 0.0, way_at).is_none());
         let mut trunk = open.clone();
         trunk[15..18].fill(5.0);
-        let (way, metres) = stands_alone(&trunk, 0.0).unwrap();
+        let (way, metres) = stands_alone(&trunk, 0.0, way_at).unwrap();
         assert!(way.abs() < 0.06 && metres == 5.0, "{way} {metres}");
         // Not where he does not come from, and no wall over the whole picture.
-        assert!(stands_alone(&trunk, 0.6).is_none());
-        assert!(stands_alone(&vec![5.0; WAYS], 0.0).is_none());
+        assert!(stands_alone(&trunk, 0.6, way_at).is_none());
+        assert!(stands_alone(&vec![5.0; WAYS], 0.0, way_at).is_none());
     }
 
     #[test]

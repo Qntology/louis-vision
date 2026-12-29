@@ -37,7 +37,12 @@ pub const WAY_M: f32 = 10.0;
 
 /// How far to the right the middle of a way lies.
 pub fn way_at(i: usize) -> f32 {
-    (((i as f32 + 0.5) / WAYS as f32 - 0.5) * FRAME_W as f32 / focal()).atan()
+    way_by(i, focal())
+}
+
+/// The same in a picture of another width of view.
+pub fn way_by(i: usize, focal: f32) -> f32 {
+    (((i as f32 + 0.5) / WAYS as f32 - 0.5) * FRAME_W as f32 / focal).atan()
 }
 
 /// What one look at the picture gave.
@@ -72,7 +77,12 @@ impl Senses for Numb {
 
 /// The turn that brings a pixel to the middle of the picture.
 pub fn turn_to_pixel(x: f32, y: f32, pitch: f32) -> (f32, f32) {
-    let (a, b) = ((x - FRAME_W as f32 / 2.0) / focal(), (FRAME_H as f32 / 2.0 - y) / focal() + pitch.tan());
+    turn_by(x, y, pitch, focal())
+}
+
+/// The same in a picture of another width of view.
+pub fn turn_by(x: f32, y: f32, pitch: f32, focal: f32) -> (f32, f32) {
+    let (a, b) = ((x - FRAME_W as f32 / 2.0) / focal, (FRAME_H as f32 / 2.0 - y) / focal + pitch.tan());
     (a.atan(), (b / (1.0 + a * a).sqrt()).atan() - pitch)
 }
 
@@ -82,12 +92,13 @@ pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
     let eye = game.camera();
     let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
     let (far, off) = (dx.hypot(dz), turn_between(me.yaw, dx.atan2(dz)));
-    if off.abs() > 0.69 || far < 0.3 {
+    let focal = game.focal();
+    if off.abs() > if game.config.official_screen { 0.78 } else { 0.69 } || far < 0.3 {
         return None;
     }
     let depth = far * off.cos();
-    let x = FRAME_W as f32 / 2.0 + focal() * off.tan();
-    let y = FRAME_H as f32 / 2.0 + focal() * me.pitch.tan() - focal() * (at[1] - eye[1]) / depth;
+    let x = FRAME_W as f32 / 2.0 + focal * off.tan();
+    let y = FRAME_H as f32 / 2.0 + focal * me.pitch.tan() - focal * (at[1] - eye[1]) / depth;
     ((0.0..FRAME_W as f32).contains(&x) && (0.0..FRAME_H as f32).contains(&y)).then_some((x, y, far))
 }
 
@@ -134,7 +145,7 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
         let f = &game.fighters[who];
         let metres = (f.x - eye[0]).hypot(f.z - eye[2]);
         let y = top as f32 + 0.33 * (low - top) as f32 + 0.5;
-        let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (focal() / metres.max(0.5)).powi(2)).max(1.0);
+        let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (game.focal() / metres.max(0.5)).powi(2)).max(1.0);
         Shown { who, x, y, metres, points, part: (points as f32 / whole).min(1.0) }
     };
     found.into_iter().map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
@@ -154,14 +165,14 @@ pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
 /// Diagnosis only: told what is there instead of sensing it. Never a score.
 pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
     let pitch = game.player().pitch;
-    in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_to_pixel(x, y, pitch); Sight { kind, right, up } }).collect()
+    in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_by(x, y, pitch, game.focal()); Sight { kind, right, up } }).collect()
 }
 
 /// Truth: how far a body as wide as the player can go in each of the ways.
 pub fn told_ways(game: &Battle) -> Vec<f32> {
     let me = game.player();
     let free = |i: usize| {
-        let way = me.yaw + way_at(i);
+        let way = me.yaw + way_by(i, game.focal());
         let (sx, sz) = (way.sin(), way.cos());
         let from = |aside: f32| [me.x + sz * aside, me.y + 0.6, me.z - sx * aside];
         [-0.34, 0.0, 0.34].into_iter().map(|a| game.first_solid(from(a), [sx, 0.0, sz], WAY_M)).fold(WAY_M, f32::min)

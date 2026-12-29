@@ -57,6 +57,8 @@ const KICK: f32 = 0.0045;
 const STRAYS: [f32; 3] = [0.012, 0.006, 0.002];
 /// A right button let go within so many steps was a tap.
 const TAP: u32 = 6;
+/// Steps until the sights are up: 0.27 s of a public video (battleground_frames.md, 4).
+const SIGHTS_UP: u32 = 8;
 /// So many steps after a round leaves and grass hide nobody from who looks there. Assumed.
 const GIVEN_AWAY: u64 = 45;
 const RELOAD_STEPS: u32 = 66;
@@ -106,6 +108,11 @@ pub struct BattleConfig {
     /// Bushes and grass that hide, and trees, houses and ground drawn with more of what they are made of (green.rs).
     #[serde(default)]
     pub green: bool,
+    /// With `like`: what the organiser published on 2026-12-28 about the screen and the keys. The camera starts behind the shoulder, the picture is
+    /// 90 degrees across, the health bar stands where their own reader looks for it, the right button held shoulders and tapped takes the
+    /// sights in either view, `7` heals, and the wheel wants the mouse to pick.
+    #[serde(default)]
+    pub official_screen: bool,
 }
 
 fn yes() -> bool {
@@ -114,7 +121,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false }
     }
 }
 
@@ -431,6 +438,8 @@ pub struct Battle {
     pub shouldered: bool,
     sights: bool,
     right_for: u32,
+    /// The mouse moved while the wheel was open.
+    picked: bool,
     pub flying: Vec<Flying>,
     pub clouds: Vec<Cloud>,
     pub bullets: Vec<real::Bullet>,
@@ -575,7 +584,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), green, broken: Default::default(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -641,6 +650,11 @@ impl Battle {
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         let (x, z) = (self.fighters[0].x, self.fighters[0].z);
         (self.fighters[0].y, self.fighters[0].swims) = (self.land.surface(x, z), false);
+    }
+
+    /// Points to a unit of tangent in the picture when not aiming.
+    pub fn focal(&self) -> f32 {
+        if self.config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }
     }
 
     pub fn cells_across(&self) -> usize {
@@ -1200,11 +1214,14 @@ impl Battle {
             let lost = beside("LeftControl") || beside("LeftAlt");
             (reload, pick) = (reload && !lost, pick && !lost);
             let held = input.has("GraveAccent") && !lost;
-            heal = !held && self.wheel >= super::like::WHEEL_STEPS;
+            let direct = heal && !lost && self.config.official_screen;
+            self.picked = held && (self.picked || input.dx != 0 || input.dy != 0) || !held && self.picked;
+            heal = direct || !held && self.wheel >= super::like::WHEEL_STEPS && (self.picked || !self.config.official_screen);
+            self.picked &= held;
             self.wheel = if held { self.wheel + 1 } else { 0 };
         }
         let right = input.presses("1") && self.to_throw.is_none();
-        if self.third && self.config.real {
+        if (self.third || self.config.official_screen) && self.config.real {
             if !right && (1..=TAP).contains(&self.right_for) {
                 self.sights = !self.sights;
             }
@@ -1284,7 +1301,9 @@ impl Battle {
         let goes_on = real::GUNS[self.fighters[0].gun as usize].auto || !self.shot_held;
         self.shot_held = input.presses("0");
         if input.presses("0") && self.to_throw.is_none() && goes_on {
-            let spread = STRAYS[if self.aiming { 2 } else if self.shouldered { 1 } else { 0 }];
+            // The sights come up in a quarter of a second.
+            let up = !self.config.official_screen || self.aims_for > SIGHTS_UP;
+            let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming { 1 } else if self.shouldered { 1 } else { 0 }];
             self.fire(0, spread);
         }
     }

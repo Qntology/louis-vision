@@ -224,6 +224,41 @@ mod tests {
         assert!(!heals(&[StepInput::hold(&["GraveAccent"], 3), StepInput::wait(1)]) && !heals(&[StepInput::hold(&["7"], 30)]));
     }
 
+    fn on_the_official_screen() -> Battle {
+        let mut game = Battle::new(3, BattleConfig { bots: 1, official_screen: true, ..BattleConfig::official_like() });
+        game.set_down(2040.0, 2040.0, 0.0);
+        game
+    }
+
+    #[test]
+    fn the_official_screen_is_as_wide_as_its_text_says_and_starts_behind_the_shoulder() {
+        let mut game = on_the_official_screen();
+        assert!(game.third && game.camera() != game.player().eye());
+        game.third = false;
+        // The edge 45 degrees away, and a standing person 18 points high at 50 m.
+        let focal = game.focal();
+        assert!((512.0f32 / focal - 1.0).abs() < 0.01 && (1.78 * focal / 50.0 - 18.0).abs() < 0.6, "{focal}");
+        let eye = game.player().eye();
+        let (x, _, _) = super::super::senses::pixel_of(&game, [eye[0] + 20.0, eye[1], eye[2] + 20.5]).unwrap();
+        assert!((1005.0..1024.0).contains(&x), "{x}");
+        // The rules before it are as they were.
+        assert!((Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_like() }).focal() - super::super::view::focal()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn on_the_official_screen_seven_heals_and_the_wheel_wants_the_mouse() {
+        let heals = |act: &[StepInput]| {
+            let mut game = on_the_official_screen();
+            (game.fighters[0].medkits, game.fighters[0].health) = (1, 40.0);
+            game.act(act).unwrap();
+            game.fighters[0].heal_left > 0
+        };
+        assert!(heals(&[StepInput::hold(&["7"], 2)]));
+        assert!(!heals(&[StepInput::hold(&["7", "LeftControl"], 2)]), "a key beside control is lost");
+        assert!(!heals(&[StepInput::hold(&["GraveAccent"], WHEEL_STEPS + 2), StepInput::wait(1)]), "nothing was picked");
+        assert!(heals(&[StepInput::hold(&["GraveAccent"], WHEEL_STEPS), StepInput { dy: -60, ..StepInput::hold(&["GraveAccent"], 3) }, StepInput::wait(1)]));
+    }
+
     #[test]
     fn a_grenade_is_taken_held_and_let_go() {
         let left = |act: &[StepInput]| {
