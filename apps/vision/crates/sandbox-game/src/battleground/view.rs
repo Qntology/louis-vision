@@ -842,7 +842,12 @@ impl<'a> View<'a> {
             // The fire before a muzzle shines by itself, wherever nothing was painted over it.
             let shines: Vec<_> = flares.iter().enumerate().filter_map(|(y, f)| f.filter(|f| f.2 == out[y]).map(|f| (y, f))).collect();
             gloom.darkens(&mut out, &built, (dx, dz), square, horizon, focal);
-            shines.into_iter().for_each(|(y, (c, fills, _))| out[y] = ink(mix(out[y].map(f32::from), c, fills)));
+            // By day the fire is in the picture already: only what was darkened gets it again.
+            for (y, (c, fills, was)) in shines {
+                if out[y] != was {
+                    out[y] = ink(mix(out[y].map(f32::from), c, fills));
+                }
+            }
         }
         (out, whose)
     }

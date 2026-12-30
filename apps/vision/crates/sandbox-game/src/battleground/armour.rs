@@ -368,7 +368,7 @@ pub struct Passed {
 const REMEMBERS: u64 = 25 * STEPS_PER_S as u64;
 const SAME_M: f32 = 0.9;
 /// The sign tells of what lies this near.
-const AT_HIS_FEET_M: f32 = 2.5;
+const AT_HIS_FEET_M: f32 = 1.8;
 
 impl Passed {
     /// The dull sign shows at its feet.
@@ -633,6 +633,11 @@ mod tests {
         p.goes(0.0, &[StepInput::hold(&["w", "LeftShift"], 60)]);
         assert!(p.knows(std::f32::consts::PI, 12.0, 200) && !p.knows(std::f32::consts::PI, 5.0, 200) && !p.knows(1.0, 12.0, 200));
         assert!(!p.knows(std::f32::consts::PI, 12.0, 100 + REMEMBERS), "it forgets");
+        // The sign tells of nothing that is out of reach: what it goes to and has not come to is not refused.
+        let mut p = Passed::default();
+        p.goes_to(0.0, 2.1);
+        p.stands_before(100);
+        assert!(!p.knows(0.0, 2.1, 110), "{p:?}");
         // What lies beside the unwanted thing is still wanted.
         let mut p = Passed::default();
         p.goes_to(0.0, 3.0);

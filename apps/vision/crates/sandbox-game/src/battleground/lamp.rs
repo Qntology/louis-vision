@@ -584,7 +584,7 @@ mod tests {
         let brightest = EVERY.filter(|i| fires.rgb[i * 3] != dark.rgb[i * 3]).map(|i| light(&fires, i % 1024, i / 1024)).fold(0.0, f32::max);
         assert!(brightest > 180.0, "{brightest}");
         // Too far to be seen but for his fire.
-        for (kind, steps) in [(0u8, [true, true]), (super::super::kit::HIDER, [true, false]), (super::super::kit::SILENCER, [false, false])] {
+        for (kind, steps) in [(0u8, [true, true]), (super::super::kit::HIDER, [false, false]), (super::super::kit::SILENCER, [false, false])] {
             let mut b = night(1.0, 80.0);
             b.fighters[1].kit.parts = Parts::default().with(super::super::kit::MUZZLE, kind);
             for (left, seen) in [2, 1].into_iter().zip(steps) {
@@ -592,6 +592,33 @@ mod tests {
                 assert_eq!(b.sees(0, 1, 95.0), seen, "muzzle {kind}, {left} steps left");
             }
         }
+    }
+
+    #[test]
+    fn by_day_the_fire_before_a_muzzle_is_the_same_beside_a_house_without_windows() {
+        let (mut b, at) = in_a_shed(0.0);
+        b.third = false;
+        // From twelve places about the shed, somebody eight metres before him who fires in the open.
+        let mut shown = 0;
+        for k in 0..12 {
+            let way = k as f32 * std::f32::consts::TAU / 12.0;
+            let place = |far: f32| (at[0] - way.sin() * far, at[2] - way.cos() * far);
+            b.set_down(place(34.0).0, place(34.0).1, way);
+            b.fighters[1].alive = true;
+            b.stand(1, place(26.0), 0);
+            (b.fighters[1].armed, b.fighters[1].yaw, b.fighters[1].raised) = (true, way + std::f32::consts::PI, 1.0);
+            let mut frame = |dim: bool, left: u32| {
+                (b.config.dim_rooms, b.fighters[1].flash_left) = (dim, left);
+                b.frame().rgb
+            };
+            shown += u32::from(frame(false, 2) != frame(false, 0));
+            let (with, without) = (frame(true, 2), frame(false, 2));
+            // Whatever dim rooms change of a picture, the fire changes it by as much.
+            let (plain, dim) = (frame(false, 0), frame(true, 0));
+            let odd = (0..with.len()).filter(|i| plain[*i] == dim[*i] && with[*i] != without[*i]).count();
+            assert_eq!(odd, 0, "from {k}");
+        }
+        assert!(shown > 3, "{shown}");
     }
 
     fn cloud(b: &mut Battle, x: f32, z: f32) {

@@ -1293,6 +1293,8 @@ impl Battle {
         self.swing_doors();
         (0..self.fighters.len()).for_each(|i| self.boots_go(i));
         if self.fighters[0].alive {
+            // In the air and at a wheel as well: a player who pressed it there took itself to look by the eye for the whole match, and it was the other way about.
+            self.third ^= self.pressed(input, "v");
             match (self.air, self.drives) {
                 (Some(air), _) => self.fly_in(input, air),
                 (None, Some(car)) => self.drive(input, car),
@@ -1541,7 +1543,7 @@ impl Battle {
     }
 
     fn play(&mut self, input: &StepInput) {
-        let (crouch, prone, view) = (self.pressed(input, "c"), self.pressed(input, "z"), self.pressed(input, "v"));
+        let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
         self.turn_map(input);
         let (mut reload, mut pick, mut heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
         if self.config.like {
@@ -1580,7 +1582,6 @@ impl Battle {
         me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
         me.arms.drawn_down(input.dy as f32 * RAD_PER_COUNT * zoom);
         me.arms.holds = self.config.handling && steadies && input.has("LeftShift");
-        self.third ^= view;
         if crouch {
             me.stance = if me.stance == 1 { 0 } else { 1 };
         }

@@ -224,8 +224,10 @@ impl Holds {
     }
 
     /// With nobody about the better of the two belongs into the hands: a part or an exchange may have left the worse one there.
+    /// An empty one can be loaded there while there are rounds for it; without any the rounds in the guns decide first.
     pub fn rather_has_the_other(&self) -> bool {
-        self.hand.zip(self.other).is_some_and(|(hand, other)| other.mag > 0 && worth_of(&other) > RATHER * worth_of(&hand))
+        let fires = |p: &Piece| p.mag > 0 || self.spare > 0;
+        self.hand.zip(self.other).is_some_and(|(hand, other)| fires(&other) && (!fires(&hand) || worth_of(&other) > RATHER * worth_of(&hand) && (self.spare > 0 || other.mag >= hand.mag)))
     }
 }
 
@@ -272,7 +274,8 @@ impl Kit {
 
     /// The fire before the muzzle can be seen in this step.
     pub fn flashes(&self, left: u32) -> bool {
-        left > [0, 0, 1, u32::MAX][self.parts.0[MUZZLE] as usize % 4]
+        // A step is over before anybody's picture of it is drawn: what a hider leaves of the fire no picture ever showed, and only bots saw it.
+        left > [0, 0, u32::MAX, u32::MAX][self.parts.0[MUZZLE] as usize % 4]
     }
 }
 
@@ -521,6 +524,9 @@ impl Battle {
             }
         } else if f.mind.known.is_none() && f.reload_left == 0 && f.heal_left == 0 && self.holds(i).rather_has_the_other() {
             self.takes_other_gun(i);
+        } else if f.mind.known.is_none() && f.mag == 0 && f.spare > 0 && f.reload_left == 0 && f.heal_left == 0 && f.kit.change == 0 {
+            // The one that came back empty.
+            self.reload(i);
         }
         if self.config.lamps {
             self.bot_uses_lamp(i);

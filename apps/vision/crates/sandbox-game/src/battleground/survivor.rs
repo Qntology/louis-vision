@@ -1879,10 +1879,10 @@ impl Survivor {
                     self.after_thing += 4;
                     return press(key, 23);
                 }
-                Some((Want::Take | Want::Rounds, _)) => {
+                Some((want @ (Want::Take | Want::Rounds), _)) => {
                     self.after_thing += 4;
-                    if !armed {
-                        // Parts were of no use to it before.
+                    if !armed || want == Want::Take && matches!(self.hands.found(), Some(super::kit::Find::Gun(_))) {
+                        // What was of no use to it before may fit the new gun.
                         self.passed.forgets();
                     }
                     return press("f", 1);
@@ -2358,6 +2358,21 @@ mod tests {
         let mut player = Survivor::default();
         play_on(&mut game, &mut player, &mut Numb, u64::MAX, told, true).unwrap();
         (game, player)
+    }
+
+    #[test]
+    fn it_knows_from_where_it_looks() {
+        use rayon::prelude::*;
+        // It pressed the key while it still hung under its canopy, the island did not hear it there, and from then on every look was taken for the other
+        // one: whole matches were played by the eye by a player who meant to look over its shoulder.
+        [977_101u64, 977_102, 977_103].into_par_iter().for_each(|seed| {
+            let mut game = Battle::new(seed, BattleConfig { bots_play: Level::High, ..BattleConfig::official_close() });
+            let (mut player, told) = (Survivor::of(&game.config), Told { people: true, things: true, ways: true, sounds: true });
+            for until in (2..=6).map(|k| k * 900) {
+                play_on(&mut game, &mut player, &mut Numb, until, told, false).unwrap();
+                assert!(game.over() || game.third == player.third, "seed {seed} at {}", game.step);
+            }
+        });
     }
 
     #[test]
