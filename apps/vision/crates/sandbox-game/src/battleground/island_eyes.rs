@@ -144,6 +144,7 @@ impl Learned {
     }
 
     /// The same without making a dark picture lighter first.
+    #[cfg(test)]
     pub(super) fn look_as_it_is(&self, frame: &GameFrame) -> Look {
         self.look_by(frame, frame)
     }
