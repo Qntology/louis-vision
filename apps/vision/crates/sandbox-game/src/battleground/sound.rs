@@ -147,7 +147,7 @@ impl Mixer {
 
     /// `gun`: which rifle, `wood`: feet on a floor of planks. Somebody's rifle sounds the same with every round, and so do his feet.
     pub fn make_with(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64, gun: u8, wood: bool) {
-        let his = (by as u64 * 2_654_435_761 + u64::from(gun) * 40_503) >> 3;
+        let his = (by as u64).wrapping_mul(2_654_435_761).wrapping_add(u64::from(gun) * 40_503) >> 3;
         let any = self.rng.below(VARIANTS as u32) as usize;
         let which = match kind {
             SoundKind::Shot => his as usize % VARIANTS,
@@ -199,7 +199,7 @@ impl Mixer {
             let near = long((dx, dy, dz));
             let far = near + if own { 0.0 } else { more };
             let voice = &voices[m.voice];
-            let start = first_sample(m.step - 1) as f64;
+            let start = first_sample(m.step.saturating_sub(1)) as f64;
             if far > reach || s0 as f64 > start + f64::from(reach / SPEED_OF_SOUND * AUDIO_RATE as f32) + voice.room[0].len() as f64 {
                 return false;
             }
