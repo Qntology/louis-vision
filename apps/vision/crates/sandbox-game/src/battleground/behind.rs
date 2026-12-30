@@ -5,8 +5,8 @@
 //! It knows all of this from its own pictures and from the keys it pressed. It counts in the closer look of the official rules only, and every rule has a
 //! word of `BATTLE_TRY`. On, for it won its drill: to fight from behind something near, leaning (`steps-out`: with a step and upright, `no-leans-out`:
 //! not at all). On trial, for they won nothing: `behind`, to wait for the zone behind something and not in the open; `to-cover`, to go there when hit;
-//! `mends-behind`, to go there to load and to heal; `rises`, to get up for that from where it lies in wait as soon as it hears somebody: with grass about
-//! that lost (four of forty lived less), and where nothing hides who lies it won little. Whoever is there for a fight loads and heals there without that word.
+//! `mends-behind`, to go there to load and to heal; `rises`, to get up for that from where it lies in wait as soon as it hears somebody: it
+//! is hit half a round more often for it; with grass about it lived a little less, and where nothing hides who lies a little more. Whoever is there for a fight loads and heals there without that word.
 
 use super::super::cover_sense::{still_there, two_looks, Moved, Refused, Seen, Stood, Upright, BEHIND, DEPTH_H, DEPTH_W};
 use super::super::{lean, real};
