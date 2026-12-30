@@ -143,6 +143,14 @@ impl Learned {
         Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
+    /// The same without making a dark picture lighter first.
+    pub(super) fn look_as_it_is(&self, frame: &GameFrame) -> Look {
+        self.people_and_things(frame).unwrap_or_else(|e| {
+            eprintln!("[ISLAND EYES] the picture could not be read: {e:#}");
+            Look::default()
+        })
+    }
+
     /// What it says of the picture, and the limits above which a patch counts.
     fn say(&self, frame: &GameFrame) -> Result<(Said, [f32; 2])> {
         Ok(match &self.eyes {
@@ -193,10 +201,7 @@ impl Senses for Learned {
     }
 
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
-        self.people_and_things(frame).unwrap_or_else(|e| {
-            eprintln!("[ISLAND EYES] the picture could not be read: {e:#}");
-            Look::default()
-        })
+        self.look_as_it_is(&super::lifts::lifted(frame))
     }
 
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {

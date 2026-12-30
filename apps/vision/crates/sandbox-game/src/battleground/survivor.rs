@@ -1623,7 +1623,7 @@ impl Survivor {
             (self.indoors, self.entered, self.got_out, self.boxed, self.shut_for, self.claims) = (false, false, false, 0, 0, 0);
         }
         if self.looks_for_openings() && self.pitch.abs() < 0.03 {
-            self.holes = ways_in(frame, &look.ways, self.focal);
+            self.holes = ways_in(&super::lifts::lifted(frame), &look.ways, self.focal);
             if self.fresh {
                 let (yaw, cell) = (signs.heading.unwrap_or(0.0), self.cell_m());
                 for w in self.holes.clone() {

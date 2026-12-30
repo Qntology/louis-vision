@@ -43,6 +43,7 @@ pub mod land;
 pub mod look;
 pub mod moves;
 pub mod legs;
+pub mod lifts;
 pub mod like;
 pub mod plants;
 pub mod player;
