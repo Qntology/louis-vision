@@ -1017,6 +1017,9 @@ impl<'a> View<'a> {
             let part = (me.health / 100.0 * w as f32).round() as usize;
             self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
         }
+        for ([x, y, w, h], c) in game.strength_bars() {
+            self.fill(x, y, w, h, c);
+        }
         if me.armed {
             if game.config.like || game.config.streamed {
                 self.fill(MAG_AT.0 - 50, MAG_AT.1 - 4, 122, 28, [30.0; 3]);

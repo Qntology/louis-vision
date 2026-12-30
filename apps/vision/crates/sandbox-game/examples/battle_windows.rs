@@ -57,8 +57,10 @@ fn moves(seed: u64, folder: &str, what: &str, armed: bool) {
     let falls = what.starts_with('L');
     if !falls { press(&mut b, &["w", "Space"], 1) }
     let steps = match what { "A" => 40, "B" | "S" => 26, "C" => 78, "L1" => 46, "L2" => 58, _ => 84 };
+    // For a moving picture every step is drawn: `EVERY=1`.
+    let every = std::env::var("EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
     for k in 0..steps {
-        if k % 2 == 0 {
+        if k % every == 0 {
             let near = b.player().clone();
             let to = if what == "A" { [x, 2.0, z + 0.1] } else if runs { [x, 1.8, z + 0.1] } else { [near.x, near.y + 0.9, near.z + 0.2] };
             let far = if what == "C" || falls { 1.35 } else { 1.0 };

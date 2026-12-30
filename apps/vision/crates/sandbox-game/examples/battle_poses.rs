@@ -31,7 +31,9 @@ fn main() {
                 let keys: Vec<String> = key.map(|k| k.chars().map(|c| c.to_string()).collect()).unwrap_or_default();
                 let step = |n: u32| StepInput { keys: keys.clone(), buttons: if shoulders { vec!["1".into()] } else { vec![] }, repeat: Repeat(n), ..Default::default() };
                 b.act(&[step(16)]).unwrap();
-                for k in 0..8 {
+                // For a moving picture every step is drawn: `EVERY=1`.
+                let every: u32 = std::env::var("EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+                for k in 0..if every == 1 { 45 } else { 8 } {
                     let me = b.player().clone();
                     let to = [me.x, me.y + if low { 0.62 } else { 0.95 }, me.z];
                     for (name, turn, far) in [("a", 0.75f32, 2.6f32), ("b", 1.57, 2.6), ("f", 0.0, 2.6)] {
@@ -44,13 +46,13 @@ fn main() {
                         cam.legs = Default::default();
                         s.third = false;
                         s.aiming = false;
-                        save(&s, folder, &format!("{stance}_{way}_{}_{name}_{k}", if shoulders { "up" } else { "down" }));
+                        save(&s, folder, &format!("{stance}_{way}_{}_{name}_{k:02}", if shoulders { "up" } else { "down" }));
                     }
-                    if k % 4 == 0 { save(&b, folder, &format!("{stance}_{way}_{}_c_{k}", if shoulders { "up" } else { "down" })); }
+                    if every > 1 && k % 4 == 0 { save(&b, folder, &format!("{stance}_{way}_{}_c_{k}", if shoulders { "up" } else { "down" })); }
                     let was = (me.x, me.z);
-                    b.act(&[step(2)]).unwrap();
+                    b.act(&[step(every)]).unwrap();
                     let now = b.player();
-                    if k == 0 { println!("{stance} {way} shouldered {shoulders}: {:.2} m/s, shouldered now {}, stance {}, sees from {:?}", (now.x - was.0).hypot(now.z - was.1) * 15.0, b.shouldered, now.stance, b.camera()); }
+                    if k == 0 { println!("{stance} {way} shouldered {shoulders}: {:.2} m/s, shouldered now {}, stance {}, sees from {:?}", (now.x - was.0).hypot(now.z - was.1) * 30.0 / every as f32, b.shouldered, now.stance, b.camera()); }
                 }
             }
         }

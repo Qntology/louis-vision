@@ -55,20 +55,20 @@ const TRAIL: usize = 16;
 const KICK: f32 = 0.0045;
 /// How far rounds stray from the hip, at the shoulder and through the sights. Public tables name a part for each of the three, but none could be
 /// read: that at the shoulder is assumed to lie between the others.
-const STRAYS: [f32; 3] = [0.012, 0.006, 0.002];
+pub(super) const STRAYS: [f32; 3] = [0.012, 0.006, 0.002];
 /// How much farther rounds stray, standing, crouched and lying; and how much the rifle climbs. The numbers of the M416 in the old data of the game as
 /// the wiki keeps it (pubg.fandom.com, M416: spread crouched 0.50, lying 0.20, walking 2.00, running 5.00; recoil 0.80 and 0.60).
 /// Only on the official screen: matches by the older rules stay what they were. The bots always stand, and how they miss is their level.
-const STEADY: [f32; 3] = [1.0, 0.5, 0.2];
+pub(super) const STEADY: [f32; 3] = [1.0, 0.5, 0.2];
 const CLIMBS: [f32; 3] = [1.0, 0.8, 0.6];
-const WALKING: f32 = 2.0;
-const RUNNING: f32 = 5.0;
+pub(super) const WALKING: f32 = 2.0;
+pub(super) const RUNNING: f32 = 5.0;
 /// How far behind the place of his head the feet of somebody lie.
 const LIES_TO: f32 = -1.4;
 /// A right button let go within so many steps was a tap.
 const TAP: u32 = 6;
 /// Steps until the sights are up: 0.27 s of a public video (battleground_frames.md, 4).
-const SIGHTS_UP: u32 = 8;
+pub(super) const SIGHTS_UP: u32 = 8;
 /// So many steps after a round leaves and grass hide nobody from who looks there. Assumed.
 const GIVEN_AWAY: u64 = 45;
 const RELOAD_STEPS: u32 = 66;
@@ -131,6 +131,15 @@ pub struct BattleConfig {
     /// With `close`: light and colours beyond those the eye was taught in, to see whether it knows a thing or only its paint.
     #[serde(default)]
     pub strange: bool,
+    /// With `close` and `real`: every gun climbs and wanders its own way, the aim drifts, a breath can be held, and the rounds of the bots stray by the
+    /// same law as those of the player (arms.rs).
+    #[serde(default)]
+    pub handling: bool,
+    /// Holding the rifle up tires the arms; sprinting and leaping tire the legs. The original has neither, as far as is known: off to practise for it.
+    #[serde(default)]
+    pub arms_tire: bool,
+    #[serde(default)]
+    pub legs_tire: bool,
 }
 
 fn yes() -> bool {
@@ -139,7 +148,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false }
     }
 }
 
@@ -256,6 +265,8 @@ pub struct Fighter {
     pub flash_left: u32,
     cooldown: u32,
     recoil: f32,
+    /// Strength, breath and what the rifle does to its aim, with the closer look.
+    pub arms: super::arms::Arms,
     /// When it last fired: for a while its flash and its rounds say where it is, whatever grows about it.
     pub(super) fired_at: Option<u64>,
     /// 0 to 1: how far a grenade is meant to go.
@@ -335,7 +346,7 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
-            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
+            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
             stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, legs: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
@@ -726,6 +737,12 @@ impl Battle {
         battle
     }
 
+    /// Tests only: the player looks through the sights.
+    #[cfg(test)]
+    pub(super) fn sights_up(&mut self) {
+        self.sights = true;
+    }
+
     /// Nothing but flat ground: the shooting range.
     pub(super) fn clear_field(&mut self) {
         self.land = Arc::new(Land::flat(self.config.size_m));
@@ -1055,6 +1072,7 @@ impl Battle {
         };
         let f = &mut self.fighters[i];
         (f.vault, f.reload_left, f.heal_left, f.stance) = (Some(vault), 0, 0, 0);
+        self.leapt(i);
         self.tally.vaults += u32::from(i == 0);
         true
     }
@@ -1311,13 +1329,14 @@ impl Battle {
             // Up or down in a fifth of a second.
             let to = self.raises(i);
             let f = &mut self.fighters[i];
-            f.raised += (to - f.raised).clamp(-STEP_S / 0.2, STEP_S / 0.2);
+            f.raised += (to - f.raised).clamp(-STEP_S / 0.2, STEP_S / 0.2 * f.arms.quick());
         }
         let f = &mut self.fighters[i];
         if !f.alive {
             return;
         }
         self.lands_on(i);
+        self.tires(i);
         let f = &mut self.fighters[i];
         f.cooldown = f.cooldown.saturating_sub(1);
         f.flash_left = f.flash_left.saturating_sub(1);
@@ -1504,6 +1523,8 @@ impl Battle {
             me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
         }
         me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
+        me.arms.drawn_down(input.dy as f32 * RAD_PER_COUNT * zoom);
+        me.arms.holds = self.config.handling && steadies && input.has("LeftShift");
         self.third ^= view;
         if crouch {
             me.stance = if me.stance == 1 { 0 } else { 1 };
@@ -1567,8 +1588,8 @@ impl Battle {
         self.shot_held = input.presses("0");
         if input.presses("0") && self.to_throw.is_none() && goes_on {
             // The sights come up in a quarter of a second.
-            let up = !self.config.official_screen || self.aims_for > SIGHTS_UP;
-            let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming { 1 } else if self.shouldered { 1 } else { 0 }];
+            let up = !self.config.official_screen || self.aims_for > SIGHTS_UP + self.fighters[0].arms.late();
+            let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming || self.shouldered { u32::from(self.fighters[0].arms.is_up()) as usize } else { 0 }];
             let goes = ["w", "a", "s", "d"].iter().any(|k| input.has(k));
             let stance = self.fighters[0].stance;
             if !self.config.official_screen {
@@ -1853,7 +1874,7 @@ impl Battle {
     }
 
     pub(super) fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
-        let speed = speed * self.fighters[i].pace();
+        let speed = self.legs_allow(i, speed) * self.fighters[i].pace();
         let speed = if self.fighters[i].swims { speed.min(if self.config.real { real::SWIM } else { SWIM }) } else { speed };
         let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
@@ -1901,9 +1922,12 @@ impl Battle {
         let o = f.eye();
         let way = if i == 0 { self.to_the_cross() } else { (f.yaw, f.pitch) };
         let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
+        let beside = self.points_beside(i);
         let f = &mut self.fighters[i];
+        let way = (way.0 + beside[0], way.1 + beside[1]);
         let d = heading(way.0 + a * spread, way.1 + if i == 0 { 0.0 } else { f.recoil } + b * spread);
-        if i == 0 {
+        let handling = self.config.handling;
+        if i == 0 && !handling {
             f.pitch = (f.pitch + KICK * if self.config.official_screen { CLIMBS[f.stance] } else { 1.0 }).min(1.3);
         }
         // Seven hundred rounds a minute are 2.57 steps from one to the next.
@@ -1912,8 +1936,11 @@ impl Battle {
         let every = if self.config.real { at(f.mag + 1) - at(f.mag) } else { SHOT_EVERY };
         (f.cooldown, f.flash_left, f.heal_left) = (every, 2, 0);
         f.mag -= 1;
-        f.recoil += 0.008;
+        f.recoil += if handling { 0.0 } else { 0.008 };
         f.fired_at = Some(self.step);
+        if handling {
+            self.kicks(i);
+        }
         let muzzle = [o[0] + d[0] * 0.6, o[1], o[2] + d[2] * 0.6];
         self.sound(SoundKind::Shot, i, muzzle);
         if i == 0 {
@@ -1999,7 +2026,7 @@ impl Battle {
     }
 
     /// Which way and how fast somebody goes, when it is known.
-    fn goes(&self, i: usize) -> Option<(f32, f32)> {
+    pub(super) fn goes(&self, i: usize) -> Option<(f32, f32)> {
         let f = &self.fighters[i];
         let (now, then) = (f.taken_to_be(self.step, 1, 0.0), f.taken_to_be(self.step, 4, 0.0));
         let (x, z) = (now.0 - then.0, now.1 - then.1);

@@ -43,7 +43,9 @@ impl BattleConfig {
 
     /// The screen of the official benchmark, and what is on it drawn as near to the real thing as this program can.
     pub fn official_close() -> Self {
-        BattleConfig { official_screen: true, close: true, green: true, ..Self::official_like() }
+        let without = super::survivor::on_trial;
+        let handling = !without("one-recoil");
+        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), ..Self::official_like() }
     }
 }
 
