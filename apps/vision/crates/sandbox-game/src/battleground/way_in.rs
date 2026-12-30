@@ -139,6 +139,17 @@ fn of_a_wall(wall: &[Strip], found: &mut Vec<WayIn>) {
             i += 1;
             continue;
         }
+        // A leaf that is like the wall above its lower half or below it, by its shadow or by a slope that shifts the heights: too narrow for a window, and
+        // unlike the wall all across.
+        let mut e = i;
+        while let Some(n) = (e + 1..(e + 4).min(kinds.len())).find(|k| kinds[*k] > 0) {
+            e = n;
+        }
+        let (one, other) = (wall[i].at, wall[e].at);
+        let leaf = (other[0] - one[0]).hypot(other[1] - one[1]);
+        let part = kinds[i..=e].iter().filter(|k| **k > 0).count() * 10 > (e - i + 1) * 8 && kinds[i..=e].contains(&2);
+        let kind = if part && (0.9..1.45).contains(&leaf) { 2 } else { kind };
+        let mixed = kind == 2 && part && (0.9..1.45).contains(&leaf);
         // A bar of the frame or a stain does not end it. Of a pane that throws back a sky as light as the wall only its frame and the bar in its middle
         // are to be seen.
         let (mut end, mut j) = (i, i);
@@ -149,11 +160,17 @@ fn of_a_wall(wall: &[Strip], found: &mut Vec<WayIn>) {
             }
             j += 1;
         }
+        if mixed {
+            end = e;
+        }
         let (a, b) = (wall[i].at, wall[end].at);
         let wide = (b[0] - a[0]).hypot(b[1] - a[1]);
-        let same = kinds[i..=end].iter().filter(|k| **k == kind).count() * 10 > (end - i + 1) * if kind == 1 { 2 } else { 7 };
+        let same = mixed || kinds[i..=end].iter().filter(|k| **k == kind).count() * 10 > (end - i + 1) * if kind == 1 { 2 } else { 7 };
         // Of what runs out of the wall or the picture nobody knows what it is.
-        let whole = i > 0 && end + 1 < kinds.len();
+        // And there is wall on both sides of it: what is another colour all the way to the corner of the house lies behind the house.
+        let walls = |k: std::ops::Range<usize>| kinds[k].iter().filter(|k| **k == 0).count();
+        let need = if kind == 1 { 2 } else { 1 };
+        let whole = i > 0 && end + 1 < kinds.len() && walls(i.saturating_sub(4)..i) >= need.min(i) && walls(end + 1..(end + 5).min(kinds.len())) >= need.min(kinds.len() - end - 1);
         let fits = if kind == 1 { (1.5..2.5).contains(&wide) || (3.1..4.3).contains(&wide) } else { (0.85..1.6).contains(&wide) || (1.7..3.0).contains(&wide) };
         if same && whole && fits {
             let at = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -211,6 +228,7 @@ mod tests {
             }
         }
         let [windows, doors] = n;
+        println!("right, said, there, found: {n:?}");
         assert!(windows[2] > 25 && doors[2] > 15, "{n:?}");
         assert!(windows[0] * 10 > windows[1] * 6 && doors[0] * 10 > doors[1] * 7, "too often where there is none: {n:?}");
         assert!(windows[3] * 10 > windows[2] * 5 && doors[3] * 10 > doors[2] * 6, "too seldom where there is one: {n:?}");
