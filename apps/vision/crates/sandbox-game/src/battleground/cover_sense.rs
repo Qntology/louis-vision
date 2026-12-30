@@ -26,6 +26,9 @@ const FAR_M: f32 = 33.0;
 /// Squares of the ground before it: their side, and how many aside and ahead.
 const PATCH_M: f32 = 2.5;
 const PATCHES: (usize, usize) = (28, 14);
+/// Of a step that came all its way the ground hardly ever seems to lie deeper than this many times its depth: of 170 whole steps that nothing else spoke
+/// against one in sixteen. On a slope a step that came three quarters of its way cannot be told from a whole one by the ground alone.
+const TOO_DEEP: f32 = 1.7;
 /// What rises less than this over where it stands hides nobody, not even crouched.
 const LEAST_M: f32 = 0.55;
 
@@ -113,6 +116,10 @@ pub enum Refused {
     NoStep,
     /// The two pictures are of one place: something stood in the way.
     Blocked,
+    /// The ground lies too deep for the whole step: something stopped it when it had come so many parts of a hundred.
+    Short(u32),
+    /// Its own back does not stand where it does when the camera is as far behind it as ever: something behind pushes the camera forward.
+    Pushed,
     /// The ground does not lie where it must if the step was what it was meant to be.
     WrongGround,
     /// Too little could be matched.
@@ -239,6 +246,10 @@ pub fn two_looks(before: &GameFrame, after: &GameFrame, moved: Moved, s: &Stood)
     if same_place(&a, &b, horizon, s) {
         return Err(Refused::Blocked);
     }
+    // While it gets up or down its own body moves in the picture.
+    if s.third && !up && s.stance < 2 && !its_back_stands_still(&a, &b, horizon, s) {
+        return Err(Refused::Pushed);
+    }
     let most = (f * base.abs() / nearest).ceil() as usize + 1;
     // Seen from the later picture everything has gone against the step. Turned over where that is to the left, it is to the right.
     let mirrored = base > 0.0 && !up || base < 0.0 && up;
@@ -305,6 +316,12 @@ pub fn two_looks(before: &GameFrame, after: &GameFrame, moved: Moved, s: &Stood)
         return Err(Refused::Unlike);
     }
     let land = Ground::under(&depth, horizon, s);
+    if !up {
+        let deep = land.fits.max(land.deep);
+        if deep > TOO_DEEP {
+            return Err(Refused::Short((100.0 / deep) as u32));
+        }
+    }
     if !(0.5..1.75).contains(&land.fits) {
         return Err(Refused::WrongGround);
     }
@@ -312,16 +329,48 @@ pub fn two_looks(before: &GameFrame, after: &GameFrame, moved: Moved, s: &Stood)
     Ok(Seen { uprights, depth, leans, ground: land.fits })
 }
 
-/// Hardly any point of the lower half of the picture has changed.
+/// Its own head goes along with the camera and stands in both pictures at one place, a hand's breadth under the middle and to the left: if the camera is as
+/// far behind it as ever. Something close behind it pushes the camera forward, and then the head is elsewhere or not to be seen; everything would be
+/// written down too near by as much. Something between the two hides it as well, and that is too near to be matched.
+fn its_back_stands_still(a: &[f32], b: &[f32], horizon: f32, s: &Stood) -> bool {
+    let to = s.focal / 2.0 / BEHIND[0];
+    let (mut differs, mut n) = (0.0, 0.0f32);
+    for y in (horizon as usize + 10..H.min(horizon as usize + 110)).step_by(3) {
+        for x in (6..W - 6).step_by(3).filter(|x| !own(*x as f32, y as f32, horizon, s)) {
+            (differs, n) = (differs + (a[y * W + x] - a[y * W + x - 3]).abs(), n + 1.0);
+        }
+    }
+    let least = 0.4 * differs / n.max(1.0);
+    if least < 0.08 {
+        return true;
+    }
+    let (mut same, mut all) = (0, 0);
+    for y in (horizon + 0.295 * to) as usize..((horizon + 0.443 * to) as usize).min(H) {
+        for x in (W as f32 / 2.0 - 0.38 * to) as usize..(W as f32 / 2.0 - 0.21 * to) as usize {
+            (same, all) = (same + usize::from((a[y * W + x] - b[y * W + x]).abs() < least), all + 1);
+        }
+    }
+    same * 5 > all * 2
+}
+
+/// Two pictures taken the same way are of one place: whoever ran between them ran against something.
+pub fn still_there(before: &GameFrame, after: &GameFrame, s: &Stood) -> bool {
+    let is_one = |f: &GameFrame| (f.width, f.height) == (FRAME_W, FRAME_H);
+    is_one(before) && is_one(after) && same_place(&half(after), &half(before), H as f32 / 2.0 + s.focal / 2.0 * s.pitch.tan(), s)
+}
+
+/// Hardly any point of the lower half of the picture has changed, for how much there is to be told apart in it at all: at dusk a step changes few levels
+/// of grey, and before a bare wall none. There nothing can be said, and nothing is.
 fn same_place(a: &[f32], b: &[f32], horizon: f32, s: &Stood) -> bool {
-    let (mut sum, mut n) = (0.0, 0.0);
+    let (mut sum, mut differs, mut n) = (0.0, 0.0, 0.0);
     for y in (horizon as usize + 10..H.min(horizon as usize + 110)).step_by(3) {
         for x in (6..W - 6).step_by(3).filter(|x| !own(*x as f32, y as f32, horizon, s)) {
             sum += (a[y * W + x] - b[y * W + x]).abs();
+            differs += (a[y * W + x] - a[y * W + x - 3]).abs();
             n += 1.0;
         }
     }
-    sum < 1.6 * n
+    differs > 0.2 * n && sum < 0.55 * differs
 }
 
 /// The ground before the player as a gently bent sheet. It begins at its feet: that is known. Heights are said from the camera.
@@ -332,6 +381,44 @@ struct Ground {
     /// How deep under the camera the near ground would lie at the player's feet if it went on evenly, of how deep it does. Of a step that was cut short
     /// everything seems too far away by the same part, and the ground too deep.
     fits: f32,
+    /// The same by [`how_deep`].
+    deep: f32,
+}
+
+/// How deep the ground lies under the camera at the player's feet, of how deep it must, if nothing is taken for known: from several depths to begin with
+/// the one that most points agree with. Of a step that was cut short by a half all the ground lies too far down to be taken for ground near the feet.
+fn how_deep(points: &[([f32; 6], f32, f32)], feet: ([f32; 6], f32)) -> f32 {
+    let near: Vec<_> = points.iter().filter(|p| p.2 < 15.0).collect();
+    if near.len() < 80 {
+        return 1.0;
+    }
+    let of = |k: &[f32; 6], b: &[f32; 6]| k.iter().zip(b).map(|(k, b)| k * b).sum::<f32>();
+    let mut best: Option<(f32, f32)> = None;
+    for begins in [1.0f32, 1.33, 1.7, 2.2, 3.0] {
+        let first = feet.1 * begins;
+        let mut k = [first, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for wide in [4.0f32, 2.5, 1.8, 1.3, 1.0, 1.0] {
+            let (mut m, mut v) = ([[0.0f64; 6]; 6], [0.0f64; 6]);
+            for (b, y, z) in &near {
+                let off = (y - of(&k, b)) / ((0.1 + 0.02 * z) * wide);
+                let w = if off > 0.0 { 1.0 / (1.0 + off * off).powi(2) } else { 1.0 / (1.0 + 0.25 * off * off) };
+                for i in 0..6 {
+                    v[i] += f64::from(w * b[i] * y);
+                    (0..6).for_each(|j| m[i][j] += f64::from(w * b[i] * b[j]));
+                }
+            }
+            v[0] += f64::from(first);
+            for (i, hold) in [1.0, 2.0, 2.0, 30.0, 30.0, 30.0].into_iter().enumerate() {
+                m[i][i] += hold;
+            }
+            k = solved(m, v);
+        }
+        let agree = near.iter().map(|(b, y, z)| { let off = (y - of(&k, b)) / (0.1 + 0.02 * z); f32::from(off.abs() < 1.0) - f32::from(off < -2.0) }).sum::<f32>();
+        if best.is_none_or(|b| agree > b.0 * 1.03) {
+            best = Some((agree, of(&k, &feet.0) / feet.1));
+        }
+    }
+    best.map_or(1.0, |b| b.1)
 }
 
 fn bends(x: f32, z: f32) -> [f32; 6] {
@@ -353,7 +440,7 @@ impl Ground {
         }
         let back = if s.third { BEHIND } else { [0.0; 3] };
         let feet = (bends(-back[1], back[0]), -s.camera_high());
-        let mut g = Ground { k: [feet.1, 0.0, 0.0, 0.0, 0.0, 0.0], more: vec![0.0; PATCHES.0 * PATCHES.1], fits: 1.0 };
+        let mut g = Ground { k: [feet.1, 0.0, 0.0, 0.0, 0.0, 0.0], more: vec![0.0; PATCHES.0 * PATCHES.1], fits: 1.0, deep: 1.0 };
         for wide in [6.0f32, 4.0, 2.5, 1.8, 1.3, 1.0, 1.0] {
             let (mut m, mut v) = ([[0.0f64; 6]; 6], [0.0f64; 6]);
             let mut add = |b: &[f32; 6], y: f32, w: f32| {
@@ -376,7 +463,7 @@ impl Ground {
             }
             g.k = solved(m, v);
         }
-        g.fits = g.without_the_feet(&points, feet);
+        (g.fits, g.deep) = (g.without_the_feet(&points, feet), how_deep(&points, feet));
         g.bends_to(&points);
         g
     }
@@ -726,16 +813,57 @@ mod tests {
         assert_eq!(two_looks(&here, &here, Moved::Aside(0.05), &s).unwrap_err(), Refused::NoStep);
         // It came a third as far as it believes: the ground would lie three times as deep as it is.
         let (before, after, metres) = pair(&mut b, "d", 2);
-        assert_eq!(two_looks(&before, &after, Moved::Aside(3.0 * metres), &s).unwrap_err(), Refused::WrongGround);
+        assert!(matches!(two_looks(&before, &after, Moved::Aside(3.0 * metres), &s).unwrap_err(), Refused::Short(25..42)));
+        // Something right beside it stops it after half of the way: it says about how far it came.
+        let feet = b.player().y;
+        for steps in [4, 5] {
+            let mut b = plain(vec![Block { lo: [150.62, 149.6], hi: [151.0, 150.2], y: [-5.0, feet + 1.2], solid: Solid::Trunk }]);
+            let from = b.player().x;
+            let (before, after, metres) = pair(&mut b, "d", steps);
+            let came = (b.player().x - from) / metres;
+            let why = two_looks(&before, &after, Moved::Aside(metres), &s).map(|s| s.ground);
+            assert!(came < 0.56 && matches!(why, Err(Refused::Short(part)) if (part as f32 / 100.0 - came).abs() < 0.15), "{came} of {steps} steps: {why:?}");
+        }
+    }
+
+    #[test]
+    fn a_camera_that_is_pushed_forward_is_noticed() {
+        let post = Block { lo: [153.0, 160.0], hi: [153.6, 160.6], y: [-5.0, 9.0], solid: Solid::Trunk };
+        // A wall right behind it, one a little farther, and the edge of one past which the camera leaps back.
+        for (behind, from) in [(148.7, 140.0), (147.9, 140.0), (148.7, 150.2)] {
+            let wall = Block { lo: [from, behind - 0.4], hi: [160.0, behind], y: [-5.0, 9.0], solid: Solid::Wall };
+            let mut b = plain(vec![post, wall]);
+            let far = |b: &Battle| b.player().z - b.camera()[2];
+            let s = stood(&b);
+            let (before, after, metres) = pair(&mut b, "a", 4);
+            assert!(far(&b) < 2.0 || from > 150.0 && far(&b) > 2.6, "{}", far(&b));
+            assert_eq!(two_looks(&before, &after, Moved::Aside(-metres), &s).err(), Some(Refused::Pushed), "a wall {behind} from {from}");
+        }
+    }
+
+    #[test]
+    fn in_the_dark_a_step_is_still_a_step() {
+        let mut b = plain(vec![Block { lo: [153.0, 160.0], hi: [153.6, 160.6], y: [-5.0, 9.0], solid: Solid::Trunk }]);
+        let s = stood(&b);
+        let (before, after, metres) = pair(&mut b, "d", 4);
+        let dim = |f: &GameFrame| GameFrame { rgb: f.rgb.iter().map(|v| v / 8).collect(), ..f.clone() };
+        assert_ne!(two_looks(&dim(&before), &dim(&after), Moved::Aside(metres), &s).err(), Some(Refused::Blocked));
+        assert_eq!(two_looks(&dim(&after), &dim(&after), Moved::Aside(metres), &s).err(), Some(Refused::Blocked));
+        let blank = GameFrame { rgb: vec![60; before.rgb.len()], ..before.clone() };
+        assert_eq!(two_looks(&blank, &blank, Moved::Aside(metres), &s).err(), Some(Refused::Unlike));
     }
 
     #[test]
     fn most_of_what_stands_about_is_found_and_little_else() {
         for strange in [false, true] {
             let config = BattleConfig { strange, ..BattleConfig::official_close() };
-            let (mut asked, mut found, mut said, mut wrong, mut off) = (0, 0, 0, 0, Vec::new());
+            let (mut asked, mut found, mut said, mut wrong, mut refused, mut off) = (0, 0, 0, 0, 0, Vec::new());
             for seed in 0..24 {
                 let (m, _, _) = measure(4000 + seed, config, false, 4);
+                if m.refused.is_some() {
+                    refused += 1;
+                    continue;
+                }
                 asked += m.stands.len();
                 found += m.stands.iter().filter(|s| s.found).count();
                 for u in m.said.iter().filter(|u| u.thing.stops && u.metres < super::super::cover_drills::ASKED_M) {
@@ -745,8 +873,8 @@ mod tests {
                 }
             }
             off.sort_by(f32::total_cmp);
-            println!("strange {strange}: {found} of {asked} found, {wrong} of {said} stop nothing, off by {:.2} m", off[off.len() / 2]);
-            assert!(found * 100 > asked * 55 && wrong * 100 < said * 35 && off[off.len() / 2] < 0.6);
+            println!("strange {strange}: {refused} refused, {found} of {asked} found, {wrong} of {said} stop nothing, off by {:.2} m", off[off.len() / 2]);
+            assert!(refused < 5 && found * 100 > asked * 55 && wrong * 100 < said * 35 && off[off.len() / 2] < 0.6);
         }
     }
 }
