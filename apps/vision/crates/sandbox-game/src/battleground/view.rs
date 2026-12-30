@@ -296,6 +296,17 @@ impl<'a> View<'a> {
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb }
     }
 
+    /// The world without signs as two eyes see it, the second so far to the right of the first: for a depth by stereo; and the focal length. The player has one eye only.
+    pub fn by_two_eyes(game: &Battle, base: f32) -> ([GameFrame; 2], f32) {
+        let both = [0.0, base].map(|b| {
+            let mut view = View::of(game);
+            let (s, c) = view.yaw.sin_cos();
+            (view.eye[0], view.eye[2]) = (view.eye[0] + c * b, view.eye[2] - s * b);
+            view.scene()
+        });
+        (both, View::of(game).focal)
+    }
+
     /// The world without the signs over it.
     fn scene(mut self) -> GameFrame {
         if self.game.signs_only {

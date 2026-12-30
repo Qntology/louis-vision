@@ -98,7 +98,7 @@ def check_manifest_rules(manifest: Path, repo_root: Path, errs: list[str], candl
     if repo_root.name == "logis-center" and rel == "tools/cpu-embed-bench/Cargo.toml":
         return
     allow_multi_parent = (
-        (rel == "apps/Cargo.toml" and repo_root.name == "premium-discount")
+        (rel.startswith("apps/") and repo_root.name == "premium-discount")
         or (rel.startswith("apps/") and repo_root.name == "louis-vision")
         or ((rel.startswith("apps/") or rel.startswith("crates/")) and repo_root.name == "logis-center")
     )
