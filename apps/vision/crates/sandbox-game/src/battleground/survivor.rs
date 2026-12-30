@@ -2109,7 +2109,11 @@ impl Survivor {
         }
         let chooses = Instant::now();
         let before = self.risk;
+        let caught = self.caught.times;
         let mut act = self.decide(frame, &signs, &look);
+        if trace && self.caught.times > caught {
+            eprintln!("[BATTLE CAUGHT] t{} at {:.1},{:.1}, for the {}. time", game.step, game.player().x, game.player().z, self.caught.times);
+        }
         if self.pace.is_some() && (self.few_pictures || self.pictures_by_risk) {
             // As many came as the danger asked for at the look before.
             self.thinks += if self.few_pictures { Risk::Calm } else { before }.stale(game.step);

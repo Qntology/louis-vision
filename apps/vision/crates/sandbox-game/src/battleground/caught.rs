@@ -96,8 +96,10 @@ mod tests {
     #[test]
     fn at_the_post_of_a_door_it_steps_aside_and_comes_in() {
         let mut b = Battle::new(977_401, BattleConfig { bots: 1, ..BattleConfig::official_close() });
-        b.fighters[1].alive = false;
-        let (mut came, mut asked, mut told) = (0, 0, 0);
+        // He is far away and does nothing. With nobody left the match would be over, and nobody would move.
+        b.stand(1, (60.0, 60.0), 0);
+        b.fighters[1].lets_him_stand();
+        let (mut came, mut asked, mut told, mut without) = (0, 0, 0, 0);
         for d in 0..b.doors.len() {
             if asked == 12 {
                 break;
@@ -107,17 +109,22 @@ mod tests {
             // Beside the post, outside, looking in and a little to the post.
             let (out, half) = b.door_way(d);
             let place = |far: f32, aside: f32| [at[0] + out.sin() * far + out.cos() * aside, at[1], at[2] + out.cos() * far - out.sin() * aside];
-            let p = place(0.55, half + 0.05);
+            let p = place(0.55, (half + 0.05) * if asked % 2 == 0 { 1.0 } else { -1.0 });
             if !b.room_for(p) || !b.room_for(place(-1.5, 0.0)) || (b.land.surface(p[0], p[2]) - at[1]).abs() > 0.3 {
                 continue;
             }
             asked += 1;
+            let inside = |b: &Battle| { let f = b.player(); (f.x - at[0]) * out.sin() + (f.z - at[2]) * out.cos() < -0.5 };
+            // Whoever only walks on stays there.
+            b.set_down(p[0], p[2], out + std::f32::consts::PI);
+            b.fighters[0].y = at[1];
+            b.act(&[StepInput::hold(&["w"], 60)]).unwrap();
+            without += u32::from(inside(&b));
             let mut player = Survivor::of(&b.config);
             b.set_down(p[0], p[2], out + std::f32::consts::PI);
             b.fighters[0].y = at[1];
             b.third = false;
             player.third = false;
-            let inside = |b: &Battle| { let f = b.player(); (f.x - at[0]) * out.sin() + (f.z - at[2]) * out.cos() < -0.5 };
             for _ in 0..8 {
                 let frame = b.frame();
                 player.now = b.step;
@@ -135,14 +142,16 @@ mod tests {
             came += u32::from(inside(&b));
             told += u32::from(player.caught.times > 0);
         }
-        println!("{came} of {asked} came in, {told} noticed that they were caught");
-        assert!(asked == 12 && told >= 10 && came >= 10, "{came} {told} of {asked}");
+        println!("{came} of {asked} came in, {without} without it, {told} noticed that they were caught");
+        assert!(asked == 12 && told >= 9 && came >= 11 && without <= 3, "{came} and without {without}, {told} noticed, of {asked}");
     }
 
     #[test]
     fn who_walks_over_open_ground_is_not_caught() {
         let mut b = Battle::new(977_402, BattleConfig { bots: 1, ..BattleConfig::official_close() });
-        b.fighters[1].alive = false;
+        // He is far away and does nothing. With nobody left the match would be over, and nobody would move.
+        b.stand(1, (60.0, 60.0), 0);
+        b.fighters[1].lets_him_stand();
         let (mut wrong, mut walks) = (0, 0);
         let mut player = Survivor::of(&b.config);
         for k in 0..40u32 {
@@ -163,7 +172,7 @@ mod tests {
                 player.passed.goes(player.faces.unwrap(), &act);
                 b.act(&act).unwrap();
                 let gone = (b.player().x - from.0).hypot(b.player().z - from.1);
-                walks += 1;
+                walks += u32::from(gone > 2.0);
                 wrong += u32::from(said && gone > 2.0);
             }
         }
