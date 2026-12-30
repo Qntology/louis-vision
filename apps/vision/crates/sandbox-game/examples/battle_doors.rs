@@ -1,4 +1,4 @@
-//! The flight, doors, windows and duels in numbers, on the processor alone: `battle_doors flight|match|bots|duel FIRST MATCHES [SECONDS] [drawn] [THINKS]`.
+//! The flight, doors, windows and duels in numbers, on the processor alone: `battle_doors flight|match|bots|duel|enter FIRST MATCHES [SECONDS] [drawn] [THINKS]`.
 //! `flight`: from the plane to the ground with told senses. `match`: SECONDS of a match, what became of the player as JSON. `bots`: how long the bots
 //! stand, how long they go up and down before something, and how many are left. `drawn`: the signs are read off the whole picture, not off black.
 
@@ -52,6 +52,36 @@ fn main() {
             }).collect();
             let sum = |k: usize| games.iter().map(|g| g.0[k]).sum::<u32>() as f32;
             println!("{n} islands, {seconds} s: stood {:.2} % of the time, went up and down {:.2} %, left {:?}, armed {:?}, things taken {:?}", 100.0 * sum(1) / sum(0), 100.0 * sum(3) / sum(2), games.iter().map(|g| g.1).collect::<Vec<_>>(), games.iter().map(|g| g.2).collect::<Vec<_>>(), games.iter().map(|g| g.3).collect::<Vec<_>>());
+        }
+        // Set down beside a house with shut doors: how long until he is in one, and how. SECONDS at most.
+        "enter" => {
+            let ends: Vec<(Option<f32>, u32, u32, f32)> = (first..first + n).into_par_iter().map(|seed| {
+                let mut game = Battle::new(seed / 8, BattleConfig { bots: 1, ..config });
+                let homes = game.houses.clone();
+                let home = &homes[(seed as usize * 37) % homes.len()];
+                let mid = [(home.lo[0] + home.hi[0]) / 2.0, (home.lo[1] + home.hi[1]) / 2.0];
+                let at = (0..60).map(|k| ((seed + k) as f32 * 0.7, 12.0 + (k % 5) as f32)).map(|(a, r)| [mid[0] + a.sin() * r, mid[1] + a.cos() * r]).find(|p| game.free(p[0], p[1])).expect("room beside it");
+                game.set_down(at[0], at[1], seed as f32);
+                let mut player = Survivor::of(&config);
+                player.thinks = thinks;
+                let mut done = None;
+                if n == 1 {
+                    eprintln!("[HOUSE] {:.0},{:.0} to {:.0},{:.0}: {:?}", home.lo[0], home.lo[1], home.hi[0], home.hi[1], home.openings.iter().filter(|o| o.storey == 0).map(|o| format!("{} {:.0},{:.0}", if o.window { "window" } else { "door" }, o.at[0], o.at[2])).collect::<Vec<_>>());
+                }
+                while game.step < 30 * seconds && done.is_none() {
+                    let until = game.step + 24;
+                    play_on(&mut game, &mut player, &mut Numb, until, Told { people: true, things: true, ways: true, sounds: true }, false).expect("a lawful match");
+                    let me = game.player();
+                    done = game.room_of([me.x, me.y + 0.3, me.z]).map(|_| game.step as f32 / 30.0);
+                }
+                let t = game.truth();
+                (done, t.doors_opened, t.vaults, t.walked_m)
+            }).collect();
+            let mut took: Vec<f32> = ends.iter().filter_map(|e| e.0).collect();
+            took.sort_by(f32::total_cmp);
+            let part = |k: usize| took.get(took.len() * k / 4).copied().unwrap_or(f32::NAN);
+            println!("{n} houses: in {}, after {:.1} / {:.1} / {:.1} s (quarters), doors opened {}, vaults {}, walked {:.0} m", took.len(), part(1), part(2), part(3), ends.iter().map(|e| e.1).sum::<u32>(), ends.iter().map(|e| e.2).sum::<u32>(), ends.iter().map(|e| e.3).sum::<f32>() / n as f32);
+            println!("not: {:?}", ends.iter().enumerate().filter(|(_, e)| e.0.is_none_or(|s| s > 25.0)).map(|(k, e)| (first + k as u64, e.0.map(|s| s as u32), e.1, e.2, e.3 as u32)).collect::<Vec<_>>());
         }
         // The player, told everything, against one high bot in the open at 15 to 70 m: as he is, kneeling to shoot, and kneeling at once.
         "duel" => {
