@@ -18,7 +18,7 @@ fn main() {
             for gun in 0..4u8 {
                 for stance in 0..3 {
                     for far in [20.0, 50.0, 100.0, 150.0] {
-                        let case = Case { gun, stance, far };
+                        let case = Case { gun, stance, far, parts: Default::default() };
                         let all: Vec<_> = seeds.clone().into_par_iter().map(|seed| range(seed, config, case, 4).expect("a lawful act")).collect();
                         let (fired, hit) = all.iter().fold((0, 0), |a, r| (a.0 + r.fired, a.1 + r.hit));
                         let part = |r: &sandbox_game::battleground::gun_drills::Rounds| r.hit as f32 / r.fired.max(1) as f32;
@@ -26,6 +26,18 @@ fn main() {
                         let off = (all.iter().map(|r| (part(r) - mean).powi(2)).sum::<f32>() / (all.len().max(2) - 1) as f32 / all.len() as f32).sqrt();
                         println!("{}", serde_json::json!({"case": case, "fired": fired, "hit": hit, "part": mean, "off": off, "believes": all.iter().map(|r| r.believes).sum::<f32>() / all.len() as f32}));
                     }
+                }
+            }
+        }
+        // The first gun with some parts on it, standing.
+        "kits" => {
+            for (name, parts) in [("bare", [0; 5]), ("dot", [1, 0, 0, 0, 0]), ("four", [5, 0, 0, 0, 0]), ("six", [6, 0, 0, 0, 0]), ("compensator", [0, 1, 0, 0, 0]), ("upright", [0, 0, 1, 0, 0]), ("angled", [0, 0, 2, 0, 0]), ("both", [0, 1, 1, 0, 0])] {
+                for far in [30.0, 80.0, 120.0] {
+                    let case = Case { gun: 0, stance: 0, far, parts: sandbox_game::battleground::kit::Parts(parts) };
+                    let all: Vec<f32> = seeds.clone().into_par_iter().map(|seed| range(seed, config, case, 2).expect("a lawful act")).map(|r| r.hit as f32 / r.fired.max(1) as f32).collect();
+                    let mean = all.iter().sum::<f32>() / all.len() as f32;
+                    let off = (all.iter().map(|p| (p - mean).powi(2)).sum::<f32>() / (all.len().max(2) - 1) as f32 / all.len() as f32).sqrt();
+                    println!("{name} {far} m: {mean:.3} +- {off:.3}");
                 }
             }
         }

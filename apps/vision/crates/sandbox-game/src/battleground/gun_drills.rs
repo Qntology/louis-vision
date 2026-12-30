@@ -48,6 +48,7 @@ pub struct Case {
     pub gun: u8,
     pub stance: usize,
     pub far: f32,
+    pub parts: super::kit::Parts,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
@@ -73,12 +74,13 @@ pub fn range(seed: u64, config: BattleConfig, case: Case, goes: u32) -> Result<R
             b.stand(0, from, case.stance);
             b.stand(1, (from.0, from.1 + case.far), 0);
             b.loot.clear();
+            b.lying.clear();
             let him = &mut b.fighters[1];
             // He stands there as somebody who has just come down hard, for ever.
             (him.alive, him.fell, him.armed, him.lands) = (true, None, false, Some(Landing { how: Lands::Hard, left: 1 << 30, way: 0.0, spread: 0.0, hung: false }));
             him.stays_put();
             let me = &mut b.fighters[0];
-            (me.gun, me.armed, me.spare) = (case.gun, true, 90);
+            (me.gun, me.armed, me.spare, me.kit.parts, me.scope) = (case.gun, true, 90, case.parts, case.parts.times() > 1.0);
             if burst == 0 {
                 (me.yaw, me.pitch, me.mag) = (aside, 0.0, gun.mag);
                 player.pitch = 0.0;
@@ -111,7 +113,8 @@ pub struct DuelEnd {
     pub hits: u32,
 }
 
-/// The player, told what there is, against one bot; both with the same gun, another for every fourth seed.
+/// The player, told what there is, against one bot; both with the same gun, another for every fourth seed. Where parts are known both have the same ones
+/// on it, by the seed, and another gun with others on the back.
 pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, String> {
     let mut b = ground(seed ^ 0x6775_6e00, BattleConfig { bots_play: level, ..config }, 800.0);
     let at = place_player(&mut b)?;
@@ -119,6 +122,15 @@ pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, St
     let gun = (seed / 3 % 4) as u8;
     for f in &mut b.fighters {
         (f.gun, f.mag) = (gun, real::GUNS[gun as usize].mag);
+    }
+    if b.config.parts {
+        use super::kit::{Parts, Piece, KINDS};
+        let two = b.config.two_guns;
+        let mut some = |gun: u8| Parts(std::array::from_fn(|s| { let k = b.dice(-1.0 * f32::from(KINDS[s]), f32::from(KINDS[s]) + 0.99).max(0.0) as u8; if Parts::goes_on(gun, s, k) { k } else { 0 } }));
+        let (hand, back) = (some(gun), Piece { gun: (gun + 1) % 4, mag: real::GUNS[(gun as usize + 1) % 4].mag, parts: some((gun + 1) % 4) });
+        for f in &mut b.fighters {
+            (f.kit.parts, f.scope, f.kit.other) = (hand, hand.times() > 1.0, two.then_some(back));
+        }
     }
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;

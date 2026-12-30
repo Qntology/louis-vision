@@ -8,10 +8,11 @@ use super::survivor::on_trial;
 use super::StepInput;
 use crate::render::GameFrame;
 
-/// From here on it takes the sights before it shoots: nearer they cost more than they give.
-const SIGHTS_FROM_M: f32 = 65.0;
-/// Behind a sight that magnifies nothing they are not worth the time before this.
-const BARE_FROM_M: f32 = 85.0;
+/// From here on it takes the sights before it shoots. On the shooting range (somebody who stands still, 8 seeds, 2026-12-30) at 80 m a red dot hit as often as
+/// the bare shoulder, 0.42, and scopes less, 0.30 to 0.34; at 120 m the dot and six powers hit 0.32 and 0.31 and the shoulder 0.24 (each +- 0.04).
+const SIGHTS_FROM_M: f32 = 100.0;
+/// Without a sight on the gun it gained nothing anywhere.
+const BARE_FROM_M: f32 = 200.0;
 /// Metres for every power.
 const POWER_M: f32 = 25.0;
 /// The sides of a picture darker than this, of 255, are those of a dark place.
@@ -35,7 +36,7 @@ pub struct Hands {
     mags: [u32; 2],
     /// How light the sides of its pictures are.
     pub light: f32,
-    changed_at: u64,
+    changed_at: Option<u64>,
     /// For the log: how often it took something of all this up, left it, changed guns, put the lamp on and took the sights.
     pub counts: [u32; 5],
 }
@@ -109,10 +110,10 @@ impl Hands {
     /// The key for the other gun, if that is the better one now.
     pub fn changes(&mut self, metres: f32, now: u64) -> Option<&'static str> {
         let (hand, other) = (self.piece(self.said.hand)?, self.piece(1 - self.said.hand)?);
-        if !self.on || now < self.changed_at + 90 || !kit::changes(hand, other, metres.min(200.0)) {
+        if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !kit::changes(hand, other, metres.min(200.0)) {
             return None;
         }
-        self.changed_at = now;
+        self.changed_at = Some(now);
         self.counts[2] += 1;
         Some(self.other_key())
     }
@@ -120,7 +121,7 @@ impl Hands {
     /// Whether and how it takes the sights for somebody so far away; a sight whose power can be turned is turned to fit him.
     pub fn sights(&mut self, metres: f32, single: bool) -> Option<Sights> {
         let p = self.piece(self.said.hand).filter(|_| self.on && !on_trial("no-sights"))?;
-        let from = if p.parts.times() > 1.0 { SIGHTS_FROM_M } else { BARE_FROM_M };
+        let from = if p.parts.0[SIGHT] > 0 { SIGHTS_FROM_M } else { BARE_FROM_M };
         if !(from..400.0).contains(&metres) || single && metres < from + 20.0 {
             return None;
         }
@@ -166,4 +167,143 @@ pub fn through(sights: Sights, burst: Vec<StepInput>, keys: &[String]) -> Vec<St
     act.extend(burst.into_iter().map(|mut s| { s.buttons.retain(|b| b != "1"); s }));
     act.extend([tap(), StepInput::wait(1)]);
     act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kit::{Lying, Parts, FOUR, GRIP, SILENCER, UPRIGHT};
+    use super::super::player::read_signs;
+    use super::super::senses::Numb;
+    use super::super::survivor::{play_on, Survivor, Told};
+    use super::super::{check_act, Battle, BattleConfig};
+    use super::*;
+
+    const ALL: Told = Told { people: true, things: true, ways: true, sounds: true };
+
+    /// Two on a plain by the rules of the closer look, the other one far off and without a gun.
+    fn plain(dark: f32) -> Battle {
+        let mut b = Battle::new(5, BattleConfig { size_m: 600.0, bots: 1, like: false, two_guns: true, parts: true, lamps: true, dim_rooms: true, dark, ..BattleConfig::official_close() });
+        (b.config.like, b.goes_on, b.green) = (true, true, None);
+        b.clear_field();
+        b.loot.clear();
+        b.lying.clear();
+        b.stand(0, (300.0, 100.0), 0);
+        b.stand(1, (300.0, 590.0), 0);
+        let me = &mut b.fighters[0];
+        (me.armed, me.mag, me.spare, me.yaw, me.pitch) = (true, 30, 90, 0.0, 0.0);
+        me.stays_put();
+        b
+    }
+
+    fn looked(b: &Battle) -> Hands {
+        let mut hands = Hands::of(&b.config);
+        let frame = b.frame();
+        hands.looks(&frame, &read_signs(&frame));
+        hands
+    }
+
+    #[test]
+    fn it_takes_what_is_worth_it_and_leaves_the_rest_by_what_the_screen_says() {
+        for (slot, kind, has, want) in [(GRIP, UPRIGHT, 0, Want::Take), (GRIP, UPRIGHT, UPRIGHT, Want::Leave), (SIGHT, FOUR, 0, Want::Take)] {
+            let mut b = plain(0.0);
+            b.fighters[0].kit.parts = Parts::default().with(slot, has);
+            let at = [300.0, b.player().y, 100.4];
+            b.lying.push(Lying { what: Find::Part { slot: slot as u8, kind }, at, taken: false });
+            assert_eq!(looked(&b).picks().0, want, "slot {slot} kind {kind} with {has}");
+        }
+        // The grip does not go on the AKM in its hands: the other gun first.
+        let mut b = plain(0.0);
+        (b.fighters[0].gun, b.fighters[0].kit.other) = (1, Some(Piece { gun: 0, mag: 30, parts: Parts::default() }));
+        let at = [300.0, b.player().y, 100.4];
+        b.lying.push(Lying { what: Find::Part { slot: GRIP as u8, kind: UPRIGHT }, at, taken: false });
+        assert_eq!(looked(&b).picks(), (Want::Change, "2"));
+    }
+
+    #[test]
+    fn it_fits_a_part_that_lies_before_it_by_itself() {
+        let mut b = plain(0.0);
+        // Beside its own back, which hides what lies straight before it.
+        let at = [301.8, b.player().y, 105.0];
+        b.lying.push(Lying { what: Find::Part { slot: GRIP as u8, kind: UPRIGHT }, at, taken: false });
+        let mut player = Survivor::of(&b.config);
+        play_on(&mut b, &mut player, &mut Numb, 600, ALL, false).unwrap();
+        assert_eq!(b.player().kit.parts.0[GRIP], UPRIGHT, "{:?}", player.hands.counts);
+    }
+
+    #[test]
+    fn with_an_empty_gun_and_somebody_before_it_it_takes_the_other_one() {
+        let mut b = plain(0.0);
+        (b.fighters[0].mag, b.fighters[0].spare) = (0, 60);
+        b.fighters[0].kit.other = Some(Piece { gun: 2, mag: 25, parts: Parts::default() });
+        b.stand(1, (300.0, 118.0), 0);
+        let mut player = Survivor::of(&b.config);
+        play_on(&mut b, &mut player, &mut Numb, 90, ALL, false).unwrap();
+        assert!(b.player().gun == 2 && b.truth().shots > 0 && b.player().kit.second, "{:?}", b.player().kit);
+    }
+
+    #[test]
+    fn the_power_fits_the_distance_and_goes_down_in_a_room() {
+        let mut b = plain(0.0);
+        b.fighters[0].takes_in_hand(Piece { gun: 0, mag: 30, parts: Parts::default().with(SIGHT, SIX) });
+        let mut hands = looked(&b);
+        assert_eq!(hands.sights(30.0, false), None, "near by the shoulder is enough");
+        assert_eq!(hands.sights(150.0, false).unwrap().key, None);
+        assert_eq!(hands.sights(105.0, false).unwrap().key, Some(("Minus", 2)));
+        assert_eq!((hands.turns_down(true), hands.turns_down(false)), (Some("Minus"), None));
+        // Six powers come up later than a red dot.
+        b.fighters[0].takes_in_hand(Piece { gun: 0, mag: 30, parts: Parts::default().with(SIGHT, kit::DOT) });
+        assert!(looked(&b).sights(150.0, false).unwrap().up < hands.sights(150.0, false).unwrap().up);
+    }
+
+    #[test]
+    fn a_burst_through_the_sights_is_lawful_and_goes_off_with_the_sights_up() {
+        let mut b = plain(0.0);
+        b.fighters[0].takes_in_hand(Piece { gun: 0, mag: 30, parts: Parts::default().with(SIGHT, SIX) });
+        let mut hands = looked(&b);
+        let mut own = super::super::arms::Own::of(&b.config);
+        let act = through(hands.sights(100.0, false).unwrap(), own.burst(false, true, 1.0), &["LeftShift".to_string()]);
+        check_act(&act).unwrap();
+        let (mut fired, mut through_them) = (0, 0);
+        for one in act.iter().flat_map(|s| std::iter::repeat_n(StepInput { repeat: super::super::Repeat(1), ..s.clone() }, s.repeat.0 as usize)) {
+            let before = b.player().mag;
+            b.act_unseen(&[one]).unwrap();
+            if b.player().mag < before {
+                (fired, through_them) = (fired + 1, through_them + u32::from(b.aiming && b.aims_for > b.player().sights_up()));
+            }
+        }
+        assert!(fired >= 3 && through_them == fired && !b.aiming && b.player().kit.times() == 4.0, "{fired} {through_them} {}", b.player().kit.times());
+    }
+
+    #[test]
+    fn the_lamp_goes_on_in_a_dark_room_or_for_somebody_near_and_off_in_the_open() {
+        let mut b = plain(1.0);
+        b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
+        let mut hands = looked(&b);
+        assert!(hands.light < DARK, "{}", hands.light);
+        assert!(hands.lamp(true, None) && hands.lamp(false, Some(8.0)) && !hands.lamp(false, None) && !hands.lamp(false, Some(60.0)));
+        b.fighters[0].kit.lamp_on = true;
+        let mut hands = looked(&b);
+        assert!(!hands.lamp(true, None) && hands.lamp(false, None), "on it stays in the room and goes off outside: {}", hands.light);
+        let mut day = plain(0.0);
+        day.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
+        let mut hands = looked(&day);
+        assert!(!hands.lamp(true, Some(5.0)), "{}", hands.light);
+    }
+
+    #[test]
+    fn a_silenced_shot_is_heard_near_by_only() {
+        let heard = |kind: u8, far: f32| {
+            let mut b = plain(0.0);
+            b.stand(1, (300.0, 100.0 + far), 0);
+            let f = &mut b.fighters[1];
+            (f.armed, f.mag, f.yaw, f.kit.parts) = (true, 30, 1.0, Parts::default().with(kit::MUZZLE, kind));
+            b.act_unseen(&[StepInput::wait(2)]).unwrap();
+            b.fighters[1].yaw = 1.0;
+            b.fire(1, 0.0);
+            b.act_unseen(&[StepInput::wait(60)]).unwrap();
+            b.mixer.heard.iter().filter(|h| h.by == 1 && h.kind == super::super::SoundKind::Shot).map(|h| h.level).next()
+        };
+        let (loud, quiet) = (heard(0, 60.0).unwrap(), heard(SILENCER, 60.0).unwrap());
+        assert!(quiet < loud * 0.5 && heard(0, 220.0).is_some() && heard(SILENCER, 220.0).is_none(), "{loud} {quiet}");
+    }
 }

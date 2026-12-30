@@ -1,5 +1,6 @@
 //! Parts, lamps and dark rooms to look at: `battle_parts pictures SEED FOLDER [NAMES]` writes one picture a scene; `battle_parts contrast FIRST TIMES` says how far
-//! somebody stands out from what is about him, by day, at dusk and at night, in the open and in rooms without windows, without and with a lamp.
+//! somebody stands out from what is about him, by day, at dusk and at night, in the open and in rooms without windows, without and with a lamp;
+//! `battle_parts draw FIRST LOOKS` sets the time of a picture with all of this beside that without, from the same places among houses.
 
 use std::io::Write;
 
@@ -42,6 +43,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args[1] == "contrast" {
         return contrast(args[2].parse()?, args[3].parse()?);
+    }
+    if args[1] == "draw" {
+        return draw(args[2].parse()?, args[3].parse()?);
     }
     let (seed, folder) = (args[2].parse::<u64>()?, std::path::PathBuf::from(&args[3]));
     let wanted = |name: &str| args.get(4).is_none_or(|n| n.split(',').any(|n| name.starts_with(n)));
@@ -170,6 +174,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 save("sight_6_low", &g.act(&less)?.frame)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// The least of three times from the same place, one after the other, so that whatever else runs meets both alike.
+fn draw(first: u64, looks: u64) -> Result<(), Box<dyn std::error::Error>> {
+    for (name, dark, lamp) in [("day", 0.0, false), ("day, lamp on", 0.0, true), ("night", 1.0, false), ("night, lamp on", 1.0, true)] {
+        let (mut with, mut without, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        for look in 0..looks {
+            let mut g = Battle::new(first + look / 6, BattleConfig { bots: 40, like: false, dark, ..BattleConfig::official_close() });
+            g.config.like = true;
+            let v = g.land.villages[look as usize % g.land.villages.len()];
+            let a = look as f32 * 2.4;
+            g.set_down(v.x + v.r * 0.6 * a.sin(), v.z + v.r * 0.6 * a.cos(), a * 1.7);
+            (g.fighters[0].armed, g.fighters[0].mag, g.fighters[0].kit.parts, g.fighters[0].kit.lamp_on) = (true, 30, Parts([1, 1, 1, 1, 1]), lamp);
+            let mut old = g.clone();
+            (old.config.two_guns, old.config.parts, old.config.lamps, old.config.dim_rooms, old.config.dark) = (false, false, false, false, 0.0);
+            old.fighters[0].kit = Default::default();
+            old.lying.clear();
+            let _ = (g.frame(), old.frame());
+            let mut best = [f32::INFINITY; 2];
+            for _ in 0..3 {
+                for (k, g) in [&g, &old].into_iter().enumerate() {
+                    let begun = std::time::Instant::now();
+                    let _ = g.frame();
+                    best[k] = best[k].min(begun.elapsed().as_secs_f32() * 1000.0);
+                }
+            }
+            with.push(best[0]);
+            without.push(best[1]);
+            parts.push(best[0] / best[1]);
+        }
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        let m = mean(&parts);
+        let off = (parts.iter().map(|p| (p - m).powi(2)).sum::<f32>() / (parts.len().max(2) - 1) as f32 / parts.len() as f32).sqrt();
+        println!("{name}: {:.1} -> {:.1} ms, {:.3} +- {off:.3} times as long ({looks} looks)", mean(&without), mean(&with), m);
     }
     Ok(())
 }

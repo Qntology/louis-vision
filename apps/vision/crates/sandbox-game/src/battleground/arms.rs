@@ -817,7 +817,7 @@ mod tests {
     fn the_player_learns_a_rifle_it_never_held_from_the_picture() {
         use super::super::gun_drills::{range, Case};
         for (gun, kick) in KICKS.iter().enumerate() {
-            let end = range(77, BattleConfig { arms_tire: false, ..close() }, Case { gun: gun as u8, stance: 0, far: 40.0 }, 4).unwrap();
+            let end = range(77, BattleConfig { arms_tire: false, ..close() }, Case { gun: gun as u8, stance: 0, far: 40.0, parts: Default::default() }, 4).unwrap();
             println!("{gun}: {end:?}, it climbs {}", kick.climbs);
             assert!((end.believes / kick.climbs - 1.0).abs() < 0.45, "gun {gun} climbs {} and is believed to climb {}", kick.climbs, end.believes);
         }

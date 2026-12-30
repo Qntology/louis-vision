@@ -122,28 +122,29 @@ impl Parts {
 }
 
 /// How well a gun as it is ends a fight at this distance: harm a second that arrives, a third of it by what a whole magazine and its loading leave.
-/// Nothing in it is learned; how wide a chest and how unsteady an eye count is assumed.
+/// How wide a chest, how unsteady an eye and how much of a climb count is set so that the bare guns come out about as they did for the player on the
+/// shooting range (somebody who stands still, 50, 100 and 150 m: M416 0.58, 0.32, 0.17 of the rounds, AKM 0.68, 0.32, 0.17, UMP45 0.58, 0.28, 0.12).
 pub fn worth(gun: u8, parts: Parts, metres: f32) -> f32 {
     let (g, d, kick) = (real::GUNS[gun as usize % 4], parts.does(), super::arms::KICKS[gun as usize % 4]);
     let sights = metres > 25.0;
     // Near by he shoots without the sights and does not stand still.
     let strays = if sights { super::world::STRAYS[2] } else { super::world::STRAYS[1] * 2.5 * d.blind } * d.strays;
     // Of the climb of a few rounds most is drawn down, of the way to the side nothing is known beforehand; after a single round he aims again.
-    let (climbs, aside) = if g.auto { (kick.climbs * d.climbs, kick.aside * d.aside * 2.0) } else { (kick.climbs * d.climbs * 0.12, kick.aside * d.aside * 0.8) };
-    let sways = 0.0018 * d.sways;
+    let (climbs, aside) = if g.auto { (kick.climbs * d.climbs * 0.4, kick.aside * d.aside * 1.4) } else { (kick.climbs * d.climbs * 0.12, kick.aside * d.aside * 0.6) };
+    let sways = 0.0022 * d.sways;
     // An eye sees half as wrong through four powers.
     let eye = 0.0042 / parts.times().sqrt();
     // The slower the round, the more he has moved, and the more it falls.
     let (leads, drops) = (0.35 / g.speed, 1.5 * metres / (g.speed * g.speed));
     let off = metres * (strays * strays + climbs * climbs + aside * aside + sways * sways + eye * eye + leads * leads + drops * drops).sqrt();
-    let hits = 1.0 - (-(0.32 / off.max(0.01)).powi(2)).exp();
+    let hits = 1.0 - (-(0.30 / off.max(0.01)).powi(2)).exp();
     let every = g.every * if g.auto { 1.0 } else { 1.35 };
     let (now, mag) = (g.damage * STEPS_PER_S as f32 / every, parts.holds(gun) as f32);
     let long = mag * g.damage * STEPS_PER_S as f32 / (mag * every + g.reload_empty as f32 * d.loads);
     // The first round after the sights are up; at close range a high power costs more than it shows.
-    let slow = if sights { 1.0 - 0.12 * (d.comes_up - 1.0) } else { 1.0 - 0.03 * (parts.times() - 1.0) };
+    let slow = if sights { 1.0 - 0.2 * (d.comes_up - 1.0) } else { 1.0 - 0.03 * (parts.times() - 1.0) };
     // Who is not seen or heard to shoot is shot at less; a lamp is worth having for the rooms.
-    let hidden = [1.0, 1.0, 1.02, 1.05][parts.0[MUZZLE] as usize % 4];
+    let hidden = [1.0, 1.0, 1.01, 1.03][parts.0[MUZZLE] as usize % 4];
     let lamp = if parts.0[RAIL] == LAMP { 1.04 } else { 1.0 };
     (0.67 * now + 0.33 * long) * hits * slow * hidden * lamp
 }
