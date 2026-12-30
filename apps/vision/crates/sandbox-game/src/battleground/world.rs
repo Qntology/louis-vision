@@ -58,7 +58,7 @@ const KICK: f32 = 0.0045;
 pub(super) const STRAYS: [f32; 3] = [0.012, 0.006, 0.002];
 /// How much farther rounds stray, standing, crouched and lying; and how much the rifle climbs. The numbers of the M416 in the old data of the game as
 /// the wiki keeps it (pubg.fandom.com, M416: spread crouched 0.50, lying 0.20, walking 2.00, running 5.00; recoil 0.80 and 0.60).
-/// Only on the official screen: matches by the older rules stay what they were. The bots always stand, and how they miss is their level.
+/// Only by the rules of `close`: matches by the older ones stay what they were. The bots always stand, and how they miss is their level.
 pub(super) const STEADY: [f32; 3] = [1.0, 0.5, 0.2];
 const CLIMBS: [f32; 3] = [1.0, 0.8, 0.6];
 pub(super) const WALKING: f32 = 2.0;
@@ -1624,11 +1624,11 @@ impl Battle {
             let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming || self.shouldered { u32::from(self.fighters[0].arms.is_up()) as usize } else { 0 }] * does.strays * if self.aiming && up { 1.0 } else { does.blind } * self.blind_strays(0);
             let goes = ["w", "a", "s", "d"].iter().any(|k| input.has(k));
             let stance = self.fighters[0].stance;
-            if !self.config.official_screen {
+            if !self.config.close {
                 self.fire(0, spread);
             } else if !(goes && stance == 2) {
                 // Who crawls has both hands on the ground. Assumed.
-                let pace = if !goes { 1.0 } else if sprints { RUNNING } else { WALKING };
+                let pace = if !goes { 1.0 } else if sprints && !self.fighters[0].arms.spent { RUNNING } else { WALKING };
                 self.fire(0, spread * STEADY[stance] * pace);
             }
         }
@@ -1864,9 +1864,10 @@ impl Battle {
     }
 
     pub(super) fn reload(&mut self, i: usize) {
+        let close = self.config.close;
         let f = &mut self.fighters[i];
         // Every stroke of who swims breaks it off.
-        if f.armed && f.reload_left == 0 && !(f.swims && f.moving) && f.kit.change == 0 && f.mag < f.kit.parts.holds(f.gun) && f.spare > 0 {
+        if f.armed && f.reload_left == 0 && !(close && f.swims && f.moving) && f.kit.change == 0 && f.mag < f.kit.parts.holds(f.gun) && f.spare > 0 {
             let gun = real::GUNS[f.gun as usize];
             f.reload_left = if !self.config.real { RELOAD_STEPS } else if f.mag == 0 { gun.reload_empty } else { gun.reload };
             f.reload_left = (f.reload_left as f32 * f.kit.parts.does().loads).round() as u32;
@@ -1969,7 +1970,7 @@ impl Battle {
         let d = heading(way.0 + a * spread, way.1 + if i == 0 { 0.0 } else { f.recoil } + b * spread);
         let handling = self.config.handling;
         if i == 0 && !handling {
-            f.pitch = (f.pitch + KICK * if self.config.official_screen { CLIMBS[f.stance] } else { 1.0 }).min(1.3);
+            f.pitch = (f.pitch + KICK * if self.config.close { CLIMBS[f.stance] } else { 1.0 }).min(1.3);
         }
         // Seven hundred rounds a minute are 2.57 steps from one to the next.
         let gun = real::GUNS[f.gun as usize];
@@ -2510,11 +2511,11 @@ mod tests {
     }
 
     #[test]
-    fn on_the_official_screen_who_lies_shoots_steadier_than_who_stands_and_who_goes_shoots_worst() {
+    fn by_the_new_rules_who_lies_shoots_steadier_than_who_stands_and_who_goes_shoots_worst() {
         // How far rounds stray to the side, and how far the rifle has climbed, over two hundred rounds of one kind.
         let shots = |stance: usize, keys: &[&str]| {
             let mut b = field(60.0);
-            (b.config.real, b.config.official_screen, b.third) = (true, true, true);
+            (b.config.real, b.config.official_screen, b.config.close, b.third) = (true, true, true, true);
             armed(&mut b.fighters[0]);
             let (mut off, mut n, mut climbs) = (0.0f32, 0, 0.0f32);
             for _ in 0..600 {
@@ -2792,6 +2793,7 @@ mod tests {
         let mut b = Battle::new(14, BattleConfig { bots: 1, real: true, ..BattleConfig::default() });
         b.lays_bare();
         b.set_down(400.0, 400.0, 0.0);
+        b.config.close = true;
         let me = &mut b.fighters[0];
         (me.armed, me.mag, me.spare) = (true, 0, 90);
         (me.swims, me.moving) = (true, true);

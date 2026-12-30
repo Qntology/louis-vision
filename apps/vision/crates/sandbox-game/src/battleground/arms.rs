@@ -108,7 +108,7 @@ pub struct Arms {
     pub(super) holds: bool,
     gasps: bool,
     /// He ran himself out.
-    spent: bool,
+    pub(super) spent: bool,
     ran: bool,
     /// How much he pants from running, 0 to 1.
     puffs: f32,
@@ -537,7 +537,10 @@ impl Own {
             meant += s.repeat.0 as f32 * real::SPRINT_ARMED;
             if self.saves {
                 s.keys.retain(|k| k != "LeftShift");
-                s.repeat = Repeat(((s.repeat.0 as f32 * real::SPRINT_ARMED / real::SPEED[0]).round() as u32).min(longest.max(s.repeat.0)));
+                // A step that turns the eyes turns them as far as it was told and no farther.
+                if s.dx == 0 && s.dy == 0 {
+                    s.repeat = Repeat(((s.repeat.0 as f32 * real::SPRINT_ARMED / real::SPEED[0]).round() as u32).min(longest.max(s.repeat.0)));
+                }
                 comes += s.repeat.0 as f32 * real::SPEED[0];
             } else {
                 // Out of strength the key does nothing, and it goes on steadily.
@@ -854,6 +857,15 @@ mod tests {
             at.iter().filter(|s| s.presses("0")).all(|s| s.has("LeftShift"))
         };
         assert!(shoots(-0.014) && !shoots(-0.09));
+    }
+
+    #[test]
+    fn a_look_aside_on_a_run_goes_as_far_when_the_legs_are_kept() {
+        let mut own = Own::of(&close());
+        own.legs = 0.2;
+        let mut act = vec![StepInput::hold(&["w", "LeftShift"], 20), StepInput { dx: 40, ..StepInput::hold(&["w", "LeftShift", "LeftAlt"], 4) }];
+        own.paces(&mut act, false, 52);
+        assert!(act[0].repeat.0 > 20 && act[1].repeat.0 == 4 && act.iter().all(|s| !s.has("LeftShift")), "{act:?}");
     }
 
     #[test]
