@@ -515,6 +515,7 @@ impl Battle {
 mod tests {
     use super::super::{BattleConfig, Level};
     use super::*;
+    use rayon::prelude::*;
 
     fn piece(gun: u8) -> Piece {
         Piece { gun, mag: real::GUNS[gun as usize].mag, parts: Parts::default() }
@@ -681,15 +682,20 @@ mod tests {
 
     #[test]
     fn bots_take_parts_and_a_second_gun() {
-        let mut b = Battle::new(985_211, BattleConfig { size_m: 800.0, bots: 60, bots_play: Level::High, like: false, ..BattleConfig::official_close() });
-        b.goes_on = true;
-        b.fighters[0].alive = false;
-        for _ in 0..150 * 30 {
-            b.advance(&StepInput::wait(1));
-        }
-        let armed: Vec<&Fighter> = b.fighters[1..].iter().filter(|f| f.armed).collect();
-        let (two, parts) = (armed.iter().filter(|f| f.kit.other.is_some()).count(), armed.iter().filter(|f| f.kit.parts != Parts::default()).count());
-        println!("{} armed, {two} with two guns, {parts} with parts", armed.len());
-        assert!(armed.len() > 5 && two * 5 > armed.len() && parts * 5 > armed.len(), "{} armed, {two} with two guns, {parts} with parts", armed.len());
+        // One island alone says little: of 25 with a gun one or two more or less decide it.
+        let count = |seed: u64, armour: bool| {
+            let close = BattleConfig::official_close();
+            let mut b = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 60, bots_play: Level::High, like: false, armour_levels: armour, open_faces: armour, kicks_doors: armour, ..close });
+            b.goes_on = true;
+            b.fighters[0].alive = false;
+            (0..150 * 30).for_each(|_| b.advance(&StepInput::wait(1)));
+            let armed: Vec<&Fighter> = b.fighters[1..].iter().filter(|f| f.armed).collect();
+            [armed.len(), armed.iter().filter(|f| f.kit.other.is_some()).count(), armed.iter().filter(|f| f.kit.parts != Parts::default()).count()]
+        };
+        let all = |armour: bool| (985_211..985_219u64).into_par_iter().map(|seed| count(seed, armour)).reduce(|| [0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+        let ([armed, two, parts], [_, plain, _]) = (all(true), all(false));
+        // Of eight islands 27 of 176 had two and 45 had parts after 150 s; without levels of armour 26 of 174 and 44.
+        assert!(armed > 40 && two * 10 > armed && parts * 5 > armed && two.abs_diff(plain) * 10 < armed, "{armed} armed, {two} with two guns, {parts} with parts");
+        println!("{armed} armed, {two} with two guns, {parts} with parts");
     }
 }
