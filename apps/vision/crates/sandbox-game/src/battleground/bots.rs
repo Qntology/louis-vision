@@ -236,7 +236,7 @@ impl Battle {
         for n in heard {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
             let Some(kind) = kind_of(n.kind) else { continue };
-            let reach = match kind {
+            let reach = n.carries * match kind {
                 NoiseKind::Shot => skill.hears.0,
                 NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
                 NoiseKind::Reload | NoiseKind::Pin => skill.hears.1.min(22.0),
@@ -264,6 +264,9 @@ impl Battle {
                     (mind.rounds, mind.round_at) = (u32::from(kind == NoiseKind::Shot), n.step);
                 }
             }
+        }
+        if let Some((who, at)) = (seen.is_none() && mind.known.is_none_or(|k| !k.seen && now > k.step + 20)).then(|| self.sees_a_lamp(i)).flatten() {
+            mind.known = Some(Known { who, at, step: now, seen: false });
         }
         match seen {
             Some(j) => {

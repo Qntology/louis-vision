@@ -11,6 +11,11 @@
 pub mod advice;
 pub mod arms;
 pub mod island_eyes;
+pub mod kit;
+pub mod kit_signs;
+pub mod lamp;
+mod lamplight;
+pub mod own_kit;
 pub mod bots;
 pub mod cars;
 mod climb;

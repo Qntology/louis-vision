@@ -1,0 +1,184 @@
+//! What lamps, dark rooms and dark hours make of a picture. The picture is painted as by day; then every point is given the light that really comes to its place
+//! (lamp.rs). By day, with nothing dim in sight, nothing of this is asked and it costs nothing.
+
+use rayon::prelude::*;
+
+use super::kit::{LASER, RAIL};
+use super::lamp::{self, outside, soft, Reaches};
+use super::view::{View, FRAME_H, FRAME_W};
+use super::world::{heading, turn_between, Battle};
+
+const W: usize = FRAME_W as usize;
+const H: usize = FRAME_H as usize;
+/// Rooms farther than this are too small in the picture for their light to matter.
+const ROOMS_M: f32 = 90.0;
+/// So many lamps at once throw light in a picture, the nearest first.
+const MOST: usize = 5;
+const LAMP_INK: [f32; 3] = [1.06, 1.02, 0.92];
+
+/// The darkness of one picture.
+pub struct Gloom<'a> {
+    game: &'a Battle,
+    eye: [f32; 3],
+    lamps: Vec<Reaches>,
+    rooms: Vec<u32>,
+    dark: f32,
+    /// The light outside, and what it leaves of the sky.
+    outside: [f32; 3],
+    sky: [f32; 3],
+}
+
+
+impl<'a> Gloom<'a> {
+    pub fn of(game: &'a Battle, eye: [f32; 3], yaw: f32) -> Option<Self> {
+        let dark = game.config.dark.clamp(0.0, 1.0);
+        let rooms = if game.knows_the_dark() { game.homes.as_ref().map_or(Vec::new(), |h| h.dim_near(eye, yaw, ROOMS_M, dark > 0.0)) } else { Vec::new() };
+        if dark <= 0.0 && rooms.is_empty() {
+            return None;
+        }
+        let far = |l: &lamp::Lamp| (l.at[0] - eye[0]).hypot(l.at[2] - eye[2]);
+        let mut lamps: Vec<lamp::Lamp> = game.lamps().into_iter().filter(|l| far(l) < 130.0).collect();
+        lamps.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        lamps.truncate(MOST);
+        let own = eye == game.player().eye();
+        let lamps = lamps.into_iter().map(|l| Reaches::of(game, l, l.who == 0 && own)).collect();
+        let blue = [0.78, 0.92, 1.24].map(|v: f32| 1.0 + (v - 1.0) * dark);
+        let light = outside(dark);
+        Some(Gloom { game, eye, lamps, rooms, dark, outside: blue.map(|b| b * light), sky: [0.05f32, 0.065, 0.11].map(|v| v.powf(dark)) })
+    }
+
+    /// Inside of smoke, where nothing but the smoke is seen.
+    pub fn in_smoke(&self) -> f32 {
+        let own = self.lamps.iter().any(|l| l.lamp.who == 0);
+        (self.outside[1] + if own { 0.35 } else { 0.0 }).min(1.0)
+    }
+
+    /// One upright line of the picture, `far`: how far away each of its points is, over the ground.
+    pub fn darkens(&self, line: &mut [[u8; 3]; H], far: &[f32], (dx, dz): (f32, f32), square: f32, horizon: f32, focal: f32) {
+        // The rooms this line of sight goes through, and between which distances.
+        let homes = self.game.homes.as_ref();
+        let through: Vec<(u32, [f32; 2])> = homes.map_or(Vec::new(), |h| self.rooms.iter().filter_map(|i| Some((*i, h.crossed(*i, [self.eye[0], self.eye[2]], [dx, dz])?))).collect());
+        if self.dark <= 0.0 && through.is_empty() {
+            return;
+        }
+        // The light of a room changes slowly: it is asked for once in some rows, unless what is seen lies elsewhere.
+        let mut last: Option<(u32, f32, usize, f32)> = None;
+        for (y, c) in line.iter_mut().enumerate() {
+            let at = far[y];
+            if !at.is_finite() {
+                if self.dark > 0.0 {
+                    *c = std::array::from_fn(|k| (f32::from(c[k]) * self.sky[k]) as u8);
+                }
+                continue;
+            }
+            let p = [self.eye[0] + dx * at, self.eye[1] + (horizon - y as f32 - 0.5) * at * square / focal, self.eye[2] + dz * at];
+            let room = through.iter().find(|(i, [a, b])| at > if *a > 0.0 { *a + 0.12 } else { 0.0 } && at < *b + 0.08 && homes.is_some_and(|h| h.holds(*i, p[1]))).map(|r| r.0);
+            let dim = match room {
+                None if self.dark <= 0.0 => continue,
+                None => 1.0,
+                Some(i) => match last {
+                    Some((was, dim, row, away)) if was == i && y < row + 6 && (away - at).abs() < 0.12 + 0.02 * at => dim,
+                    _ => {
+                        let (shut, glow) = homes.expect("a room is in a house").light_in(i, p, self.game.shut_sides(i));
+                        let dim = lamp::room(self.dark, shut, self.game.config.dim_rooms, glow);
+                        last = Some((i, dim, y, at));
+                        dim
+                    }
+                },
+            };
+            let lit: f32 = self.lamps.iter().map(|l| l.on(p)).sum::<f32>().min(1.25);
+            *c = std::array::from_fn(|k| {
+                let day = self.outside[k] * dim;
+                (f32::from(c[k]) * (day + (1.0 - day.min(1.0)) * lit * LAMP_INK[k])).min(255.0) as u8
+            });
+        }
+    }
+}
+
+fn over(p: &mut [u8], c: [f32; 3], part: f32) {
+    for (v, c) in p.iter_mut().zip(c) {
+        *v = (f32::from(*v) + (c - f32::from(*v)) * part.clamp(0.0, 1.0)) as u8;
+    }
+}
+
+impl View<'_> {
+    /// Where something is in the picture, and how far before the eye.
+    fn point_of(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+        let (dx, dz) = (p[0] - self.eye[0], p[2] - self.eye[2]);
+        let off = turn_between(self.yaw, dx.atan2(dz));
+        let ahead = dx.hypot(dz) * off.cos();
+        (off.abs() < 1.3 && ahead > 0.2).then(|| (W as f32 / 2.0 + self.focal * off.tan(), self.horizon - self.focal * (p[1] - self.eye[1]) / ahead, ahead))
+    }
+
+    /// Lamps that look this way, the points of lasers, and what a lamp in the eyes leaves of the picture. After the picture has its tone.
+    pub(super) fn glares(&self, rgb: &mut [u8]) {
+        let game = self.game;
+        if !game.config.lamps && !game.config.parts {
+            return;
+        }
+        let used = soft(0.1, 0.8, game.light_at(self.eye));
+        for l in game.lamps() {
+            if l.who == 0 {
+                continue;
+            }
+            let Some((x, y, _)) = self.point_of(l.at) else { continue };
+            let to = [self.eye[0] - l.at[0], self.eye[1] - l.at[1], self.eye[2] - l.at[2]];
+            let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.2);
+            let faces = (to[0] * l.way[0] + to[1] * l.way[1] + to[2] * l.way[2]) / far;
+            if faces < 0.15 || far > 260.0 || game.blocked(self.eye, l.at) || game.smoked(self.eye, l.at) {
+                continue;
+            }
+            // Full in its beam, a small point from the side.
+            let much = 0.12 + 0.88 * lamp::beam(faces);
+            let day = 1.0 - 0.72 * used;
+            let near = self.focal / 512.0;
+            let (core, halo) = ((0.9 + 26.0 * much / (far + 4.0)) * near, (3.0 + 420.0 * much * day / (far + 7.0)) * near);
+            let reach = (halo * 2.6).min(420.0);
+            let rows = (y - reach).max(0.0) as usize..((y + reach).max(0.0) as usize).min(H);
+            for row in rows {
+                for column in (x - reach).max(0.0) as usize..((x + reach).max(0.0) as usize).min(W) {
+                    let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
+                    let part = (1.35 - off / core).clamp(0.0, 1.0).max(0.85 * day * much.sqrt() * (-(off / halo).powi(2) * 1.6).exp());
+                    if part > 0.01 {
+                        over(&mut rgb[(row * W + column) * 3..][..3], [255.0, 250.0, 232.0], part);
+                    }
+                }
+            }
+        }
+        for (i, f) in game.fighters.iter().enumerate() {
+            let aims = if i == 0 { game.shouldered || game.aiming } else { f.raised > 0.8 };
+            if !f.alive || !f.armed || f.kit.parts.0[RAIL] != LASER || !aims || (f.x - self.eye[0]).hypot(f.z - self.eye[2]) > 60.0 {
+                continue;
+            }
+            let (from, way) = (f.eye(), heading(f.yaw, f.pitch));
+            let wall = game.first_block(from, way, 80.0);
+            let far = game.fighters.iter().enumerate().filter(|(j, o)| *j != i && o.alive).filter_map(|(_, o)| super::world::hits(from, way, o)).map(|(t, _)| t).fold(wall, f32::min);
+            let spot = [0, 1, 2].map(|k| from[k] + way[k] * (far - 0.05));
+            if far > 79.0 || game.blocked(self.eye, spot) {
+                continue;
+            }
+            if let Some((x, y, ahead)) = self.point_of(spot) {
+                let r = (self.focal * 0.018 / ahead).max(1.1);
+                for row in (y - 3.0 * r).max(0.0) as usize..((y + 3.0 * r + 1.0).max(0.0) as usize).min(H) {
+                    for column in (x - 3.0 * r).max(0.0) as usize..((x + 3.0 * r + 1.0).max(0.0) as usize).min(W) {
+                        let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y) / r;
+                        over(&mut rgb[(row * W + column) * 3..][..3], if off < 0.6 { [255.0, 120.0, 100.0] } else { [240.0, 20.0, 16.0] }, (1.3 - off).clamp(0.0, 1.0).max(0.35 * (-off * off * 0.5).exp()));
+                    }
+                }
+            }
+        }
+        let kit = game.player().kit;
+        if kit.dazzled > 0.04 {
+            let (x, y) = (W as f32 / 2.0 + self.focal * kit.glare_at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * kit.glare_at[1].clamp(-1.2, 1.2).tan());
+            let much = kit.dazzled;
+            // While it shines all is washed out about it. After that a pale spot stays before the eye, wherever that looks.
+            let (wide, ink, all, middle) = if kit.glares { (300.0 + 420.0 * much, [252.0, 250.0, 240.0], 0.45 * much, 1.25 * much) } else { (150.0 + 260.0 * much, [150.0, 164.0, 132.0], 0.18 * much, 1.1 * much) };
+            rgb.par_chunks_mut(W * 3).enumerate().for_each(|(row, line)| {
+                for (column, p) in line.chunks_exact_mut(3).enumerate() {
+                    let off = (column as f32 - x).hypot(row as f32 - y) / wide;
+                    over(p, ink, (all + middle * (-off * off).exp()).min(0.94));
+                }
+            });
+        }
+    }
+}

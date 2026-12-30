@@ -725,11 +725,13 @@ pub struct Line<const H: usize> {
     clear: [f32; H],
     /// What is painted before it comes over the picture: empty between two calls.
     over: [[f32; 4]; H],
+    /// How far away what covers most of a point is, for the light of lamps (lamplight.rs); empty: nobody asks.
+    pub far: Vec<f32>,
 }
 
 impl<const H: usize> Default for Line<H> {
     fn default() -> Self {
-        Line { next: 0, who: [0; H], clear: [1.0; H], over: [[0.0; 4]; H] }
+        Line { next: 0, who: [0; H], clear: [1.0; H], over: [[0.0; 4]; H], far: Vec::new() }
     }
 }
 
@@ -1532,6 +1534,7 @@ impl Growth {
         let (mut from, mut to) = (H, 0);
         // All rows from the first to the second are closed: grass near the eye shuts off the feet of what stands behind it.
         let mut shut = (H, H);
+        let most = list.first().map_or(0.0, |i| self.all[*i as usize].z() / square) + 1e-3;
         for grown in list.iter().rev().map(|i| &self.all[*i as usize]).filter(|g| counts(g)) {
             let far = grown.z() / square;
             let blue = beyond(far);
@@ -1540,6 +1543,11 @@ impl Growth {
                 Grown::Limb(l) => paint_limb(l, at, over, far - 0.3, depth, blue),
             };
             (from, to) = (from.min(a), to.max(b));
+            for y in if line.far.is_empty() { 0..0 } else { a..b } {
+                if over[y][3] > 0.4 && line.far[y] > most {
+                    line.far[y] = far;
+                }
+            }
             if shut.0 == H && b > 0 {
                 shut = (b, b);
             }

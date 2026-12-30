@@ -87,6 +87,8 @@ struct Made {
     way: Option<(Way, f32)>,
     /// What the filter of the outer ear remembers, for each ear.
     outer: [[f32; 4]; 2],
+    /// How far it carries, of what such a sound does.
+    carries: f32,
 }
 
 #[derive(Clone, Default)]
@@ -148,7 +150,14 @@ impl Mixer {
             _ => any,
         };
         let voice = SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + which;
-        self.made.push(Made { kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default() });
+        self.made.push(Made { kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default(), carries: 1.0 });
+    }
+
+    /// The last one made is softer than others of its kind and not heard so far: a silenced shot.
+    pub(super) fn last_carries(&mut self, part: f32) {
+        if let Some(m) = self.made.last_mut() {
+            m.carries = part;
+        }
     }
 
     /// Adds the sound of step number `step` (from 1) to `out`, left and right in turn.
@@ -169,6 +178,7 @@ impl Mixer {
         let (voices, heard) = (&self.voices, &mut self.heard);
         self.made.retain_mut(|m| {
             let (loud, half, reach) = m.kind.carries();
+            let (loud, half, reach) = if m.carries < 1.0 { (loud * m.carries.sqrt(), half * m.carries.sqrt(), reach * m.carries) } else { (loud, half, reach) };
             let own = m.by == 0;
             let to = |p: [f32; 3]| (p[0] - ear[0], p[1] - ear[1], p[2] - ear[2]);
             let long = |(x, y, z): (f32, f32, f32)| (x * x + y * y + z * z).sqrt();
