@@ -42,6 +42,7 @@ pub mod houses;
 pub mod land;
 pub mod look;
 pub mod moves;
+pub mod lean;
 pub mod legs;
 pub mod like;
 pub mod plants;

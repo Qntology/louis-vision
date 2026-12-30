@@ -148,6 +148,9 @@ pub struct BattleConfig {
     pub open_faces: bool,
     #[serde(default)]
     pub kicks_doors: bool,
+    /// `q` and `e` lean to the left and to the right as long as they are held (lean.rs), and bots that know how lean out from behind things.
+    #[serde(default)]
+    pub leans: bool,
     /// Two long guns are carried, each with its own rounds, and changed with `1` and `2` (kit.rs).
     #[serde(default)]
     pub two_guns: bool,
@@ -171,7 +174,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 
@@ -312,6 +315,8 @@ pub struct Fighter {
     pub(super) flies: u32,
     pub(super) lands: Option<Landing>,
     pub(super) vault: Option<Vault>,
+    /// How far he leans to his right, of all he can; to his left if less than nothing.
+    pub lean: f32,
     /// Where his feet stand and how far he is from one stance to the next. With `close`.
     pub legs: super::legs::Legs,
     /// The gun on his back, what is fixed to the one in his hands, and his lamp (kit.rs).
@@ -331,7 +336,7 @@ pub struct Fighter {
 
 impl Fighter {
     pub fn eye(&self) -> [f32; 3] {
-        [self.x, self.y + self.eye_high() - self.dips(), self.z]
+        self.on_him(self.eye_high() - self.dips())
     }
 
     /// The camera, pushed in by a wall, stands so near behind him that his own back would fill the picture.
@@ -353,7 +358,7 @@ impl Fighter {
 
     /// The middle of the chest.
     pub fn chest(&self) -> [f32; 3] {
-        [self.x, self.y + (self.tall() - self.dips()) * 0.66, self.z]
+        self.on_him((self.tall() - self.dips()) * 0.66)
     }
 
     /// Set down somewhere else, it was there before.
@@ -374,7 +379,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0, worn: Default::default(), boots: Default::default(),
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, lean: 0.0, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -1297,7 +1302,10 @@ impl Battle {
             self.third ^= self.pressed(input, "v");
             match (self.air, self.drives) {
                 (Some(air), _) => self.fly_in(input, air),
-                (None, Some(car)) => self.drive(input, car),
+                (None, Some(car)) => {
+                    self.fighters[0].lean = 0.0;
+                    self.drive(input, car)
+                }
                 _ => self.play(input),
             }
         }
@@ -1494,9 +1502,12 @@ impl Battle {
         if !self.third || self.aiming || self.drives.is_some() || self.air.is_some() || !me.alive {
             return eye;
         }
+        // It does not roll with him, and stands on the side he leans to.
+        let eye = [me.x, me.y + me.eye_high() - me.dips(), me.z];
         let yaw = me.yaw + self.looks_aside;
-        let (side, back) = ([yaw.cos(), 0.0, -yaw.sin()], heading(yaw + std::f32::consts::PI, -me.pitch));
-        let aside = (self.first_solid(eye, side, 0.5) - 0.2).clamp(0.0, 0.3);
+        let (to, back) = (self.camera_aside(), heading(yaw + std::f32::consts::PI, -me.pitch));
+        let side = [yaw.cos() * to.signum(), 0.0, -yaw.sin() * to.signum()];
+        let aside = (self.first_solid(eye, side, to.abs() + 0.2) - 0.2).clamp(0.0, to.abs());
         let up = (self.first_solid(eye, [0.0, 1.0, 0.0], 0.6) - 0.2).clamp(0.0, 0.4);
         let from = [eye[0] + side[0] * aside, eye[1] + up, eye[2] + side[2] * aside];
         let far = (self.first_block(from, back, 2.95) - 0.25).clamp(0.0, 2.7);
@@ -1600,6 +1611,8 @@ impl Battle {
             speeds[me.stance]
         };
         let before = (me.x, me.z);
+        let to = self.leaning_keys(input, sprints);
+        self.leans(0, to);
         if self.fighters[0].boots.kick.is_some() {
             // Till his foot is down again he does nothing else.
             return;
@@ -2087,7 +2100,7 @@ impl Battle {
             && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
             && a.blind == 0
             && !(self.air.is_some() && (i == 0 || j == 0))
-            && !self.blocked(a.eye(), b.chest())
+            && (!self.blocked(a.eye(), b.chest()) || b.lean.abs() > 0.3 && !self.blocked(a.eye(), b.eye()))
             && !self.smoked(a.eye(), b.chest())
             && !self.in_the_green(a.eye(), b)
             && !self.is_lost_in_the_dark(i, j)
@@ -2300,6 +2313,13 @@ impl Battle {
 pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
     let tall = f.tall() - f.dips();
     let lies = f.level() > 1.5;
+    if f.lean != 0.0 && !lies {
+        return match f.meets_leaning(o, d, tall) {
+            (Some(h), Some(b)) => Some((h.min(b), h < b)),
+            (Some(h), None) => Some((h, true)),
+            (None, b) => b.map(|b| (b, false)),
+        };
+    }
     let half = if lies { 0.5 } else { BODY_R };
     let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [f.y + y0, f.y + y1], solid: Solid::Wall });
     let head = part(tall - HEAD_H, tall, 0.13);

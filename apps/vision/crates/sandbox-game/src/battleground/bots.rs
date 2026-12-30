@@ -176,10 +176,26 @@ pub(super) struct Mind {
     round_at: u64,
     side: f32,
     pushed: u64,
+    /// Which way it leans out just now, and until when it stays behind its cover.
+    leans: f32,
+    stays_in: u64,
+}
+
+impl Mind {
+    /// The side it tries first.
+    pub(super) fn side(&self) -> f32 {
+        if self.side < 0.0 { -1.0 } else { 1.0 }
+    }
 }
 
 impl Battle {
     pub(super) fn think_with_skill(&mut self, i: usize) {
+        self.fighters[i].mind.leans = 0.0;
+        self.does_what_it_can(i);
+        self.leans(i, self.fighters[i].mind.leans);
+    }
+
+    fn does_what_it_can(&mut self, i: usize) {
         let skill = self.fighters[i].mind.level.skill();
         if (self.step + i as u64) % 6 == 0 {
             self.perceive(i, skill);
@@ -322,7 +338,11 @@ impl Battle {
         if mag == 0 {
             self.reload(i);
         }
-        let ty = self.fighters[known.who].chest()[1];
+        // Of one who leans out from behind something the chest may be hidden: then it is the head.
+        let him = &self.fighters[known.who];
+        let part = if him.lean != 0.0 && self.blocked(self.fighters[i].eye(), him.chest()) { him.eye() } else { him.chest() };
+        let (ty, beside) = (part[1], if him.lean != 0.0 { (part[0] - him.x, part[2] - him.z) } else { (0.0, 0.0) });
+        let from_cover = self.leans_out_to(i, part);
         let (mut tx, mut tz) = self.fighters[known.who].taken_to_be(self.step, skill.late.0, skill.late.1);
         let mut ty = ty;
         if self.config.real {
@@ -333,7 +353,8 @@ impl Battle {
             (tx, tz) = (tx + (nx - bx) / 3.0 * flies * skill.late.1, tz + (nz - bz) / 3.0 * flies * skill.late.1);
             ty += real::hold_over(far) * skill.late.1;
         }
-        let (x, z, eye) = (self.fighters[i].x, self.fighters[i].z, self.fighters[i].eye()[1]);
+        (tx, tz) = (tx + beside.0, tz + beside.1);
+        let [x, eye, z] = self.fighters[i].eye();
         // The error of the aim wanders and settles while it stays on the same one.
         mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;
         if self.step % 9 == 0 {
@@ -354,6 +375,10 @@ impl Battle {
                 if mind.burst_left == 0 {
                     // The farther he is, the longer it lets the rifle settle.
                     mind.pause_left = skill.pause.0 + self.rng.below(skill.pause.1 - skill.pause.0 + 1) + if far > 45.0 { 5 } else { 0 };
+                    if from_cover.is_some() && skill.clever {
+                        // Back behind it, and out again a little later.
+                        mind.stays_in = self.step + 12 + self.rng.below(18) as u64;
+                    }
                 }
             } else if mind.pause_left > 0 {
                 mind.pause_left -= 1;
@@ -362,7 +387,9 @@ impl Battle {
             }
         }
         // Those who know how do not stand still in front of a rifle.
-        if skill.cover > 0.0 && far < 60.0 {
+        if let Some(side) = from_cover {
+            mind.leans = if self.step < mind.stays_in { 0.0 } else { side };
+        } else if skill.cover > 0.0 && far < 60.0 {
             if self.rng.below(24) == 0 {
                 mind.side = -mind.side;
             }
@@ -422,6 +449,11 @@ impl Battle {
             self.turn_to(i, way, skill);
             self.fighters[i].pitch = 0.0;
             self.fighters[i].moving = false;
+            // Behind something it leans out for a look, and back.
+            if now >= mind.stays_in && now % 60 < 38 {
+                let at = [known.at.0, self.land.surface(known.at.0, known.at.1) + 1.2, known.at.1];
+                self.fighters[i].mind.leans = self.leans_out_to(i, at).unwrap_or(0.0);
+            }
             if far > 70.0 && now - known.step > 45 {
                 self.fighters[i].mind.known = None;
             }
