@@ -1,6 +1,6 @@
 //! The flight, doors, windows and duels in numbers, on the processor alone: `battle_doors flight|match|bots|duel|enter FIRST MATCHES [SECONDS] [drawn] [THINKS]`.
 //! `flight`: from the plane to the ground with told senses. `match`: SECONDS of a match, what became of the player as JSON. `bots`: how long the bots
-//! stand, how long they go up and down before something, and how many are left. `drawn`: the signs are read off the whole picture, not off black.
+//! stand, how long they go up and down before something, and how many are left. `drawn`: the signs are read off the whole picture as a stream leaves it, not off black.
 
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +21,7 @@ fn main() {
     let seconds: u64 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(240);
     let drawn = a.iter().any(|w| w == "drawn");
     let thinks: u32 = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let config = BattleConfig { bots_play: Level::High, ..BattleConfig::official_close() };
+    let config = BattleConfig { bots_play: Level::High, streamed: drawn, ..BattleConfig::official_close() };
     match a[0].as_str() {
         "bots" => {
             let games: Vec<_> = (first..first + n).into_par_iter().map(|seed| {

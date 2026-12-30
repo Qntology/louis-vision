@@ -17,8 +17,11 @@ pub(super) struct Descent {
     at: Option<(f32, f32)>,
     now: u64,
     way: Option<f32>,
-    /// Compasses in a row that said something else.
-    odd: u32,
+    /// Whether its way comes from a compass it has read. Before a pale sky most compasses of a streamed picture are not read, and till the first one is,
+    /// its way is a guess that no reading has to overrule.
+    known: bool,
+    /// What the compass said last that it did not believe: how far beside its own way, and how many readings said the same since.
+    odd: (f32, u32),
     /// For how many steps its last act went along.
     along: u32,
     /// The plane over the map, cells a step.
@@ -76,17 +79,23 @@ impl Survivor {
         act
     }
 
-    /// It knows how far it turned. One figure of the compass misread before a cloud is no turn; the same other figure three times is.
+    /// It knows how far it turned. One figure of the compass misread before a cloud is no turn; the same other figure three times is, however many
+    /// pictures without a figure lie between them: when they had to follow one another, it flew by its first guess half the way down.
     fn compass_aloft(&mut self, signs: &Signs) -> f32 {
-        let read = signs.heading;
         let d = &mut self.descent;
-        let own = d.way.filter(|own| read.is_none_or(|r| turn_between(*own, r).abs() > 0.05));
-        d.odd = if own.is_some() && read.is_some() { d.odd + 1 } else { 0 };
-        match (own, read) {
-            (Some(own), _) if d.odd < 3 => own,
-            (_, Some(read)) => read,
-            (own, None) => own.or(d.way).unwrap_or(0.0),
+        let own = d.way.unwrap_or(0.0);
+        let Some(read) = signs.heading else { return own };
+        let beside = turn_between(own, read);
+        if !d.known || beside.abs() <= 0.05 {
+            (d.known, d.odd) = (true, (0.0, 0));
+            return read;
         }
+        d.odd = (beside, if d.odd.1 > 0 && turn_between(d.odd.0, beside).abs() < 0.06 { d.odd.1 + 1 } else { 1 });
+        if d.odd.1 < 3 {
+            return own;
+        }
+        d.odd = (0.0, 0);
+        read
     }
 
     /// Where it must be by now.
@@ -285,7 +294,7 @@ mod tests {
         player.chart = Chart::default();
         player.chart.houses = vec![(100.0, 100.0), (112.0, 100.0), (100.0, 118.0)];
         (player.jumped, player.lands_at, player.now) = (true, Some((100.0, 100.0)), 900);
-        player.descent = Descent { at: Some((100.0, 90.0)), now: 900, way: Some(0.0), again: 2000, ..Descent::default() };
+        player.descent = Descent { at: Some((100.0, 90.0)), now: 900, way: Some(0.0), known: true, again: 2000, ..Descent::default() };
         player
     }
 
@@ -324,9 +333,14 @@ mod tests {
             assert!(turn_between(player.compass_aloft(&signs(read)), own).abs() < 0.06, "{read:?}");
         }
         // The same other figure three times in a row is right.
-        player.descent.odd = 0;
-        let said: Vec<f32> = (0..3).map(|_| { player.descent.way = Some(0.0); player.compass_aloft(&signs(Some(2.0))) }).collect();
-        assert!(said[0] == 0.0 && said[2] == 2.0, "{said:?}");
+        player.descent.odd = (0.0, 0);
+        let mut says = |read: Option<f32>| { player.descent.way = Some(0.0); player.compass_aloft(&signs(read)) };
+        let said = [Some(2.0), None, Some(2.0), None, None, Some(2.0)].map(&mut says);
+        assert_eq!(said, [0.0, 0.0, 0.0, 0.0, 0.0, 2.0], "pictures without a figure say nothing against it");
+        assert_eq!([Some(1.0), Some(2.0), Some(-1.0), Some(2.5)].map(&mut says), [0.0; 4], "every time another one");
+        // Till it has read one it only guesses.
+        let mut player = Survivor::of(&BattleConfig::official_close());
+        assert_eq!([None, Some(2.0), Some(0.7)].map(|read| { let way = player.compass_aloft(&signs(read)); player.descent.way = Some(way); way }), [0.0, 2.0, 2.0]);
         let mut player = over_a_village();
         let act = player.falls_in(&signs(Some(0.0)), &empty(), &Look::default(), 150);
         assert!(act.iter().any(|s| s.has("LeftAlt") && s.has("w")) && player.descent.way.unwrap().abs() < 0.05);
