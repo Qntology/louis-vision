@@ -132,6 +132,11 @@ impl Level {
         if self == Level::High { LEARNED } else { Habits::default() }
     }
 
+    /// Goes through windows, behind things, and through doors with its boot.
+    pub(super) fn knows_how(self) -> bool {
+        matches!(self, Level::Middle | Level::High)
+    }
+
     fn skill(self) -> &'static Skill {
         match self {
             Level::Middle => &MIDDLE,
@@ -220,7 +225,7 @@ impl Battle {
     }
 
     /// The next zone is not reached yet and the time for it runs out.
-    fn is_late(&self, i: usize) -> bool {
+    pub(super) fn is_late(&self, i: usize) -> bool {
         let f = &self.fighters[i];
         let to_go = self.next_zone.outside(f.x, f.z);
         let (shrinks, left) = self.zone_clock_s();
@@ -235,9 +240,12 @@ impl Battle {
         let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && now - n.step < 6).copied().collect();
         for n in heard {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
-            let Some(kind) = kind_of(n.kind) else { continue };
+            // A door that is kicked in says as much as feet, and much farther.
+            let kicked = n.kind == super::SoundKind::Kick;
+            let Some(kind) = kind_of(n.kind).or(kicked.then_some(NoiseKind::Steps)) else { continue };
             let reach = match kind {
                 NoiseKind::Shot => skill.hears.0,
+                NoiseKind::Steps if kicked => skill.hears.0.min(super::kicks::HEARD_M),
                 NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
                 NoiseKind::Reload | NoiseKind::Pin => skill.hears.1.min(22.0),
             };

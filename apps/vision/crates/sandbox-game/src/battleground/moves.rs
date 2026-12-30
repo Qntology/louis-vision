@@ -113,7 +113,7 @@ impl Fighter {
 
     /// Both hands are needed, or he is in the air.
     pub(super) fn has_no_hand(&self) -> bool {
-        self.lands.is_some() || self.vault.is_some() || self.flies > 3
+        self.lands.is_some() || self.vault.is_some() || self.flies > 3 || self.boots.kick.is_some()
     }
 }
 
@@ -232,6 +232,9 @@ impl Battle {
     /// Whether he looks somewhere else than he goes over a sill or rolls: his body does not turn with his head.
     pub(super) fn body_turns(&self, i: usize) -> f32 {
         let f = &self.fighters[i];
+        if let Some(turned) = f.turned_to_kick() {
+            return turned;
+        }
         let way = f.vault.and_then(|v| v.over.map(|c| (c.way, c.over.takes_over(v.part())))).or(f.lands.filter(|l| l.how == Lands::Rolls).map(|l| (l.way, 1.0)));
         way.map_or(0.0, |(way, part)| turn_between(f.yaw, way) * part)
     }

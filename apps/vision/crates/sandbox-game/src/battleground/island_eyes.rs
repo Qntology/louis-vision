@@ -251,6 +251,39 @@ mod tests {
     }
 
     #[test]
+    fn the_plates_of_what_it_wears_are_nothing_to_pick_up_and_change_nothing_it_sees() {
+        use super::super::armour::Kit;
+        use super::super::world::LootKind;
+        let mut eyes = Learned::own(&Device::Cpu).unwrap();
+        eyes.painted(true);
+        let (mut found, mut other) = (Vec::new(), 0);
+        for seed in 0..16 {
+            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, streamed: true, size_m: 800.0, ..super::super::BattleConfig::official_close() });
+            let (x, z) = (game.fighters[1].x, game.fighters[1].z);
+            game.fighters[1].alive = false;
+            game.set_down(x, z, seed as f32 * 0.7);
+            game.loot.clear();
+            (game.fighters[0].armed, game.fighters[0].mag, game.third) = (true, 30, seed % 2 == 0);
+            let before = eyes.look_at_picture(&game.frame());
+            // The clothes on its back are not what is asked here.
+            let bare = game.clear_frame();
+            for kind in [LootKind::Helmet, LootKind::Vest] {
+                game.fighters[0].puts(kind, Some(Kit::new(kind, 1 + (seed % 3) as u8)));
+            }
+            let mut with = game.clear_frame();
+            for (i, p) in with.rgb.iter_mut().enumerate() {
+                let (x, y) = (i / 3 % 1024, i / 3 / 1024);
+                if !(x > 636 && y > 536) { *p = bare.rgb[i]; }
+            }
+            let after = eyes.look_at_picture(&super::super::video::streamed(&with, 10.0));
+            other += usize::from(before.sights.iter().filter(|s| s.kind == SightKind::Person).count() != after.sights.iter().filter(|s| s.kind == SightKind::Person).count());
+            found.extend(after.sights.iter().filter(|s| s.kind == SightKind::Thing && s.right > 0.15 && s.right < 0.6 && s.up < -0.3 && !before.sights.iter().any(|b| b.kind == s.kind && (b.right - s.right).abs() < 0.05)).map(|s| (seed, s.right, s.up)));
+        }
+        println!("things at the plates {found:?}, other people in {other} of 16");
+        assert!(found.is_empty() && other <= 1, "{found:?}, {other}");
+    }
+
+    #[test]
     fn of_neighbours_only_the_surest_patch_is_someone() {
         let mut sure = vec![-5.0; ROWS * COLS];
         (sure[100], sure[101], sure[100 + COLS], sure[300]) = (2.0, 3.0, 2.5, 1.0);

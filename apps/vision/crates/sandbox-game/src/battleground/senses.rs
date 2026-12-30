@@ -200,7 +200,7 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
         SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
         SoundKind::Reload => Some(NoiseKind::Reload),
         SoundKind::Pin => Some(NoiseKind::Pin),
-        SoundKind::Blast | SoundKind::Glass | SoundKind::Door => None,
+        SoundKind::Blast | SoundKind::Glass | SoundKind::Door | SoundKind::Kick | SoundKind::Crack => None,
     }
 }
 

@@ -45,7 +45,7 @@ impl BattleConfig {
     pub fn official_close() -> Self {
         let without = super::survivor::on_trial;
         let handling = !without("one-recoil");
-        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), ..Self::official_like() }
+        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), ..Self::official_like() }.with_armour()
     }
 }
 

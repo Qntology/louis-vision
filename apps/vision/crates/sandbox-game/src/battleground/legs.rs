@@ -80,6 +80,13 @@ pub struct Legs {
     began: bool,
 }
 
+impl Legs {
+    /// He stands still with his feet there, whatever they did before.
+    pub(super) fn stand_at(at: [[f32; 2]; 2], body: [f32; 2], was: Legs) -> Self {
+        Legs { set: true, at, from: at, swing: [0.0; 2], goes: 0.0, was: body, ..was }
+    }
+}
+
 impl Fighter {
     /// 0 standing, 1 crouched, 2 lying. With `close` it takes its time from one to the next.
     pub fn level(&self) -> f32 {

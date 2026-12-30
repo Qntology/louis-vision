@@ -405,6 +405,10 @@ pub struct Survivor {
     /// Metres to the next zone at the last look at the map, and looks at the wheel without getting on.
     far_to_go: f32,
     stood: u32,
+    /// Things it found worth less than what it wears (armour.rs); and that doors can be kicked in here (kicks.rs), and how often it did.
+    passed: super::armour::Passed,
+    boots: bool,
+    pub kicked: u32,
 }
 
 /// Steps a way to heal takes with the longest of them.
@@ -460,7 +464,7 @@ impl Default for Survivor {
             own: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
+            spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0,
         }
     }
 }
@@ -489,7 +493,7 @@ impl Survivor {
         let views = std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(if config.official_screen { 4 } else { 0 });
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { own: super::arms::Own::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -804,11 +808,30 @@ impl Survivor {
         (self.got_out, self.tried_way) = (self.indoors, Some(self.indoors));
         // It looks at the leaf it wants: the key moves that one alone.
         let mut act = turn(right, &[]);
-        act.extend([StepInput::hold(&["f"], 1), StepInput::wait(9)]);
+        if self.kicks_it(heading + right) {
+            self.kicked += 1;
+            self.own.legs = (self.own.legs - super::kicks::LEGS_KICK).max(0.0);
+            act.extend([StepInput::hold(&["LeftShift", "f"], 1), StepInput::wait(super::kicks::LASTS + 3)]);
+        } else {
+            act.extend([StepInput::hold(&["f"], 1), StepInput::wait(9)]);
+        }
         self.run(&mut act, 0.0, heading + right, 3.2);
         // The door stays its way until the map says that it is through.
         (self.last_way, self.want, self.scan) = (None, None, None);
         Some(act)
+    }
+
+    /// Somebody has just hit it, somebody was heard right behind the door, or the zone does not wait: then with the boot. Else nobody need hear it.
+    fn kicks_it(&self, way: f32) -> bool {
+        let behind = || [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).any(|b| b.age < 5.0 && b.metres < super::kicks::HEARS_BEHIND_M && turn_between(b.at, way).abs() < 0.8);
+        self.boots && self.own.legs > super::kicks::LEGS_KICK && (self.hurry || self.hurt_at.is_some_and(|at| self.now < at + 120) || behind())
+    }
+
+    /// Tests only: it stands before a house it wants into, and somebody has just hit it or not.
+    #[cfg(test)]
+    pub(super) fn wants_in(&mut self, now: u64, hurt: bool) {
+        (self.house_m, self.search, self.by_eye, self.third, self.came_down) = (Some(6.0), 6, now + 200, false, false);
+        self.hurt_at = hurt.then_some(now);
     }
 
     fn on_the_map(&self, w: &WayIn, heading: f32) -> Option<(f32, f32)> {
@@ -1480,6 +1503,7 @@ impl Survivor {
         }
         self.fresh &= !act.iter().any(|s| ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
         self.remembers_the_rifle_in(&act);
+        self.passed.goes(self.faces.or(signs.heading).unwrap_or(0.0), &act);
         act
     }
 
@@ -1785,6 +1809,9 @@ impl Survivor {
             }
             (self.listens, self.watched) = (0, 0);
         }
+        if signs.worse {
+            self.passed.stands_before(self.now);
+        }
         if signs.can_pick && self.after_thing < 40 {
             self.after_thing += 4;
             return press("f", 1);
@@ -1799,7 +1826,7 @@ impl Survivor {
         // The lower in the picture, the nearer it lies.
         let far = |s: &Sight| (1.5 / (-s.up).max(0.05).tan()).clamp(0.4, 25.0);
         let open = |s: &Sight| look.ways.is_empty() || (0..WAYS).min_by(|a, b| (self.way_at(*a) - s.right).abs().total_cmp(&(self.way_at(*b) - s.right).abs())).is_some_and(|i| look.ways[i] + 0.6 > far(s).min(9.0));
-        if let Some(thing) = of(SightKind::Thing).filter(|s| self.after_thing < 25 && open(s) && far(s) < 18.0).min_by(|a, b| far(a).total_cmp(&far(b))) {
+        if let Some(thing) = of(SightKind::Thing).filter(|s| self.after_thing < 25 && open(s) && far(s) < 18.0 && !self.passed.knows(heading + s.right, far(s), self.now)).min_by(|a, b| far(a).total_cmp(&far(b))) {
             // In a room the wall pushes the camera up to the head, and nobody tells how far: what lies there is looked at by the eye before it goes.
             if self.stoops && self.views == 4 && self.shoulders && self.indoors {
                 self.by_eye = self.now + 60;

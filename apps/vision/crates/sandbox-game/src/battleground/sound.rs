@@ -28,10 +28,13 @@ pub enum SoundKind {
     Glass,
     /// A door that is opened or shut, with the closer look.
     Door,
+    /// A door that is kicked in, and a helmet or a vest that breaks.
+    Kick,
+    Crack,
 }
 
 impl SoundKind {
-    pub const ALL: [SoundKind; 8] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass, SoundKind::Door];
+    pub const ALL: [SoundKind; 10] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass, SoundKind::Door, SoundKind::Kick, SoundKind::Crack];
 
     /// Loudness at the source, the distance at which half is left, and the distance beyond which it is dropped.
     fn carries(self) -> (f32, f32, f32) {
@@ -44,6 +47,8 @@ impl SoundKind {
             SoundKind::Blast => (1.4, 40.0, 450.0),
             SoundKind::Glass => (0.4, 8.0, 90.0),
             SoundKind::Door => (0.17, 4.0, 28.0),
+            SoundKind::Kick => (0.75, 14.0, 170.0),
+            SoundKind::Crack => (0.3, 5.0, 40.0),
         }
     }
 }
@@ -299,6 +304,8 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
         SoundKind::Blast => 1.6,
         SoundKind::Glass => 0.6,
         SoundKind::Door => 0.55,
+        SoundKind::Kick => 0.6,
+        SoundKind::Crack => 0.28,
     } * long;
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
@@ -360,6 +367,34 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
                     let groans = (std::f32::consts::TAU * (hz * t + 14.0 * t * t)).sin() * (0.5 + 0.5 * (std::f32::consts::TAU * 23.0 * t).sin()) * (t / 0.08).min(1.0) * ((end - t) / 0.08).clamp(0.0, 1.0);
                     let knock = if t < end { 0.0 } else { (-(t - end) / 0.035).exp() };
                     0.9 * wood[i] * (-t / 0.012).exp() + 0.12 * groans + 5.0 * thud[i] * knock + 0.8 * (std::f32::consts::TAU * 118.0 * deep * t).sin() * knock
+                })
+                .collect()
+        }
+        SoundKind::Kick => {
+            // The boot on hollow wood, the frame that splinters, and the leaf that comes to a stop.
+            let (boom, wood) = (low_pass(&noise, 170.0 * deep), low_pass(&noise, 1500.0 * deep));
+            let splinters: Vec<(f32, f32)> = (0..7).map(|_| (rng.range_f32(0.004, 0.11) * long, rng.range_f32(0.3, 0.9))).collect();
+            let (hz, stop) = (rng.range_f32(82.0, 104.0) * deep, rng.range_f32(0.15, 0.19) * long);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let after = |at: f32, wide: f32| if t < at { 0.0 } else { (-(t - at) / wide).exp() };
+                    let snaps: f32 = splinters.iter().map(|&(at, much)| much * after(at, 0.007)).sum();
+                    let hollow = (std::f32::consts::TAU * hz * t).sin() * after(0.0, 0.075) + 0.6 * (std::f32::consts::TAU * hz * 2.3 * t).sin() * after(0.0, 0.04);
+                    (t / 0.004).min(1.0) * (0.75 * hollow + 5.0 * boom[i] * (after(0.0, 0.06) + 0.6 * after(stop, 0.05)) + 0.9 * wood[i] * snaps + 1.0 * wood[i] * after(stop, 0.03))
+                })
+                .collect()
+        }
+        SoundKind::Crack => {
+            // A hard shell that splits, and a few pieces that rattle down.
+            let (hz, wood) = (rng.range_f32(900.0, 1300.0) * deep, low_pass(&noise, 3000.0 * deep));
+            let falls: Vec<f32> = (0..4).map(|_| rng.range_f32(0.07, 0.22) * long).collect();
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let ring = 0.5 * ((std::f32::consts::TAU * hz * t).sin() + 0.6 * (std::f32::consts::TAU * hz * 2.76 * t).sin()) * (-t / 0.02).exp();
+                    let rattles: f32 = falls.iter().filter(|at| t >= **at).map(|at| (-(t - at) / 0.008).exp()).sum();
+                    ring + 1.1 * wood[i] * (-t / 0.014).exp() + 0.45 * wood[i] * rattles
                 })
                 .collect()
         }

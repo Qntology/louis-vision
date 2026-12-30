@@ -9,8 +9,11 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
+pub mod armour;
+pub mod armour_drills;
 pub mod arms;
 pub mod island_eyes;
+pub mod kicks;
 pub mod bots;
 pub mod cars;
 mod climb;

@@ -248,6 +248,25 @@ mod tests {
     }
 
     #[test]
+    fn a_kicked_door_and_broken_armour_are_new_to_them_and_what_they_say_of_them_is_written_down() {
+        use super::super::SoundKind;
+        let ears = Ears::own().unwrap();
+        for kind in [SoundKind::Door, SoundKind::Glass, SoundKind::Kick, SoundKind::Crack] {
+            let mut said = std::collections::BTreeMap::new();
+            for (seed, far) in (0..24u64).map(|s| (s, [5.0, 12.0, 25.0, 60.0][s as usize % 4])) {
+                let heard = ears.hear_piece(&second_of(kind, [far, 1.0, 2.0], seed)).unwrap();
+                *said.entry(heard.first().map_or("nothing".to_string(), |n| format!("{:?}", n.kind))).or_insert(0) += 1;
+            }
+            println!("{kind:?}: {said:?} of 24");
+        }
+        // The sounds they were taught begin as they did: new ones come after them, and move none.
+        let voices = super::super::SoundKind::ALL;
+        assert_eq!(voices[..8], [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass, SoundKind::Door]);
+        let sum = second_of(SoundKind::Door, [5.0, 1.0, 2.0], 3).iter().map(|v| i64::from(*v).abs()).sum::<i64>();
+        println!("a door sums up to {sum}");
+    }
+
+    #[test]
     fn loading_and_the_pin_of_a_grenade_are_told_apart() {
         use super::super::SoundKind;
         let ears = Ears::own().unwrap();

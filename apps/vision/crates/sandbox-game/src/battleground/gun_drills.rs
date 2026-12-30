@@ -12,7 +12,7 @@ use super::{real, BattleConfig, Level};
 const ALL: Told = Told { people: true, things: true, ways: true, sounds: true };
 
 /// A small island by these rules on which nobody comes down from a plane.
-fn ground(seed: u64, config: BattleConfig, size_m: f32) -> Battle {
+pub(super) fn ground(seed: u64, config: BattleConfig, size_m: f32) -> Battle {
     let mut b = Battle::new(seed, BattleConfig { size_m, bots: 1, like: false, streamed: false, ..config });
     (b.config.like, b.goes_on) = (config.like, true);
     let whole = Zone { x: size_m / 2.0, z: size_m / 2.0, r: size_m * 0.6 };
