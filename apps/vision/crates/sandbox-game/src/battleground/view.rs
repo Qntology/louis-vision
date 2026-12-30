@@ -192,7 +192,7 @@ pub struct View<'a> {
     /// The paint of this match, with `close`.
     pub(super) style: Option<Style>,
     /// The darkness of this picture, if there is any (lamplight.rs).
-    gloom: Option<super::lamplight::Gloom<'a>>,
+    pub(super) gloom: Option<super::lamplight::Gloom<'a>>,
 }
 
 /// A line of sight over the ground, one long, and the cosine between it and the middle of the picture.
@@ -727,6 +727,8 @@ impl<'a> View<'a> {
         }
         self.shadows(&mut out, &depth, &grassy, x, cards, seen);
         let mut nearest = [f32::INFINITY; H];
+        // At dusk and at night how far away the smoke is that covers a point.
+        let mut smoky = if game.config.dark > 0.0 && self.gloom.is_some() { vec![f32::INFINITY; H] } else { Vec::new() };
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
@@ -741,7 +743,7 @@ impl<'a> View<'a> {
                 if let Some(g) = grows {
                     g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
                 }
-                self.card(&mut out, &mut whose, &mut nearest, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+                self.card(&mut out, &mut whose, &mut nearest, (&mut smoky, &built), x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -808,13 +810,13 @@ impl<'a> View<'a> {
             if let Some(g) = grows {
                 g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
             }
-            self.card(&mut out, &mut whose, &mut nearest, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+            self.card(&mut out, &mut whose, &mut nearest, (&mut smoky, &built), x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
         }
         if let Some(g) = grows {
             g.paint(x, 0.0, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
         }
         if let Some(gloom) = &self.gloom {
-            (0..H).for_each(|y| built[y] = built[y].min(depth[y]).min(nearest[y]).min(leafy.far.get(y).copied().unwrap_or(f32::INFINITY)));
+            (0..H).for_each(|y| built[y] = built[y].min(depth[y]).min(nearest[y]).min(leafy.far.get(y).copied().unwrap_or(f32::INFINITY)).min(smoky.get(y).copied().unwrap_or(f32::INFINITY)));
             gloom.darkens(&mut out, &built, (dx, dz), square, horizon, focal);
         }
         (out, whose)
@@ -925,7 +927,7 @@ impl<'a> View<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], smoky: (&mut [f32], &[f32]), x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
         if let Some(m) = &card.model {
             return self.shape(out, whose, nearest, x, card, m, far, curtain, depth_of, grassy);
         }
@@ -933,6 +935,11 @@ impl<'a> View<'a> {
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
         let u = (slope - off.tan()) * depth;
+        if let What::Smoke(r) = card.what {
+            if !smoky.0.is_empty() {
+                return self.soft_smoke(out, whose, smoky, (u, card.y, r), depth, far, curtain, depth_of);
+            }
+        }
         let tall = match card.what {
             What::Person(f, _) => TALL[f.stance] + 0.1,
             What::Body(..) => 0.4,

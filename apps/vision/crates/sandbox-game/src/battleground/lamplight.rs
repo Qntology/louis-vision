@@ -95,6 +95,14 @@ impl<'a> Gloom<'a> {
     }
 }
 
+/// Smoke as light shows it: how much of what is behind it a line hides that passes `off` from the middle of a cloud of radius `r`, and how far before the middle
+/// it begins there. Thin at the rim, torn by a noise of its own.
+fn puff(r: f32, off: f32, u: f32, h: f32) -> Option<(f32, f32)> {
+    let torn = sandbox_world::rng::fbm(91, u * 0.9 + 40.0, h * 0.9 + 40.0, 3) - 0.5;
+    let deep = 1.0 - (off / (r * (1.0 + 0.3 * torn))).powi(2);
+    (deep > 0.0).then(|| ((1.0 - (-5.0 * deep * (1.0 + 0.8 * torn)).exp()).clamp(0.0, 1.0), r * deep.sqrt()))
+}
+
 fn over(p: &mut [u8], c: [f32; 3], part: f32) {
     for (v, c) in p.iter_mut().zip(c) {
         *v = (f32::from(*v) + (c - f32::from(*v)) * part.clamp(0.0, 1.0)) as u8;
@@ -102,6 +110,35 @@ fn over(p: &mut [u8], c: [f32; 3], part: f32) {
 }
 
 impl View<'_> {
+    /// One line of a cloud at dusk or at night, where flat grey would show as a cut-out in the light of a lamp. By day smoke is drawn as ever.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn soft_smoke(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], (smoky, built): (&mut [f32], &[f32]), (u, foot, r): (f32, f32, f32), ahead: f32, far: f32, curtain: f32, depth: &[f32; H]) {
+        // The sky gets darker than the ground by the night: a rim before it has to go over into that.
+        let sky: [f32; 3] = self.gloom.as_ref().map_or([1.0; 3], |g| std::array::from_fn(|k| g.sky[k] / g.outside[k]));
+        for y in 0..H {
+            let h = self.eye[1] - foot + (self.horizon - y as f32 - 0.5) * ahead / self.focal;
+            let off = u.hypot(h - r);
+            if off > r * 1.2 || depth[y] < far - r {
+                continue;
+            }
+            let Some((hides, before)) = puff(r, off, u, h) else { continue };
+            // Only what of it lies before the ground or a wall.
+            let shade = 206.0 * (0.8 + 0.2 * sandbox_world::rng::fbm(92, u * 1.6 + 40.0, h * 1.6 + 40.0, 3));
+            let c = self.lit([shade; 3], far, curtain);
+            let open = depth[y].is_infinite() && built[y].is_infinite() && smoky[y].is_infinite();
+            if open {
+                out[y] = std::array::from_fn(|k| (f32::from(out[y][k]) * sky[k]) as u8);
+            }
+            over(&mut out[y], c, hides);
+            if hides > 0.5 {
+                whose[y] = 0;
+            }
+            if open || hides > 0.35 {
+                smoky[y] = smoky[y].min((far - before).max(0.3));
+            }
+        }
+    }
+
     /// Where something is in the picture, and how far before the eye.
     fn point_of(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
         let (dx, dz) = (p[0] - self.eye[0], p[2] - self.eye[2]);
