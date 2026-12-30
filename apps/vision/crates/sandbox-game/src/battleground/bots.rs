@@ -186,6 +186,11 @@ impl Mind {
     pub(super) fn side(&self) -> f32 {
         if self.side < 0.0 { -1.0 } else { 1.0 }
     }
+
+    #[cfg(test)]
+    pub(super) fn tries(&mut self, side: f32) {
+        self.side = side;
+    }
 }
 
 impl Battle {

@@ -1021,8 +1021,8 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
         let lies = up(2);
         pose = if level >= 2.0 { lies } else { between(&pose, &lies, soft(0.0, 1.0, level - 1.0)) };
     }
-    if f.lean != 0.0 && level <= 1.0 {
-        pose = leans(pose, f.lean, f.hips());
+    if f.leaning() != 0.0 {
+        pose = leans(pose, f.leaning(), f.hips());
     }
     if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) }
 }

@@ -279,9 +279,17 @@ fn stands_in(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<f32> {
     if f.stance == 2 {
         return hits(o, d, f).map(|(t, _)| t + 0.3);
     }
-    let (x, z, flat) = (f.x - o[0], f.z - o[2], d[0].hypot(d[2]).max(1e-3));
-    let (t, off) = ((x * d[0] + z * d[2]) / (flat * flat), (x * d[2] - z * d[0]).abs() / flat);
-    let (high, tall) = (o[1] + d[1] * t - f.y, f.tall() - f.dips());
+    let flat = d[0].hypot(d[2]).max(1e-3);
+    let line = |x: f32, z: f32| ((x * d[0] + z * d[2]) / (flat * flat), (x * d[2] - z * d[0]).abs() / flat);
+    let (mut t, mut off) = line(f.x - o[0], f.z - o[2]);
+    let (mut high, tall) = (o[1] + d[1] * t - f.y, f.tall() - f.dips());
+    if f.leaning() != 0.0 {
+        // By where his middle comes to lie at that height; and there it is a little lower than when he stands upright.
+        let up = high + (f.y + tall - f.on_him(tall)[1]) * ((high - f.hips()) / (tall - f.hips())).clamp(0.0, 1.0);
+        let at = f.on_him(up);
+        (t, off) = line(at[0] - o[0], at[2] - o[2]);
+        high = up;
+    }
     // Legs apart, a chest, a neck and a head.
     let wide = if high > tall - 0.27 { (0.13f32.powi(2) - (high - tall + 0.14).powi(2)).max(0.0).sqrt() } else if high > tall - 0.34 { 0.07 } else if high > tall * 0.5 { 0.21 } else { 0.17 };
     (t > 0.1 && high > 0.0 && off < wide).then_some(t + 0.12)
@@ -349,6 +357,20 @@ mod tests {
     use super::super::kit::Parts;
     use super::super::{BattleConfig, StepInput};
     use super::*;
+
+    #[test]
+    fn who_leans_throws_his_shadow_where_his_head_is() {
+        let mut f = night(1.0, 20.0).fighters[1].clone();
+        let from = [f.x, f.y + 1.6, f.z - 6.0];
+        let meets = |f: &Fighter, to: [f32; 3]| { let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]; let l = d.iter().map(|v| v * v).sum::<f32>().sqrt(); stands_in(from, d.map(|v| v / l), f).is_some() };
+        let upright = [f.x, f.y + f.tall() - f.dips() - 0.13, f.z];
+        assert!(meets(&f, upright));
+        for lean in [1.0, -1.0] {
+            f.lean = lean;
+            let head = f.on_him(f.tall() - f.dips() - 0.13);
+            assert!(meets(&f, head) && !meets(&f, upright) && meets(&f, [f.x, f.y + 0.4, f.z]), "{lean}");
+        }
+    }
 
     /// Two on a plain at night, the second looking at the first, with a lamp that is off.
     fn night(dark: f32, far: f32) -> Battle {

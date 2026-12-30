@@ -2221,6 +2221,7 @@ impl Battle {
     /// A bot: loots until it has a rifle, keeps inside the zone, shoots at whom it sees after a moment.
     fn think(&mut self, i: usize) {
         if self.fighters[i].boots.kick.is_some() || self.vaults_on(i) {
+            self.leans(i, 0.0);
             return;
         }
         self.bot_uses_kit(i);
@@ -2349,7 +2350,7 @@ impl Battle {
 pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
     let tall = f.tall() - f.dips();
     let lies = f.level() > 1.5;
-    if f.lean != 0.0 && !lies {
+    if f.leaning() != 0.0 {
         return match f.meets_leaning(o, d, tall) {
             (Some(h), Some(b)) => Some((h.min(b), h < b)),
             (Some(h), None) => Some((h, true)),

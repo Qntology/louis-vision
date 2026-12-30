@@ -32,13 +32,31 @@ impl Fighter {
         0.93 - 0.48 * self.level().min(1.0)
     }
 
+    /// How far he leans just now: who lies down brings his body back over his feet as he does, for his picture, his eye and what a round meets alike.
+    pub(super) fn leaning(&self) -> f32 {
+        if self.lean == 0.0 { 0.0 } else { self.lean * (3.0 - 2.0 * self.level()).clamp(0.0, 1.0) }
+    }
+
     /// Where a place on his middle is that lies so high when he is upright.
     pub(super) fn on_him(&self, high: f32) -> [f32; 3] {
-        if self.lean == 0.0 {
+        let lean = self.leaning();
+        if lean == 0.0 {
             return [self.x, self.y + high, self.z];
         }
-        let ([aside, high], (s, c)) = (leaned(self.lean, self.hips(), high), self.yaw.sin_cos());
+        let ([aside, high], (s, c)) = (leaned(lean, self.hips(), high), self.yaw.sin_cos());
         [self.x + c * aside, self.y + high, self.z - s * aside]
+    }
+
+    /// The same of a place or a way that is known: as it would be if he stood upright. Said from his feet.
+    pub(super) fn upright(&self, p: [f32; 3], d: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+        let ((s, c), lean, hips) = (self.yaw.sin_cos(), self.leaning(), self.hips());
+        let his = |v: [f32; 3]| [v[0] * c - v[2] * s, v[1], v[0] * s + v[2] * c];
+        let back = |v: [f32; 3]| [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s];
+        let (rs, rc) = (lean * ROLL).sin_cos();
+        let rolled = |v: [f32; 3]| [v[0] * rc - v[1] * rs, v[0] * rs + v[1] * rc, v[2]];
+        let q = his([p[0] - self.x, p[1] - self.y, p[2] - self.z]);
+        let q = rolled([q[0] - HIPS * lean, q[1] - hips, q[2]]);
+        (back([q[0], q[1] + hips, q[2]]), back(rolled(his(d))))
     }
 
     /// Where a round meets somebody who leans: legs, trunk and head, each a box of its own that is turned as he is.
@@ -46,11 +64,12 @@ impl Fighter {
         let (s, c) = self.yaw.sin_cos();
         let his = |v: [f32; 3]| [v[0] * c - v[2] * s, v[1], v[0] * s + v[2] * c];
         let (from, way) = (his([o[0] - self.x, o[1] - self.y, o[2] - self.z]), his(d));
-        let ((rs, rc), hips) = ((self.lean * ROLL).sin_cos(), self.hips());
+        let lean = self.leaning();
+        let ((rs, rc), hips) = ((lean * ROLL).sin_cos(), self.hips());
         let rolled = |v: [f32; 3]| [v[0] * rc - v[1] * rs, v[0] * rs + v[1] * rc, v[2]];
-        let (over, turned) = (rolled([from[0] - HIPS * self.lean, from[1] - hips, from[2]]), rolled(way));
+        let (over, turned) = (rolled([from[0] - HIPS * lean, from[1] - hips, from[2]]), rolled(way));
         let part = |o: [f32; 3], d: [f32; 3], x: [f32; 2], y: [f32; 2], z: f32| ray_box(o, d, &Block { lo: [x[0], -z], hi: [x[1], z], y, solid: Solid::Wall });
-        let middle = HIPS * self.lean * 0.5;
+        let middle = HIPS * lean * 0.5;
         let legs = part(from, way, [middle - 0.24, middle + 0.24], [0.0, hips], 0.28);
         let trunk = part(over, turned, [-0.27, 0.27], [-0.06, tall - HEAD_H - hips], 0.28);
         let head = part(over, turned, [-0.13, 0.13], [tall - HEAD_H - hips, tall - hips], 0.13);
@@ -70,7 +89,7 @@ impl Battle {
         if to == 0.0 && f.lean == 0.0 {
             return;
         }
-        let free = f.stance < 2 && f.level() <= 1.0 && !f.swims && f.vault.is_none() && f.lands.is_none() && f.flies == 0;
+        let free = f.stance < 2 && f.level() <= 1.0 && !f.swims && f.vault.is_none() && f.lands.is_none() && f.flies == 0 && f.boots.kick.is_none();
         let mut to = if free { to } else { 0.0 };
         if to != 0.0 {
             let (high, (s, c)) = (f.eye_high() - f.dips(), f.yaw.sin_cos());
@@ -85,7 +104,7 @@ impl Battle {
 
     /// How far to the right of the upright eye the camera stands behind the shoulder.
     pub(super) fn camera_aside(&self) -> f32 {
-        let l = self.fighters[0].lean;
+        let l = self.fighters[0].leaning();
         0.3 + if l < 0.0 { (0.6 + CAMERA) * l } else { CAMERA * l }
     }
 
@@ -104,7 +123,9 @@ impl Battle {
         }
         let (s, c) = way_there(f, at);
         let [aside, up] = leaned(1.0, f.hips(), high);
-        [f.mind.side(), -f.mind.side()].into_iter().find(|side| {
+        // Who leans out already stays on that side: to change it would bring him back behind his cover each time he finds somebody.
+        let first = if f.lean == 0.0 { f.mind.side() } else { f.lean.signum() };
+        [first, -first].into_iter().find(|side| {
             let o = [f.x + c * aside * side, f.y + up, f.z - s * aside * side];
             let (d, far) = way(o);
             self.first_solid(eye, [c * side, 0.0, -s * side], aside + HEAD_M) > aside && self.first_solid(o, d, far) > far - 0.6
@@ -240,6 +261,53 @@ mod tests {
             b.act_unseen(&[holds(&[key], STEPS), StepInput { keys: vec![key.into()], buttons: vec!["0".into(), "1".into()], repeat: Repeat(3), ..Default::default() }, StepInput::wait(6)]).unwrap();
             assert_eq!(b.fighters[1].health < 100.0, falls, "{key}: {}", b.fighters[1].health);
         }
+    }
+
+    #[test]
+    fn who_lies_down_or_climbs_while_he_leans_comes_back_over_his_feet() {
+        use super::super::figure::people::{somebody, Doing};
+        let mut b = post(BattleConfig::official_close());
+        b.fighters[1].alive = false;
+        b.act_unseen(&[StepInput::hold(&["c"], 1), StepInput::wait(12), holds(&["e"], STEPS), holds(&["z", "e"], 1)]).unwrap();
+        let mut was = b.player().eye();
+        for _ in 0..10 {
+            let f = b.player().clone();
+            // Drawn where a round meets him, and no leap of the eye.
+            if f.level() < 1.5 {
+                let m = somebody(5, &f, 0, Doing::default(), [0.0; 2], 0.0);
+                let high = f.y + f.tall() - f.dips() - 0.12;
+                let across = |has: &dyn Fn([f32; 3], [f32; 3]) -> bool| { let v: Vec<f32> = (0..200).map(|i| f.x - 1.0 + i as f32 * 0.01).filter(|x| has([*x, high, f.z + 8.0], [0.0, 0.0, -1.0])).collect(); v.iter().sum::<f32>() / v.len().max(1) as f32 };
+                let (met, drawn) = (across(&|o, d| hits(o, d, &f).is_some()), across(&|o, d| m.first(o, d).is_some()));
+                assert!((met - drawn).abs() < 0.14, "level {}: met at {met}, drawn at {drawn}", f.level());
+            }
+            b.act_unseen(&[StepInput::wait(1)]).unwrap();
+            let eye = b.player().eye();
+            assert!((eye[0] - was[0]).abs() < 0.14, "{was:?} {eye:?}");
+            was = eye;
+        }
+        // One of the others begins to climb while he leans.
+        let mut b = post(BattleConfig::official_close());
+        let f = &mut b.fighters[1];
+        (f.lean, f.vault) = (0.6, Some(super::super::moves::Vault { to: (f.x, f.z), left: 9, over: None }));
+        b.act_unseen(&[StepInput::wait(5)]).unwrap();
+        assert!(b.fighters[1].vault.is_some() && b.fighters[1].lean.abs() < 1e-6, "{}", b.fighters[1].lean);
+    }
+
+    #[test]
+    fn who_leans_out_and_finds_somebody_stays_on_that_side() {
+        let mut b = post(BattleConfig::official_close());
+        b.stand(1, (150.0, 152.2), 0);
+        b.stand(0, (150.0, 128.0), 0);
+        let at = b.fighters[0].chest();
+        for lean in [0.7f32, -0.7] {
+            b.fighters[1].lean = lean;
+            for side in [1.0, -1.0] {
+                b.fighters[1].mind.tries(side);
+                assert_eq!(b.leans_out_to(1, at), Some(lean.signum()));
+            }
+        }
+        b.fighters[1].lean = 0.0;
+        assert_ne!(b.leans_out_to(1, at), { b.fighters[1].mind.tries(1.0); b.leans_out_to(1, at) });
     }
 
     #[test]
