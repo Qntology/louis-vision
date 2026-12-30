@@ -385,6 +385,11 @@ impl Battle {
         self.door(d).at
     }
 
+    /// The way out through it, and half of how wide it is.
+    pub fn door_way(&self, d: usize) -> (f32, f32) {
+        (self.door(d).out, self.door(d).half)
+    }
+
     fn gives_at_once(&self, d: usize) -> bool {
         self.doors[d].struck || hash2(self.seed ^ 0x6b69_636b, d as i32, 3) % 10 < GIVES_FIRST
     }

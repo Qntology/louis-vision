@@ -474,7 +474,7 @@ impl Survivor {
         self.sounds.add(&super::super::hearing::Noise::known(NoiseKind::Shot, 0.0, metres), way, 0);
     }
 
-    fn how_it_stood(&self) -> Stood {
+    pub(super) fn how_it_stood(&self) -> Stood {
         Stood { third: self.third, stance: if self.lies { 2 } else { usize::from(self.low) }, pitch: self.pitch, focal: self.focal }
     }
 

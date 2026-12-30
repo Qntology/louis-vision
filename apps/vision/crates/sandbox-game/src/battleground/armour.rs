@@ -396,6 +396,21 @@ impl Passed {
         self.places.iter().any(|p| now < p.1 + REMEMBERS && (p.0[0] - to[0]).hypot(p.0[1] - to[1]) < SAME_M + 0.15 * metres)
     }
 
+    /// Where it stands, by its own steps.
+    pub fn stands_at(&self) -> [f32; 2] {
+        self.at
+    }
+
+    /// It did not come away from there.
+    pub fn is_back_at(&mut self, at: [f32; 2]) {
+        self.at = at;
+    }
+
+    /// What it went to cannot be come to from here, however far off it lies.
+    pub fn stands_before_it(&mut self, now: u64) {
+        self.places.extend(self.to.map(|to| (to, now)));
+    }
+
     /// Where an act brings it, if nothing stands in its way.
     pub fn goes(&mut self, heading: f32, act: &[StepInput]) {
         let mut way = heading;
