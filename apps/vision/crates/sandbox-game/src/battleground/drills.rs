@@ -91,7 +91,7 @@ pub fn duel(seed: u64, level: Level) -> Result<Battle, String> {
     Ok(game)
 }
 
-fn set_duel(game: &mut Battle, seed: u64, at: (f32, f32)) -> Result<(), String> {
+pub(super) fn set_duel(game: &mut Battle, seed: u64, at: (f32, f32)) -> Result<(), String> {
     game.loot.clear();
     game.arm(0, 60);
     let foe = game.spot(at, (25.0, 60.0)).ok_or("no place for the other")?;
@@ -145,6 +145,10 @@ pub fn among(seed: u64, level: Level, foes: u32) -> Result<Battle, String> {
     }
     game.config.throwables = true;
     game.config.real = std::env::var_os("REAL").is_some();
+    // The wide picture from behind the shoulder, and the right button as the official benchmark has it.
+    if std::env::var_os("OFFICIAL").is_some() {
+        (game.config.real, game.config.official_screen, game.third) = (true, true, true);
+    }
     Ok(game)
 }
 
@@ -205,7 +209,7 @@ fn empty_island(seed: u64, level: Level, bots: u32) -> Battle {
     game
 }
 
-fn place_player(game: &mut Battle) -> Result<(f32, f32), String> {
+pub(super) fn place_player(game: &mut Battle) -> Result<(f32, f32), String> {
     let at = game.spot((game.config.size_m / 2.0, game.config.size_m / 2.0), (20.0, 260.0)).ok_or("no place on the island")?;
     let yaw = game.rng.range_f32(-3.14, 3.14);
     game.put(0, at, yaw);

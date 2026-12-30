@@ -90,7 +90,7 @@ pub struct Bullet {
     by: usize,
     at: [f32; 3],
     /// Direction over the ground, and how fast it rises.
-    level: [f32; 2],
+    pub(super) level: [f32; 2],
     rises: f32,
     gone: f32,
     gun: Gun,

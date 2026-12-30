@@ -11,6 +11,8 @@ use super::senses::{WAYS, WAY_M};
 use crate::render::GameFrame;
 
 const OWN: &[u8] = include_bytes!("../../assets/island_eye.safetensors");
+/// Taught on what `close` draws, as wide as the official screen shows it.
+const CLOSER: &[u8] = include_bytes!("../../assets/closer_eye.safetensors");
 
 /// Which layers halve the picture. The others add to what comes in.
 const HALVES: [bool; 8] = [true, true, false, true, false, true, false, false];
@@ -28,14 +30,15 @@ pub struct QuickEye {
 }
 
 impl QuickEye {
-    pub fn own(device: &Device) -> Result<Self> {
+    /// `closer`: for pictures drawn with `close`.
+    pub fn own(device: &Device, closer: bool) -> Result<Self> {
         // Another eye than its own, to set two beside each other before one goes into the program.
         match std::env::var_os("BATTLE_EYE") {
             Some(file) => {
                 eprintln!("[BATTLE EYE] not its own: {}", file.to_string_lossy());
                 Self::load(&std::fs::read(file)?, device)
             }
-            None => Self::load(OWN, device),
+            None => Self::load(if closer { CLOSER } else { OWN }, device),
         }
     }
 
@@ -97,11 +100,19 @@ mod tests {
     /// What the net that was taught (tools/distill/island_eye.py) says of three made pictures: how sure of people on the whole, the surest
     /// thing, the places in one patch, and two ways that differ, before they are made metres: open ones are all ten there. Written by its export.
     const TAUGHT: [[f32; 6]; 3] = [[-4.150571, 1.46743, 0.273102, -0.309941, 33.491173, 34.221958], [-5.959038, -2.396233, 0.51964, 0.162629, 36.107796, 37.194492], [-10.42768, -3.012019, 0.399793, -0.045872, 31.806868, 18.631565]];
+    /// The same of the eye for the closer look.
+    const TAUGHT_CLOSER: [[f32; 6]; 3] = [[-4.953091, -1.625789, -0.143984, -0.161382, -0.167932, -0.390772], [-5.252926, -1.887118, -0.120616, -0.060046, 0.394402, -0.916507], [-6.086765, -2.057728, 0.051893, 0.137466, -0.630959, -1.790342]];
 
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {
-        let eye = QuickEye::own(&Device::Cpu).unwrap();
-        for (seed, taught) in TAUGHT.iter().enumerate() {
+        for (closer, answers) in [(false, TAUGHT), (true, TAUGHT_CLOSER)] {
+            the_eye_says(closer, answers);
+        }
+    }
+
+    fn the_eye_says(closer: bool, answers: [[f32; 6]; 3]) {
+        let eye = QuickEye::own(&Device::Cpu, closer).unwrap();
+        for (seed, taught) in answers.iter().enumerate() {
             let mut frame = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![0; (FRAME_W * FRAME_H * 3) as usize] };
             for (i, v) in frame.rgb[SKY_ROWS * PATCH * FRAME_W as usize * 3..].iter_mut().enumerate() {
                 let (x, y, c) = (i / 3 % FRAME_W as usize, i / 3 / FRAME_W as usize, i % 3);

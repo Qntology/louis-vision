@@ -325,7 +325,8 @@ impl Battle {
         // The error of the aim wanders and settles while it stays on the same one.
         mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;
         if self.step % 9 == 0 {
-            mind.aim_off = (self.rng.range_f32(-1.0, 1.0) * mind.aim_size, self.rng.range_f32(-0.6, 0.6) * mind.aim_size);
+            let size = mind.aim_size * if self.config.handling { super::arms::BOTS_AIM } else { 1.0 };
+            mind.aim_off = (self.rng.range_f32(-1.0, 1.0) * size, self.rng.range_f32(-0.6, 0.6) * size);
         }
         let way = (tx - x).atan2(tz - z) + mind.aim_off.0;
         let off = self.turn_to(i, way, skill);
@@ -335,7 +336,8 @@ impl Battle {
         if mind.react_left == 0 && off < 0.05 && mag > 0 && self.fighters[i].reload_left == 0 {
             if mind.burst_left > 0 {
                 let before = self.fighters[i].mag;
-                self.fire(i, 0.004);
+                let spread = if self.config.handling { self.strays_of(i, far) } else { 0.004 };
+                self.fire(i, spread);
                 mind.burst_left -= before - self.fighters[i].mag;
                 if mind.burst_left == 0 {
                     // The farther he is, the longer it lets the rifle settle.
@@ -574,6 +576,7 @@ impl Battle {
         if self.vaults_on(i) {
             return;
         }
+        let Some(way) = self.goes_through_a_door(i, way) else { return };
         let side = self.fighters[i].turn_side;
         self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-0.2, 0.2);
         if !self.walk(i, way, speed) {

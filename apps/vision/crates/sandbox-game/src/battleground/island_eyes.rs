@@ -108,8 +108,9 @@ impl Reader {
 }
 
 enum Eyes {
-    /// Looks at the picture itself: a few steps of the game sooner, and needs no other model.
-    Quick(QuickEye),
+    /// Looks at the picture itself: a few steps of the game sooner, and needs no other model. One for the flat pictures and one for those of
+    /// `close`, and which of them looks now.
+    Quick(Box<[QuickEye; 2]>, usize),
     /// The reader over the first layers of EmbeddingGemma 2, the eyes until 2026-12-28. Kept to measure against.
     Patient(Box<VisionTower>, Reader),
 }
@@ -126,7 +127,7 @@ pub struct Learned {
 impl Learned {
     /// The player's eyes and ears. They are inside the program.
     pub fn own(device: &Device) -> Result<Self> {
-        Ok(Learned { eyes: Eyes::Quick(QuickEye::own(device)?), ears: Ears::own()?, onsets: Onsets::own()? })
+        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, false)?, QuickEye::own(device, true)?]), 0), ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// `gemma`: the folder of `embeddinggemma-2`.
@@ -145,7 +146,7 @@ impl Learned {
     /// What it says of the picture, and the limits above which a patch counts.
     fn say(&self, frame: &GameFrame) -> Result<(Said, [f32; 2])> {
         Ok(match &self.eyes {
-            Eyes::Quick(eye) => (eye.say(frame)?, eye.limits),
+            Eyes::Quick(eyes, now) => (eyes[*now].say(frame)?, eyes[*now].limits),
             Eyes::Patient(tower, reader) => (reader.said_and_ways(patch_vectors(tower, frame)?)?, reader.limits),
         })
     }
@@ -183,6 +184,12 @@ fn peaks(sure: &[f32], limit: f32) -> Vec<usize> {
 impl Senses for Learned {
     fn name(&self) -> &str {
         "learned"
+    }
+
+    fn painted(&mut self, closer: bool) {
+        if let Eyes::Quick(_, now) = &mut self.eyes {
+            *now = usize::from(closer);
+        }
     }
 
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look {

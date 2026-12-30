@@ -4,14 +4,19 @@
 use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
+use super::houses::Canvas;
+use super::figure::{self, Look, Model};
 use super::land::Cover;
+use super::look::Style;
+use super::outdoors;
+use super::plants::{self, Growth};
 use super::world::{turn_between, Battle, Fighter, LootKind, Solid, HEAD_H, MAP_NEAR_M, TALL};
 use crate::render::GameFrame;
 
 pub const FRAME_W: u32 = 1024;
 pub const FRAME_H: u32 = 576;
 const W: usize = FRAME_W as usize;
-const H: usize = FRAME_H as usize;
+pub(super) const H: usize = FRAME_H as usize;
 const FAR: f32 = 320.0;
 /// Farther than this the grain of leaves, planks and grass is not drawn: it would be smaller than a point.
 const FINE_M: f32 = 70.0;
@@ -83,6 +88,8 @@ pub const OFFICIAL_FOCAL: f32 = W as f32 / 2.0;
 pub const OFFICIAL_BAR: (usize, usize, usize, usize) = (402, 551, 220, 8);
 /// Its colours by the same reader: at most health, about half and when little is left. At which part they change is not said.
 pub const OFFICIAL_FILLS: [(f32, [f32; 3]); 3] = [(0.6, [236.0; 3]), (0.25, [248.0, 228.0, 168.0]), (0.0, [228.0, 88.0, 76.0])];
+/// The sign that a door can be opened or shut: beside the letter the door as it stands. Not over the open map.
+pub const DOOR_AT: (usize, usize) = (W / 2 + 40, H / 2 + 120);
 /// The sign that something can be picked up.
 pub const PICK_AT: (usize, usize) = (W / 2 + 40, H / 2 + 40);
 
@@ -100,6 +107,17 @@ pub fn read_number(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -
         (0..3).map(|c| (middle.iter().map(|p| i32::from(p[c])).sum::<i32>() / 4 - i32::from(ink[c])).abs()).max().unwrap_or(255)
     };
     number_of(at, &exact).or_else(|| number_of(at, &like))
+}
+
+/// The same where no plate is behind the figures: only when nothing beside the last one read could be one more. Before bright clouds the first
+/// figure is lost and the rest is a number as well.
+pub fn read_number_whole(frame: &GameFrame, at: (usize, usize, usize), ink: [u8; 3]) -> Option<u32> {
+    let n = read_number(frame, at, ink)?;
+    let (px, digits) = (at.2, n.to_string().len());
+    let left = at.0.checked_sub((digits + 1) * 4 * px)?;
+    let far = |x: usize, y: usize| (0..3).map(|c| (i32::from(frame.pixel(x as u32, y as u32)[c]) - i32::from(ink[c])).abs()).max().unwrap_or(255);
+    let lit = (0..15).filter(|bit| far(left + bit % 3 * px + px / 2, at.1 + bit / 3 * px + px / 2) < NEAR_INK).count();
+    (lit < 3).then_some(n)
 }
 
 /// The same by how light it is: a stream keeps the light of every point and the colour of four together, and dots of three points in a colour
@@ -140,6 +158,8 @@ struct Card<'a> {
     z: f32,
     half: f32,
     what: What<'a>,
+    /// The same as true solids, with `close`.
+    model: Option<Model>,
 }
 
 enum What<'a> {
@@ -150,17 +170,33 @@ enum What<'a> {
     Thing(LootKind),
     /// Of this radius.
     Smoke(f32),
+    /// Of a pane that broke, falling or on the ground.
+    Shards(&'a super::world::Shards),
+    /// The way it flies.
+    Plane(f32),
+    /// How far it has filled, and how far it has sunk after he landed.
+    Canopy(f32, f32),
     Car(&'a super::cars::Car),
 }
 
 pub struct View<'a> {
-    game: &'a Battle,
-    eye: [f32; 3],
+    pub(super) game: &'a Battle,
+    pub(super) eye: [f32; 3],
     yaw: f32,
     /// Pixels per unit of tangent, and the row of the horizon.
-    focal: f32,
-    horizon: f32,
+    pub(super) focal: f32,
+    pub(super) horizon: f32,
     rgb: Vec<u8>,
+    /// The paint of this match, with `close`.
+    pub(super) style: Option<Style>,
+}
+
+/// A line of sight over the ground, one long, and the cosine between it and the middle of the picture.
+#[derive(Clone, Copy)]
+pub(super) struct Line {
+    pub dx: f32,
+    pub dz: f32,
+    pub square: f32,
 }
 
 fn ink(c: [f32; 3]) -> [u8; 3] {
@@ -180,7 +216,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
-        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * me.pitch.tan(), rgb: vec![0; W * H * 3] }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)) }
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -197,19 +233,33 @@ impl<'a> View<'a> {
     }
 
     /// Haze, the light, and the blue of the zone's wall for what lies beyond it.
-    fn lit(&self, c: [f32; 3], far: f32, curtain: f32) -> [f32; 3] {
-        let c = mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75);
-        if far > curtain { mix(c, BLUE, 0.4) } else { c }
+    pub(super) fn lit(&self, c: [f32; 3], far: f32, curtain: f32) -> [f32; 3] {
+        let c = match &self.style {
+            Some(s) => mix(c, s.haze, 1.0 - 0.5f32.powf(far / s.half_gone_m)),
+            None => mix(c, SKY, (far / FAR).min(1.0).powi(2) * 0.75),
+        };
+        if far > curtain { mix(c, BLUE, self.style.as_ref().map_or(0.4, |s| outdoors::wall(s, curtain))) } else { c }
+    }
+
+    /// 1 where the sun reaches a place, 0 in the shadow of something. With `close` only.
+    pub(super) fn sunny(&self, at: [f32; 3]) -> f32 {
+        self.style.as_ref().map_or(1.0, |s| self.game.outdoors.sunny(self.game, s, at))
+    }
+
+    /// Land or water at a place and the light on it, with `close`. `rise`: how far over the ground, among the tops of a far wood.
+    fn earth(&self, style: &Style, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
+        self.game.outdoors.earth(self.game, style, self.eye, self.focal, x, z, rise, bare)
     }
 
     /// Through a scope: the picture as before, and in the lens in the middle what lies far.
     fn through_scope(self, black: bool) -> GameFrame {
         let game = self.game;
         let (eye, yaw, pitch) = (self.eye, self.yaw, game.player().pitch);
+        let style = self.style;
         let near = View { focal: game.focal() * 1.2, horizon: H as f32 / 2.0 + game.focal() * 1.2 * pitch.tan(), ..View::of(game) };
         let mut out = near.scene();
         let far = game.focal() * super::real::SCOPE_TIMES;
-        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3] }.scene();
+        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3], style }.scene();
         let r = H as f32 * super::real::LENS;
         for y in 0..H {
             for x in 0..W {
@@ -222,7 +272,7 @@ impl<'a> View<'a> {
                 out.rgb[(y * W + x) * 3..][..3].copy_from_slice(&c);
             }
         }
-        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb };
+        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb, style };
         over.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: over.rgb }
     }
@@ -232,7 +282,7 @@ impl<'a> View<'a> {
         if game.aiming && game.player().scope && !game.signs_only && game.player().blind == 0 {
             return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK);
         }
-        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, rgb: self.scene().rgb };
+        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, rgb: self.scene().rgb };
         view.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb }
     }
@@ -248,14 +298,18 @@ impl<'a> View<'a> {
             self.rgb.fill(shade);
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
+        if let Some(style) = &self.style {
+            self.game.outdoors.prepare(style);
+        }
         let (columns, _) = self.columns(false);
+        let tone = self.style.map(|_| outdoors::Tone::new());
         // A few rows at a time, so that the lines stay near at hand; it took a quarter of the drawing one point after the other.
         const BAND: usize = 16;
         self.rgb.par_chunks_mut(W * 3 * BAND).enumerate().for_each(|(band, rows)| {
             let (high, first) = (rows.len() / (W * 3), band * BAND);
             for (x, column) in columns.iter().enumerate() {
                 for (k, c) in column[first..first + high].iter().enumerate() {
-                    rows[(k * W + x) * 3..][..3].copy_from_slice(c);
+                    rows[(k * W + x) * 3..][..3].copy_from_slice(&tone.as_ref().map_or(*c, |t| t.of(*c)));
                 }
             }
         });
@@ -278,13 +332,20 @@ impl<'a> View<'a> {
     /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
     /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody.
     fn columns(&self, people: bool) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
-        let cards = self.cards();
+        let mut cards = self.cards();
+        self.shapes(&mut cards);
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
         for (i, card) in cards.iter().enumerate() {
             let (dx, dz) = (card.x - self.eye[0], card.z - self.eye[2]);
             let far = dx.hypot(dz).max(0.05);
+            if let Some(m) = &card.model {
+                if let Some((a, b)) = m.columns {
+                    by_column[a as usize..=b as usize].iter_mut().for_each(|column| column.push((far, i as u32)));
+                }
+                continue;
+            }
             let off = turn_between(self.yaw, dx.atan2(dz));
-            if off.abs() > 1.2 {
+            if off.abs() > 1.2 || card.half < 0.0 {
                 continue;
             }
             let depth = far * off.cos();
@@ -297,36 +358,115 @@ impl<'a> View<'a> {
             }
         }
         let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i > 0));
-        by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen) }).unzip()
+        // For who is seen nothing that grows behind the last of them matters.
+        let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i > 0)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
+        let grows = self.growth(&|x| !people || others(&by_column[x]), if people { last + 1.0 } else { f32::INFINITY });
+        by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
+    }
+
+    /// Trees, bushes and tufts of this picture, with `close`.
+    fn growth(&self, lines: &(dyn Fn(usize) -> bool + Sync), reach: f32) -> Option<Growth> {
+        let (style, green) = (self.style?, self.game.green.as_ref()?);
+        if !(0..W).any(lines) {
+            return None;
+        }
+        let (sunny, hazy) = (|at: [f32; 3]| self.sunny(at), |c: [f32; 3], far: f32| self.lit(c, far, f32::INFINITY));
+        let before: Vec<u32> = std::iter::once(0).chain((0..W).scan(0, |n, x| { *n += u32::from(lines(x)); Some(*n) })).collect();
+        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach };
+        let mut grows = Growth::around(self.game, green, &eye, lines);
+        // For who is seen only few lines are looked at.
+        if reach.is_infinite() {
+            let game = self.game;
+            let from = (self.eye[0], self.eye[2]);
+            let within = game.zone.outside(from.0, from.1) <= 0.0;
+            grows.fan = Some(plants::Fan::of(W, |x, far| {
+                let way = self.yaw + ((x - W as f32 / 2.0) / self.focal).atan();
+                let (x, z) = (from.0 + way.sin() * far, from.1 + way.cos() * far);
+                let turf = plants::Turf::at(green, &game.land, &style, x, z, far);
+                let curtain = if within && game.zone.outside(x, z) <= 0.0 { f32::INFINITY } else { 0.0 };
+                (turf, self.sod(&turf, x, z, far, curtain))
+            }));
+        }
+        Some(grows)
     }
 
     fn cards(&self) -> Vec<Card<'a>> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         // Behind its own shoulder it sees itself.
-        let own = usize::from(self.eye == game.player().eye());
+        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane());
         let people = game.fighters.iter().enumerate().skip(own).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
-        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i) });
+        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
-        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind) });
-        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()) });
-        let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c) });
-        let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i) });
+        let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
+        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()), model: None });
+        let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c), model: None });
+        let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i), model: None });
         let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
             let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
-            Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box }
+            Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box, model: None }
         });
-        people.chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind) })).collect()
+        let shards = game.shards.iter().map(|s| (s, &game.blocks[s.pane as usize])).map(|(s, b)| (s, [(b.lo[0] + b.hi[0]) / 2.0 + s.way[0] * 0.5, (b.lo[1] + b.hi[1]) / 2.0 + s.way[1] * 0.5], b.y[0]));
+        let shards = shards.filter(|(_, at, _)| near(at[0], at[1], 30.0)).map(|(s, at, y)| Card { x: at[0], y: game.lies_at(at[0], at[1], y), z: at[1], half: 2.0, what: What::Shards(s), model: None });
+        let me = game.player();
+        let plane = game.flies_there().filter(|(at, _)| near(at[0], at[2], 900.0)).map(|(at, way)| Card { x: at[0], y: at[1], z: at[2], half: 20.0, what: What::Plane(way), model: None });
+        let canopy = game.canopy().map(|(open, down)| Card { x: me.x, y: me.y, z: me.z, half: 7.0, what: What::Canopy(open, down), model: None });
+        people.chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+    }
+
+    fn look(&self) -> Option<Look<'_>> {
+        self.style.as_ref().map(|style| Look { eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style })
+    }
+
+    /// Gives everybody and everything that may be in the picture its true shape.
+    fn shapes(&self, cards: &mut Vec<Card<'a>>) {
+        let Some(look) = self.look() else { return };
+        let game = self.game;
+        let (sy, cy) = self.yaw.sin_cos();
+        cards.retain(|c| {
+            let (dx, dz) = (c.x - self.eye[0], c.z - self.eye[2]);
+            let (ahead, aside) = (dx * sy + dz * cy, dx * cy - dz * sy);
+            ahead > -c.half - 4.0 && aside.abs() < (ahead + 6.0) * (W as f32 / 2.0 / self.focal) + 6.0
+        });
+        // How the ground rises to the right and before what lies there; a floor of a house does not.
+        let lean = |c: &Card, yaw: f32| game.rise_under(c.x, c.y, c.z, yaw);
+        cards.par_iter_mut().enumerate().for_each(|(n, c)| {
+            let at = [c.x, c.y, c.z];
+            let far = (c.x - self.eye[0]).hypot(c.z - self.eye[2]);
+            let point = far / self.focal;
+            let mut model = match c.what {
+                What::Smoke(_) => return,
+                // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
+                What::Person(f, 0) if f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
+                What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
+                What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
+                What::Plane(way) => figure::flight::plane(at, way, point),
+                What::Canopy(open, down) => figure::flight::canopy(at, game.player().yaw, game.seed, open, down, point),
+                What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
+                What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
+                What::Thing(kind) => {
+                    let gun = game.loot.iter().find(|l| l.x == c.x && l.z == c.z && l.kind == kind).map_or(0, |l| l.gun);
+                    figure::goods::thing(kind, gun, at, game.seed, point)
+                }
+                What::Car(car) => {
+                    let number = game.cars.iter().position(|other| std::ptr::eq(other, car)).unwrap_or(n);
+                    figure::goods::car(at, car.yaw, game.seed, number, 0.0, lean(c, car.yaw).map(|v| v.clamp(-0.4, 0.4)), point)
+                }
+            };
+            model.seen_from(&look, &|p| self.sunny(p));
+            c.model = Some(model);
+        });
     }
 
     /// One upright line of the picture, from the top.
-    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)]) -> ([[u8; 3]; H], [u16; H]) {
+    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>) -> ([[u8; 3]; H], [u16; H]) {
         let (mut out, mut whose) = ([[0u8; 3]; H], [0u16; H]);
         let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
         let aside = slope.atan();
         let (dx, dz) = ((self.yaw + aside).sin(), (self.yaw + aside).cos());
         let square = aside.cos();
+        let line = Line { dx, dz, square };
         let game = self.game;
         let (ex, ey, ez) = (self.eye[0], self.eye[1], self.eye[2]);
         // Where the way leaves the zone, or enters it when the player stands outside.
@@ -344,6 +484,16 @@ impl<'a> View<'a> {
         game.along(ex, ez, dx, dz, FAR, |ids, leaves| {
             for &i in ids {
                 let b = &game.blocks[i as usize];
+                if b.solid == Solid::Slope {
+                    continue;
+                }
+                if b.solid == Solid::Door {
+                    // Where it stands just now, not where it is when it is shut.
+                    if let Some(met) = game.leaf_as_it_stands(i).and_then(|l| l.crossed([ex, ez], [dx, dz])).filter(|m| m.near <= shut) {
+                        hits.push((met.near.max(0.02), met.far.max(0.02), i));
+                    }
+                    continue;
+                }
                 let (mut near, mut far) = (0.0f32, f32::INFINITY);
                 for (o, d, lo, hi) in [(ex, dx, b.lo[0], b.hi[0]), (ez, dz, b.lo[1], b.hi[1])] {
                     if d.abs() < 1e-7 {
@@ -358,7 +508,9 @@ impl<'a> View<'a> {
                 }
                 let there = near <= far;
                 let near = near.max(0.02);
-                if there && near <= shut && !(b.solid == Solid::Glass && game.broken.contains(&i)) {
+                let far = far.max(near); // the eye may stand at its very face
+                // With `close` splinters stay in the frame.
+                if there && near <= shut && !(b.solid == Solid::Glass && game.homes.is_none() && game.broken.contains(&i)) {
                     hits.push((near, far, i));
                     if b.solid == Solid::Wall && row_of(b.y[1], near) <= -1.0 && b.y[0] <= game.land.height(ex + dx * near, ez + dz * near) - 0.02 {
                         shut = near;
@@ -367,7 +519,7 @@ impl<'a> View<'a> {
             }
             shut <= leaves
         });
-        if let Some(green) = &game.green {
+        if let Some(green) = game.green.as_ref().filter(|_| grows.is_none()) {
             super::world::walk_cells(&green.grid, game.cells_across(), ex, ez, dx, dz, FAR.min(shut), |ids, leaves| {
                 for &i in ids {
                     let p = &green.plants[i as usize];
@@ -382,15 +534,64 @@ impl<'a> View<'a> {
             });
         }
         hits.retain(|h| h.0 <= shut);
+        let front = self.nearest_walls(&hits, line);
         // The ground from the feet to the horizon: every step fills the rows it rises above the ones before.
         let mut depth = [f32::INFINITY; H];
         let mut grassy = [false; H];
+        // How much of the earth the bed of a meadow or the floor of a house hides.
+        let mut over = [0.0f32; H];
         let (mut filled, mut far) = (H, 0.35f32);
-        while far < FAR * 1.4 && filled > 0 && far < shut + 1.0 {
+        // With `close` the grass is asked about at a few places along the line, and between two of them it is something between.
+        let mut rungs = plants::Rungs::of(grows.and_then(|g| g.fan.as_ref()), x as f32 + 0.5);
+        let mut before = far;
+        // Where the step began that filled a row.
+        let mut since = [0.35f32; H];
+        // The highest the ground rises in the picture, to a part of a row.
+        let mut crest = H as f32;
+        let ends = if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
+        // Every row of a step gets the look of its own place, else the steps would show as bands.
+        let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
+        let meadow = |out: &mut [[u8; 3]; H], over: &mut [f32; H], rungs: &mut plants::Rungs, g: &Growth, rows: std::ops::Range<usize>, before: f32, far: f32| {
+            let part = (far - before) / rows.len() as f32;
+            let grain = rungs.grain(far, (far / focal * part).sqrt());
+            rungs.paint(sod_at);
+            for y in rows.clone().step_by(grain.every) {
+                let at = before + part * ((rows.end - y) as f32 - 0.5);
+                let (x, z) = (ex + dx * at, ez + dz * at);
+                // Towards a border and on steep ground the earth takes over, and that is painted after.
+                let closed = rungs.closed(at);
+                if closed < 0.05 {
+                    continue;
+                }
+                over[y..(y + grain.every).min(rows.end)].fill(if closed > 0.95 { 1.0 } else { closed });
+                out[y..(y + grain.every).min(rows.end)].fill(ink(rungs.at(&grain, at, x, z, game.outdoors.open(game, self.style.as_ref().expect("with `close`"), x, z, at), g.shade(x, z))));
+            }
+        };
+        // With `close` every row finds its own place between two steps, so they may be longer.
+        let longer = if grows.is_some() { 1.4 } else { 1.0 };
+        while far < ends && filled > 0 && far < shut + 1.0 {
             let (gx, gz) = (ex + dx * far, ez + dz * far);
-            let bed = game.land.height(gx, gz);
+            let mut bed = game.land.height(gx, gz);
+            if self.style.is_some() {
+                if row_of(bed + outdoors::CANOPY_HIGH_M, far) < filled as f32 + 1.0 {
+                    bed += outdoors::canopy(game, gx, gz, bed, far);
+                }
+                crest = crest.min(row_of(bed.max(0.0), far));
+            }
+            let on = far * if far > FAR * 1.4 { 0.02 } else { 0.011 };
+            // Not even the highest grass there would rise over what is before it.
+            if grows.is_some() && row_of(bed.max(0.0) + 1.0, far) >= filled as f32 {
+                before = far;
+                far += (0.03 + on) * longer;
+                continue;
+            }
             // Blades that stand up from the ground, near by.
             let grass = match &game.green {
+                Some(green) if grows.is_some() => {
+                    rungs.reach(far, |at| turf_at(green, at));
+                    if bed > 0.3 { rungs.skin(gx, gz, far) } else { 0.0 }
+                }
                 Some(green) if bed > 0.3 && far > 1.2 && far < super::green::GRASS_FAR => {
                     let blade = grain(11, gx * 9.0, gz * 9.0);
                     green.grass(&game.land, gx, gz) * (0.3 + 0.7 * blade)
@@ -400,6 +601,16 @@ impl<'a> View<'a> {
             if grass > 0.06 {
                 let row = (row_of(bed + grass, far) + 0.5).clamp(0.0, H as f32) as usize;
                 if row < filled {
+                    if let Some(g) = grows {
+                        meadow(&mut out, &mut over, &mut rungs, g, row..filled, before, far);
+                        depth[row..filled].fill(far);
+                        since[row..filled].fill(before);
+                        grassy[row..filled].fill(true);
+                        filled = row;
+                        before = far;
+                        far += (0.03 + on) * longer;
+                        continue;
+                    }
                     let root = ground(game, gx, gz, bed, far);
                     let blade = mix(root, [96.0, 128.0, 52.0], 0.55).map(|v| v * (0.72 + 0.5 * grain(12, gx * 14.0, gz * 14.0)));
                     let foot = row_of(bed, far);
@@ -415,16 +626,49 @@ impl<'a> View<'a> {
             }
             let row = (row_of(bed.max(0.0), far) + 0.5).clamp(0.0, H as f32) as usize;
             if row < filled {
-                let c = self.lit(ground(game, gx, gz, bed, far), far, curtain);
-                for y in row..filled {
-                    out[y] = ink(c);
-                    depth[y] = far;
+                if self.style.is_none() {
+                    out[row..filled].fill(ink(self.lit(ground(game, gx, gz, bed, far), far, curtain)));
                 }
+                depth[row..filled].fill(far);
+                since[row..filled].fill(before);
+                // Where grass grows, what lies between its tufts; far off the earth says it all.
+                if let Some(g) = grows.filter(|_| bed > 0.0 && far < FAR * 0.9 && !rungs.bare()) {
+                    meadow(&mut out, &mut over, &mut rungs, g, row..filled, before, far);
+                }
+                self.floor_on_earth(&mut out, &mut over, line, bed, far, row..filled, &front, curtain);
                 filled = row;
             }
-            far += 0.03 + far * 0.011;
+            before = far;
+            far += (0.03 + on) * longer;
+        }
+        // The steps only say what hides. Every point of the ground is painted where its own look meets it, or the steps would show as bands.
+        if let Some(style) = &self.style {
+            for y in (filled..H).filter(|y| over[*y] < 1.0) {
+                let (before, after, falls) = (since[y], depth[y], (horizon - y as f32 - 0.5) * square / focal);
+                let above = |t: f32| ey + falls * t - game.land.surface(ex + dx * t, ez + dz * t);
+                let (a, b) = (above(before).max(0.0), above(after));
+                let at = if b < a { (before + (after - before) * a / (a - b)).clamp(before, after) } else { after };
+                let (x, z) = (ex + dx * at, ez + dz * at);
+                let rise = if at > FAR * 0.9 { (ey + falls * at - game.land.surface(x, z)).max(0.0) } else { 0.0 };
+                let [c, light] = self.earth(style, x, z, rise, true);
+                let c = self.lit([0, 1, 2].map(|k| c[k] * light[k]), at, curtain);
+                out[y] = ink(if over[y] > 0.0 { mix(c, out[y].map(f32::from), over[y]) } else { c });
+            }
         }
         for y in 0..filled {
+            if let Some(style) = &self.style {
+                let up = (horizon - y as f32 - 0.5) * square / focal;
+                let long = (1.0 + up * up).sqrt();
+                let mut sky = game.outdoors.sky(style, [dx / long, up / long, dz / long]);
+                if up * curtain < 75.0 {
+                    let round = (ex + dx * curtain - game.zone.x).atan2(ez + dz * curtain - game.zone.z) * game.zone.r;
+                    sky = mix(sky, BLUE, outdoors::wall_in_the_sky(style, curtain, up.max(0.0) * curtain, round));
+                }
+                // The edge of a hill against the sky, no harder than a point.
+                let part = if y + 1 == filled && filled < H { (filled as f32 - crest).clamp(0.0, 0.5) } else { 0.0 };
+                out[y] = ink(if part > 0.0 { mix(sky, out[filled].map(f32::from), part) } else { sky });
+                continue;
+            }
             let below = y as f32 + 0.5 - horizon;
             let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
             out[y] = ink(if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
@@ -434,12 +678,13 @@ impl<'a> View<'a> {
         // First what lies flat, seen from above or from below, by how far every point of it is: on a floor stand walls and people.
         let base = |b: &super::world::Block| match b.solid {
             Solid::Wall => mix([176.0, 160.0, 132.0], [140.0, 120.0, 98.0], grain(3, b.lo[0], b.lo[1])),
-            Solid::Roof => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
+            Solid::Roof | Solid::Slope => mix([150.0, 78.0, 58.0], [96.0, 98.0, 104.0], grain(5, b.lo[0], b.lo[1])),
             Solid::Leaves => mix([52.0, 88.0, 40.0], [78.0, 112.0, 50.0], grain(6, b.lo[0], b.lo[1])),
             Solid::Floor => mix([134.0, 104.0, 72.0], [112.0, 84.0, 58.0], grain(5, b.lo[0], b.lo[1])),
             Solid::Rock => [128.0, 128.0, 132.0],
             Solid::Trunk => [92.0, 68.0, 44.0],
             Solid::Glass => [190.0, 214.0, 224.0],
+            Solid::Door => [120.0, 96.0, 72.0],
         };
         let rich = game.green.is_some();
         // A shape between two distances is looked for from the highest to the lowest row it can have.
@@ -447,7 +692,11 @@ impl<'a> View<'a> {
         let lower = |h: f32, a: f32, b: f32| row_of(h, a).max(row_of(h, b));
         for &(near, far, i) in hits.iter().filter(|h| h.2 & PLANT == 0) {
             let b = &game.blocks[i as usize];
-            if rich && b.solid == Solid::Leaves {
+            if rich && b.solid == Solid::Leaves || grows.is_some() && b.solid == Solid::Trunk {
+                continue;
+            }
+            if self.style.is_some() && b.solid != Solid::Trunk {
+                self.built_flat(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front }, line, near, far, i, curtain);
                 continue;
             }
             let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
@@ -462,12 +711,21 @@ impl<'a> View<'a> {
                 }
             }
         }
+        self.shadows(&mut out, &depth, &grassy, x, cards, seen);
+        let mut nearest = [f32::INFINITY; H];
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
-        for &(near, _, i) in hits.iter() {
+        // What grows is painted between the walls and the people, as far as the next of them.
+        let mut leafy = grows.map_or_else(plants::Line::default, |g| g.line(x, shut, square));
+        let blue = self.style.as_ref().map_or(0.4, |s| outdoors::wall(s, curtain));
+        let beyond = |far: f32| (far > curtain).then_some((BLUE, blue));
+        for &(near, far, i) in hits.iter() {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
-                self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+                if let Some(g) = grows {
+                    g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+                }
+                self.card(&mut out, &mut whose, &mut nearest, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -479,16 +737,26 @@ impl<'a> View<'a> {
                 continue;
             }
             let b = &game.blocks[i as usize];
+            if let Some(g) = grows {
+                if matches!(b.solid, Solid::Leaves | Solid::Trunk) {
+                    continue;
+                }
+                g.paint(x, near, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+            }
             if rich && b.solid == Solid::Leaves {
                 let r = (b.hi[0] - b.lo[0]) / 2.0;
                 let (cx, cz) = ((b.lo[0] + b.hi[0]) / 2.0 - ex, (b.lo[1] + b.hi[1]) / 2.0 - ez);
                 let (at, aside) = (cx * dx + cz * dz, cx * dz - cz * dx);
                 if aside.abs() < r && at > 0.0 {
                     let near = (at - (r * r - aside * aside).sqrt() * 0.7).max(0.05);
-                    let (kind, shape) = (hash2(17, b.lo[0] as i32, b.lo[1] as i32), super::green::crown_of(&game.land, b));
+                    let (kind, shape) = (hash2(17, b.lo[0] as i32, b.lo[1] as i32), super::green::crown_of(&game.land, b, false));
                     let crown = Crown { seed: kind >> 8, aside: aside / r, r, middle: (b.y[0] + b.y[1]) / 2.0, half: (b.y[1] - b.y[0]) / 2.0, shape };
                     self.leaves(&mut out, &mut whose, &depth, &crown, near, at, upper(b.y[1], near, at), lower(b.y[0], near, at), curtain, square);
                 }
+                continue;
+            }
+            if self.style.is_some() && b.solid != Solid::Trunk {
+                self.built(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front }, line, near, far, i, curtain);
                 continue;
             }
             let (hx, hz) = (ex + dx * near, ez + dz * near);
@@ -517,9 +785,24 @@ impl<'a> View<'a> {
             }
         }
         for (at, c) in cards_left {
-            self.card(&mut out, &mut whose, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+            if let Some(g) = grows {
+                g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+            }
+            self.card(&mut out, &mut whose, &mut nearest, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+        }
+        if let Some(g) = grows {
+            g.paint(x, 0.0, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
         }
         (out, whose)
+    }
+
+    /// Ground with grass on it, with `close`.
+    fn sod(&self, turf: &plants::Turf, x: f32, z: f32, far: f32, curtain: f32) -> plants::Sod {
+        let style = self.style.as_ref().expect("grass of its own is there only with `close`");
+        let (none, some) = (self.lit([0.0; 3], far, curtain), self.lit([100.0; 3], far, curtain));
+        let haze = [[0, 1, 2].map(|k| (some[k] - none[k]) / 100.0), none];
+        let ([c, _], light) = (self.earth(style, x, z, 0.0, false), style.light([0.0, 1.0, 0.0], 1.0));
+        turf.sod(style, [0, 1, 2].map(|k| c[k] * light[k]), x, z, far, haze)
     }
 
     /// A line of leaves: a bush or the crown of a tree, ragged at its edge, lighter above than below.
@@ -544,7 +827,84 @@ impl<'a> View<'a> {
         }
     }
 
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    /// Dark ground at the feet of everybody and under everything, before anybody is drawn on it.
+    fn shadows(&self, out: &mut [[u8; 3]; H], depth_of: &[f32; H], grassy: &[bool; H], x: usize, cards: &[Card], seen: &[(f32, u32)]) {
+        if self.style.is_none() {
+            return;
+        }
+        let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
+        let (square, (sy, cy)) = ((1.0 + slope * slope).sqrt(), self.yaw.sin_cos());
+        // Where a point meets the land: looked for once, whoever throws a shadow there.
+        let mut land = [Err(f32::NAN); H];
+        for (far, c) in seen {
+            let card = &cards[*c as usize];
+            let Some(m) = &card.model else { continue };
+            // Who lies in the grass is not given away by what is dark about him.
+            let hides = matches!(card.what, What::Person(f, _) if f.stance == 2);
+            for y in m.rows.0..m.rows.1 {
+                let t = depth_of[y] / square;
+                if !m.may_darken(self.eye[0] + (sy + cy * slope) * t, self.eye[2] + (cy - sy * slope) * t, 0.05 + 0.015 * t) || grassy[y] && hides {
+                    continue;
+                }
+                let d = [sy + cy * slope, (self.horizon - y as f32 - 0.5) / self.focal, cy - sy * slope];
+                if matches!(land[y], Err(t) if t.is_nan()) {
+                    land[y] = if grassy[y] { Ok(t) } else { self.on_land(d, t) };
+                }
+                // On a floor the plane on which it stands is known everywhere.
+                let t = land[y].unwrap_or_else(|t| { let even = m.on_ground(self.eye, d); if (even - t).abs() < 0.3 + 0.03 * t { even } else { t } });
+                let by = m.darkens([self.eye[0] + d[0] * t, self.eye[1] + d[1] * t, self.eye[2] + d[2] * t], *far);
+                if by != [1.0; 3] {
+                    out[y] = std::array::from_fn(|k| (f32::from(out[y][k]) * by[k]) as u8);
+                }
+            }
+        }
+    }
+
+    /// Where a line from the eye along `d` meets the land near `t`, which the picture knows only in steps. Err with `t` where it meets something else.
+    fn on_land(&self, d: [f32; 3], t: f32) -> Result<f32, f32> {
+        let over = |t: f32| self.eye[1] + d[1] * t - self.game.land.height(self.eye[0] + d[0] * t, self.eye[2] + d[2] * t);
+        let high = over(t);
+        if high.abs() > 0.1 + 0.03 * t {
+            return Err(t);
+        }
+        let falls = (over(t + 0.05) - high) / 0.05;
+        if falls > -1e-3 {
+            return Ok(t);
+        }
+        Ok((t - high / falls).clamp(t - 0.2 - 0.03 * t, t + 0.2 + 0.03 * t))
+    }
+
+    /// One upright line of a true shape.
+    #[allow(clippy::too_many_arguments)]
+    fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+        let Some(look) = self.look() else { return };
+        let (who, seen_through) = match card.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
+        // Grass hides him as a whole, as it does for the bots; the ground hides what is behind it. His legs are hidden by every blade that stands
+        // before them, so that no boot floats among the leaves.
+        let square = (1.0 + ((x as f32 + 0.5 - W as f32 / 2.0) / self.focal).powi(2)).sqrt();
+        let high = |y: usize, at: f32| self.eye[1] + (self.horizon - y as f32 - 0.5) / self.focal * at / square - card.y;
+        let legs = match card.what { What::Person(f, _) => [0.8, 0.45, 0.25][f.stance], _ => 0.0 };
+        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && (depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 || depth_of[y] < at - 0.05 && high(y, at) < legs) } else { depth_of[y] < at - 0.4 };
+        m.draw(&look, x, &hidden, &mut |y, dot| {
+            if dot.far >= nearest[y] {
+                return;
+            }
+            let glows = dot.far.is_nan();
+            // Between the blades the lowest part of him goes over into the grass.
+            let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills };
+            let c = if glows { dot.c } else { self.lit(dot.c, dot.far, curtain) };
+            out[y] = ink(mix(out[y].map(f32::from), c, fills));
+            if !glows && dot.fills >= 0.5 {
+                (whose[y], nearest[y]) = (who, dot.far);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+        if let Some(m) = &card.model {
+            return self.shape(out, whose, nearest, x, card, m, far, curtain, depth_of, grassy);
+        }
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
@@ -555,6 +915,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
+            What::Shards(_) | What::Plane(_) | What::Canopy(..) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -569,6 +930,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
+                What::Shards(_) | What::Plane(_) | What::Canopy(..) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };
@@ -625,6 +987,17 @@ impl<'a> View<'a> {
                 self.fill(DRIVE_AT.0 + a, DRIVE_AT.1 + b, c, d, [20.0; 3]);
             }
         }
+        if let Some(door) = game.door_before(0).filter(|_| game.drives.is_none() && game.aloft().is_none() && !game.map_open) {
+            self.fill(DOOR_AT.0, DOOR_AT.1, 26, 26, white);
+            for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
+                self.fill(DOOR_AT.0 + a, DOOR_AT.1 + b, c, d, [20.0; 3]);
+            }
+            // A frame, and in it the leaf: before the dark opening, or folded aside.
+            self.fill(DOOR_AT.0 + 32, DOOR_AT.1, 26, 26, white);
+            self.fill(DOOR_AT.0 + 35, DOOR_AT.1 + 3, 20, 23, [20.0; 3]);
+            let shut = game.is_shut(door);
+            self.fill(DOOR_AT.0 + 35, DOOR_AT.1 + 3, if shut { 20 } else { 5 }, 23, [186.0, 132.0, 74.0]);
+        }
         let (x, y, w, h) = HEALTH_BAR;
         if game.config.official_screen {
             // No frame about it: what is empty lets the ground through, darker.
@@ -643,6 +1016,9 @@ impl<'a> View<'a> {
             self.fill(x - 2, y - 2, w + 4, h + 4, [30.0; 3]);
             let part = (me.health / 100.0 * w as f32).round() as usize;
             self.fill(x, y, part, h, if me.health < 35.0 { [220.0, 60.0, 50.0] } else { white });
+        }
+        for ([x, y, w, h], c) in game.strength_bars() {
+            self.fill(x, y, w, h, c);
         }
         if me.armed {
             if game.config.like || game.config.streamed {
@@ -872,13 +1248,13 @@ fn side_grain(b: &super::world::Block, i: u32, along: f32, h: f32, far: f32, rou
     }
 }
 
-fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
+pub(super) fn rows(top: f32, bottom: f32) -> std::ops::Range<usize> {
     let clip = |v: f32| (v + 0.5).clamp(0.0, H as f32) as usize;
     clip(top)..clip(bottom)
 }
 
 /// The colour of a person `u` metres aside and `h` metres up, seen from an angle, and whether it shines by itself.
-fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32, rich: bool) -> Option<([f32; 3], bool)> {
+pub(super) fn person(f: &Fighter, i: usize, u: f32, h: f32, turned: f32, rich: bool) -> Option<([f32; 3], bool)> {
     let tall = TALL[f.stance];
     let shirt = SHIRTS[i % SHIRTS.len()];
     let trousers = SHIRTS[(i / SHIRTS.len() + 3) % SHIRTS.len()].map(|v| v * 0.7);

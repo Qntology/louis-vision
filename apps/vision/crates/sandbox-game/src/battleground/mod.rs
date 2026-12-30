@@ -9,17 +9,32 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
+pub mod arms;
 pub mod island_eyes;
 pub mod bots;
 pub mod cars;
+mod climb;
+pub mod doors;
 pub mod drills;
+pub mod figure;
 pub mod ears;
+mod fall_in;
 pub mod onsets;
+pub mod outdoors;
+pub mod soils;
 pub mod rooms;
+#[cfg(test)]
+mod golden;
 pub mod green;
+pub mod gun_drills;
 pub mod hearing;
+pub mod houses;
 pub mod land;
+pub mod look;
+pub mod moves;
+pub mod legs;
 pub mod like;
+pub mod plants;
 pub mod player;
 pub mod quick_eye;
 pub mod real;
@@ -29,6 +44,7 @@ pub mod survivor;
 pub mod tactics;
 pub mod video;
 pub mod view;
+pub mod way_in;
 pub mod world;
 
 use serde::{Deserialize, Serialize};

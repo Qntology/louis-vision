@@ -142,4 +142,66 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{} of 60: {wrong:?}", wrong.len());
     }
+
+    #[test]
+    fn an_empty_magazine_is_read_through_a_stream() {
+        // Its number is red. Asked were thirty to three rounds only, and two matches went by for ten minutes with an empty rifle and 130 rounds beside it.
+        let mut wrong = Vec::new();
+        for seed in 0..40 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 1, streamed: true, close: seed % 2 == 0, ..BattleConfig::official_like() });
+            let (x, y, z) = (game.fighters[1].x, game.fighters[1].y, game.fighters[1].z);
+            (game.fighters[1].alive, game.air) = (false, None);
+            let me = &mut game.fighters[0];
+            (me.x, me.y, me.z, me.yaw, me.armed, me.mag, me.spare) = (x, y, z, seed as f32, true, 0, 7 + seed as u32 * 4);
+            game.third = seed % 4 < 2;
+            let clean = View::of(&game).draw();
+            let read = read_signs(&streamed(&clean, 10.0));
+            if (read.mag, read.spare) != (Some(0), 7 + seed as u32 * 4) {
+                wrong.push((seed, read_signs(&clean).mag, read.mag, read.spare));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of 40: {wrong:?}", wrong.len());
+    }
+
+    #[test]
+    fn the_compass_is_read_right_or_not_at_all() {
+        // White figures before the sky. Of 219 it read 19, turned two hundred degrees too far, and again: 1,100 steps on one spot (2026-12-30).
+        let (mut read, mut wrong) = (0, Vec::new());
+        for seed in 0..120 {
+            let mut game = Battle::new(seed / 8, BattleConfig { bots: 1, streamed: true, ..BattleConfig::official_close() });
+            let (x, y, z) = (game.fighters[1].x, game.fighters[1].y, game.fighters[1].z);
+            (game.fighters[1].alive, game.air, game.third) = (false, None, true);
+            let me = &mut game.fighters[0];
+            (me.x, me.y, me.z, me.yaw) = (x, y, z, seed as f32 * 2.399);
+            let there = game.player().yaw.rem_euclid(std::f32::consts::TAU).to_degrees();
+            let Some(h) = read_signs(&streamed(&View::of(&game).draw(), 10.0)).heading else { continue };
+            read += 1;
+            if (h.to_degrees() - there + 180.0).rem_euclid(360.0) - 180.0 > 1.1 || (h.to_degrees() - there + 180.0).rem_euclid(360.0) - 180.0 < -1.1 {
+                wrong.push((there.round(), h.to_degrees().round()));
+            }
+        }
+        println!("compass: read {read} of 120, wrong {}: {wrong:?}", wrong.len());
+        assert!(read >= 60 && wrong.is_empty(), "read {read} of 120, wrong {wrong:?}");
+    }
+
+    #[test]
+    fn an_eye_at_the_very_face_of_a_wall_sees_a_picture() {
+        // The near end of what a line of sight meets was moved to two centimetres and the far end was not: the app ended in 3 of 48 matches (2026-12-30).
+        for close in [false, true] {
+            let mut game = Battle::new(3, BattleConfig { bots: 1, ..if close { BattleConfig::official_close() } else { BattleConfig::official_like() } });
+            game.air = None;
+            let walls: Vec<_> = game.blocks.iter().filter(|b| b.solid == super::super::world::Solid::Wall).step_by(400).take(6).copied().collect();
+            assert!(!walls.is_empty());
+            for b in walls {
+                for (x, yaw) in [(b.hi[0], 1.3), (b.lo[0], -1.3)] {
+                    game.fighters[0].yaw = yaw;
+                    for y in [b.y[0] - 0.4, b.y[1] + 0.4] {
+                        let mut view = View::of(&game);
+                        view.eye = [x, y, (b.lo[1] + b.hi[1]) * 0.5];
+                        assert_eq!(view.draw().rgb.len(), 1024 * 576 * 3);
+                    }
+                }
+            }
+        }
+    }
 }
