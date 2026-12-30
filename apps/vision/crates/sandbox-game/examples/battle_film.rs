@@ -47,8 +47,15 @@ fn main() -> anyhow::Result<()> {
         if let Some(truth) = &mut truth {
             let of = |kind: SightKind| told_sights(game, kind).iter().map(|s| [s.right, s.up]).collect::<Vec<_>>();
             let (me, near) = (game.player(), people_shown(game).iter().map(|s| (s.metres, s.part)).collect::<Vec<_>>());
-            let said = serde_json::json!({"step": game.step, "people": of(SightKind::Person), "things": of(SightKind::Thing), "shown": near, "armed": me.armed, "mag": me.mag, "health": me.health, "map_open": game.map_open, "aiming": game.aiming, "aloft": game.aloft()});
+            // From where the picture is taken, and whether anything solid stands within thirty metres of him to stop a round, in sixteen directions.
+            let (eye, cam) = (me.eye(), game.camera());
+            let cover = (0..16).map(|k| k as f32 * std::f32::consts::TAU / 16.0).map(|w| game.first_solid([me.x, me.y + 0.6, me.z], [w.sin(), 0.0, w.cos()], 30.0)).collect::<Vec<_>>();
+            let said = serde_json::json!({"third": game.third, "behind": (cam[0] - eye[0]).hypot(cam[2] - eye[2]), "stance": me.stance, "at": [me.x, me.z], "yaw": me.yaw, "cover": cover, "outside": game.next_zone.outside(me.x, me.z), "step": game.step, "people": of(SightKind::Person), "things": of(SightKind::Thing), "shown": near, "armed": me.armed, "mag": me.mag, "health": me.health, "map_open": game.map_open, "aiming": game.aiming, "aloft": game.aloft()});
             writeln!(truth, "{said}").and_then(|()| if game.over() { truth.flush() } else { Ok(()) }).expect("the truth can be written");
+        }
+        // Only the truth is asked for: nothing is drawn for a film nobody makes.
+        if std::env::var_os("BATTLE_NO_FILM").is_some() {
+            return;
         }
         let sound: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();
         let ok = out.write_all(&game.clear_frame().rgb).and_then(|()| out.write_all(&(sound.len() as u32 / 2).to_le_bytes())).and_then(|()| out.write_all(&sound)).and_then(|()| if game.over() { out.flush() } else { Ok(()) });
