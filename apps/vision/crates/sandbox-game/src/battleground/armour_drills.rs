@@ -98,12 +98,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn better_armour_wins_duels_and_a_drill_goes_the_same_way_again() {
-        use rayon::prelude::*;
+    fn the_better_the_vest_the_more_rounds_it_takes_and_a_drill_goes_the_same_way_again() {
         let config = BattleConfig::official_close();
-        let won = |mine: Option<u8>, his: Option<u8>| (0..12u64).into_par_iter().filter(|seed| duel(*seed, config, Level::Middle, mine, his).unwrap().won).count();
-        let (better, worse) = (won(Some(3), None), won(None, Some(3)));
-        assert!(better >= worse + 3, "{better} of 12 with the best armour against none, {worse} the other way about");
+        let rounds = |level: Option<u8>| {
+            let mut b = ground(7, config, 600.0);
+            b.clear_field();
+            b.green = None;
+            dresses(&mut b, 1, level);
+            b.stand(0, (300.0, 200.0), 0);
+            b.stand(1, (300.0, 220.0), 0);
+            let (from, to) = (b.fighters[0].eye(), b.fighters[1].chest());
+            let long = (0..3).map(|k| (to[k] - from[k]).powi(2)).sum::<f32>().sqrt();
+            (1..20).find(|_| {
+                b.bullets.push(super::super::real::Bullet::leaves(0, from, [0, 1, 2].map(|k| (to[k] - from[k]) / long), super::super::real::GUNS[0]));
+                (0..6).for_each(|_| b.fly_bullets());
+                !b.fighters[1].alive
+            })
+        };
+        assert_eq!([None, Some(1), Some(2), Some(3)].map(rounds), [Some(3), Some(4), Some(5), Some(6)]);
         let once = || format!("{:?} {:?}", duel(3, config, Level::High, Some(2), Some(1)).unwrap(), at_a_door(3, config, 0.8).unwrap());
         assert_eq!(once(), once());
     }
