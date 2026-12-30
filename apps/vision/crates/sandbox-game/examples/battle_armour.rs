@@ -20,7 +20,8 @@ fn looks(b: &mut Battle, eye: [f32; 3], to: [f32; 3]) {
     (b.third, b.aiming) = (false, false);
 }
 
-/// `battle_armour duels|doors FIRST_SEED TIMES [LEVEL]`: one line of JSON for every duel by the armour of both, or every fight at a door (armour_drills.rs).
+/// `battle_armour duels|doors|matches FIRST_SEED TIMES [LEVEL [SECONDS]]`: one line of JSON for every duel by the armour of both, every fight at a door
+/// (armour_drills.rs), or every match of a player told what there is, up to so many seconds.
 fn counts(args: &[String]) {
     use rayon::prelude::*;
     use sandbox_game::battleground::armour_drills::{at_a_door, duel};
@@ -39,6 +40,21 @@ fn counts(args: &[String]) {
         }
         return;
     }
+    if args[1] == "matches" {
+        use sandbox_game::battleground::survivor::{play_on, Survivor, Told};
+        let until = args.get(5).map_or(u64::MAX, |s| s.parse::<u64>().expect("seconds") * 30);
+        (first..first + times).into_par_iter().for_each(|seed| {
+            let mut game = Battle::new(seed, BattleConfig { bots_play: level, ..config });
+            let mut player = Survivor::of(&game.config);
+            player.thinks = 2;
+            play_on(&mut game, &mut player, &mut sandbox_game::battleground::senses::Numb, until, Told { people: true, things: true, ways: true, sounds: true }, false).expect("lawful acts");
+            let mut end = serde_json::to_value(game.truth()).expect("numbers");
+            end.as_object_mut().expect("a match").remove("under_fire");
+            (end["seed"], end["helmet"], end["vest"]) = (seed.into(), game.player().helmet.into(), game.player().vest.into());
+            println!("{end}");
+        });
+        return;
+    }
     for (mine, his) in [(None, None), (Some(1), Some(1)), (Some(2), Some(2)), (Some(3), Some(3)), (Some(2), Some(1)), (Some(2), Some(3)), (Some(3), Some(1)), (Some(1), Some(3))] {
         (first..first + times).into_par_iter().for_each(|seed| match duel(seed, config, level, mine, his) {
             Ok(end) => println!("{}", serde_json::json!({"mine": mine.unwrap_or(0), "his": his.unwrap_or(0), "end": end})),
@@ -49,7 +65,7 @@ fn counts(args: &[String]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if ["duels", "doors"].contains(&args[1].as_str()) {
+    if ["duels", "doors", "matches"].contains(&args[1].as_str()) {
         return counts(&args);
     }
     let (seed, folder) = (args[1].parse::<u64>().expect("a seed"), args[2].as_str());

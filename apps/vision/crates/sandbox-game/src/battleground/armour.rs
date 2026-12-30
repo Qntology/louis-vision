@@ -301,7 +301,7 @@ impl Battle {
         }
         if let Some(l) = near(true) {
             let level = self.kit_of(l).map_or(0, |k| usize::from(k.level));
-            return (0..level).map(|k| ([x + 36 + k * 11, y + 28, 8, 5], [236.0, 214.0, 140.0])).collect();
+            return (0..level).map(|k| ([x + 36 + k * 11, y + 28, 8, 5], LEVELS)).collect();
         }
         near(false).map_or(Vec::new(), |_| vec![([x, y, 26, 26], DULL), ([x + 4, y + 10, 18, 6], DARK)])
     }
@@ -311,6 +311,8 @@ const DARK: [f32; 3] = [30.0; 3];
 const EMPTY: [f32; 3] = [78.0; 3];
 const ICON: [f32; 3] = [150.0, 160.0, 170.0];
 const DULL: [f32; 3] = [128.0; 3];
+/// Over the open map as well: neither the yellow of the player's mark there nor the white of the zone.
+const LEVELS: [f32; 3] = [232.0, 170.0, 112.0];
 const PLATE: (usize, usize) = (56, 20);
 const BAR: usize = 30;
 /// A helmet and a vest, in boxes.
