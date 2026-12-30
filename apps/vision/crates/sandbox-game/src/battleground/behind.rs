@@ -804,8 +804,8 @@ impl Survivor {
             if let Some(place) = self.hiding_place(way, NEAR_FIGHT_M) {
                 self.behind.did.went[why as usize] += 1;
                 self.behind.task = Some(Task::Goes { place, way, tries: 0, why });
-            } else if fights && !self.behind.told && foe.is_none() && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 5.0 || self.now > when + 600) {
-                // Under fire there is time for one look.
+            } else if fights && !self.behind.told && foe.is_none() && (!self.lies || self.behind.rises) && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 5.0 || self.now > when + 600) {
+                // Under fire there is time for one look, and none to get up from the ground for it: then it answers from there.
                 self.behind.task = Some(Task::Looks { left: if hit { vec![way] } else { vec![way + 1.4, way - 1.4, way] }, way, why });
             }
         }
@@ -1356,7 +1356,13 @@ mod tests {
     fn who_lies_in_wait_unhurt_stays_there() {
         for (hurt, foe, rises) in [(false, Some(BEFORE_IT), false), (false, None, false), (true, None, false), (false, None, true)] {
             let goes = hurt || rises;
+            // Hit it goes to what it knows. For cover it does not know yet nobody gets up under fire.
+            for known in [true, false] {
             let (mut p, frame, mut signs) = behind_a_trunk();
+            p.behind.told = false;
+            if !known {
+                p.behind.covers.places.clear();
+            }
             (p.behind.kept, p.lies, p.map_at) = (None, true, p.now);
             p.behind.covers.at = [0.0, -4.0];
             p.shown = foe.into_iter().collect();
@@ -1366,7 +1372,9 @@ mod tests {
             (p.behind.foe, p.behind.rises) = (None, rises);
             signs.health = if hurt { 60.0 } else { 100.0 };
             let act = p.from_behind(&frame, &signs, foe, 0.0);
-            assert_eq!((act.is_some(), p.behind.task.is_some()), (goes, goes), "hurt {hurt} foe {} rises {rises}", foe.is_some());
+            let goes = goes && (known || rises);
+            assert_eq!((act.is_some(), p.behind.task.is_some()), (goes, goes), "hurt {hurt} foe {} rises {rises} known {known}", foe.is_some());
+            }
         }
     }
 
