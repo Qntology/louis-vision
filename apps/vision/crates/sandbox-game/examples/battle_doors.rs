@@ -120,6 +120,13 @@ fn main() {
                 player.thinks = thinks;
                 let told = Told { people: true, things: true, ways: true, sounds: true };
                 play_on(&mut game, &mut player, &mut Numb, 30 * seconds, told, false).expect("a lawful match");
+                if n == 1 {
+                    let me = game.player();
+                    eprintln!("[WHERE] {:.2} {:.2} {:.2} on {:?} {:?}", me.x, me.y, me.z, me.legs, me.moving);
+                    for (i, b) in game.blocks.iter().enumerate().filter(|(_, b)| me.x > b.lo[0] - 0.7 && me.x < b.hi[0] + 0.7 && me.z > b.lo[1] - 0.7 && me.z < b.hi[1] + 0.7) {
+                        eprintln!("[WHERE] {i} {b:.2?} broken {}", game.broken.contains(&(i as u32)));
+                    }
+                }
                 let mut truth = serde_json::to_value(game.truth()).expect("numbers");
                 truth.as_object_mut().expect("an object").remove("under_fire");
                 truth["seed"] = seed.into();

@@ -43,7 +43,7 @@ const GLASS: (f32, f32) = (1.25, 2.0);
 const UNDER: (f32, f32) = (0.35, 0.8);
 const EYE_M: f32 = 1.62;
 /// Farther than this too few points of the picture are left of it.
-const FAR_M: f32 = 8.5;
+const FAR_M: f32 = 9.5;
 /// So much another colour, of 255.
 const UNLIKE: f32 = 20.0;
 

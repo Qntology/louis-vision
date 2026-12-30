@@ -261,6 +261,10 @@ pub struct Survivor {
     /// It has gone through a door or a window since it last stood in the open; and it has not read the map yet since it came down from the plane.
     entered: bool,
     came_down: bool,
+    /// Where it was shut in at the last look at the map, and how many looks it has been there.
+    boxed_at: Option<(f32, f32)>,
+    held: u32,
+    claims: u32,
     /// The sign says that it stands before a shut door: how far to the right that is, as far as the picture tells.
     at_door: Option<f32>,
     pub opened: u32,
@@ -400,7 +404,7 @@ impl Default for Survivor {
         Survivor {
             size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
-            vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, fresh: false, entered: false, came_down: true, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
+            vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0,
         }
     }
@@ -696,7 +700,7 @@ impl Survivor {
             } else {
                 let side = if self.left_side { -1.0 } else { 1.0 };
                 // Doors are shut: it goes round so far off that a whole side of the house is in the picture.
-                let (round, far) = if self.vaults { (if middle < 9.5 { 2.0 } else if middle < 12.5 { 1.6 } else { 1.2 }, 8.0) } else { (if middle < 8.0 { 1.75 } else { 1.3 }, 5.0) };
+                let (round, far) = if self.vaults { (if middle < 10.5 { 2.2 } else if middle < 14.0 { 1.6 } else { 1.2 }, 8.0) } else { (if middle < 8.0 { 1.75 } else { 1.3 }, 5.0) };
                 let way = want + side * round;
                 self.run(&mut act, turn_between(heading, way), way, far);
             }
@@ -720,7 +724,7 @@ impl Survivor {
 
     /// By a house or in one, with a picture by the eye.
     fn looks_for_openings(&self) -> bool {
-        self.vaults && !self.third && (self.indoors || self.house_m.is_some_and(|m| m < 16.0))
+        self.vaults && !self.third && (self.indoors || self.house_m.is_some_and(|m| m < 19.0))
     }
 
     /// Before a shut door on the way it wants: opens it and goes through. It never presses the key where the sign says that the door is open.
@@ -877,9 +881,11 @@ impl Survivor {
         let inside = self.chart.in_house(at);
         // Walls have shut doors now: whoever has gone through none stands before the wall, unless the map has him well within it.
         let within = [(0.7, 0.0), (-0.7, 0.0), (0.0, 0.7), (0.0, -0.7)].iter().all(|(x, y)| self.chart.in_house((at.0 + x, at.1 + y)));
-        self.indoors = if self.vaults { inside && (self.indoors || self.entered || within || self.came_down) || self.indoors && beside(0.8) } else { inside };
+        self.indoors = if self.vaults { inside && (self.indoors || self.entered || within || self.came_down || self.claims > 2) || self.indoors && beside(0.8) } else { inside };
         self.came_down = false;
         self.entered &= beside(1.2);
+        // The map may say so again and again: then it is right.
+        self.claims = if inside && !self.indoors { self.claims + 1 } else { 0 };
         if let Some((window, _)) = self.leapt.take_if(|l| l.1 == self.indoors) {
             // It is on the side of the wall where it was.
             self.no_window.push(window);
@@ -909,6 +915,15 @@ impl Survivor {
                 self.last_way = None;
                 let far = apart(middle, at) * metres;
                 let to = (middle.0 - at.0).atan2(middle.1 - at.1);
+                // Still where it was at the last look at the map: something holds it, as the edge of a stair does. Out to another side every time.
+                let held = self.boxed_at.replace(at).is_some_and(|was| apart(was, at) < 0.35);
+                self.held = if held { self.held + 1 } else { 0 };
+                if self.vaults && self.held > 1 {
+                    let way = to + self.held as f32 * 2.4;
+                    self.run(&mut act, turn_between(heading, way), way, 3.0);
+                    self.last_way = None;
+                    return act;
+                }
                 if far > 1.6 && self.boxed < 4 {
                     self.boxed += 1;
                     self.run(&mut act, turn_between(heading, to), to, far);
@@ -929,7 +944,7 @@ impl Survivor {
         self.want = Some(want);
         self.scan = None;
         // Close to a house it wants into: round it until a door shows.
-        self.door = (to_search && !(if self.vaults { self.indoors } else { self.chart.in_house(at) }) && apart(goal, at) * metres < 14.0).then(|| apart(goal, at) * metres);
+        self.door = (to_search && !(if self.vaults { self.indoors } else { self.chart.in_house(at) }) && apart(goal, at) * metres < if self.vaults { 17.0 } else { 14.0 }).then(|| apart(goal, at) * metres);
         if self.door.is_some() && !(self.recalls && aside) {
             self.want = Some((goal.0 - at.0).atan2(goal.1 - at.1));
         }
@@ -1321,7 +1336,7 @@ impl Survivor {
                 }
             }
         }
-        if self.vaults && signs.door == Some(true) && (self.indoors || self.house_m.is_some_and(|m| m < 16.0)) {
+        if self.vaults && signs.door == Some(true) && (self.indoors || self.house_m.is_some_and(|m| m < 19.0)) {
             // Its middle, if the picture shows it whole; else straight on.
             let near = self.holes.iter().filter(|w| !w.window && w.metres < 3.5).min_by(|a, b| a.metres.total_cmp(&b.metres));
             self.at_door = Some(near.map_or(0.0, |w| w.leaf().0));
@@ -2543,6 +2558,8 @@ mod tests {
         game.set_down(at[0], at[2], yaw);
         game.fighters[0].y = at[1];
         (player.want, player.ran, player.legs) = (None, None, 0);
+        // Set down in a house it knows as much as if it had walked in.
+        player.entered = game.room_of([at[0], at[1] + 0.3, at[2]]).is_some();
         game.map_open = false;
         let end = game.step + 30 * seconds;
         while game.step < end && !done(game) {

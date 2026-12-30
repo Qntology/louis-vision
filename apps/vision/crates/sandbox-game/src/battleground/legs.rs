@@ -39,7 +39,7 @@ impl Gait {
         };
         let (double, long, lift) = (mix(0), mix(1), mix(2));
         // To the side one foot is drawn up to the other and does not pass it. Who stands and is fast lets it pass, with room between them.
-        let apart = |least: f32| ((0.11 + long * side.abs()) / 2.0).max(least);
+        let apart = |least: f32| ((0.17 + long * side.abs()) / 2.0).max(least);
         let passes = run * (1.0 - low);
         let drawn = [apart(0.1), 0.0];
         let crossed = [0.09 + 0.06 * side * side - 0.09 * side * side, -0.14 * side];
