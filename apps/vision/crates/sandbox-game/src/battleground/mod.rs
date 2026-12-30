@@ -23,6 +23,8 @@ mod lamplight;
 pub mod own_kit;
 pub mod bots;
 pub mod cars;
+pub mod cover_drills;
+pub mod cover_sense;
 mod climb;
 pub mod doors;
 pub mod drills;
