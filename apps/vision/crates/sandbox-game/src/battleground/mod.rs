@@ -23,6 +23,8 @@ pub mod onsets;
 pub mod outdoors;
 pub mod soils;
 pub mod rooms;
+#[cfg(test)]
+mod golden;
 pub mod green;
 pub mod gun_drills;
 pub mod hearing;
