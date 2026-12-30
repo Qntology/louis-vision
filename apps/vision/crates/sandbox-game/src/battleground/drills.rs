@@ -93,6 +93,7 @@ pub fn duel(seed: u64, level: Level) -> Result<Battle, String> {
 
 pub(super) fn set_duel(game: &mut Battle, seed: u64, at: (f32, f32)) -> Result<(), String> {
     game.loot.clear();
+    game.lying.clear();
     game.arm(0, 60);
     let foe = game.spot(at, (25.0, 60.0)).ok_or("no place for the other")?;
     let to = (foe.0 - at.0).atan2(foe.1 - at.1);

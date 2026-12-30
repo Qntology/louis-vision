@@ -41,6 +41,10 @@ pub struct Signs {
     /// The key would open the door it stands before; false: it would shut it.
     pub door: Option<bool>,
     pub speed: Option<u32>,
+    /// What it wears, its level and how much of it is left; and that what lies at its feet is worth less than that (armour.rs).
+    pub helmet: Option<super::armour::Plate>,
+    pub vest: Option<super::armour::Plate>,
+    pub worse: bool,
 }
 
 const WHITE: [u8; 3] = [240; 3];
@@ -129,6 +133,9 @@ pub fn read_signs(frame: &GameFrame) -> Signs {
     let map_open = sides.filter(|(a, b)| close(frame.pixel((BIG_AT.0 - 4 + a) as u32, (BIG_AT.1 - 4 + b) as u32), [252; 3], 40)).count() >= 48;
     let clock = |ink: [u8; 3], shrinks: bool| read_number(frame, CLOCK_AT, ink).or_else(|| read_number_by_light(frame, CLOCK_AT, ink).filter(|_| shrinks)).map(|n| (n, shrinks));
     Signs {
+        helmet: super::armour::read_plate(frame, 0),
+        vest: super::armour::read_plate(frame, 1),
+        worse: super::armour::reads_worse(frame),
         heading: read_number_whole(frame, HEADING_AT, WHITE).filter(|d| *d < 360).map(|d| (d as f32).to_radians()),
         health: health.unwrap_or(100.0),
         health_read: health.is_some(),

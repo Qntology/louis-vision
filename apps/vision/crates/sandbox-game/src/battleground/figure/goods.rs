@@ -190,6 +190,55 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
     m
 }
 
+/// A gun with what is on it, or a part by itself, twice as large as on the gun: small as they are nobody would find them.
+pub fn find(what: &super::super::kit::Find, at: V, seed: u64, point: f32) -> Model {
+    use super::super::kit::{Find, Parts, GRIP, MAGAZINE, MUZZLE, SIGHT};
+    let odd = hash2(seed ^ 0x6669_6e64, (at[0] * 50.0) as i32, (at[2] * 50.0) as i32);
+    let mut all = heap(point);
+    let side = [if odd & 1 == 0 { 1.0 } else { -1.0 }, 0.0, 0.0];
+    let dark = match what {
+        Find::Gun(p) => {
+            let grip = [0.0, 0.032, -0.12];
+            people::rifle(&mut all, grip, [0.0, 0.0, 1.0], side, p.gun, p.parts.times() > 1.0, odd >> 8);
+            super::fittings::fit(&mut all, grip, [0.0, 0.0, 1.0], side, p.gun, p.parts, false);
+            patch([0.0, -0.36], [0.0, 0.3], 0.055, 0.05, 0.55)
+        }
+        Find::Part { slot, kind } => {
+            let s = *slot as usize;
+            // Taken from its place on the first gun and laid down before one.
+            let place: V = match s { SIGHT => [0.0, 0.07, 0.04], MUZZLE => [0.0, 0.006, 0.56], GRIP => [0.0, -0.07, 0.305], MAGAZINE => [0.0, -0.2, 0.125], _ => [0.034, 0.004, 0.33] };
+            const LARGE: f32 = 2.0;
+            let turned = frame([0.0, 0.0, 1.0], side);
+            let o = add(add(mul(turned[0], -place[0]), mul(turned[1], -place[1])), mul(turned[2], -place[2]));
+            if s == SIGHT && *kind >= super::super::kit::TWO {
+                let black = Paint { seed: 3, ..paint(Kind::Metal, [40.0, 41.0, 44.0]) };
+                let long = [0.0, 0.0, 0.0, 0.05, 0.07, 0.1, 0.12][*kind as usize % 7];
+                all.drum([0.0, 0.0, -long], [0.0, 0.0, long], 0.017, black);
+                all.drum([0.0, 0.0, long - 0.05], [0.0, 0.0, long + 0.01], 0.025, black);
+                all.drum([0.0, 0.0, long + 0.0095], [0.0, 0.0, long + 0.0125], 0.02, paint(Kind::Glass, [70.0, 88.0, 140.0]));
+            }
+            if s == MAGAZINE {
+                let (body, long) = (Paint { seed: 3, ..paint(Kind::Metal, [58.0, 60.0, 62.0]) }, if *kind == super::super::kit::LONGER { 0.12 } else { 0.08 });
+                all.flat_limb([-long, 0.0, 0.0], [long * 0.8, 0.0, 0.02], 0.028, 0.028, [0.0, 0.0, 1.0], 0.42, body);
+            }
+            let kind = if s == SIGHT && *kind >= super::super::kit::TWO { 0 } else { *kind };
+            super::fittings::fit(&mut all, o, [0.0, 0.0, 1.0], side, 0, Parts::default().with(s, kind), false);
+            for k in &mut all.all {
+                k.scale(LARGE);
+            }
+            let low = all.all.iter().flat_map(|k| k.ends).map(|(p, r)| p[1] - r * 0.6).fold(f32::INFINITY, f32::min).min(0.0);
+            let mut up = Heap::default();
+            std::mem::swap(&mut up.all, &mut all.all);
+            let mut m = Model::new([at[0], at[1] - low, at[2]], (odd >> 8 & 255) as f32 * 0.0246, up.all);
+            m.dark = vec![patch([0.0, -0.06], [0.0, 0.06], 0.1, 0.06, 0.5)];
+            return m;
+        }
+    };
+    let mut m = Model::new(at, (odd >> 8 & 255) as f32 * 0.0246, all.all);
+    m.dark = vec![dark];
+    m
+}
+
 /// Something that lies there to be picked up. A few are a little larger than they are in the hand, as such games draw them.
 pub fn thing(kind: LootKind, gun: u8, at: V, seed: u64, point: f32) -> Model {
     let odd = hash2(seed ^ 0x7468_696e, (at[0] * 50.0) as i32, (at[2] * 50.0) as i32);

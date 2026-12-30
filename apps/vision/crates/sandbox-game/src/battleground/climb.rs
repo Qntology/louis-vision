@@ -70,7 +70,7 @@ fn add(a: V, b: V, by: f32) -> V {
 }
 
 /// Between keys, smoothly: it goes through every one of them, and rests where two that follow each other are the same.
-fn along(keys: &[(f32, V)], t: f32) -> V {
+pub(super) fn along(keys: &[(f32, V)], t: f32) -> V {
     let last = keys.len() - 1;
     if t <= keys[0].0 {
         return keys[0].1;
@@ -106,7 +106,7 @@ const OUT: f32 = 0.35;
 
 impl Over {
     /// A trunk that leans forward and to the right by so much, and is turned so far to the right.
-    fn trunk(hips: V, [lean, side, turned]: V, down: f32) -> ([V; 2], V, V, V, V) {
+    pub(super) fn trunk(hips: V, [lean, side, turned]: V, down: f32) -> ([V; 2], V, V, V, V) {
         let up = unit([side.sin(), lean.cos() * side.cos(), lean.sin() * side.cos()]);
         let neck = add(hips, up, SPINE);
         // The head is held more upright than the back, and bent down where there is little room over it.

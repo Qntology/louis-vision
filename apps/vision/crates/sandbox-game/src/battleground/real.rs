@@ -124,7 +124,8 @@ impl Battle {
         if let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) {
             let high = b.at[1] + d[1] * t - self.fighters[j].y;
             let legs = !head && self.fighters[j].stance < 2 && high < TALL[self.fighters[j].stance] * 0.47;
-            self.wounds(b.by, j, b.gone + t, head, legs, b.gun.damage);
+            let part = head.then(|| super::armour::HeadPart::of(&self.fighters[j], [0, 1, 2].map(|k| b.at[k] + d[k] * t), d));
+            self.wounds(b.by, j, b.gone + t, part, legs, b.gun.damage, b.level);
             return false;
         }
         self.goes_past(b, d, long.min(wall), wall < long);
@@ -154,11 +155,15 @@ impl Battle {
         }
     }
 
-    fn wounds(&mut self, by: usize, j: usize, far: f32, head: bool, legs: bool, damage: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn wounds(&mut self, by: usize, j: usize, far: f32, part: Option<super::armour::HeadPart>, legs: bool, damage: f32, way: [f32; 2]) {
+        let head = part.is_some();
         let raw = damage * falls_off(far) * if head { HEAD } else if legs { LEGS } else { 1.0 };
+        let through = self.config.armour_levels.then(|| self.through_armour(j, raw, part, legs, way));
         let v = &mut self.fighters[j];
-        let mut harm = raw;
-        if head && v.helmet {
+        let mut harm = through.unwrap_or(raw);
+        if through.is_some() {
+        } else if head && v.helmet {
             harm *= 1.0 - ARMOUR;
             v.helmet_left -= raw;
             v.helmet = v.helmet_left > 0.0;

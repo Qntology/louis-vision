@@ -108,6 +108,7 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let eye = game.camera();
     let mut there: Vec<(SightKind, f32, f32, f32)> = people_shown(game).into_iter().map(|p| (SightKind::Person, p.x, p.y, p.metres)).collect();
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
+    let things = things.chain(game.lying.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.at[0], l.at[1] + 0.05, l.at[2]], THINGS_M)));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
     let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, at))).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).map(|(x, y, far)| (kind, x, y, far)));
     // What the player's own back or somebody else stands before cannot be seen either. The old rules look from the eye, and keep their counts.
@@ -157,7 +158,7 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
         let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (game.focal() / metres.max(0.5)).powi(2)).max(1.0);
         Shown { who, x, y, metres, points, part: (points as f32 / whole).min(1.0) }
     };
-    found.into_iter().map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
+    found.into_iter().filter(|s| !game.is_lost_in_the_dark(0, s.0)).map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
 }
 
 /// Truth, for teaching and counting: bodies and boxes in the picture, which are nobody to shoot at.
@@ -200,7 +201,7 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
         SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
         SoundKind::Reload => Some(NoiseKind::Reload),
         SoundKind::Pin => Some(NoiseKind::Pin),
-        SoundKind::Blast | SoundKind::Glass | SoundKind::Door => None,
+        SoundKind::Blast | SoundKind::Glass | SoundKind::Door | SoundKind::Kick | SoundKind::Crack => None,
     }
 }
 
