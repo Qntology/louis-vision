@@ -25,7 +25,10 @@ jobs:
   tier1-pr:
     runs-on: ubuntu-latest
     steps:
+      # the whole history: whether a pinned commit is an ancestor cannot be told from the last commit alone
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
@@ -52,7 +55,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
+      # the whole history: whether a pinned commit is an ancestor cannot be told from the last commit alone
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc & Tauri system dependencies
