@@ -414,7 +414,7 @@ impl<'a> View<'a> {
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
-        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius(), what: What::Smoke(c.radius()), model: None });
+        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius() * if game.config.dark > 0.0 { super::lamplight::TORN } else { 1.0 }, what: What::Smoke(c.radius()), model: None });
         let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c), model: None });
         let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i), model: None });
         let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
@@ -739,6 +739,7 @@ impl<'a> View<'a> {
         let mut nearest = [f32::INFINITY; H];
         // At dusk and at night how far away the smoke is that covers a point.
         let mut smoky = if game.config.dark > 0.0 && self.gloom.is_some() { vec![f32::INFINITY; H] } else { Vec::new() };
+        let mut flares: Vec<super::lamplight::Flare> = if self.gloom.is_some() { vec![None; H] } else { Vec::new() };
         let mut cards_left: Vec<&(f32, u32)> = seen.iter().filter(|c| c.0 <= shut + 0.5).collect();
         cards_left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let mut cards_left = cards_left.into_iter().peekable();
@@ -753,7 +754,7 @@ impl<'a> View<'a> {
                 if let Some(g) = grows {
                     g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
                 }
-                self.card(&mut out, &mut whose, &mut nearest, (&mut smoky, &built), x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+                self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -820,14 +821,17 @@ impl<'a> View<'a> {
             if let Some(g) = grows {
                 g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
             }
-            self.card(&mut out, &mut whose, &mut nearest, (&mut smoky, &built), x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+            self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
         }
         if let Some(g) = grows {
             g.paint(x, 0.0, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
         }
         if let Some(gloom) = &self.gloom {
             (0..H).for_each(|y| built[y] = built[y].min(depth[y]).min(nearest[y]).min(leafy.far.get(y).copied().unwrap_or(f32::INFINITY)).min(smoky.get(y).copied().unwrap_or(f32::INFINITY)));
+            // The fire before a muzzle shines by itself, wherever nothing was painted over it.
+            let shines: Vec<_> = flares.iter().enumerate().filter_map(|(y, f)| f.filter(|f| f.2 == out[y]).map(|f| (y, f))).collect();
             gloom.darkens(&mut out, &built, (dx, dz), square, horizon, focal);
+            shines.into_iter().for_each(|(y, (c, fills, _))| out[y] = ink(mix(out[y].map(f32::from), c, fills)));
         }
         (out, whose)
     }
@@ -912,7 +916,7 @@ impl<'a> View<'a> {
 
     /// One upright line of a true shape.
     #[allow(clippy::too_many_arguments)]
-    fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], flares: &mut [super::lamplight::Flare], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
         let Some(look) = self.look() else { return };
         let (who, seen_through) = match card.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
         // Grass hides him as a whole, as it does for the bots; the ground hides what is behind it. His legs are hidden by every blade that stands
@@ -930,6 +934,9 @@ impl<'a> View<'a> {
             let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills };
             let c = if glows { dot.c } else { self.lit(dot.c, dot.far, curtain) };
             out[y] = ink(mix(out[y].map(f32::from), c, fills));
+            if glows && !flares.is_empty() {
+                flares[y] = Some((c, fills, out[y]));
+            }
             if !glows && dot.fills >= 0.5 {
                 (whose[y], nearest[y]) = (who, dot.far);
             }
@@ -937,17 +944,17 @@ impl<'a> View<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], smoky: (&mut [f32], &[f32]), x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], dusk: &mut super::lamplight::Dusk, x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
         if let Some(m) = &card.model {
-            return self.shape(out, whose, nearest, x, card, m, far, curtain, depth_of, grassy);
+            return self.shape(out, whose, nearest, dusk.flares, x, card, m, far, curtain, depth_of, grassy);
         }
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
         // Metres to the right of the middle of the card.
         let u = (slope - off.tan()) * depth;
         if let What::Smoke(r) = card.what {
-            if !smoky.0.is_empty() {
-                return self.soft_smoke(out, whose, smoky, (u, card.y, r), depth, far, curtain, depth_of);
+            if !dusk.smoky.is_empty() {
+                return self.soft_smoke(out, whose, dusk, nearest, (u, card.y, r), depth, far, curtain, depth_of);
             }
         }
         let tall = match card.what {

@@ -16,6 +16,20 @@ const ROOMS_M: f32 = 90.0;
 const MOST: usize = 5;
 const LAMP_INK: [f32; 3] = [1.06, 1.02, 0.92];
 
+/// The smoke of dusk and night is torn as far as this beyond its radius.
+pub const TORN: f32 = 1.2;
+/// The colour of a muzzle's fire, how much of the point it fills, and what the point was after it: if it is that still, nothing came before it.
+pub type Flare = Option<([f32; 3], f32, [u8; 3])>;
+
+/// What one line of the picture keeps while it is painted, for the light at its end. Empty by day.
+pub struct Dusk<'l> {
+    /// How far away the smoke is that covers a point, the walls and the leaves that are painted already.
+    pub smoky: &'l mut [f32],
+    pub built: &'l [f32],
+    pub leaves: &'l [f32],
+    pub flares: &'l mut [Flare],
+}
+
 /// The darkness of one picture.
 pub struct Gloom<'a> {
     game: &'a Battle,
@@ -112,20 +126,20 @@ fn over(p: &mut [u8], c: [f32; 3], part: f32) {
 impl View<'_> {
     /// One line of a cloud at dusk or at night, where flat grey would show as a cut-out in the light of a lamp. By day smoke is drawn as ever.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn soft_smoke(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], (smoky, built): (&mut [f32], &[f32]), (u, foot, r): (f32, f32, f32), ahead: f32, far: f32, curtain: f32, depth: &[f32; H]) {
+    pub(super) fn soft_smoke(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], dusk: &mut Dusk, nearest: &[f32; H], (u, foot, r): (f32, f32, f32), ahead: f32, far: f32, curtain: f32, depth: &[f32; H]) {
         // The sky gets darker than the ground by the night: a rim before it has to go over into that.
         let sky: [f32; 3] = self.gloom.as_ref().map_or([1.0; 3], |g| std::array::from_fn(|k| g.sky[k] / g.outside[k]));
         for y in 0..H {
             let h = self.eye[1] - foot + (self.horizon - y as f32 - 0.5) * ahead / self.focal;
             let off = u.hypot(h - r);
-            if off > r * 1.2 || depth[y] < far - r {
+            if off > r * TORN || depth[y] < far - r {
                 continue;
             }
             let Some((hides, before)) = puff(r, off, u, h) else { continue };
             // Only what of it lies before the ground or a wall.
             let shade = 206.0 * (0.8 + 0.2 * sandbox_world::rng::fbm(92, u * 1.6 + 40.0, h * 1.6 + 40.0, 3));
             let c = self.lit([shade; 3], far, curtain);
-            let open = depth[y].is_infinite() && built[y].is_infinite() && smoky[y].is_infinite();
+            let open = [depth[y], dusk.built[y], dusk.smoky[y], nearest[y], dusk.leaves.get(y).copied().unwrap_or(f32::INFINITY)].iter().all(|far| far.is_infinite());
             if open {
                 out[y] = std::array::from_fn(|k| (f32::from(out[y][k]) * sky[k]) as u8);
             }
@@ -134,7 +148,7 @@ impl View<'_> {
                 whose[y] = 0;
             }
             if open || hides > 0.35 {
-                smoky[y] = smoky[y].min((far - before).max(0.3));
+                dusk.smoky[y] = dusk.smoky[y].min((far - before).max(0.3));
             }
         }
     }
@@ -191,7 +205,7 @@ impl View<'_> {
             let wall = game.first_block(from, way, 80.0);
             let far = game.fighters.iter().enumerate().filter(|(j, o)| *j != i && o.alive).filter_map(|(_, o)| super::world::hits(from, way, o)).map(|(t, _)| t).fold(wall, f32::min);
             let spot = [0, 1, 2].map(|k| from[k] + way[k] * (far - 0.05));
-            if far > 79.0 || game.blocked(self.eye, spot) {
+            if far > 79.0 || game.blocked(self.eye, spot) || game.smoked(self.eye, spot) || game.smoked(from, spot) {
                 continue;
             }
             if let Some((x, y, ahead)) = self.point_of(spot) {
@@ -210,6 +224,8 @@ impl View<'_> {
             let much = kit.dazzled;
             // While it shines all is washed out about it. After that a pale spot stays before the eye, wherever that looks.
             let (wide, ink, all, middle) = if kit.glares { (300.0 + 420.0 * much, [252.0, 250.0, 240.0], 0.45 * much, 1.25 * much) } else { (150.0 + 260.0 * much, [150.0, 164.0, 132.0], 0.18 * much, 1.1 * much) };
+            // Through a scope it is as wide in degrees, and so wider in points.
+            let wide = wide * (self.focal / game.focal()).max(1.0);
             rgb.par_chunks_mut(W * 3).enumerate().for_each(|(row, line)| {
                 for (column, p) in line.chunks_exact_mut(3).enumerate() {
                     let off = (column as f32 - x).hypot(row as f32 - y) / wide;

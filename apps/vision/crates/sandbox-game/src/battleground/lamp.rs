@@ -127,16 +127,21 @@ impl Battle {
         if !self.config.lamps { Vec::new() } else { (0..self.fighters.len()).filter_map(|i| self.lamp_of(i)).collect() }
     }
 
+    /// Where the eyes of somebody look, to the side and up: those of the player with his head, which the key for free look turns by itself.
+    fn gaze(&self, j: usize) -> (f32, f32) {
+        if j == 0 { (self.looks(), self.looks_up()) } else { (self.fighters[j].yaw, self.fighters[j].pitch) }
+    }
+
     /// How much a lamp hurts the eyes of somebody: near, in the middle of its beam and of his view, and in the dark.
-    fn glares_at(&self, l: &Lamp, f: &Fighter) -> f32 {
-        let eye = f.eye();
+    fn glares_at(&self, l: &Lamp, j: usize) -> f32 {
+        let (eye, gaze) = (self.fighters[j].eye(), self.gaze(j));
         let to = [l.at[0] - eye[0], l.at[1] - eye[1], l.at[2] - eye[2]];
         let far = dot(to, to).sqrt().max(0.1);
         if far > 45.0 {
             return 0.0;
         }
         let into = beam(-dot(to, l.way) / far);
-        let seen = dot(to, heading(f.yaw, f.pitch)) / far;
+        let seen = dot(to, heading(gaze.0, gaze.1)) / far;
         if into < 0.02 || seen < 0.5 || self.blocked(eye, l.at) || self.smoked(eye, l.at) {
             return 0.0;
         }
@@ -161,11 +166,12 @@ impl Battle {
                 if !f.alive || (f.x - l.at[0]).abs() > 45.0 || (f.z - l.at[2]).abs() > 45.0 || j == 0 && self.air.is_some() {
                     continue;
                 }
-                let much = self.glares_at(&l, f);
+                let much = self.glares_at(&l, j);
                 if much > 0.05 {
-                    let (eye, f) = (f.eye(), &mut self.fighters[j]);
+                    let (eye, gaze) = (f.eye(), self.gaze(j));
+                    let f = &mut self.fighters[j];
                     let (dx, dy, dz) = (l.at[0] - eye[0], l.at[1] - eye[1], l.at[2] - eye[2]);
-                    let at = [turn_between(f.yaw, dx.atan2(dz)), (dy / dx.hypot(dz).max(0.05)).atan() - f.pitch];
+                    let at = [turn_between(gaze.0, dx.atan2(dz)), (dy / dx.hypot(dz).max(0.05)).atan() - gaze.1];
                     // It takes a moment to be blind.
                     if much >= f.kit.dazzled {
                         f.kit.dazzled += (much - f.kit.dazzled) * 0.5;
@@ -205,12 +211,12 @@ impl Battle {
         }
         let far = (b.x - a.x).hypot(b.z - a.z);
         if blind > BLIND_THERE {
-            let off = turn_between(a.yaw, (b.x - a.x).atan2(b.z - a.z)) - a.kit.glare_at[0];
+            let off = turn_between(self.gaze(i).0, (b.x - a.x).atan2(b.z - a.z)) - a.kit.glare_at[0];
             if off.abs() < 0.15 + 0.6 * blind {
                 return true;
             }
         }
-        if !self.knows_the_dark() || b.flash_left > 0 {
+        if !self.knows_the_dark() || b.kit.flashes(b.flash_left) {
             return false;
         }
         far > 5.0 && far > 100.0 * (self.light_on(j) / SEEN_WELL).min(1.0).powf(1.6)
@@ -228,7 +234,8 @@ impl Battle {
 
     /// Whose lamp a bot sees when it sees nobody: the lamp itself, or in the dark the spot it throws on a wall, also round a corner.
     pub(super) fn sees_a_lamp(&self, i: usize) -> Option<(usize, (f32, f32))> {
-        if !self.config.lamps {
+        // White after a stun grenade there is nothing to see.
+        if !self.config.lamps || self.fighters[i].blind > 0 {
             return None;
         }
         let f = &self.fighters[i];
@@ -248,7 +255,7 @@ impl Battle {
             let reach = self.first_block(l.at, l.way, 25.0);
             let spot = [0, 1, 2].map(|k| l.at[k] + l.way[k] * (reach - 0.15));
             let off = (spot[0] - f.x).hypot(spot[2] - f.z);
-            (reach < 24.9 && off < 30.0 && before(spot) && !self.blocked(eye, spot)).then_some((off + 5.0, l.who, (spot[0], spot[2])))
+            (reach < 24.9 && off < 30.0 && before(spot) && !self.blocked(eye, spot) && !self.smoked(eye, spot) && !self.smoked(l.at, spot)).then_some((off + 5.0, l.who, (spot[0], spot[2])))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, who, at)| (who, at))
     }
 
@@ -559,5 +566,133 @@ mod tests {
         }
         b.fighters[0].kit.parts = Parts::default();
         assert!(b.lamp_of(0).is_none());
+    }
+
+    fn light(f: &crate::render::GameFrame, x: usize, y: usize) -> f32 {
+        f32::from(f.pixel(x as u32, y as u32)[1])
+    }
+
+    const EVERY: std::ops::Range<usize> = 0..1024 * 500;
+
+    #[test]
+    fn the_fire_before_a_muzzle_shines_at_night_and_a_silenced_one_shows_nobody() {
+        let mut b = night(1.0, 12.0);
+        b.third = false;
+        let dark = b.frame();
+        b.fighters[1].flash_left = 2;
+        let fires = b.frame();
+        let brightest = EVERY.filter(|i| fires.rgb[i * 3] != dark.rgb[i * 3]).map(|i| light(&fires, i % 1024, i / 1024)).fold(0.0, f32::max);
+        assert!(brightest > 180.0, "{brightest}");
+        // Too far to be seen but for his fire.
+        for (kind, steps) in [(0u8, [true, true]), (super::super::kit::HIDER, [true, false]), (super::super::kit::SILENCER, [false, false])] {
+            let mut b = night(1.0, 80.0);
+            b.fighters[1].kit.parts = Parts::default().with(super::super::kit::MUZZLE, kind);
+            for (left, seen) in [2, 1].into_iter().zip(steps) {
+                b.fighters[1].flash_left = left;
+                assert_eq!(b.sees(0, 1, 95.0), seen, "muzzle {kind}, {left} steps left");
+            }
+        }
+    }
+
+    fn cloud(b: &mut Battle, x: f32, z: f32) {
+        let y = b.land.height(x, z);
+        b.clouds = vec![super::super::world::Cloud { at: [x, y + 1.5, z], age: 300 }];
+    }
+
+    #[test]
+    fn nobody_sees_a_lamp_blinded_by_a_grenade_or_its_spot_through_smoke() {
+        let mut b = night(1.0, 60.0);
+        b.fighters[0].kit.lamp_on = true;
+        assert!(b.sees_a_lamp(1).is_some());
+        b.fighters[1].blind = 30;
+        assert!(b.sees_a_lamp(1).is_none());
+        // Only the spot on a wall between them is to be seen, from the side.
+        let mut b = night(1.0, 60.0);
+        b.sets_up(vec![super::super::world::Block { lo: [196.0, 112.0], hi: [204.0, 112.4], y: [-2.0, 6.0], solid: super::super::world::Solid::Wall }]);
+        b.fighters[0].kit.lamp_on = true;
+        b.stand(1, (214.0, 98.0), 0);
+        b.fighters[1].yaw = (200.0f32 - 214.0).atan2(111.8 - 98.0);
+        assert!(b.sees_a_lamp(1).is_some_and(|l| l.1.1 > 108.0), "{:?}", b.sees_a_lamp(1));
+        cloud(&mut b, 207.0, 105.0);
+        assert!(b.sees_a_lamp(1).is_none());
+    }
+
+    #[test]
+    fn a_laser_ends_in_smoke() {
+        let mut b = night(0.0, 30.0);
+        b.third = false;
+        b.fighters[1].kit.parts = Parts::default().with(RAIL, super::super::kit::LASER);
+        b.sets_up(vec![super::super::world::Block { lo: [190.0, 118.0], hi: [199.4, 118.4], y: [-2.0, 6.0], solid: super::super::world::Solid::Wall }]);
+        // He aims past the player's shoulder at the near side of a wall.
+        b.stand(1, (196.0, 108.0), 0);
+        (b.fighters[1].yaw, b.fighters[1].raised) = (0.0, 1.0);
+        // Points that are redder than without it.
+        let red = |b: &Battle| {
+            let (with, mut other) = (b.frame(), b.clone());
+            other.fighters[1].kit.parts = Parts::default();
+            let without = other.frame();
+            EVERY.filter(|i| [i % 1024, i / 1024] != [512, 288] && with.rgb[i * 3] > with.rgb[i * 3 + 1].saturating_add(60) && with.rgb[i * 3 + 1] < without.rgb[i * 3 + 1]).count()
+        };
+        assert!(red(&b) > 0);
+        cloud(&mut b, 198.0, 106.0);
+        assert_eq!(red(&b), 0);
+    }
+
+    #[test]
+    fn through_a_scope_one_is_as_blind_as_without() {
+        let veil = |scoped: bool| {
+            let look = |dazzled: f32| {
+                let mut b = night(1.0, 100.0);
+                (b.fighters[0].kit.dazzled, b.fighters[0].kit.glare_at) = (dazzled, [0.2, 0.0]);
+                b.third = false;
+                if scoped {
+                    b.fighters[0].takes_in_hand(super::super::kit::Piece { gun: 0, mag: 30, parts: Parts::default().with(super::super::kit::SIGHT, super::super::kit::FOUR) });
+                    (b.aiming, b.aims_for) = (true, 60);
+                }
+                let f = b.frame();
+                mean(&f, 440..500, 300..340)
+            };
+            look(0.5) - look(0.0)
+        };
+        let (bare, scoped) = (veil(false), veil(true));
+        assert!(bare > 20.0 && scoped > bare * 0.6, "{bare} {scoped}");
+    }
+
+    #[test]
+    fn a_lamp_dazzles_where_the_head_looks_and_not_where_the_body_does() {
+        let dazzled = |body: f32, aside: f32| {
+            let mut b = night(1.0, 6.0);
+            (b.fighters[0].yaw, b.looks_aside) = (body, aside);
+            let much = blinded(&mut b);
+            (much, b.player().kit.glare_at[0])
+        };
+        let (straight, away, towards) = (dazzled(0.0, 0.0), dazzled(0.0, 1.2), dazzled(-1.2, 1.2));
+        assert!(away.0 < 0.05 && (towards.0 - straight.0).abs() < 0.05 && towards.1.abs() < 0.05, "{straight:?} {away:?} {towards:?}");
+    }
+
+    #[test]
+    fn the_rim_of_smoke_darkens_nobody_and_has_no_upright_edge() {
+        let mut b = night(1.0, 26.0);
+        b.third = false;
+        b.fighters[1].y += 6.0;
+        let clear = b.frame();
+        let mut thin = 0;
+        for k in 0..24 {
+            cloud(&mut b, 195.0 + 0.45 * k as f32, 112.0);
+            b.clouds[0].at[1] += 1.0;
+            let f = b.frame();
+            for i in EVERY.filter(|i| i / 1024 > 40 && i / 1024 < 280) {
+                let (was, now) = (light(&clear, i % 1024, i / 1024), light(&f, i % 1024, i / 1024));
+                thin += u32::from(now != was);
+                assert!(now >= was * 0.8 - 3.0, "cloud {k}, {} {}: {was} -> {now}", i % 1024, i / 1024);
+            }
+            // What the smoke does begins with nothing on both sides.
+            let much = |x: usize| (60..500).filter(|y| !(500..525).contains(&x) || *y < 270).map(|y| (light(&f, x, y) - light(&clear, x, y)).abs()).fold(0.0, f32::max);
+            let shown: Vec<usize> = (4..1020).filter(|x| much(*x) > 0.0).collect();
+            for x in [shown[0], shown[shown.len() - 1]] {
+                assert!((5..1019).contains(&x) && much(x) < 12.0, "cloud {k} is cut at {x} by {}", much(x));
+            }
+        }
+        assert!(thin > 10_000);
     }
 }
