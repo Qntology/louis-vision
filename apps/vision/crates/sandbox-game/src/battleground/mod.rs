@@ -9,6 +9,7 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
+pub mod arms;
 pub mod island_eyes;
 pub mod bots;
 pub mod cars;
@@ -20,6 +21,7 @@ pub mod outdoors;
 pub mod soils;
 pub mod rooms;
 pub mod green;
+pub mod gun_drills;
 pub mod hearing;
 pub mod houses;
 pub mod land;
