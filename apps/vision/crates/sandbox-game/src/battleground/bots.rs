@@ -274,6 +274,7 @@ impl Battle {
                 if !mind.known.is_some_and(|k| k.seen && k.who == j) {
                     let (low, high) = skill.react;
                     mind.react_left = (low + self.rng.below(high - low + 1)) / if again { 2 } else { 1 };
+                    mind.react_left = (mind.react_left as f32 * self.slower_in_the_dark(j)).round() as u32;
                     mind.aim_size = if again { (skill.aim.0 + skill.aim.1) / 2.0 } else { skill.aim.0 };
                     mind.side = if self.rng.below(2) == 0 { 1.0 } else { -1.0 };
                 }

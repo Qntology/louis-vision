@@ -142,6 +142,35 @@ pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, St
     Ok(DuelEnd { seed, gun, won: !he && b.player().alive, lost: !b.player().alive, seconds: b.step as f32 / 30.0, shots: t.shots, hits: t.hits })
 }
 
+/// The two in one room without windows, six metres apart, each with a gun; the player's has a lamp on it.
+pub fn room(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, String> {
+    let mut b = ground(seed ^ 0x726f_6f6d, BattleConfig { bots_play: level, ..config }, 800.0);
+    let homes: Vec<_> = b.houses.iter().filter(|h| h.openings.iter().all(|o| !o.window) && h.hi[0] - h.lo[0] > 8.4).map(|h| (h.lo, h.hi, h.floor)).collect();
+    let (lo, hi, floor) = *homes.get(seed as usize % homes.len().max(1)).ok_or("no such room")?;
+    let (x, z) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+    b.loot.clear();
+    b.lying.clear();
+    b.air = None;
+    let (mine, his) = [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize];
+    for (i, x, yaw) in [(0, x - 3.0, std::f32::consts::FRAC_PI_2 + mine), (1, x + 3.0, -std::f32::consts::FRAC_PI_2 + his)] {
+        b.stand(i, (x, z), 0);
+        let f = &mut b.fighters[i];
+        (f.y, f.yaw, f.pitch, f.armed, f.mag, f.spare, f.gun, f.goal) = (floor, yaw, 0.0, true, 30, 60, 0, (x, z));
+        f.stays_put();
+    }
+    if b.config.lamps {
+        b.fighters[0].kit.parts = super::kit::Parts::default().with(super::kit::RAIL, super::kit::LAMP);
+    }
+    let mut player = Survivor::of(&b.config);
+    player.thinks = 2;
+    while b.step < 30 * 60 && b.fighters[1].alive && b.player().alive {
+        let until = b.step + 15;
+        play_on(&mut b, &mut player, &mut Numb, until, ALL, false)?;
+    }
+    let (t, he) = (b.truth(), b.fighters[1].alive);
+    Ok(DuelEnd { seed, gun: 0, won: !he && b.player().alive, lost: !b.player().alive, seconds: b.step as f32 / 30.0, shots: t.shots, hits: t.hits })
+}
+
 /// Seconds until it is inside a zone 300 to 700 m away that does not wait, alone and with its rifle; none within five minutes.
 pub fn late(seed: u64, config: BattleConfig) -> Result<Option<f32>, String> {
     let mut b = ground(seed ^ 0x6c61_7465, config, 1000.0);

@@ -14,6 +14,8 @@ const SHUT_ROOM: f32 = 0.19;
 const LET_IN: f32 = 0.55;
 /// At night a room is so much darker again than what is outside.
 const ROOM_AT_NIGHT: f32 = 0.45;
+/// Nowhere is it darker than this, of the day outside: in a shut room at night somebody 4.5 m away differed from the wall by 2.6 of 255, which is nothing.
+const LEAST: f32 = 0.08;
 /// Half the opening of the beam where it is full, where it ends, and the weak light about it (radians).
 const BEAM: [f32; 3] = [0.10, 0.34, 0.50];
 const ABOUT: f32 = 0.10;
@@ -89,7 +91,7 @@ pub fn outside(dark: f32) -> f32 {
 /// What a room leaves of the light outside. `shut`: it has no windows; `glow`: what its openings give at this place.
 pub fn room(dark: f32, shut: bool, dims: bool, glow: f32) -> f32 {
     let day = if shut && dims { (SHUT_ROOM + LET_IN * glow).min(1.0) } else { 1.0 };
-    day.min(1.0 - (1.0 - (ROOM_AT_NIGHT + LET_IN * glow).min(1.0)) * dark.clamp(0.0, 1.0))
+    day.min(1.0 - (1.0 - (ROOM_AT_NIGHT + LET_IN * glow).min(1.0)) * dark.clamp(0.0, 1.0)).max((LEAST / outside(dark)).min(1.0))
 }
 
 impl Battle {
@@ -211,7 +213,12 @@ impl Battle {
         if !self.knows_the_dark() || b.flash_left > 0 {
             return false;
         }
-        far > 5.0 && far > 100.0 * (self.light_on(j) / SEEN_WELL).min(1.0).powf(0.8)
+        far > 5.0 && far > 100.0 * (self.light_on(j) / SEEN_WELL).min(1.0).powf(1.6)
+    }
+
+    /// So many times as long it takes to know somebody for what he is, by the light on him.
+    pub(super) fn slower_in_the_dark(&self, j: usize) -> f32 {
+        if self.knows_the_dark() { 2.0 - (self.light_on(j) / SEEN_WELL).min(1.0) } else { 1.0 }
     }
 
     /// How much farther than usual the rounds of somebody go astray because he is blind.
@@ -426,6 +433,9 @@ mod tests {
         let mut day = night(0.0, 120.0);
         day.fighters[0].kit.lamp_on = true;
         assert!(day.sees_a_lamp(1).is_none());
+        // And it takes longer to know him, but not with a lamp on him.
+        let slow = |lit: bool| { let mut b = night(1.0, 8.0); b.fighters[0].kit.lamp_on = lit; b.slower_in_the_dark(1) };
+        assert!(slow(false) > 1.3 && slow(true) == 1.0);
     }
 
     /// The first house without windows of an island, and somebody put into its middle before one of its doors.

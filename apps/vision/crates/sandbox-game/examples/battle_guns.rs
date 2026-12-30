@@ -1,4 +1,4 @@
-//! The handling of guns, with and without a rule: `battle_guns range|duels|late|matches|left FIRST_SEED TIMES [LEVEL]`, one line of JSON a case.
+//! The handling of guns, with and without a rule: `battle_guns range|kits|duels|rooms|late|matches|left FIRST_SEED TIMES [LEVEL]`, one line of JSON a case.
 //! What is left out is named as ever: `BATTLE_TRY=one-recoil,fresh-arms,fresh-legs`. The player is told what there is: a diagnosis, never a score.
 
 use rayon::prelude::*;
@@ -45,6 +45,10 @@ fn main() {
             Ok(end) => println!("{}", serde_json::to_string(&end).unwrap()),
             Err(e) => eprintln!("{seed}: {e}"),
         }),
+        "rooms" => seeds.into_par_iter().for_each(|seed| match sandbox_game::battleground::gun_drills::room(seed, config, level) {
+            Ok(end) => println!("{}", serde_json::to_string(&end).unwrap()),
+            Err(e) => eprintln!("{seed}: {e}"),
+        }),
         "late" => seeds.into_par_iter().for_each(|seed| println!("{}", serde_json::json!({"seed": seed, "inside_s": late(seed, config).unwrap_or(None)}))),
         "matches" => seeds.into_par_iter().for_each(|seed| {
             let mut game = Battle::new(seed, config);
@@ -55,6 +59,6 @@ fn main() {
             println!("{}", serde_json::json!({"seed": seed, "place": t.place, "kills": t.kills, "points": t.points, "died_of": t.died_of, "survival_s": t.survival_s, "outside_zone_s": t.outside_zone_s, "walked_m": t.walked_m, "shots": t.shots, "hits": t.hits}));
         }),
         "left" => seeds.into_par_iter().for_each(|seed| println!("{}", serde_json::json!({"seed": seed, "left": Battle::left_after(seed, config, &[300, 600, 850])}))),
-        other => panic!("range, duels, late, matches or left, not {other}"),
+        other => panic!("range, kits, duels, rooms, late, matches or left, not {other}"),
     }
 }

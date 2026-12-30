@@ -5,6 +5,9 @@
 use std::io::Write;
 
 use sandbox_game::battleground::kit::{Find, Lying, Parts, Piece, KINDS};
+use sandbox_game::battleground::island_eyes::Learned;
+use sandbox_game::battleground::senses::{pixel_of, turn_by, Senses, SightKind};
+use sandbox_game::battleground::view::focal;
 use sandbox_game::battleground::world::Cloud;
 use sandbox_game::battleground::{Battle, BattleConfig, StepInput};
 use sandbox_game::render::GameFrame;
@@ -216,12 +219,16 @@ fn draw(first: u64, looks: u64) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Somebody at a few distances, with him and without: how much his points differ from what they were, and from what is right about him.
 fn contrast(first: u64, times: u64) -> Result<(), Box<dyn std::error::Error>> {
+    // And whether the player's own eye, which was taught by day, finds him.
+    let mut eyes = Learned::own(&candle_core::Device::Cpu)?;
+    eyes.painted(true);
     for (place, shut) in [("open", None), ("room without windows", Some(true)), ("room with windows", Some(false))] {
-        for (light, dark) in [("day", 0.0), ("dusk", 0.5), ("night", 1.0)] {
+        for (light, dark) in [("day, no room dim", -1.0f32), ("day", 0.0), ("dusk", 0.5), ("night", 1.0)] {
             for lamp in [false, true] {
-                let (mut sum, mut square, mut n, mut faint) = (0.0f32, 0.0f32, 0, 0);
+                let (mut sum, mut square, mut n, mut faint, mut found, mut ghosts) = (0.0f32, 0.0f32, 0, 0, 0, 0);
                 for seed in first..first + times {
-                    let mut g = island(seed, dark);
+                    let mut g = island(seed, dark.max(0.0));
+                    g.config.dim_rooms = dark >= 0.0;
                     let far = if shut.is_some() { 4.5 } else { 8.0 + (seed % 4) as f32 * 6.0 };
                     let (at, yaw) = match shut {
                         Some(shut) => {
@@ -234,21 +241,27 @@ fn contrast(first: u64, times: u64) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
                     look(&mut g, at, yaw);
-                    g.third = false;
                     (g.fighters[0].kit.parts, g.fighters[0].kit.lamp_on) = (Parts([0, 0, 0, 0, 1]), lamp);
-                    let (x, z) = (at[0] + yaw.sin() * far, at[2] + yaw.cos() * far);
+                    // Beside its own back.
+                    let (x, z) = (at[0] + (yaw + 0.2).sin() * far, at[2] + (yaw + 0.2).cos() * far);
                     let without = g.frame();
                     let y = if shut.is_some() { at[1] } else { g.land.surface(x, z) };
                     put(&mut g, 1, [x, y, z], yaw + 2.0);
                     let with = g.frame();
+                    let part = focal() / g.focal();
+                    let at = pixel_of(&g, g.fighters[1].chest()).map(|(x, y, _)| turn_by(x, y, 0.0, g.focal())).unwrap_or((9.0, 9.0));
+                    let people: Vec<(f32, f32)> = eyes.look_at_picture(&with).sights.iter().filter(|s| s.kind == SightKind::Person).map(|s| ((s.right.tan() * part).atan(), (s.up.tan() * part).atan())).collect();
+                    let near = |p: &&(f32, f32)| (p.0 - at.0).hypot(p.1 - at.1) < 0.09;
                     let light = |f: &GameFrame, i: usize| (f32::from(f.rgb[i * 3]) * 2.0 + f32::from(f.rgb[i * 3 + 1]) * 5.0 + f32::from(f.rgb[i * 3 + 2])) / 8.0;
                     let his: Vec<usize> = (0..1024 * 520).filter(|i| with.rgb[i * 3..i * 3 + 3] != without.rgb[i * 3..i * 3 + 3]).collect();
                     if his.len() < 40 { continue; }
+                    found += u32::from(people.iter().any(|p| near(&p)));
+                    ghosts += people.iter().filter(|p| !near(p)).count();
                     let differs = his.iter().map(|i| (light(&with, *i) - light(&without, *i)).abs()).sum::<f32>() / his.len() as f32;
                     (sum, square, n, faint) = (sum + differs, square + differs * differs, n + 1, faint + u32::from(differs < 3.0));
                 }
                 let m = sum / n.max(1) as f32;
-                println!("{place}, {light}, lamp {}: {m:.1} +- {:.1} of 255 between him and what was there ({n} looks, under 3 in {faint})", if lamp { "on" } else { "off" }, ((square / n.max(1) as f32 - m * m).max(0.0) / n.max(2) as f32).sqrt());
+                println!("{place}, {light}, lamp {}: {m:.1} +- {:.1} of 255 between him and what was there ({n} looks, under 3 in {faint}); its eye finds him in {found} and {ghosts} others", if lamp { "on" } else { "off" }, ((square / n.max(1) as f32 - m * m).max(0.0) / n.max(2) as f32).sqrt());
             }
         }
     }
