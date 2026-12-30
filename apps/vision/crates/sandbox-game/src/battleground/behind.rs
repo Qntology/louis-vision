@@ -5,9 +5,10 @@
 //! It knows all of this from its own pictures and from the keys it pressed. It counts in the closer look of the official rules only, and every rule has a
 //! word of `BATTLE_TRY`. On, for it won its drill: to fight from behind something near, leaning (`steps-out`: with a step and upright, `no-leans-out`:
 //! not at all). On trial, for they won nothing: `behind`, to wait for the zone behind something and not in the open; `to-cover`, to go there when hit;
-//! `mends-behind`, to load and heal there.
+//! `mends-behind`, to go there to load and to heal; `rises`, to get up for that from where it lies in wait as soon as it hears somebody: with grass about
+//! that lost (four of forty lived less), and where nothing hides who lies it won little. Whoever is there for a fight loads and heals there without that word.
 
-use super::super::cover_sense::{two_looks, Moved, Refused, Seen, Stood, Upright, BEHIND, DEPTH_H, DEPTH_W};
+use super::super::cover_sense::{still_there, two_looks, Moved, Refused, Seen, Stood, Upright, BEHIND, DEPTH_H, DEPTH_W};
 use super::super::{lean, real};
 use super::*;
 
@@ -129,12 +130,15 @@ pub fn spot_behind(p: &Place, way: f32, here: P) -> Option<(P, bool)> {
 pub struct Covers {
     pub places: Vec<Place>,
     pub at: P,
+    /// Metres it meant to go since what it saw last told it where it is.
+    gone: f32,
 }
 
 impl Covers {
     /// What an act did to where it stands. The keys and the published paces say it; what held it up is not known.
-    fn goes(&mut self, act: &[StepInput], heading: f32, stance: usize, steps: u32) {
-        let (mut yaw, mut stance, mut left) = (heading, stance, steps);
+    /// `runs`: for so many steps its legs carry it at a run; after that the key for it does nothing.
+    fn goes(&mut self, act: &[StepInput], heading: f32, stance: usize, steps: u32, runs: u32) {
+        let (mut yaw, mut stance, mut left, mut runs) = (heading, stance, steps, runs);
         let mut held: &[String] = &[];
         for s in act {
             let n = s.repeat.0.min(left);
@@ -156,8 +160,17 @@ impl Covers {
             if ahead == 0.0 && aside == 0.0 {
                 continue;
             }
-            let pace = if s.has("LeftControl") { real::WALK } else if s.has("LeftShift") && ahead > 0.0 && stance == 0 && !steadies { real::SPRINT_ARMED } else { real::SPEED[stance] };
-            self.at = on(self.at, along(yaw + aside.atan2(ahead)), pace * n as f32 / STEPS_PER_S as f32);
+            let metres = if s.has("LeftControl") {
+                real::WALK * n as f32
+            } else if s.has("LeftShift") && ahead > 0.0 && stance == 0 && !steadies {
+                let ran = n.min(runs);
+                runs -= ran;
+                real::SPRINT_ARMED * ran as f32 + real::SPEED[0] * (n - ran) as f32
+            } else {
+                real::SPEED[stance] * n as f32
+            };
+            self.at = on(self.at, along(yaw + aside.atan2(ahead)), metres / STEPS_PER_S as f32);
+            self.gone += metres / STEPS_PER_S as f32;
         }
     }
 
@@ -174,16 +187,21 @@ impl Covers {
     }
 
     /// After a look: what is there is written down or put right, and what should have been there and was not is forgotten.
-    fn looked(&mut self, seen: &Seen, yaw: f32, s: &Stood, now: u64) {
+    /// `people`: columns of the later picture where somebody stood in either of the two; `foe`: where one it saw a moment ago is.
+    fn looked(&mut self, seen: &Seen, yaw: f32, s: &Stood, now: u64, people: &[f32], foe: Option<P>) {
+        // Somebody stands up from the ground as a trunk does, and what stops rounds does not run. As wide as he is and where he was, it is he.
+        let nobody = |u: &Upright| u.wide() > 1.4 || people.iter().all(|x| *x < u.looks.shown[0] as f32 - 7.0 || *x > u.looks.shown[2] as f32 + 7.0);
+        let is_he = |p: &Place| p.r < 0.7 && foe.is_some_and(|f| far(sub(f, p.middle)) < 2.0);
         // Of what stands close by at the rim of the picture one end is not known: where that goes on it would lean out into the wall.
         let whole = |u: &Upright| u.way().1 > 8.0 || u.looks.shown[0] > 14 && u.looks.shown[2] < DEPTH_W - 14;
-        let all = |c: &Covers| -> Vec<Place> { seen.uprights.iter().filter(|u| u.stops && u.high > 0.95 && u.way().1 < 28.0 && whole(u)).map(|u| c.place_of(u, yaw, now)).collect() };
+        let all = |c: &Covers| -> Vec<Place> { seen.uprights.iter().filter(|u| u.stops && u.high > 0.95 && u.way().1 < 28.0 && whole(u) && nobody(u)).map(|u| c.place_of(u, yaw, now)).filter(|p| !is_he(p)).collect() };
         let mut news = all(self);
         // Things do not walk. If what it knows close by stands all to one side of where it should, it is not where it took itself to be: something held it up.
         if let Some(off) = self.is_beside(&news) {
             self.at = sub(self.at, off);
             news = all(self);
         }
+        self.gone = 0.0;
         for p in &mut self.places {
             let v = sub(p.middle, self.at);
             let (aside, ahead) = (dot(v, right_of(yaw)), dot(v, along(yaw)));
@@ -200,7 +218,7 @@ impl Covers {
                 p.missed += 1;
             }
         }
-        self.places.retain(|p| p.missed == 0 || p.times > 2 && p.missed < 2);
+        self.places.retain(|p| (p.missed == 0 || p.times > 2 && p.missed < 2) && !(p.times < 3 && is_he(p)));
         for n in news {
             match self.places.iter_mut().filter(|p| same(&n, p)).min_by(|a, b| far(sub(a.middle, n.middle)).total_cmp(&far(sub(b.middle, n.middle)))) {
                 // From nearer it is known better.
@@ -224,14 +242,15 @@ impl Covers {
 impl Covers {
     /// By how much what was seen just now stands beside what it knows, if several say the same or the one right before it does.
     fn is_beside(&self, news: &[Place]) -> Option<P> {
-        const MOST: f32 = 2.4;
+        // It cannot be farther off than it went since it last knew: else that is another trunk like the one it knows.
+        let most = (0.3 + 0.7 * self.gone).min(2.4);
         let alike = |a: &Place, b: &Place| a.wall.is_some() == b.wall.is_some() && (a.r / b.r).max(b.r / a.r) < 2.2 && (a.high.min(2.0) - b.high.min(2.0)).abs() < 0.6;
         let mut said: Vec<(P, f32)> = news.iter().filter(|n| n.from < 12.0).filter_map(|n| {
             // Of a wall one never sees the whole: its right end is what tells.
             let mark = |p: &Place| p.wall.map_or(p.middle, |e| e[1]);
             let was = self.places.iter().filter(|p| alike(n, p) && (n.wall.is_none() || !n.cut && !p.cut)).min_by(|a, b| far(sub(mark(a), mark(n))).total_cmp(&far(sub(mark(b), mark(n)))))?;
             let off = sub(mark(n), mark(was));
-            (far(off) < MOST).then_some((off, n.from))
+            (far(off) < most).then_some((off, n.from))
         }).collect();
         said.sort_by(|a, b| a.1.total_cmp(&b.1));
         let (first, from) = *said.first()?;
@@ -276,6 +295,12 @@ enum Task {
     Goes { place: Place, way: f32, tries: u32, why: Why },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Busy {
+    Loads,
+    Heals,
+}
+
 /// It stands behind this one.
 #[derive(Clone, Copy, Debug)]
 struct Kept {
@@ -283,11 +308,20 @@ struct Kept {
     spot: P,
     way: f32,
     low: bool,
-    /// Looked at again from close by.
+    /// Looked at again from close by; and how often it tried to.
     felt: bool,
+    tried: u32,
+    /// It has been told so once.
+    known: bool,
+    /// Until then it stays in, whoever is to be seen: it was hit.
+    stays: u64,
+    /// It loads or heals: which, until when at most, and the rounds it had when it began.
+    busy: Option<(Busy, u64, u32)>,
     why: Why,
     since: u64,
     outs: u32,
+    /// Those since nobody was about for a while: so often it fired at somebody and he still stands there.
+    vain: u32,
     /// Looks in a row at which nobody was to be seen, and whether the last picture was taken leaning out.
     waited: u32,
     leaned: bool,
@@ -306,6 +340,10 @@ struct Glimpse {
     yaw: f32,
     stood: Stood,
     moved: Moved,
+    /// Who was in that picture, by its columns at half size.
+    people: Vec<f32>,
+    /// It is the look from close behind its cover.
+    feels: bool,
 }
 
 /// For the log and the counts.
@@ -318,8 +356,12 @@ pub struct Did {
     pub went: [u32; 4],
     pub came: u32,
     pub outs: u32,
-    /// Looks spent behind something.
+    /// Looks spent behind something; and how often it stayed in because it was hit, loaded, healed and looked at the map there.
     pub kept: u32,
+    pub stayed: u32,
+    pub loads: u32,
+    pub heals: u32,
+    pub maps: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -327,6 +369,8 @@ pub struct Behind {
     pub settles: bool,
     pub flees: bool,
     pub mends: bool,
+    /// Whoever comes by gets it up from where it lies in wait, and behind something.
+    pub rises: bool,
     pub out: Out,
     /// It goes behind something near when a fight begins, not only when it is hit.
     pub seeks: bool,
@@ -340,8 +384,8 @@ pub struct Behind {
     /// The next picture is needed whole, also by who is told all else; and whether the one it has is.
     pub needs_picture: bool,
     whole: bool,
-    /// The last act, where it looked when it began, how it stood and when that was.
-    acted: Option<(Vec<StepInput>, f32, usize, u64)>,
+    /// The last act, where it looked when it began, how it stood, when that was and for how many steps it could run.
+    acted: Option<(Vec<StepInput>, f32, usize, u64, u32)>,
     /// Where the last one it saw or heard was: a place of its own reckoning, how far that was, when, and whether it saw him.
     foe: Option<(P, f32, u64, bool)>,
     /// Where and when it last looked all about for cover, and why the last pair said nothing.
@@ -349,20 +393,43 @@ pub struct Behind {
     refused: Option<Refused>,
     /// Where it looked when it last stepped aside: if that said nothing, it tries once without a step.
     no_room: Option<f32>,
+    /// The picture before a run that looks the same way at its end, and where it stood; and how often it ran against something on this way.
+    ran: Option<(GameFrame, P)>,
+    held: u32,
+    stepped: u32,
+    /// What was left of its health at the last look, and whether that act showed it to anybody.
+    health: f32,
+    showed: bool,
+    /// Rounds at which loading changed nothing: the magazine is full.
+    full: Option<u32>,
+    /// Where it stood when the screen said that a car is near.
+    cars: Vec<P>,
+    /// Until then the danger is where it was hit from, whoever else is in the picture.
+    flank: u64,
 }
 
 impl Behind {
     pub fn of(config: &super::super::BattleConfig) -> Self {
+        Self::by_words(config, &on_trial)
+    }
+
+    /// The rules by the words of `BATTLE_TRY`, for a match and for a drill alike. `has`: whether a word is among them.
+    pub fn by_words(config: &super::super::BattleConfig, has: &dyn Fn(&str) -> bool) -> Self {
         if !(config.close && config.official_screen && config.real) {
             return Behind::default();
         }
-        let fights = !on_trial("no-leans-out");
-        let out = if !fights { Out::Not } else if on_trial("steps-out") || !config.leans { Out::Steps } else { Out::Leans };
-        Behind { settles: on_trial("behind"), flees: on_trial("to-cover"), mends: on_trial("mends-behind"), seeks: fights, out, ..Behind::default() }
+        let fights = !has("no-leans-out");
+        let out = if !fights { Out::Not } else if has("steps-out") || !config.leans { Out::Steps } else { Out::Leans };
+        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, ..Behind::default() }
     }
 
     pub fn any(&self) -> bool {
         self.settles || self.flees || self.mends || self.out != Out::Not
+    }
+
+    /// The next look says what two pictures tell of cover: that takes [`PAIR_MS`].
+    pub fn compares(&self) -> bool {
+        self.glimpse.is_some()
     }
 
     /// For a drill that tells it where it is, and what stands there.
@@ -383,10 +450,21 @@ impl Behind {
     }
 }
 
+/// Milliseconds a pair takes on the machine it plays on, for the game that does not wait: the middle of 240 looks was 50 to 74 with the machine at
+/// other work as well.
+pub const PAIR_MS: u32 = 65;
+/// Shots farther off than this are none of its business unless it sees who fires: they do not bring it behind something and do not keep it there.
+const NEAR_SHOT_M: f32 = 70.0;
 /// Steps aside for a pair: 0.63 m.
 const ASIDE: u32 = 4;
 /// Steps it takes to lean so far that the eye is past the edge.
 const LEANS: u32 = 5;
+/// From so near the screen says that one could get into a car.
+const CAR_M: f32 = 3.2;
+/// So often it comes out at somebody from one place before it tries another. Who fell to it in a drill fell at the second time in the middle.
+const MOST_VAIN: u32 = 6;
+/// Steps it waits at most without a look while it loads or heals.
+const PIECE: u32 = 10;
 /// So far it goes for cover in a fight.
 const NEAR_FIGHT_M: f32 = 9.0;
 
@@ -405,8 +483,14 @@ impl Survivor {
         if !self.behind.any() {
             return;
         }
-        if let Some((act, heading, stance, at)) = self.behind.acted.take() {
-            self.behind.covers.goes(&act, heading, stance, self.now.saturating_sub(at) as u32);
+        if let Some((act, heading, stance, at, runs)) = self.behind.acted.take() {
+            self.behind.covers.goes(&act, heading, stance, self.now.saturating_sub(at) as u32, runs);
+        }
+        if let Some((before, at)) = self.behind.ran.take().filter(|_| !signs.map_open) {
+            if still_there(&before, frame, &self.how_it_stood()) {
+                // It ran and sees what it saw.
+                (self.behind.covers.at, self.behind.held) = (at, self.behind.held + 1);
+            }
         }
         let Some(g) = self.behind.glimpse.take() else { return };
         let stood = self.how_it_stood();
@@ -415,27 +499,83 @@ impl Survivor {
         }
         let begun = Instant::now();
         self.behind.did.pairs += 1;
-        match two_looks(&g.frame, frame, g.moved, &stood) {
+        let seen = two_looks(&g.frame, frame, g.moved, &stood).and_then(|seen| match self.too_far_by(&seen, &g) {
+            // It stands right behind this one, and sees it that much farther off: so much shorter was the step.
+            Some(times) => Err(Refused::Short((100.0 / times) as u32)),
+            None => Ok(seen),
+        });
+        match seen {
             Ok(seen) => {
-                self.behind.covers.looked(&seen, g.yaw, &stood, self.now);
+                let mut people = self.people_shown();
+                if let Moved::Aside(by) = g.moved {
+                    // Whom the eye had at the first picture only: by so much he has moved in the picture since then, as far off as he is thought to be.
+                    let far = self.danger().map_or(20.0, |d| d.1).max(4.0) + BEHIND[0];
+                    people.extend(g.people.iter().map(|x| x - by * stood.focal / 2.0 / far));
+                } else {
+                    people.extend(&g.people);
+                }
+                let foe = self.behind.foe.filter(|f| f.3 && self.now < f.2 + 120).map(|f| f.0);
+                self.behind.covers.looked(&seen, g.yaw, &stood, self.now, &people, foe);
                 self.behind.refused = None;
+                if let Some(mut kept) = self.behind.kept.filter(|_| g.feels) {
+                    let before_it = seen.uprights.iter().any(|u| u.way().1 < 2.6 && u.ends[0][0] < 0.6 && u.ends[1][0] > -1.2);
+                    if self.stands_before_it(&seen) || kept.tried > 1 && (kept.known || kept.place.times > 1 && before_it) {
+                        // Told, or it was before; or something is there: from so near a low rock is easily taken for a bush, and from farther off it was
+                        // solid more than once.
+                        (kept.felt, kept.known, kept.felt_at) = (true, true, self.behind.covers.at);
+                        self.behind.kept = Some(kept);
+                    } else if kept.tried > 1 {
+                        // Twice nothing solid right before it: it is not where it believes to be, or that was a bush. What it sees now is all it knows.
+                        self.behind.leaves();
+                        let now = self.now;
+                        self.behind.covers.places.retain(|p| p.seen == now && !same(p, &kept.place));
+                    }
+                }
             }
             Err(why) => {
                 self.behind.did.refused += 1;
                 self.behind.refused = Some(why);
-                // Most often it did not come from the spot: something it does not see stands beside it.
+                // What it knows by its keys stays as it is, unless the pictures say that something stood in its way.
+                let came = match why { Refused::Blocked => 0.0, Refused::Short(part) => part as f32 / 100.0, _ => 1.0 };
                 if let Moved::Aside(by) = g.moved {
-                    self.behind.covers.at = on(self.behind.covers.at, right_of(g.yaw), -by);
+                    self.behind.covers.at = on(self.behind.covers.at, right_of(g.yaw), -by * (1.0 - came));
+                }
+                if let Some(kept) = self.behind.kept.as_mut().filter(|k| g.feels && k.tried > 1 && k.known) {
+                    (kept.felt, kept.felt_at) = (true, self.behind.covers.at);
+                } else if let Some(kept) = self.behind.kept.filter(|k| g.feels && k.tried > 1) {
+                    // It cannot be told what stands before it here: to wait in the open for cover to work is worse than none.
+                    self.behind.leaves();
+                    self.behind.covers.places.retain(|p| !same(p, &kept.place));
                 }
             }
         }
         self.behind.did.ms += begun.elapsed().as_secs_f32() * 1000.0;
     }
 
+    /// In the look from close behind its cover: how many times as far from the camera as it stands that seems to be, if nothing is where it should be. A step
+    /// that was cut short makes everything farther and wider by the same part.
+    fn too_far_by(&self, seen: &Seen, g: &Glimpse) -> Option<f32> {
+        let kept = self.behind.kept.filter(|_| g.feels && self.third)?;
+        let (left, right, ahead) = kept.place.across(self.behind.covers.at, g.yaw);
+        let times = |u: &Upright| (u.middle()[1] + BEHIND[0]) / (ahead + BEHIND[0]);
+        let before_it = seen.uprights.iter().filter(|u| u.stops && u.ends[0][0] < right + 0.4 && u.ends[1][0] > left - 0.4).map(times).min_by(f32::total_cmp)?;
+        (1.25..3.5).contains(&before_it).then_some(before_it)
+    }
+
+    /// Something that stops rounds is right before it. Of sixty places where that was so the pair said it at five of six.
+    fn stands_before_it(&self, seen: &Seen) -> bool {
+        seen.uprights.iter().any(|u| u.stops && u.way().1 < 2.6 && u.ends[0][0] < 0.6 && u.ends[1][0] > -1.2)
+    }
+
+    /// The columns of the picture at half its size where the eye has somebody.
+    fn people_shown(&self) -> Vec<f32> {
+        self.shown.iter().filter(|s| s.kind == SightKind::Person).map(|s| (DEPTH_W as f32 + self.focal * s.right.tan()) / 2.0).collect()
+    }
+
     /// After it has decided.
     pub(super) fn remembers_its_steps(&mut self, act: &[StepInput], signs: &Signs, stance: usize) {
         if self.behind.any() {
-            self.behind.acted = Some((act.to_vec(), self.faces.or(signs.heading).unwrap_or(0.0), stance, self.now));
+            self.behind.acted = Some((act.to_vec(), self.faces.or(signs.heading).unwrap_or(0.0), stance, self.now, self.own.can_run()));
         }
     }
 
@@ -446,8 +586,26 @@ impl Survivor {
         Some((v[0].atan2(v[1]), far(v), (self.now - when) as f32 / STEPS_PER_S as f32))
     }
 
-    fn minds_the_danger(&mut self, foe: Option<Sight>, yaw: f32) {
-        if let Some(foe) = foe {
+    /// That danger, if it is worth to be behind something for: whom it has seen, and who is near.
+    fn near_danger(&self) -> Option<(f32, f32, f32)> {
+        self.danger().filter(|d| d.2 < 12.0 && (d.1 < NEAR_SHOT_M || self.behind.foe.is_some_and(|f| f.3)))
+    }
+
+    /// `hit`: a round or something else has just taken of its health.
+    fn minds_the_danger(&mut self, foe: Option<Sight>, yaw: f32, hit: bool) {
+        // Hit behind its cover: not from where it looks. Whoever was heard just now on another side is the danger, whoever stands in the picture.
+        // And in the open whoever was heard to fire is near enough, however far off he is, if it has just been hit.
+        if hit && (foe.is_none() || self.behind.kept.is_some() && !self.behind.showed) {
+            let hidden_from = self.behind.kept.map(|k| k.way);
+            let elsewhere = self.sounds.beliefs(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age < 1.5 && b.sure > 0.55 && hidden_from.is_none_or(|w| turn_between(b.at, w).abs() > 0.6)).min_by(|a, b| a.age.total_cmp(&b.age));
+            if let Some(b) = elsewhere {
+                self.behind.foe = Some((on(self.behind.covers.at, along(b.at), b.metres), b.metres, self.now, true));
+                self.behind.flank = self.now + 75;
+                return;
+            }
+        }
+        let flanked = |player: &Self, at: f32| player.now < player.behind.flank && player.danger().is_some_and(|d| turn_between(d.0, at).abs() > 0.5);
+        if let Some(foe) = foe.filter(|f| !flanked(self, yaw + f.right)) {
             let at = yaw + foe.right;
             let known = self.behind.foe.filter(|f| f.3 && self.now < f.2 + 240).map(|f| f.1);
             let away = self.heard_at(at).or(known).unwrap_or(Some(self.own.away()).filter(|m| *m < 80.0).unwrap_or(40.0).max(10.0));
@@ -458,8 +616,9 @@ impl Survivor {
         let all = near(NoiseKind::Shot, SHOTS_M).chain(near(NoiseKind::Steps, 45.0)).chain(near(NoiseKind::Reload, 40.0));
         if let Some(b) = all.min_by(|a, b| a.age.total_cmp(&b.age)) {
             let when = self.now - ((b.age * STEPS_PER_S as f32) as u64).min(self.now);
-            // Whom it saw a moment ago it knows better than by the ear.
-            if self.behind.foe.is_none_or(|f| when > f.2 + if f.3 { 45 } else { 0 }) {
+            // Whom it saw a moment ago it knows better than by the ear; and who shoots far off is no reason to forget who is near.
+            let less = b.metres > NEAR_SHOT_M && self.near_danger().is_some();
+            if !less && self.behind.foe.is_none_or(|f| when > f.2 + if f.3 { 45 } else { 0 }) {
                 self.behind.foe = Some((on(self.behind.covers.at, along(b.at), b.metres), b.metres, when, false));
             }
         }
@@ -475,13 +634,14 @@ impl Survivor {
             // Towards the danger is dearer than away from it, and to crouch than to stand.
             (metres < reach).then_some(metres + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 })
         };
-        self.behind.covers.places.iter().filter_map(|p| costs(p).map(|c| (c, *p))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
+        let car = |p: &Place| p.high < 1.75 && self.behind.cars.iter().any(|c| far(sub(p.middle, *c)) < CAR_M + p.r.min(2.0));
+        self.behind.covers.places.iter().filter(|p| !car(p)).filter_map(|p| costs(p).map(|c| (c, *p))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
     }
 
     /// One step aside, with the picture before it kept: the next look will know how far everything is.
     fn steps_to_look(&mut self, frame: &GameFrame, yaw: f32, right: bool, steps: u32) -> Vec<StepInput> {
         let pace = real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32;
-        self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Aside(pace * steps as f32 * if right { 1.0 } else { -1.0 }) });
+        self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Aside(pace * steps as f32 * if right { 1.0 } else { -1.0 }), people: self.people_shown(), feels: false });
         self.behind.needs_picture = true;
         vec![StepInput::hold(&[if right { "d" } else { "a" }], steps)]
     }
@@ -490,7 +650,7 @@ impl Survivor {
     fn ducks_to_look(&mut self, frame: &GameFrame, yaw: f32) -> Vec<StepInput> {
         self.low = !self.low;
         let by = super::super::world::EYE[0] - super::super::world::EYE[1];
-        self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Up(if self.low { -by } else { by }) });
+        self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Up(if self.low { -by } else { by }), people: self.people_shown(), feels: false });
         self.behind.needs_picture = true;
         vec![StepInput::hold(&["c"], 1), StepInput::wait(9)]
     }
@@ -502,12 +662,28 @@ impl Survivor {
         if !self.behind.any() {
             return None;
         }
-        self.minds_the_danger(foe, yaw);
+        let hit = signs.health_read && signs.health + 1.0 < self.behind.health;
+        if signs.health_read {
+            self.behind.health = signs.health;
+        }
+        self.minds_the_danger(foe, yaw, hit);
+        self.behind.showed = false;
         if signs.mag.is_none() || self.indoors || self.hurry || !self.third {
             (self.behind.task, self.behind.kept) = (None, None);
             return None;
         }
         let at = self.behind.covers.at;
+        if signs.can_drive {
+            // The screen says that a car stands here. Rounds go through it on this island: what is as low as a car and right here is no cover.
+            let is_it = |p: &Place| p.high < 1.75 && far(sub(p.middle, at)) < CAR_M + p.r.min(2.0);
+            if self.behind.cars.iter().all(|c| far(sub(*c, at)) > 1.0) {
+                self.behind.cars.push(at);
+            }
+            self.behind.covers.places.retain(|p| !is_it(p));
+            if self.behind.kept.is_some_and(|k| is_it(&k.place)) || matches!(&self.behind.task, Some(Task::Goes { place, .. }) if is_it(place)) {
+                self.behind.leaves();
+            }
+        }
         if self.behind.kept.is_some_and(|k| far(sub(k.spot, at)) > 1.6) {
             self.behind.kept = None;
         }
@@ -516,17 +692,74 @@ impl Survivor {
             if kept.felt && !self.behind.told && self.behind.refused.is_none() {
                 // Seen again it stands a little beside where it was thought to be.
                 if let Some(p) = self.behind.covers.places.iter().filter(|p| same(p, &kept.place)).min_by(|a, b| far(sub(a.middle, kept.place.middle)).total_cmp(&far(sub(b.middle, kept.place.middle)))) {
-                    kept.place = *p;
+                    // By a hand's breadth lower or narrower than it seemed before it is no reason to run from what has hidden it so far.
+                    kept.place = Place { high: p.high.max(kept.place.high.min(p.high + 0.3)), r: p.r.max(kept.place.r.min(p.r + 0.12)), ..*p };
                 }
             }
             if !self.behind.told && kept.felt && (far(sub(at, kept.felt_at)) > 1.0 || kept.missed_outs >= 3) {
                 // From another side it looks otherwise, and rounds that go nowhere say that its edge is not where it is believed to be.
-                (kept.felt, kept.missed_outs, kept.wider) = (false, 0, 0.0);
+                (kept.felt, kept.tried, kept.missed_outs, kept.wider) = (false, 0, 0, 0.0);
+            }
+            // What is far off and was only heard keeps nobody there. For a rest every sound is a reason to stay where it is.
+            let danger = if kept.why == Why::Settles { danger } else { self.near_danger() };
+            let covered = |way: f32| { let (left, right, ahead) = kept.place.across(at, way); left < 0.0 && right > 0.0 && (0.0..4.5).contains(&ahead) };
+            // He is round the corner, or his steps are close by.
+            let comes = foe.is_some_and(|f| !covered(yaw + f.right)) || self.sounds.beliefs(NoiseKind::Steps, self.now).iter().any(|b| b.age < 1.0 && b.metres < 10.0 && b.sure > 0.55);
+            if hit && !comes && self.behind.out != Out::Not {
+                // Who comes out again at once at the same place is waited for. Not each time as long.
+                let varied = (self.now.wrapping_mul(2_654_435_761) >> 9) % 20;
+                kept.stays = self.now + 14 + varied + if signs.health < 45.0 { 15 } else { 0 };
+                self.behind.did.stayed += 1;
+            }
+            if let Some((what, until, had)) = kept.busy {
+                let done = match what { Busy::Loads => signs.mag.is_some_and(|m| m > had), Busy::Heals => signs.health >= 75.0 };
+                if done || self.now >= until || comes && what == Busy::Heals {
+                    if what == Busy::Loads && !done {
+                        self.behind.full = signs.mag;
+                    }
+                    kept.busy = None;
+                }
             }
             self.behind.kept = Some(kept);
+            // The zone does not wait for who hides well, whoever fires far off; and what takes its health with nobody near may be the zone.
+            let due = self.now.saturating_sub(self.map_at);
+            let alone = foe.is_none() && (danger.is_none_or(|d| d.2 > 3.0) && due > 600 || due > 900 || hit && danger.is_none_or(|d| d.2 > 3.0) && due > 150);
+            if kept.busy.is_none() && !comes && (alone || due > 1350) {
+                self.map_at = self.now;
+                self.behind.did.maps += 1;
+                return Some(self.ask_map());
+            }
+            if signs.mag == Some(0) && kept.busy.is_none() {
+                // The other gun is faster than a new magazine; and with no round in either there is nothing to stay for.
+                if signs.spare == 0 || foe.is_some() || danger.is_some_and(|d| d.2 < 4.0) {
+                    let heard = foe.and_then(|f| self.heard_at(yaw + f.right));
+                    if let Some(key) = self.hands.changes(heard, self.now) {
+                        return Some(press(key, 23));
+                    }
+                }
+                if signs.spare == 0 {
+                    self.behind.leaves();
+                    return None;
+                }
+            }
+            if danger.is_none_or(|d| d.2 > 6.0) {
+                kept.vain = 0;
+            }
+            if kept.vain > MOST_VAIN {
+                // Over its shoulder it sees him, but from here no round gets there: something stands between that it does not know.
+                self.behind.leaves();
+                self.behind.covers.places.retain(|p| !same(p, &kept.place));
+                return None;
+            }
             if self.lies && (foe.is_some() || danger.is_some()) {
                 // It lay there and waited. Whom it sees it fires at from where it lies: to rise takes half a second. For whom it hears it gets up behind its cover.
                 if foe.is_some() {
+                    return None;
+                }
+                if !hit && !self.behind.rises {
+                    if !kept.felt {
+                        self.behind.leaves();
+                    }
                     return None;
                 }
                 let mut act = Vec::new();
@@ -537,7 +770,10 @@ impl Survivor {
                 self.behind.needs_picture = true;
                 return Some(act);
             }
-            if kept.felt && foe.is_some() && self.behind.out != Out::Not && signs.mag.is_some_and(|m| m > 0) {
+            // Not while it pauses, loads or heals, unless he comes; and not to one side while it is fired at from another.
+            let loads = kept.busy.is_some_and(|b| b.0 == Busy::Loads);
+            let stays = loads || !comes && (self.now < kept.stays || kept.busy.is_some()) || self.now < self.behind.flank;
+            if kept.felt && foe.is_some() && !stays && self.behind.out != Out::Not && signs.mag.is_some_and(|m| m > 0) {
                 if let Some(act) = self.comes_out(signs, yaw, kept) {
                     return Some(act);
                 }
@@ -546,22 +782,20 @@ impl Survivor {
                 self.behind.kept = Some(kept);
                 return None;
             }
-            if danger.is_none_or(|d| d.2 > 3.0) && self.now > self.map_at + 600 {
-                // The zone does not wait for who hides well.
-                self.map_at = self.now;
-                return Some(self.ask_map());
-            }
             if danger.is_none() && kept.why == Why::Settles && kept.felt {
                 if self.hold == 0 {
                     return None;
                 }
                 self.hold -= 1;
             }
-            return self.stays_behind(frame, signs, danger, yaw, kept);
+            return self.stays_behind(frame, signs, danger, yaw, kept, comes);
         }
         // A fight that has begun, or a wound: behind the nearest thing that hides from there.
         // Shots are heard all over the island: only whom it has seen, or who is near, is worth it.
-        let fights = self.behind.seeks && danger.is_some_and(|d| d.2 < 6.0 && (d.1 < 70.0 || self.behind.foe.is_some_and(|f| f.3)));
+        let has_rounds = signs.mag.is_some_and(|m| m > 0) || signs.spare > 0;
+        let fights = self.behind.seeks && has_rounds && self.near_danger().is_some_and(|d| d.2 < 6.0);
+        // Who lies in wait and has not been hit is mostly not known to be there: to rise and to look about shows it to whoever only walks by.
+        let fights = fights && (!self.lies || hit || self.behind.rises);
         let flees = self.behind.flees && signs.hurt && foe.is_none();
         let mends = self.behind.mends && danger.is_some_and(|d| d.2 < 10.0) && (signs.mag.is_some_and(|m| m < 12) && signs.spare > 0 || signs.health < 75.0 && signs.medkits > 0);
         if self.behind.task.is_none() && (fights || flees || mends) {
@@ -571,11 +805,12 @@ impl Survivor {
                 self.behind.did.went[why as usize] += 1;
                 self.behind.task = Some(Task::Goes { place, way, tries: 0, why });
             } else if fights && !self.behind.told && foe.is_none() && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 5.0 || self.now > when + 600) {
-                self.behind.task = Some(Task::Looks { left: vec![way + 1.4, way - 1.4, way], way, why });
+                // Under fire there is time for one look.
+                self.behind.task = Some(Task::Looks { left: if hit { vec![way] } else { vec![way + 1.4, way - 1.4, way] }, way, why });
             }
         }
         // Two bursts and he still stands there: does something it has not seen stand before its own rifle?
-        if self.behind.task.is_none() && self.behind.seeks && !self.behind.told && foe.is_some() && self.bursts.0 >= 2 && self.now < self.bursts.2 + 60 && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 1.5 || self.now > when + 600) {
+        if self.behind.task.is_none() && self.behind.seeks && !self.lies && !self.behind.told && foe.is_some() && self.bursts.0 >= 2 && self.now < self.bursts.2 + 60 && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 1.5 || self.now > when + 600) {
             self.bursts.0 = 0;
             self.behind.task = Some(Task::Looks { left: vec![yaw], way: danger.map_or(yaw, |d| d.0), why: Why::Fights });
         }
@@ -589,9 +824,13 @@ impl Survivor {
     }
 
     fn goes_on_with_it(&mut self, frame: &GameFrame, signs: &Signs, yaw: f32) -> Option<Vec<StepInput>> {
+        if !matches!(&self.behind.task, Some(Task::Goes { .. })) {
+            self.behind.held = 0;
+        }
         match self.behind.task.take()? {
             Task::Looks { mut left, way, why } => {
-                if let Some(at) = self.behind.no_room.take().filter(|_| self.behind.refused.is_some()) {
+                // Not where something behind it pushes the camera: up or down does not help there.
+                if let Some(at) = self.behind.no_room.take().filter(|_| self.behind.refused.is_some_and(|r| r != Refused::Pushed)) {
                     if turn_between(yaw, at).abs() < 0.05 && self.behind.whole {
                         let act = self.ducks_to_look(frame, yaw);
                         self.behind.task = Some(Task::Looks { left, way, why });
@@ -630,39 +869,41 @@ impl Survivor {
                 self.behind.task = Some(Task::Looks { left, way, why });
                 Some(act)
             }
-            Task::Goes { place, way, tries, why } => self.goes_behind(place, way, tries, why, yaw),
+            Task::Goes { place, way, tries, why } => self.goes_behind(frame, place, way, tries, why, yaw),
         }
     }
 
     /// On to the spot behind a place, round it if it stands in the way.
-    fn goes_behind(&mut self, place: Place, way: f32, tries: u32, why: Why, yaw: f32) -> Option<Vec<StepInput>> {
+    fn goes_behind(&mut self, frame: &GameFrame, place: Place, way: f32, tries: u32, why: Why, yaw: f32) -> Option<Vec<StepInput>> {
         let at = self.behind.covers.at;
         // What was seen of it since then is better.
         let place = self.behind.covers.places.iter().filter(|p| same(p, &place)).min_by(|a, b| far(sub(a.middle, place.middle)).total_cmp(&far(sub(b.middle, place.middle)))).copied().unwrap_or(place);
         let way = self.danger().filter(|d| d.2 < 6.0).map_or(way, |d| d.0);
         let (spot, low) = spot_behind(&place, way, at)?;
-        if tries > 9 {
+        if tries > 9 || self.behind.held > 2 {
             // It cannot be reached: something it does not see stands there.
             self.behind.covers.places.retain(|p| !same(p, &place));
             return None;
         }
         let v = sub(spot, at);
         let mut to = spot;
-        let round = place.r.min(2.5) + 0.42;
-        let (m, l) = (sub(place.middle, at), far(v).max(0.01));
-        let t = dot(m, v) / l;
-        let beside = (m[0] * v[1] - m[1] * v[0]) / l;
-        if place.wall.is_none() && l > 0.35 && t > 0.0 && t < l && beside.abs() < round - 0.1 && far(m) > 0.4 {
-            // Past it on the side where it stands less in the way.
+        let l = far(v).max(0.01);
+        // The first of all it knows that stands in the way, this one too: past it on the side where it stands less in the way.
+        let before = |p: &Place| {
+            let (m, round) = (sub(p.middle, at), p.r.min(2.5) + 0.42);
+            let (t, beside) = (dot(m, v) / l, (m[0] * v[1] - m[1] * v[0]) / l);
             let side = if beside > 0.0 { [-v[1] / l, v[0] / l] } else { [v[1] / l, -v[0] / l] };
-            to = on(place.middle, side, round + 0.25);
+            (p.wall.is_none() && l > 0.35 && t > 0.0 && t < l && beside.abs() < round - 0.1 && far(m) > 0.4).then(|| (t, on(p.middle, side, round + 0.25)))
+        };
+        if let Some(past) = self.behind.covers.places.iter().chain([&place]).filter(|p| same(p, &place) || far(sub(p.middle, spot)) > p.r + 0.4).filter_map(before).min_by(|a, b| a.0.total_cmp(&b.0)) {
+            to = past.1;
         }
         let v = sub(to, at);
         let (metres, goes) = (far(v), v[0].atan2(v[1]));
         let last = to == spot;
         let mut act = Vec::new();
         if last && metres < 0.35 {
-            self.behind.kept = Some(Kept { place, spot, way, low, felt: self.behind.told, why, since: self.now, outs: 0, waited: 0, leaned: false, felt_at: at, missed_outs: 0, wider: 0.0, peered: 0.0 });
+            self.behind.kept = Some(Kept { place, spot, way, low, felt: self.behind.told, tried: 0, known: self.behind.told, stays: 0, busy: None, why, since: self.now, outs: 0, vain: 0, waited: 0, leaned: false, felt_at: at, missed_outs: 0, wider: 0.0, peered: 0.0 });
             self.behind.did.came += 1;
             act.extend(self.aim(turn_between(yaw, way - BESIDE_ITS_BACK), -self.pitch));
             let ducks = low != self.low;
@@ -673,14 +914,38 @@ impl Survivor {
             return Some(act);
         }
         self.stand(&mut act);
-        let level = self.aim(turn_between(yaw, goes), -self.pitch);
+        // Held up by something it does not know: a little aside, and on.
+        let held = std::mem::take(&mut self.behind.stepped);
+        if self.behind.held > held {
+            self.behind.stepped = self.behind.held;
+            self.behind.task = Some(Task::Goes { place, way, tries: tries + 1, why });
+            act.push(StepInput::hold(&[if held % 2 == 0 { "a" } else { "d" }], 8 + 8 * held));
+            return Some(act);
+        }
+        self.behind.stepped = held;
+        let off = turn_between(yaw, goes);
+        let level = self.aim(off, -self.pitch);
         act.extend(level);
+        if !self.behind.told && (off.abs() > 0.05 || self.low) {
+            // First it looks where it goes: at the end of the run the picture says whether it ran at all.
+            self.behind.needs_picture = true;
+            self.behind.task = Some(Task::Goes { place, way, tries, why });
+            act.push(StepInput::wait(1));
+            return Some(act);
+        }
         let runs = metres > 2.2;
-        let steps = ((metres / if runs { real::SPRINT_ARMED } else { real::SPEED[0] } * STEPS_PER_S as f32).round() as u32).clamp(1, if runs { 24 } else { 40 });
+        // With tired legs the way takes longer.
+        let can = self.own.can_run().min(24) as f32;
+        let fast = real::SPRINT_ARMED / STEPS_PER_S as f32;
+        let steady = real::SPEED[0] / STEPS_PER_S as f32;
+        let steps = if runs { (metres / fast).min(can) + ((metres - can * fast) / steady).max(0.0) } else { metres / steady };
+        let steps = (steps.round() as u32).clamp(1, if runs { 24 } else { 40 });
         act.push(StepInput::hold(if runs { &["w", "LeftShift"] } else { &["w"] }, steps));
         self.meant = steps as f32 / STEPS_PER_S as f32 * if runs { real::SPRINT_ARMED } else { real::SPEED[0] };
         self.runs = Some(goes);
-        if last && !runs {
+        if !self.behind.told {
+            (self.behind.ran, self.behind.needs_picture) = (Some((frame.clone(), at)), true);
+        } else if last && !runs {
             act.extend(turn(turn_between(goes, way - BESIDE_ITS_BACK), &[]));
         }
         (self.last_way, self.want) = (None, None);
@@ -696,7 +961,7 @@ impl Survivor {
     }
 
     /// Behind its cover with nobody in the picture: loads, heals, looks where the danger is, and keeps close to the edge.
-    fn stays_behind(&mut self, frame: &GameFrame, signs: &Signs, danger: Option<(f32, f32, f32)>, yaw: f32, mut kept: Kept) -> Option<Vec<StepInput>> {
+    fn stays_behind(&mut self, frame: &GameFrame, signs: &Signs, danger: Option<(f32, f32, f32)>, yaw: f32, mut kept: Kept, comes: bool) -> Option<Vec<StepInput>> {
         let at = self.behind.covers.at;
         self.behind.did.kept += 1;
         let way = danger.filter(|d| d.2 < 10.0).map_or(kept.way, |d| d.0);
@@ -711,6 +976,11 @@ impl Survivor {
             return None;
         };
         (kept.way, kept.low) = (way, low);
+        if let Some((Busy::Heals, ..)) = kept.busy {
+            // A step would break it off. A look every third of a second says whether he comes.
+            self.behind.kept = Some(kept);
+            return Some(vec![StepInput::wait(PIECE)]);
+        }
         let mut act = Vec::new();
         let v = sub(spot, at);
         if far(v) > 2.2 {
@@ -733,9 +1003,14 @@ impl Survivor {
         }
         if !kept.felt && act.is_empty() {
             // One small step aside tells where its edge is: inwards, where it is hidden best and its own back does not stand before the edge.
-            (kept.felt, kept.felt_at) = (true, at);
+            kept.tried += 1;
             self.behind.kept = Some(kept);
-            return Some(self.steps_to_look(frame, yaw, false, 3));
+            // Where that said nothing it tries once more, without a step if it need not stay low.
+            let act = if kept.tried > 1 && !kept.low && self.behind.refused != Some(Refused::Pushed) { self.ducks_to_look(frame, yaw) } else { self.steps_to_look(frame, yaw, false, 3) };
+            if let Some(g) = &mut self.behind.glimpse {
+                g.feels = true;
+            }
+            return Some(act);
         }
         // To the spot with small steps, without turning from the danger.
         let (aside, ahead) = (dot(v, right_of(faces)), dot(v, along(faces)));
@@ -748,14 +1023,30 @@ impl Survivor {
         self.ducks_if(low, &mut act);
         self.behind.needs_picture = !kept.felt;
         self.behind.kept = Some(kept);
-        if signs.mag.is_some_and(|m| m < 22) && signs.spare > 0 && kept.felt {
+        let (mag, full) = (signs.mag.unwrap_or(0), if signs.single { 10 } else { 30 });
+        // A magazine half full can wait until he has been gone for a moment, a wound until he has been gone for longer.
+        let gone = |s: f32| danger.is_none_or(|d| d.2 > s);
+        let pauses = self.now < kept.stays;
+        let loads = mag * 3 < full * 2 && signs.spare > 0 && (mag == 0 || self.behind.full != Some(mag)) && (mag * 5 < full || gone(1.0) || pauses && mag * 2 < full);
+        let heals = signs.health < 75.0 && signs.medkits > 0 && !comes && danger.is_none_or(|d| d.1 > 15.0) && (gone(3.0) || signs.health < 50.0);
+        if kept.busy.is_some() {
+            act.push(StepInput::wait(PIECE));
+        } else if loads && kept.felt && !(heals && signs.health < 35.0 && mag > 0) {
             act.push(StepInput::hold(&["r"], 1));
-            act.push(StepInput::wait(if signs.mag == Some(0) { 95 } else { 74 }));
-        } else if signs.health < 75.0 && signs.medkits > 0 && kept.felt && danger.is_none_or(|d| d.1 > 15.0) {
+            act.push(StepInput::wait(PIECE));
+            // As long as the slowest of the guns takes; when it is done the number says so.
+            kept.busy = Some((Busy::Loads, self.now + 125, mag));
+            self.behind.did.loads += 1;
+            self.behind.kept = Some(kept);
+        } else if heals && kept.felt && act.is_empty() {
             act.push(StepInput::hold(&["7"], 1));
-            act.push(StepInput::wait(real::HEAL_STEPS + 5));
+            act.push(StepInput::wait(PIECE));
+            kept.busy = Some((Busy::Heals, self.now + u64::from(real::HEAL_STEPS) + 20, mag));
+            self.behind.did.heals += 1;
+            self.behind.kept = Some(kept);
         } else if act.is_empty() && kept.felt && self.behind.out != Out::Not && kept.waited % 5 == 4 && danger.is_some_and(|d| d.2 > 0.7) {
             // Nobody over its shoulder: a look past the edge, and at the next act it is back.
+            self.behind.showed = true;
             let steps = ((kept.wider + kept.peered) / (real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32)).round() as u32;
             // Farther the next time, but not without end: he may be behind a hill.
             kept.peered = if kept.peered > 0.6 { 0.0 } else { kept.peered + 0.25 };
@@ -815,6 +1106,7 @@ impl Survivor {
         // The camera goes along: with the steps, and with the head as it leans.
         let shift = if to_right { n as f32 * pace + if leans { 0.3 } else { 0.0 } } else { -(n as f32 * pace) - if leans { 0.9 } else { 0.0 } } - if kept.leaned { 0.3 } else { 0.0 };
         (kept.waited, kept.leaned) = (0, false);
+        self.behind.showed = true;
         let mut act = self.aim(right - (shift / away).atan(), up);
         let (out_key, back_key, lean_key) = if to_right { ("d", "a", "e") } else { ("a", "d", "q") };
         let held = |more: &[&str]| -> Vec<String> { more.iter().filter(|k| !k.is_empty()).map(|k| k.to_string()).collect() };
@@ -840,7 +1132,7 @@ impl Survivor {
             act.push(StepInput::hold(&[back_key], n));
         }
         act.push(StepInput::wait(if leans { 6u32.saturating_sub(n).max(1) } else { 1 }));
-        kept.outs += 1;
+        (kept.outs, kept.vain) = (kept.outs + 1, kept.vain + 1);
         kept.missed_outs += 1;
         if kept.missed_outs > 1 {
             kept.wider = (kept.wider + 0.12).min(1.4);
@@ -903,12 +1195,370 @@ mod tests {
         // A turn to the right, a run, a step to the left, crouched back.
         let quarter = (PI / 2.0 / RAD_PER_COUNT / 4.0).round() as i32;
         let act = [StepInput { dx: quarter, repeat: Repeat(4), ..Default::default() }, StepInput::hold(&["w", "LeftShift"], 30), StepInput::hold(&["a"], 30), StepInput::hold(&["c"], 1), StepInput::hold(&["s"], 30)];
-        c.goes(&act, 0.0, 0, 1000);
+        c.goes(&act, 0.0, 0, 1000, 999);
         assert!((c.at[0] - (real::SPRINT_ARMED - real::SPEED[1])).abs() < 0.05 && (c.at[1] - real::SPEED[0]).abs() < 0.05, "{:?}", c.at);
         // What was cut short did not happen.
         c.at = [0.0; 2];
-        c.goes(&act, 0.0, 0, 19);
+        c.goes(&act, 0.0, 0, 19, 999);
         assert!((c.at[0] - real::SPRINT_ARMED / 2.0).abs() < 0.05, "{:?}", c.at);
+        // Its legs carry it for ten steps of the thirty at a run.
+        c.at = [0.0; 2];
+        c.goes(&act[..2], 0.0, 0, 1000, 10);
+        assert!((c.at[0] - (real::SPRINT_ARMED + 2.0 * real::SPEED[0]) / 3.0).abs() < 0.05, "{:?}", c.at);
+    }
+
+    /// It stands behind a trunk with the danger straight before it, and has just looked at the map.
+    fn behind_a_trunk() -> (Survivor, GameFrame, Signs) {
+        let mut p = Survivor::of(&BattleConfig::official_close());
+        (p.now, p.map_at) = (9000, 9000);
+        let place = Place::told([0.0, 0.0], 0.45, None, 2.4);
+        let (spot, low) = spot_behind(&place, 0.0, [0.0, -3.0]).unwrap();
+        p.behind.is_told(spot, place);
+        p.behind.kept = Some(Kept { place, spot, way: 0.0, low, felt: true, tried: 1, known: true, stays: 0, busy: None, why: Why::Fights, since: p.now, outs: 0, vain: 0, waited: 0, leaned: false, felt_at: spot, missed_outs: 0, wider: 0.0, peered: 0.0 });
+        p.behind.foe = Some((on(spot, [0.0, 1.0], 30.0), 30.0, p.now, true));
+        p.behind.health = 100.0;
+        (p, GameFrame { width: 1024, height: 576, rgb: vec![90; 1024 * 576 * 3] }, Signs { health: 100.0, health_read: true, mag: Some(30), spare: 90, heading: Some(0.0), ..Signs::default() })
+    }
+
+    /// Looks one after the other, each as long after the last as the act before it takes; until `each` has seen enough.
+    fn looks(p: &mut Survivor, frame: &GameFrame, signs: &mut Signs, mut each: impl FnMut(&mut Survivor, &mut Signs, Option<&[StepInput]>) -> (Option<Sight>, bool)) {
+        let mut act: Option<Vec<StepInput>> = None;
+        for _ in 0..2000 {
+            let (foe, goes_on) = each(p, signs, act.as_deref());
+            if !goes_on {
+                return;
+            }
+            p.shown = foe.into_iter().collect();
+            act = p.from_behind(frame, signs, foe, 0.0);
+            p.now += 2 + act.as_ref().map_or(10, |a| a.iter().map(|s| u64::from(s.repeat.0)).sum());
+        }
+    }
+
+    fn has(act: Option<&[StepInput]>, key: &str) -> bool {
+        act.is_some_and(|a| a.iter().any(|s| s.has(key)))
+    }
+
+    const BEFORE_IT: Sight = Sight { kind: SightKind::Person, right: 0.12, up: 0.0 };
+
+    #[test]
+    fn who_fires_far_off_keeps_it_neither_from_the_map_nor_behind_its_cover() {
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        let begun = p.now;
+        let mut left = None;
+        looks(&mut p, &frame, &mut signs, |p, _, _| {
+            // The fight is over. Every other second a shot a hundred metres and more away.
+            p.sounds.add(&super::super::super::hearing::Noise::known(NoiseKind::Shot, 0.0, 120.0), 0.8, p.now);
+            if p.behind.kept.is_none() && left.is_none() {
+                left = Some(p.now - begun);
+            }
+            (None, left.is_none() && p.now < begun + 3000)
+        });
+        assert!(left.is_some_and(|t| t < 30 * 25), "it stays: {left:?}");
+        // And with somebody in the picture all the time, or heard near, the map is looked at all the same.
+        for seen in [true, false] {
+            let (mut p, frame, mut signs) = behind_a_trunk();
+            let mut map = None;
+            looks(&mut p, &frame, &mut signs, |p, _, act| {
+                if !seen {
+                    p.sounds.add(&super::super::super::hearing::Noise::known(NoiseKind::Shot, 0.0, 50.0), 0.0, p.now);
+                }
+                if has(act, "m") {
+                    map = Some(p.now - begun);
+                }
+                // As if he fell each time and another came.
+                p.behind.kept.iter_mut().for_each(|k| k.vain = 0);
+                (seen.then_some(BEFORE_IT), map.is_none() && p.now < begun + 3000)
+            });
+            assert!(map.is_some_and(|t| t < 30 * 50), "seen {seen}: {map:?}");
+        }
+        // Something takes its health and nobody is near: the zone may be over it.
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        (p.behind.foe, p.map_at) = (None, p.now - 200);
+        signs.health = 95.0;
+        assert!(has(p.from_behind(&frame, &signs, None, 0.0).as_deref(), "m"));
+    }
+
+    #[test]
+    fn hit_it_stays_in_for_a_while_and_nobody_can_count_on_how_long() {
+        let mut all = Vec::new();
+        for k in 0..12u64 {
+            let (mut p, frame, mut signs) = behind_a_trunk();
+            (p.now, p.behind.foe) = (9000 + 7 * k, p.behind.foe.map(|f| (f.0, f.1, 9000 + 7 * k, true)));
+            p.shown = vec![BEFORE_IT];
+            assert!(has(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).as_deref(), "e"), "unhurt it comes out");
+            signs.health = 60.0;
+            let hit = p.now;
+            let mut out = None;
+            looks(&mut p, &frame, &mut signs, |p, _, act| {
+                if has(act, "e") {
+                    out = Some(p.now - hit);
+                }
+                (Some(BEFORE_IT), out.is_none() && p.now < hit + 300)
+            });
+            all.push(out.expect("it comes out again"));
+        }
+        let (least, most) = (all.iter().min().unwrap(), all.iter().max().unwrap());
+        assert!(*least >= 14 && *most < 100 && most - least > 9, "{all:?}");
+    }
+
+    #[test]
+    fn low_it_heals_behind_its_cover_a_piece_at_a_time_and_stops_when_he_comes() {
+        for he_comes in [false, true] {
+            let (mut p, frame, mut signs) = behind_a_trunk();
+            (signs.health, signs.medkits) = (25.0, 2);
+            let begun = p.now;
+            let (mut presses, mut longest, mut out) = (0, 0, None);
+            looks(&mut p, &frame, &mut signs, |p, signs, act| {
+                presses += u32::from(has(act, "7"));
+                longest = longest.max(act.filter(|_| !has(act, "e")).map_or(0, |a| a.iter().map(|s| s.repeat.0).sum()));
+                if p.now > begun + 40 + u64::from(real::HEAL_STEPS) && !he_comes {
+                    signs.health = 100.0;
+                }
+                if has(act, "e") || act.is_none() && p.now > begun && he_comes {
+                    out = Some(p.now - begun);
+                }
+                // At his side, where the trunk hides nothing.
+                (Some(if he_comes && p.now > begun + 80 { Sight { right: 1.2, ..BEFORE_IT } } else { BEFORE_IT }), out.is_none() && p.now < begun + 400)
+            });
+            assert!(presses == 1 && longest < 20, "{presses} times, {longest} steps without a look");
+            let out = out.expect("it fights again");
+            assert!(if he_comes { (80..130).contains(&out) } else { out > u64::from(real::HEAL_STEPS) }, "{he_comes}: {out}");
+        }
+    }
+
+    #[test]
+    fn it_loads_by_the_magazine_of_its_gun_and_only_when_that_changes_something() {
+        let count = |single: bool, mag: u32, holds: u32| {
+            let (mut p, frame, mut signs) = behind_a_trunk();
+            (signs.single, signs.mag) = (single, Some(mag));
+            (p.behind.foe.as_mut().unwrap().2, p.map_at) = (p.now - 60, p.now + 10_000);
+            let (begun, mut loads, mut since) = (p.now, 0, 0);
+            let mut longest = 0;
+            looks(&mut p, &frame, &mut signs, |p, signs, act| {
+                if has(act, "r") {
+                    (loads, since) = (loads + 1, p.now);
+                }
+                longest = longest.max(act.map_or(0, |a| a.iter().map(|s| s.repeat.0).sum()));
+                if since > 0 && p.now > since + 80 {
+                    signs.mag = Some(holds);
+                }
+                (None, p.now < begun + 400 && p.behind.kept.is_some())
+            });
+            assert!(longest < 26, "{longest} steps without a look");
+            loads
+        };
+        assert_eq!([count(true, 10, 10), count(true, 4, 10), count(false, 9, 30), count(false, 25, 25)], [0, 1, 1, 0]);
+        // Of a magazine that never gets fuller it learns that once.
+        assert_eq!(count(false, 16, 16), 1);
+    }
+
+    #[test]
+    fn who_lies_in_wait_unhurt_stays_there() {
+        for (hurt, foe, rises) in [(false, Some(BEFORE_IT), false), (false, None, false), (true, None, false), (false, None, true)] {
+            let goes = hurt || rises;
+            let (mut p, frame, mut signs) = behind_a_trunk();
+            (p.behind.kept, p.lies, p.map_at) = (None, true, p.now);
+            p.behind.covers.at = [0.0, -4.0];
+            p.shown = foe.into_iter().collect();
+            if foe.is_none() {
+                p.sounds.add(&super::super::super::hearing::Noise::known(NoiseKind::Shot, 0.0, 40.0), 0.0, p.now);
+            }
+            (p.behind.foe, p.behind.rises) = (None, rises);
+            signs.health = if hurt { 60.0 } else { 100.0 };
+            let act = p.from_behind(&frame, &signs, foe, 0.0);
+            assert_eq!((act.is_some(), p.behind.task.is_some()), (goes, goes), "hurt {hurt} foe {} rises {rises}", foe.is_some());
+        }
+    }
+
+    #[test]
+    fn it_goes_round_what_stands_in_its_way_and_knows_when_it_runs_against_something() {
+        let (mut p, _, signs) = behind_a_trunk();
+        (p.behind.told, p.behind.kept) = (false, None);
+        let to = p.behind.covers.places[0];
+        // Another trunk halfway, right on the line.
+        p.behind.covers.at = [0.0, -8.0];
+        p.behind.covers.places.push(Place::told([0.0, -4.5], 0.5, None, 2.4));
+        let mut frame = GameFrame { width: 1024, height: 576, rgb: vec![90; 1024 * 576 * 3] };
+        frame.rgb.chunks_mut(3).enumerate().for_each(|(i, p)| p.fill(40 + ((i % 1024 / 5 * 7919 + i / 1024 / 5 * 104_729) % 97) as u8));
+        let turns = p.goes_behind(&frame, to, 0.0, 0, Why::Fights, 0.0).unwrap();
+        let goes = turns.iter().map(|s| s.dx * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT;
+        assert!((0.15..0.6).contains(&goes.abs()), "{goes}");
+        let Some(Task::Goes { place, way, tries, why }) = p.behind.task.take() else { panic!() };
+        let act = p.goes_behind(&frame, place, way, tries, why, goes).unwrap();
+        assert!(act.iter().any(|s| s.has("LeftShift")));
+        p.faces = Some(goes);
+        p.remembers_its_steps(&act, &signs, 0);
+        p.now += 30;
+        p.learns_of_cover(&frame, &signs);
+        assert_eq!((p.behind.covers.at, p.behind.held), ([0.0, -8.0], 1));
+    }
+
+    #[test]
+    fn where_no_round_gets_through_it_does_not_stay_for_ever() {
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        let mut outs = 0;
+        looks(&mut p, &frame, &mut signs, |p, _, act| {
+            outs += u32::from(has(act, "e"));
+            p.map_at = p.now;
+            (Some(BEFORE_IT), p.behind.kept.is_some() && outs < 40)
+        });
+        assert!((5..12).contains(&outs) && p.behind.covers.places.is_empty(), "{outs}");
+    }
+
+    #[test]
+    fn hit_from_the_side_it_minds_who_fired_from_there() {
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        p.shown = vec![BEFORE_IT];
+        p.sounds.add(&super::super::super::hearing::Noise::known(NoiseKind::Shot, 0.0, 40.0), 1.6, p.now);
+        signs.health = 60.0;
+        let act = p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0);
+        assert!(!has(act.as_deref(), "e") && p.danger().is_some_and(|d| (d.0 - 1.6).abs() < 0.2), "{:?}", p.danger());
+        let way = p.behind.kept.map(|k| k.way).or(match &p.behind.task { Some(Task::Goes { way, .. }) => Some(*way), _ => None });
+        assert!(way.is_some_and(|w| (w - 1.6).abs() < 0.2), "{way:?}");
+    }
+
+    #[test]
+    fn what_can_be_driven_away_is_no_cover() {
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        let at = p.behind.covers.at;
+        let low = Place::told([at[0], at[1] + 1.4], 0.9, None, 1.4);
+        p.behind.covers.places.push(low);
+        p.behind.kept.as_mut().unwrap().place = low;
+        signs.can_drive = true;
+        p.from_behind(&frame, &signs, None, 0.0);
+        assert!(!p.behind.covers.places.contains(&low) && p.behind.covers.places.len() == 1 && p.behind.kept.is_none_or(|k| k.place != low));
+        // Seen again from farther off it is still the car.
+        p.behind.covers.places = vec![low];
+        p.behind.covers.at = [at[0], at[1] - 5.0];
+        assert!(p.hiding_place(0.0, 12.0).is_none());
+    }
+
+    #[test]
+    fn who_stands_there_is_no_cover() {
+        // Somebody nine metres before it, and a post beside him: what the sense takes for solid is written down, but not he.
+        use super::super::super::cover_drills::{place, stood};
+        let mut taken = 0;
+        for seed in 3000..3030 {
+            let mut b = place(seed, BattleConfig::official_close());
+            let me = b.player().clone();
+            let (x, z) = (me.x + 9.0 * me.yaw.sin(), me.z + 9.0 * me.yaw.cos());
+            if !b.free(x, z) || !b.straight((me.x, me.z), (x, z)) {
+                continue;
+            }
+            b.stand(1, (x, z), 0);
+            (b.fighters[1].alive, b.fighters[1].armed, b.fighters[1].yaw) = (true, false, me.yaw + PI);
+            b.fighters[1].stays_put();
+            b.act_unseen(&[StepInput::wait(4)]).unwrap();
+            let before = b.frame();
+            b.act_unseen(&[StepInput::hold(&["d"], 4)]).unwrap();
+            let (after, me) = (b.frame(), b.player().clone());
+            let Ok(seen) = two_looks(&before, &after, Moved::Aside(0.627), &stood(&b)) else { continue };
+            let he = &b.fighters[1];
+            let at = { let (dx, dz) = (he.x - me.x, he.z - me.z); [dx.hypot(dz) * (dx.atan2(dz) - me.yaw).sin(), dx.hypot(dz) * (dx.atan2(dz) - me.yaw).cos()] };
+            let column = (DEPTH_W as f32 + stood(&b).focal * (at[0] - 0.3) / (at[1] + 2.7)) / 2.0;
+            let written = |people: &[f32], foe: Option<P>| { let mut c = Covers::default(); c.looked(&seen, 0.0, &stood(&b), 1, people, foe); c.places.iter().filter(|p| p.r < 0.7 && far(sub(p.middle, at)) < 1.0).count() };
+            taken += written(&[], None);
+            assert_eq!([written(&[column], None), written(&[], Some(at))], [0, 0], "seed {seed}");
+        }
+        println!("without his place he was written down {taken} times");
+        assert!(taken > 0, "nothing was asked");
+    }
+
+    #[test]
+    fn without_a_round_in_either_gun_it_leaves() {
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        (signs.mag, signs.spare) = (Some(0), 0);
+        p.shown = vec![BEFORE_IT];
+        assert!(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).is_none() && p.behind.kept.is_none() && p.behind.task.is_none());
+        p.now += 5;
+        assert!(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).is_none() && p.behind.task.is_none(), "and does not come back");
+    }
+
+    #[test]
+    fn the_other_gun_comes_before_a_new_magazine() {
+        use super::super::super::cover_drills::set_at_cover;
+        use super::super::super::kit::Piece;
+        use super::super::super::senses::Numb;
+        let mut seen = 0;
+        for seed in 3000..3006 {
+            let Ok((mut b, cover)) = set_at_cover(seed, BattleConfig::official_close(), Level::Low, Begins { beside: 0.0, told: true, after_s: 0.0 }) else { continue };
+            b.fighters[0].mag = 0;
+            b.fighters[0].kit.other = Some(Piece { gun: 0, mag: 30, parts: Default::default() });
+            b.fighters[1].armed = false;
+            let mut p = Survivor::of(&b.config);
+            p.has_heard_a_shot(b.player().yaw, 40.0);
+            while b.step < 40 && !b.fighters[0].kit.second {
+                p.behind.is_told([b.player().x, b.player().z], cover.place);
+                let until = b.step + 1;
+                play_on(&mut b, &mut p, &mut Numb, until, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
+            }
+            assert!(b.fighters[0].kit.second && b.player().reload_left == 0, "seed {seed}: {}", p.behind.says());
+            seen += 1;
+        }
+        assert!(seen > 3);
+    }
+
+    #[test]
+    fn the_step_is_taken_back_only_if_the_pictures_say_so() {
+        let plain = |v: u8| GameFrame { width: 1024, height: 576, rgb: vec![v; 1024 * 576 * 3] };
+        // Lines and dots: something to tell a step by, or that there was none.
+        let mut marks = plain(90);
+        for (i, p) in marks.rgb.chunks_mut(3).enumerate() {
+            let (x, y) = (i % 1024 / 5, i / 1024 / 5);
+            p.fill(40 + ((x * 7919 + y * 104_729) % 97) as u8);
+        }
+        for (before, after, came) in [(&marks, &marks, false), (&plain(90), &plain(90), true)] {
+            let (mut p, _, signs) = behind_a_trunk();
+            (p.behind.told, p.behind.whole) = (false, true);
+            p.behind.kept.as_mut().unwrap().felt = false;
+            let spot = p.behind.covers.at;
+            let act = p.steps_to_look(before, 0.0, false, 3);
+            p.behind.glimpse.as_mut().unwrap().feels = true;
+            p.remembers_its_steps(&act, &signs, 0);
+            p.now += 3;
+            p.learns_of_cover(after, &signs);
+            let stepped = far(sub(p.behind.covers.at, spot));
+            assert!(if came { (stepped - 0.47).abs() < 0.02 } else { stepped < 0.02 }, "{stepped} {:?}", p.behind.refused);
+            assert!(!p.behind.kept.unwrap().felt, "a pair that said nothing has felt no edge");
+        }
+    }
+
+    #[test]
+    fn a_step_stopped_close_behind_its_cover_puts_no_edge_farther_out_and_a_bush_is_left() {
+        // The trunk before it is seen half as far off again as it stands: the step was as much shorter.
+        for (times, taken) in [(1.0f32, true), (1.5, false)] {
+            let (mut p, frame, _) = behind_a_trunk();
+            (p.behind.told, p.behind.kept.as_mut().unwrap().felt) = (false, false);
+            let at = p.behind.covers.at;
+            let (left, right, ahead) = p.behind.kept.unwrap().place.across(at, 0.0);
+            let z = (ahead + BEHIND[0]) * times - BEHIND[0];
+            let u = Upright { ends: [[left * times, z], [right * times, z]], high: 2.4, tall: 2.0, stops: true, looks: Default::default() };
+            let seen = Seen { uprights: vec![u], depth: Vec::new(), leans: 0.0, ground: 1.0 };
+            let g = Glimpse { frame, yaw: 0.0, stood: p.how_it_stood(), moved: Moved::Aside(-0.47), people: Vec::new(), feels: true };
+            assert_eq!(p.too_far_by(&seen, &g).is_none(), taken, "{times}");
+            assert!(!taken || p.stands_before_it(&seen) && !p.stands_before_it(&Seen { uprights: vec![Upright { stops: false, ..u }], ..seen.clone() }));
+        }
+    }
+
+    #[test]
+    fn a_trunk_like_the_one_it_knows_does_not_carry_it_off() {
+        for (gone, most) in [(0.6f32, 0.75), (5.0, 2.4)] {
+            let c = Covers { places: vec![Place { from: 4.0, ..Place::told([0.0, 6.0], 0.3, None, 2.4) }], at: [0.0; 2], gone };
+            for off in [0.5f32, 1.5, 2.3] {
+                let seen = Place { from: 2.0, ..Place::told([off, 6.0], 0.3, None, 2.4) };
+                assert_eq!(c.is_beside(&[seen]).is_some(), off < most, "{gone} m gone, {off} m beside");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_costs_it_time_where_the_game_does_not_wait() {
+        let pace = Pace { always: 33, eyes: 40, ear: 9 };
+        assert_eq!((pace.steps(true, 0), pace.steps_and(true, 0, 0), pace.steps_and(true, 0, PAIR_MS)), (3, 3, 5));
+        let (mut p, frame, _) = behind_a_trunk();
+        assert!(!p.behind.compares());
+        p.steps_to_look(&frame, 0.0, false, 3);
+        assert!(p.behind.compares());
     }
 
     #[test]

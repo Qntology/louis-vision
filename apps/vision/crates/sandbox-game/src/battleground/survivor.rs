@@ -117,7 +117,12 @@ pub struct Pace {
 impl Pace {
     /// Steps without a key. One at least: between two acts the game always has one.
     pub fn steps(self, looks: bool, pieces: usize) -> u32 {
-        let ms = self.always + if looks { self.eyes } else { 0 } + self.ear * pieces as u32;
+        self.steps_and(looks, pieces, 0)
+    }
+
+    /// `more`: milliseconds of what it does at some looks only.
+    pub fn steps_and(self, looks: bool, pieces: usize, more: u32) -> u32 {
+        let ms = more + self.always + if looks { self.eyes } else { 0 } + self.ear * pieces as u32;
         (ms * STEPS_PER_S).div_ceil(1000).max(1)
     }
 }
@@ -2092,7 +2097,8 @@ impl Survivor {
             self.count(game, frame, &signs, compass, &look, known);
         }
         if let Some(pace) = self.pace {
-            self.thinks = pace.steps(!signs.map_open, pieces);
+            let compares = self.behind.compares() && !signs.map_open;
+            self.thinks = pace.steps_and(!signs.map_open, pieces, if compares { behind::PAIR_MS } else { 0 });
         }
         let chooses = Instant::now();
         let before = self.risk;
