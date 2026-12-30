@@ -3,7 +3,7 @@
 //! PICTURES: a folder; there the later picture and its depth are written as raw numbers for a program that draws them.
 
 use rayon::prelude::*;
-use sandbox_game::battleground::cover_drills::{at_cover, clears, hold, measure, measure_here, set_at_cover, shows_of, Begins, How};
+use sandbox_game::battleground::cover_drills::{at_cover, awkward, clears, hold, measure, measure_here, set_at_cover, shows_of, Awkward, Begins, How};
 use sandbox_game::battleground::cover_sense::{DEPTH_H, DEPTH_W};
 use sandbox_game::battleground::world::{films, Block, Solid};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, Repeat, StepInput};
@@ -16,7 +16,8 @@ fn main() -> anyhow::Result<()> {
     let streamed = light.contains("streamed");
     match args[1].as_str() {
         // `close`: where the duels begin, right behind a thing.
-        how @ ("sense" | "up" | "close") => {
+        // `pushed`: something close behind him; `cut`: something stops the step; `car`: a parked car before him.
+        how @ ("sense" | "up" | "close" | "pushed" | "cut" | "car") => {
             let steps = args.get(4).map_or(Ok(4), |s| s.parse::<u32>())?;
             for seed in first..first + times {
                 let config = BattleConfig { streamed, ..config };
@@ -31,6 +32,10 @@ fn main() -> anyhow::Result<()> {
                         b.act_unseen(&[StepInput::hold(&["c"], 1), StepInput::wait(10)]).map_err(anyhow::Error::msg)?;
                     }
                     measure_here(seed, b, false, steps)
+                } else if let Some(what) = match how { "pushed" => Some(Awkward::Pushed), "cut" => Some(Awkward::Cut), "car" => Some(Awkward::Car), _ => None } {
+                    let Some(b) = awkward(seed, config, what) else { continue };
+                    // An even seed steps to the right.
+                    measure_here(if what == Awkward::Cut { seed * 2 } else { seed }, b, false, steps)
                 } else {
                     measure(seed, config, how == "up", steps)
                 };
@@ -120,7 +125,7 @@ fn main() -> anyhow::Result<()> {
             let begins = Begins { told: args[7] == "told", beside: std::env::var("COVER_BESIDE").map_or(Ok(0.0), |v| v.parse())?, after_s: std::env::var("COVER_AFTER").map_or(Ok(0.0), |v| v.parse())? };
             println!("{}", serde_json::to_string(&at_cover(first, config, Level::High, How::Leans, begins, |_, _| {}).map_err(anyhow::Error::msg)?)?);
         }
-        // Two minutes at a place: `battle_cover hold FIRST TIMES WORDS [LEVEL]`, WORDS as in BATTLE_TRY or `none`.
+        // Two minutes at a place: `battle_cover hold FIRST TIMES WORDS [LEVEL]`, WORDS as in BATTLE_TRY; `ships`: no word, `none`: no rule of cover.
         "hold" => {
             let level = Level::from_id(args.get(5).map_or("high", String::as_str)).expect("low, middle, high");
             let config = BattleConfig { streamed, ..config };

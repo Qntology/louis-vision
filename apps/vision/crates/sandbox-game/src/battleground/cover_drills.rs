@@ -36,6 +36,8 @@ pub struct Said {
     /// How wide what stops rounds there truly is, across the line of sight.
     pub truly_wide: f32,
     pub bush: bool,
+    /// A parked car: rounds go through it.
+    pub car: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -49,6 +51,8 @@ pub struct Measured {
     pub truly_leans: f32,
     pub ground: f32,
     pub ms: f32,
+    /// How far behind him the camera stood at the first picture and at the second: less than usual where something stands behind him.
+    pub camera: [f32; 2],
     pub stands: Vec<Stands>,
     pub said: Vec<Said>,
 }
@@ -157,6 +161,61 @@ pub fn place(seed: u64, config: BattleConfig) -> Battle {
     b
 }
 
+/// What makes a pair harder than it is in the open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Awkward {
+    /// Something close behind him pushes the camera towards his back.
+    Pushed,
+    /// Something beside him stops the step to that side after a part of it.
+    Cut,
+    /// A car is parked before him.
+    Car,
+}
+
+/// Such a place. For [`Awkward::Cut`] the step goes to the right.
+pub fn awkward(seed: u64, config: BattleConfig, what: Awkward) -> Option<Battle> {
+    let mut b = place(seed, config);
+    b.config.streamed = config.streamed;
+    if what == Awkward::Car {
+        let (me, far, aside, yaw) = (b.player().clone(), b.dice(5.0, 14.0), b.dice(-0.5, 0.5), b.dice(-3.1, 3.1));
+        let way = me.yaw + aside;
+        b.cars = vec![super::cars::Car { x: me.x + way.sin() * far, z: me.z + way.cos() * far, yaw, speed: 0.0 }];
+        return Some(b);
+    }
+    let things: Vec<([f32; 2], [f32; 2])> = b.blocks.iter().filter(|k| matches!(k.solid, Solid::Trunk | Solid::Rock | Solid::Wall) && k.hi[0] - k.lo[0] < 9.0).map(|k| (k.lo, k.hi)).collect();
+    for _ in 0..3000 {
+        let (lo, hi) = things[b.dice(0.0, things.len() as f32 - 0.01) as usize];
+        let (x, z, yaw) = (b.dice(lo[0] - 3.0, hi[0] + 3.0), b.dice(lo[1] - 3.0, hi[1] + 3.0), b.dice(-3.1, 3.1));
+        if x < 10.0 || z < 10.0 || x > 490.0 || z > 490.0 || !b.free(x, z) || b.land.height(x, z) < 0.7 || b.houses.iter().any(|h| x > h.lo[0] - 0.3 && x < h.hi[0] + 0.3 && z > h.lo[1] - 0.3 && z < h.hi[1] + 0.3) {
+            continue;
+        }
+        if what == Awkward::Cut && (1..=4).all(|k| b.free(x + yaw.cos() * k as f32 * 0.157, z - yaw.sin() * k as f32 * 0.157)) {
+            continue;
+        }
+        let mut c = b.clone();
+        c.set_down(x, z, yaw);
+        c.fighters[0].stays_put();
+        if what == Awkward::Pushed {
+            if (0.2..1.9).contains(&behind(&c)) {
+                return Some(c);
+            }
+            continue;
+        }
+        let mut tries = c.clone();
+        tries.act_unseen(&[StepInput::hold(&["d"], 4)]).ok()?;
+        if (0.2..0.55).contains(&(tries.player().x - x).hypot(tries.player().z - z)) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// How far behind the player the camera stands.
+fn behind(b: &Battle) -> f32 {
+    let (me, cam) = (b.player(), b.camera());
+    (me.x - cam[0]) * me.yaw.sin() + (me.z - cam[2]) * me.yaw.cos()
+}
+
 /// One pair at a fresh place, by the keys the player has: some steps aside, or up from a crouch.
 pub fn measure(seed: u64, config: BattleConfig, up: bool, steps: u32) -> (Measured, Pictures, Battle) {
     let mut b = place(seed, config);
@@ -169,7 +228,7 @@ pub fn measure_here(seed: u64, mut b: Battle, up: bool, steps: u32) -> (Measured
     let _ = b.act_unseen(&if up { vec![StepInput::hold(&["c"], 1), StepInput::wait(14)] } else { vec![StepInput::wait(10)] });
     let before = b.frame();
     let from = (b.player().x, b.player().z, b.camera()[1]);
-    let right = seed % 2 == 0;
+    let (right, camera) = (seed % 2 == 0, behind(&b));
     let act = if up { vec![StepInput::hold(&["c"], 1), StepInput::wait(9)] } else { vec![StepInput { repeat: Repeat(steps), ..StepInput::hold(&[if right { "d" } else { "a" }], 1) }] };
     let _ = b.act_unseen(&act);
     let after = b.frame();
@@ -184,7 +243,7 @@ pub fn measure_here(seed: u64, mut b: Battle, up: bool, steps: u32) -> (Measured
     let begun = std::time::Instant::now();
     let seen = two_looks(&before, &after, moved, &stood(&b));
     let ms = begun.elapsed().as_secs_f32() * 1000.0;
-    let mut m = Measured { seed, refused: seen.as_ref().err().copied(), came, meant, leans: 0.0, truly_leans: if up { 0.0 } else { (b.camera()[1] - from.2) / came.max(0.1) }, ground: 0.0, ms, stands: truly_stand(&b), said: Vec::new() };
+    let mut m = Measured { seed, refused: seen.as_ref().err().copied(), came, meant, leans: 0.0, truly_leans: if up { 0.0 } else { (b.camera()[1] - from.2) / came.max(0.1) }, ground: 0.0, ms, camera: [camera, behind(&b)], stands: truly_stand(&b), said: Vec::new() };
     if let Ok(seen) = &seen {
         (m.leans, m.ground) = (seen.leans, seen.ground);
         for u in &seen.uprights {
@@ -202,7 +261,7 @@ pub fn measure_here(seed: u64, mut b: Battle, up: bool, steps: u32) -> (Measured
             });
             let (x, z) = (b.player().x + (b.player().yaw + way).sin() * metres, b.player().z + (b.player().yaw + way).cos() * metres);
             let bush = b.green.as_ref().is_some_and(|g| g.plants.iter().any(|p| (p.x - x).hypot(p.z - z) < p.r + 0.8));
-            m.said.push(Said { thing: *u, right: way, metres, wide: u.wide(), meets, truly_wide, bush });
+            m.said.push(Said { thing: *u, right: way, metres, wide: u.wide(), meets, truly_wide, bush, car: b.cars.iter().any(|c| (c.x - x).hypot(c.z - z) < 2.6) });
         }
     }
     mark(&mut m);
@@ -270,6 +329,7 @@ pub struct Fought {
     pub came: u32,
     pub pairs: u32,
     pub ms: f32,
+    pub did: super::survivor::behind::Did,
 }
 
 /// How much of the body of `i` lies open to a round from an eye.
@@ -366,15 +426,12 @@ pub fn set_at_cover(seed: u64, config: BattleConfig, level: super::Level, begins
 
 /// One against one with cover at hand. The player is told who is where; where its cover stands it is told or finds by itself.
 pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, begins: Begins, mut each: impl FnMut(&Battle, &super::survivor::Survivor)) -> Result<Fought, String> {
-    use super::survivor::behind::Out;
     use super::survivor::{play_on, Survivor, Told};
     let (mut b, cover) = set_at_cover(seed, config, level, begins)?;
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;
-    let fights = matches!(how, How::Steps | How::Leans);
-    let rules = &mut player.behind;
-    rules.out = match how { How::Now | How::Flees => Out::Not, How::Steps => Out::Steps, How::Leans => Out::Leans };
-    (rules.settles, rules.seeks, rules.flees, rules.mends, rules.told) = (false, fights, how != How::Now, how == How::Flees, begins.told);
+    with_rules(&mut player, &b.config, how.words());
+    player.behind.told = begins.told;
     let (far, way) = { let (a, c) = (&b.fighters[0], &b.fighters[1]); ((a.x - c.x).hypot(a.z - c.z), (c.x - a.x).atan2(c.z - a.z)) };
     player.has_heard_a_shot(way, far);
     let mut end = Fought { seed, kind: cover.kind, r: cover.place.r, far, ..Fought::default() };
@@ -382,7 +439,10 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     b.lies_open = Some((0, 0.0));
     player.behind.covers.at = [b.player().x, b.player().z];
     let comes = (begins.after_s * 30.0) as u64;
-    b.fighters[1].alive = comes == 0;
+    if comes > 0 {
+        b.arrives.push((comes, 1, b.fighters[1].clone()));
+        b.fighters[1].alive = false;
+    }
     while b.step < comes + 30 * 60 && (b.fighters[1].alive || b.fighters[1].fell.is_none()) && b.player().alive {
         if begins.told {
             player.behind.is_told([b.player().x, b.player().z], cover.place);
@@ -391,30 +451,26 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
         let until = b.step + 1;
         play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
         each(&b, &player);
-        if comes > 0 && b.step >= comes && !b.fighters[1].alive && b.fighters[1].fell.is_none() {
-            let at = (b.player().x, b.player().z);
-            let step = b.step;
-            let he = &mut b.fighters[1];
-            he.alive = true;
-            he.mind.known = Some(super::bots::Known { who: 0, at, step, seen: false });
-        }
     }
     let (t, did) = (b.truth(), player.behind.did);
     (end.won, end.lost, end.seconds, end.shots, end.hits) = (!b.fighters[1].alive && b.player().alive, !b.player().alive, b.step as f32 / 30.0, t.shots, t.hits);
     end.taken = b.under_fire.iter().filter(|u| u.what == "hit").count() as u32;
     let (open, much) = b.lies_open.unwrap_or_default();
     (end.showed_s, end.showed) = (open as f32 / 30.0, much / open.max(1) as f32);
-    (end.outs, end.came, end.pairs, end.ms) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32);
+    (end.outs, end.came, end.pairs, end.ms, end.did) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32, did);
     Ok(end)
 }
 
-/// Which of the rules of cover are on, by the words of `BATTLE_TRY`: `behind`, `to-cover`, `mends-behind`, `seeks-cover`, `steps-out`, `leans-out`.
-pub fn with_rules(player: &mut super::survivor::Survivor, words: &str) {
-    use super::survivor::behind::Out;
-    let has = |w: &str| words.split(',').any(|v| v == w);
-    let b = &mut player.behind;
-    (b.settles, b.flees, b.mends, b.seeks) = (has("behind"), has("to-cover"), has("mends-behind"), has("seeks-cover"));
-    b.out = if has("leans-out") { Out::Leans } else if has("steps-out") { Out::Steps } else { Out::Not };
+/// The player with the rules of cover that `BATTLE_TRY=words` gives it in a match: the same function reads them. No word: as it ships.
+pub fn with_rules(player: &mut super::survivor::Survivor, config: &BattleConfig, words: &str) {
+    player.behind = super::survivor::behind::Behind::by_words(config, &|w| words.split(',').any(|v| v == w));
+}
+
+impl How {
+    /// The words for it.
+    pub fn words(self) -> &'static str {
+        match self { How::Now => "no-leans-out", How::Steps => "steps-out", How::Leans => "", How::Flees => "no-leans-out,to-cover,mends-behind" }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
@@ -434,6 +490,7 @@ pub struct Held {
     pub came: u32,
     pub pairs: u32,
     pub refused: u32,
+    pub did: super::survivor::behind::Did,
 }
 
 /// Two minutes at a place in the open country with trunks and rocks about and no house near: three come by one after the other and do not know of it.
@@ -442,6 +499,22 @@ pub struct Held {
 /// `bare`: neither grass nor bushes hide anybody. The bots do not see through blades a hundred metres away; people do, for whom they are not drawn there.
 pub fn hold(seed: u64, config: BattleConfig, level: super::Level, words: &str, bare: bool, mut each: impl FnMut(&Battle, &super::survivor::Survivor)) -> Result<Held, String> {
     use super::survivor::{play_on, Survivor, Told};
+    let mut b = set_to_hold(seed, config, level, bare)?;
+    let mut player = Survivor::of(&b.config);
+    player.thinks = 2;
+    with_rules(&mut player, &b.config, if words == "none" { How::Now.words() } else { words });
+    let told = Told { people: true, things: true, ways: true, sounds: true };
+    while b.step < 30 * 120 && b.player().alive {
+        let until = b.step + 1;
+        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
+        each(&b, &player);
+    }
+    let (t, did) = (b.truth(), player.behind.did);
+    Ok(Held { seed, alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32, shots: t.shots, hits: t.hits, still_s: t.still_s, covered_s: t.still_covered_s, outs: did.outs, went: did.went, came: did.came, pairs: did.pairs, refused: did.refused, did })
+}
+
+/// The place of [`hold`], and the three with their steps.
+fn set_to_hold(seed: u64, config: BattleConfig, level: super::Level, bare: bool) -> Result<Battle, String> {
     const COMES: [u64; 3] = [15, 45, 80];
     let mut b = Battle::new(seed ^ 0x686f_6c64, BattleConfig { size_m: 500.0, bots: 3, like: false, streamed: false, bots_play: level, ..config });
     (b.config.like, b.config.streamed, b.goes_on) = (config.like, config.streamed, true);
@@ -474,31 +547,21 @@ pub fn hold(seed: u64, config: BattleConfig, level: super::Level, words: &str, b
     let me = &mut b.fighters[0];
     (me.yaw, me.pitch, me.armed, me.mag, me.spare, me.gun, me.medkits) = (yaw, 0.0, true, 30, 150, 0, 2);
     me.stays_put();
-    (1..4).for_each(|i| b.fighters[i].alive = false);
-    let mut player = Survivor::of(&b.config);
-    player.thinks = 2;
-    with_rules(&mut player, words);
-    let told = Told { people: true, things: true, ways: true, sounds: true };
-    let mut came = 0;
-    while b.step < 30 * 120 && b.player().alive {
-        while came < 3 && b.step >= COMES[came] * 30 {
-            let past = b.dice(-12.0, 12.0);
-            b.stand(came + 1, from[came], 0);
-            let f = &mut b.fighters[came + 1];
-            (f.alive, f.armed, f.mag, f.spare, f.gun, f.fell) = (true, true, 30, 90, 0, None);
-            f.yaw = (here.0 - f.x).atan2(here.1 - f.z);
-            f.goal = (here.0 + past, here.1 - past);
-            f.stays_put();
-            let to = f.goal;
-            b.fighters[came + 1].goal_y = b.land.height(to.0, to.1);
-            came += 1;
-        }
-        let until = b.step + 1;
-        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
-        each(&b, &player);
+    // Each has his step and his way before anything is played: the same three for whatever rules the player has.
+    for (i, at) in from.into_iter().enumerate() {
+        let past = b.dice(-12.0, 12.0);
+        b.stand(i + 1, at, 0);
+        let goal = (here.0 + past, here.1 - past);
+        let goal_y = b.land.height(goal.0, goal.1);
+        let f = &mut b.fighters[i + 1];
+        (f.alive, f.armed, f.mag, f.spare, f.gun, f.fell, f.goal, f.goal_y) = (true, true, 30, 90, 0, None, goal, goal_y);
+        f.yaw = (here.0 - f.x).atan2(here.1 - f.z);
+        f.stays_put();
+        let he = f.clone();
+        f.alive = false;
+        b.arrives.push((COMES[i] * 30, i + 1, he));
     }
-    let (t, did) = (b.truth(), player.behind.did);
-    Ok(Held { seed, alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32, shots: t.shots, hits: t.hits, still_s: t.still_s, covered_s: t.still_covered_s, outs: did.outs, went: did.went, came: did.came, pairs: did.pairs, refused: did.refused })
+    Ok(b)
 }
 
 /// How far to the right and to the left the player's eye has to go until nothing stands between it and the other's chest; 3 if that is not enough.
@@ -507,4 +570,43 @@ pub fn clears(b: &Battle, i: usize) -> [f32; 2] {
     let way = (he[0] - me.x).atan2(he[2] - me.z);
     let eye = me.y + super::world::EYE[me.stance.min(2)];
     [1.0, -1.0].map(|side| (0..60).map(|k| k as f32 * 0.05).find(|s| !b.blocked([me.x + way.cos() * s * side, eye, me.z - way.sin() * s * side], he)).unwrap_or(3.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::survivor::behind::Out;
+    use super::super::survivor::Survivor;
+    use super::super::Level;
+    use super::*;
+
+    #[test]
+    fn the_same_come_at_the_same_step_whatever_the_player_does() {
+        let begun = set_to_hold(3001, BattleConfig::official_close(), Level::High, true).or_else(|_| set_to_hold(3002, BattleConfig::official_close(), Level::High, true)).unwrap();
+        let shoots = StepInput { buttons: vec!["0".into()], dx: 9, ..StepInput::wait(200) };
+        // One acts in short pieces and fires, another does one long thing over the step at which they come.
+        let all = [vec![StepInput::wait(200), StepInput::wait(251)], vec![shoots, StepInput::hold(&["r"], 100), StepInput::wait(151)], vec![StepInput::wait(1); 451]].map(|act| {
+            let mut b = begun.clone();
+            assert!(!b.fighters[1].alive);
+            act.into_iter().for_each(|a| { b.act_unseen(&[a]).unwrap(); });
+            let f = &b.fighters[1];
+            assert!(f.alive && !b.fighters[2].alive && b.arrives.len() == 2);
+            (f.x, f.z, f.goal, b.arrives.iter().map(|a| (a.0, a.1, a.2.x, a.2.goal)).collect::<Vec<_>>())
+        });
+        assert!(all[0] == all[1] && all[1] == all[2], "{all:?}");
+    }
+
+    #[test]
+    fn a_drill_plays_the_rules_a_match_has_by_the_same_words() {
+        let config = BattleConfig::official_close();
+        let of = |words: &str| { let mut p = Survivor::of(&config); with_rules(&mut p, &config, words); let b = p.behind; (b.out, b.seeks, b.flees, b.mends, b.settles) };
+        // As it ships: what the words of the environment say if there are none.
+        assert_eq!(of(How::Leans.words()), (Out::Leans, true, false, false, false));
+        assert_eq!(of(How::Steps.words()), (Out::Steps, true, false, false, false));
+        assert_eq!(of(How::Now.words()), (Out::Not, false, false, false, false));
+        assert_eq!(of("behind"), (Out::Leans, true, false, false, true));
+        if std::env::var_os("BATTLE_TRY").is_none() {
+            let b = Survivor::of(&config).behind;
+            assert_eq!((b.out, b.seeks, b.flees, b.mends, b.settles), of(""));
+        }
+    }
 }

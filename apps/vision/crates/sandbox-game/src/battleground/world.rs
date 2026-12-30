@@ -618,6 +618,8 @@ pub struct Battle {
     /// In a drill nobody has to be left for it to go on, and sounds may be given beforehand.
     pub(super) goes_on: bool,
     pub(super) script: Vec<(u64, SoundKind, [f32; 3])>,
+    /// And others come at their step: which of the fighters, and as whom.
+    pub(super) arrives: Vec<(u64, usize, Fighter)>,
     /// The player has not come down yet.
     pub(super) air: Option<Air>,
     pub cars: Vec<Car>,
@@ -766,7 +768,7 @@ impl Battle {
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
-            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
+            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
@@ -1302,6 +1304,13 @@ impl Battle {
         let due: Vec<_> = self.script.iter().filter(|s| s.0 == self.step).copied().collect();
         for (_, kind, at) in due {
             self.sound(kind, usize::MAX, at);
+        }
+        // Those a drill sends come at their step and not when the player has done with its act.
+        while let Some(k) = self.arrives.iter().position(|a| a.0 <= self.step) {
+            let (_, i, mut f) = self.arrives.remove(k);
+            let at = (self.fighters[0].x, self.fighters[0].z);
+            f.mind.known = f.mind.known.map(|k| super::bots::Known { at, step: self.step, ..k });
+            self.fighters[i] = f;
         }
         self.move_zone();
         self.plane_goes_on();
