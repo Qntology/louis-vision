@@ -1021,7 +1021,25 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
         let lies = up(2);
         pose = if level >= 2.0 { lies } else { between(&pose, &lies, soft(0.0, 1.0, level - 1.0)) };
     }
+    if f.leaning() != 0.0 {
+        pose = leans(pose, f.leaning(), f.hips());
+    }
     if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) }
+}
+
+/// The hips go aside, the trunk rolls over them with all that hangs on it, and the feet stay.
+fn leans(p: Pose, much: f32, hips: f32) -> Pose {
+    let (s, c) = (much * super::super::lean::ROLL).sin_cos();
+    let way = |v: V| [v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]];
+    let aside = [super::super::lean::HIPS * much, 0.0, 0.0];
+    let at = |v: V| add(add(way(sub(v, [0.0, hips, 0.0])), [0.0, hips, 0.0]), aside);
+    let half = |v: V| unit(lerp(v, way(v), 0.4));
+    Pose {
+        hips: add(p.hips, aside), neck: at(p.neck), across: [half(p.across[0]), way(p.across[1])], head: at(p.head), crown: way(p.crown), hand: p.hand.map(at), elbow_to: p.elbow_to.map(way),
+        // He looks and points where he did, with the rifle on its side by as much.
+        gun: p.gun.map(|(grip, dir, up)| (at(grip), dir, way(up))),
+        ..p
+    }
 }
 
 /// Somebody alive. `lean`: how the ground rises a metre to his right and before him.

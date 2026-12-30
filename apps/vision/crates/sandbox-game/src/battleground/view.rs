@@ -422,7 +422,7 @@ impl<'a> View<'a> {
         // Behind its own shoulder it sees itself.
         let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane());
         let people = game.fighters.iter().enumerate().skip(own).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
-        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else { 0.55 }, what: What::Person(f, i), model: None });
+        let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else if f.lean != 0.0 { 1.0 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
         let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius() * if game.config.dark > 0.0 { super::lamplight::TORN } else { 1.0 }, what: What::Smoke(c.radius()), model: None });

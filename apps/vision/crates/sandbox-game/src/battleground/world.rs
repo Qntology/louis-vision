@@ -148,6 +148,9 @@ pub struct BattleConfig {
     pub open_faces: bool,
     #[serde(default)]
     pub kicks_doors: bool,
+    /// `q` and `e` lean to the left and to the right as long as they are held (lean.rs), and bots that know how lean out from behind things.
+    #[serde(default)]
+    pub leans: bool,
     /// Two long guns are carried, each with its own rounds, and changed with `1` and `2` (kit.rs).
     #[serde(default)]
     pub two_guns: bool,
@@ -171,7 +174,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 
@@ -312,6 +315,8 @@ pub struct Fighter {
     pub(super) flies: u32,
     pub(super) lands: Option<Landing>,
     pub(super) vault: Option<Vault>,
+    /// How far he leans to his right, of all he can; to his left if less than nothing.
+    pub lean: f32,
     /// Where his feet stand and how far he is from one stance to the next. With `close`.
     pub legs: super::legs::Legs,
     /// The gun on his back, what is fixed to the one in his hands, and his lamp (kit.rs).
@@ -331,7 +336,7 @@ pub struct Fighter {
 
 impl Fighter {
     pub fn eye(&self) -> [f32; 3] {
-        [self.x, self.y + self.eye_high() - self.dips(), self.z]
+        self.on_him(self.eye_high() - self.dips())
     }
 
     /// The camera, pushed in by a wall, stands so near behind him that his own back would fill the picture.
@@ -353,7 +358,7 @@ impl Fighter {
 
     /// The middle of the chest.
     pub fn chest(&self) -> [f32; 3] {
-        [self.x, self.y + (self.tall() - self.dips()) * 0.66, self.z]
+        self.on_him((self.tall() - self.dips()) * 0.66)
     }
 
     /// Set down somewhere else, it was there before.
@@ -374,7 +379,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0, worn: Default::default(), boots: Default::default(),
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, lean: 0.0, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -497,6 +502,12 @@ pub struct BattleTruth {
     pub flight_s: f32,
     pub flight_map_open_s: f32,
     pub free_look_s: f32,
+    /// Seconds it stood still on its feet, knees or belly with a gun while somebody lived within 150 m, and of these: something that stops a round stood
+    /// within 1.5 m of its chest, on the side of whoever fired at it in the last ten seconds, else of the nearest.
+    #[serde(default)]
+    pub still_s: f32,
+    #[serde(default)]
+    pub still_covered_s: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -523,6 +534,8 @@ pub(super) struct Tally {
     pub flight: u32,
     pub flight_map: u32,
     pub free_look: u32,
+    still: u32,
+    covered: u32,
 }
 
 #[derive(Clone)]
@@ -566,6 +579,8 @@ pub struct Battle {
     pub map_near: bool,
     /// Diagnosis only: whoever crouches or lies down is there at once, as by the other rules, to see what the time it takes is worth.
     pub ducks_at_once: bool,
+    /// For a drill with one other: steps in which something of the player lay open to the other's eye, and how much of him, added up.
+    pub(super) lies_open: Option<(u32, f32)>,
     /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
     pub signs_only: bool,
     /// How far the head is turned from the body while LeftAlt is held.
@@ -603,6 +618,8 @@ pub struct Battle {
     /// In a drill nobody has to be left for it to go on, and sounds may be given beforehand.
     pub(super) goes_on: bool,
     pub(super) script: Vec<(u64, SoundKind, [f32; 3])>,
+    /// And others come at their step: which of the fighters, and as whom.
+    pub(super) arrives: Vec<(u64, usize, Fighter)>,
     /// The player has not come down yet.
     pub(super) air: Option<Air>,
     pub cars: Vec<Car>,
@@ -750,8 +767,8 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
-            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
@@ -957,6 +974,7 @@ impl Battle {
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
             panes_broken: t.panes, vaults: t.vaults, drops: t.drops, doors_opened: t.doors, doors_kicked: t.kicks,
             flight_s: t.flight as f32 * STEP_S, flight_map_open_s: t.flight_map as f32 * STEP_S, free_look_s: t.free_look as f32 * STEP_S,
+            still_s: t.still as f32 * STEP_S, still_covered_s: t.covered as f32 * STEP_S,
         }
     }
 
@@ -1287,6 +1305,13 @@ impl Battle {
         for (_, kind, at) in due {
             self.sound(kind, usize::MAX, at);
         }
+        // Those a drill sends come at their step and not when the player has done with its act.
+        while let Some(k) = self.arrives.iter().position(|a| a.0 <= self.step) {
+            let (_, i, mut f) = self.arrives.remove(k);
+            let at = (self.fighters[0].x, self.fighters[0].z);
+            f.mind.known = f.mind.known.map(|k| super::bots::Known { at, step: self.step, ..k });
+            self.fighters[i] = f;
+        }
         self.move_zone();
         self.plane_goes_on();
         self.lamps_shine();
@@ -1297,7 +1322,10 @@ impl Battle {
             self.third ^= self.pressed(input, "v");
             match (self.air, self.drives) {
                 (Some(air), _) => self.fly_in(input, air),
-                (None, Some(car)) => self.drive(input, car),
+                (None, Some(car)) => {
+                    self.fighters[0].lean = 0.0;
+                    self.drive(input, car)
+                }
                 _ => self.play(input),
             }
         }
@@ -1319,12 +1347,21 @@ impl Battle {
                 f.legs_go(!f.swims && f.vault.is_none() && f.flies == 0 && !(i == 0 && air), at_once);
             }
         }
+        if let Some((steps, much)) = self.lies_open.filter(|_| self.fighters[1].alive) {
+            let part = super::cover_drills::shows_of(self, 0, self.fighters[1].eye());
+            self.lies_open = Some(if part > 0.03 { (steps + 1, much + part) } else { (steps, much) });
+        }
         let now = self.step;
         self.noises.retain(|n| now - n.step < 45);
         if self.fighters[0].alive {
             self.tally.survived += 1;
             let me = &self.fighters[0];
             self.tally.outside += u32::from(self.zone.outside(me.x, me.z) > 0.0);
+            if let Some(covered) = self.stands_still_covered() {
+                self.tally.still += 1;
+                self.tally.covered += u32::from(covered);
+            }
+            let me = &self.fighters[0];
             self.tally.empty += u32::from(me.armed && me.mag == 0 && me.spare > 0 && me.reload_left == 0);
         }
         if !self.fighters[0].alive || (self.alive() <= 1 && !self.goes_on) {
@@ -1333,6 +1370,22 @@ impl Battle {
                 self.fighters[0].place = 1;
             }
         }
+    }
+
+    /// Whether the player, who stands still with his gun, has something before him that stops a round on the side of the danger. None: he goes, has no
+    /// gun, or nobody is near.
+    fn stands_still_covered(&self) -> Option<bool> {
+        let me = &self.fighters[0];
+        if !me.armed || me.moving || me.swims || me.vault.is_some() || self.air.is_some() || self.drives.is_some() {
+            return None;
+        }
+        let away = |f: &Fighter| (f.x - me.x).hypot(f.z - me.z);
+        let shot_at = self.under_fire.iter().rev().take_while(|u| u.step + 300 > self.step).filter(|u| u.what != "blast").map(|u| &self.fighters[u.who]).find(|f| f.alive && f.x != me.x);
+        let he = shot_at.or_else(|| self.fighters[1..].iter().filter(|f| f.alive && away(f) < 150.0).min_by(|a, b| away(a).total_cmp(&away(b))))?;
+        let (from, to) = (me.chest(), he.chest());
+        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let far = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
+        Some(far > 1.5 && self.first_for_feet(from, d.map(|v| v / far), 1.5) < 1.5)
     }
 
     fn move_zone(&mut self) {
@@ -1494,9 +1547,12 @@ impl Battle {
         if !self.third || self.aiming || self.drives.is_some() || self.air.is_some() || !me.alive {
             return eye;
         }
+        // It does not roll with him, and stands on the side he leans to.
+        let eye = [me.x, me.y + me.eye_high() - me.dips(), me.z];
         let yaw = me.yaw + self.looks_aside;
-        let (side, back) = ([yaw.cos(), 0.0, -yaw.sin()], heading(yaw + std::f32::consts::PI, -me.pitch));
-        let aside = (self.first_solid(eye, side, 0.5) - 0.2).clamp(0.0, 0.3);
+        let (to, back) = (self.camera_aside(), heading(yaw + std::f32::consts::PI, -me.pitch));
+        let side = [yaw.cos() * to.signum(), 0.0, -yaw.sin() * to.signum()];
+        let aside = (self.first_solid(eye, side, to.abs() + 0.2) - 0.2).clamp(0.0, to.abs());
         let up = (self.first_solid(eye, [0.0, 1.0, 0.0], 0.6) - 0.2).clamp(0.0, 0.4);
         let from = [eye[0] + side[0] * aside, eye[1] + up, eye[2] + side[2] * aside];
         let far = (self.first_block(from, back, 2.95) - 0.25).clamp(0.0, 2.7);
@@ -1600,6 +1656,8 @@ impl Battle {
             speeds[me.stance]
         };
         let before = (me.x, me.z);
+        let to = self.leaning_keys(input, sprints);
+        self.leans(0, to);
         if self.fighters[0].boots.kick.is_some() {
             // Till his foot is down again he does nothing else.
             return;
@@ -2087,7 +2145,7 @@ impl Battle {
             && turn_between(a.yaw, dx.atan2(dz)).abs() < 0.96
             && a.blind == 0
             && !(self.air.is_some() && (i == 0 || j == 0))
-            && !self.blocked(a.eye(), b.chest())
+            && (!self.blocked(a.eye(), b.chest()) || b.lean.abs() > 0.3 && !self.blocked(a.eye(), b.eye()))
             && !self.smoked(a.eye(), b.chest())
             && !self.in_the_green(a.eye(), b)
             && !self.is_lost_in_the_dark(i, j)
@@ -2172,6 +2230,7 @@ impl Battle {
     /// A bot: loots until it has a rifle, keeps inside the zone, shoots at whom it sees after a moment.
     fn think(&mut self, i: usize) {
         if self.fighters[i].boots.kick.is_some() || self.vaults_on(i) {
+            self.leans(i, 0.0);
             return;
         }
         self.bot_uses_kit(i);
@@ -2300,6 +2359,13 @@ impl Battle {
 pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
     let tall = f.tall() - f.dips();
     let lies = f.level() > 1.5;
+    if f.leaning() != 0.0 {
+        return match f.meets_leaning(o, d, tall) {
+            (Some(h), Some(b)) => Some((h.min(b), h < b)),
+            (Some(h), None) => Some((h, true)),
+            (None, b) => b.map(|b| (b, false)),
+        };
+    }
     let half = if lies { 0.5 } else { BODY_R };
     let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [f.y + y0, f.y + y1], solid: Solid::Wall });
     let head = part(tall - HEAD_H, tall, 0.13);
@@ -2506,6 +2572,27 @@ mod tests {
             100.0 - b.fighters[0].health
         };
         assert!((harm(true, 0) / harm(false, 0) - 0.6).abs() < 0.01 && (harm(false, 2) / harm(false, 0) - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn standing_still_is_counted_with_and_without_something_before_it() {
+        for (aside, foe, still, covered) in [(0.0, 30.0, 2.0, 2.0), (3.0, 30.0, 2.0, 0.0), (0.0, -30.0, 2.0, 0.0), (0.0, 200.0, 0.0, 0.0)] {
+            let mut b = Battle::new(5, BattleConfig { bots: 1, size_m: 500.0, like: false, ..BattleConfig::official_close() });
+            b.sets_up(vec![Block { lo: [249.7, 251.0], hi: [250.3, 251.6], y: [-5.0, 60.0], solid: Solid::Trunk }]);
+            b.goes_on = true;
+            b.stand(0, (250.0 + aside, 250.0), 0);
+            b.stand(1, (250.0, 250.0 + foe), 0);
+            armed(&mut b.fighters[0]);
+            b.fighters[1].armed = false;
+            // He stands there hung up in a landing, for ever.
+            b.fighters[1].lands = Some(Landing { how: super::super::moves::Lands::Hard, left: 1 << 30, way: 0.0, spread: 0.0, hung: false });
+            b.act_unseen(&[StepInput::wait(60), StepInput::hold(&["s"], 30)]).unwrap();
+            let t = b.truth();
+            assert!((t.still_s - still).abs() < 0.1 && (t.still_covered_s - covered).abs() < 0.1, "{aside} {foe}: {} {}", t.still_s, t.still_covered_s);
+            b.fighters[0].armed = false;
+            b.act_unseen(&[StepInput::wait(30)]).unwrap();
+            assert_eq!(b.truth().still_s, t.still_s, "without a gun it does not count");
+        }
     }
 
     #[test]

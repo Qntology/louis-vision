@@ -525,6 +525,11 @@ impl Own {
         (self.ran, self.at) = (0, now);
     }
 
+    /// How many steps from now on the key for a run makes it run.
+    pub fn can_run(&self) -> u32 {
+        if !self.legs_tire { u32::MAX } else if self.spent { 0 } else { (self.legs * LEGS_S * STEPS_PER_S as f32) as u32 }
+    }
+
     /// Runs become a steady pace when the legs are to be kept: not when it is late, hurt, in a fight, or gets away from something. The way is as long as
     /// before and takes longer. Says what part of the metres it was meant to come is left.
     pub fn paces(&mut self, act: &mut [StepInput], needs: bool, longest: u32) -> f32 {

@@ -96,8 +96,10 @@ pub enum HeadPart {
 impl HeadPart {
     /// `p`: where the round enters it, `d`: which way it goes.
     pub fn of(f: &Fighter, p: [f32; 3], d: [f32; 3]) -> Self {
-        let high = p[1] - (f.y + f.tall() - f.dips() - HEAD_H / 2.0 - 0.01);
-        let (at, from) = ((p[0] - f.x).atan2(p[2] - f.z), (-d[0]).atan2(-d[2]));
+        // Said from his feet and as if he stood upright: who leans turns his head with him.
+        let (p, d) = if f.leaning() == 0.0 { ([p[0] - f.x, p[1] - f.y, p[2] - f.z], d) } else { f.upright(p, d) };
+        let high = p[1] - (f.tall() - f.dips() - HEAD_H / 2.0 - 0.01);
+        let (at, from) = (p[0].atan2(p[2]), (-d[0]).atan2(-d[2]));
         // Bent over the rifle he shows the crown, looking up the chin: by a third of how far he looks up or down.
         let brow = BROW + 0.04 * f.pitch.clamp(-1.0, 1.0);
         if high > brow || d[1] < -0.8 {
@@ -255,7 +257,7 @@ impl Battle {
             (kit.left > 0.0 && v.vest_left <= 0.0).then_some(Piece::Vest)
         };
         if let Some(piece) = broke {
-            let at = if piece == Piece::Vest { v.chest() } else { [v.x, v.y + v.tall() - v.dips() - 0.12, v.z] };
+            let at = if piece == Piece::Vest { v.chest() } else { v.on_him(v.tall() - v.dips() - 0.12) };
             let (vest, helmet) = people::wears_paint(self.seed, j, kit.level);
             let c = match piece { Piece::Helmet => helmet, Piece::Visor => [150.0, 172.0, 182.0], Piece::Vest => vest };
             let step = self.step;
@@ -520,6 +522,20 @@ mod tests {
                 HeadPart::of(&f, [o[0] + d[0] * t, up, o[2] + d[2] * t], d)
             };
             assert_eq!([from(0.0, FACE), from(0.5, FACE), from(-0.5, 1.55), from(0.0, CROWN), from(1.6, FACE), from(3.1, FACE), from(-2.6, FACE)], [HeadPart::Face, HeadPart::Face, HeadPart::Face, HeadPart::Skull, HeadPart::Skull, HeadPart::Back, HeadPart::Back], "yaw {yaw}");
+            // The same of who leans: what goes for the middle of his face meets his face.
+            for lean in [1.0f32, -1.0, 0.5] {
+                f.lean = lean;
+                let part = |turn: f32| {
+                    let (to, (s, c)) = (f.on_him(FACE), (yaw + turn).sin_cos());
+                    let (o, d) = ([to[0] + s * 5.0, to[1], to[2] + c * 5.0], [-s, 0.0, -c]);
+                    let (t, head) = super::super::world::hits(o, d, &f).unwrap();
+                    assert!(head);
+                    HeadPart::of(&f, [0, 1, 2].map(|k| o[k] + d[k] * t), d)
+                };
+                // From the side he leans to: on the other his own shoulder stands before it.
+                assert_eq!([part(0.0), part(1.6 * lean.signum()), part(3.1)], [HeadPart::Face, HeadPart::Skull, HeadPart::Back], "yaw {yaw} lean {lean}");
+            }
+            f.lean = 0.0;
         }
     }
 
