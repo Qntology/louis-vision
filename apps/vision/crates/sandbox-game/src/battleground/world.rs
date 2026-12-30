@@ -502,6 +502,12 @@ pub struct BattleTruth {
     pub flight_s: f32,
     pub flight_map_open_s: f32,
     pub free_look_s: f32,
+    /// Seconds it stood still on its feet, knees or belly with a gun while somebody lived within 150 m, and of these: something that stops a round stood
+    /// within 1.5 m of its chest, on the side of whoever fired at it in the last ten seconds, else of the nearest.
+    #[serde(default)]
+    pub still_s: f32,
+    #[serde(default)]
+    pub still_covered_s: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -528,6 +534,8 @@ pub(super) struct Tally {
     pub flight: u32,
     pub flight_map: u32,
     pub free_look: u32,
+    still: u32,
+    covered: u32,
 }
 
 #[derive(Clone)]
@@ -964,6 +972,7 @@ impl Battle {
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
             panes_broken: t.panes, vaults: t.vaults, drops: t.drops, doors_opened: t.doors, doors_kicked: t.kicks,
             flight_s: t.flight as f32 * STEP_S, flight_map_open_s: t.flight_map as f32 * STEP_S, free_look_s: t.free_look as f32 * STEP_S,
+            still_s: t.still as f32 * STEP_S, still_covered_s: t.covered as f32 * STEP_S,
         }
     }
 
@@ -1339,6 +1348,11 @@ impl Battle {
             self.tally.survived += 1;
             let me = &self.fighters[0];
             self.tally.outside += u32::from(self.zone.outside(me.x, me.z) > 0.0);
+            if let Some(covered) = self.stands_still_covered() {
+                self.tally.still += 1;
+                self.tally.covered += u32::from(covered);
+            }
+            let me = &self.fighters[0];
             self.tally.empty += u32::from(me.armed && me.mag == 0 && me.spare > 0 && me.reload_left == 0);
         }
         if !self.fighters[0].alive || (self.alive() <= 1 && !self.goes_on) {
@@ -1347,6 +1361,22 @@ impl Battle {
                 self.fighters[0].place = 1;
             }
         }
+    }
+
+    /// Whether the player, who stands still with his gun, has something before him that stops a round on the side of the danger. None: he goes, has no
+    /// gun, or nobody is near.
+    fn stands_still_covered(&self) -> Option<bool> {
+        let me = &self.fighters[0];
+        if !me.armed || me.moving || me.swims || me.vault.is_some() || self.air.is_some() || self.drives.is_some() {
+            return None;
+        }
+        let away = |f: &Fighter| (f.x - me.x).hypot(f.z - me.z);
+        let shot_at = self.under_fire.iter().rev().take_while(|u| u.step + 300 > self.step).filter(|u| u.what != "blast").map(|u| &self.fighters[u.who]).find(|f| f.alive && f.x != me.x);
+        let he = shot_at.or_else(|| self.fighters[1..].iter().filter(|f| f.alive && away(f) < 150.0).min_by(|a, b| away(a).total_cmp(&away(b))))?;
+        let (from, to) = (me.chest(), he.chest());
+        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let far = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
+        Some(far > 1.5 && self.first_for_feet(from, d.map(|v| v / far), 1.5) < 1.5)
     }
 
     fn move_zone(&mut self) {
@@ -2532,6 +2562,27 @@ mod tests {
             100.0 - b.fighters[0].health
         };
         assert!((harm(true, 0) / harm(false, 0) - 0.6).abs() < 0.01 && (harm(false, 2) / harm(false, 0) - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn standing_still_is_counted_with_and_without_something_before_it() {
+        for (aside, foe, still, covered) in [(0.0, 30.0, 2.0, 2.0), (3.0, 30.0, 2.0, 0.0), (0.0, -30.0, 2.0, 0.0), (0.0, 200.0, 0.0, 0.0)] {
+            let mut b = Battle::new(5, BattleConfig { bots: 1, size_m: 500.0, like: false, ..BattleConfig::official_close() });
+            b.sets_up(vec![Block { lo: [249.7, 251.0], hi: [250.3, 251.6], y: [-5.0, 60.0], solid: Solid::Trunk }]);
+            b.goes_on = true;
+            b.stand(0, (250.0 + aside, 250.0), 0);
+            b.stand(1, (250.0, 250.0 + foe), 0);
+            armed(&mut b.fighters[0]);
+            b.fighters[1].armed = false;
+            // He stands there hung up in a landing, for ever.
+            b.fighters[1].lands = Some(Landing { how: super::super::moves::Lands::Hard, left: 1 << 30, way: 0.0, spread: 0.0, hung: false });
+            b.act_unseen(&[StepInput::wait(60), StepInput::hold(&["s"], 30)]).unwrap();
+            let t = b.truth();
+            assert!((t.still_s - still).abs() < 0.1 && (t.still_covered_s - covered).abs() < 0.1, "{aside} {foe}: {} {}", t.still_s, t.still_covered_s);
+            b.fighters[0].armed = false;
+            b.act_unseen(&[StepInput::wait(30)]).unwrap();
+            assert_eq!(b.truth().still_s, t.still_s, "without a gun it does not count");
+        }
     }
 
     #[test]
