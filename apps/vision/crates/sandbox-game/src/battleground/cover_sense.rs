@@ -186,6 +186,14 @@ fn leaning(after: &[f32], before: &[f32], horizon: f32, mirrored: bool, most: us
     const LEANS: i32 = 14;
     const R: i32 = 3;
     let at = |img: &[f32], x: i32, y: i32| img[y.clamp(0, H as i32 - 1) as usize * W + if mirrored { W as i32 - 1 - x } else { x }.clamp(0, W as i32 - 1) as usize];
+    // In the dark all that is to be told apart differs by less, and by as much of its light.
+    let (mut sum, mut n) = (0.0, 0.0f32);
+    for y in (horizon as i32..horizon as i32 + 100).step_by(9).filter(|y| (0..H as i32).contains(y)) {
+        for x in (8..W as i32 - 8).step_by(17) {
+            (sum, n) = (sum + at(after, x, y), n + 1.0);
+        }
+    }
+    let least = 14.0 * (sum / n.max(1.0) / 80.0).clamp(0.12, 1.0);
     let mut spots = Vec::new();
     for y in (horizon as i32 - 16..horizon as i32 + 100).step_by(9).filter(|y| (8..H as i32 - 8).contains(y)) {
         for x in (most as i32 / 2..W as i32 - 8).step_by(17) {
@@ -195,7 +203,7 @@ fn leaning(after: &[f32], before: &[f32], horizon: f32, mirrored: bool, most: us
                 let v = at(after, x + k, y);
                 (low, high) = (low.min(v), high.max(v));
             }
-            if high - low > 14.0 && !own(own_x as f32, y as f32, horizon, s) {
+            if high - low > least && !own(own_x as f32, y as f32, horizon, s) {
                 spots.push((x, y));
             }
         }
@@ -757,7 +765,7 @@ pub(super) fn hidden_by_own(x: f32, y: f32, s: &Stood) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cover_drills::{measure, stood};
+    use super::super::cover_drills::{measure, stood, Pictures};
     use super::super::world::{Battle, Block, Solid};
     use super::super::{BattleConfig, StepInput};
     use super::*;
@@ -839,6 +847,23 @@ mod tests {
             assert!(far(&b) < 2.0 || from > 150.0 && far(&b) > 2.6, "{}", far(&b));
             assert_eq!(two_looks(&before, &after, Moved::Aside(-metres), &s).err(), Some(Refused::Pushed), "a wall {behind} from {from}");
         }
+    }
+
+    #[test]
+    fn on_a_slope_in_the_dark_the_camera_climbs_as_by_day() {
+        let (mut asked, mut right) = (0, 0);
+        for seed in 0..40 {
+            let (m, Pictures { before, after, .. }, b) = measure(4100 + seed, BattleConfig::official_close(), false, 4);
+            if m.refused.is_some() || m.leans.abs() < 0.12 {
+                continue;
+            }
+            let dim = |f: &GameFrame| GameFrame { rgb: f.rgb.iter().map(|v| v / 5).collect(), ..f.clone() };
+            let moved = Moved::Aside(if seed % 2 == 0 { m.meant } else { -m.meant });
+            asked += 1;
+            right += usize::from(two_looks(&dim(&before), &dim(&after), moved, &stood(&b)).is_ok_and(|s| (s.leans - m.leans).abs() < 0.06));
+        }
+        println!("{right} of {asked} slopes are the same in the dark");
+        assert!(asked >= 4 && right * 4 >= asked * 3, "{right} of {asked}");
     }
 
     #[test]

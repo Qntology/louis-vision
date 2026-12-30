@@ -322,6 +322,8 @@ struct Kept {
     outs: u32,
     /// Those since nobody was about for a while: so often it fired at somebody and he still stands there.
     vain: u32,
+    /// The way to whom it saw last, and when.
+    at_whom: (f32, u64),
     /// Looks in a row at which nobody was to be seen, and whether the last picture was taken leaning out.
     waited: u32,
     leaned: bool,
@@ -435,6 +437,32 @@ impl Behind {
     /// For a drill that tells it where it is, and what stands there.
     pub fn is_told(&mut self, at: P, place: Place) {
         (self.covers.at, self.covers.places, self.acted, self.told) = (at, vec![place], None, true);
+    }
+
+    /// Where it stands, by its own steps.
+    pub fn stands_at(&self) -> P {
+        self.covers.at
+    }
+
+    /// It ran and sees what it saw.
+    pub fn is_back_at(&mut self, at: P) {
+        self.covers.at = at;
+    }
+
+    /// It goes behind something, looks for it, or is there.
+    pub fn is_busy(&self) -> bool {
+        self.task.is_some() || self.kept.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn has_a_task_for_a_test(&mut self) {
+        self.task = Some(Task::Looks { left: vec![0.0], way: 0.0, why: Why::Fights });
+    }
+
+    /// Another way than the one on which it ran against something.
+    fn sets_out(&mut self, place: Place, way: f32, why: Why) {
+        (self.held, self.stepped) = (0, 0);
+        self.task = Some(Task::Goes { place, way, tries: 0, why });
     }
 
     /// Another rule has its feet now.
@@ -723,7 +751,9 @@ impl Survivor {
             self.behind.kept = Some(kept);
             // The zone does not wait for who hides well, whoever fires far off; and what takes its health with nobody near may be the zone.
             let due = self.now.saturating_sub(self.map_at);
-            let alone = foe.is_none() && (danger.is_none_or(|d| d.2 > 3.0) && due > 600 || due > 900 || hit && danger.is_none_or(|d| d.2 > 3.0) && due > 150);
+            // Hit where it is hidden from whom it sees: that may be the zone too.
+            let hidden = kept.felt && !comes && hit && due > 300;
+            let alone = hidden || foe.is_none() && (danger.is_none_or(|d| d.2 > 3.0) && due > 600 || due > 900 || hit && danger.is_none_or(|d| d.2 > 3.0) && due > 150);
             if kept.busy.is_none() && !comes && (alone || due > 1350) {
                 self.map_at = self.now;
                 self.behind.did.maps += 1;
@@ -742,6 +772,14 @@ impl Survivor {
                     return None;
                 }
             }
+            if let Some(f) = foe {
+                // Another one, or one who was gone: not the one whom its rounds do not reach.
+                let way = yaw + f.right;
+                if self.now > kept.at_whom.1 + 45 || turn_between(way, kept.at_whom.0).abs() > 0.35 {
+                    kept.vain = 0;
+                }
+                kept.at_whom = (way, self.now);
+            }
             if danger.is_none_or(|d| d.2 > 6.0) {
                 kept.vain = 0;
             }
@@ -753,10 +791,12 @@ impl Survivor {
             }
             if self.lies && (foe.is_some() || danger.is_some()) {
                 // It lay there and waited. Whom it sees it fires at from where it lies: to rise takes half a second. For whom it hears it gets up behind its cover.
-                if foe.is_some() {
+                // Not through its own cover.
+                let before_him = kept.felt && foe.is_some_and(|f| covered(yaw + f.right));
+                if foe.is_some() && !before_him {
                     return None;
                 }
-                if !hit && !self.behind.rises {
+                if !hit && !self.behind.rises && !before_him {
                     if !kept.felt {
                         self.behind.leaves();
                     }
@@ -772,13 +812,19 @@ impl Survivor {
             }
             // Not while it pauses, loads or heals, unless he comes; and not to one side while it is fired at from another.
             let loads = kept.busy.is_some_and(|b| b.0 == Busy::Loads);
-            let stays = loads || !comes && (self.now < kept.stays || kept.busy.is_some()) || self.now < self.behind.flank;
+            let stays = loads || !comes && (self.now < kept.stays || kept.busy.is_some()) || self.now < self.behind.flank && foe.is_none_or(|f| danger.is_none_or(|d| turn_between(yaw + f.right, d.0).abs() > 0.5));
+            let past = foe.is_some_and(|f| !covered(yaw + f.right));
+            if past && !kept.felt && !stays && self.behind.out != Out::Not && signs.mag.is_some_and(|m| m > 0) {
+                // He stands beside its cover, in plain sight: as in the open. The edge is measured when he is gone.
+                self.behind.kept = Some(kept);
+                return None;
+            }
             if kept.felt && foe.is_some() && !stays && self.behind.out != Out::Not && signs.mag.is_some_and(|m| m > 0) {
                 if let Some(act) = self.comes_out(signs, yaw, kept) {
                     return Some(act);
                 }
                 // As in the open, for it believes to stand beyond the edge. If that goes on it looks again where the edge is.
-                kept.missed_outs += 1;
+                kept.missed_outs += u32::from(!past);
                 self.behind.kept = Some(kept);
                 return None;
             }
@@ -803,7 +849,7 @@ impl Survivor {
             let way = danger.map_or(yaw, |d| d.0);
             if let Some(place) = self.hiding_place(way, NEAR_FIGHT_M) {
                 self.behind.did.went[why as usize] += 1;
-                self.behind.task = Some(Task::Goes { place, way, tries: 0, why });
+                self.behind.sets_out(place, way, why);
             } else if fights && !self.behind.told && foe.is_none() && (!self.lies || self.behind.rises) && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 5.0 || self.now > when + 600) {
                 // Under fire there is time for one look, and none to get up from the ground for it: then it answers from there.
                 self.behind.task = Some(Task::Looks { left: if hit { vec![way] } else { vec![way + 1.4, way - 1.4, way] }, way, why });
@@ -903,7 +949,7 @@ impl Survivor {
         let last = to == spot;
         let mut act = Vec::new();
         if last && metres < 0.35 {
-            self.behind.kept = Some(Kept { place, spot, way, low, felt: self.behind.told, tried: 0, known: self.behind.told, stays: 0, busy: None, why, since: self.now, outs: 0, vain: 0, waited: 0, leaned: false, felt_at: at, missed_outs: 0, wider: 0.0, peered: 0.0 });
+            self.behind.kept = Some(Kept { place, spot, way, low, felt: self.behind.told, tried: 0, known: self.behind.told, stays: 0, busy: None, why, since: self.now, outs: 0, vain: 0, at_whom: (0.0, 0), waited: 0, leaned: false, felt_at: at, missed_outs: 0, wider: 0.0, peered: 0.0 });
             self.behind.did.came += 1;
             act.extend(self.aim(turn_between(yaw, way - BESIDE_ITS_BACK), -self.pitch));
             let ducks = low != self.low;
@@ -985,7 +1031,7 @@ impl Survivor {
         let v = sub(spot, at);
         if far(v) > 2.2 {
             self.behind.kept = None;
-            self.behind.task = Some(Task::Goes { place: kept.place, way, tries: 0, why: kept.why });
+            self.behind.sets_out(kept.place, way, kept.why);
             return self.goes_on_with_it(frame, signs, yaw);
         }
         kept.spot = spot;
@@ -1214,7 +1260,7 @@ mod tests {
         let place = Place::told([0.0, 0.0], 0.45, None, 2.4);
         let (spot, low) = spot_behind(&place, 0.0, [0.0, -3.0]).unwrap();
         p.behind.is_told(spot, place);
-        p.behind.kept = Some(Kept { place, spot, way: 0.0, low, felt: true, tried: 1, known: true, stays: 0, busy: None, why: Why::Fights, since: p.now, outs: 0, vain: 0, waited: 0, leaned: false, felt_at: spot, missed_outs: 0, wider: 0.0, peered: 0.0 });
+        p.behind.kept = Some(Kept { place, spot, way: 0.0, low, felt: true, tried: 1, known: true, stays: 0, busy: None, why: Why::Fights, since: p.now, outs: 0, vain: 0, at_whom: (0.0, 0), waited: 0, leaned: false, felt_at: spot, missed_outs: 0, wider: 0.0, peered: 0.0 });
         p.behind.foe = Some((on(spot, [0.0, 1.0], 30.0), 30.0, p.now, true));
         p.behind.health = 100.0;
         (p, GameFrame { width: 1024, height: 576, rgb: vec![90; 1024 * 576 * 3] }, Signs { health: 100.0, health_read: true, mag: Some(30), spare: 90, heading: Some(0.0), ..Signs::default() })
@@ -1399,6 +1445,77 @@ mod tests {
         p.now += 30;
         p.learns_of_cover(&frame, &signs);
         assert_eq!((p.behind.covers.at, p.behind.held), ([0.0, -8.0], 1));
+    }
+
+    #[test]
+    fn whoever_shot_it_from_the_side_is_answered_when_it_sees_him() {
+        let (mut p, frame, signs) = behind_a_trunk();
+        // Hit from there a moment ago, and there he stands before it.
+        (p.behind.flank, p.shown) = (p.now + 75, vec![BEFORE_IT]);
+        assert!(has(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).as_deref(), "e"));
+        // Somebody else, and the one who fired stands at its side: not out past the edge to him.
+        let (mut p, frame, signs) = behind_a_trunk();
+        p.behind.foe = Some((on(p.behind.covers.at, [30.0, 0.0], 1.0), 30.0, p.now, true));
+        (p.behind.flank, p.shown) = (p.now + 75, vec![BEFORE_IT]);
+        assert!(!has(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).as_deref(), "e"));
+    }
+
+    #[test]
+    fn rounds_at_one_who_fell_are_not_counted_against_the_next() {
+        let (mut p, frame, signs) = behind_a_trunk();
+        let begin = p.behind.kept.unwrap();
+        // It has fired often at somebody who is gone now; two seconds later another one stands there.
+        p.behind.kept = Some(Kept { vain: MOST_VAIN, at_whom: (0.1, p.now - 60), ..begin });
+        p.shown = vec![BEFORE_IT];
+        p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0);
+        assert_eq!(p.behind.kept.map(|k| k.vain), Some(1));
+        // The same one a moment later counts on.
+        p.behind.kept = Some(Kept { vain: MOST_VAIN + 1, at_whom: (0.1, p.now - 10), ..begin });
+        assert!(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).is_none() && p.behind.kept.is_none());
+    }
+
+    #[test]
+    fn it_does_not_fire_into_its_own_cover_from_the_ground() {
+        let (mut p, frame, signs) = behind_a_trunk();
+        (p.lies, p.shown) = (true, vec![BEFORE_IT]);
+        assert!(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).is_some() && !p.lies, "it gets up");
+        let (mut p, frame, signs) = behind_a_trunk();
+        let beside = Sight { right: 0.9, ..BEFORE_IT };
+        (p.lies, p.shown) = (true, vec![beside]);
+        assert!(p.from_behind(&frame, &signs, Some(beside), 0.0).is_none(), "whom nothing hides it fires at from where it lies");
+    }
+
+    #[test]
+    fn who_stands_beside_its_cover_says_nothing_of_the_edge() {
+        let beside = Sight { right: 0.9, ..BEFORE_IT };
+        for felt in [true, false] {
+            let (mut p, frame, signs) = behind_a_trunk();
+            p.behind.kept.iter_mut().for_each(|k| k.felt = felt);
+            // A little beside the spot, on his side.
+            p.behind.covers.at[0] += 0.8;
+            for _ in 0..5 {
+                p.shown = vec![beside];
+                assert!(p.from_behind(&frame, &signs, Some(beside), 0.0).is_none(), "felt {felt}: as in the open");
+                p.now += 10;
+            }
+            assert_eq!(p.behind.kept.map(|k| (k.felt, k.missed_outs)), Some((felt, 0)));
+        }
+    }
+
+    #[test]
+    fn what_held_it_on_one_way_is_not_counted_on_the_next() {
+        let (mut p, frame, signs) = behind_a_trunk();
+        p.behind.leaves();
+        (p.behind.held, p.behind.covers.at) = (3, [1.5, -3.0]);
+        assert!(p.from_behind(&frame, &signs, None, 0.0).is_some());
+        assert!(p.behind.held == 0 && p.behind.covers.places.len() == 1, "the place is still there");
+    }
+
+    #[test]
+    fn hit_behind_its_cover_by_nobody_it_knows_it_looks_at_the_map() {
+        let (mut p, frame, mut signs) = behind_a_trunk();
+        (p.map_at, p.shown, signs.health) = (p.now - 400, vec![BEFORE_IT], 92.0);
+        assert!(has(p.from_behind(&frame, &signs, Some(BEFORE_IT), 0.0).as_deref(), "m"));
     }
 
     #[test]

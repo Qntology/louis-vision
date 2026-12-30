@@ -2008,6 +2008,7 @@ impl Survivor {
         self.peeked = self.peeked.map(|aside| if missing.abs() >= aside.abs() { 0.0 } else { aside - missing });
         if cut {
             self.was_cut_short(gone as u32, missing, self.peeked.unwrap_or(0.0));
+            self.caught.forgets();
         }
         self.keeps_its_heading(&mut signs);
         let listens = Instant::now();

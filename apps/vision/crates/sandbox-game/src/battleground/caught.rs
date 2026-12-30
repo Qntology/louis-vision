@@ -13,6 +13,8 @@ const MEANT_M: f32 = 1.2;
 const KEPT: usize = 4;
 /// So far from there it is another place.
 const ELSEWHERE_M: f32 = 3.0;
+/// And after so many steps it is another time.
+const LATER: u64 = 10 * STEPS_PER_S as u64;
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -20,15 +22,37 @@ struct Seen {
     heading: f32,
     at: [f32; 2],
     stood: Stood,
+    /// What else it reckons by its own steps: where it is beside its cover, since the last map, and how far from the house it wants into.
+    beside: [f32; 2],
+    since: (f32, f32),
+    house_m: Option<f32>,
+    /// The map was read after it.
+    mapped: bool,
+}
+
+/// Where it was caught last and when, how often in a row, whether it went to the right first, and whether it was on its way to a thing.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    at: [f32; 2],
+    when: u64,
+    times: u32,
+    right: bool,
+    thing: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Caught {
     seen: Vec<Seen>,
-    /// Where it was caught last, how often in a row, and whether it went to the right first.
-    last: Option<([f32; 2], u32, bool)>,
+    last: Option<Hold>,
     /// How often in all.
     pub times: u32,
+}
+
+impl Caught {
+    /// An act was cut short by whoever plays it: how far it came nobody knows.
+    pub fn forgets(&mut self) {
+        self.seen.clear();
+    }
 }
 
 impl Survivor {
@@ -38,41 +62,60 @@ impl Survivor {
             self.caught.seen.clear();
             return None;
         }
+        let thing = self.passed.was_going();
         if signs.map_open {
+            self.caught.seen.iter_mut().for_each(|s| s.mapped = true);
+            return None;
+        }
+        // A leaf that has withstood its boot is kicked again, or opened: the rule for doors knows that better.
+        if signs.door == Some(true) {
+            self.caught.seen.clear();
             return None;
         }
         let (heading, at, stood) = (self.faces.or(signs.heading)?.rem_euclid(std::f32::consts::TAU), self.passed.stands_at(), self.how_it_stood());
         let apart = |a: [f32; 2]| (a[0] - at[0]).hypot(a[1] - at[1]);
         let same = |s: &Seen| turn_between(s.heading, heading).abs() < 0.02 && (s.stood.pitch - stood.pitch).abs() < 0.01 && (s.stood.third, s.stood.stance) == (stood.third, stood.stance);
-        let before = self.caught.seen.iter().rev().find(|s| same(s)).filter(|s| apart(s.at) > MEANT_M && still_there(&s.frame, frame, &stood)).map(|s| s.at);
-        let Some(was) = before else {
+        let before = self.caught.seen.iter().rev().find(|s| same(s)).filter(|s| apart(s.at) > MEANT_M && still_there(&s.frame, frame, &stood)).map(|s| (s.at, s.beside, s.since, s.house_m, s.mapped));
+        let Some((was, beside, since, house_m, mapped)) = before else {
             self.caught.seen.retain(|s| !same(s) || apart(s.at) < 0.05);
             if !self.caught.seen.iter().any(same) {
-                self.caught.seen.push(Seen { frame: frame.clone(), heading, at, stood });
+                self.caught.seen.push(Seen { frame: frame.clone(), heading, at, stood, beside: self.behind.stands_at(), since: self.since, house_m: self.house_m, mapped: false });
             }
             let more = self.caught.seen.len().saturating_sub(KEPT);
             self.caught.seen.drain(..more);
             return None;
         };
+        // Nothing of what it meant to come happened.
         self.passed.is_back_at(was);
+        self.behind.is_back_at(beside);
+        if mapped {
+            (self.since, self.house_m) = ((0.0, 0.0), self.house_m.map(|m| m + self.meant));
+        } else {
+            (self.since, self.house_m) = (since, house_m);
+        }
         self.caught.times += 1;
-        if !foe_free(look) {
+        // Whoever goes behind something or fights from there has his own answer to it.
+        if !foe_free(look) || self.behind.is_busy() {
             return None;
         }
         // Away from what is nearest to its way, then twice as far to the other side; then it leaves what it went for.
-        let (times, right) = match self.caught.last.filter(|l| (l.0[0] - was[0]).hypot(l.0[1] - was[1]) < ELSEWHERE_M) {
-            Some((_, times, right)) => (times + 1, right),
-            None => (1, away_to_the_right(&look.ways)),
+        let (times, right, thing) = match self.caught.last.filter(|l| (l.at[0] - was[0]).hypot(l.at[1] - was[1]) < ELSEWHERE_M && self.now < l.when + LATER) {
+            Some(l) => (l.times + 1, l.right, l.thing || thing),
+            None => (1, away_to_the_right(&look.ways), thing),
         };
-        self.caught.last = Some((was, times, right));
+        self.caught.last = Some(Hold { at: was, when: self.now, times, right, thing });
+        (self.meant, self.on_the_way) = (0.0, false);
         let to_the_right = right == (times % 2 == 1);
         let aside = if to_the_right { "d" } else { "a" };
         self.last_way = None;
         if times < 3 {
             return Some(vec![StepInput::hold(&[aside], 5 * times), StepInput::hold(&["w"], 10)]);
         }
-        self.passed.stands_before(self.now);
-        self.passed.stands_before_it(self.now);
+        if thing {
+            self.passed.stands_before_it(self.now);
+        }
+        // And the way it wanted is shut till the map says that it stands elsewhere.
+        (self.failed, self.legs, self.want) = (Some(heading), 0, None);
         let back = if to_the_right { 2.0 } else { -2.0 };
         let mut act = turn(back, &[]);
         act.push(StepInput::hold(&["w"], 15));
@@ -144,6 +187,56 @@ mod tests {
         }
         println!("{came} of {asked} came in, {without} without it, {told} noticed that they were caught");
         assert!(asked == 12 && told >= 9 && came >= 11 && without <= 3, "{came} and without {without}, {told} noticed, of {asked}");
+    }
+
+    /// A player that sees the same picture whatever it does.
+    fn before_a_wall() -> (Survivor, GameFrame, Signs, Look) {
+        let mut b = Battle::new(977_403, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+        let at = b.door_at(0);
+        b.set_down(at[0] + 6.0, at[2] + 6.0, 0.0);
+        let mut p = Survivor::of(&b.config);
+        (p.faces, p.now) = (Some(0.0), 9000);
+        (p, b.frame(), Signs { heading: Some(0.0), ..Signs::default() }, Look::default())
+    }
+
+    /// It looks, and means to run three metres.
+    fn runs(p: &mut Survivor, frame: &GameFrame, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
+        let act = p.comes_free(frame, signs, look);
+        p.passed.goes(0.0, &[StepInput::hold(&["w"], 20)]);
+        p.now += 25;
+        act
+    }
+
+    #[test]
+    fn what_did_not_happen_is_taken_back_everywhere_and_the_third_time_it_leaves() {
+        let (mut p, frame, signs, look) = before_a_wall();
+        (p.house_m, p.want, p.legs) = (Some(25.0), Some(0.0), 3);
+        assert!(runs(&mut p, &frame, &signs, &look).is_none());
+        (p.house_m, p.since, p.meant) = (Some(16.0), (0.0, 9.0), 9.0);
+        p.behind.is_back_at([0.0, 9.0]);
+        assert!(runs(&mut p, &frame, &signs, &look).is_some_and(|a| a.len() == 2));
+        assert_eq!((p.house_m, p.since, p.meant, p.behind.stands_at()), (Some(25.0), (0.0, 0.0), 0.0, [0.0, 0.0]));
+        assert!(runs(&mut p, &frame, &signs, &look).is_some() && p.want.is_some());
+        assert!(runs(&mut p, &frame, &signs, &look).is_some() && (p.want, p.legs, p.failed) == (None, 0, Some(0.0)));
+        // Half a minute later it is another time, and it tries the side first.
+        p.now += 900;
+        assert!(runs(&mut p, &frame, &signs, &look).is_some_and(|a| a.len() == 2));
+    }
+
+    #[test]
+    fn doors_and_cover_have_their_own_answers() {
+        let (mut p, frame, signs, look) = before_a_wall();
+        runs(&mut p, &frame, &signs, &look);
+        let shut = Signs { door: Some(true), ..signs };
+        assert!(runs(&mut p, &frame, &shut, &look).is_none() && p.caught.times == 0);
+        runs(&mut p, &frame, &signs, &look);
+        p.behind.has_a_task_for_a_test();
+        assert!(runs(&mut p, &frame, &signs, &look).is_none() && p.caught.times == 1);
+        p.behind.leaves();
+        assert!(runs(&mut p, &frame, &signs, &look).is_some());
+        // Nobody knows how far an act came that was cut short.
+        p.caught.forgets();
+        assert!(runs(&mut p, &frame, &signs, &look).is_none());
     }
 
     #[test]

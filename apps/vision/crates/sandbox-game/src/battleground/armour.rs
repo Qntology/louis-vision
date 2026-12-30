@@ -362,8 +362,9 @@ pub(super) fn reads_worse(frame: &GameFrame) -> bool {
 pub struct Passed {
     at: [f32; 2],
     places: Vec<([f32; 2], u64)>,
-    /// The thing it went to last.
+    /// The thing it went to last, and whether its last act was to go there.
     to: Option<[f32; 2]>,
+    going: bool,
 }
 
 /// So long it remembers a place, and so near to it a thing is the same one.
@@ -384,6 +385,12 @@ impl Passed {
     /// It goes to a thing that it sees there.
     pub fn goes_to(&mut self, way: f32, metres: f32) {
         self.to = Some([self.at[0] + way.sin() * metres, self.at[1] + way.cos() * metres]);
+        self.going = true;
+    }
+
+    /// Whether it went to a thing since it was asked last.
+    pub fn was_going(&mut self) -> bool {
+        std::mem::take(&mut self.going)
     }
 
     /// What was of no use may be of use now.

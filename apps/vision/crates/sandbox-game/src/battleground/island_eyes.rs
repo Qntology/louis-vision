@@ -145,7 +145,12 @@ impl Learned {
 
     /// The same without making a dark picture lighter first.
     pub(super) fn look_as_it_is(&self, frame: &GameFrame) -> Look {
-        self.people_and_things(frame).unwrap_or_else(|e| {
+        self.look_by(frame, frame)
+    }
+
+    /// `lit`: the same picture for the eye. What is written on it is asked of the picture as it came: lifted, the dark plate behind the signs is none any more.
+    fn look_by(&self, frame: &GameFrame, lit: &GameFrame) -> Look {
+        self.people_and_things(frame, lit).unwrap_or_else(|e| {
             eprintln!("[ISLAND EYES] the picture could not be read: {e:#}");
             Look::default()
         })
@@ -159,8 +164,8 @@ impl Learned {
         })
     }
 
-    fn people_and_things(&self, frame: &GameFrame) -> Result<Look> {
-        let (said, limits) = self.say(frame)?;
+    fn people_and_things(&self, frame: &GameFrame, lit: &GameFrame) -> Result<Look> {
+        let (said, limits) = self.say(lit)?;
         let mut sights = Vec::new();
         let near = |at: [u8; 3], ink: u8, wide: u8| at.iter().all(|c| c.abs_diff(ink) < wide);
         let marks = near(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), 255, 60) && near(frame.pixel(MODE_AT.0 as u32 - 2, MODE_AT.1 as u32 - 2), 30, 60);
@@ -201,7 +206,7 @@ impl Senses for Learned {
     }
 
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
-        self.look_as_it_is(&super::lifts::lifted(frame))
+        self.look_by(frame, &super::lifts::lifted(frame))
     }
 
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
@@ -240,8 +245,9 @@ mod tests {
         // The three white marks of the firing mode were a thing 3.7 m away in 84 of 480 pictures, and a thing comes before healing and the zone.
         let mut eyes = Learned::own(&Device::Cpu).unwrap();
         let mut found = Vec::new();
-        for seed in 0..24 {
-            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, streamed: true, ..super::super::BattleConfig::official_like() });
+        // In the dark the picture is lifted for its eye, and the dark plate behind the marks with it.
+        for (seed, dark) in (0..24).flat_map(|s| [(s, 0.0), (s, 0.9)]) {
+            let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, streamed: true, dark, ..super::super::BattleConfig::official_like() });
             // Where a bot begins one can stand.
             let (x, y, z) = (game.fighters[1].x, game.fighters[1].y, game.fighters[1].z);
             (game.fighters[1].alive, game.air) = (false, None);
@@ -250,7 +256,7 @@ mod tests {
             (me.x, me.y, me.z, me.pitch) = (x, y, z, 0.0);
             (me.armed, me.mag, me.spare, me.yaw, me.gun) = (true, 30, 60, seed as f32 * 0.7, 0);
             let look = eyes.look_at_picture(&game.frame());
-            found.extend(look.sights.iter().filter(|s| s.kind == SightKind::Thing && s.right.abs() < 0.15 && s.up < -0.35).map(|s| (seed, s.right, s.up)));
+            found.extend(look.sights.iter().filter(|s| s.kind == SightKind::Thing && s.right.abs() < 0.15 && s.up < -0.35).map(|s| (seed, dark, s.right, s.up)));
         }
         assert!(found.is_empty(), "{found:?}");
     }
