@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
         if let Some(truth) = &mut truth {
             let of = |kind: SightKind| told_sights(game, kind).iter().map(|s| [s.right, s.up]).collect::<Vec<_>>();
             let (me, near) = (game.player(), people_shown(game).iter().map(|s| (s.metres, s.part)).collect::<Vec<_>>());
-            let said = serde_json::json!({"step": game.step, "people": of(SightKind::Person), "things": of(SightKind::Thing), "shown": near, "armed": me.armed, "mag": me.mag, "health": me.health, "map_open": game.map_open, "aloft": game.aloft()});
+            let said = serde_json::json!({"step": game.step, "people": of(SightKind::Person), "things": of(SightKind::Thing), "shown": near, "armed": me.armed, "mag": me.mag, "health": me.health, "map_open": game.map_open, "aiming": game.aiming, "aloft": game.aloft()});
             writeln!(truth, "{said}").and_then(|()| if game.over() { truth.flush() } else { Ok(()) }).expect("the truth can be written");
         }
         let sound: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();

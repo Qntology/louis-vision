@@ -1,4 +1,5 @@
-//! What the player reads off pictures that come from somewhere else: `battle_signs < PICTURES`. Before every picture (1024x576, 3 bytes a point) stands
+//! What the player reads off pictures that come from somewhere else: `battle_signs [official_close] < PICTURES`, with the rules the pictures were
+//! drawn by if they are those of the official screen. Before every picture (1024x576, 3 bytes a point) stands
 //! one byte: 0 read it as it is, 1 put our own small stream on it first. For every picture one line: the signs, its place, the zone and what the quick eye
 //! says. scripts/real_stream.py of the benchmark harness sends a match through a true H.264 stream and sets the answers beside each other.
 
@@ -12,6 +13,10 @@ use sandbox_game::render::GameFrame;
 
 fn main() -> anyhow::Result<()> {
     let mut eyes = Learned::own(&lv_core::device::select_device()?)?;
+    // The wide picture of the official screen, drawn closer: another eye, and its angles are those of a picture of 80 degrees.
+    let close = std::env::args().nth(1).is_some_and(|rules| rules == "official_close");
+    eyes.painted(close);
+    let part = if close { sandbox_game::battleground::view::focal() / sandbox_game::battleground::view::OFFICIAL_FOCAL } else { 1.0 };
     let (mut input, mut out) = (std::io::BufReader::with_capacity(1 << 22, std::io::stdin()), std::io::stdout());
     let mut how = [0u8];
     while input.read(&mut how)? == 1 {
@@ -24,7 +29,7 @@ fn main() -> anyhow::Result<()> {
         let h = s.heading.unwrap_or(0.0);
         let whole = s.map_open.then(|| read_map(&frame, h)).flatten();
         let look = eyes.look_at_picture(&frame);
-        let of = |kind: SightKind| look.sights.iter().filter(|s| s.kind == kind).map(|s| [s.right, s.up]).collect::<Vec<_>>();
+        let of = |kind: SightKind| look.sights.iter().filter(|s| s.kind == kind).map(|s| [s.right, s.up].map(|a| if close { (a.tan() * part).atan() } else { a })).collect::<Vec<_>>();
         let said = serde_json::json!({
             "signs": {"heading": s.heading.map(|h| h.to_degrees().round()), "health": s.health_read.then(|| s.health.round()), "mag": s.mag, "spare": s.spare, "medkits": s.medkits, "grenades": s.grenades,
                 "smokes": s.smokes, "stuns": s.stuns, "clock": s.clock, "map_open": s.map_open, "hurt": s.hurt, "aloft": s.aloft, "single": s.single, "can_pick": s.can_pick, "can_drive": s.can_drive, "speed": s.speed, "tile": s.tile},
