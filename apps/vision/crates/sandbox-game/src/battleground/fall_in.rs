@@ -98,6 +98,17 @@ impl Survivor {
         read
     }
 
+    /// Only `gone` steps of its last act were played, and `missing` of its turns; it looks `aside` now.
+    pub(super) fn was_cut_short(&mut self, gone: u32, missing: f32, aside: f32) {
+        let d = &mut self.descent;
+        let planned = d.aside.0;
+        d.along = d.along.min(gone);
+        if planned != 0.0 {
+            d.aside = (aside, d.aside.1 * aside / planned);
+        }
+        d.way = d.way.map(|way| way - (missing - (planned - aside)));
+    }
+
     /// Where it must be by now.
     fn goes_on_aloft(&mut self, heading: f32, metres_up: u32) {
         let cell = self.cell_m();
@@ -323,6 +334,16 @@ mod tests {
         assert_eq!(player.gave_up_houses(), 0);
         let (p, _) = player.descent.people[0];
         assert!((p.0 - 109.3).abs() < 0.5 && (p.1 - 93.6).abs() < 0.5, "{p:?}");
+    }
+
+    #[test]
+    fn an_act_cut_short_is_not_taken_for_a_whole_one() {
+        let mut player = Survivor::default();
+        (player.descent.way, player.descent.along, player.descent.aside) = (Some(1.0), 30, (2.0, -0.4));
+        // Ten steps were played: none of the look aside, and half a turn of 0.3 is missing too.
+        player.was_cut_short(10, 2.3, 0.0);
+        let d = &player.descent;
+        assert!(d.along == 10 && d.aside == (0.0, 0.0) && (d.way.unwrap() - 0.7).abs() < 1e-5, "{:?} {} {:?}", d.way, d.along, d.aside);
     }
 
     #[test]
