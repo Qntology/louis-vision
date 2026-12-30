@@ -571,6 +571,8 @@ pub struct Battle {
     pub map_near: bool,
     /// Diagnosis only: whoever crouches or lies down is there at once, as by the other rules, to see what the time it takes is worth.
     pub ducks_at_once: bool,
+    /// For a drill with one other: steps in which something of the player lay open to the other's eye, and how much of him, added up.
+    pub(super) lies_open: Option<(u32, f32)>,
     /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
     pub signs_only: bool,
     /// How far the head is turned from the body while LeftAlt is held.
@@ -755,7 +757,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -1326,6 +1328,10 @@ impl Battle {
             for (i, f) in self.fighters.iter_mut().enumerate().filter(|(_, f)| f.alive && !f.is_kicking()) {
                 f.legs_go(!f.swims && f.vault.is_none() && f.flies == 0 && !(i == 0 && air), at_once);
             }
+        }
+        if let Some((steps, much)) = self.lies_open.filter(|_| self.fighters[1].alive) {
+            let part = super::cover_drills::shows_of(self, 0, self.fighters[1].eye());
+            self.lies_open = Some(if part > 0.03 { (steps + 1, much + part) } else { (steps, much) });
         }
         let now = self.step;
         self.noises.retain(|n| now - n.step < 45);

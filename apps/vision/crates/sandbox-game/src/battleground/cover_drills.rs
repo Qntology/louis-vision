@@ -224,3 +224,287 @@ pub fn mark(m: &mut Measured) {
         });
     }
 }
+
+/// How somebody fights at a thing that stops rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum How {
+    /// As it does without any of this.
+    Now,
+    /// From behind it with a step out and back.
+    Steps,
+    /// From behind it leaning.
+    Leans,
+    /// It goes there when it is hit or has to load or heal, and fights as ever.
+    Flees,
+}
+
+/// Where the player is when a duel begins, and what it knows of its cover.
+#[derive(Clone, Copy, Debug)]
+pub struct Begins {
+    /// Metres beside the cover. 0: it stands behind it already.
+    pub beside: f32,
+    /// It is told where the cover stands. Else it has its own two pictures.
+    pub told: bool,
+    /// Seconds after the shot it heard until he is there.
+    pub after_s: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Fought {
+    pub seed: u64,
+    pub won: bool,
+    pub lost: bool,
+    pub seconds: f32,
+    pub shots: u32,
+    pub hits: u32,
+    /// Rounds that hit the player.
+    pub taken: u32,
+    /// Seconds in which something of him could be seen by the other, and how much of him, of those.
+    pub showed_s: f32,
+    pub showed: f32,
+    /// The kind of the cover: 0 trunk, 1 rock, 2 wall; and its half width.
+    pub kind: u8,
+    pub r: f32,
+    pub far: f32,
+    pub outs: u32,
+    pub came: u32,
+    pub pairs: u32,
+    pub ms: f32,
+}
+
+/// How much of the body of `i` lies open to a round from an eye.
+pub fn shows_of(b: &Battle, i: usize, from: [f32; 3]) -> f32 {
+    let f = &b.fighters[i];
+    let (dx, dz) = (f.x - from[0], f.z - from[2]);
+    let far = dx.hypot(dz).max(0.5);
+    let side = [dz / far, -dx / far];
+    let (mut there, mut open) = (0, 0);
+    for (j, k) in (0..11).flat_map(|j| (0..12).map(move |k| (j, k))) {
+        let (u, h) = ((j as f32 - 5.0) * 0.14, 0.08 + k as f32 * 0.15);
+        let to = [f.x + side[0] * u, f.y + h, f.z + side[1] * u];
+        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let l = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let d = d.map(|v| v / l);
+        if let Some((t, _)) = super::world::hits(from, d, f) {
+            there += 1;
+            open += u32::from(b.first_block(from, d, t) >= t - 0.01);
+        }
+    }
+    open as f32 / there.max(1) as f32
+}
+
+/// The cover of a duel as it truly stands: what kind, its middle, half its width, and its height; of a wall also its ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Cover {
+    pub kind: u8,
+    pub place: super::survivor::behind::Place,
+}
+
+/// A trunk, a rock or the corner of a house, the player at it, and somebody 25 to 60 metres before it who knows of him as he does of him.
+pub fn set_at_cover(seed: u64, config: BattleConfig, level: super::Level, begins: Begins) -> Result<(Battle, Cover), String> {
+    use super::survivor::behind::Place;
+    let mut b = ground(seed ^ 0x6475_636b, BattleConfig { bots_play: level, ..config }, 500.0);
+    b.config.streamed = config.streamed;
+    b.loot.clear();
+    b.lying.clear();
+    b.air = None;
+    let kind = [0u8, 1, 0, 2, 1][(seed % 5) as usize];
+    let wanted: Vec<(u8, [f32; 2], [f32; 2], f32)> = match kind {
+        2 => b.houses.iter().map(|h| (2, h.lo, h.hi, h.floor + 2.6)).collect(),
+        k => b.blocks.iter().filter(|c| c.solid == if k == 0 { Solid::Trunk } else { Solid::Rock }).map(|c| (k, c.lo, c.hi, c.y[1])).collect(),
+    };
+    if wanted.is_empty() {
+        return Err("nothing of that kind".into());
+    }
+    for _ in 0..900 {
+        let (kind, lo, hi, top) = wanted[b.dice(0.0, wanted.len() as f32 - 0.01) as usize];
+        let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let (way, far) = (b.dice(-3.1, 3.1), b.dice(25.0, 60.0));
+        let (t, right) = ([way.sin(), way.cos()], [way.cos(), -way.sin()]);
+        let foot = b.land.height(middle[0], middle[1]);
+        let place = if kind == 2 {
+            // The wall the danger is behind of: the side of the house that looks most away from him.
+            let k = usize::from(t[1].abs() > t[0].abs());
+            let at = if t[k] > 0.0 { lo[k] - 0.15 } else { hi[k] + 0.15 };
+            let ends = [lo[1 - k] - 0.15, hi[1 - k] + 0.15].map(|e| { let mut p = [0.0; 2]; (p[k], p[1 - k]) = (at, e); p });
+            Place::told([(ends[0][0] + ends[1][0]) / 2.0, (ends[0][1] + ends[1][1]) / 2.0], (hi[1 - k] - lo[1 - k]) / 2.0, Some(ends), 2.6)
+        } else {
+            Place::told(middle, (hi[0] - lo[0]) / 2.0, None, (top - foot).min(2.4))
+        };
+        let from = [middle[0] - t[0] * 12.0, middle[1] - t[1] * 12.0];
+        let Some((spot, low)) = super::survivor::behind::spot_behind(&place, way, from) else { continue };
+        // Before the edge, not before the middle: so far that he sees the one who leans out at it.
+        let foe = [spot[0] + t[0] * far, spot[1] + t[1] * far];
+        let on = |b: &Battle, p: [f32; 2]| p[0] > 12.0 && p[1] > 12.0 && p[0] < 488.0 && p[1] < 488.0 && b.land.height(p[0], p[1]) > 0.6 && b.free(p[0], p[1]);
+        let start = [spot[0] + right[0] * begins.beside - t[0] * begins.beside * 0.4, spot[1] + right[1] * begins.beside - t[1] * begins.beside * 0.4];
+        if !on(&b, spot) || !on(&b, foe) || !on(&b, start) || begins.beside > 0.0 && !b.straight((start[0], start[1]), (spot[0], spot[1])) {
+            continue;
+        }
+        let eye = |b: &Battle, p: [f32; 2], high: f32| [p[0], b.land.height(p[0], p[1]) + high, p[1]];
+        let (his, mine) = (eye(&b, foe, 1.62), if low { 1.05 } else { 1.62 });
+        let goes = super::lean::eye_goes(low);
+        let out = [spot[0] + right[0] * (goes[0] + 0.05), spot[1] + right[1] * (goes[0] + 0.05)];
+        // Hidden behind it, and in sight as soon as it leans: a place where the fight can be had from cover at all.
+        if !b.blocked(his, eye(&b, spot, mine * 0.74)) || !b.blocked(his, eye(&b, spot, mine)) || b.blocked(eye(&b, out, mine - goes[1]), eye(&b, foe, 1.2)) || b.green.as_ref().is_some_and(|g| g.hides(&b.land, eye(&b, out, mine), eye(&b, foe, 1.2))) {
+            continue;
+        }
+        for (i, p, yaw) in [(0, start, way), (1, foe, way + std::f32::consts::PI)] {
+            b.stand(i, (p[0], p[1]), 0);
+            let f = &mut b.fighters[i];
+            (f.yaw, f.pitch, f.armed, f.mag, f.spare, f.gun, f.goal) = (yaw, 0.0, true, 30, 90, 0, (p[0], p[1]));
+            f.goal_y = f.y;
+            f.stays_put();
+        }
+        // Each has just heard the other.
+        b.fighters[1].mind.known = Some(super::bots::Known { who: 0, at: (start[0], start[1]), step: 0, seen: false });
+        let at = b.fighters[1].chest();
+        b.script.push((45, super::SoundKind::Shot, at));
+        return Ok((b, Cover { kind, place }));
+    }
+    Err("no such place".into())
+}
+
+/// One against one with cover at hand. The player is told who is where; where its cover stands it is told or finds by itself.
+pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, begins: Begins, mut each: impl FnMut(&Battle, &super::survivor::Survivor)) -> Result<Fought, String> {
+    use super::survivor::behind::Out;
+    use super::survivor::{play_on, Survivor, Told};
+    let (mut b, cover) = set_at_cover(seed, config, level, begins)?;
+    let mut player = Survivor::of(&b.config);
+    player.thinks = 2;
+    let fights = matches!(how, How::Steps | How::Leans);
+    let rules = &mut player.behind;
+    rules.out = match how { How::Now | How::Flees => Out::Not, How::Steps => Out::Steps, How::Leans => Out::Leans };
+    (rules.settles, rules.seeks, rules.flees, rules.mends, rules.told) = (false, fights, how != How::Now, how == How::Flees, begins.told);
+    let (far, way) = { let (a, c) = (&b.fighters[0], &b.fighters[1]); ((a.x - c.x).hypot(a.z - c.z), (c.x - a.x).atan2(c.z - a.z)) };
+    player.has_heard_a_shot(way, far);
+    let mut end = Fought { seed, kind: cover.kind, r: cover.place.r, far, ..Fought::default() };
+    let told = Told { people: true, things: true, ways: true, sounds: true };
+    b.lies_open = Some((0, 0.0));
+    player.behind.covers.at = [b.player().x, b.player().z];
+    let comes = (begins.after_s * 30.0) as u64;
+    b.fighters[1].alive = comes == 0;
+    while b.step < comes + 30 * 60 && (b.fighters[1].alive || b.fighters[1].fell.is_none()) && b.player().alive {
+        if begins.told {
+            player.behind.is_told([b.player().x, b.player().z], cover.place);
+        }
+        // An act at a time.
+        let until = b.step + 1;
+        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
+        each(&b, &player);
+        if comes > 0 && b.step >= comes && !b.fighters[1].alive && b.fighters[1].fell.is_none() {
+            let at = (b.player().x, b.player().z);
+            let step = b.step;
+            let he = &mut b.fighters[1];
+            he.alive = true;
+            he.mind.known = Some(super::bots::Known { who: 0, at, step, seen: false });
+        }
+    }
+    let (t, did) = (b.truth(), player.behind.did);
+    (end.won, end.lost, end.seconds, end.shots, end.hits) = (!b.fighters[1].alive && b.player().alive, !b.player().alive, b.step as f32 / 30.0, t.shots, t.hits);
+    end.taken = b.under_fire.iter().filter(|u| u.what == "hit").count() as u32;
+    let (open, much) = b.lies_open.unwrap_or_default();
+    (end.showed_s, end.showed) = (open as f32 / 30.0, much / open.max(1) as f32);
+    (end.outs, end.came, end.pairs, end.ms) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32);
+    Ok(end)
+}
+
+/// Which of the rules of cover are on, by the words of `BATTLE_TRY`: `behind`, `to-cover`, `mends-behind`, `seeks-cover`, `steps-out`, `leans-out`.
+pub fn with_rules(player: &mut super::survivor::Survivor, words: &str) {
+    use super::survivor::behind::Out;
+    let has = |w: &str| words.split(',').any(|v| v == w);
+    let b = &mut player.behind;
+    (b.settles, b.flees, b.mends, b.seeks) = (has("behind"), has("to-cover"), has("mends-behind"), has("seeks-cover"));
+    b.out = if has("leans-out") { Out::Leans } else if has("steps-out") { Out::Steps } else { Out::Not };
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Held {
+    pub seed: u64,
+    pub alive: bool,
+    pub kills: u32,
+    pub seconds: f32,
+    pub taken: u32,
+    pub shots: u32,
+    pub hits: u32,
+    /// Seconds it stood still, and of these with something solid before it on the side of the danger.
+    pub still_s: f32,
+    pub covered_s: f32,
+    pub outs: u32,
+    pub went: [u32; 4],
+    pub came: u32,
+    pub pairs: u32,
+    pub refused: u32,
+}
+
+/// Two minutes at a place in the open country with trunks and rocks about and no house near: three come by one after the other and do not know of it.
+/// It is told who and what is there and what sounds; the cover it finds by its own pictures.
+///
+/// `bare`: neither grass nor bushes hide anybody. The bots do not see through blades a hundred metres away; people do, for whom they are not drawn there.
+pub fn hold(seed: u64, config: BattleConfig, level: super::Level, words: &str, bare: bool, mut each: impl FnMut(&Battle, &super::survivor::Survivor)) -> Result<Held, String> {
+    use super::survivor::{play_on, Survivor, Told};
+    const COMES: [u64; 3] = [15, 45, 80];
+    let mut b = Battle::new(seed ^ 0x686f_6c64, BattleConfig { size_m: 500.0, bots: 3, like: false, streamed: false, bots_play: level, ..config });
+    (b.config.like, b.config.streamed, b.goes_on) = (config.like, config.streamed, true);
+    let whole = super::world::Zone { x: 250.0, z: 250.0, r: 300.0 };
+    (b.zone, b.next_zone, b.phase_left) = (whole, whole, 30 * 600);
+    b.loot.clear();
+    b.lying.clear();
+    b.cars.clear();
+    let mut found = None;
+    for _ in 0..3000 {
+        let p = (b.dice(110.0, 390.0), b.dice(110.0, 390.0));
+        let far_from_houses = b.houses.iter().all(|h| ((h.lo[0] + h.hi[0]) / 2.0 - p.0).hypot((h.lo[1] + h.hi[1]) / 2.0 - p.1) > 50.0);
+        let near = b.blocks.iter().filter(|k| matches!(k.solid, Solid::Trunk | Solid::Rock) && k.y[1] - k.y[0] > 2.0).filter(|k| (4.0..20.0).contains(&((k.lo[0] + k.hi[0]) / 2.0 - p.0).hypot((k.lo[1] + k.hi[1]) / 2.0 - p.1))).count();
+        if far_from_houses && near >= 2 && b.free(p.0, p.1) && b.land.height(p.0, p.1) > 0.8 {
+            found = Some(p);
+            break;
+        }
+    }
+    let here = found.ok_or("no such place")?;
+    let mut from = Vec::new();
+    for _ in 0..3 {
+        let at = (0..400).find_map(|_| Some({ let (w, far) = (b.dice(-3.1, 3.1), b.dice(75.0, 105.0)); (here.0 + w.sin() * far, here.1 + w.cos() * far) }).filter(|p| p.0 > 6.0 && p.1 > 6.0 && p.0 < 494.0 && p.1 < 494.0 && b.free(p.0, p.1) && b.land.height(p.0, p.1) > 0.6));
+        from.push(at.ok_or("no way to it")?);
+    }
+    if bare {
+        b.green = b.green.as_ref().map(|g| std::sync::Arc::new(g.mown()));
+    }
+    let yaw = b.dice(-3.1, 3.1);
+    b.stand(0, here, 0);
+    let me = &mut b.fighters[0];
+    (me.yaw, me.pitch, me.armed, me.mag, me.spare, me.gun, me.medkits) = (yaw, 0.0, true, 30, 150, 0, 2);
+    me.stays_put();
+    (1..4).for_each(|i| b.fighters[i].alive = false);
+    let mut player = Survivor::of(&b.config);
+    player.thinks = 2;
+    with_rules(&mut player, words);
+    let told = Told { people: true, things: true, ways: true, sounds: true };
+    let mut came = 0;
+    while b.step < 30 * 120 && b.player().alive {
+        while came < 3 && b.step >= COMES[came] * 30 {
+            let past = b.dice(-12.0, 12.0);
+            b.stand(came + 1, from[came], 0);
+            let f = &mut b.fighters[came + 1];
+            (f.alive, f.armed, f.mag, f.spare, f.gun, f.fell) = (true, true, 30, 90, 0, None);
+            f.yaw = (here.0 - f.x).atan2(here.1 - f.z);
+            f.goal = (here.0 + past, here.1 - past);
+            f.stays_put();
+            let to = f.goal;
+            b.fighters[came + 1].goal_y = b.land.height(to.0, to.1);
+            came += 1;
+        }
+        let until = b.step + 1;
+        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
+        each(&b, &player);
+    }
+    let (t, did) = (b.truth(), player.behind.did);
+    Ok(Held { seed, alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32, shots: t.shots, hits: t.hits, still_s: t.still_s, covered_s: t.still_covered_s, outs: did.outs, went: did.went, came: did.came, pairs: did.pairs, refused: did.refused })
+}
+
+/// How far to the right and to the left the player's eye has to go until nothing stands between it and the other's chest; 3 if that is not enough.
+pub fn clears(b: &Battle, i: usize) -> [f32; 2] {
+    let (me, he) = (b.player(), b.fighters[i].chest());
+    let way = (he[0] - me.x).atan2(he[2] - me.z);
+    let eye = me.y + super::world::EYE[me.stance.min(2)];
+    [1.0, -1.0].map(|side| (0..60).map(|k| k as f32 * 0.05).find(|s| !b.blocked([me.x + way.cos() * s * side, eye, me.z - way.sin() * s * side], he)).unwrap_or(3.0))
+}

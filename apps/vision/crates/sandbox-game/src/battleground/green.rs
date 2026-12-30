@@ -460,6 +460,11 @@ impl Green {
         Green { seed, plants, grid, cells, roofed, across, close: false }
     }
 
+    /// For a drill: everything mown. Trees keep their crowns.
+    pub(super) fn mown(&self) -> Self {
+        Green { seed: self.seed, plants: Vec::new(), grid: vec![Vec::new(); self.grid.len()], cells: self.cells, roofed: vec![u64::MAX; self.roofed.len()], across: self.across, close: self.close }
+    }
+
     fn under_a_roof(&self, x: f32, z: f32) -> bool {
         let (x, z) = (x.max(0.0) as usize, z.max(0.0) as usize);
         x < self.across && z < self.across && self.roofed[(z * self.across + x) / 64] >> ((z * self.across + x) % 64) & 1 == 1
