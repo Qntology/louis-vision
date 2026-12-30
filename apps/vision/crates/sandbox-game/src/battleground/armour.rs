@@ -361,18 +361,28 @@ pub(super) fn reads_worse(frame: &GameFrame) -> bool {
 pub struct Passed {
     at: [f32; 2],
     places: Vec<([f32; 2], u64)>,
+    /// The thing it went to last.
+    to: Option<[f32; 2]>,
 }
 
 /// So long it remembers a place, and so near to it a thing is the same one.
 const REMEMBERS: u64 = 25 * STEPS_PER_S as u64;
-const SAME_M: f32 = 2.0;
+const SAME_M: f32 = 0.9;
+/// The sign tells of what lies this near.
+const AT_HIS_FEET_M: f32 = 2.5;
 
 impl Passed {
     /// The dull sign shows at its feet.
     pub fn stands_before(&mut self, now: u64) {
-        let at = self.at;
+        // Not everything about it: a rifle that lies two metres farther on is another thing.
+        let at = self.to.filter(|t| (t[0] - self.at[0]).hypot(t[1] - self.at[1]) < AT_HIS_FEET_M).unwrap_or(self.at);
         self.places.retain(|p| now < p.1 + REMEMBERS && (p.0[0] - at[0]).hypot(p.0[1] - at[1]) > 0.5);
         self.places.push((at, now));
+    }
+
+    /// It goes to a thing that it sees there.
+    pub fn goes_to(&mut self, way: f32, metres: f32) {
+        self.to = Some([self.at[0] + way.sin() * metres, self.at[1] + way.cos() * metres]);
     }
 
     pub fn knows(&self, way: f32, metres: f32, now: u64) -> bool {
@@ -619,5 +629,12 @@ mod tests {
         p.goes(0.0, &[StepInput::hold(&["w", "LeftShift"], 60)]);
         assert!(p.knows(std::f32::consts::PI, 12.0, 200) && !p.knows(std::f32::consts::PI, 5.0, 200) && !p.knows(1.0, 12.0, 200));
         assert!(!p.knows(std::f32::consts::PI, 12.0, 100 + REMEMBERS), "it forgets");
+        // What lies beside the unwanted thing is still wanted.
+        let mut p = Passed::default();
+        p.goes_to(0.0, 3.0);
+        p.goes(0.0, &[StepInput::hold(&["w"], 14)]);
+        p.stands_before(100);
+        let ahead = 3.0 - 14.0 * 4.6 * STEP_S;
+        assert!(p.knows(0.0, ahead, 110) && !p.knows(std::f32::consts::FRAC_PI_2, 2.1, 110), "{p:?}");
     }
 }

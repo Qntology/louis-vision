@@ -274,10 +274,10 @@ impl Battle {
         (s.struck, s.inward) = (true, outside);
         if !gives {
             // It shakes in its frame.
-            (s.part, s.opens) = (0.14, false);
+            (s.part, s.opens, s.shakes) = (0.14, false, true);
             return;
         }
-        (s.opens, s.hard) = (true, true);
+        (s.opens, s.hard, s.shakes) = (true, true, false);
         if i == 0 {
             self.tally.doors += 1;
         }
@@ -500,6 +500,9 @@ mod tests {
             assert!((1.0 - b.fighters[0].arms.legs - LEGS_KICK).abs() < 1e-5 || d > 0, "it costs strength");
             first += u32::from(b.doors[d].opens);
             if !b.doors[d].opens {
+                // Somebody close behind it does not open it by standing there.
+                let him = &mut b.fighters[1];
+                (him.x, him.y, him.z, him.health) = (door.at[0] - 0.35 * door.out.sin(), door.at[1], door.at[2] - 0.35 * door.out.cos(), 100.0);
                 (0..4).for_each(|_| b.swing_doors());
                 assert!(b.doors[d].part == 0.0, "it only shook");
                 b.strikes_the_door(0, k);

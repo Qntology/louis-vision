@@ -1835,6 +1835,7 @@ impl Survivor {
                 }
             }
             self.after_thing += 2;
+            self.passed.goes_to(heading + thing.right, far(&thing));
             let mut act = Vec::new();
             self.stand(&mut act);
             act.extend(turn(thing.right, &[]));

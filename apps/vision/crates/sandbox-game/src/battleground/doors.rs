@@ -56,6 +56,8 @@ pub struct Swing {
     pub hard: bool,
     pub inward: bool,
     pub struck: bool,
+    /// It withstood a kick and only shakes: whoever stands behind it does not open it by that.
+    pub shakes: bool,
 }
 
 /// A leaf where it is just now: its hinge, the way from there to its free edge, how broad it is, and the way its outer face looks.
@@ -251,7 +253,7 @@ impl Battle {
     /// Opens a shut door and shuts an open one, the other leaf stays. It is heard.
     pub(super) fn turns_door(&mut self, i: usize, d: usize) {
         self.doors[d].opens ^= true;
-        self.doors[d].hard = false;
+        (self.doors[d].hard, self.doors[d].shakes) = (false, false);
         if !self.swinging.contains(&(d as u32)) {
             self.swinging.push(d as u32);
         }
@@ -282,12 +284,12 @@ impl Battle {
                 let floor = self.door(d).at[1];
                 let stands_in_it = |f: &Fighter| f.alive && (f.y - floor).abs() < 1.5 && self.doorway(d, f.x, f.z).0 < BODY_R + 0.15;
                 let held = self.fighters.iter().any(stands_in_it);
-                self.doors[d].opens = held;
+                self.doors[d].opens = held && !self.doors[d].shakes;
             }
             let door = &mut self.doors[d];
             door.part = (door.part + if door.opens { 1.0 } else { -1.0 } / if door.hard { super::kicks::FLIES_OPEN } else { SWINGS } as f32).clamp(0.0, 1.0);
             if door.part == 0.0 {
-                (door.hard, door.inward) = (false, false);
+                (door.hard, door.inward, door.shakes) = (false, false, false);
             }
             door.part > 0.0 && door.part < 1.0
         });
