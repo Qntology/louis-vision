@@ -243,7 +243,7 @@ impl Battle {
             // A door that is kicked in says as much as feet, and much farther.
             let kicked = n.kind == super::SoundKind::Kick;
             let Some(kind) = kind_of(n.kind).or(kicked.then_some(NoiseKind::Steps)) else { continue };
-            let reach = match kind {
+            let reach = n.carries * match kind {
                 NoiseKind::Shot => skill.hears.0,
                 NoiseKind::Steps if kicked => skill.hears.0.min(super::kicks::HEARD_M),
                 NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
@@ -273,12 +273,16 @@ impl Battle {
                 }
             }
         }
+        if let Some((who, at)) = (seen.is_none() && mind.known.is_none_or(|k| !k.seen && now > k.step + 20)).then(|| self.sees_a_lamp(i)).flatten() {
+            mind.known = Some(Known { who, at, step: now, seen: false });
+        }
         match seen {
             Some(j) => {
                 let again = mind.known.is_some_and(|k| k.who == j);
                 if !mind.known.is_some_and(|k| k.seen && k.who == j) {
                     let (low, high) = skill.react;
                     mind.react_left = (low + self.rng.below(high - low + 1)) / if again { 2 } else { 1 };
+                    mind.react_left = (mind.react_left as f32 * self.slower_in_the_dark(j)).round() as u32;
                     mind.aim_size = if again { (skill.aim.0 + skill.aim.1) / 2.0 } else { skill.aim.0 };
                     mind.side = if self.rng.below(2) == 0 { 1.0 } else { -1.0 };
                 }

@@ -48,6 +48,7 @@ pub struct Case {
     pub gun: u8,
     pub stance: usize,
     pub far: f32,
+    pub parts: super::kit::Parts,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
@@ -73,12 +74,13 @@ pub fn range(seed: u64, config: BattleConfig, case: Case, goes: u32) -> Result<R
             b.stand(0, from, case.stance);
             b.stand(1, (from.0, from.1 + case.far), 0);
             b.loot.clear();
+            b.lying.clear();
             let him = &mut b.fighters[1];
             // He stands there as somebody who has just come down hard, for ever.
             (him.alive, him.fell, him.armed, him.lands) = (true, None, false, Some(Landing { how: Lands::Hard, left: 1 << 30, way: 0.0, spread: 0.0, hung: false }));
             him.stays_put();
             let me = &mut b.fighters[0];
-            (me.gun, me.armed, me.spare) = (case.gun, true, 90);
+            (me.gun, me.armed, me.spare, me.kit.parts, me.scope) = (case.gun, true, 90, case.parts, case.parts.times() > 1.0);
             if burst == 0 {
                 (me.yaw, me.pitch, me.mag) = (aside, 0.0, gun.mag);
                 player.pitch = 0.0;
@@ -111,7 +113,8 @@ pub struct DuelEnd {
     pub hits: u32,
 }
 
-/// The player, told what there is, against one bot; both with the same gun, another for every fourth seed.
+/// The player, told what there is, against one bot; both with the same gun, another for every fourth seed. Where parts are known both have the same ones
+/// on it, by the seed, and another gun with others on the back.
 pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, String> {
     let mut b = ground(seed ^ 0x6775_6e00, BattleConfig { bots_play: level, ..config }, 800.0);
     let at = place_player(&mut b)?;
@@ -119,6 +122,15 @@ pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, St
     let gun = (seed / 3 % 4) as u8;
     for f in &mut b.fighters {
         (f.gun, f.mag) = (gun, real::GUNS[gun as usize].mag);
+    }
+    if b.config.parts {
+        use super::kit::{Parts, Piece, KINDS};
+        let two = b.config.two_guns;
+        let mut some = |gun: u8| Parts(std::array::from_fn(|s| { let k = b.dice(-1.0 * f32::from(KINDS[s]), f32::from(KINDS[s]) + 0.99).max(0.0) as u8; if Parts::goes_on(gun, s, k) { k } else { 0 } }));
+        let (hand, back) = (some(gun), Piece { gun: (gun + 1) % 4, mag: real::GUNS[(gun as usize + 1) % 4].mag, parts: some((gun + 1) % 4) });
+        for f in &mut b.fighters {
+            (f.kit.parts, f.scope, f.kit.other) = (hand, hand.times() > 1.0, two.then_some(back));
+        }
     }
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;
@@ -128,6 +140,35 @@ pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, St
     }
     let (t, he) = (b.truth(), b.fighters[1].alive);
     Ok(DuelEnd { seed, gun, won: !he && b.player().alive, lost: !b.player().alive, seconds: b.step as f32 / 30.0, shots: t.shots, hits: t.hits })
+}
+
+/// The two in one room without windows, six metres apart, each with a gun; the player's has a lamp on it.
+pub fn room(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, String> {
+    let mut b = ground(seed ^ 0x726f_6f6d, BattleConfig { bots_play: level, ..config }, 800.0);
+    let homes: Vec<_> = b.houses.iter().filter(|h| h.openings.iter().all(|o| !o.window) && h.hi[0] - h.lo[0] > 8.4).map(|h| (h.lo, h.hi, h.floor)).collect();
+    let (lo, hi, floor) = *homes.get(seed as usize % homes.len().max(1)).ok_or("no such room")?;
+    let (x, z) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+    b.loot.clear();
+    b.lying.clear();
+    b.air = None;
+    let (mine, his) = [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize];
+    for (i, x, yaw) in [(0, x - 3.0, std::f32::consts::FRAC_PI_2 + mine), (1, x + 3.0, -std::f32::consts::FRAC_PI_2 + his)] {
+        b.stand(i, (x, z), 0);
+        let f = &mut b.fighters[i];
+        (f.y, f.yaw, f.pitch, f.armed, f.mag, f.spare, f.gun, f.goal) = (floor, yaw, 0.0, true, 30, 60, 0, (x, z));
+        f.stays_put();
+    }
+    if b.config.lamps {
+        b.fighters[0].kit.parts = super::kit::Parts::default().with(super::kit::RAIL, super::kit::LAMP);
+    }
+    let mut player = Survivor::of(&b.config);
+    player.thinks = 2;
+    while b.step < 30 * 60 && b.fighters[1].alive && b.player().alive {
+        let until = b.step + 15;
+        play_on(&mut b, &mut player, &mut Numb, until, ALL, false)?;
+    }
+    let (t, he) = (b.truth(), b.fighters[1].alive);
+    Ok(DuelEnd { seed, gun: 0, won: !he && b.player().alive, lost: !b.player().alive, seconds: b.step as f32 / 30.0, shots: t.shots, hits: t.hits })
 }
 
 /// Seconds until it is inside a zone 300 to 700 m away that does not wait, alone and with its rifle; none within five minutes.

@@ -889,7 +889,7 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter) {
 }
 
 /// How far before its grip a rifle ends, by its number.
-const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
+pub(super) const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
 
 /// A rifle by its grip, the way it points and what is up for it. Every number is another make.
 pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: u64) {
@@ -1038,7 +1038,11 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     let mut flash = None;
     if let Some((grip, dir, up)) = pose.gun {
         rifle(&mut all, grip, dir, up, f.gun, f.scope, hash2(seed, who as i32, 5));
-        flash = (f.flash_left > 0).then(|| add(grip, mul(dir, MUZZLE[f.gun as usize % 4] + 0.08)));
+        super::fittings::fit(&mut all, grip, dir, up, f.gun, f.kit.parts, f.kit.lamp_on);
+        flash = f.kit.flashes(f.flash_left).then(|| add(grip, mul(dir, MUZZLE[f.gun as usize % 4] + 0.08)));
+    }
+    if let Some(other) = f.kit.other.filter(|_| f.armed && f.stance < 2 && !f.swims && f.vault.is_none() && doing.aloft.is_none()) {
+        super::fittings::on_the_back(&mut all, pose.hips, pose.neck, &other, hash2(seed, who as i32, 6));
     }
     let shrinks = 1.0 + (wear.tall - 1.0) * (1.0 - level.min(1.0));
     if shrinks < 1.0 && !f.swims {
