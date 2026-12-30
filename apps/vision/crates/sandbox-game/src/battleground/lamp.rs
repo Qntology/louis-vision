@@ -465,6 +465,42 @@ mod tests {
         assert_eq!(b.light_at(eye), 1.0);
     }
 
+    #[test]
+    fn the_player_has_its_lamp_on_in_a_dim_shed_and_off_when_it_is_outside() {
+        use super::super::senses::Numb;
+        use super::super::survivor::{play_on, Survivor, Told};
+        let (mut b, _) = in_a_shed(0.0);
+        b.loot.clear();
+        b.lying.clear();
+        let mut player = Survivor::of(&b.config);
+        // It came from outside, by day.
+        let mut out = b.clone();
+        out.config.dim_rooms = false;
+        let frame = out.frame();
+        player.hands.looks(&frame, &super::super::player::read_signs(&frame));
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        let (mut inside, mut lit) = (0, 0);
+        for k in 1..=40u64 {
+            play_on(&mut b, &mut player, &mut Numb, k * 20, all, false).unwrap();
+            if b.light_at(b.player().eye()) < 0.35 {
+                (inside, lit) = (inside + 1, lit + u32::from(b.player().kit.lamp_on));
+            }
+        }
+        println!("in the shed {inside} looks, lit {lit}");
+        assert!(inside > 10 && lit * 3 >= inside * 2, "in the shed {inside} looks, lit {lit}");
+        // Out in the open, and what it saw of a wide field.
+        b.clear_field();
+        (b.green, b.fighters[0].kit.lamp_on) = (None, true);
+        b.set_down(400.0, 400.0, 0.0);
+        let (until, mut off) = (b.step + 300, false);
+        while b.step < until && !off {
+            let next = b.step + 20;
+            play_on(&mut b, &mut player, &mut Numb, next, all, false).unwrap();
+            off = !b.player().kit.lamp_on;
+        }
+        assert!(off, "light {}", player.hands.light);
+    }
+
     fn mean(f: &crate::render::GameFrame, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> f32 {
         let n = (xs.len() * ys.len()) as f32;
         ys.flat_map(|y| xs.clone().map(move |x| (x, y))).map(|(x, y)| f32::from(f.pixel(x as u32, y as u32)[1])).sum::<f32>() / n

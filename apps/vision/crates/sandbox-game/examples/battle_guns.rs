@@ -56,7 +56,7 @@ fn main() {
             player.thinks = 2;
             play_on(&mut game, &mut player, &mut Numb, u64::MAX, Told { people: true, things: true, ways: true, sounds: true }, false).expect("lawful acts");
             let t = game.truth();
-            println!("{}", serde_json::json!({"seed": seed, "place": t.place, "kills": t.kills, "points": t.points, "died_of": t.died_of, "survival_s": t.survival_s, "outside_zone_s": t.outside_zone_s, "walked_m": t.walked_m, "shots": t.shots, "hits": t.hits}));
+            println!("{}", serde_json::json!({"seed": seed, "place": t.place, "kills": t.kills, "points": t.points, "died_of": t.died_of, "hands": player.hands.counts, "picked_up": t.picked_up, "stuck_s": t.stuck_s, "empty_s": t.empty_s, "survival_s": t.survival_s, "outside_zone_s": t.outside_zone_s, "walked_m": t.walked_m, "shots": t.shots, "hits": t.hits}));
         }),
         "left" => seeds.into_par_iter().for_each(|seed| println!("{}", serde_json::json!({"seed": seed, "left": Battle::left_after(seed, config, &[300, 600, 850])}))),
         other => panic!("range, kits, duels, rooms, late, matches or left, not {other}"),

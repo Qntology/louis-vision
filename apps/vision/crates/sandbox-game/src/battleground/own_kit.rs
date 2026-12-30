@@ -17,6 +17,8 @@ const BARE_FROM_M: f32 = 200.0;
 const POWER_M: f32 = 25.0;
 /// The sides of a picture darker than this, of 255, are those of a dark place.
 const DARK: f32 = 46.0;
+/// No place is as light as this at night.
+const DAY: f32 = 80.0;
 /// Whom it lights up, to see him and to blind him.
 const NEAR_M: f32 = 14.0;
 
@@ -36,6 +38,8 @@ pub struct Hands {
     mags: [u32; 2],
     /// How light the sides of its pictures are.
     pub light: f32,
+    /// It has seen daylight in this match: then what is dark is a room.
+    day: bool,
     changed_at: Option<u64>,
     /// For the log: how often it took something of all this up, left it, changed guns, put the lamp on and took the sights.
     pub counts: [u32; 5],
@@ -79,8 +83,11 @@ impl Hands {
         if let Some(mag) = signs.mag {
             self.mags[self.said.hand] = mag;
         }
-        if !signs.map_open {
-            self.light = lightness(frame);
+        // A picture without any scenery, as those who are told everything get, says nothing.
+        let light = if signs.map_open { 0.0 } else { lightness(frame) };
+        if light > 0.0 {
+            self.light = light;
+            self.day |= light > DAY;
         }
     }
 
@@ -144,7 +151,7 @@ impl Hands {
         let Some(on) = self.said.lamp.filter(|_| parts.0[RAIL] == LAMP) else { return false };
         // With the lamp on the sides of the picture are a little lighter.
         let dark = self.light < DARK * if on { 1.35 } else { 1.0 };
-        let wants = dark && (room || metres.is_some_and(|m| m < NEAR_M));
+        let wants = dark && (room || self.day || metres.is_some_and(|m| m < NEAR_M));
         self.counts[3] += u32::from(wants && !on);
         wants != on
     }

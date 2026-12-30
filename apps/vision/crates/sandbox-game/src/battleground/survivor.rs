@@ -1497,7 +1497,7 @@ impl Survivor {
         let room = self.indoors || self.house_m.is_some_and(|m| m < AT_THE_DOOR_M);
         let sees = look.sights.iter().any(|s| s.kind == SightKind::Person).then(|| self.own.away());
         let key = if self.hands.lamp(room, sees) { Some("t") } else { self.hands.turns_down(self.indoors) };
-        let (Some(key), Some(first)) = (key, act.first().filter(|s| !["LeftAlt", "LeftControl", "m"].iter().any(|k| s.has(k))).cloned()) else { return };
+        let (Some(key), Some(first)) = (key, act.first().filter(|s| !["LeftAlt", "LeftControl"].iter().any(|k| s.has(k))).cloned()) else { return };
         let rest = StepInput { repeat: Repeat(first.repeat.0.saturating_sub(1)), ..first.clone() };
         act[0].repeat = Repeat(1);
         act[0].keys.push(key.into());
@@ -1816,8 +1816,8 @@ impl Survivor {
         if signs.can_pick && self.after_thing < 40 {
             use super::kit::Want;
             match self.hands.picks() {
-                // Nothing it wants: on, and not back to it at once.
-                (Want::Leave, _) => self.after_thing += 12,
+                // Nothing it wants: on, and for some looks no thing draws it, or it goes back to this one again and again.
+                (Want::Leave, _) => self.after_thing = 45,
                 (Want::Change, key) => {
                     self.after_thing += 4;
                     return press(key, 23);
