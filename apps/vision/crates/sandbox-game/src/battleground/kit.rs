@@ -174,30 +174,58 @@ pub struct Lying {
 pub enum Want {
     Leave,
     Take,
+    /// Only the rounds in it: the gun stays where it lies.
+    Rounds,
     /// The gun on his back is the one to give away, or to put it on: that one first.
     Change,
 }
 
-/// The rule. `hand` is the gun in his hands and `other` the one on his back. A gun has to be a good deal better, for it takes time and a full magazine away.
-pub fn wants(hand: Option<Piece>, other: Option<Piece>, two: bool, what: &Find) -> Want {
-    let Some(hand) = hand else { return if matches!(what, Find::Gun(_)) { Want::Take } else { Want::Leave } };
-    match what {
-        Find::Gun(new) => {
-            let better = |old: &Piece| worth_of(new) > 1.12 * worth_of(old);
-            match other {
-                None if two => Want::Take,
-                Some(other) if two && worth_of(&other) < worth_of(&hand) => if better(&other) { Want::Change } else { Want::Leave },
-                _ if better(&hand) => Want::Take,
-                _ => Want::Leave,
+/// Spare rounds with which nobody unloads another gun; and with fewer than the second he goes out of his way for one.
+const ENOUGH: u32 = 90;
+const SHORT: u32 = 30;
+/// So much better a gun has to be for him to give one away, and to be the one in his hands while nothing happens.
+const WORTH_IT: f32 = 1.12;
+const RATHER: f32 = 1.03;
+
+/// What somebody has of guns, as far as he knows it himself: all that the rule asks for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Holds {
+    /// In his hands and on his back.
+    pub hand: Option<Piece>,
+    pub other: Option<Piece>,
+    pub spare: u32,
+    /// He may carry two.
+    pub two: bool,
+}
+
+impl Holds {
+    /// The rule for what lies there. A gun has to be a good deal better, for it takes time and a full magazine away.
+    pub fn wants(&self, what: &Find) -> Want {
+        let Some(hand) = self.hand else { return if matches!(what, Find::Gun(_)) { Want::Take } else { Want::Leave } };
+        match what {
+            Find::Gun(new) => {
+                let better = |old: &Piece| (new.mag > 0 || self.spare > 0) && worth_of(new) > WORTH_IT * worth_of(old);
+                let kept = match self.other {
+                    None if self.two && (new.mag > 0 || self.spare > 0) => Want::Take,
+                    Some(other) if self.two && worth_of(&other) < worth_of(&hand) => if better(&other) { Want::Change } else { Want::Leave },
+                    _ if better(&hand) => Want::Take,
+                    _ => Want::Leave,
+                };
+                if kept == Want::Leave && new.mag > 0 && self.spare < ENOUGH { Want::Rounds } else { kept }
+            }
+            Find::Part { slot, kind } => {
+                let gains = |p: &Piece| {
+                    let s = *slot as usize;
+                    Parts::goes_on(p.gun, s, *kind) && worth_of(&Piece { parts: p.parts.with(s, *kind), ..*p }) > 1.01 * worth_of(p)
+                };
+                if gains(&hand) { Want::Take } else if self.other.as_ref().is_some_and(gains) { Want::Change } else { Want::Leave }
             }
         }
-        Find::Part { slot, kind } => {
-            let gains = |p: &Piece| {
-                let s = *slot as usize;
-                Parts::goes_on(p.gun, s, *kind) && worth_of(&Piece { parts: p.parts.with(s, *kind), ..*p }) > 1.01 * worth_of(p)
-            };
-            if gains(&hand) { Want::Take } else if other.as_ref().is_some_and(gains) { Want::Change } else { Want::Leave }
-        }
+    }
+
+    /// With nobody about the better of the two belongs into the hands: a part or an exchange may have left the worse one there.
+    pub fn rather_has_the_other(&self) -> bool {
+        self.hand.zip(self.other).is_some_and(|(hand, other)| other.mag > 0 && worth_of(&other) > RATHER * worth_of(&hand))
     }
 }
 
@@ -313,51 +341,53 @@ impl Battle {
         if self.fighters.get(by).is_some_and(|f| f.kit.parts.0[MUZZLE] == SILENCER) { 0.25 } else { 1.0 }
     }
 
-    /// Everything somebody can take up where he stands, the nearest first.
-    fn at_his_feet(&self, f: &Fighter) -> Vec<(f32, Near)> {
+    pub(super) fn holds(&self, i: usize) -> Holds {
+        let f = &self.fighters[i];
+        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, two: self.config.two_guns }
+    }
+
+    /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
+    /// of both the nearest first. Armour he would not put on is not among it: the key does nothing with that.
+    fn at_his_feet(&self, i: usize) -> Vec<(Near, Option<Find>, Want)> {
+        let (f, holds) = (&self.fighters[i], self.holds(i));
         let far = |x: f32, z: f32| (x - f.x).hypot(z - f.z);
-        let mut all: Vec<(f32, Near)> = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(f)).map(|(i, l)| (far(l.x, l.z), Near::Loot(i))).collect();
-        all.extend(self.lying.iter().enumerate().filter(|(_, l)| !l.taken && (l.at[1] - f.y).abs() < 1.6 && far(l.at[0], l.at[2]) < 1.8).map(|(i, l)| (far(l.at[0], l.at[2]), Near::Lying(i))));
-        all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        all
+        let mut all: Vec<(f32, Near, Option<Find>)> = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(f) && self.wants(i, l)).map(|(n, l)| (far(l.x, l.z), Near::Loot(n), as_find(l))).collect();
+        all.extend(self.lying.iter().enumerate().filter(|(_, l)| !l.taken && (l.at[1] - f.y).abs() < 1.6 && far(l.at[0], l.at[2]) < 1.8).map(|(n, l)| (far(l.at[0], l.at[2]), Near::Lying(n), Some(l.what))));
+        let mut all: Vec<_> = all.into_iter().map(|(far, near, what)| (far, near, what, what.map_or(Want::Take, |w| holds.wants(&w)))).collect();
+        all.sort_by(|a, b| (a.3 == Want::Leave).cmp(&(b.3 == Want::Leave)).then(a.0.total_cmp(&b.0)));
+        all.into_iter().map(|(_, near, what, want)| (near, what, want)).collect()
     }
 
-    pub(super) fn nearest_find(&self, f: &Fighter) -> Option<(Near, Option<Find>)> {
-        let near = self.at_his_feet(f).first()?.1;
-        Some((near, self.find_at(near)))
+    /// What the player's sign shows and his key takes.
+    pub(super) fn nearest_find(&self) -> Option<(Near, Option<Find>)> {
+        self.at_his_feet(0).first().map(|(near, what, _)| (*near, *what))
     }
 
-    fn find_at(&self, near: Near) -> Option<Find> {
-        match near {
-            Near::Loot(i) => as_find(&self.loot[i]),
-            Near::Lying(i) => Some(self.lying[i].what),
-        }
+    /// A gun or a scope of before, which only the rules here may take up.
+    pub(super) fn is_a_find(&self, l: &Loot) -> bool {
+        self.has_kits() && as_find(l).is_some()
     }
 
-    /// Takes up what these rules know. False: nothing of the kind is nearest, and it goes on as before.
+    /// Takes up what these rules know. False: something else comes first, and it goes on as before.
     pub(super) fn takes_up(&mut self, i: usize) -> bool {
         if !self.has_kits() {
             return false;
         }
-        let f = &self.fighters[i];
-        let all = self.at_his_feet(f);
-        // The player's key takes what lies nearest, whatever it is good for. A bot knows what it wants.
-        let found = if i == 0 {
-            all.first().and_then(|(_, n)| Some((*n, self.find_at(*n)?, Want::Take)))
-        } else {
-            all.iter().find_map(|(_, n)| match self.find_at(*n) {
-                None => Some(None),
-                Some(what) => match wants(f.piece(), f.kit.other, self.config.two_guns, &what) { Want::Leave => None, want => Some(Some((*n, what, want))) },
-            }).flatten()
-        };
-        let Some((near, what, want)) = found else {
-            // Only guns and parts nobody wants: then nothing is taken. Else the old rule takes the thing that is nearest.
-            return i > 0 && all.first().is_some_and(|(_, n)| self.find_at(*n).is_some());
-        };
-        if want == Want::Change {
+        let Some(&(near, what, want)) = self.at_his_feet(i).first() else { return false };
+        let Some(what) = what else { return false };
+        // A bot leaves what it does not want. The player's key takes it, unless there is a door to open or a car to get into.
+        if want == Want::Leave && (i > 0 || self.door_before(0).is_some_and(|d| self.is_shut(d)) || self.car_near().is_some()) {
+            return true;
+        }
+        if i > 0 && want == Want::Change {
             self.changes_places(i);
         }
         let done = match what {
+            Find::Gun(gun) if want == Want::Rounds => {
+                self.fighters[i].spare += gun.mag;
+                self.lying.push(Lying { what: Find::Gun(Piece { mag: 0, ..gun }), at: self.place_of(near), taken: false });
+                true
+            }
             Find::Gun(new) => self.takes_gun(i, new),
             Find::Part { slot, kind } => self.fits(i, slot as usize, kind),
         };
@@ -371,6 +401,13 @@ impl Battle {
             self.has_picked();
         }
         true
+    }
+
+    fn place_of(&self, near: Near) -> [f32; 3] {
+        match near {
+            Near::Loot(n) => [self.loot[n].x, self.loot[n].y, self.loot[n].z],
+            Near::Lying(n) => self.lying[n].at,
+        }
     }
 
     fn takes_gun(&mut self, i: usize, new: Piece) -> bool {
@@ -482,6 +519,8 @@ impl Battle {
             if known.seen && changes(hand, other, far) {
                 self.takes_other_gun(i);
             }
+        } else if f.mind.known.is_none() && f.reload_left == 0 && f.heal_left == 0 && self.holds(i).rather_has_the_other() {
+            self.takes_other_gun(i);
         }
         if self.config.lamps {
             self.bot_uses_lamp(i);
@@ -490,8 +529,7 @@ impl Battle {
 
     /// By these rules a gun or a scope of before is not worth the way for him: else he would stand before it for ever.
     pub(super) fn has_no_use(&self, i: usize, l: &Loot) -> bool {
-        let f = &self.fighters[i];
-        self.has_kits() && as_find(l).is_some_and(|what| wants(f.piece(), f.kit.other, self.config.two_guns, &what) == Want::Leave)
+        self.has_kits() && as_find(l).is_some_and(|what| self.holds(i).wants(&what) == Want::Leave)
     }
 
     /// The nearest thing beyond those of before that a bot would go for, within reach of `best`.
@@ -503,7 +541,10 @@ impl Battle {
         // A longer way than so for a part nobody goes.
         let reach = best.min(if f.armed { 40.0 } else { 120.0 });
         let far = |at: &[f32; 3]| (at[0] - f.x).hypot(at[2] - f.z);
-        let about = |at: &[f32; 3], what: &Find| far(at) < reach && self.next_zone.outside(at[0], at[2]) == 0.0 && wants(f.piece(), f.kit.other, self.config.two_guns, what) != Want::Leave;
+        let holds = self.holds(i);
+        let about = |at: &[f32; 3], what: &Find| {
+            far(at) < reach && self.next_zone.outside(at[0], at[2]) == 0.0 && match holds.wants(what) { Want::Leave => false, Want::Rounds => holds.spare < SHORT, _ => true }
+        };
         let lying = self.lying.iter().filter(|l| !l.taken && about(&l.at, &l.what)).map(|l| l.at);
         // A second gun among the things of before.
         let guns = self.loot.iter().filter(|l| f.armed && !l.taken && l.kind == LootKind::Rifle).filter_map(|l| Some(([l.x, l.y, l.z], as_find(l)?))).filter(|(at, what)| about(at, what)).map(|g| g.0);
@@ -519,6 +560,11 @@ mod tests {
 
     fn piece(gun: u8) -> Piece {
         Piece { gun, mag: real::GUNS[gun as usize].mag, parts: Parts::default() }
+    }
+
+    /// With rounds enough, so that nobody unloads anything.
+    fn holds(hand: Option<Piece>, other: Option<Piece>) -> Holds {
+        Holds { hand, other, spare: ENOUGH, two: true }
     }
 
     pub(super) fn field() -> Battle {
@@ -633,29 +679,29 @@ mod tests {
     fn what_is_worth_taking_up() {
         let part = |slot: usize, kind: u8| Find::Part { slot: slot as u8, kind };
         let m4 = piece(0);
-        assert_eq!(wants(None, None, true, &Find::Gun(piece(2))), Want::Take);
-        assert_eq!(wants(None, None, true, &part(SIGHT, DOT)), Want::Leave, "no gun to put it on");
-        assert_eq!(wants(Some(m4), None, true, &Find::Gun(piece(2))), Want::Take);
-        assert_eq!(wants(Some(m4), Some(piece(1)), true, &Find::Gun(m4)), Want::Leave, "it has that already");
+        assert_eq!(holds(None, None).wants(&Find::Gun(piece(2))), Want::Take);
+        assert_eq!(holds(None, None).wants(&part(SIGHT, DOT)), Want::Leave, "no gun to put it on");
+        assert_eq!(holds(Some(m4), None).wants(&Find::Gun(piece(2))), Want::Take);
+        assert_eq!(holds(Some(m4), Some(piece(1))).wants(&Find::Gun(m4)), Want::Leave, "it has that already");
         let full = Piece { parts: Parts([FOUR, COMPENSATOR, UPRIGHT, LONGER, LASER]), ..m4 };
-        assert_eq!(wants(Some(m4), Some(m4), true, &Find::Gun(full)), Want::Take);
-        assert_eq!(wants(Some(full), Some(piece(1)), true, &Find::Gun(full)), Want::Change);
+        assert_eq!(holds(Some(m4), Some(m4)).wants(&Find::Gun(full)), Want::Take);
+        assert_eq!(holds(Some(full), Some(piece(1))).wants(&Find::Gun(full)), Want::Change);
         for (slot, kinds) in KINDS.iter().enumerate() {
             for kind in 1..=*kinds {
-                let bare = wants(Some(m4), None, true, &part(slot, kind));
+                let bare = holds(Some(m4), None).wants(&part(slot, kind));
                 assert_eq!(bare, Want::Take, "slot {slot} kind {kind} on a bare gun");
                 let has = Piece { parts: Parts::default().with(slot, kind), ..m4 };
-                assert_eq!(wants(Some(has), None, true, &part(slot, kind)), Want::Leave, "slot {slot} kind {kind} twice");
+                assert_eq!(holds(Some(has), None).wants(&part(slot, kind)), Want::Leave, "slot {slot} kind {kind} twice");
             }
         }
         // Never back and forth between two things.
         for (slot, kinds) in KINDS.iter().enumerate() {
             for (a, b) in (1..=*kinds).flat_map(|a| (1..=*kinds).map(move |b| (a, b))) {
                 let on = |k: u8| Piece { parts: Parts::default().with(slot, k), ..m4 };
-                assert!(wants(Some(on(a)), None, true, &part(slot, b)) == Want::Leave || wants(Some(on(b)), None, true, &part(slot, a)) == Want::Leave);
+                assert!(holds(Some(on(a)), None).wants(&part(slot, b)) == Want::Leave || holds(Some(on(b)), None).wants(&part(slot, a)) == Want::Leave);
             }
         }
-        assert_eq!(wants(Some(piece(1)), Some(m4), true, &part(GRIP, UPRIGHT)), Want::Change);
+        assert_eq!(holds(Some(piece(1)), Some(m4)).wants(&part(GRIP, UPRIGHT)), Want::Change);
     }
 
     #[test]

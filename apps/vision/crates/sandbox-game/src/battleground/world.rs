@@ -1916,7 +1916,7 @@ impl Battle {
             return;
         }
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
-        let near = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(&self.fighters[i]) && self.wants(i, l)).map(|(n, l)| (n, (l.x - x).hypot(l.z - z)));
+        let near = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(&self.fighters[i]) && self.wants(i, l) && !self.is_a_find(l)).map(|(n, l)| (n, (l.x - x).hypot(l.z - z)));
         let Some((n, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
         self.loot[n].taken = true;
         if self.config.armour_levels {

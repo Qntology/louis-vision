@@ -1,7 +1,7 @@
 //! The player's own hands: which gun, which parts, which sight and when the lamp. It knows only what its screen says (kit_signs.rs), how light its picture is,
 //! and what it did itself; what is worth having says the rule that the bots follow as well (kit.rs).
 
-use super::kit::{self, Find, Piece, Want, LAMP, LEAST_POWER, RAIL, SIGHT, SIX};
+use super::kit::{self, Find, Holds, Piece, Want, LAMP, LEAST_POWER, RAIL, SIGHT, SIX};
 use super::kit_signs::{self, KitSigns};
 use super::player::Signs;
 use super::survivor::on_trial;
@@ -34,8 +34,9 @@ pub struct Hands {
     on: bool,
     lamps: bool,
     said: KitSigns,
-    /// Rounds in both guns as it last knew.
+    /// Rounds in both guns as it last read them, and beside them.
     mags: [u32; 2],
+    spare: u32,
     /// How light the sides of its pictures are.
     pub light: f32,
     /// It has seen daylight in this match: then what is dark is a room.
@@ -74,12 +75,11 @@ impl Hands {
         if self.said.guns[1 - self.said.hand].is_none() && said.guns[said.hand].is_none() {
             self.said.guns = was.guns;
         }
-        if was.guns[1 - self.said.hand].is_none() {
-            // The one on its back was just taken up.
-            if let Some((gun, parts)) = self.said.guns[1 - self.said.hand] {
-                self.mags[1 - self.said.hand] = super::real::GUNS[gun as usize].mag.min(parts.holds(gun));
-            }
+        // The gun of somebody who fell has the rounds he left in it: read, not guessed.
+        for (mag, read) in self.mags.iter_mut().zip(said.rounds) {
+            *mag = read.unwrap_or(*mag);
         }
+        self.spare = signs.spare;
         if let Some(mag) = signs.mag {
             self.mags[self.said.hand] = mag;
         }
@@ -89,6 +89,10 @@ impl Hands {
             self.light = light;
             self.day |= light > DAY;
         }
+    }
+
+    fn holds(&self) -> Holds {
+        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true }
     }
 
     fn piece(&self, k: usize) -> Option<Piece> {
@@ -104,20 +108,33 @@ impl Hands {
         ["2", "1"][self.said.hand]
     }
 
-    /// The sign says that something can be taken up: is it worth it? Ordinary things always.
-    pub fn picks(&mut self) -> (Want, &'static str) {
-        let Some(found) = self.said.found.filter(|_| self.on) else { return (Want::Take, "f") };
-        let (hand, other) = (self.piece(self.said.hand), self.piece(1 - self.said.hand));
-        // A gun in its hands whose row it could not read: only what changes nothing.
-        let want = if hand.is_none() && self.said.guns != [None; 2] { Want::Leave } else { kit::wants(hand, other, true, &found) };
+    /// The sign says that something can be taken up: is it worth it? Ordinary things always. None: it cannot read what it has, and leaves it for now.
+    pub fn picks(&mut self) -> Option<(Want, &'static str)> {
+        let Some(found) = self.said.found.filter(|_| self.on) else { return Some((Want::Take, "f")) };
+        let holds = self.holds();
+        if holds.hand.is_none() && self.said.guns != [None; 2] {
+            return None;
+        }
+        let want = holds.wants(&found);
         self.counts[usize::from(want == Want::Leave)] += 1;
-        (want, self.other_key())
+        Some((want, self.other_key()))
     }
 
-    /// The key for the other gun, if that is the better one now.
-    pub fn changes(&mut self, metres: f32, now: u64) -> Option<&'static str> {
+    /// The key for the other gun, if that is the better one now. `heard`: how far off the ear has him. By the picture alone nobody can say it of somebody who
+    /// stands level with the eye or higher, and then only an empty gun is reason enough.
+    pub fn changes(&mut self, heard: Option<f32>, now: u64) -> Option<&'static str> {
         let (hand, other) = (self.piece(self.said.hand)?, self.piece(1 - self.said.hand)?);
-        if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !kit::changes(hand, other, metres.min(200.0)) {
+        if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !kit::changes(hand, other, heard.unwrap_or(0.0).min(200.0)) {
+            return None;
+        }
+        self.changed_at = Some(now);
+        self.counts[2] += 1;
+        Some(self.other_key())
+    }
+
+    /// The key for the better gun, when nothing happens and the worse one is in its hands.
+    pub fn rather(&mut self, now: u64) -> Option<&'static str> {
+        if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !self.holds().rather_has_the_other() {
             return None;
         }
         self.changed_at = Some(now);
@@ -216,14 +233,14 @@ mod tests {
             b.fighters[0].kit.parts = Parts::default().with(slot, has);
             let at = [300.0, b.player().y, 100.4];
             b.lying.push(Lying { what: Find::Part { slot: slot as u8, kind }, at, taken: false });
-            assert_eq!(looked(&b).picks().0, want, "slot {slot} kind {kind} with {has}");
+            assert_eq!(looked(&b).picks().unwrap().0, want, "slot {slot} kind {kind} with {has}");
         }
         // The grip does not go on the AKM in its hands: the other gun first.
         let mut b = plain(0.0);
         (b.fighters[0].gun, b.fighters[0].kit.other) = (1, Some(Piece { gun: 0, mag: 30, parts: Parts::default() }));
         let at = [300.0, b.player().y, 100.4];
         b.lying.push(Lying { what: Find::Part { slot: GRIP as u8, kind: UPRIGHT }, at, taken: false });
-        assert_eq!(looked(&b).picks(), (Want::Change, "2"));
+        assert_eq!(looked(&b).picks(), Some((Want::Change, "2")));
     }
 
     #[test]

@@ -1529,6 +1529,18 @@ impl Survivor {
         act
     }
 
+    /// How far off the ear has somebody in this direction, if it heard him just now.
+    fn heard_at(&self, at: f32) -> Option<f32> {
+        [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp)
+    }
+
+    /// Nobody to be seen or heard near by, nothing hurts, and this act needs no hand: time for the better gun.
+    fn has_time_for_its_guns(&self, signs: &Signs, look: &Look, act: &[StepInput]) -> bool {
+        let quiet = |k| self.sounds.belief(k, self.now).is_none_or(|b| b.age > 4.0 || b.metres > 90.0);
+        let busy = act.iter().any(|s| ["1", "2", "r", "f", "5", "7", "GraveAccent"].iter().any(|k| s.has(k)) || s.presses("0"));
+        foe_free(look) && !signs.hurt && !busy && !self.loads && !signs.can_pick && quiet(NoiseKind::Shot) && quiet(NoiseKind::Steps)
+    }
+
     /// The key for the lamp or for less power goes down with the first step of an act and costs nothing.
     fn lights_or_turns(&mut self, signs: &Signs, look: &Look, act: &mut Vec<StepInput>) {
         if signs.mag.is_none() || signs.map_open || signs.aloft.is_some() || signs.speed.is_some() {
@@ -1537,7 +1549,7 @@ impl Survivor {
         // At its door it goes on before it is in.
         let room = self.indoors || self.house_m.is_some_and(|m| m < AT_THE_DOOR_M);
         let sees = look.sights.iter().any(|s| s.kind == SightKind::Person).then(|| self.own.away());
-        let key = if self.hands.lamp(room, sees) { Some("t") } else { self.hands.turns_down(self.indoors) };
+        let key = if self.hands.lamp(room, sees) { Some("t") } else if let Some(key) = self.hands.turns_down(self.indoors) { Some(key) } else if self.has_time_for_its_guns(signs, look, act) { self.hands.rather(self.now) } else { None };
         let (Some(key), Some(first)) = (key, act.first().filter(|s| !["LeftAlt", "LeftControl"].iter().any(|k| s.has(k))).cloned()) else { return };
         let rest = StepInput { repeat: Repeat(first.repeat.0.saturating_sub(1)), ..first.clone() };
         act[0].repeat = Repeat(1);
@@ -1668,7 +1680,7 @@ impl Survivor {
             self.meant = 0.0;
             return act;
         }
-        if let Some(key) = foe.filter(|_| armed).and_then(|_| self.hands.changes(self.own.away(), self.now)) {
+        if let Some(key) = foe.filter(|_| armed).and_then(|foe| { let heard = self.heard_at(yaw + foe.right); self.hands.changes(heard, self.now) }) {
             return press(key, 23);
         }
         if let (Some(mag), Some(foe)) = (signs.mag, foe) {
@@ -1860,14 +1872,19 @@ impl Survivor {
         if signs.can_pick && self.after_thing < 40 {
             use super::kit::Want;
             match self.hands.picks() {
-                // Nothing it wants: on, and for some looks no thing draws it, or it goes back to this one again and again.
-                (Want::Leave, _) => self.after_thing = 45,
-                (Want::Change, key) => {
+                None => {}
+                // Nothing it wants: on, and not back to this one for a while. Whatever else lies about it still sees.
+                Some((Want::Leave, _)) => self.passed.stands_before(self.now),
+                Some((Want::Change, key)) => {
                     self.after_thing += 4;
                     return press(key, 23);
                 }
-                (Want::Take, _) => {
+                Some((Want::Take | Want::Rounds, _)) => {
                     self.after_thing += 4;
+                    if !armed {
+                        // Parts were of no use to it before.
+                        self.passed.forgets();
+                    }
                     return press("f", 1);
                 }
             }

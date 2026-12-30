@@ -293,17 +293,16 @@ impl Battle {
 
     /// Beside the sign for a thing: the level of a better helmet or vest; and in place of it, when all that lies there is worth less than what he wears,
     /// a dull plate with a bar across.
-    pub(super) fn armour_sign(&self) -> Vec<([usize; 4], [f32; 3])> {
+    pub(super) fn armour_sign(&self, shown: Option<&Loot>) -> Vec<([usize; 4], [f32; 3])> {
         let (me, (x, y)) = (self.player(), PICK_AT);
-        let near = |wanted: bool| self.loot.iter().filter(|l| l.in_reach_of(me) && self.wants(0, l) == wanted).min_by(|a, b| (a.x - me.x).hypot(a.z - me.z).total_cmp(&(b.x - me.x).hypot(b.z - me.z)));
         if !self.config.armour_levels {
             return Vec::new();
         }
-        if let Some(l) = near(true) {
+        if let Some(l) = shown {
             let level = self.kit_of(l).map_or(0, |k| usize::from(k.level));
             return (0..level).map(|k| ([x + 36 + k * 11, y + 28, 8, 5], LEVELS)).collect();
         }
-        near(false).map_or(Vec::new(), |_| vec![([x, y, 26, 26], DULL), ([x + 4, y + 10, 18, 6], DARK)])
+        self.loot.iter().find(|l| l.in_reach_of(me) && !self.wants(0, l)).map_or(Vec::new(), |_| vec![([x, y, 26, 26], DULL), ([x + 4, y + 10, 18, 6], DARK)])
     }
 }
 
@@ -383,6 +382,11 @@ impl Passed {
     /// It goes to a thing that it sees there.
     pub fn goes_to(&mut self, way: f32, metres: f32) {
         self.to = Some([self.at[0] + way.sin() * metres, self.at[1] + way.cos() * metres]);
+    }
+
+    /// What was of no use may be of use now.
+    pub fn forgets(&mut self) {
+        self.places.clear();
     }
 
     pub fn knows(&self, way: f32, metres: f32, now: u64) -> bool {

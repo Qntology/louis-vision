@@ -12,6 +12,8 @@ pub mod advice;
 pub mod armour;
 pub mod armour_drills;
 pub mod arms;
+#[cfg(test)]
+mod at_his_feet;
 pub mod island_eyes;
 pub mod kicks;
 pub mod kit;

@@ -1104,13 +1104,15 @@ impl<'a> View<'a> {
         let degrees = me.yaw.to_degrees().rem_euclid(360.0).round() as u32 % 360;
         self.number(HEADING_AT.0, HEADING_AT.1, degrees, HEADING_AT.2, white);
         self.kit_signs();
-        if let Some((super::kit::Near::Lying(_), Some(what))) = game.nearest_find(me).filter(|_| game.has_kits()) {
+        let first = game.has_kits().then(|| game.nearest_find()).flatten();
+        if let Some((super::kit::Near::Lying(_), Some(what))) = first {
             self.finds_sign(&what);
             return;
         }
         // Something to pick up lies at the feet: not a floor above or below, where the key does nothing.
         let near = game.loot.iter().filter(|l| l.in_reach_of(me) && game.wants(0, l)).map(|l| (l, (l.x - me.x).hypot(l.z - me.z)));
-        if let Some((loot, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
+        let shown = match first { Some((super::kit::Near::Loot(n), _)) => Some(&game.loot[n]), _ => near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|l| l.0) };
+        if let Some(loot) = shown {
             self.fill(PICK_AT.0, PICK_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
                 self.fill(PICK_AT.0 + a, PICK_AT.1 + b, c, d, [20.0; 3]);
@@ -1123,7 +1125,7 @@ impl<'a> View<'a> {
                 }
             }
         }
-        for ([x, y, w, h], c) in game.armour_sign() {
+        for ([x, y, w, h], c) in game.armour_sign(shown) {
             self.fill(x, y, w, h, c);
         }
     }

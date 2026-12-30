@@ -13,13 +13,15 @@ const INK: [u8; 3] = [240; 3];
 
 /// On the left of what he can throw, where neither the open map nor the plates of helmet and vest reach: two rows, one for each gun, and beside them the power of the sight and the lamp.
 const PLATE_AT: (usize, usize, usize, usize) = (112, 534, 134, 40);
-/// Right end of the first number of a row, of the second, the tops of both rows and the size of a dot.
-const FIRST: usize = PLATE_AT.0 + 36;
-const REST: usize = FIRST + 52;
+/// Right end of the first number of a row, of the second, of the third, the tops of both rows and the size of a dot.
+const FIRST: usize = PLATE_AT.0 + 32;
+const REST: usize = FIRST + 50;
+/// The rounds in that gun.
+const ROUNDS: usize = REST + 28;
 const TOPS: [usize; 2] = [PLATE_AT.1 + 3, PLATE_AT.1 + 22];
 const DOT_PX: usize = 3;
 const POWER_AT: (usize, usize, usize) = (PLATE_AT.0 + 128, TOPS[0], DOT_PX);
-const LAMP_AT: (usize, usize) = (PLATE_AT.0 + 114, TOPS[1] + 1);
+const LAMP_AT: (usize, usize) = (PLATE_AT.0 + 116, TOPS[1] + 1);
 const LAMP_ON: [f32; 3] = [255.0, 214.0, 90.0];
 const LAMP_OFF: [f32; 3] = [112.0, 116.0, 124.0];
 /// Beside the sign that something can be taken up: what it is.
@@ -28,14 +30,15 @@ const FOUND_AT: (usize, usize) = (PICK_AT.0 + 92, PICK_AT.1);
 /// What these signs say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct KitSigns {
-    /// Both guns with their parts, and which is in the hands. The rounds of the other are not shown.
+    /// Both guns with their parts, and which is in the hands, and the rounds in each.
     pub guns: [Option<(u8, Parts)>; 2],
+    pub rounds: [Option<u32>; 2],
     pub hand: usize,
     /// What the sight in the hands magnifies.
     pub power: Option<u32>,
     /// There is a lamp on the gun in the hands: whether it is on.
     pub lamp: Option<bool>,
-    /// What lies at the feet, if it is a gun or a part. Of a gun nobody sees how many rounds are in it.
+    /// What lies at the feet, if it is a gun or a part.
     pub found: Option<Find>,
 }
 
@@ -54,6 +57,11 @@ fn gun_of(first: u32, rest: u32) -> Option<(u8, Parts)> {
     Some(((first / 10 - 1) as u8, Parts(parts.map(|p| p as u8))))
 }
 
+/// A magazine stands close behind another number: only its last two figures are its own.
+fn magazine(frame: &GameFrame, right: usize, top: usize) -> Option<u32> {
+    read_number(frame, (right, top, DOT_PX), INK).map(|n| n % 100)
+}
+
 fn close_to(p: [u8; 3], c: [f32; 3], by: f32) -> bool {
     p.iter().zip(c).all(|(p, c)| (f32::from(*p) - c).abs() <= by)
 }
@@ -61,7 +69,7 @@ fn close_to(p: [u8; 3], c: [f32; 3], by: f32) -> bool {
 pub fn read(frame: &GameFrame) -> KitSigns {
     let row = |k: usize| gun_of(read_number(frame, (FIRST, TOPS[k], DOT_PX), INK)?, read_number(frame, (REST, TOPS[k], DOT_PX), INK)?);
     let guns = [row(0), row(1)];
-    let mark = |k: usize| f32::from(frame.pixel(PLATE_AT.0 as u32 + 5, TOPS[k] as u32 + 7)[1]);
+    let mark = |k: usize| f32::from(frame.pixel(PLATE_AT.0 as u32 + 4, TOPS[k] as u32 + 7)[1]);
     let lamp = frame.pixel(LAMP_AT.0 as u32 + 6, LAMP_AT.1 as u32 + 6);
     // Without a plate all of this is a pattern on the ground.
     let plate = [(1, 1), (PLATE_AT.2 - 2, PLATE_AT.3 - 2), (1, PLATE_AT.3 - 2)].iter().all(|(a, b)| close_to(frame.pixel((PLATE_AT.0 + a) as u32, (PLATE_AT.1 + b) as u32), PLATE, 34.0));
@@ -72,13 +80,14 @@ pub fn read(frame: &GameFrame) -> KitSigns {
             return (slot < SLOTS && kind > 0 && kind <= super::kit::KINDS[slot]).then_some(Find::Part { slot: slot as u8, kind });
         }
         let (gun, parts) = gun_of(first, read_number(frame, (FOUND_AT.0 + 84, FOUND_AT.1 + 5, DOT_PX), INK)?)?;
-        Some(Find::Gun(Piece { gun, mag: super::real::GUNS[gun as usize].mag, parts }))
+        Some(Find::Gun(Piece { gun, mag: magazine(frame, FOUND_AT.0 + 114, FOUND_AT.1 + 5)?, parts }))
     };
     if !plate {
         return KitSigns { found: found(), ..KitSigns::default() };
     }
     KitSigns {
         guns,
+        rounds: [0, 1].map(|k| guns[k].and_then(|_| magazine(frame, ROUNDS, TOPS[k]))),
         hand: usize::from(mark(1) > mark(0)),
         power: read_number(frame, POWER_AT, INK).filter(|n| (1..=6).contains(n)),
         lamp: if close_to(lamp, LAMP_ON, 70.0) && lamp[0] > lamp[2].saturating_add(50) { Some(true) } else if close_to(lamp, LAMP_OFF, 40.0) { Some(false) } else { None },
@@ -188,24 +197,26 @@ impl View<'_> {
                 let [first, rest] = numbers(p.gun, p.parts);
                 self.number(FIRST, TOPS[k], first, DOT_PX, WHITE);
                 self.number(REST, TOPS[k], rest, DOT_PX, WHITE);
+                self.number(ROUNDS, TOPS[k], p.mag, DOT_PX, WHITE);
             }
-            self.fill(left + 3, TOPS[usize::from(me.kit.second)], 5, 15, WHITE);
+            self.fill(left + 2, TOPS[usize::from(me.kit.second)], 4, 15, WHITE);
             if me.scope {
                 self.number(POWER_AT.0, POWER_AT.1, me.kit.times().floor() as u32, POWER_AT.2, WHITE);
             }
             if game.config.lamps && me.kit.has_lamp() {
-                self.fill(LAMP_AT.0, LAMP_AT.1, 13, 13, if me.kit.lamp_on { LAMP_ON } else { LAMP_OFF });
+                self.fill(LAMP_AT.0, LAMP_AT.1, 12, 13, if me.kit.lamp_on { LAMP_ON } else { LAMP_OFF });
             }
         }
         // Not over the open map, whose white ring it would look like.
-        if let Some((_, Some(found))) = game.nearest_find(me).filter(|_| !game.map_open && game.aloft().is_none()) {
+        if let Some((_, Some(found))) = game.nearest_find().filter(|_| !game.map_open && game.aloft().is_none()) {
             let (left, top) = FOUND_AT;
-            self.fill(left, top, if matches!(found, Find::Gun(_)) { 86 } else { 34 }, 26, PLATE);
+            self.fill(left, top, if matches!(found, Find::Gun(_)) { 116 } else { 34 }, 26, PLATE);
             match found {
                 Find::Gun(p) => {
                     let [first, rest] = numbers(p.gun, p.parts);
                     self.number(left + 30, top + 5, first, DOT_PX, WHITE);
                     self.number(left + 84, top + 5, rest, DOT_PX, WHITE);
+                    self.number(left + 114, top + 5, p.mag, DOT_PX, WHITE);
                 }
                 Find::Part { slot, kind } => self.number(left + 30, top + 5, (u32::from(slot) + 5) * 10 + u32::from(kind), DOT_PX, WHITE),
             }
@@ -262,16 +273,20 @@ mod tests {
             let k = |n: u64, of: u8| ((seed * 7 + n * 5) % u64::from(of + 1)) as u8;
             let parts = |n: u64| Parts(std::array::from_fn(|s| k(n + s as u64, KINDS[s])));
             let me = &mut b.fighters[0];
-            me.kit.other = (seed % 4 > 0).then(|| Piece { gun: (seed / 4 % 4) as u8, mag: 5, parts: parts(3) });
+            me.kit.other = (seed % 4 > 0).then(|| Piece { gun: (seed / 4 % 4) as u8, mag: (seed * 11 % 41) as u32, parts: parts(3) });
             me.takes_in_hand(Piece { gun: (seed % 4) as u8, mag: 27, parts: parts(1) });
             (me.kit.second, me.kit.lamp_on) = (seed % 3 == 0, seed % 2 == 0);
             let at = [me.x, me.y, me.z];
-            let what = if seed % 3 == 0 { Find::Gun(Piece { gun: (seed / 3 % 4) as u8, mag: super::super::real::GUNS[(seed / 3 % 4) as usize].mag, parts: parts(5) }) } else { let s = (seed % 5) as usize; Find::Part { slot: s as u8, kind: 1 + (seed / 5) as u8 % KINDS[s] } };
+            let what = if seed % 3 == 0 { Find::Gun(Piece { gun: (seed / 3 % 4) as u8, mag: (seed * 7 % 41) as u32, parts: parts(5) }) } else { let s = (seed % 5) as usize; Find::Part { slot: s as u8, kind: 1 + (seed / 5) as u8 % KINDS[s] } };
+            // Whatever is of use to him would come before it.
+            b.loot.clear();
             b.lying = vec![Lying { what, at, taken: false }];
             let me = b.player();
             let (hand, other) = (me.piece().map(|p| (p.gun, p.parts)), me.kit.other.map(|p| (p.gun, p.parts)));
+            let (loaded, behind) = (me.piece().map(|p| p.mag), me.kit.other.map(|p| p.mag));
             let there = KitSigns {
                 guns: if me.kit.second { [other, hand] } else { [hand, other] },
+                rounds: if me.kit.second { [behind, loaded] } else { [loaded, behind] },
                 hand: usize::from(me.kit.second),
                 power: me.scope.then(|| me.kit.times() as u32),
                 lamp: (me.kit.parts.0[RAIL] == LAMP).then_some(me.kit.lamp_on),
