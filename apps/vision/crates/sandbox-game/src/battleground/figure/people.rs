@@ -3,6 +3,7 @@
 use sandbox_world::rng::{hash2, Rng};
 
 use super::super::climb::How;
+use super::super::legs::Gait;
 use super::super::moves::{soft, Lands};
 use super::super::world::{turn_between, Fighter};
 use super::solid::{add, cross, frame, lerp, mul, paint, sub, unit, Heap, Kind, Paint, V};
@@ -128,21 +129,21 @@ impl Wear {
 
 /// Where the joints of somebody are, left before right.
 #[derive(Clone, Copy, Debug)]
-struct Pose {
-    hips: V,
+pub(crate) struct Pose {
+    pub hips: V,
     neck: V,
     /// To his right, at the hips and at the shoulders.
-    across: [V; 2],
+    pub across: [V; 2],
     head: V,
     looks: V,
     crown: V,
     hand: [V; 2],
     elbow_to: [V; 2],
-    foot: [V; 2],
-    knee_to: [V; 2],
+    pub foot: [V; 2],
+    pub knee_to: [V; 2],
     toe: [V; 2],
     /// Where the grip of the rifle is and where it points.
-    gun: Option<(V, V, V)>,
+    pub gun: Option<(V, V, V)>,
 }
 
 /// The joint between two ends, bent towards `to`. Where the end is too far it is drawn nearer.
@@ -167,27 +168,33 @@ const FORE: f32 = 0.27;
 const SHOULDER: f32 = 0.185;
 const HIP: f32 = 0.095;
 
-/// Metres of a double step: running, walking, crouched.
-const DOUBLE: [f32; 3] = [2.7, 1.36, 1.24];
 
-/// Feet that go: where one is in its turn, before (positive) or behind, and how high. `double`: the metres he goes in a whole turn. Who runs is
-/// in the air for a part of it.
-fn stride(turn: f32, long: f32, double: f32, lift: f32) -> (f32, f32) {
-    let (t, stands) = (turn.rem_euclid(1.0), long / double);
-    // On the ground it goes back as fast as he goes forward, then it is swung before him.
-    if t < stands { (long * 0.5 - double * t, 0.0) } else { let s = (t - stands) / (1.0 - stands); (long * (-0.5 + s * s * (3.0 - 2.0 * s)), lift * (s * std::f32::consts::PI).sin()) }
+/// Somebody under way: where he goes, against where he looks, the part of a double step gone, whether he runs, and how his feet go.
+#[derive(Clone, Copy, Debug)]
+struct Going {
+    way: f32,
+    turn: f32,
+    run: f32,
+    gait: Gait,
 }
 
-/// How somebody holds himself. `room`: how far behind him something stands, for who lies. `way`: the way he goes, against where he looks; `turn`: the part of a double step gone.
+/// Where his feet are when he stands or kneels, the left one before the right: to the right and before him. `low`: 0 upright, 1 crouched.
+pub fn feet_at_rest(low: f32, raised: f32) -> [[f32; 2]; 2] {
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    [[mix(-0.14, -0.13, low), mix(mix(0.05, 0.2, raised), 0.2, low)], [0.15, mix(mix(-0.07, -0.2, raised), -0.42, low)]]
+}
+
+/// How somebody holds himself. `stance`: which one of the three. `room`: how far behind him something stands, for who lies.
 #[allow(clippy::too_many_arguments)]
-fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, ground: [f32; 2], room: f32, odd: u64) -> Pose {
+fn holds(f: &Fighter, stance: usize, aims: bool, going: Option<Going>, turn: f32, ground: [f32; 2], room: f32, odd: u64) -> Pose {
+    let (way, runs) = (going.map(|g| g.way), going.is_none_or(|g| g.run > 0.5));
     let bed = |x: f32, z: f32| (x * ground[0] + z * ground[1]).clamp(-0.35, 0.35);
     let part = |k: u32| (odd >> (k * 8) & 255) as f32 / 255.0;
     let slant = f.pitch.clamp(-1.0, 1.0);
     let aim = [0.0, slant.sin(), slant.cos()];
     let up = [0.0, 1.0, 0.0];
     let turned = |a: f32| [a.cos(), 0.0, -a.sin()];
-    if f.stance == 2 {
+    if stance == 2 {
         // On his front: the head over the place where a round meets it, on his elbows with the back a little hollow, the legs behind him.
         let phase = turn * std::f32::consts::TAU;
         let crawl = if way.is_some() { phase.sin() } else { 0.0 };
@@ -237,7 +244,7 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
             gun: armed.then(|| if way.is_some() { ([0.15, 0.17, 0.3 + 0.12 * crawl], unit([-0.8, 0.12, 0.42 - 0.25 * crawl]), up) } else { ([0.08, 0.26, 0.28], unit([0.0, slant.sin().clamp(-0.1, 0.5), 1.0]), up) }),
         };
     }
-    let low = f.stance == 1;
+    let low = stance == 1;
     // Legs first.
     let (mut hips, mut lean) = ([0.0, 0.93, 0.0], 0.03);
     let mut foot = [[-0.12 - 0.04 * part(0), 0.09, 0.05], [0.13 + 0.04 * part(0), 0.09, -0.07]];
@@ -254,20 +261,34 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
         (knee_to[0], knee_to[1]) = ([-0.2, 0.3, 1.0], [0.25, -1.0, 0.7]);
         toe[1] = [0.1, -0.8, 0.5];
     }
-    if let Some(way) = way {
-        let (long, double, lift) = if low { (0.6, DOUBLE[2], 0.1) } else if runs { (0.78, DOUBLE[0], 0.34) } else { (0.64, DOUBLE[1], 0.12) };
+    let mut pelvis = None;
+    if let Some(Going { way, turn, run, gait }) = going {
         let (wx, wz) = way.sin_cos();
-        for (k, turn) in [turn, turn + 0.5].into_iter().enumerate() {
-            let (gone, high) = stride(turn, long, double, lift);
-            let side = if k == 0 { -0.09 } else { 0.09 };
-            foot[k] = [side + wx * gone, 0.09 + high, wz * gone - if low { 0.06 } else { 0.0 }];
-            // The toe hangs while the foot is in the air and behind.
-            toe[k] = unit([0.12 * side.signum() + 0.4 * wx, -1.6 * high - 0.5 * (-gone / long).max(0.0), 1.0]);
-            knee_to[k] = [0.1 * side.signum(), 0.0, 1.0];
+        // The hips come round to the way he goes, or to the way he comes from if that is nearer: about 30 degrees when he goes to a side.
+        let faces = soft(-0.45, 0.2, wz) * 2.0 - 1.0;
+        let round = 0.58 * wx * faces;
+        let full = turn * std::f32::consts::TAU;
+        for (k, t) in [turn, turn + 0.5].into_iter().enumerate() {
+            let (gone, high) = gait.foot(t);
+            let side = if k == 0 { -1.0 } else { 1.0 };
+            foot[k] = [side * gait.beside[0] + wx * gone, 0.09 + high, side * gait.beside[1] + wz * gone];
+            // Toes and knees go with the hips, and out a little: more when he steps to a side.
+            let out = round + side * (0.12 + 0.3 * wx * wx * if low { 1.0 } else { 0.4 });
+            // In the air a toe hangs. Going forward he comes down on the heel, going back on the toe.
+            let s = ((t.rem_euclid(1.0) - gait.stands()) / (1.0 - gait.stands())).clamp(0.0, 1.0);
+            let hangs = -1.4 * high * (1.0 - 0.6 * s) + if s > 0.75 { 1.2 * (s - 0.75) * wz.max(-0.7) } else { 0.0 } - 0.5 * run * (-gone / gait.long).max(0.0);
+            toe[k] = unit([out.sin(), hangs, out.cos()]);
+            knee_to[k] = [(out * 1.15).sin(), if low { 0.12 } else { 0.0 }, (out * 1.15).cos()];
         }
-        let bob = 0.03 * (turn * std::f32::consts::TAU * 2.0).cos();
-        hips = if low { [0.0, 0.52 + bob, -0.12] } else if runs { [0.0, 0.855 + bob, -0.03] } else { [0.0, 0.89 + bob * 0.5, -0.02] };
-        lean = if low { 0.62 } else if runs { 0.2 } else { 0.07 };
+        let bob = 0.013 * (full * 2.0).cos();
+        // Over the foot that stands, the left one in the first half.
+        let sways = -0.015 * (full - gait.stands() * std::f32::consts::PI).cos();
+        let back = (-wz).max(0.0);
+        let stands = 0.89 + (0.855 - 0.89) * run;
+        hips = if low { [sways, 0.57 - 0.045 * wx * wx + bob, -0.13] } else { [sways, stands - 0.02 * wx * wx + bob * (1.0 + run), -0.02] };
+        lean = if low { 0.6 + 0.1 * back } else { 0.07 + 0.13 * run * (1.0 - back) + 0.1 * back };
+        // Hips and shoulders turn against each other a few degrees.
+        pelvis = Some(round + 0.08 * full.cos());
     }
     for foot in &mut foot {
         foot[1] += bed(foot[0], foot[2]);
@@ -285,7 +306,7 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
     let head = [0.0, high + 0.125, (neck[2] + 0.035).clamp(-0.02, 0.05)];
     let twist = if aims { 0.45 } else if f.armed { 0.22 } else { 0.0 };
     let swing = if way.is_some() && !f.armed { (turn * std::f32::consts::TAU).cos() } else { 0.0 };
-    let shoulders = turned(twist + 0.12 * swing);
+    let shoulders = turned(twist + 0.12 * swing - going.map_or(0.0, |g| 0.05 * (g.turn * std::f32::consts::TAU).cos()));
     // Then the arms and what they hold.
     let of_gun = |grip: V, dir: V, fore: f32| (Some((grip, dir, up)), [add(add(grip, mul(dir, fore)), [0.0, -0.035, 0.0]), add(grip, [0.0, -0.05, 0.0])]);
     let mut looks = aim;
@@ -297,11 +318,13 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
         of_gun(add([0.085, high + 0.055, 0.05], mul(aim, 0.29)), aim, 0.25)
     } else if f.armed && runs && way.is_some() {
         let s = (turn * std::f32::consts::TAU).sin() * 0.05;
-        of_gun([0.17 + s, high - 0.36, 0.17], unit([-0.75, 0.42, 0.42]), 0.24)
+        of_gun([0.17 + s, high - 0.36 + 0.3 * s.abs(), 0.17], unit([-0.75, 0.42, 0.42 + s]), 0.24)
     } else if f.armed {
         // At ease: the muzzle down to the left, as low as each likes it.
         let drop = 0.35 + 0.75 * part(3);
-        of_gun([0.13, high - if low { 0.22 } else { 0.27 }, 0.21], unit([-0.35 - 0.2 * part(4), -drop, 0.8]), 0.23)
+        // It swings with his steps.
+        let s = going.map_or(0.0, |g| (g.turn * std::f32::consts::TAU).sin());
+        of_gun([0.13 + 0.022 * s, high - if low { 0.22 } else { 0.27 } + 0.012 * (2.0 * s * s - 1.0), 0.21], unit([-0.35 - 0.2 * part(4), -drop, 0.8]), 0.23)
     } else {
         let s = if way.is_some() { swing } else { 0.15 * (part(5) - 0.5) };
         let up = if runs && way.is_some() { 0.24 } else { 0.0 };
@@ -321,7 +344,7 @@ fn holds(f: &Fighter, aims: bool, runs: bool, way: Option<f32>, turn: f32, groun
         elbow_to[1] = [1.0, 0.2, -0.3];
         gun = gun.map(|(_, _, up)| ([0.05, high - 0.42, 0.18], unit([-0.6, -0.7, 0.1]), up));
     }
-    Pose { hips, neck, across: [turned(twist * 0.4 - 0.1 * swing), shoulders], head, looks, crown: up, hand, elbow_to, foot, knee_to, toe, gun }
+    Pose { hips, neck, across: [turned(pelvis.unwrap_or(twist * 0.4) - 0.1 * swing), shoulders], head, looks, crown: up, hand, elbow_to, foot, knee_to, toe, gun }
 }
 
 /// Between two ways to hold oneself: a rifle comes up in a moment, not from one picture to the next.
@@ -941,19 +964,46 @@ fn heap(point: f32) -> Heap {
     Heap { all: Vec::with_capacity(88), least: (point * 0.4).min(0.035), ..Heap::default() }
 }
 
+/// How somebody alive holds himself just now. `lean`: how the ground rises a metre to his right and before him.
+pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]) -> Pose {
+    let (odd, runs) = (habits(seed, who), runs(f, doing.goes));
+    let dice = (hash2(seed, who as i32, 77) & 255) as f32 / 255.0;
+    let level = f.level();
+    // Where nobody has kept count of his legs they go as one who goes evenly: from how far he has come.
+    let l = &f.legs;
+    let moving = (f.moving || f.swims) && !f.vault.is_some_and(|v| v.over.is_some());
+    let way = if l.set { turn_between(f.yaw, l.way) } else { doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)) };
+    let run = if l.set { l.run } else { f32::from(u8::from(runs)) };
+    let gait = Gait::of(level.min(1.0), run, way);
+    let turn = if l.set { l.turn } else { f.gone / if f.swims { 1.6 } else if f.stance == 2 { 0.9 } else { gait.double } + dice };
+    let going = Going { way, turn, run, gait };
+    let goes = if l.set { soft(0.0, 1.0, l.goes) } else { f32::from(u8::from(moving)) };
+    let room = doing.room.unwrap_or(9.0);
+    // From one stance to the next, from rest to going and from a lowered rifle to a raised one: always something between the two.
+    let blend = |t: f32, of: &dyn Fn(bool) -> Pose| match t { t if t <= 0.0 => of(false), t if t >= 1.0 => of(true), t => between(&of(false), &of(true), t) };
+    let one = |stance: usize, aims: bool| blend(goes, &|goes| holds(f, stance, aims, goes.then_some(going), if stance == 2 { f.gone / 0.9 + dice } else { turn }, lean, room, odd));
+    let raised = if f.armed { doing.raised.clamp(0.0, 1.0) } else { 0.0 };
+    let up = |stance: usize| blend(soft(0.0, 1.0, raised), &|aims| one(stance, aims));
+    let mut pose = blend(soft(0.0, 1.0, level), &|low| up(usize::from(low)));
+    if let Some(feet) = f.feet() {
+        // His feet are where he has set them down.
+        let bed = |x: f32, z: f32| (x * lean[0] + z * lean[1]).clamp(-0.35, 0.35);
+        for (k, [x, high, z]) in feet.into_iter().enumerate() {
+            let kneels = if k == 1 { 0.03 * level.min(1.0) * (1.0 - goes) } else { 0.0 };
+            pose.foot[k] = [x, 0.09 + kneels + high + bed(x, z), z];
+        }
+    }
+    if level > 1.0 {
+        let lies = up(2);
+        pose = if level >= 2.0 { lies } else { between(&pose, &lies, soft(0.0, 1.0, level - 1.0)) };
+    }
+    if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) }
+}
+
 /// Somebody alive. `lean`: how the ground rises a metre to his right and before him.
 pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2], point: f32) -> Model {
     let wear = Wear::of(seed, who);
-    let (odd, runs) = (habits(seed, who), runs(f, doing.goes));
-    // Metres of a double step.
-    let long = if f.swims { 1.6 } else if f.stance == 2 { 0.9 } else if f.stance == 1 { DOUBLE[2] } else if runs { DOUBLE[0] } else { DOUBLE[1] };
-    let turn = f.gone / long + (hash2(seed, who as i32, 77) & 255) as f32 / 255.0;
-    // Over a sill his legs do something else.
-    let way = ((f.moving || f.swims) && !f.vault.is_some_and(|v| v.over.is_some())).then(|| doing.goes.map_or(0.0, |g| turn_between(f.yaw, g.0)));
-    let stands = |aims: bool| holds(f, aims, runs, way, turn, lean, doing.room.unwrap_or(9.0), odd);
-    let raised = if f.armed { doing.raised.clamp(0.0, 1.0) } else { 0.0 };
-    let pose = match raised { 0.0 => stands(false), 1.0 => stands(true), t => between(&stands(false), &stands(true), t * t * (3.0 - 2.0 * t)) };
-    let pose = if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) };
+    let (level, pose) = (f.level(), pose_of(seed, f, who, doing, lean));
     let mut all = heap(point);
     // Who lies has it flat on his back, so that it does not look out of the grass that hides him.
     let mut wear = wear;
@@ -966,12 +1016,13 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
         rifle(&mut all, grip, dir, up, f.gun, f.scope, hash2(seed, who as i32, 5));
         flash = (f.flash_left > 0).then(|| add(grip, mul(dir, MUZZLE[f.gun as usize % 4] + 0.08)));
     }
-    if wear.tall < 1.0 && f.stance == 0 && !f.swims {
-        shrink(&mut all, wear.tall);
+    let shrinks = 1.0 + (wear.tall - 1.0) * (1.0 - level.min(1.0));
+    if shrinks < 1.0 && !f.swims {
+        shrink(&mut all, shrinks);
     }
     let mut m = Model::new([f.x, f.y, f.z], f.yaw + doing.turned, all.all);
     m.ground = lean;
-    m.flash = flash.map(|p| mul(p, if f.stance == 0 { wear.tall } else { 1.0 }));
+    m.flash = flash.map(|p| mul(p, shrinks));
     if doing.aloft.is_some() {
         // Nothing is under him that could be dark.
         m.stands = true;
@@ -1172,13 +1223,16 @@ mod tests {
 
     #[test]
     fn a_foot_on_the_ground_goes_back_as_fast_as_he_goes_forward() {
-        for (long, double) in [(0.78, DOUBLE[0]), (0.64, DOUBLE[1]), (0.6, DOUBLE[2])] {
-            let (a, b) = (stride(0.1, long, double, 0.1), stride(0.2, long, double, 0.1));
-            assert!((a.0 - b.0 - 0.1 * double).abs() < 1e-4 && a.1 == 0.0 && b.1 == 0.0 && stride(0.7, long, double, 0.1).1 > 0.08);
-            // It neither leaps where it leaves the ground nor where it comes down.
-            for t in [0.0, long / double, 1.0] {
-                let (a, b) = (stride(t - 1e-4, long, double, 0.1), stride(t + 1e-4, long, double, 0.1));
-                assert!((a.0 - b.0).abs() < 1e-2 && (a.1 - b.1).abs() < 1e-2);
+        for low in [0.0, 1.0] {
+            for (run, eighth) in [0.0f32, 1.0].into_iter().flat_map(|r| (0..8).map(move |k| (r, k as f32 * std::f32::consts::FRAC_PI_4))) {
+                let g = Gait::of(low, run, eighth);
+                let (a, b) = (g.foot(0.05), g.foot(0.15));
+                assert!((a.0 - b.0 - 0.1 * g.double).abs() < 1e-4 && a.1 == 0.0 && b.1 == 0.0 && g.foot(0.5 + g.stands() / 2.0).1 > 0.05, "{g:?}");
+                // It neither leaps where it leaves the ground nor where it comes down.
+                for t in [0.0, g.stands(), 1.0] {
+                    let (a, b) = (g.foot(t - 1e-4), g.foot(t + 1e-4));
+                    assert!((a.0 - b.0).abs() < 1e-2 && (a.1 - b.1).abs() < 1e-2, "{g:?} at {t}");
+                }
             }
         }
     }

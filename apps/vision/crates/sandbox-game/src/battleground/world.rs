@@ -276,6 +276,8 @@ pub struct Fighter {
     pub(super) flies: u32,
     pub(super) lands: Option<Landing>,
     pub(super) vault: Option<Vault>,
+    /// Where his feet stand and how far he is from one stance to the next. With `close`.
+    pub legs: super::legs::Legs,
     /// How high the thing lies that it goes for.
     pub(super) goal_y: f32,
     pub moving: bool,
@@ -291,7 +293,7 @@ pub struct Fighter {
 
 impl Fighter {
     pub fn eye(&self) -> [f32; 3] {
-        [self.x, self.y + EYE[self.stance] - self.dips(), self.z]
+        [self.x, self.y + self.eye_high() - self.dips(), self.z]
     }
 
     /// The camera, pushed in by a wall, stands so near behind him that his own back would fill the picture.
@@ -313,7 +315,7 @@ impl Fighter {
 
     /// The middle of the chest.
     pub fn chest(&self) -> [f32; 3] {
-        [self.x, self.y + (TALL[self.stance] - self.dips()) * 0.66, self.z]
+        [self.x, self.y + (self.tall() - self.dips()) * 0.66, self.z]
     }
 
     /// Set down somewhere else, it was there before.
@@ -334,7 +336,7 @@ impl Fighter {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0,
             medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, legs: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -515,6 +517,8 @@ pub struct Battle {
     pub map_open: bool,
     /// The wheel has drawn the open map nearer: a square of it, [`Battle::tile`].
     pub map_near: bool,
+    /// Diagnosis only: whoever crouches or lies down is there at once, as by the other rules, to see what the time it takes is worth.
+    pub ducks_at_once: bool,
     /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
     pub signs_only: bool,
     /// How far the head is turned from the body while LeftAlt is held.
@@ -698,7 +702,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -1238,6 +1242,12 @@ impl Battle {
             self.wear(i);
         }
         self.fly();
+        if self.config.close {
+            let (air, at_once) = (self.air.is_some(), self.ducks_at_once);
+            for (i, f) in self.fighters.iter_mut().enumerate().filter(|(_, f)| f.alive) {
+                f.legs_go(!f.swims && f.vault.is_none() && f.flies == 0 && !(i == 0 && air), at_once);
+            }
+        }
         let now = self.step;
         self.noises.retain(|n| now - n.step < 45);
         if self.fighters[0].alive {
@@ -2178,11 +2188,12 @@ impl Battle {
 
 /// Where a shot enters a fighter, and whether at the head.
 pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)> {
-    let tall = TALL[f.stance] - f.dips();
-    let half = if f.stance == 2 { 0.5 } else { BODY_R };
+    let tall = f.tall() - f.dips();
+    let lies = f.level() > 1.5;
+    let half = if lies { 0.5 } else { BODY_R };
     let part = |y0: f32, y1: f32, r: f32| ray_box(o, d, &Block { lo: [f.x - r, f.z - r], hi: [f.x + r, f.z + r], y: [f.y + y0, f.y + y1], solid: Solid::Wall });
     let head = part(tall - HEAD_H, tall, 0.13);
-    let body = if f.stance == 2 && f.stretched {
+    let body = if lies && f.stretched {
         // Turned to where he looks: shoulders, back and legs in one long box.
         let (sin, cos) = f.yaw.sin_cos();
         // On a slope he lies along it, as he is drawn.

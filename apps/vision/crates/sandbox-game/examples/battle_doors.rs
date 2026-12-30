@@ -1,4 +1,4 @@
-//! The flight, doors and windows in numbers, on the processor alone: `battle_doors flight|match|bots FIRST MATCHES [SECONDS] [drawn] [THINKS]`.
+//! The flight, doors, windows and duels in numbers, on the processor alone: `battle_doors flight|match|bots|duel FIRST MATCHES [SECONDS] [drawn] [THINKS]`.
 //! `flight`: from the plane to the ground with told senses. `match`: SECONDS of a match, what became of the player as JSON. `bots`: how long the bots
 //! stand, how long they go up and down before something, and how many are left. `drawn`: the signs are read off the whole picture, not off black.
 
@@ -52,6 +52,36 @@ fn main() {
             }).collect();
             let sum = |k: usize| games.iter().map(|g| g.0[k]).sum::<u32>() as f32;
             println!("{n} islands, {seconds} s: stood {:.2} % of the time, went up and down {:.2} %, left {:?}, armed {:?}, things taken {:?}", 100.0 * sum(1) / sum(0), 100.0 * sum(3) / sum(2), games.iter().map(|g| g.1).collect::<Vec<_>>(), games.iter().map(|g| g.2).collect::<Vec<_>>(), games.iter().map(|g| g.3).collect::<Vec<_>>());
+        }
+        // The player, told everything, against one high bot in the open at 15 to 70 m: as he is, kneeling to shoot, and kneeling at once.
+        "duel" => {
+            for (name, kneels, at_once) in [("standing", false, false), ("kneels in a quarter of a second", true, false), ("kneels at once", true, true)] {
+                let ends: Vec<(bool, bool, f32)> = (first..first + n).into_par_iter().filter_map(|seed| {
+                    let mut game = Battle::new(seed, BattleConfig { bots: 1, size_m: 400.0, like: false, first_wait_s: 600.0, ..config });
+                    game.ducks_at_once = at_once;
+                    let (far, turn) = (15.0 + (seed % 12) as f32 * 5.0, (seed % 7) as f32 * 0.9);
+                    let (x, z) = (0..900u32).map(|k| (60.0 + (k % 30) as f32 * 9.0, 60.0 + (k / 30) as f32 * 9.0)).find(|(x, z)| {
+                        let q = (x + far * turn.sin(), z + far * turn.cos());
+                        let eye = |p: (f32, f32)| [p.0, game.land.height(p.0, p.1) + 1.5, p.1];
+                        game.free(*x, *z) && game.free(q.0, q.1) && game.land.height(*x, *z) > 0.8 && game.land.height(q.0, q.1) > 0.8 && !game.blocked(eye((*x, *z)), eye(q)) && !game.blocked(eye(q), eye((*x, *z)))
+                    })?;
+                    game.set_down(x, z, turn + ((seed % 5) as f32 - 2.0) * 0.25);
+                    let q = (x + far * turn.sin(), z + far * turn.cos());
+                    let y = game.land.height(q.0, q.1);
+                    let him = &mut game.fighters[1];
+                    (him.x, him.y, him.z, him.yaw, him.health) = (q.0, y, q.1, turn + std::f32::consts::PI + ((seed % 3) as f32 - 1.0) * 0.4, 100.0);
+                    for f in &mut game.fighters {
+                        (f.armed, f.mag, f.spare) = (true, 30, 90);
+                    }
+                    let mut player = Survivor::of(&game.config);
+                    (player.kneels, player.thinks) = (kneels, thinks);
+                    play_on(&mut game, &mut player, &mut Numb, 30 * 60, Told { people: true, things: true, ways: true, sounds: true }, false).expect("a lawful match");
+                    let t = game.truth();
+                    Some((t.died_of.is_none(), t.kills > 0, t.damage))
+                }).collect();
+                let count = |f: &dyn Fn(&(bool, bool, f32)) -> bool| ends.iter().filter(|e| f(e)).count();
+                println!("{name}: {} duels, the player lives {}, he kills {}, harm {:.1}", ends.len(), count(&|e| e.0), count(&|e| e.1), ends.iter().map(|e| e.2).sum::<f32>() / ends.len().max(1) as f32);
+            }
         }
         "match" => {
             for line in (first..first + n).into_par_iter().map(|seed| {
