@@ -241,7 +241,7 @@ impl Battle {
         let f = &self.fighters[i];
         let (eye, blind) = (f.eye(), f.kit.dazzled > BLIND_ALL);
         let before = |p: [f32; 3]| turn_between(f.yaw, (p[0] - f.x).atan2(p[2] - f.z)).abs() < 0.96;
-        self.lamps().iter().filter(|l| l.who != i).filter_map(|l| {
+        self.lamps().iter().filter(|l| l.who != i && self.is_foe(i, l.who)).filter_map(|l| {
             let to = [eye[0] - l.at[0], eye[1] - l.at[1], eye[2] - l.at[2]];
             let far = dot(to, to).sqrt().max(0.1);
             let dark = 1.0 - self.light_at(l.at);

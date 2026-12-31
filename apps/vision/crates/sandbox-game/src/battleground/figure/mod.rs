@@ -8,6 +8,7 @@ pub mod flight;
 pub mod goods;
 pub mod people;
 pub mod solid;
+pub mod wares;
 
 use super::look::Style;
 use super::view::{FRAME_H, FRAME_W};

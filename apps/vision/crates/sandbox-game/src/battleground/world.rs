@@ -168,6 +168,9 @@ pub struct BattleConfig {
     /// 0 day to 1 night.
     #[serde(default)]
     pub dark: f32,
+    /// What the match is about. A raid has a map, an end and a bag of its own (raid.rs); best made by [`BattleConfig::raid`].
+    #[serde(default, skip_serializing_if = "super::raid::Mode::is_zone")]
+    pub mode: super::raid::Mode,
 }
 
 fn yes() -> bool {
@@ -176,7 +179,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone }
     }
 }
 
@@ -644,6 +647,8 @@ pub struct Battle {
     shot_held: bool,
     /// Steps since the player began to aim: a scope shows nothing at first.
     pub(super) aims_for: u32,
+    /// Everything that only a raid has.
+    pub raid: Option<Box<super::raid::Raid>>,
 }
 
 /// Distance at which a ray from `o` along `d` enters a box, if it does.
@@ -727,8 +732,12 @@ impl Battle {
         let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, ..config };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
-        let land = Land::new(seed, size, &mut rng);
-        let (mut blocks, mut loot, mut houses) = lay_out(&land, &mut rng, config.floors);
+        let mut plan = (config.mode == super::raid::Mode::Raid).then(|| super::foundry::build(seed));
+        let land = if plan.is_some() { Land::paved(size) } else { Land::new(seed, size, &mut rng) };
+        let (mut blocks, mut loot, mut houses) = match &mut plan {
+            Some(p) => (std::mem::take(&mut p.blocks), Vec::new(), p.houses.clone()),
+            None => lay_out(&land, &mut rng, config.floors),
+        };
         if config.throwables {
             // With dice of their own: the island itself and what lay on it stay as they were.
             let mut dice = Rng::new(seed ^ 0x7468_726f_77);
@@ -779,7 +788,7 @@ impl Battle {
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
-            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0,
+            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
@@ -799,6 +808,9 @@ impl Battle {
         if config.like {
             battle.cars = super::cars::park(&battle.land, seed, |x, z| battle.is_free(x, z));
             battle.board();
+        }
+        if let Some(plan) = plan {
+            battle.begins_raid(plan);
         }
         battle
     }
@@ -1375,7 +1387,7 @@ impl Battle {
             let me = &self.fighters[0];
             self.tally.empty += u32::from(me.armed && me.mag == 0 && me.spare > 0 && me.reload_left == 0);
         }
-        if !self.fighters[0].alive || (self.alive() <= 1 && !self.goes_on) {
+        if self.raid.is_some() && self.raid_goes_on() || !self.fighters[0].alive || (self.alive() <= 1 && !self.goes_on) {
             self.over = true;
             if self.fighters[0].alive {
                 self.fighters[0].place = 1;
@@ -1695,6 +1707,8 @@ impl Battle {
         if heal && self.fighters[0].medkits > 0 && self.fighters[0].health < 80.0 && self.fighters[0].heal_left == 0 {
             self.fighters[0].heal_left = if self.config.real { real::HEAL_STEPS } else { HEAL_STEPS };
         }
+        let pick = pick && !self.raid_takes();
+        self.raid_keys(input);
         // With the key for haste held the door comes before what lies at the feet.
         let hastes = self.config.kicks_doors && input.has("LeftShift");
         if pick && hastes && self.door_before(0).filter(|d| self.is_shut(*d)).is_some_and(|d| self.kicks_in(0, d)) {
@@ -2063,7 +2077,7 @@ impl Battle {
     }
 
     pub(super) fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
-        let speed = self.legs_allow(i, speed) * self.fighters[i].pace();
+        let speed = self.legs_allow(i, speed) * self.fighters[i].pace() * self.burden(i);
         let speed = if self.fighters[i].swims { speed.min(if self.config.real { real::SWIM } else { SWIM }) } else { speed };
         let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
@@ -2317,6 +2331,9 @@ impl Battle {
 
     /// Goes for what it wants: a rifle, things, the zone.
     pub(super) fn wander(&mut self, i: usize) {
+        if self.raid.is_some() {
+            return self.keeps_to_his_part(i);
+        }
         if self.fighters[i].mind.level != Level::Old && (self.step + i as u64) % 45 == 0 {
             let f = &self.fighters[i];
             if self.next_zone.outside(f.goal.0, f.goal.1) > 0.0 && (f.armed || self.zone_clock_s().1 < self.config.first_wait_s * 0.5) {

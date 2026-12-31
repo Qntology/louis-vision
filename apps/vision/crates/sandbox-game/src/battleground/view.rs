@@ -173,6 +173,8 @@ enum What<'a> {
     Kicks(&'a Fighter),
     /// A dropped gun or a part (kit.rs).
     Find(super::kit::Find),
+    /// Something of a raid (wares.rs).
+    Ware(u8),
     /// Of this radius.
     Smoke(f32),
     /// Of a pane that broke, falling or on the ground.
@@ -440,7 +442,8 @@ impl<'a> View<'a> {
         let plane = game.flies_there().filter(|(at, _)| near(at[0], at[2], 900.0)).map(|(at, way)| Card { x: at[0], y: at[1], z: at[2], half: 20.0, what: What::Plane(way), model: None });
         let canopy = game.canopy().map(|(open, down)| Card { x: me.x, y: me.y, z: me.z, half: 7.0, what: What::Canopy(open, down), model: None });
         let lying = game.lying.iter().filter(|l| !l.taken && near(l.at[0], l.at[2], 60.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Find(l.what), model: None });
-        people.chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+        let wares = game.raid.iter().flat_map(|r| r.lying.iter()).filter(|l| !l.taken && near(l.at[0], l.at[2], 40.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Ware(l.ware), model: None });
+        people.chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
     }
 
     fn look(&self) -> Option<Look<'_>> {
@@ -476,6 +479,7 @@ impl<'a> View<'a> {
                 What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(0), point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
                 What::Find(what) => figure::goods::find(&what, at, game.seed, point),
+                What::Ware(ware) => figure::wares::ware(ware, at, game.seed, point),
                 What::Thing(kind) => {
                     let lies = game.loot.iter().rev().find(|l| l.x == c.x && l.z == c.z && l.kind == kind);
                     match lies.and_then(|l| game.kit_of(l)) {
@@ -583,7 +587,8 @@ impl<'a> View<'a> {
         let mut since = [0.35f32; H];
         // The highest the ground rises in the picture, to a part of a row.
         let mut crest = H as f32;
-        let ends = if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them.
+        let ends = if game.raid.is_some() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
         // Every row of a step gets the look of its own place, else the steps would show as bands.
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
@@ -690,7 +695,7 @@ impl<'a> View<'a> {
                 out[y] = ink(if over[y] > 0.0 { mix(c, out[y].map(f32::from), over[y]) } else { c });
             }
         }
-        for y in 0..filled {
+        for y in 0..if game.raid.is_some() { 0 } else { filled } {
             if let Some(style) = &self.style {
                 let up = (horizon - y as f32 - 0.5) * square / focal;
                 let long = (1.0 + up * up).sqrt();
@@ -979,7 +984,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
-            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Bits(_) | What::Kicks(_) => return,
+            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -994,7 +999,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
-                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Bits(_) | What::Kicks(_) => None,
+                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };
@@ -1120,6 +1125,9 @@ impl<'a> View<'a> {
         let degrees = me.yaw.to_degrees().rem_euclid(360.0).round() as u32 % 360;
         self.number(HEADING_AT.0, HEADING_AT.1, degrees, HEADING_AT.2, white);
         self.kit_signs();
+        if self.raid_signs() {
+            return;
+        }
         let first = game.has_kits().then(|| game.nearest_find()).flatten();
         if let Some((super::kit::Near::Lying(_), Some(what))) = first {
             self.finds_sign(&what);
@@ -1151,7 +1159,8 @@ impl<'a> View<'a> {
         let game = self.game;
         let me = game.player();
         let size = game.config.size_m;
-        self.chart(MAP_AT, MAP_PX, (me.x, me.z), MAP_SHOWS_M / MAP_PX as f32);
+        let shows = if game.raid.is_some() { super::raid_signs::MAP_M } else { MAP_SHOWS_M };
+        self.chart(MAP_AT, MAP_PX, (me.x, me.z), shows / MAP_PX as f32);
         let (shrinking, left) = game.zone_clock_s();
         if game.config.like || game.config.streamed {
             // Over open ground a stream left nothing of its blue: 60 of 300 pictures could not be read (2026-12-29).
@@ -1236,6 +1245,9 @@ fn plan_px(size: f32) -> usize {
 /// The whole island on [`plan_px`] by as many points, the far side first.
 fn from_above(game: &Battle) -> Vec<[f32; 3]> {
     let across = plan_px(game.config.size_m);
+    if game.raid.is_some() {
+        return super::raid_signs::floor_plan(game, across);
+    }
     let scale = game.config.size_m / across as f32;
     let place = |i: usize| (((i % across) as f32 + 0.5) * scale, ((across - 1 - i / across) as f32 + 0.5) * scale);
     let mut plan: Vec<[f32; 3]> = (0..across * across).into_par_iter().map(place).map(|(x, z)| ground(game, x, z, game.land.height(x, z), FAR).map(|v| v * 0.92)).collect();

@@ -1,0 +1,748 @@
+//! The other kind of match on our own island: a raid. Nobody has to be the last. Whoever plays begins somewhere in the works (foundry.rs), searches what
+//! stands there, fills a bag that gets heavy (bag.rs, wares.rs), and has to be out of the gate before the time is up. What he carries out counts; who dies or
+//! comes too late has nothing. Four weak ones keep to their part of the works.
+//!
+//! Walking, doors, guns, armour, lamps, leaning and hearing are those of every match. What is here hangs on them at few places, and without [`Mode::Raid`] none
+//! of it is asked. Keys: `f` takes up and begins to search, `Tab` opens the bag, the wheel goes through it and `g` lets go what is chosen.
+//!
+//! **Still to come, and where it belongs:** gates that want a key or a sign, more than one: [`Plan::exit`]. Kinds of rounds, dressings that dress, keys:
+//! [`wares::Sort`]. What stays in somebody's keeping between two raids: whoever reads [`RaidTruth`]. A leader of the four who comes late: `begins_raid`.
+
+use std::sync::Arc;
+
+use sandbox_world::rng::Rng;
+use serde::{Deserialize, Serialize};
+
+use super::armour::Kit;
+use super::bag::{self, Bag};
+use super::foundry::{self, Plan, Stand};
+use super::kit::{Parts, Piece, LAMP, RAIL};
+use super::wares::{self, of, Sort, CARTON, MEDKIT};
+use super::ways::Ways;
+use super::world::{turn_between, Battle, BattleConfig, LootKind};
+use super::{Level, StepInput, STEPS_PER_S};
+
+/// What a match is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// To be the last while the zone shrinks.
+    #[default]
+    Zone,
+    /// To carry something out in time.
+    Raid,
+}
+
+impl Mode {
+    pub fn is_zone(&self) -> bool {
+        *self == Mode::Zone
+    }
+}
+
+/// Seconds until the gate shuts for good, and that it takes to leave by it.
+pub const LASTS_S: u32 = 420;
+pub const LEAVES_S: u32 = 7;
+pub const LEAVES: u32 = LEAVES_S * STEPS_PER_S;
+pub const LASTS: u64 = LASTS_S as u64 * STEPS_PER_S as u64;
+pub const BOTS: u32 = 4;
+/// None of them begins nearer to the player, nor where he could see him.
+const BEGINS_M: f32 = 24.0;
+/// From so near a thing is taken up, and something is searched.
+const REACH_M: f32 = 1.8;
+const SEARCHES_M: f32 = 1.6;
+/// How fast one of the four goes about, and how fast after somebody he knows of.
+const STROLLS: f32 = 2.2;
+const GOES_AFTER: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    Out,
+    Dead,
+    Late,
+}
+
+/// A thing on the floor.
+#[derive(Clone, Copy, Debug)]
+pub struct Lies {
+    pub ware: u8,
+    pub at: [f32; 3],
+    pub found: bool,
+    pub taken: bool,
+}
+
+/// What is still in something that can be searched.
+#[derive(Clone, Debug)]
+pub struct Holds {
+    pub stand: Stand,
+    pub left: Vec<u8>,
+    pub searched: bool,
+}
+
+/// The works, and the ways through them. It never changes.
+#[derive(Debug)]
+pub struct Stage {
+    pub plan: Plan,
+    pub ways: Ways,
+}
+
+/// Where one of the four is going.
+#[derive(Clone, Debug, Default)]
+struct Walk {
+    way: Vec<[f32; 3]>,
+    rests: u32,
+    stuck: u32,
+    after: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Raid {
+    pub stage: Arc<Stage>,
+    pub bag: Bag,
+    pub open: bool,
+    /// Which thing in the bag is chosen.
+    pub chosen: usize,
+    pub lying: Vec<Lies>,
+    pub chests: Vec<Holds>,
+    /// What is being searched, and the steps since it was begun.
+    pub search: Option<(usize, u32)>,
+    /// Steps in the gate without having left it.
+    pub leaving: u32,
+    pub end: Option<End>,
+    walks: Vec<Walk>,
+    searched: u32,
+    dropped: u32,
+}
+
+/// What a scorer may read. The player never gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct RaidTruth {
+    pub end: Option<End>,
+    pub s: f32,
+    /// What it was worth that he carried out: nothing unless he is out.
+    pub carried_out: u32,
+    /// What he had found and still had when it ended.
+    pub had: u32,
+    pub kg: f32,
+    pub searched: u32,
+    pub dropped: u32,
+}
+
+impl BattleConfig {
+    /// A raid through Foundry by the closest rules. `dark`: 0 for the day, 1 for the same works at night.
+    pub fn raid(dark: f32) -> Self {
+        BattleConfig { mode: Mode::Raid, size_m: foundry::SIZE, bots: BOTS, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, throwables: false, ..BattleConfig::official_close() }
+    }
+}
+
+impl Raid {
+    fn thing_near(&self, at: [f32; 3], may: impl Fn(&Lies) -> bool) -> Option<usize> {
+        let far = |l: &Lies| (l.at[0] - at[0]).hypot(l.at[2] - at[2]);
+        let near = self.lying.iter().enumerate().filter(|(_, l)| !l.taken && (l.at[1] - at[1]).abs() < 1.6 && far(l) < REACH_M && may(l));
+        near.min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(n, _)| n)
+    }
+}
+
+impl Battle {
+    /// Puts everybody into the works: called once, when the match has been made as every other is.
+    pub(super) fn begins_raid(&mut self, plan: Plan) {
+        // None of what belongs to the island: no plane, no cars, nothing under its roofs, and a zone that holds all and stays.
+        (self.air, self.descent) = (None, Default::default());
+        self.cars.clear();
+        self.loot.clear();
+        self.lying.clear();
+        self.zone.r = 8.0 * self.config.size_m;
+        self.next_zone = self.zone;
+        // The clock of the zone is that of the raid.
+        (self.phase_left, self.goes_on) = (LASTS as u32 - 1, true);
+        if let Some(homes) = self.homes.as_mut().and_then(Arc::get_mut) {
+            homes.paint = plan.paint.clone();
+        }
+        let mut dice = Rng::new(self.seed ^ 0x7261_6964);
+        let exit = plan.exit.expect("the works have a gate").middle();
+        let far = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        // Not beside the gate.
+        let mut starts: Vec<[f32; 3]> = plan.starts.clone();
+        starts.sort_by(|a, b| far(*b, exit).total_cmp(&far(*a, exit)));
+        let start = starts[dice.below(3) as usize];
+        let ways = {
+            let doors = self.doors.clone();
+            (0..doors.len()).for_each(|d| self.sets_door(d, 1.0));
+            let ways = Ways::from(self, start);
+            self.doors = doors;
+            ways
+        };
+        let chests: Vec<Holds> = plan.chests.iter().map(|s| {
+            let (least, most) = s.chest.holds();
+            Holds { stand: *s, left: (0..least + dice.below(most - least + 1)).map(|_| s.room.deals(&mut dice)).collect(), searched: false }
+        }).collect();
+        let lying = plan.floors.iter().map(|(at, room)| Lies { ware: room.deals(&mut dice), at: *at, found: true, taken: false }).collect();
+        let look = |f: [f32; 3]| (self.config.size_m / 2.0 - f[0]).atan2(self.config.size_m / 2.0 - f[2]);
+        for i in 0..self.fighters.len() {
+            let at = if i == 0 { start } else {
+                let part = plan.parts[(i - 1) % plan.parts.len()];
+                let there: Vec<[f32; 3]> = ways.places.iter().filter(|p| part.holds(**p) && far(**p, start) > BEGINS_M && self.blocked([start[0], start[1] + 1.6, start[2]], [p[0], p[1] + 1.2, p[2]])).copied().collect();
+                if there.is_empty() { part.middle() } else { there[dice.below(there.len() as u32) as usize] }
+            };
+            let yaw = if i == 0 { look(at) } else { dice.range_f32(-3.1, 3.1) };
+            let f = &mut self.fighters[i];
+            (f.x, f.y, f.z, f.yaw, f.goal, f.goal_y) = (at[0], at[1], at[2], yaw, (at[0], at[2]), at[1]);
+            f.stays_put();
+            let gun = if i == 0 { 0 } else { 2 };
+            f.takes_in_hand(Piece { gun, mag: Parts::default().holds(gun), parts: Parts::default().with(RAIL, LAMP) });
+            f.spare = 2 * wares::CARTON_HOLDS;
+            if i == 0 {
+                f.medkits = 1;
+                f.puts(LootKind::Vest, Some(Kit::new(LootKind::Vest, 2)));
+            }
+        }
+        let mut bag = Bag::default();
+        for ware in [CARTON, CARTON, MEDKIT] {
+            bag.takes(ware, false, 0.0);
+        }
+        let walks = vec![Walk::default(); self.fighters.len()];
+        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, leaving: 0, end: None, walks, searched: 0, dropped: 0 }));
+    }
+
+    /// Kilograms on the body of the player beside his bag.
+    pub fn worn_kg(&self) -> f32 {
+        let f = self.player();
+        let guns: f32 = [f.piece(), f.kit.other].iter().flatten().map(|p| wares::GUNS_KG[p.gun as usize % 4]).sum();
+        let level = |on: bool, level: u8, kg: [f32; 3]| if on { kg[usize::from(level.clamp(1, 3)) - 1] } else { 0.0 };
+        guns + level(f.helmet, f.worn.helmet, wares::HELMETS_KG) + level(f.vest, f.worn.vest, wares::VESTS_KG)
+    }
+
+    /// How fast somebody goes with what he carries, of what he goes without. Only the player of a raid has a bag.
+    pub(super) fn burden(&self, i: usize) -> f32 {
+        match &self.raid {
+            Some(r) if i == 0 => bag::pace(r.bag.kg() + self.worn_kg()),
+            _ => 1.0,
+        }
+    }
+
+    /// The four are of one mind: they neither look for nor shoot at each other. In every other match all are against all.
+    pub(super) fn is_foe(&self, i: usize, j: usize) -> bool {
+        self.raid.is_none() || (i == 0) != (j == 0)
+    }
+
+    /// What the key takes up where he stands, and whether it goes into the bag. What has room comes before what has not.
+    pub(super) fn ware_at_his_feet(&self) -> Option<(usize, bool)> {
+        let (r, me, worn) = (self.raid.as_ref()?, self.player(), self.worn_kg());
+        let at = [me.x, me.y, me.z];
+        r.thing_near(at, |l| r.bag.has_room(l.ware, worn)).map(|n| (n, true)).or_else(|| r.thing_near(at, |_| true).map(|n| (n, false)))
+    }
+
+    /// What he stands before and has not searched yet.
+    pub(super) fn chest_before(&self) -> Option<usize> {
+        let (r, me) = (self.raid.as_ref()?, self.player());
+        let far = |s: &Stand| (s.before[0] - me.x).hypot(s.before[2] - me.z);
+        let faces = |s: &Stand| turn_between(me.yaw, (s.at[0] - me.x).atan2(s.at[2] - me.z)).abs() < 1.0;
+        let near = r.chests.iter().enumerate().filter(|(_, c)| !c.searched && (c.stand.before[1] - me.y).abs() < 1.0 && far(&c.stand) < SEARCHES_M && faces(&c.stand));
+        near.min_by(|a, b| far(&a.1.stand).total_cmp(&far(&b.1.stand))).map(|(n, _)| n)
+    }
+
+    /// The key that takes up, in a raid. False: there is nothing for it to do here, and it goes on to the guns and the doors.
+    pub(super) fn raid_takes(&mut self) -> bool {
+        if self.raid.is_none() {
+            return false;
+        }
+        if let Some((n, true)) = self.ware_at_his_feet() {
+            let worn = self.worn_kg();
+            let r = self.raid.as_mut().expect("a raid");
+            let l = r.lying[n];
+            r.bag.takes(l.ware, l.found, worn);
+            r.lying[n].taken = true;
+            match of(l.ware).sort {
+                Sort::Rounds(n) => self.fighters[0].spare += n,
+                Sort::Medical { heals: true } => self.fighters[0].medkits += 1,
+                _ => {}
+            }
+            self.has_picked();
+            return true;
+        }
+        let Some(chest) = self.chest_before().filter(|_| self.door_before(0).is_none()) else { return false };
+        let r = self.raid.as_mut().expect("a raid");
+        if r.search.is_none_or(|s| s.0 != chest) {
+            r.search = Some((chest, 0));
+        }
+        true
+    }
+
+    /// The keys for the bag.
+    pub(super) fn raid_keys(&mut self, input: &StepInput) {
+        if self.raid.is_none() {
+            return;
+        }
+        let (opens, lets_go) = (self.pressed(input, "Tab"), self.pressed(input, "g"));
+        let map = self.map_open;
+        let r = self.raid.as_mut().expect("a raid");
+        r.open ^= opens;
+        let n = r.bag.all.len();
+        if r.open && !map && n > 0 {
+            r.chosen = (r.chosen as i32 - input.scroll).rem_euclid(n as i32) as usize;
+        }
+        if r.open && lets_go {
+            let n = r.chosen;
+            self.leaves_behind(n);
+        }
+    }
+
+    /// Lets a thing out of the bag fall before his feet.
+    pub(super) fn leaves_behind(&mut self, n: usize) {
+        let me = self.player();
+        let (x, z, y) = (me.x + 0.6 * me.yaw.sin(), me.z + 0.6 * me.yaw.cos(), me.y);
+        // Not into the wall he stands at.
+        let (x, z) = if self.room_for([x, y, z]) { (x, z) } else { (me.x, me.z) };
+        let at = [x, self.lies_at(x, z, y + 0.1), z];
+        let r = self.raid.as_mut().expect("a raid");
+        let Some(p) = r.bag.gives(n) else { return };
+        r.lying.push(Lies { ware: p.ware, at, found: p.found, taken: false });
+        r.dropped += 1;
+        r.chosen = r.chosen.min(r.bag.all.len().saturating_sub(1));
+        let f = &mut self.fighters[0];
+        match of(p.ware).sort {
+            Sort::Rounds(n) => f.spare = f.spare.saturating_sub(n),
+            Sort::Medical { heals: true } => f.medkits = f.medkits.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    /// One step of the raid, after everybody has had his. True: it is over.
+    pub(super) fn raid_goes_on(&mut self) -> bool {
+        let Some(mut r) = self.raid.take() else { return false };
+        // What somebody who fell had with him of these kinds lies there as things for the bag.
+        for l in self.loot.iter_mut().filter(|l| !l.taken) {
+            let ware = match l.kind { LootKind::Ammo => CARTON, LootKind::Medkit => MEDKIT, _ => continue };
+            l.taken = true;
+            r.lying.push(Lies { ware, at: [l.x, l.y, l.z], found: true, taken: false });
+        }
+        let me = &self.fighters[0];
+        // An empty carton is thrown away, and so is a medkit that was used.
+        while r.bag.count(CARTON) > me.spare.div_ceil(wares::CARTON_HOLDS) && r.bag.uses_up(CARTON) {}
+        while r.bag.count(MEDKIT) > me.medkits && r.bag.uses_up(MEDKIT) {}
+        r.chosen = r.chosen.min(r.bag.all.len().saturating_sub(1));
+        if let Some((n, gone)) = r.search {
+            let s = r.chests[n].stand;
+            let busy = me.moving || me.flash_left > 0 || me.reload_left > 0 || self.hurt_mark < 2 || me.vault.is_some() || !me.alive;
+            r.search = if busy || (s.before[0] - me.x).hypot(s.before[2] - me.z) > SEARCHES_M { None } else { Some((n, gone + 1)) };
+            let (opens, each) = s.chest.takes();
+            if r.search.is_some() && gone + 1 >= opens && (gone + 1 - opens) % each == 0 {
+                // One after the other it comes to lie before him.
+                if gone + 1 > opens || r.chests[n].left.is_empty() {
+                    if let Some(ware) = r.chests[n].left.pop() {
+                        let k = r.chests[n].left.len() as f32 - 1.0;
+                        let (dx, dz) = (s.before[0] - s.at[0], s.before[2] - s.at[2]);
+                        let long = dx.hypot(dz).max(0.1);
+                        let (x, z) = (s.before[0] - 0.3 * dx / long + 0.4 * k * dz / long, s.before[2] - 0.3 * dz / long - 0.4 * k * dx / long);
+                        let y = self.lies_at(x, z, s.before[1] + 0.1);
+                        r.lying.push(Lies { ware, at: [x, y, z], found: true, taken: false });
+                    }
+                    if r.chests[n].left.is_empty() {
+                        (r.search, r.chests[n].searched) = (None, true);
+                        r.searched += 1;
+                    }
+                }
+            }
+        }
+        let gate = r.stage.plan.exit.expect("the works have a gate");
+        r.leaving = if me.alive && gate.holds([me.x, me.y, me.z]) { r.leaving + 1 } else { 0 };
+        let end = if !me.alive { Some(End::Dead) } else if r.leaving >= LEAVES { Some(End::Out) } else if self.step >= LASTS { Some(End::Late) } else { None };
+        r.end = r.end.or(end);
+        let over = r.end.is_some();
+        self.raid = Some(r);
+        over
+    }
+
+    pub fn raid_truth(&self) -> Option<RaidTruth> {
+        let r = self.raid.as_ref()?;
+        let had = r.bag.worth();
+        Some(RaidTruth { end: r.end, s: self.step as f32 / STEPS_PER_S as f32, carried_out: if r.end == Some(End::Out) { had } else { 0 }, had, kg: r.bag.kg(), searched: r.searched, dropped: r.dropped })
+    }
+
+    /// What one of the four does while he sees nobody: goes from place to place of his part, stands there for a while, and looks where he heard or lost
+    /// somebody, if that is not beyond it.
+    pub(super) fn keeps_to_his_part(&mut self, i: usize) {
+        let Some(mut raid) = self.raid.take() else { return };
+        let stage = raid.stage.clone();
+        let mut walk = std::mem::take(&mut raid.walks[i]);
+        self.raid = Some(raid);
+        let part = stage.plan.parts[(i - 1) % stage.plan.parts.len()];
+        let f = &self.fighters[i];
+        let here = [f.x, f.y, f.z];
+        // As near to there as his part goes.
+        let into = |k: usize, v: f32| v.clamp(part.lo[k] + 0.5, part.hi[k] - 0.5);
+        let known = f.mind.known.map(|k| ([into(0, k.at.0), part.y, into(1, k.at.1)], k.step));
+        if let Some((at, step)) = known.filter(|k| k.1 > walk.after + 30) {
+            // Something may stand just there.
+            let about = [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)].map(|(x, z)| [at[0] + x, at[1], at[2] + z]);
+            if let Some(way) = about.into_iter().find_map(|at| stage.ways.way(here, at)) {
+                walk = Walk { way, after: step, ..Walk::default() };
+            }
+        }
+        if walk.way.is_empty() {
+            if walk.rests > 0 {
+                walk.rests -= 1;
+                let side = self.fighters[i].turn_side;
+                let f = &mut self.fighters[i];
+                f.moving = false;
+                // Looks about him, to one side and to the other.
+                f.yaw += side * 0.02 * ((walk.rests as f32) * 0.05).sin().signum();
+            } else {
+                walk.rests = 45 + self.rng.below(150);
+                for _ in 0..8 {
+                    let to = [self.rng.range_f32(part.lo[0], part.hi[0]), part.y, self.rng.range_f32(part.lo[1], part.hi[1])];
+                    if let Some(way) = stage.ways.near(to).and_then(|n| stage.ways.way(here, stage.ways.places[n as usize])) {
+                        walk.way = way;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(to) = stage.ways.next(&mut walk.way, here) {
+            let way = (to[0] - here[0]).atan2(to[2] - here[2]);
+            if let Some(way) = self.goes_through_a_door(i, way) {
+                let yaw = self.fighters[i].yaw;
+                self.fighters[i].yaw += turn_between(yaw, way).clamp(-0.12, 0.12);
+                // He does not walk backwards.
+                if turn_between(yaw, way).abs() < 1.2 {
+                    self.walk(i, way, if known.is_some() { GOES_AFTER } else { STROLLS });
+                }
+            }
+            let f = &self.fighters[i];
+            walk.stuck = if (f.x - here[0]).hypot(f.z - here[2]) < 0.01 { walk.stuck + 1 } else { 0 };
+            if walk.stuck > 60 {
+                walk.way.clear();
+                walk.stuck = 0;
+            }
+        }
+        self.raid.as_mut().expect("a raid").walks[i] = walk;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::player::read_signs;
+    use super::super::{Repeat, SoundKind};
+    use super::*;
+
+    fn raid(seed: u64) -> Battle {
+        let mut b = Battle::new(seed, BattleConfig { bots: 0, ..BattleConfig::raid(0.0) });
+        b.third = false;
+        b
+    }
+
+    fn put(b: &mut Battle, at: [f32; 3], yaw: f32) {
+        let f = &mut b.fighters[0];
+        (f.x, f.y, f.z, f.yaw, f.moving) = (at[0], at[1], at[2], yaw, false);
+        f.stays_put();
+    }
+
+    /// Before something with at least so many things in it, looking at it.
+    fn before_a_chest(b: &mut Battle, least: usize) -> usize {
+        let n = b.raid.as_ref().unwrap().chests.iter().position(|c| c.left.len() >= least).expect("one of them");
+        let s = b.raid.as_ref().unwrap().chests[n].stand;
+        // Nothing else lies there.
+        b.raid.as_mut().unwrap().lying.clear();
+        put(b, s.before, (s.at[0] - s.before[0]).atan2(s.at[2] - s.before[2]));
+        n
+    }
+
+    fn state(b: &Battle) -> &Raid {
+        b.raid.as_ref().unwrap()
+    }
+
+    fn lay(b: &mut Battle, ware: u8) {
+        let me = b.player();
+        let at = [me.x, me.y, me.z];
+        b.raid.as_mut().unwrap().lying.push(Lies { ware, at, found: true, taken: false });
+    }
+
+    fn named(name: &str) -> u8 {
+        wares::WARES.iter().position(|w| w.name == name).unwrap() as u8
+    }
+
+    #[test]
+    fn every_other_match_knows_nothing_of_it() {
+        let config = BattleConfig::official_close();
+        let said = serde_json::to_string(&config).unwrap();
+        assert!(!said.contains("mode"), "the records of before are read as they were: {said}");
+        assert_eq!(serde_json::from_str::<BattleConfig>(&said).unwrap(), config);
+        assert_eq!(config.mode, Mode::Zone);
+        let b = Battle::new(3, BattleConfig { bots: 5, size_m: 400.0, like: false, ..config });
+        assert!(b.raid.is_none() && b.raid_truth().is_none() && b.is_foe(1, 2) && b.burden(0) == 1.0);
+        let raid = BattleConfig::raid(0.0);
+        assert_eq!(serde_json::from_str::<BattleConfig>(&serde_json::to_string(&raid).unwrap()).unwrap(), raid);
+    }
+
+    #[test]
+    fn the_clock_runs_out_and_who_is_still_there_has_nothing() {
+        let mut b = raid(1);
+        lay(&mut b, named("platinum wire"));
+        b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
+        b.act_unseen(&[StepInput::wait(300)]).unwrap();
+        let left = LASTS_S - 11;
+        assert_eq!(read_signs(&b.frame()).clock, Some((left + 1, false)));
+        while !b.over() {
+            b.act_unseen(&[StepInput::wait(100)]).unwrap();
+        }
+        let t = b.raid_truth().unwrap();
+        assert_eq!((t.end, b.step, t.carried_out, t.had), (Some(End::Late), LASTS, 0, 650));
+    }
+
+    #[test]
+    fn it_takes_seconds_to_leave_and_a_step_out_of_the_gate_begins_them_anew() {
+        let mut b = raid(2);
+        lay(&mut b, named("platinum wire"));
+        b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
+        let gate = state(&b).stage.plan.exit.unwrap();
+        let outside = [gate.middle()[0], gate.y, if gate.middle()[2] > 64.0 { gate.lo[1] - 1.0 } else { gate.hi[1] + 1.0 }];
+        put(&mut b, gate.middle(), 0.0);
+        b.act_unseen(&[StepInput::wait(LEAVES - 1)]).unwrap();
+        assert!(!b.over() && state(&b).leaving == LEAVES - 1);
+        put(&mut b, outside, 0.0);
+        b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        assert_eq!(state(&b).leaving, 0);
+        put(&mut b, gate.middle(), 0.0);
+        b.act_unseen(&[StepInput::wait(LEAVES - 1)]).unwrap();
+        assert!(!b.over());
+        b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        let t = b.raid_truth().unwrap();
+        assert!(b.over() && t.end == Some(End::Out) && t.carried_out == 650, "{t:?}");
+    }
+
+    #[test]
+    fn who_dies_loses_what_he_had() {
+        let mut b = Battle::new(2, BattleConfig::raid(0.0));
+        lay(&mut b, named("platinum wire"));
+        b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
+        // Also in the gate, a step before he would be out.
+        let gate = state(&b).stage.plan.exit.unwrap().middle();
+        put(&mut b, gate, 0.0);
+        b.raid.as_mut().unwrap().leaving = LEAVES - 1;
+        b.hurt(0, 1, 500.0);
+        b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        let t = b.raid_truth().unwrap();
+        assert!(b.over() && t.end == Some(End::Dead) && t.carried_out == 0 && t.had == 650, "{t:?}");
+    }
+
+    #[test]
+    fn a_search_takes_its_time_shows_one_thing_after_the_other_and_a_step_breaks_it_off() {
+        let mut b = raid(4);
+        let n = before_a_chest(&mut b, 3);
+        let (opens, each) = state(&b).chests[n].stand.chest.takes();
+        let things = state(&b).chests[n].left.clone();
+        assert_eq!(b.chest_before(), Some(n));
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(opens - 1)]).unwrap();
+        assert!(state(&b).lying.is_empty(), "open, and nothing found yet");
+        b.act_unseen(&[StepInput::wait(each)]).unwrap();
+        assert_eq!(state(&b).lying.len(), 1);
+        // Away and back: what was found lies there, the rest is still in it.
+        b.act_unseen(&[StepInput::hold(&["a"], 2), StepInput::hold(&["d"], 2)]).unwrap();
+        assert!(state(&b).search.is_none() && !state(&b).chests[n].searched);
+        b.act_unseen(&[StepInput::wait(300)]).unwrap();
+        assert_eq!(state(&b).lying.len(), 1, "nobody searches it");
+        let s = state(&b).chests[n].stand;
+        // His hands are free for it once what lies there is gone.
+        b.raid.as_mut().unwrap().lying[0].taken = true;
+        put(&mut b, s.before, (s.at[0] - s.before[0]).atan2(s.at[2] - s.before[2]));
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(opens + 2 * each)]).unwrap();
+        let r = state(&b);
+        assert!(r.chests[n].searched && b.chest_before().is_none() && b.raid_truth().unwrap().searched == 1);
+        let mut found: Vec<u8> = r.lying.iter().map(|l| l.ware).collect();
+        found.reverse();
+        assert_eq!(found, things);
+        assert!(r.lying.iter().all(|l| (l.at[0] - s.before[0]).hypot(l.at[2] - s.before[2]) < REACH_M && (l.at[1] - s.before[1]).abs() < 0.05));
+    }
+
+    #[test]
+    fn who_is_hit_or_fires_does_not_go_on_searching() {
+        let mut b = raid(4);
+        before_a_chest(&mut b, 2);
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(5)]).unwrap();
+        assert!(state(&b).search.is_some());
+        b.act_unseen(&[StepInput { buttons: vec!["0".into()], ..StepInput::default() }]).unwrap();
+        assert!(state(&b).search.is_none());
+        b.act_unseen(&[StepInput::wait(5), StepInput::hold(&["f"], 1), StepInput::wait(5)]).unwrap();
+        assert!(state(&b).search.is_some());
+        b.hurt(0, 0, 5.0);
+        b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        assert!(state(&b).search.is_none());
+    }
+
+    #[test]
+    fn he_takes_up_what_has_room_and_lets_go_what_he_chooses() {
+        let mut b = raid(5);
+        b.raid.as_mut().unwrap().lying.clear();
+        let (motor, lens) = (named("motor"), named("lens in its case"));
+        let mut n = 0;
+        while { lay(&mut b, motor); b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(1)]).unwrap(); state(&b).lying.last().unwrap().taken } {
+            n += 1;
+        }
+        // Not even the room: what is worn weighs too.
+        assert!(n == 2 && state(&b).bag.kg() + b.worn_kg() + 11.0 > bag::MOST_KG && state(&b).bag.free() >= 6, "{n} motors");
+        // Something light beside it is taken all the same.
+        lay(&mut b, lens);
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(1)]).unwrap();
+        assert_eq!((state(&b).bag.count(lens), state(&b).bag.worth()), (1, 2 * 380 + 420));
+        // The bag shut, the key does nothing; open, the wheel goes through it.
+        b.act_unseen(&[StepInput::hold(&["g"], 1), StepInput::wait(1)]).unwrap();
+        assert_eq!(state(&b).bag.count(motor), 2);
+        b.act_unseen(&[StepInput::hold(&["Tab"], 1), StepInput::wait(1)]).unwrap();
+        for _ in 0..state(&b).bag.all.len() {
+            if state(&b).bag.all[state(&b).chosen].ware != motor {
+                b.act_unseen(&[StepInput { scroll: -1, ..StepInput::default() }]).unwrap();
+            }
+        }
+        b.act_unseen(&[StepInput::hold(&["g"], 1), StepInput::wait(1)]).unwrap();
+        let r = state(&b);
+        assert!(r.bag.count(motor) == 1 && r.lying.iter().filter(|l| l.ware == motor && !l.taken).count() == 2 && b.raid_truth().unwrap().dropped == 1);
+    }
+
+    #[test]
+    fn what_he_carries_slows_him() {
+        let goes = |more: u32| {
+            let mut b = raid(6);
+            let mid = state(&b).stage.plan.rooms[0].1.middle();
+            put(&mut b, [mid[0] - 12.0, mid[1], mid[2] - 0.6], std::f32::consts::FRAC_PI_2);
+            b.raid.as_mut().unwrap().chests.clear();
+            (0..more).for_each(|_| assert!(b.raid.as_mut().unwrap().bag.takes(named("motor"), true, 0.0)));
+            b.act_unseen(&[StepInput::hold(&["w"], 45)]).unwrap();
+            b.truth().walked_m
+        };
+        let (free, laden) = (goes(0), goes(2));
+        assert!(free > 5.0 && laden < free * 0.75 && laden > free * 0.5, "{free} and {laden}");
+    }
+
+    #[test]
+    fn cartons_and_medkits_are_what_the_guns_and_wounds_use_up() {
+        let mut b = raid(7);
+        b.raid.as_mut().unwrap().lying.clear();
+        assert_eq!((state(&b).bag.count(CARTON), b.player().spare, state(&b).bag.count(MEDKIT), b.player().medkits), (2, 60, 1, 1));
+        lay(&mut b, CARTON);
+        b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
+        lay(&mut b, MEDKIT);
+        b.act_unseen(&[StepInput::wait(1), StepInput::hold(&["f"], 1)]).unwrap();
+        assert_eq!((state(&b).bag.count(CARTON), b.player().spare, state(&b).bag.count(MEDKIT), b.player().medkits), (3, 90, 2, 2));
+        (b.fighters[0].mag, b.fighters[0].health) = (0, 40.0);
+        b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(120), StepInput::hold(&["7"], 1), StepInput::wait(178)]).unwrap();
+        b.act_unseen(&[StepInput::wait(20)]).unwrap();
+        assert!(b.player().health > 99.0 && b.player().mag == 30);
+        assert_eq!((state(&b).bag.count(CARTON), state(&b).bag.count(MEDKIT)), (2, 1));
+        // What was found stays the last.
+        assert!(state(&b).bag.all.iter().any(|p| p.ware == MEDKIT && p.found));
+        let n = state(&b).bag.all.iter().position(|p| p.ware == CARTON).unwrap();
+        b.leaves_behind(n);
+        assert_eq!(b.player().spare, 30);
+    }
+
+    #[test]
+    fn who_falls_leaves_his_rounds_as_things_for_the_bag() {
+        let mut b = Battle::new(8, BattleConfig::raid(0.0));
+        b.raid.as_mut().unwrap().lying.clear();
+        b.hurt(1, 0, 500.0);
+        b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        let f = &b.fighters[1];
+        assert!(state(&b).lying.iter().any(|l| l.ware == CARTON && !l.taken && (l.at[0] - f.x).hypot(l.at[2] - f.z) < 1.0));
+        assert!(b.loot.iter().all(|l| l.taken || l.kind != LootKind::Ammo) && b.lying.iter().any(|l| !l.taken), "and his gun as ever");
+        assert!(!b.over(), "it goes on when others fall");
+    }
+
+    #[test]
+    fn the_four_keep_to_their_parts_go_about_there_and_leave_each_other_alone() {
+        (0..6u64).for_each(|seed| {
+            let mut b = Battle::new(seed, BattleConfig::raid(0.0));
+            let parts = state(&b).stage.plan.parts.clone();
+            // The player lies where none of them goes.
+            let mid = state(&b).stage.plan.rooms[0].1.middle();
+            put(&mut b, mid, 0.0);
+            let mut went = [0.0f32; 5];
+            let mut was: Vec<(f32, f32)> = b.fighters.iter().map(|f| (f.x, f.z)).collect();
+            for _ in 0..90 {
+                b.act_unseen(&[StepInput::wait(30)]).unwrap();
+                for i in 1..5 {
+                    let (f, p) = (&b.fighters[i], &parts[i - 1]);
+                    assert!((f.y - p.y).abs() < 0.3 && f.x > p.lo[0] - 3.0 && f.x < p.hi[0] + 3.0 && f.z > p.lo[1] - 3.0 && f.z < p.hi[1] + 3.0, "seed {seed}: {i} at {},{},{}", f.x, f.y, f.z);
+                    went[i] += (f.x - was[i].0).hypot(f.z - was[i].1);
+                    was[i] = (f.x, f.z);
+                }
+            }
+            assert!(b.fighters[1..].iter().all(|f| f.health == 100.0) && went[1..].iter().all(|w| *w > 20.0), "seed {seed}: {went:?}");
+        });
+    }
+
+    #[test]
+    fn they_fight_whoever_comes_and_go_to_see_what_they_hear() {
+        let mut fell = 0;
+        for seed in 0..6 {
+            let mut b = Battle::new(seed, BattleConfig::raid(0.0));
+            // In the middle of the first part, and he does nothing.
+            let part = state(&b).stage.plan.parts[0];
+            let there: Vec<[f32; 3]> = state(&b).stage.ways.places.iter().filter(|p| part.holds(**p)).copied().collect();
+            put(&mut b, there[there.len() / 2], 0.0);
+            for _ in 0..12 {
+                if !b.over() {
+                    b.act_unseen(&[StepInput::wait(300)]).unwrap();
+                }
+            }
+            fell += u32::from(!b.player().alive);
+        }
+        assert!(fell >= 4, "{fell} of 6");
+        // Shots at the other end of his part, where he sees nobody: he comes.
+        let nearest: Vec<(f32, f32)> = (0..8).map(|seed| {
+            let mut b = Battle::new(seed, BattleConfig::raid(0.0));
+            let mid = state(&b).stage.plan.rooms[0].1.middle();
+            put(&mut b, mid, 0.0);
+            let part = state(&b).stage.plan.parts[1];
+            let far = |b: &Battle, at: [f32; 3]| (b.fighters[2].x - at[0]).hypot(b.fighters[2].z - at[2]);
+            let at = *state(&b).stage.ways.places.iter().filter(|p| part.holds(**p)).max_by(|p, q| far(&b, **p).total_cmp(&far(&b, **q))).unwrap();
+            let (before, mut nearest) = (far(&b, at), f32::INFINITY);
+            for _ in 0..20 {
+                b.sound(SoundKind::Shot, 0, [at[0], at[1] + 1.4, at[2]]);
+                b.act_unseen(&[StepInput::wait(30)]).unwrap();
+                nearest = nearest.min(far(&b, at));
+            }
+            (before, nearest)
+        }).collect();
+        // He hears a direction only roughly, and has twenty seconds. Without going there he is no nearer than four fifths of the way.
+        let sum = |of: fn(&(f32, f32)) -> f32| nearest.iter().map(of).sum::<f32>();
+        assert!(sum(|n| n.1) < 0.5 * sum(|n| n.0), "{nearest:?}");
+    }
+
+    #[test]
+    fn nobody_begins_where_he_sees_the_player() {
+        for seed in 0..30 {
+            let b = Battle::new(seed, BattleConfig::raid(0.0));
+            let me = b.player();
+            let gate = state(&b).stage.plan.exit.unwrap().middle();
+            assert!((me.x - gate[0]).hypot(me.z - gate[2]) > 30.0, "seed {seed}: beside the gate");
+            for f in &b.fighters[1..] {
+                assert!((f.x - me.x).hypot(f.z - me.z) > BEGINS_M && b.blocked([me.x, me.y + 1.6, me.z], [f.x, f.y + 1.2, f.z]), "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn doors_kicks_leaning_free_look_and_armour_are_those_of_every_match() {
+        let mut b = raid(9);
+        b.raid.as_mut().unwrap().lying.clear();
+        b.raid.as_mut().unwrap().chests.clear();
+        let before = |b: &mut Battle, d: usize| { let door = *b.door(d); put(b, [door.at[0] + door.out.sin() * 1.1, door.at[1], door.at[2] + door.out.cos() * 1.1], door.out + std::f32::consts::PI); };
+        let d = (0..b.doors.len()).find(|d| (b.door(*d).at[1] - foundry::GROUND).abs() < 0.01).unwrap();
+        before(&mut b, d);
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(20)]).unwrap();
+        assert!(!b.is_shut(d) && b.truth().doors_opened == 1);
+        b.sets_door(d, 0.0);
+        before(&mut b, d);
+        // Some withstand the first.
+        while b.is_shut(d) && b.step < 400 {
+            b.act_unseen(&[StepInput::hold(&["f", "LeftShift"], 1), StepInput::wait(40)]).unwrap();
+        }
+        assert!(b.truth().doors_kicked >= 1 && !b.is_shut(d));
+        b.act_unseen(&[StepInput::hold(&["q"], 30)]).unwrap();
+        assert!(b.player().lean < -0.5);
+        let yaw = b.player().yaw;
+        b.act_unseen(&[StepInput { dx: 300, repeat: Repeat(2), ..StepInput::hold(&["LeftAlt"], 1) }]).unwrap();
+        assert!(b.looks_aside > 0.3 && b.player().yaw == yaw);
+        assert!(b.player().vest && b.player().worn.vest == 2);
+    }
+}
