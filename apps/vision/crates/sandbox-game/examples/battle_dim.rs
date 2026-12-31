@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
     // Ways right and asked; things and people right, there and invented; and in how many hundredths of the pictures it was dark.
     let all: Vec<Vec<[f32; 9]>> = (first..first + count).into_par_iter().map(|seed| {
         let mut eyes = Learned::own(&Device::Cpu).expect("the eye is inside the program");
-        eyes.painted(true);
+        eyes.painted(sandbox_game::battleground::BattleConfig::official_close().drawn());
         let mut sums = vec![[0.0f32; 9]; names.len() * ways_to_lift.len()];
         let mut game = Battle::new(seed, BattleConfig { bots: 1, bots_play: Level::High, ..BattleConfig::official_close() });
         let houses: Vec<_> = game.houses.iter().filter(|h| h.openings.iter().all(|o| !o.window)).take(4).cloned().collect();

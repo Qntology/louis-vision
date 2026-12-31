@@ -22,6 +22,26 @@ pub(super) const DARK: f32 = 46.0;
 const DAY: f32 = 80.0;
 /// Whom it lights up, to see him and to blind him.
 const NEAR_M: f32 = 14.0;
+/// So far aside of its middle the beam still lights and blinds somebody.
+const BEFORE_IT: f32 = 0.3;
+/// From so far somebody comes for a light, or fires at it.
+const COMES_M: f32 = 60.0;
+
+/// By what the player decides when his lamp is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LampBy {
+    /// In dark rooms, and for somebody it sees near by.
+    #[default]
+    Eye,
+    /// The ear as well: on for one who is heard near by and before it, which shows him and blinds him; and in a room not while somebody is heard who is too far
+    /// off to be blinded and near enough to come for the light.
+    Ear,
+    Never,
+    Always,
+}
+
+/// Somebody who was heard just now: how far aside of where it looks, and how far off.
+pub type Heard = (f32, f32);
 
 /// How it takes the sights in an act: steps until they are up, and the key for the power with how often it is pressed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +58,8 @@ pub struct Hands {
     /// Rounds in both guns as it last read them, and beside them.
     mags: [u32; 2],
     spare: u32,
+    /// When its lamp is on.
+    pub by: LampBy,
     /// How light the sides of its pictures are.
     pub light: f32,
     /// It has seen daylight in this match: then what is dark is a room.
@@ -59,7 +81,7 @@ pub fn lightness(frame: &GameFrame) -> f32 {
 
 impl Hands {
     pub fn of(config: &super::BattleConfig) -> Self {
-        Hands { on: config.two_guns || config.parts, lamps: config.lamps, light: 255.0, mags: [30; 2], ..Hands::default() }
+        Hands { on: config.two_guns || config.parts, lamps: config.lamps, by: if on_trial("lamp-by-eye") { LampBy::Eye } else if on_trial("lamp-by-ear") { LampBy::Ear } else { LampBy::default() }, light: 255.0, mags: [30; 2], ..Hands::default() }
     }
 
     /// Before it decides.
@@ -173,12 +195,24 @@ impl Hands {
     }
 
     /// Whether the key for the lamp is pressed now. `room`: it is in a house or before its door; `metres`: how far the nearest one it sees is.
-    pub fn lamp(&mut self, room: bool, metres: Option<f32>) -> bool {
+    /// `heard`: everybody it heard just now and is sure of the side of.
+    pub fn lamp(&mut self, room: bool, metres: Option<f32>, heard: &[Heard]) -> bool {
         let Some((_, parts)) = self.said.guns[self.said.hand].filter(|_| self.on && self.lamps) else { return false };
         let Some(on) = self.said.lamp.filter(|_| parts.0[RAIL] == LAMP) else { return false };
         // With the lamp on the sides of the picture are a little lighter.
         let dark = self.light < DARK * if on { 1.35 } else { 1.0 };
-        let wants = dark && self.eyes.said.before != Before::Night && (room || self.day || metres.is_some_and(|m| m < NEAR_M));
+        let near = metres.is_some_and(|m| m < NEAR_M);
+        let wanted = match self.by {
+            LampBy::Never => false,
+            LampBy::Always => true,
+            LampBy::Eye => room || self.day || near,
+            LampBy::Ear => {
+                let before = heard.iter().any(|(off, m)| off.abs() < BEFORE_IT && *m < NEAR_M);
+                let comes = heard.iter().any(|(_, m)| (NEAR_M..COMES_M).contains(m));
+                near || before || (room || self.day) && !comes
+            }
+        };
+        let wants = dark && self.eyes.said.before != Before::Night && wanted;
         self.counts[3] += u32::from(wants && !on);
         wants != on
     }
@@ -263,7 +297,7 @@ mod tests {
         };
         let (bare, mut shaded) = (through(Before::Nothing), through(Before::Shades));
         assert!((shaded.light / bare.light - 1.0).abs() < 0.12, "{} {}", bare.light, shaded.light);
-        assert!(bare.day && shaded.day && !shaded.lamp(true, None));
+        assert!(bare.day && shaded.day && !shaded.lamp(true, None, &[]));
     }
 
     #[test]
@@ -327,14 +361,27 @@ mod tests {
         b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
         let mut hands = looked(&b);
         assert!(hands.light < DARK, "{}", hands.light);
-        assert!(hands.lamp(true, None) && hands.lamp(false, Some(8.0)) && !hands.lamp(false, None) && !hands.lamp(false, Some(60.0)));
+        assert!(hands.lamp(true, None, &[]) && hands.lamp(false, Some(8.0), &[]) && !hands.lamp(false, None, &[]) && !hands.lamp(false, Some(60.0), &[]));
         b.fighters[0].kit.lamp_on = true;
         let mut hands = looked(&b);
-        assert!(!hands.lamp(true, None) && hands.lamp(false, None), "on it stays in the room and goes off outside: {}", hands.light);
+        assert!(!hands.lamp(true, None, &[]) && hands.lamp(false, None, &[]), "on it stays in the room and goes off outside: {}", hands.light);
         let mut day = plain(0.0);
         day.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
         let mut hands = looked(&day);
-        assert!(!hands.lamp(true, Some(5.0)), "{}", hands.light);
+        assert!(!hands.lamp(true, Some(5.0), &[]), "{}", hands.light);
+    }
+
+    #[test]
+    fn by_ear_the_lamp_goes_on_for_one_near_and_before_it_and_stays_off_while_one_farther_off_may_come() {
+        let mut b = plain(1.0);
+        b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
+        let mut hands = looked(&b);
+        hands.by = LampBy::Ear;
+        let mut on = |room: bool, heard: &[Heard]| hands.lamp(room, None, heard);
+        assert!(on(false, &[(0.1, 9.0)]), "near and before it");
+        assert!(!on(false, &[(1.2, 9.0)]), "aside of it: it turns first");
+        assert!(!on(false, &[(0.1, 30.0)]) && !on(false, &[]));
+        assert!(on(true, &[]) && !on(true, &[(1.2, 30.0)]) && on(true, &[(1.2, 90.0)]), "in a room by who may come");
     }
 
     #[test]

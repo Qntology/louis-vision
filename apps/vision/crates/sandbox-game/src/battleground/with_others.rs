@@ -278,7 +278,7 @@ struct Hand {
 pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool) -> Result<u32, String> {
     let n = players.len();
     assert_eq!(n, game.players());
-    senses.painted(game.config.close);
+    senses.painted(game.config.drawn());
     for (k, player) in players.iter_mut().enumerate() {
         player.told_all = told.people && told.things && told.ways;
         if n > 1 && player.others.is_none() {

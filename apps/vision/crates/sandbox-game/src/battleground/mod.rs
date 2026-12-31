@@ -22,6 +22,7 @@ pub mod kit;
 pub mod kit_signs;
 pub mod lamp;
 mod lamplight;
+pub mod night_drills;
 pub mod own_kit;
 pub mod body;
 pub mod bots;

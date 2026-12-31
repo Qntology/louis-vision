@@ -162,6 +162,9 @@ pub struct BattleConfig {
     /// Lamps can be put on: they light, give away and blind (lamp.rs). With `parts`, or there are none.
     #[serde(default)]
     pub lamps: bool,
+    /// With `lamps`: a lamp that is on is fired at by whoever sees it, and whoever it blinds fires on, wide of him who holds it.
+    #[serde(default)]
+    pub lamps_draw_fire: bool,
     /// Rooms without windows are dim by day while their doors are shut.
     #[serde(default)]
     pub dim_rooms: bool,
@@ -195,9 +198,20 @@ fn yes() -> bool {
     true
 }
 
+impl BattleConfig {
+    pub fn drawn(&self) -> super::senses::Drawn {
+        use super::senses::Drawn;
+        match (self.close, self.graded) {
+            (true, true) => Drawn::Graded,
+            (true, false) => Drawn::Close,
+            _ => Drawn::Flat,
+        }
+    }
+}
+
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false }
     }
 }
 

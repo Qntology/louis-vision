@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn by_day_nothing_is_touched_and_in_a_dim_room_it_finds_its_ways() {
         let mut eyes = Learned::own(&Device::Cpu).unwrap();
-        eyes.painted(true);
+        eyes.painted(super::super::senses::Drawn::Close);
         let mut b = Battle::new(977_301, BattleConfig { bots: 1, ..BattleConfig::official_close() });
         b.fighters[1].alive = false;
         let sheds: Vec<_> = b.houses.iter().filter(|h| h.openings.iter().all(|o| !o.window)).take(3).cloned().collect();

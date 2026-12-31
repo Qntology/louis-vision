@@ -157,6 +157,23 @@ pub(super) struct Known {
     pub(super) seen: bool,
 }
 
+/// The lens of a lamp that is on: where it is seen, and when it was last.
+#[derive(Clone, Copy, Debug)]
+struct Light {
+    who: usize,
+    at: [f32; 3],
+    step: u64,
+}
+
+/// So many steps after it went out it still fires at where the light was.
+const AFTER_IT: u64 = 10;
+/// How much wider of it the aim goes for one who is blind of it: no sights are to be seen before a glare, nor how he stands behind it.
+const GLARE_OFF: f32 = 5.0;
+/// He who holds it stands under it.
+const UNDER_IT: f32 = 0.35;
+/// Out of the dark nobody knows at once what a light is.
+const LIGHT_SLOWER: f32 = 1.4;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Mind {
     pub level: Level,
@@ -176,6 +193,8 @@ pub(super) struct Mind {
     round_at: u64,
     side: f32,
     pushed: u64,
+    /// A lamp that looks its way, seen while nobody was.
+    light: Option<Light>,
     /// Which way it leans out just now, and until when it stays behind its cover.
     leans: f32,
     stays_in: u64,
@@ -240,7 +259,7 @@ impl Battle {
         }
         if known.seen {
             self.fight(i, known, far, skill);
-        } else {
+        } else if !self.fires_at_a_light(i, skill) {
             self.wait_or_come(i, known, far, skill);
         }
     }
@@ -306,6 +325,18 @@ impl Battle {
         if let Some((who, at)) = (seen.is_none() && mind.known.is_none_or(|k| !k.seen && now > k.step + 20)).then(|| self.sees_a_lamp(i)).flatten() {
             mind.known = Some(Known { who, at, step: now, seen: false });
         }
+        if self.config.lamps_draw_fire {
+            mind.light = mind.light.filter(|l| seen.is_none() && now <= l.step + AFTER_IT);
+            if let Some((who, at)) = seen.is_none().then(|| self.lens_seen_by(i)).flatten() {
+                if mind.light.is_none_or(|l| l.who != who) {
+                    let (low, high) = skill.react;
+                    mind.react_left = ((low + self.rng.below(high - low + 1)) as f32 * LIGHT_SLOWER).round() as u32;
+                    mind.aim_size = skill.aim.0;
+                }
+                mind.light = Some(Light { who, at, step: now });
+                mind.known = Some(Known { who, at: (at[0], at[2]), step: now, seen: false });
+            }
+        }
         match seen {
             Some(j) => {
                 let again = mind.known.is_some_and(|k| k.who == j);
@@ -321,7 +352,7 @@ impl Battle {
             None => {
                 mind.known = mind.known.map(|k| Known { seen: false, ..k }).filter(|k| now - k.step < skill.memory);
                 if mind.known.is_none() {
-                    (mind.cover, mind.rounds) = (None, 0);
+                    (mind.cover, mind.rounds, mind.light) = (None, 0, None);
                 }
             }
         }
@@ -381,24 +412,7 @@ impl Battle {
         self.fighters[i].moving = false;
         mind.react_left = mind.react_left.saturating_sub(1);
         if mind.react_left == 0 && off < 0.05 && mag > 0 && self.fighters[i].reload_left == 0 {
-            if mind.burst_left > 0 {
-                let before = self.fighters[i].mag;
-                let spread = if self.config.handling { self.strays_of(i, far) } else { 0.004 };
-                self.fire(i, spread);
-                mind.burst_left -= before - self.fighters[i].mag;
-                if mind.burst_left == 0 {
-                    // The farther he is, the longer it lets the rifle settle.
-                    mind.pause_left = skill.pause.0 + self.rng.below(skill.pause.1 - skill.pause.0 + 1) + if far > 45.0 { 5 } else { 0 };
-                    if from_cover.is_some() && skill.clever {
-                        // Back behind it, and out again a little later.
-                        mind.stays_in = self.step + 12 + self.rng.below(18) as u64;
-                    }
-                }
-            } else if mind.pause_left > 0 {
-                mind.pause_left -= 1;
-            } else {
-                mind.burst_left = if far < 15.0 { 12 } else { skill.burst.0 + self.rng.below(skill.burst.1 - skill.burst.0 + 1) };
-            }
+            self.fires_in_bursts(i, &mut mind, far, from_cover.is_some(), skill);
         }
         // Those who know how do not stand still in front of a rifle.
         if let Some(side) = from_cover {
@@ -411,6 +425,60 @@ impl Battle {
             self.walk(i, yaw + mind.side * 1.57, mind.habits.sways);
         }
         self.fighters[i].mind = mind;
+    }
+
+    /// Somebody's lamp shines and he himself is not to be seen: it fires at the light. The nearer it is and the straighter into its eyes, the wider it goes.
+    fn fires_at_a_light(&mut self, i: usize, skill: &Skill) -> bool {
+        let f = &self.fighters[i];
+        let mut mind = f.mind;
+        let Some(light) = mind.light.filter(|l| self.step <= l.step + AFTER_IT) else { return false };
+        if f.mag == 0 || f.reload_left > 0 || f.heal_left > 0 || skill.cover > 0.0 && f.health < mind.habits.hides_below {
+            return false;
+        }
+        let ([x, eye, z], blind) = (f.eye(), f.kit.dazzled);
+        let far = (light.at[0] - x).hypot(light.at[2] - z);
+        mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;
+        if self.step % 9 == 0 {
+            let size = mind.aim_size * if self.config.handling { super::arms::BOTS_AIM } else { 1.0 } * (1.0 + GLARE_OFF * blind);
+            mind.aim_off = (self.rng.range_f32(-1.0, 1.0) * size, self.rng.range_f32(-0.6, 0.6) * size);
+        }
+        let off = self.turn_to(i, (light.at[0] - x).atan2(light.at[2] - z) + mind.aim_off.0, skill);
+        // How far off a light is nobody sees; it holds over it as one does for a fight in the dark.
+        let over = if self.config.real { real::hold_over(far.min(40.0)) * skill.late.1 } else { 0.0 };
+        self.fighters[i].pitch = ((light.at[1] - UNDER_IT + over - eye) / far.max(0.5)).atan() + mind.aim_off.1;
+        self.fighters[i].moving = false;
+        mind.react_left = mind.react_left.saturating_sub(1);
+        if mind.react_left == 0 && off < 0.05 {
+            self.fires_in_bursts(i, &mut mind, far, false, skill);
+        }
+        if skill.cover > 0.0 && far < 60.0 {
+            let yaw = self.fighters[i].yaw;
+            self.walk(i, yaw + mind.side() * 1.57, mind.habits.sways);
+        }
+        self.fighters[i].mind = mind;
+        true
+    }
+
+    /// One step of a fight in which its rifle points where it wants it.
+    fn fires_in_bursts(&mut self, i: usize, mind: &mut Mind, far: f32, from_cover: bool, skill: &Skill) {
+        if mind.burst_left > 0 {
+            let before = self.fighters[i].mag;
+            let spread = if self.config.handling { self.strays_of(i, far) } else { 0.004 };
+            self.fire(i, spread);
+            mind.burst_left -= before - self.fighters[i].mag;
+            if mind.burst_left == 0 {
+                // The farther he is, the longer it lets the rifle settle.
+                mind.pause_left = skill.pause.0 + self.rng.below(skill.pause.1 - skill.pause.0 + 1) + if far > 45.0 { 5 } else { 0 };
+                if from_cover && skill.clever {
+                    // Back behind it, and out again a little later.
+                    mind.stays_in = self.step + 12 + self.rng.below(18) as u64;
+                }
+            }
+        } else if mind.pause_left > 0 {
+            mind.pause_left -= 1;
+        } else {
+            mind.burst_left = if far < 15.0 { 12 } else { skill.burst.0 + self.rng.below(skill.burst.1 - skill.burst.0 + 1) };
+        }
     }
 
     fn wait_or_come(&mut self, i: usize, known: Known, far: f32, skill: &Skill) {

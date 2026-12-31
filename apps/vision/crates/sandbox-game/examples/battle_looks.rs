@@ -13,6 +13,8 @@
 //! GRADED: with the shadows and colours of a player who set them to his taste (grade.rs). DARKS: three matches of ten at night and two at dusk.
 //! TUBES: by night two looks of three through a sight for the night or dark glasses, by day one of eight through the glasses.
 //!
+//! THINGS: looks with things in them, and a few without: of looks with people put into them few show what lies on a floor.
+//!
 //! `OUT.rgb`: the rows below the sky, 1024x448. `OUT.jsonl`: people and things (x, y of the whole picture, metres), open ways, seed, step.
 
 use std::io::Write;
@@ -77,12 +79,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let wears = match wears.before { Before::Night => i32::from(wears.has[NIGHT]), Before::Shades => 10, Before::Nothing => 0 };
             let hidden = people_shown(&game).iter().any(|s| s.part < 0.5);
             // Whoever puts people there himself need not wait for them: he takes his looks from the whole of a match.
-            let gap = if on("CROWD") { 260 } else if hidden { 6 } else { 20 };
+            let gap = if on("CROWD") { 260 } else if on("THINGS") { 40 } else if hidden { 6 } else { 20 };
             let there = in_picture(&game);
             let dead = dead_in_picture(&game);
+            let lies = there.iter().any(|s| s.0 == SightKind::Thing);
             let someone = !dead.is_empty() || there.iter().any(|s| s.0 == SightKind::Person);
             // Looks that follow each other show nearly the same.
-            if !game.map_open && game.aloft().is_none() && (game.step >= last + gap || last == 0) && (someone || hidden || rng.below(4) == 0) {
+            if !game.map_open && game.aloft().is_none() && (game.step >= last + gap || last == 0) && (if on("THINGS") { lies || rng.below(400) == 0 } else { someone || hidden || rng.below(4) == 0 }) {
                 // Only now the scenery is drawn: who is told everything needs no more of a picture than its signs.
                 game.signs_only = false;
                 let taken = game.frame();

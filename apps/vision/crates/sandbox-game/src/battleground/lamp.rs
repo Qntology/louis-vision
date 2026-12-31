@@ -29,10 +29,12 @@ pub const REACH_M: f32 = 55.0;
 const SEEN_WELL: f32 = 0.35;
 /// A lamp that looks at somebody is seen from so far at night.
 const SEEN_FROM_M: f32 = 160.0;
+/// The spot it throws on a wall is seen from so far in a dim place, and at night.
+const SPOT_M: [f32; 2] = [30.0, 70.0];
 /// What is left of being blind after a step, while no lamp shines into the eyes: half after 0.55 s, a tenth after 1.8.
 const COMES_BACK: f32 = 0.959;
 /// So blind he sees nobody about the lamp; and so blind nobody at all.
-const BLIND_THERE: f32 = 0.30;
+pub(super) const BLIND_THERE: f32 = 0.30;
 const BLIND_ALL: f32 = 0.80;
 /// How far the rounds of somebody blind go astray, at most so many times as far.
 const BLIND_STRAYS: f32 = 4.0;
@@ -261,6 +263,26 @@ impl Battle {
         (1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled.max(self.fighters[i].kit.dazed.veil())) * self.fighters[i].tube_strays() * self.wounds_stray(i)
     }
 
+    /// The nearest lamp whose lens somebody has in view: whose it is and where. From farther than one is lit by it, and less far from beside its beam.
+    pub(super) fn lens_seen_by(&self, i: usize) -> Option<(usize, [f32; 3])> {
+        let f = &self.fighters[i];
+        if !self.config.lamps || f.blind > 0 {
+            return None;
+        }
+        let eye = f.eye();
+        self.lamps().iter().filter(|l| l.who != i && self.is_foe(i, l.who)).filter_map(|l| self.shows_its_lens(l, i, eye).map(|far| (far, l.who, l.at))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, who, at)| (who, at))
+    }
+
+    /// How far off a lamp is whose lens `i` sees, if he does.
+    fn shows_its_lens(&self, l: &Lamp, i: usize, eye: [f32; 3]) -> Option<f32> {
+        let f = &self.fighters[i];
+        let to = [eye[0] - l.at[0], eye[1] - l.at[1], eye[2] - l.at[2]];
+        let far = dot(to, to).sqrt().max(0.1);
+        let (dark, faces) = (1.0 - self.light_at(l.at), dot(to, l.way) / far);
+        let before = turn_between(f.yaw, (l.at[0] - f.x).atan2(l.at[2] - f.z)).abs() < 0.96;
+        (!self.is_veiled(i, far) && faces > 0.2 && far < SEEN_FROM_M * (0.2 + 0.8 * dark) * (0.25 + 0.75 * beam(faces)) && before && !self.blocked(eye, l.at) && !self.smoked(eye, l.at)).then_some(far)
+    }
+
     /// Whose lamp a bot sees when it sees nobody: the lamp itself, or in the dark the spot it throws on a wall, also round a corner.
     pub(super) fn sees_a_lamp(&self, i: usize) -> Option<(usize, (f32, f32))> {
         // White after a stun grenade there is nothing to see.
@@ -271,20 +293,19 @@ impl Battle {
         let (eye, blind) = (f.eye(), f.kit.dazzled > BLIND_ALL);
         let before = |p: [f32; 3]| turn_between(f.yaw, (p[0] - f.x).atan2(p[2] - f.z)).abs() < 0.96;
         self.lamps().iter().filter(|l| l.who != i && self.is_foe(i, l.who)).filter_map(|l| {
-            let to = [eye[0] - l.at[0], eye[1] - l.at[1], eye[2] - l.at[2]];
-            let far = dot(to, to).sqrt().max(0.1);
-            let dark = 1.0 - self.light_at(l.at);
-            let faces = dot(to, l.way) / far;
-            if !self.is_veiled(i, far) && faces > 0.2 && far < SEEN_FROM_M * (0.2 + 0.8 * dark) * (0.25 + 0.75 * beam(faces)) && before(l.at) && !self.blocked(eye, l.at) && !self.smoked(eye, l.at) {
+            if let Some(far) = self.shows_its_lens(l, i, eye) {
                 return Some((far, l.who, (l.at[0], l.at[2])));
             }
+            let dark = 1.0 - self.light_at(l.at);
             if dark < 1.0 - DIM || blind {
                 return None;
             }
             let reach = self.first_block(l.at, l.way, 25.0);
             let spot = [0, 1, 2].map(|k| l.at[k] + l.way[k] * (reach - 0.15));
             let off = (spot[0] - f.x).hypot(spot[2] - f.z);
-            (reach < 24.9 && off < 30.0 && !self.is_veiled(i, off) && before(spot) && !self.blocked(eye, spot) && !self.smoked(eye, spot) && !self.smoked(l.at, spot)).then_some((off + 5.0, l.who, (spot[0], spot[2])))
+            // At night a lit wall is seen across a field.
+            let from = if self.config.lamps_draw_fire { SPOT_M[0] + (SPOT_M[1] - SPOT_M[0]) * soft(0.5, 0.8, dark) } else { SPOT_M[0] };
+            (reach < 24.9 && off < from && !self.is_veiled(i, off) && before(spot) && !self.blocked(eye, spot) && !self.smoked(eye, spot) && !self.smoked(l.at, spot)).then_some((off + 5.0, l.who, (spot[0], spot[2])))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, who, at)| (who, at))
     }
 

@@ -55,10 +55,21 @@ pub struct Look {
     pub maybe: Vec<Sight>,
 }
 
+/// How the pictures of a match are drawn. An eye finds little in pictures of another kind than it was taught on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drawn {
+    #[default]
+    Flat,
+    /// With `close`.
+    Close,
+    /// With `close` and `graded`: with the shadows and colours of real play.
+    Graded,
+}
+
 pub trait Senses {
     fn name(&self) -> &str;
-    /// Whether the pictures that come now are drawn with `close`: some look at those with another eye.
-    fn painted(&mut self, _closer: bool) {}
+    /// How the pictures that come now are drawn: some look at each kind with another eye.
+    fn painted(&mut self, _drawn: Drawn) {}
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
     /// `audio`: at most a second, left and right in turn, heard with a still head.
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;

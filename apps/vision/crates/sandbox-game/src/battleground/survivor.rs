@@ -1695,6 +1695,16 @@ impl Survivor {
         foe_free(look) && !signs.hurt && !busy && !self.loads && !signs.can_pick && quiet(NoiseKind::Shot) && quiet(NoiseKind::Steps)
     }
 
+    /// Another rule for its lamp than its own, to set two beside each other.
+    pub fn lights_by(&mut self, by: super::own_kit::LampBy) {
+        self.hands.by = by;
+    }
+
+    /// It is told how light the place is, as the sides of a picture would say it: for drills in which no picture is drawn.
+    pub(super) fn knows_the_light(&mut self, light: f32) {
+        self.hands.light = light * 130.0;
+    }
+
     /// The key for the lamp or for less power goes down with the first step of an act and costs nothing.
     fn lights_or_turns(&mut self, signs: &Signs, look: &Look, act: &mut Vec<StepInput>) {
         if signs.mag.is_none() || signs.map_open || signs.aloft.is_some() || signs.speed.is_some() {
@@ -1703,7 +1713,9 @@ impl Survivor {
         // At its door it goes on before it is in.
         let room = self.indoors || self.house_m.is_some_and(|m| m < AT_THE_DOOR_M);
         let sees = look.sights.iter().any(|s| s.kind == SightKind::Person).then(|| self.own.away());
-        let key = if self.hands.lamp(room, sees) { Some("t") } else if let Some(key) = self.hands.turns_down(self.indoors) { Some(key) } else if self.has_time_for_its_guns(signs, look, act) { self.hands.rather(self.now) } else { None };
+        let yaw = signs.heading.unwrap_or(0.0);
+        let heard: Vec<super::own_kit::Heard> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.5 && b.sure > 0.5 && signs.heading.is_some()).map(|b| (turn_between(yaw, b.at), b.metres)).collect();
+        let key = if self.hands.lamp(room, sees, &heard) { Some("t") } else if let Some(key) = self.hands.turns_down(self.indoors) { Some(key) } else if self.has_time_for_its_guns(signs, look, act) { self.hands.rather(self.now) } else { None };
         let (Some(key), Some(first)) = (key, act.first().filter(|s| !["LeftAlt", "LeftControl"].iter().any(|k| s.has(k))).cloned()) else { return };
         let rest = StepInput { repeat: Repeat(first.repeat.0.saturating_sub(1)), ..first.clone() };
         act[0].repeat = Repeat(1);
@@ -2593,7 +2605,7 @@ fn heads(act: &[StepInput]) -> Vec<f32> {
 pub fn play_on(game: &mut Battle, player: &mut Survivor, senses: &mut dyn Senses, until: u64, told: Told, trace: bool) -> Result<u32, String> {
     player.told_all = told.people && told.things && told.ways;
     game.signs_only = player.told_all && !player.looks_for_openings() && !player.behind.needs_picture;
-    senses.painted(game.config.close);
+    senses.painted(game.config.drawn());
     // What sounded during its last act is still in its ears when it goes on.
     let (mut audio, before) = std::mem::take(&mut player.in_ears);
     let mut known = if audio.is_empty() { game.mixer.heard.len() } else { before };

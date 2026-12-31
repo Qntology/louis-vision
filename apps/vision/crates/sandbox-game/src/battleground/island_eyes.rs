@@ -14,7 +14,7 @@ use super::onsets::Onsets;
 use super::quick_eye::QuickEye;
 use super::second_look::{self, SecondLook};
 use super::view::{under_map, under_signs, MODE_AT};
-use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
+use super::senses::{turn_to_pixel, Drawn, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
 
@@ -109,9 +109,9 @@ impl Reader {
 }
 
 enum Eyes {
-    /// Looks at the picture itself: a few steps of the game sooner, and needs no other model. One for the flat pictures and one for those of
-    /// `close`, and which of them looks now.
-    Quick(Box<[QuickEye; 2]>, usize),
+    /// Looks at the picture itself: a few steps of the game sooner, and needs no other model. One for every way of
+    /// drawing, and which of them looks now.
+    Quick(Box<[QuickEye; 3]>, Drawn),
     /// The reader over the first layers of EmbeddingGemma 2, the eyes until 2026-12-28. Kept to measure against.
     Patient(Box<VisionTower>, Reader),
 }
@@ -131,7 +131,7 @@ impl Learned {
     /// The player's eyes and ears. They are inside the program.
     pub fn own(device: &Device) -> Result<Self> {
         let second = if super::survivor::on_trial("looks-once") { None } else { Some(SecondLook::own(device)?) };
-        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, false)?, QuickEye::own(device, true)?]), 0), second, ears: Ears::own()?, onsets: Onsets::own()? })
+        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, Drawn::Flat)?, QuickEye::own(device, Drawn::Close)?, QuickEye::own(device, Drawn::Graded)?]), Drawn::Flat), second, ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// `gemma`: the folder of `embeddinggemma-2`.
@@ -164,7 +164,7 @@ impl Learned {
     /// What it says of the picture, and the limits above which a patch counts.
     fn say(&self, frame: &GameFrame) -> Result<(Said, [f32; 2])> {
         Ok(match &self.eyes {
-            Eyes::Quick(eyes, now) => (eyes[*now].say(frame)?, eyes[*now].limits),
+            Eyes::Quick(eyes, now) => (eyes[*now as usize].say(frame)?, eyes[*now as usize].limits),
             Eyes::Patient(tower, reader) => (reader.said_and_ways(patch_vectors(tower, frame)?)?, reader.limits),
         })
     }
@@ -175,7 +175,7 @@ impl Learned {
         let near = |at: [u8; 3], ink: u8, wide: u8| at.iter().all(|c| c.abs_diff(ink) < wide);
         let marks = near(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), 255, 60) && near(frame.pixel(MODE_AT.0 as u32 - 2, MODE_AT.1 as u32 - 2), 30, 60);
         let place = |i: usize| (((i % COLS) as f32 + 0.5 + said.aside[i]) * PATCH as f32, ((i / COLS + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32);
-        let people = match self.second.as_ref().filter(|_| matches!(self.eyes, Eyes::Quick(_, 1))) {
+        let people = match self.second.as_ref().filter(|_| matches!(self.eyes, Eyes::Quick(_, Drawn::Close))) {
             Some(second) => {
                 let mut named = peaks(&said.sure[0], second_look::NAMES);
                 named.sort_by(|a, b| said.sure[0][*b].total_cmp(&said.sure[0][*a]));
@@ -213,13 +213,18 @@ impl Senses for Learned {
         "learned"
     }
 
-    fn painted(&mut self, closer: bool) {
+    fn painted(&mut self, drawn: Drawn) {
         if let Eyes::Quick(_, now) = &mut self.eyes {
-            *now = usize::from(closer);
+            // To set the eye for graded pictures beside the one of before, second look and lifting with it.
+            *now = if drawn == Drawn::Graded && super::survivor::on_trial("old-eye") { Drawn::Close } else { drawn };
         }
     }
 
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
+        // The eye for graded pictures was taught in the dark as well, and finds more in them as they are.
+        if matches!(self.eyes, Eyes::Quick(_, Drawn::Graded)) {
+            return self.look_by(frame, frame);
+        }
         self.look_by(frame, &super::lifts::lifted(frame))
     }
 
@@ -280,7 +285,7 @@ mod tests {
         use super::super::armour::Kit;
         use super::super::world::LootKind;
         let mut eyes = Learned::own(&Device::Cpu).unwrap();
-        eyes.painted(true);
+        eyes.painted(Drawn::Close);
         let (mut found, mut other) = (Vec::new(), 0);
         for seed in 0..16 {
             let mut game = super::super::Battle::new(seed, super::super::BattleConfig { bots: 1, streamed: true, size_m: 800.0, ..super::super::BattleConfig::official_close() });

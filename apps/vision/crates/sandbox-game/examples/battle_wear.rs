@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tubes = [("digital", DIGITAL), ("green", GREEN), ("white", WHITE), ("four tubes", QUAD), ("warmth", THERMAL), ("fused", FUSED)];
     if args[1] == "looks" {
         let mut eyes = sandbox_game::battleground::island_eyes::Learned::own(&candle_core::Device::Cpu)?;
-        eyes.painted(true);
+        eyes.painted(sandbox_game::battleground::BattleConfig::official_close().drawn());
         let mut all: Vec<(&str, f32, usize, u8, Before)> = vec![("bare, day", 0.0, EYES, 0, Before::Nothing), ("dark glasses, day", 0.0, EYES, SHADES, Before::Shades), ("bare, night", 1.0, EYES, 0, Before::Nothing), ("dark glasses, night", 1.0, EYES, SHADES, Before::Shades)];
         all.extend(tubes.iter().map(|(name, kind)| (*name, 1.0, NIGHT, *kind, Before::Night)));
         for (name, dark, place, kind, before) in all {
