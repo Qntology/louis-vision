@@ -671,6 +671,11 @@ impl Homes {
         self.rock(i)?.meets(o, d).map(|m| m.t)
     }
 
+    /// The house a place is in, between its walls and under its roof.
+    pub(super) fn house_at(&self, p: [f32; 3]) -> Option<u32> {
+        self.over(p[0], p[2]).filter(|d| (0..2).all(|k| p[k * 2] > d.lo[k] && p[k * 2] < d.hi[k]) && p[1] > d.floor - 0.3 && p[1] < d.eaves).map(|d| d.number)
+    }
+
     /// Of a place in a room: whether that has no windows, and what its openings give there (lamp.rs).
     pub(super) fn lets_in(&self, p: [f32; 3], shut: &dyn Fn(u32) -> [[bool; 2]; 4]) -> Option<(bool, f32)> {
         let d = self.over(p[0], p[2]).filter(|d| (0..2).all(|k| p[k * 2] > d.lo[k] && p[k * 2] < d.hi[k]) && p[1] > d.floor - 0.3 && p[1] < d.eaves)?;

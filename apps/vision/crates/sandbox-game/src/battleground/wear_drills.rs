@@ -129,6 +129,91 @@ pub fn wins(first: u64, seeds: u64, scene: Scene, dress: Dress) -> (f32, f32, u3
     (part, (part * (1.0 - part) / ended.max(1) as f32).sqrt(), ended)
 }
 
+/// What putting the lamp of a room out does, for one house with windows at night.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LampOut {
+    /// Places outside from where a bare eye has a clear line to somebody in the room; from how many it makes him out while the lamp burns, and when it is out.
+    pub lines: u32,
+    pub lit: u32,
+    pub out: u32,
+    /// Seconds a bot of the best level needs to know him for what he is, of what it needs by day, with the lamp and without.
+    pub slow: [f32; 2],
+    /// Bots of the lower levels 10 to 58 m away who learn of somebody by a silenced round into the lamp, and by the same round when no glass is there.
+    pub bots: u32,
+    pub told: [u32; 2],
+}
+
+pub fn lamp_out(seed: u64) -> Option<LampOut> {
+    use super::house_lamps::Fixture;
+    let mut b = Battle::new(seed ^ 0x6c61_6d70, BattleConfig { lamps_break: true, bots: 1, ..rules(1.0) });
+    (b.config.like, b.goes_on, b.third) = (true, true, false);
+    b.loot.clear();
+    b.lying.clear();
+    let whole = Zone { x: 400.0, z: 400.0, r: 500.0 };
+    (b.zone, b.next_zone, b.phase_left) = (whole, whole, 30 * 600);
+    let homes: Vec<usize> = (0..b.houses.len()).filter(|n| { let h = &b.houses[*n]; h.storeys == 1 && h.openings.iter().any(|o| o.window) }).collect();
+    let n = *homes.get(seed as usize % homes.len().max(1))?;
+    let k = b.house_lamps.all.iter().position(|l| l.house as usize == n && l.kind != Fixture::Wall)?;
+    let (at, floor, openings) = (b.house_lamps.all[k].at, b.houses[n].floor, b.houses[n].openings.clone());
+    b.set_down(at[0] + 1.6, at[2] + 0.4, 0.0);
+    b.fighters[0].y = floor;
+    let mut ends = LampOut::default();
+    for lit in [true, false] {
+        b.house_lamps.all[k].burns = lit;
+        ends.slow[usize::from(!lit)] = b.slower_in_the_dark(1, 0);
+        for o in openings.iter().filter(|o| o.window) {
+            for far in [8.0f32, 15.0, 25.0, 40.0] {
+                for aside in [-0.2f32, 0.0, 0.2] {
+                    let (x, z) = (o.at[0] + (o.out + aside).sin() * far, o.at[2] + (o.out + aside).cos() * far);
+                    if !b.free(x, z) || b.land.height(x, z) < 0.5 {
+                        continue;
+                    }
+                    b.stand(1, (x, z), 0);
+                    b.fighters[1].yaw = (b.fighters[0].x - x).atan2(b.fighters[0].z - z);
+                    if b.blocked(b.fighters[1].eye(), b.fighters[0].chest()) {
+                        continue;
+                    }
+                    ends.lines += u32::from(lit);
+                    *(if lit { &mut ends.lit } else { &mut ends.out }) += u32::from(b.sees(1, 0, 95.0));
+                }
+            }
+        }
+    }
+    for glass in [true, false] {
+        for turn in 0..4 {
+            let mut b = b.clone();
+            b.house_lamps.all[k].burns = true;
+            if !glass {
+                b.house_lamps.all[k].broke = Some(0);
+            }
+            b.step = 500;
+            let far = b.dice(10.0, 58.0);
+            let way = b.dice(-3.1, 3.1);
+            let (x, z) = (at[0] + way.sin() * far, at[2] + way.cos() * far);
+            if !b.free(x, z) || b.room_of([x, b.land.surface(x, z) + 0.3, z]).is_some() {
+                continue;
+            }
+            b.stand(1, (x, z), 0);
+            // Two of four look to the house.
+            b.fighters[1].yaw = if turn < 2 { way + std::f32::consts::PI } else { way };
+            b.fighters[1].armed = true;
+            // Those of the best level hear a silenced rifle from everywhere here; these do not.
+            b.fighters[1].mind.level = if turn % 2 == 0 { Level::Low } else { Level::Middle };
+            let eye = b.player().eye();
+            let (dx, dy, dz) = (at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]);
+            let me = &mut b.fighters[0];
+            (me.armed, me.mag, me.yaw, me.pitch) = (true, 30, dx.atan2(dz), (dy / dx.hypot(dz)).atan());
+            me.kit.parts = Parts::default().with(super::kit::MUZZLE, super::kit::SILENCER);
+            b.fire(0, 0.0);
+            // What it knows after a third of a second, and not of what it comes to see.
+            (0..10).for_each(|_| b.advance(&StepInput::wait(1)));
+            ends.bots += u32::from(glass);
+            ends.told[usize::from(!glass)] += u32::from(b.fighters[1].mind.known.is_some());
+        }
+    }
+    Some(ends)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::wear::{EYES, SHADES};
@@ -140,6 +225,16 @@ mod tests {
             let (part, _, ended) = wins(40, 6, scene, Dress::default());
             assert!(part == 0.5 && ended % 2 == 0, "{scene:?}: {part} of {ended}");
         }
+    }
+
+    #[test]
+    fn a_lamp_shot_out_hides_a_room_from_outside_and_tells_who_is_near() {
+        let all: Vec<LampOut> = (0..12).filter_map(lamp_out).collect();
+        let sum = |f: &dyn Fn(&LampOut) -> u32| all.iter().map(f).sum::<u32>();
+        let (lines, lit, out) = (sum(&|a| a.lines), sum(&|a| a.lit), sum(&|a| a.out));
+        println!("{lines} lines into a room, seen lit {lit}, dark {out}; of {} bots told {} and {}", sum(&|a| a.bots), sum(&|a| a.told[0]), sum(&|a| a.told[1]));
+        assert!(lines > 60 && lit * 10 > lines * 9 && out * 3 < lit * 2 && all.iter().all(|a| a.slow[0] < a.slow[1]));
+        assert!(sum(&|a| a.told[0]) > sum(&|a| a.told[1]));
     }
 
     #[test]

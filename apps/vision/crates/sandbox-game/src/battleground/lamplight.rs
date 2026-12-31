@@ -4,6 +4,7 @@
 use rayon::prelude::*;
 
 use super::kit::{LASER, RAIL};
+use super::house_lamps::{self, HouseLamp};
 use super::lamp::{self, outside, soft, Reaches};
 use super::view::{View, FRAME_H, FRAME_W};
 use super::world::{heading, turn_between, Battle};
@@ -35,6 +36,8 @@ pub struct Gloom<'a> {
     game: &'a Battle,
     eye: [f32; 3],
     lamps: Vec<Reaches>,
+    /// Lamps of houses that burn outside and near enough to matter.
+    burn: Vec<HouseLamp>,
     rooms: Vec<u32>,
     dark: f32,
     /// The light outside, and what it leaves of the sky.
@@ -58,7 +61,8 @@ impl<'a> Gloom<'a> {
         let lamps = lamps.into_iter().map(|l| Reaches::of(game, l, l.who == 0 && own)).collect();
         let blue = [0.78, 0.92, 1.24].map(|v: f32| 1.0 + (v - 1.0) * dark);
         let light = outside(dark);
-        Some(Gloom { game, eye, lamps, rooms, dark, outside: blue.map(|b| b * light), sky: [0.05f32, 0.065, 0.11].map(|v| v.powf(dark)) })
+        let burn = if dark > 0.0 { game.house_lamps.outside_near(eye, 130.0, game.step) } else { Vec::new() };
+        Some(Gloom { game, eye, lamps, burn, rooms, dark, outside: blue.map(|b| b * light), sky: [0.05f32, 0.065, 0.11].map(|v| v.powf(dark)) })
     }
 
     /// Inside of smoke, where nothing but the smoke is seen.
@@ -101,8 +105,13 @@ impl<'a> Gloom<'a> {
                 },
             };
             let lit: f32 = self.lamps.iter().map(|l| l.on(p)).sum::<f32>().min(1.25);
+            let burns = match room {
+                Some(i) if self.game.config.lamps_break => self.game.houses[i as usize].storey_at(p).map_or([0.0; 3], |s| self.game.house_lamps.in_room(i as usize, s, p, self.game.step).0),
+                None if !self.burn.is_empty() => house_lamps::sum(self.burn.iter(), p, self.game.step).0,
+                _ => [0.0; 3],
+            };
             *c = std::array::from_fn(|k| {
-                let day = self.outside[k] * dim;
+                let day = if burns[k] > 0.0 { (self.outside[k] * dim + burns[k]).min(1.05) } else { self.outside[k] * dim };
                 (f32::from(c[k]) * (day + (1.0 - day.min(1.0)) * lit * LAMP_INK[k])).min(255.0) as u8
             });
         }
@@ -117,7 +126,7 @@ fn puff(r: f32, off: f32, u: f32, h: f32) -> Option<(f32, f32)> {
     (deep > 0.0).then(|| ((1.0 - (-5.0 * deep * (1.0 + 0.8 * torn)).exp()).clamp(0.0, 1.0), r * deep.sqrt()))
 }
 
-fn over(p: &mut [u8], c: [f32; 3], part: f32) {
+pub(super) fn over(p: &mut [u8], c: [f32; 3], part: f32) {
     for (v, c) in p.iter_mut().zip(c) {
         *v = (f32::from(*v) + (c - f32::from(*v)) * part.clamp(0.0, 1.0)) as u8;
     }
@@ -154,7 +163,7 @@ impl View<'_> {
     }
 
     /// Where something is in the picture, and how far before the eye.
-    fn point_of(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+    pub(super) fn point_of(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
         let (dx, dz) = (p[0] - self.eye[0], p[2] - self.eye[2]);
         let off = turn_between(self.yaw, dx.atan2(dz));
         let ahead = dx.hypot(dz) * off.cos();

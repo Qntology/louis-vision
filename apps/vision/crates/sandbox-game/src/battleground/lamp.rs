@@ -106,7 +106,9 @@ impl Battle {
             return 1.0;
         }
         let within = self.homes.as_ref().and_then(|h| h.lets_in(p, &|house| self.shut_sides(house)));
-        outside(self.config.dark) * within.map_or(1.0, |(shut, glow)| room(self.config.dark, shut, self.config.dim_rooms, glow))
+        let without = outside(self.config.dark) * within.map_or(1.0, |(shut, glow)| room(self.config.dark, shut, self.config.dim_rooms, glow));
+        // By the light of day no lamp of a house is seen to burn.
+        if without < 1.0 && self.config.lamps_break { (without + self.house_light(p)).min(1.0) } else { without }
     }
 
     /// The lamp of somebody, if it is on. It looks where his rifle does, and a little down while he carries it low.

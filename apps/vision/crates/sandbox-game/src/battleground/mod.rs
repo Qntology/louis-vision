@@ -44,6 +44,7 @@ pub mod green;
 mod crowd;
 pub mod gun_drills;
 pub mod hearing;
+pub mod house_lamps;
 pub mod houses;
 pub mod land;
 pub mod look;

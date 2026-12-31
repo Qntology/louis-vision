@@ -336,6 +336,9 @@ impl<'a> View<'a> {
             }
         });
         let mut rgb = std::mem::take(&mut self.rgb);
+        if self.style.is_some() && self.game.homes.is_some() {
+            self.house_lamps(&mut rgb);
+        }
         self.game.through_glasses(&mut rgb);
         if self.style.is_some() {
             self.glares(&mut rgb);

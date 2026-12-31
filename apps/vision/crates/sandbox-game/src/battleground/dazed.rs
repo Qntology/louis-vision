@@ -44,7 +44,7 @@ impl Fighter {
 impl BattleConfig {
     /// What this and the files of what is worn add, each by its word of `BATTLE_TRY`, for the player and the bots alike.
     pub(super) fn with_eyes_and_ears(self) -> Self {
-        BattleConfig { eyes_come_back: on_trial("eyewear") || on_trial("night-sights"), eyewear: on_trial("eyewear"), earwear: on_trial("earwear"), ..self }
+        BattleConfig { eyes_come_back: on_trial("eyewear") || on_trial("night-sights"), eyewear: on_trial("eyewear"), earwear: on_trial("earwear"), lamps_break: on_trial("lamps-break"), ..self }
     }
 }
 

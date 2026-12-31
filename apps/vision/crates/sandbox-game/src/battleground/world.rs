@@ -175,6 +175,9 @@ pub struct BattleConfig {
     /// Earpieces and headsets lie about (earwear.rs). With `parts`.
     #[serde(default)]
     pub earwear: bool,
+    /// Houses have lamps, and a round puts them out (house_lamps.rs). With `close`.
+    #[serde(default)]
+    pub lamps_break: bool,
 }
 
 fn yes() -> bool {
@@ -183,7 +186,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, earwear: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 
@@ -578,6 +581,7 @@ pub struct Battle {
     pub bits: Vec<super::armour::Bits>,
     /// Parts and dropped guns, beside the things of before (kit.rs).
     pub lying: Vec<super::kit::Lying>,
+    pub house_lamps: super::house_lamps::HouseLamps,
     /// Number 0 is the player.
     pub fighters: Vec<Fighter>,
     pub zone: Zone,
@@ -782,7 +786,7 @@ impl Battle {
         let doors = homes.as_ref().map_or(Vec::new(), |h| vec![super::doors::Swing::default(); h.doors.len()]);
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
-            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
         };
@@ -801,6 +805,7 @@ impl Battle {
         }
         battle.deals_armour();
         battle.strews_wear();
+        battle.hangs_lamps();
         battle.next_zone = battle.smaller_zone();
         if config.like {
             battle.cars = super::cars::park(&battle.land, seed, |x, z| battle.is_free(x, z));
@@ -1103,6 +1108,7 @@ impl Battle {
 
     /// Every whole pane along a way breaks.
     pub(super) fn breaks_panes(&mut self, o: [f32; 3], d: [f32; 3], reach: f32, by: usize) {
+        self.strikes_lamps(o, d, reach, by);
         let mut hit = Vec::new();
         self.along(o[0], o[2], d[0], d[2], reach * d[0].hypot(d[2]).max(1e-6), |ids, _| {
             hit.extend(ids.iter().filter(|i| self.blocks[**i as usize].solid == Solid::Glass && !self.broken.contains(i) && ray_box(o, d, &self.blocks[**i as usize]).is_some_and(|t| t < reach)).copied());
@@ -1914,6 +1920,7 @@ impl Battle {
             }
             return;
         }
+        self.blast_puts_out(at, g.by);
         for j in 0..self.fighters.len() {
             let v = &self.fighters[j];
             let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
@@ -2254,6 +2261,9 @@ impl Battle {
             return;
         }
         self.bot_uses_kit(i);
+        if self.bot_puts_a_lamp_out(i) {
+            return;
+        }
         if self.fighters[i].mind.level != Level::Old {
             self.think_with_skill(i);
             return;
