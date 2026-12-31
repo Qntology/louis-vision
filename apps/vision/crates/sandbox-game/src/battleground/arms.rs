@@ -118,7 +118,7 @@ pub struct Arms {
     rests: bool,
     /// Rounds of this burst and when the last one went.
     round: u32,
-    last: u64,
+    pub(super) last: u64,
     /// Of the climb so much will still come back: to the right, up.
     owed: [f32; 2],
     /// Of a bot: so far beside its aim the rifle points from its own rounds.
@@ -179,13 +179,13 @@ impl Battle {
     pub(super) fn kicks(&mut self, i: usize) {
         let (dice, now) = ([self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0)], self.step);
         let f = &mut self.fighters[i];
-        let (gun, kick) = (f.gun as usize, KICKS[f.gun as usize % KICKS.len()]);
+        let (gun, kick, does) = (f.gun as usize, KICKS[f.gun as usize % KICKS.len()], f.kit.parts.does());
         let a = &mut f.arms;
         a.round = if a.last > 0 && now - a.last <= real::GUNS[gun].every.ceil() as u64 + NEW_BURST { a.round + 1 } else { 0 };
         a.last = now;
         let low = kick.stance[f.stance];
-        let up = kick.climbs * low * PATTERN[(a.round as usize).min(PATTERN.len() - 1)] * (1.0 + 0.12 * dice[0]);
-        let aside = kick.aside * low * (OWN_WAY * own_way(gun, a.round) + (1.0 - OWN_WAY) * dice[1] + kick.leans);
+        let up = kick.climbs * does.climbs * if a.round == 0 { does.jumps } else { 1.0 } * low * PATTERN[(a.round as usize).min(PATTERN.len() - 1)] * (1.0 + 0.12 * dice[0]);
+        let aside = kick.aside * does.aside * low * (OWN_WAY * own_way(gun, a.round) + (1.0 - OWN_WAY) * dice[1] + kick.leans);
         a.owed = [a.owed[0] + aside * kick.returns, a.owed[1] + up * kick.returns];
         if i == 0 {
             (f.yaw, f.pitch) = (f.yaw + aside, (f.pitch + up).min(1.3));
@@ -203,10 +203,12 @@ impl Battle {
     /// The spread of a bot, by the same table as that of the player: from the sights when he is far, by its stance and its pace.
     pub(super) fn strays_of(&mut self, i: usize, far: f32) -> f32 {
         let pace = match self.goes(i) { None => 1.0, Some((_, fast)) if fast > SPRINTS_FROM => super::world::RUNNING, _ => super::world::WALKING };
+        let blind = self.blind_strays(i);
         let (f, sights) = (&mut self.fighters[i], far > BOTS_SIGHTS_M);
         (f.arms.sights, f.arms.holds) = (sights, far > BOTS_BREATH_M);
         let up = f.arms.is_up();
-        super::world::STRAYS[if sights && f.arms.up_for > super::world::SIGHTS_UP + f.arms.late() { 2 } else if up { 1 } else { 0 }] * super::world::STEADY[f.stance] * pace
+        let (does, through) = (f.kit.parts.does(), sights && f.arms.up_for > f.sights_up() + f.arms.late());
+        super::world::STRAYS[if through { 2 } else if up { 1 } else { 0 }] * super::world::STEADY[f.stance] * pace * does.strays * if through { 1.0 } else { does.blind } * blind
     }
 
     /// As fast as his legs still carry him. A sprint is written down for [`Battle::tires`].
@@ -248,7 +250,7 @@ impl Battle {
         let goes = self.goes(i).is_some();
         let aiming = self.aiming;
         let f = &mut self.fighters[i];
-        let (stance, scope, gun, leaps) = (f.stance, f.scope, f.gun as usize, f.vault.is_some());
+        let (stance, scope, gun, leaps, sways) = (f.stance, f.scope, f.gun as usize, f.vault.is_some(), f.kit.parts.does().sways);
         let a = &mut f.arms;
         let part = |s: f32| STEP_S / s;
         if i == 0 {
@@ -271,7 +273,7 @@ impl Battle {
         let held = std::mem::take(&mut a.holds) && up && !a.gasps;
         a.breath = (a.breath + if held { -part(BREATH_S) } else { part(BREATH_BACK_S) }).clamp(0.0, 1.0);
         a.gasps = a.breath <= 0.0 || a.gasps && a.breath < BREATH_AGAIN;
-        let much = SWAYS[stance].min(if rests { SWAYS[2] } else { 1.0 }) * if goes { SWAYS_WALKING } else { 1.0 } * if scope && a.sights { SWAYS_SCOPED } else { 1.0 }
+        let much = sways * SWAYS[stance].min(if rests { SWAYS[2] } else { 1.0 }) * if goes { SWAYS_WALKING } else { 1.0 } * if scope && a.sights { SWAYS_SCOPED } else { 1.0 }
             * (1.0 + (SWAYS_PUFFED - 1.0) * a.puffs) * (1.0 + (SWAYS_TIRED - 1.0) * a.tired()) * if held { SWAYS_HELD } else if a.gasps { SWAYS_GASPING } else { 1.0 };
         let to = if up { SWAY * much } else { 0.0 };
         a.wide += (to - a.wide) * 0.2;
@@ -340,6 +342,9 @@ pub struct Own {
     /// Radians a round, standing, by what the last bursts of this rifle did, and rounds an act.
     pub climbs: f32,
     fires: f32,
+    /// Which of its two guns that is, and the same two numbers of the other.
+    slot: usize,
+    other: (f32, f32),
     fired: Option<Fired>,
     /// What the act being chosen draws down, and what crouching or lying takes off the climb.
     draws: Option<(f32, f32)>,
@@ -356,7 +361,7 @@ pub struct Own {
 
 impl Default for Own {
     fn default() -> Self {
-        Own { handling: false, legs_tire: false, climbs: TAKES_IT_TO_CLIMB, fires: TAKES_IT_TO_FIRE, fired: None, draws: None, legs: 1.0, spent: false, saves: false, ran: 0, at: 0, away: 0.0, held: 0 }
+        Own { handling: false, legs_tire: false, climbs: TAKES_IT_TO_CLIMB, fires: TAKES_IT_TO_FIRE, slot: 0, other: (TAKES_IT_TO_CLIMB, TAKES_IT_TO_FIRE), fired: None, draws: None, legs: 1.0, spent: false, saves: false, ran: 0, at: 0, away: 0.0, held: 0 }
     }
 }
 
@@ -457,6 +462,19 @@ impl Own {
     }
 
     /// How far the nearest to the middle stands, by how low he is in the picture.
+    /// How far off the nearest to the middle of the picture was at the last look, by where he stands in it.
+    pub fn away(&self) -> f32 {
+        self.away
+    }
+
+    /// Every gun climbs its own way: what was learned of the one goes with it when the other comes into the hands.
+    pub fn takes(&mut self, slot: usize) {
+        if slot != self.slot {
+            let now = std::mem::replace(&mut self.other, (self.climbs, self.fires));
+            (self.climbs, self.fires, self.slot, self.fired) = (now.0, now.1, slot, None);
+        }
+    }
+
     pub fn stands_off(&mut self, look: &Look, pitch: f32, third: bool) {
         let low = nearest(look).map_or(0.0, |him| -(pitch + him.up).tan());
         self.away = if low > 1e-3 { CHEST_UNDER[usize::from(third)] / low } else { f32::INFINITY };
@@ -505,6 +523,11 @@ impl Own {
             self.spent = self.legs <= 0.0 || self.spent && self.legs < LEGS_AGAIN;
         }
         (self.ran, self.at) = (0, now);
+    }
+
+    /// How many steps from now on the key for a run makes it run.
+    pub fn can_run(&self) -> u32 {
+        if !self.legs_tire { u32::MAX } else if self.spent { 0 } else { (self.legs * LEGS_S * STEPS_PER_S as f32) as u32 }
     }
 
     /// Runs become a steady pace when the legs are to be kept: not when it is late, hurt, in a fight, or gets away from something. The way is as long as
@@ -802,7 +825,7 @@ mod tests {
     fn the_player_learns_a_rifle_it_never_held_from_the_picture() {
         use super::super::gun_drills::{range, Case};
         for (gun, kick) in KICKS.iter().enumerate() {
-            let end = range(77, BattleConfig { arms_tire: false, ..close() }, Case { gun: gun as u8, stance: 0, far: 40.0 }, 4).unwrap();
+            let end = range(77, BattleConfig { arms_tire: false, ..close() }, Case { gun: gun as u8, stance: 0, far: 40.0, parts: Default::default() }, 4).unwrap();
             println!("{gun}: {end:?}, it climbs {}", kick.climbs);
             assert!((end.believes / kick.climbs - 1.0).abs() < 0.45, "gun {gun} climbs {} and is believed to climb {}", kick.climbs, end.believes);
         }

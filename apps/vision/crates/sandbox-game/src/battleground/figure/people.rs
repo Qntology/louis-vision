@@ -371,6 +371,17 @@ fn between(a: &Pose, b: &Pose, t: f32) -> Pose {
 
 /// Over a thing (climb.rs), through the air and down on the ground: what becomes of the way he stands or runs.
 fn moves(f: &Fighter, stands: Pose) -> Pose {
+    if let Some((body, part, foot)) = f.body_of_a_kick() {
+        // The rifle held close across his chest, and both hands on it.
+        let gun = stands.gun.map(|_| (add(body.neck, [0.13, -0.27, 0.2]), unit([-0.72, 0.5, 0.3]), [0.0, 1.0, 0.0]));
+        let hand = gun.map_or(body.hand, |(grip, dir, _)| [add(add(grip, mul(dir, 0.24)), [0.0, -0.035, 0.0]), add(grip, [0.0, -0.05, 0.0])]);
+        let kicks = Pose { hips: body.hips, neck: body.neck, across: body.across, head: body.head, looks: body.looks, crown: body.crown, hand, elbow_to: body.elbow_to, foot: body.foot, knee_to: body.knee_to, toe: body.toe, gun };
+        // His feet are where the kick has them from the first moment on: the one that carries him never moves.
+        let mixed = between(&stands, &kicks, part);
+        let mut pose = Pose { foot: kicks.foot, ..mixed };
+        (pose.knee_to[foot], pose.toe[foot]) = (kicks.knee_to[foot], kicks.toe[foot]);
+        return pose;
+    }
     if let Some((v, c)) = f.vault.and_then(|v| v.over.map(|c| (v, c))) {
         // The keys say where everything is in the frame of the thing he goes over; he himself is drawn from his own place, turned the same way.
         let (body, (root, _)) = (c.over.body(v.part()), c.over.stands_at(v.part()));
@@ -582,7 +593,14 @@ fn lies(odd: u64) -> Pose {
     }
 }
 
-fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: bool) {
+/// The paint of the vest and the helmet of somebody, of this level.
+pub fn wears_paint(seed: u64, who: usize, level: u8) -> (V, V) {
+    let w = Wear::of(seed, who);
+    (super::armour::vest_paint(level, w.vest), super::armour::helmet_paint(level, w.helmet.1, u64::from(w.top.seed)))
+}
+
+fn dress(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter, pack: bool) {
+    let (vest, helmet) = (f.vest, f.helmet);
     let (b, skin) = (w.broad, paint(Kind::Skin, w.skin));
     let leather = |c: V| paint(Kind::Rubber, c);
     let spine = sub(p.neck, p.hips);
@@ -620,7 +638,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
     } else if w.jacket || !w.short_sleeves {
         all.limb(chest(0.0, -0.035, 0.0), chest(0.0, 0.03, 0.005), 0.078, 0.064, w.top);
     }
-    head(all, w, p, helmet);
+    head(all, w, p, f);
     all.fine = false;
     // Arms.
     for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
@@ -710,7 +728,9 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
     }
     // What is worn over it.
     let axes = [high, up, fore];
-    if vest {
+    if let Some(kit) = f.vest_worn() {
+        super::armour::vest(all, kit, &super::armour::Trunk { chest: &chest, axes, long, broad: b, coat, deep: 0.72 }, w.vest, u64::from(w.top.seed));
+    } else if vest {
         let c = Paint { seed: w.top.seed ^ 7, ..paint(Kind::Canvas, w.vest) };
         let dark = Paint { c: mul(w.vest, 0.8), ..c };
         all.flat_limb(chest(0.0, -long * 0.62, 0.0), chest(0.0, -0.215, 0.0), 0.165 * b + coat, 0.183 * b + coat, high, 0.72, c);
@@ -750,7 +770,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, vest: bool, helmet: bool, pack: boo
     }
 }
 
-fn head(all: &mut Heap, w: &Wear, p: &Pose, helmet: bool) {
+fn head(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter) {
     let axes = frame(p.looks, p.crown);
     let at = |x: f32, y: f32, z: f32| add(add(add(p.head, mul(axes[0], x)), mul(axes[1], y)), mul(axes[2], z));
     let hair = Paint { seed: w.top.seed ^ 3, ..paint(Kind::Hair, w.hair) };
@@ -776,7 +796,11 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, helmet: bool) {
     }
     all.limb(at(0.0, 0.01, 0.088), at(0.0, -0.026, 0.104), 0.0085, 0.013, face);
     all.on = None;
-    if helmet {
+    if let Some(kit) = f.helmet_worn() {
+        super::armour::helmet(all, kit, p.head, axes, w.helmet.1, u64::from(w.top.seed));
+        return;
+    }
+    if f.helmet {
         let (kind, c) = w.helmet;
         let shell = Paint { seed: 5, ..paint(if kind == 0 { Kind::Cloth } else { Kind::Metal }, c) };
         let strap = paint(Kind::Rubber, [44.0, 42.0, 40.0]);
@@ -865,7 +889,7 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, helmet: bool) {
 }
 
 /// How far before its grip a rifle ends, by its number.
-const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
+pub(super) const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
 
 /// A rifle by its grip, the way it points and what is up for it. Every number is another make.
 pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: u64) {
@@ -997,7 +1021,25 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
         let lies = up(2);
         pose = if level >= 2.0 { lies } else { between(&pose, &lies, soft(0.0, 1.0, level - 1.0)) };
     }
+    if f.leaning() != 0.0 {
+        pose = leans(pose, f.leaning(), f.hips());
+    }
     if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) }
+}
+
+/// The hips go aside, the trunk rolls over them with all that hangs on it, and the feet stay.
+fn leans(p: Pose, much: f32, hips: f32) -> Pose {
+    let (s, c) = (much * super::super::lean::ROLL).sin_cos();
+    let way = |v: V| [v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]];
+    let aside = [super::super::lean::HIPS * much, 0.0, 0.0];
+    let at = |v: V| add(add(way(sub(v, [0.0, hips, 0.0])), [0.0, hips, 0.0]), aside);
+    let half = |v: V| unit(lerp(v, way(v), 0.4));
+    Pose {
+        hips: add(p.hips, aside), neck: at(p.neck), across: [half(p.across[0]), way(p.across[1])], head: at(p.head), crown: way(p.crown), hand: p.hand.map(at), elbow_to: p.elbow_to.map(way),
+        // He looks and points where he did, with the rifle on its side by as much.
+        gun: p.gun.map(|(grip, dir, up)| (at(grip), dir, way(up))),
+        ..p
+    }
 }
 
 /// Somebody alive. `lean`: how the ground rises a metre to his right and before him.
@@ -1010,11 +1052,15 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     if f.stance == 2 {
         wear.pack = wear.pack.map(|(big, c)| (big * 0.62, c));
     }
-    dress(&mut all, &wear, &pose, f.vest, f.helmet, !f.swims);
+    dress(&mut all, &wear, &pose, f, !f.swims);
     let mut flash = None;
     if let Some((grip, dir, up)) = pose.gun {
         rifle(&mut all, grip, dir, up, f.gun, f.scope, hash2(seed, who as i32, 5));
-        flash = (f.flash_left > 0).then(|| add(grip, mul(dir, MUZZLE[f.gun as usize % 4] + 0.08)));
+        super::fittings::fit(&mut all, grip, dir, up, f.gun, f.kit.parts, f.kit.lamp_on);
+        flash = f.kit.flashes(f.flash_left).then(|| add(grip, mul(dir, MUZZLE[f.gun as usize % 4] + 0.08)));
+    }
+    if let Some(other) = f.kit.other.filter(|_| f.armed && f.stance < 2 && !f.swims && f.vault.is_none() && doing.aloft.is_none()) {
+        super::fittings::on_the_back(&mut all, pose.hips, pose.neck, &other, hash2(seed, who as i32, 6));
     }
     let shrinks = 1.0 + (wear.tall - 1.0) * (1.0 - level.min(1.0));
     if shrinks < 1.0 && !f.swims {
@@ -1038,6 +1084,22 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     m
 }
 
+/// What he sees of himself while he kicks: the leg from the knee on.
+pub fn own_leg(seed: u64, f: &Fighter, doing: Doing, point: f32) -> Model {
+    let mut m = somebody(seed, f, 0, doing, [0.0; 2], point);
+    if let Some((_, _, foot)) = f.body_of_a_kick() {
+        let pose = pose_of(seed, f, 0, doing, [0.0; 2]);
+        let side = if foot == 1 { 1.0 } else { -1.0 };
+        let hip = add(pose.hips, mul(pose.across[0], side * HIP));
+        let mut ankle = pose.foot[foot];
+        let knee = bend(hip, &mut ankle, THIGH, SHIN, pose.knee_to[foot]);
+        let near = |p: V, a: V, b: V| { let (d, v) = (sub(b, a), sub(p, a)); let t = (super::solid::dot(d, v) / super::solid::dot(d, d).max(1e-6)).clamp(0.0, 1.0); super::solid::len(sub(v, mul(d, t))) };
+        m.all.retain(|s| { let p = lerp(s.ends[0].0, s.ends[1].0, 0.5); near(p, lerp(hip, knee, 0.45), knee).min(near(p, knee, add(ankle, mul(unit(pose.toe[foot]), 0.12)))) < 0.13 });
+        m = Model::new([f.x, f.y, f.z], m.yaw, m.all);
+    }
+    m
+}
+
 fn shrink(all: &mut Heap, by: f32) {
     for s in &mut all.all {
         s.scale(by);
@@ -1049,7 +1111,7 @@ pub fn fallen(seed: u64, f: &Fighter, who: usize, lean: [f32; 2], point: f32) ->
     let wear = Wear::of(seed, who);
     let odd = hash2(seed ^ 0x6661_6c6c, who as i32, (f.x * 3.0) as i32 ^ (f.z * 7.0) as i32);
     let mut all = heap(point);
-    dress(&mut all, &wear, &lies(odd), f.vest, f.helmet, odd % 4 >= 2);
+    dress(&mut all, &wear, &lies(odd), f, odd % 4 >= 2);
     let mut m = Model::new([f.x, f.y, f.z], f.yaw, all.all);
     (m.stands, m.lean) = (false, lean);
     m.ground = lean;

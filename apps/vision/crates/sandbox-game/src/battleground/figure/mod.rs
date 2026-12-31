@@ -2,6 +2,8 @@
 //! right from every side, from above and from below. What hides and what a round meets is not decided here (world.rs, green.rs); a figure only
 //! fills the boxes that a round meets.
 
+pub mod armour;
+pub mod fittings;
 pub mod flight;
 pub mod goods;
 pub mod people;

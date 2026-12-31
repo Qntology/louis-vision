@@ -45,7 +45,9 @@ impl BattleConfig {
     pub fn official_close() -> Self {
         let without = super::survivor::on_trial;
         let handling = !without("one-recoil");
-        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), ..Self::official_like() }
+        let (parts, by) = (!without("no-parts"), |name: &str, much: f32| if without(name) { much } else { 0.0 });
+        let kits = BattleConfig { two_guns: !without("one-gun"), parts, lamps: parts && !without("no-lamp"), dim_rooms: !without("bright-rooms"), dark: by("dusk", 0.5).max(by("night", 1.0)), ..Self::official_like() };
+        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), leans: !without("no-lean"), ..kits }.with_armour()
     }
 }
 

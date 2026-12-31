@@ -501,6 +501,16 @@ impl Design {
         (0.76 + 0.62 * glow).min(1.5)
     }
 
+    /// What comes in through its openings to a place, whichever way that looks: more than 1 close to a door.
+    fn glow(&self, p: [f32; 3], shut: [[bool; 2]; 4]) -> f32 {
+        let storey = self.storey(p[1]);
+        self.lights[storey].iter().map(|(at, large, out)| {
+            let large = if storey > 0 || *large == WINDOW_LIGHT { *large } else { large * shut[side_of(out[0].atan2(out[2]))].iter().map(|s| if *s { 0.0 } else { 0.5 }).sum::<f32>() };
+            let square: f32 = (0..3).map(|k| (at[k] - p[k]).powi(2)).sum();
+            1.6 * large / (1.6 + square)
+        }).sum()
+    }
+
     /// Whether the sun falls through a door or a window onto a place inside.
     fn let_in(&self, p: [f32; 3], sun: [f32; 3], shut: [[bool; 2]; 4]) -> bool {
         let storey = self.storey(p[1]);
@@ -659,6 +669,44 @@ impl Homes {
     /// Where a ray meets the rock with this number, in lengths of `d`: what one sees beside a stone one can also hit. Feet stay out of its box.
     pub fn meets_a_rock(&self, i: u32, o: [f32; 3], d: [f32; 3]) -> Option<f32> {
         self.rock(i)?.meets(o, d).map(|m| m.t)
+    }
+
+    /// Of a place in a room: whether that has no windows, and what its openings give there (lamp.rs).
+    pub(super) fn lets_in(&self, p: [f32; 3], shut: &dyn Fn(u32) -> [[bool; 2]; 4]) -> Option<(bool, f32)> {
+        let d = self.over(p[0], p[2]).filter(|d| (0..2).all(|k| p[k * 2] > d.lo[k] && p[k * 2] < d.hi[k]) && p[1] > d.floor - 0.3 && p[1] < d.eaves)?;
+        Some((d.blind, d.glow(p, shut(d.number))))
+    }
+
+    pub(super) fn light_in(&self, house: u32, p: [f32; 3], shut: [[bool; 2]; 4]) -> (bool, f32) {
+        let d = &self.designs[house as usize];
+        (d.blind, d.glow(p, shut))
+    }
+
+    /// Houses before somebody who looks along `yaw` whose rooms are dim by day, or at night all.
+    pub(super) fn dim_near(&self, eye: [f32; 3], yaw: f32, reach: f32, all: bool) -> Vec<u32> {
+        let near = |d: &&Design| {
+            let (dx, dz) = ((d.lo[0] + d.hi[0]) / 2.0 - eye[0], (d.lo[1] + d.hi[1]) / 2.0 - eye[2]);
+            let half = (d.hi[0] - d.lo[0]).hypot(d.hi[1] - d.lo[1]) / 2.0;
+            dx.hypot(dz) < reach + half && dx * yaw.sin() + dz * yaw.cos() > -half
+        };
+        self.designs.iter().filter(|d| all || d.blind).filter(near).map(|d| d.number).collect()
+    }
+
+    /// Between which distances a line over the ground goes through a house, wall to wall.
+    pub(super) fn crossed(&self, house: u32, o: [f32; 2], w: [f32; 2]) -> Option<[f32; 2]> {
+        let d = &self.designs[house as usize];
+        let (mut near, mut far) = (0.0f32, f32::INFINITY);
+        for k in 0..2 {
+            let by = if w[k].abs() < 1e-6 { 1e-6 } else { w[k] };
+            let (a, b) = ((d.lo[k] - o[k]) / by, (d.hi[k] - o[k]) / by);
+            (near, far) = (near.max(a.min(b)), far.min(a.max(b)));
+        }
+        (near < far).then_some([near, far])
+    }
+
+    pub(super) fn holds(&self, house: u32, y: f32) -> bool {
+        let d = &self.designs[house as usize];
+        y > d.floor - 0.3 && y < d.eaves
     }
 
     fn design(&self, i: u32) -> Option<&Design> {

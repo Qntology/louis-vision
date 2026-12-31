@@ -9,10 +9,22 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
+pub mod armour;
+pub mod armour_drills;
 pub mod arms;
+#[cfg(test)]
+mod at_his_feet;
 pub mod island_eyes;
+pub mod kicks;
+pub mod kit;
+pub mod kit_signs;
+pub mod lamp;
+mod lamplight;
+pub mod own_kit;
 pub mod bots;
 pub mod cars;
+pub mod cover_drills;
+pub mod cover_sense;
 mod climb;
 pub mod doors;
 pub mod drills;
@@ -32,7 +44,9 @@ pub mod houses;
 pub mod land;
 pub mod look;
 pub mod moves;
+pub mod lean;
 pub mod legs;
+pub mod lifts;
 pub mod like;
 pub mod plants;
 pub mod player;

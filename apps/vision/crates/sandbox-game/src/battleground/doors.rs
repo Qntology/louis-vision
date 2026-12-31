@@ -13,7 +13,7 @@ pub(super) const HALF_GAP: f32 = 1.1;
 pub(super) const HALF_SINGLE: f32 = 0.575;
 /// Two leaves just meet, and no round goes between them.
 const MEETS: f32 = 0.002;
-const HALF_THICK: f32 = 0.025;
+pub(super) const HALF_THICK: f32 = 0.025;
 /// How high a leaf is, and how far below the floor it goes on: the land outside may lie lower.
 pub(super) const TALL: f32 = 2.2;
 pub(super) const BELOW: f32 = -1.0;
@@ -21,6 +21,8 @@ pub(super) const BELOW: f32 = -1.0;
 const SWINGS: u32 = 14;
 /// From so near the key moves it.
 const REACH: f32 = 1.9;
+/// How far a leaf turns that is kicked into the room: it stands in line with the side of the gap.
+const INWARD: f32 = 1.53;
 /// How far from its hinge a leaf may come to be, for whoever looks for it on the grid.
 pub(super) const SWEEPS: f32 = 1.35;
 /// How far from the middle of a gap somebody has to keep who goes through it.
@@ -46,10 +48,16 @@ pub struct Door {
 }
 
 /// How a door stands: 0 shut, 1 open, and which way it moves.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Swing {
     pub part: f32,
     pub opens: bool,
+    /// Kicked in (kicks.rs): it flies fast, or stands in the room and not outside; and its lock has had a kick.
+    pub hard: bool,
+    pub inward: bool,
+    pub struck: bool,
+    /// It withstood a kick and only shakes: whoever stands behind it does not open it by that.
+    pub shakes: bool,
 }
 
 /// A leaf where it is just now: its hinge, the way from there to its free edge, how broad it is, and the way its outer face looks.
@@ -80,15 +88,16 @@ impl Door {
         Block { lo: [0, 1].map(|a| l.hinge[a].min(end[a]) - wide[a]), hi: [0, 1].map(|a| l.hinge[a].max(end[a]) + wide[a]), y: [self.at[1] + BELOW, self.at[1] + TALL], solid: Solid::Door }
     }
 
-    /// Where it is when it is `part` of the way open.
+    /// Where it is when it is `part` of the way open. Below 0: so far into the room, where only a kick brings it.
     pub(super) fn stands(&self, part: f32) -> Leaf {
+        let (inward, part) = (part < 0.0, part.abs());
         let out = [self.out.sin(), self.out.cos()].map(|v: f32| v.round());
         // Along the wall, from the hinge to its free edge.
         let to_edge = if self.far_hinge { -1.0 } else { 1.0 };
         let wall = [out[1].abs() * to_edge, out[0].abs() * to_edge];
         let turned = part * part * (3.0 - 2.0 * part);
         // Flat on the wall it lies beside the frame, a hand's breadth from where it hung.
-        let (angle, aside) = if self.room { (turned * std::f32::consts::PI, 0.13 * turned) } else { (turned * std::f32::consts::FRAC_PI_2, 0.0) };
+        let (angle, aside) = if inward { (-turned * INWARD, 0.0) } else if self.room { (turned * std::f32::consts::PI, 0.13 * turned) } else { (turned * std::f32::consts::FRAC_PI_2, 0.0) };
         let deep = HALF_WALL - 0.045 + 0.08 * turned;
         let (sin, cos) = angle.sin_cos();
         Leaf {
@@ -101,7 +110,7 @@ impl Door {
     }
 
     /// A place as its doorway has it: how far out of it, and how far along the wall from the middle of what it shuts.
-    fn sees(&self, x: f32, z: f32) -> (f32, f32) {
+    pub(super) fn sees(&self, x: f32, z: f32) -> (f32, f32) {
         let (dx, dz) = (x - self.at[0], z - self.at[2]);
         (dx * self.out.sin() + dz * self.out.cos(), if self.side % 2 == 0 { dx } else { dz })
     }
@@ -169,8 +178,8 @@ impl Battle {
     /// The leaf of a block as it stands, unless it lies on the wall: then it is a part of that.
     pub(super) fn leaf_as_it_stands(&self, block: u32) -> Option<Leaf> {
         let d = self.leaf_of(block)?;
-        let (door, part) = (self.door(d), self.doors[d].part);
-        (part < 1.0 || !door.room).then(|| door.stands(part))
+        let (door, Swing { part, inward, .. }) = (self.door(d), self.doors[d]);
+        (part < 1.0 || !door.room || inward).then(|| door.stands(if inward { -part } else { part }))
     }
 
     /// Where a look or a round is stopped by a leaf. `feet`: only by one that is shut.
@@ -224,7 +233,7 @@ impl Battle {
     /// Which doors of a side lie open on the wall: the one with its hinge at the lower end, and that at the upper.
     pub(super) fn open_sides(&self, house: u32, side: usize) -> [bool; 2] {
         let mut flat = [false; 2];
-        for d in self.doors_of(house)[side].into_iter().flatten().filter(|d| self.doors[*d].part >= 1.0 && self.door(*d).room) {
+        for d in self.doors_of(house)[side].into_iter().flatten().filter(|d| self.doors[*d].part >= 1.0 && self.door(*d).room && !self.doors[*d].inward) {
             flat[usize::from(self.door(d).far_hinge)] = true;
         }
         flat
@@ -244,6 +253,7 @@ impl Battle {
     /// Opens a shut door and shuts an open one, the other leaf stays. It is heard.
     pub(super) fn turns_door(&mut self, i: usize, d: usize) {
         self.doors[d].opens ^= true;
+        (self.doors[d].hard, self.doors[d].shakes) = (false, false);
         if !self.swinging.contains(&(d as u32)) {
             self.swinging.push(d as u32);
         }
@@ -256,7 +266,7 @@ impl Battle {
 
     /// For tests and pictures: a door that stands open so far from the beginning, 0 to 1.
     pub fn sets_door(&mut self, d: usize, part: f32) {
-        self.doors[d] = Swing { part, opens: part > 0.0 };
+        self.doors[d] = Swing { part, opens: part > 0.0, ..Swing::default() };
     }
 
     /// The leaves that hang in a doorway, by their numbers among the doors.
@@ -274,10 +284,13 @@ impl Battle {
                 let floor = self.door(d).at[1];
                 let stands_in_it = |f: &Fighter| f.alive && (f.y - floor).abs() < 1.5 && self.doorway(d, f.x, f.z).0 < BODY_R + 0.15;
                 let held = self.fighters.iter().any(stands_in_it);
-                self.doors[d].opens = held;
+                self.doors[d].opens = held && !self.doors[d].shakes;
             }
             let door = &mut self.doors[d];
-            door.part = (door.part + if door.opens { 1.0 } else { -1.0 } / SWINGS as f32).clamp(0.0, 1.0);
+            door.part = (door.part + if door.opens { 1.0 } else { -1.0 } / if door.hard { super::kicks::FLIES_OPEN } else { SWINGS } as f32).clamp(0.0, 1.0);
+            if door.part == 0.0 {
+                (door.hard, door.inward, door.shakes) = (false, false, false);
+            }
             door.part > 0.0 && door.part < 1.0
         });
         self.swinging = moving;
@@ -310,6 +323,9 @@ impl Battle {
         let door = *self.door(d);
         let may = (door.half - SHOULDERS).max(0.0);
         if self.is_shut(d) {
+            if out.abs() < 1.5 && aside.abs() < door.half + 0.5 && self.wants_to_kick(i, d) && self.kicks_in(i, d) {
+                return None;
+            }
             if out.abs() < 0.9 && aside.abs() < door.half + 0.2 {
                 if !self.doors[d].opens {
                     self.turns_door(i, d);
@@ -453,7 +469,7 @@ mod tests {
         let d = before(&mut b, 2.6);
         let mut met = 0;
         for part in [0.0f32, 0.3, 0.5, 0.7, 0.95] {
-            b.doors[d] = Swing { part, opens: true };
+            b.doors[d] = Swing { part, opens: true, ..Swing::default() };
             {
                 let leaf = b.door(d).stands(part);
                 let block = b.door(d).leaf;

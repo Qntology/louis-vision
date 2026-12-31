@@ -132,6 +132,11 @@ impl Level {
         if self == Level::High { LEARNED } else { Habits::default() }
     }
 
+    /// Goes through windows, behind things, and through doors with its boot.
+    pub(super) fn knows_how(self) -> bool {
+        matches!(self, Level::Middle | Level::High)
+    }
+
     fn skill(self) -> &'static Skill {
         match self {
             Level::Middle => &MIDDLE,
@@ -171,10 +176,31 @@ pub(super) struct Mind {
     round_at: u64,
     side: f32,
     pushed: u64,
+    /// Which way it leans out just now, and until when it stays behind its cover.
+    leans: f32,
+    stays_in: u64,
+}
+
+impl Mind {
+    /// The side it tries first.
+    pub(super) fn side(&self) -> f32 {
+        if self.side < 0.0 { -1.0 } else { 1.0 }
+    }
+
+    #[cfg(test)]
+    pub(super) fn tries(&mut self, side: f32) {
+        self.side = side;
+    }
 }
 
 impl Battle {
     pub(super) fn think_with_skill(&mut self, i: usize) {
+        self.fighters[i].mind.leans = 0.0;
+        self.does_what_it_can(i);
+        self.leans(i, self.fighters[i].mind.leans);
+    }
+
+    fn does_what_it_can(&mut self, i: usize) {
         let skill = self.fighters[i].mind.level.skill();
         if (self.step + i as u64) % 6 == 0 {
             self.perceive(i, skill);
@@ -220,7 +246,7 @@ impl Battle {
     }
 
     /// The next zone is not reached yet and the time for it runs out.
-    fn is_late(&self, i: usize) -> bool {
+    pub(super) fn is_late(&self, i: usize) -> bool {
         let f = &self.fighters[i];
         let to_go = self.next_zone.outside(f.x, f.z);
         let (shrinks, left) = self.zone_clock_s();
@@ -235,9 +261,12 @@ impl Battle {
         let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && now - n.step < 6).copied().collect();
         for n in heard {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
-            let Some(kind) = kind_of(n.kind) else { continue };
-            let reach = match kind {
+            // A door that is kicked in says as much as feet, and much farther.
+            let kicked = n.kind == super::SoundKind::Kick;
+            let Some(kind) = kind_of(n.kind).or(kicked.then_some(NoiseKind::Steps)) else { continue };
+            let reach = n.carries * match kind {
                 NoiseKind::Shot => skill.hears.0,
+                NoiseKind::Steps if kicked => skill.hears.0.min(super::kicks::HEARD_M),
                 NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
                 NoiseKind::Reload | NoiseKind::Pin => skill.hears.1.min(22.0),
             };
@@ -265,12 +294,16 @@ impl Battle {
                 }
             }
         }
+        if let Some((who, at)) = (seen.is_none() && mind.known.is_none_or(|k| !k.seen && now > k.step + 20)).then(|| self.sees_a_lamp(i)).flatten() {
+            mind.known = Some(Known { who, at, step: now, seen: false });
+        }
         match seen {
             Some(j) => {
                 let again = mind.known.is_some_and(|k| k.who == j);
                 if !mind.known.is_some_and(|k| k.seen && k.who == j) {
                     let (low, high) = skill.react;
                     mind.react_left = (low + self.rng.below(high - low + 1)) / if again { 2 } else { 1 };
+                    mind.react_left = (mind.react_left as f32 * self.slower_in_the_dark(j)).round() as u32;
                     mind.aim_size = if again { (skill.aim.0 + skill.aim.1) / 2.0 } else { skill.aim.0 };
                     mind.side = if self.rng.below(2) == 0 { 1.0 } else { -1.0 };
                 }
@@ -310,7 +343,11 @@ impl Battle {
         if mag == 0 {
             self.reload(i);
         }
-        let ty = self.fighters[known.who].chest()[1];
+        // Of one who leans out from behind something the chest may be hidden: then it is the head.
+        let him = &self.fighters[known.who];
+        let part = if him.lean != 0.0 && self.blocked(self.fighters[i].eye(), him.chest()) { him.eye() } else { him.chest() };
+        let (ty, beside) = (part[1], if him.lean != 0.0 { (part[0] - him.x, part[2] - him.z) } else { (0.0, 0.0) });
+        let from_cover = self.leans_out_to(i, part);
         let (mut tx, mut tz) = self.fighters[known.who].taken_to_be(self.step, skill.late.0, skill.late.1);
         let mut ty = ty;
         if self.config.real {
@@ -321,7 +358,8 @@ impl Battle {
             (tx, tz) = (tx + (nx - bx) / 3.0 * flies * skill.late.1, tz + (nz - bz) / 3.0 * flies * skill.late.1);
             ty += real::hold_over(far) * skill.late.1;
         }
-        let (x, z, eye) = (self.fighters[i].x, self.fighters[i].z, self.fighters[i].eye()[1]);
+        (tx, tz) = (tx + beside.0, tz + beside.1);
+        let [x, eye, z] = self.fighters[i].eye();
         // The error of the aim wanders and settles while it stays on the same one.
         mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;
         if self.step % 9 == 0 {
@@ -342,6 +380,10 @@ impl Battle {
                 if mind.burst_left == 0 {
                     // The farther he is, the longer it lets the rifle settle.
                     mind.pause_left = skill.pause.0 + self.rng.below(skill.pause.1 - skill.pause.0 + 1) + if far > 45.0 { 5 } else { 0 };
+                    if from_cover.is_some() && skill.clever {
+                        // Back behind it, and out again a little later.
+                        mind.stays_in = self.step + 12 + self.rng.below(18) as u64;
+                    }
                 }
             } else if mind.pause_left > 0 {
                 mind.pause_left -= 1;
@@ -350,7 +392,9 @@ impl Battle {
             }
         }
         // Those who know how do not stand still in front of a rifle.
-        if skill.cover > 0.0 && far < 60.0 {
+        if let Some(side) = from_cover {
+            mind.leans = if self.step < mind.stays_in { 0.0 } else { side };
+        } else if skill.cover > 0.0 && far < 60.0 {
             if self.rng.below(24) == 0 {
                 mind.side = -mind.side;
             }
@@ -410,6 +454,11 @@ impl Battle {
             self.turn_to(i, way, skill);
             self.fighters[i].pitch = 0.0;
             self.fighters[i].moving = false;
+            // Behind something it leans out for a look, and back.
+            if now >= mind.stays_in && now % 60 < 38 {
+                let at = [known.at.0, self.land.surface(known.at.0, known.at.1) + 1.2, known.at.1];
+                self.fighters[i].mind.leans = self.leans_out_to(i, at).unwrap_or(0.0);
+            }
             if far > 70.0 && now - known.step > 45 {
                 self.fighters[i].mind.known = None;
             }
