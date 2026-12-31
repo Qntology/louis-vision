@@ -253,6 +253,8 @@ pub enum DeathCause {
     Shot,
     Zone,
     Fall,
+    /// Of a raid: blood that ran, or nothing left to live on.
+    Wasted,
 }
 
 #[derive(Clone, Debug)]
@@ -1462,6 +1464,7 @@ impl Battle {
     fn wear(&mut self, i: usize) {
         let harm = if self.config.real { real::ZONE_HARM[(self.phase as usize).min(8)] } else { [0.6, 1.0, 2.0, 4.0, 7.0, 11.0][(self.phase as usize).min(5)] } * STEP_S;
         let full = if self.config.real { 100.0 } else { 80.0 };
+        let bodies = self.has_bodies();
         if self.config.close {
             // Up or down in a fifth of a second.
             let to = self.raises(i);
@@ -1490,13 +1493,18 @@ impl Battle {
                 f.spare -= taken;
             }
         }
+        let treated = bodies && f.heal_left == 1;
         if f.heal_left > 0 {
             f.heal_left -= 1;
-            if f.heal_left == 0 && f.medkits > 0 {
+            if f.heal_left == 0 && f.medkits > 0 && !bodies {
                 f.medkits -= 1;
                 f.health = f.health.max(full);
             }
         }
+        if treated {
+            self.is_treated(i);
+        }
+        let f = &mut self.fighters[i];
         // Over an edge it falls.
         if !f.swims && self.air.is_none() | (i > 0) {
             let (x, y, z) = (f.x, f.y, f.z);
@@ -1516,6 +1524,7 @@ impl Battle {
                     self.comes_down(i, fast);
                 }
                 if harm > 0.0 {
+                    let harm = self.body_falls(i, harm);
                     self.fighters[i].health -= harm;
                     if i == 0 {
                         self.hurt_mark = 0;
@@ -1658,6 +1667,7 @@ impl Battle {
         // Through sights that stay up the hand is as slow and the feet are too.
         let steadies = input.presses("1") || self.aiming || self.shouldered;
         let zoom = if steadies { 0.5 } else { 1.0 };
+        let breathes = self.has_breath(0);
         let me = &mut self.fighters[0];
         self.aims_for = if self.aiming { self.aims_for + 1 } else { 0 };
         if input.has("LeftAlt") {
@@ -1668,7 +1678,7 @@ impl Battle {
         }
         me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
         me.arms.drawn_down(input.dy as f32 * RAD_PER_COUNT * zoom);
-        me.arms.holds = self.config.handling && steadies && input.has("LeftShift");
+        me.arms.holds = self.config.handling && steadies && breathes && input.has("LeftShift");
         if crouch {
             me.stance = if me.stance == 1 { 0 } else { 1 };
         }
@@ -1712,6 +1722,7 @@ impl Battle {
         if reload {
             self.reload(0);
         }
+        let heal = heal && !self.treats_himself();
         if heal && self.fighters[0].medkits > 0 && self.fighters[0].health < 80.0 && self.fighters[0].heal_left == 0 {
             self.fighters[0].heal_left = if self.config.real { real::HEAL_STEPS } else { HEAL_STEPS };
         }
@@ -2003,7 +2014,7 @@ impl Battle {
 
     /// Takes health from `j`; whoever falls counts for `by`, unless it was itself.
     pub(super) fn hurt(&mut self, j: usize, by: usize, harm: f32) {
-        let harm = harm.min(self.fighters[j].health);
+        let harm = self.body_shakes(j, harm).min(self.fighters[j].health);
         self.fighters[j].health -= harm;
         self.fighters[j].heal_left = 0;
         if by == 0 && j != 0 {
@@ -2030,13 +2041,13 @@ impl Battle {
 
     pub(super) fn reload(&mut self, i: usize) {
         self.empties_for_another_kind(i);
-        let close = self.config.close;
+        let (close, hurts) = (self.config.close, self.wounds_load(i));
         let f = &mut self.fighters[i];
         // Every stroke of who swims breaks it off.
         if f.armed && f.reload_left == 0 && !(close && f.swims && f.moving) && f.kit.change == 0 && f.mag < f.kit.parts.holds(f.gun) && f.spare > 0 {
             let gun = real::GUNS[f.gun as usize];
             f.reload_left = if !self.config.real { RELOAD_STEPS } else if f.mag == 0 { gun.reload_empty } else { gun.reload };
-            f.reload_left = (f.reload_left as f32 * f.kit.parts.does().loads).round() as u32;
+            f.reload_left = (f.reload_left as f32 * f.kit.parts.does().loads * hurts).round() as u32;
             let ([x, y, z], empty) = (f.chest(), f.mag == 0);
             if i == 0 {
                 self.tally.reloads += u32::from(empty);
@@ -2086,6 +2097,7 @@ impl Battle {
     }
 
     pub(super) fn walk(&mut self, i: usize, way: f32, speed: f32) -> bool {
+        let speed = self.wounds_slow(i, speed);
         let speed = self.legs_allow(i, speed) * self.fighters[i].pace() * self.burden(i);
         let speed = if self.fighters[i].swims { speed.min(if self.config.real { real::SWIM } else { SWIM }) } else { speed };
         let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);

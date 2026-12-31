@@ -86,7 +86,7 @@ impl Runner {
         if me.heal_left > 0 || me.reload_left > 0 {
             return vec![StepInput::wait(ACT)];
         }
-        if me.health < 65.0 && me.medkits > 0 {
+        if b.raid.as_ref().is_some_and(|r| if r.bodies.is_empty() { me.health < 65.0 && me.medkits > 0 } else { r.answers(b.seat()).is_some() }) {
             return press("7");
         }
         let raid = b.raid.as_ref().expect("it plays raids");
@@ -170,7 +170,8 @@ impl Runner {
             let left = (LASTS.saturating_sub(b.step)) as f32 / STEPS_PER_S as f32 - LEAVES_S as f32 - SPARE_S;
             let worn = b.worn_kg();
             // What a key opens is worth more than the key.
-            let opens = |ware: u8| if raid.bag.count(ware) > 0 { 0.0 } else if ware == STRONG_KEY { 500.0 } else if of(ware).sort == Sort::Key { 60.0 } else { 0.0 };
+            let needs = |ware: u8| raid.bag.count(ware) == 0 && raid.bodies.get(b.seat()).is_some_and(|b| b.treats(of(ware).sort).is_some());
+            let opens = |ware: u8| if needs(ware) { 150.0 } else if raid.bag.count(ware) > 0 { 0.0 } else if ware == STRONG_KEY { 500.0 } else if of(ware).sort == Sort::Key { 60.0 } else { 0.0 };
             let gains = |ware: u8| raid.bag.leaves_for(ware, worn).map(|out| (of(ware).worth - out.iter().map(|n| of(raid.bag.all[*n].ware).worth).sum::<u32>()) as f32);
             let things = raid.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Thing(n), l.at, gains(l.ware)? + opens(l.ware), 0.7)));
             // What others left: worth something in the bag, and what is better than his own he puts on.

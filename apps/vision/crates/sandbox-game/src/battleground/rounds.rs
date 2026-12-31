@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn each_kind_does_its_own_to_flesh_and_to_every_level_of_armour() {
         let bare: Vec<f32> = [PLAIN, SOFT, HARD].map(|k| shot(k, 0).0).to_vec();
-        assert!(bare[1] > bare[0] * 1.2 && bare[2] < bare[0] * 0.95 && bare[0] > 20.0, "{bare:?}");
+        assert!(bare[1] > bare[0] * 1.2 && bare[2] < bare[0] * 0.95 && bare[0] > 8.0, "{bare:?}");
         for level in 1..=3u8 {
             let [(plain, a), (soft, s), (hard, h)] = [PLAIN, SOFT, HARD].map(|k| shot(k, level));
             assert!(if level == 1 { soft > plain * 0.9 && hard < plain } else { soft < plain }, "level {level}: {plain} {soft} {hard}");

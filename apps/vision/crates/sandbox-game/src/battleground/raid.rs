@@ -15,12 +15,14 @@ use serde::{Deserialize, Serialize};
 
 use super::armour::Kit;
 use super::bag::{self, Bag};
+use super::body::Body;
 use super::foundry::{self, Plan, Stand};
 use super::kit::{Find, Lying, Near, Parts, KINDS, Piece, Want, LAMP, RAIL};
 use super::rounds::{Pouch, ROUNDS};
 use super::wares::{self, of, Sort, CARTON, MEDKIT};
 use super::ways::Ways;
 use super::sound::Floor;
+use super::survivor::on_trial;
 use super::world::{turn_between, Battle, BattleConfig, Fighter, LootKind, Solid};
 use super::{Level, SoundKind, StepInput, STEPS_PER_S};
 
@@ -147,6 +149,9 @@ pub struct Raid {
     /// The rounds the player has, and which kind each of the others fires.
     pub pouch: Pouch,
     pub kinds: Vec<u8>,
+    /// The seven parts of everybody (body.rs), and how often the player saw to his.
+    pub bodies: Vec<Body>,
+    pub treated: u32,
     walks: Vec<Walk>,
     searched: u32,
     dropped: u32,
@@ -167,6 +172,7 @@ pub struct RaidTruth {
     /// By which gate he left, and how many doors he unlocked.
     pub gate: Option<usize>,
     pub unlocked: u32,
+    pub treated: u32,
 }
 
 impl BattleConfig {
@@ -250,7 +256,7 @@ impl Battle {
             bag.takes(ware, false, 0.0);
         }
         let walks = vec![Walk::default(); self.fighters.len()];
-        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, locks, leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds: vec![super::rounds::PLAIN; self.fighters.len()], walks, searched: 0, dropped: 0 }));
+        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, locks, leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds: vec![super::rounds::PLAIN; self.fighters.len()], bodies: if on_trial("one-health") { Vec::new() } else { vec![Body::default(); self.fighters.len()] }, treated: 0, walks, searched: 0, dropped: 0 }));
     }
 
     /// In which of the fighters the player sits. All that is here asks this and no number.
@@ -451,6 +457,7 @@ impl Battle {
 
     /// One step of the raid, after everybody has had his. True: it is over.
     pub(super) fn raid_goes_on(&mut self) -> bool {
+        self.bodies_go_on();
         let Some(mut r) = self.raid.take() else { return false };
         // What somebody who fell had with him of these kinds lies there as things for the bag.
         for l in self.loot.iter_mut().filter(|l| !l.taken) {
@@ -518,7 +525,7 @@ impl Battle {
     pub fn raid_truth(&self) -> Option<RaidTruth> {
         let r = self.raid.as_ref()?;
         let had = r.bag.worth();
-        Some(RaidTruth { end: r.end, s: self.step as f32 / STEPS_PER_S as f32, carried_out: if r.end == Some(End::Out) { had } else { 0 }, had, kg: r.bag.kg(), searched: r.searched, dropped: r.dropped, gate: r.at_gate.filter(|_| r.end == Some(End::Out)), unlocked: r.stage.plan.locks.len().saturating_sub(r.locks.len()) as u32 })
+        Some(RaidTruth { end: r.end, s: self.step as f32 / STEPS_PER_S as f32, carried_out: if r.end == Some(End::Out) { had } else { 0 }, had, kg: r.bag.kg(), searched: r.searched, dropped: r.dropped, gate: r.at_gate.filter(|_| r.end == Some(End::Out)), unlocked: r.stage.plan.locks.len().saturating_sub(r.locks.len()) as u32, treated: r.treated })
     }
 
     /// What one of the four does while he sees nobody: goes from place to place of his part, stands there for a while, and looks where he heard or lost
@@ -785,11 +792,16 @@ mod tests {
         lay(&mut b, MEDKIT);
         b.act_unseen(&[StepInput::wait(1), StepInput::hold(&["f"], 1)]).unwrap();
         assert_eq!((state(&b).bag.count(CARTON), b.player().spare, state(&b).bag.count(MEDKIT), b.player().medkits), (3, 90, 2, 2));
-        (b.fighters[0].mag, b.fighters[0].health) = (0, 40.0);
+        b.fighters[0].mag = 0;
+        b.raid.as_mut().unwrap().bodies[0].limbs[1].hp = 10.0;
         b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(120), StepInput::hold(&["7"], 1), StepInput::wait(178)]).unwrap();
         b.act_unseen(&[StepInput::wait(20)]).unwrap();
-        assert!(b.player().health > 99.0 && b.player().mag == 30);
-        assert_eq!((state(&b).bag.count(CARTON), state(&b).bag.count(MEDKIT)), (2, 1));
+        assert!(state(&b).bodies[0].limbs[1].hp == 60.0 && b.player().mag == 30);
+        // The kit is opened; when nothing is left in it, it is thrown away.
+        assert_eq!((state(&b).bag.count(CARTON), state(&b).bag.count(MEDKIT)), (2, 2));
+        b.player_mut().medkits -= 1;
+        b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        assert_eq!(state(&b).bag.count(MEDKIT), 1);
         // What was found stays the last.
         assert!(state(&b).bag.all.iter().any(|p| p.ware == MEDKIT && p.found));
         let n = state(&b).bag.all.iter().position(|p| p.ware == CARTON).unwrap();

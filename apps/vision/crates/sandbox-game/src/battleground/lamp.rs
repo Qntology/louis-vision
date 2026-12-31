@@ -229,7 +229,7 @@ impl Battle {
 
     /// How much farther than usual the rounds of somebody go astray because he is blind.
     pub(super) fn blind_strays(&self, i: usize) -> f32 {
-        1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled
+        (1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled) * self.wounds_stray(i)
     }
 
     /// Whose lamp a bot sees when it sees nobody: the lamp itself, or in the dark the spot it throws on a wall, also round a corner.

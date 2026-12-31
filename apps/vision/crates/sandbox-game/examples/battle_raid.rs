@@ -92,7 +92,7 @@ fn main() {
         (seed, b.raid_truth().expect("a raid"), t.kills, t.died_of, t.walked_m)
     }).collect();
     for (seed, r, kills, died, walked) in &ends {
-        println!("RAID {seed}: {} after {:.0} s, carried out {}, had {} ({:.1} kg), searched {}, let go {}, gate {}, locks {}, felled {kills}, walked {walked:.0} m{}", match r.end { Some(End::Out) => "out", Some(End::Dead) => "dead", Some(End::Late) => "late", None => "?" }, r.s, r.carried_out, r.had, r.kg, r.searched, r.dropped, r.gate.map_or("-".into(), |g| g.to_string()), r.unlocked, died.map_or(String::new(), |d| format!(", {d:?}")));
+        println!("RAID {seed}: {} after {:.0} s, carried out {}, had {} ({:.1} kg), searched {}, let go {}, gate {}, locks {}, treated {}, felled {kills}, walked {walked:.0} m{}", match r.end { Some(End::Out) => "out", Some(End::Dead) => "dead", Some(End::Late) => "late", None => "?" }, r.s, r.carried_out, r.had, r.kg, r.searched, r.dropped, r.gate.map_or("-".into(), |g| g.to_string()), r.unlocked, r.treated, died.map_or(String::new(), |d| format!(", {d:?}")));
     }
     let count = |e: End| ends.iter().filter(|r| r.1.end == Some(e)).count();
     let mean = |f: &dyn Fn(&RaidTruth) -> f32| ends.iter().map(|r| f(&r.1)).sum::<f32>() / ends.len().max(1) as f32;

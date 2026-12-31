@@ -49,6 +49,17 @@ const LOCK_AT: (usize, usize) = (DOOR_AT.0 + 64, DOOR_AT.1);
 const ASKS: (usize, usize, usize, usize) = (W / 2 - 30, 218, 60, 23);
 /// Right of the rounds: two figures, the kind in the gun and the next.
 const KINDS_AT: (usize, usize, usize, usize) = (SPARE_AT.0 + 14, SPARE_AT.1 - 8, 40, 28);
+/// Left of the middle, under the open bag: a row for each part of the body from the head down, one for food, one for drink and one for pain.
+const BODY: (usize, usize, usize, usize) = (12, 336, 92, 144);
+const ROW: usize = 14;
+const LONG: usize = 44;
+const FOOD: C = [226.0, 160.0, 70.0];
+const DRINK: C = [90.0, 164.0, 232.0];
+const BLOOD: [C; 2] = [[232.0, 130.0, 120.0], [220.0, 36.0, 36.0]];
+const BROKEN: C = [236.0, 206.0, 60.0];
+const PAIN: C = [190.0, 96.0, 226.0];
+const STILLED: C = [96.0, 206.0, 170.0];
+const CURES: C = [96.0, 170.0, 240.0];
 const OPENS: C = [60.0, 190.0, 100.0];
 const BARS: C = [220.0, 70.0, 56.0];
 
@@ -72,6 +83,24 @@ pub struct Packed {
     pub chosen: bool,
 }
 
+/// One part of the body as its row says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PartSign {
+    /// 0 to 1, to about a fiftieth.
+    pub left: f32,
+    pub bleeds: u8,
+    pub broken: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BodySigns {
+    pub parts: [PartSign; 7],
+    pub hurts: bool,
+    pub stilled: bool,
+    /// Food and drink, 0 to 1.
+    pub meters: [f32; 2],
+}
+
 /// What these signs say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RaidSigns {
@@ -88,6 +117,9 @@ pub struct RaidSigns {
     pub asks: Option<u8>,
     /// The kind of rounds in the gun and that of the next magazine (rounds.rs).
     pub rounds: Option<[u8; 2]>,
+    /// The seven parts of his body, whether it hurts and whether something stills that, food and drink, and how far what he does about it has come.
+    pub body: Option<BodySigns>,
+    pub treating: Option<f32>,
     pub thing: Option<Thing>,
     pub bag: Option<Vec<Packed>>,
 }
@@ -110,7 +142,8 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
     let (x, y, w, h) = BAR;
     if plate((x - 4, y - 4, w + 8, h + 8)) {
         let full = |c: C| (0..w).take_while(|a| near(at(x + a, y + h / 2), c, 60.0)).count() as f32 / w as f32;
-        let (seeks, goes) = (full(SEARCHES), full(LEAVES_INK));
+        let (seeks, goes, cures) = (full(SEARCHES), full(LEAVES_INK), full(CURES));
+        s.treating = (cures > 0.0).then_some(cures);
         (s.searching, s.leaving) = ((seeks > 0.0).then_some(seeks), (goes > 0.0).then_some(goes));
     }
     s.can_search = says(frame, SEARCH_AT) && near(at(SEARCH_AT.0 + 45, SEARCH_AT.1 + 18), SEARCHES, 60.0);
@@ -120,6 +153,21 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
     }
     if plate(ASKS) && near(at(ASKS.0 + 8, ASKS.1 + 15), BARS, 60.0) {
         s.asks = read_number(frame, (ASKS.0 + 52, ASKS.1 + 4, DOT), INK).and_then(|n| n.checked_sub(FIRST)).filter(|w| (*w as usize) < WARES.len()).map(|w| w as u8);
+    }
+    if plate(BODY) {
+        let row = |k: usize| (BODY.0 + 24, BODY.1 + 5 + k * ROW);
+        let bar = |k: usize, lit: &dyn Fn([u8; 3]) -> bool| { let (x, y) = row(k); (0..LONG).take_while(|a| lit(at(x + a, y + 4))).count() as f32 / LONG as f32 };
+        let light = |p: [u8; 3]| p[0] > 140;
+        let mut body = BodySigns { meters: [bar(7, &|p| near(p, FOOD, 70.0)), bar(8, &|p| near(p, DRINK, 70.0))], ..BodySigns::default() };
+        for (k, part) in body.parts.iter_mut().enumerate() {
+            let (x, y) = row(k);
+            let (blood, breaks) = (at(x + LONG + 8, y + 4), at(x + LONG + 18, y + 4));
+            let bleeds = if near(blood, BLOOD[1], 60.0) { 2 } else { u8::from(near(blood, BLOOD[0], 60.0)) };
+            *part = PartSign { left: bar(k, &light), bleeds, broken: near(breaks, BROKEN, 70.0) };
+        }
+        let (x, y) = row(9);
+        (body.hurts, body.stilled) = (near(at(x + 6, y + 4), PAIN, 70.0), near(at(x + 26, y + 4), STILLED, 70.0));
+        s.body = Some(body);
     }
     if plate(KINDS_AT) {
         let kind = |right: usize| read_number(frame, (KINDS_AT.0 + right, KINDS_AT.1 + 6, DOT), INK).filter(|n| (1..=super::rounds::KINDS as u32).contains(n)).map(|n| n as u8 - 1);
@@ -178,8 +226,9 @@ impl View<'_> {
             // As long as the most there can be in it: how much there is nobody knows before.
             (gone as f32 / (opens + each * c.stand.chest.holds().1) as f32, SEARCHES)
         });
+        let cures = raid.bodies.get(game.seat()).and_then(|b| b.cure).map(|t| (1.0 - game.player().heal_left as f32 / t.steps.max(1) as f32, CURES));
         let leaves = (raid.leaving > 0).then_some((raid.leaving as f32 / LEAVES as f32, LEAVES_INK));
-        if let Some((part, c)) = leaves.or(search) {
+        if let Some((part, c)) = cures.or(leaves).or(search) {
             let (x, y, w, h) = BAR;
             self.fill(x - 4, y - 4, w + 8, h + 8, DARK);
             self.fill(x, y, ((part.min(1.0) * w as f32).round() as usize).max(1), h, c);
@@ -193,6 +242,7 @@ impl View<'_> {
             self.fill(x + 20, y + 18, 32, 3, of(key).paint);
             self.number(x + 52, y + 4, u32::from(key) + FIRST, DOT, WHITE);
         }
+        self.body_signs();
         if raid.open {
             self.open_bag();
         }
@@ -231,6 +281,43 @@ impl View<'_> {
             self.number(right, THING.1 + 4, n, DOT, WHITE);
         }
         true
+    }
+
+    /// Rows of a mark, a bar and two small signs: blood, and what is broken.
+    fn body_signs(&mut self) {
+        let game = self.game;
+        let Some(body) = game.raid.as_ref().and_then(|r| r.bodies.get(game.seat())) else { return };
+        self.fill(BODY.0, BODY.1, BODY.2, BODY.3, DARK);
+        let row = |k: usize| (BODY.0 + 24, BODY.1 + 5 + k * ROW);
+        // Head, chest, belly, arms and legs, left and right.
+        const MARKS: [&[[usize; 4]]; 7] = [&[[5, 0, 7, 8]], &[[2, 0, 13, 8]], &[[4, 0, 9, 8]], &[[2, 0, 4, 8]], &[[11, 0, 4, 8]], &[[4, 0, 4, 9]], &[[9, 0, 4, 9]]];
+        for (k, l) in body.limbs.iter().enumerate() {
+            let (x, y) = row(k);
+            MARKS[k].iter().for_each(|m| self.fill(BODY.0 + 3 + m[0], y + m[1], m[2], m[3], [150.0, 160.0, 170.0]));
+            let part = l.hp / super::body::FULL[k];
+            self.fill(x, y + 1, LONG, 7, EMPTY);
+            let long = if l.hp > 0.0 { ((part * LONG as f32).round() as usize).clamp(1, LONG) } else { 0 };
+            self.fill(x, y + 1, long, 7, if part > 0.6 { [226.0; 3] } else if part > 0.3 { [240.0, 200.0, 96.0] } else { [232.0, 92.0, 70.0] });
+            if l.bleeds > 0 {
+                self.fill(x + LONG + 5, y + 1, 7, 7, BLOOD[usize::from(l.bleeds) - 1]);
+            }
+            if l.broken {
+                self.fill(x + LONG + 15, y + 1, 7, 7, BROKEN);
+            }
+        }
+        for (k, c) in [(0, FOOD), (1, DRINK)] {
+            let (x, y) = row(7 + k);
+            self.fill(BODY.0 + 8, y + 1, 7, 7, c);
+            self.fill(x, y + 1, LONG, 7, EMPTY);
+            self.fill(x, y + 1, (body.meters[k] / 100.0 * LONG as f32).round() as usize, 7, c);
+        }
+        let (x, y) = row(9);
+        if body.pain > 0 {
+            self.fill(x + 2, y, 10, 9, PAIN);
+        }
+        if body.stilled > 0 {
+            self.fill(x + 22, y, 10, 9, STILLED);
+        }
     }
 
     /// A padlock beside the sign for a door that is locked.
@@ -335,7 +422,8 @@ mod tests {
         let clean = b.frame();
         let said = read(&clean);
         // The end of a bar may be a point or two farther.
-        let but_bars = |s: &RaidSigns| RaidSigns { searching: None, leaving: None, ..s.clone() };
+        let whole = |b: &BodySigns| BodySigns { meters: b.meters.map(|v| (v * 11.0).round()), parts: b.parts.map(|p| PartSign { left: (p.left * 11.0).round(), ..p }), ..*b };
+        let but_bars = |s: &RaidSigns| RaidSigns { searching: None, leaving: None, treating: s.treating.map(|v| (v * 10.0).round()), body: s.body.as_ref().map(whole), ..s.clone() };
         let through = read(&streamed(&clean, 10.0));
         assert!([(said.searching, through.searching), (said.leaving, through.leaving)].iter().all(|(a, b)| a.zip(*b).is_none_or(|(a, b)| (a - b).abs() < 0.02)), "{what}: {said:?} and {through:?}");
         assert_eq!(but_bars(&through), but_bars(&said), "{what}: through a stream");
@@ -478,6 +566,30 @@ mod tests {
             let s = both(&b, "a gate with its key");
             assert!(s.asks.is_none() && s.leaving.is_some());
         }
+    }
+
+    #[test]
+    fn every_part_of_the_body_is_read_with_what_is_wrong_with_it() {
+        let mut dice = sandbox_world::rng::Rng::new(8);
+        for seed in 0..6 {
+            let mut b = raid(seed, f32::from(u8::from(seed % 2 == 0)));
+            let body = &mut b.raid.as_mut().unwrap().bodies[0];
+            for (k, l) in body.limbs.iter_mut().enumerate() {
+                (l.hp, l.bleeds, l.broken) = (super::super::body::FULL[k] * [0.0, 0.18, 0.45, 0.73, 1.0][dice.below(5) as usize], dice.below(3) as u8, k > 2 && dice.below(2) == 0);
+            }
+            (body.pain, body.stilled, body.meters) = (dice.below(2) * 50, dice.below(2) * 50, [dice.range_f32(0.0, 100.0), dice.range_f32(0.0, 100.0)]);
+            let was = *body;
+            let s = both(&b, "the body").body.expect("a plate");
+            for k in 0..7 {
+                let (l, p) = (was.limbs[k], s.parts[k]);
+                assert!((l.hp / super::super::body::FULL[k] - p.left).abs() < 0.03 && l.bleeds == p.bleeds && l.broken == p.broken, "seed {seed} part {k}: {l:?} {p:?}");
+            }
+            assert!((0..2).all(|k| (was.meters[k] / 100.0 - s.meters[k]).abs() < 0.03) && s.hurts == (was.pain > 0) && s.stilled == (was.stilled > 0));
+        }
+        let mut b = raid(1, 0.0);
+        b.raid.as_mut().unwrap().bodies[0].limbs[1].hp = 40.0;
+        b.act_unseen(&[StepInput::hold(&["7"], 1), StepInput::wait(44)]).unwrap();
+        assert!((both(&b, "treating").treating.unwrap() - 0.5).abs() < 0.04);
     }
 
     #[test]

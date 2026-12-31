@@ -23,6 +23,7 @@ pub mod kit_signs;
 pub mod lamp;
 mod lamplight;
 pub mod own_kit;
+pub mod body;
 pub mod bots;
 pub mod cars;
 pub mod cover_drills;
