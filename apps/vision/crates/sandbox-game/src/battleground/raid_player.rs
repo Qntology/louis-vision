@@ -300,5 +300,12 @@ mod tests {
     fn with_nobody_there_it_is_always_out_in_time() {
         let ends = raids(0, Runner::default);
         assert!(ends.iter().all(|e| e.0 == End::Out && e.1 > 1000), "{ends:?}");
+        // Also when little time is left.
+        let late: Vec<(End, u64)> = (900..912u64).into_par_iter().map(|seed| {
+            let mut b = Battle::new(seed, BattleConfig { bots: 0, ..BattleConfig::raid(0.0) });
+            b.step = LASTS - 90 * u64::from(STEPS_PER_S);
+            (plays(&mut b, &mut Runner::default()).expect("it comes to an end"), b.step)
+        }).collect();
+        assert!(late.iter().all(|e| e.0 == End::Out), "{late:?}");
     }
 }

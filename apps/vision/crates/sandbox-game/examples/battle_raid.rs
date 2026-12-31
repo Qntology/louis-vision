@@ -1,6 +1,6 @@
 //! Raids through our own works, on the processor alone: `battle_raid FIRST MATCHES [night] [straight] [empty]`.
 //! The plain player that is told the truth plays every seed; `straight`: it goes for the gate and takes nothing; `empty`: nobody else is there. One line for
-//! each seed, then all together. `battle_raid look SEED DIR [night]`: pictures of the works and of the signs instead.
+//! each seed, then all together. `battle_raid works FIRST MATCHES`: whether everything of each seed can be come to. `battle_raid look SEED DIR [night]`: pictures of the works and of the signs instead.
 
 use rayon::prelude::*;
 use sandbox_game::battleground::raid::{End, RaidTruth};
@@ -63,6 +63,12 @@ fn main() {
     let dark = if said("night") { 1.0 } else { 0.0 };
     if a[0] == "look" {
         return look(a[1].parse().expect("SEED"), &a[2], dark);
+    }
+    if a[0] == "works" {
+        let (first, n): (u64, u64) = (a[1].parse().expect("FIRST"), a[2].parse().expect("MATCHES"));
+        let bad: Vec<_> = (first..first + n).into_par_iter().filter_map(|seed| Some(Battle::new(seed, BattleConfig::raid(dark)).cut_off()).filter(|c| !c.is_empty()).map(|c| (seed, c))).collect();
+        bad.iter().for_each(|(seed, c)| println!("WORKS {seed}: {c:?}"));
+        return println!("ALL {n}: {} with something nobody can come to", bad.len());
     }
     let (first, n): (u64, u64) = (a[0].parse().expect("FIRST"), a[1].parse().expect("MATCHES"));
     let ends: Vec<(u64, RaidTruth, u32, Option<DeathCause>, f32)> = (first..first + n).into_par_iter().map(|seed| {

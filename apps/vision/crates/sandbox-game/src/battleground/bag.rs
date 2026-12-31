@@ -201,14 +201,21 @@ mod tests {
         while b.takes(lens, true, 0.0) {}
         assert_eq!(b.leaves_for(bolts, 0.0), None);
         assert_eq!(Bag::default().leaves_for(bolts, 0.0), Some(vec![]), "there is room as it is");
+        // Neither his rounds nor what he brought along go for anything.
+        for (ware, found) in [(CARTON, true), (bolts, false)] {
+            let mut b = Bag::default();
+            while b.takes(ware, found, 0.0) {}
+            assert_eq!(b.leaves_for(lens, 0.0), None);
+        }
     }
 
     #[test]
     fn only_what_was_found_counts() {
         let mut b = Bag::default();
-        b.takes(CARTON, false, 0.0);
+        b.takes(named("tin of bolts"), false, 0.0);
         assert_eq!(b.worth(), 0);
         b.takes(CARTON, true, 0.0);
+        b.takes(CARTON, false, 0.0);
         assert_eq!(b.worth(), 30);
         assert!(b.uses_up(CARTON) && b.worth() == 30, "what was brought along goes first");
         assert!(b.uses_up(CARTON) && !b.uses_up(CARTON));

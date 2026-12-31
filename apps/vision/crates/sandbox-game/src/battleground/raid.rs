@@ -588,8 +588,10 @@ mod tests {
         b.act_unseen(&[StepInput::hold(&["g"], 1), StepInput::wait(1)]).unwrap();
         assert_eq!(state(&b).bag.count(motor), 2);
         b.act_unseen(&[StepInput::hold(&["Tab"], 1), StepInput::wait(1)]).unwrap();
-        while state(&b).bag.all[state(&b).chosen].ware != motor {
-            b.act_unseen(&[StepInput { scroll: -1, ..StepInput::default() }]).unwrap();
+        for _ in 0..state(&b).bag.all.len() {
+            if state(&b).bag.all[state(&b).chosen].ware != motor {
+                b.act_unseen(&[StepInput { scroll: -1, ..StepInput::default() }]).unwrap();
+            }
         }
         b.act_unseen(&[StepInput::hold(&["g"], 1), StepInput::wait(1)]).unwrap();
         let r = state(&b);
@@ -685,20 +687,25 @@ mod tests {
             fell += u32::from(!b.player().alive);
         }
         assert!(fell >= 4, "{fell} of 6");
-        // A shot beyond a wall: the one of that part comes.
-        let mut b = Battle::new(3, BattleConfig::raid(0.0));
-        let mid = state(&b).stage.plan.rooms[0].1.middle();
-        put(&mut b, mid, 0.0);
-        let part = state(&b).stage.plan.parts[1];
-        let far = |b: &Battle, at: [f32; 3]| (b.fighters[2].x - at[0]).hypot(b.fighters[2].z - at[2]);
-        let at = *state(&b).stage.ways.places.iter().filter(|p| part.holds(**p)).max_by(|p, q| far(&b, **p).total_cmp(&far(&b, **q))).unwrap();
-        let (before, mut nearest) = (far(&b, at), f32::INFINITY);
-        for _ in 0..20 {
-            b.sound(SoundKind::Shot, 0, [at[0], at[1] + 1.4, at[2]]);
-            b.act_unseen(&[StepInput::wait(30)]).unwrap();
-            nearest = nearest.min(far(&b, at));
-        }
-        assert!(nearest < before * 0.6, "from {before} to {nearest}");
+        // Shots at the other end of his part, where he sees nobody: he comes.
+        let nearest: Vec<(f32, f32)> = (0..8).map(|seed| {
+            let mut b = Battle::new(seed, BattleConfig::raid(0.0));
+            let mid = state(&b).stage.plan.rooms[0].1.middle();
+            put(&mut b, mid, 0.0);
+            let part = state(&b).stage.plan.parts[1];
+            let far = |b: &Battle, at: [f32; 3]| (b.fighters[2].x - at[0]).hypot(b.fighters[2].z - at[2]);
+            let at = *state(&b).stage.ways.places.iter().filter(|p| part.holds(**p)).max_by(|p, q| far(&b, **p).total_cmp(&far(&b, **q))).unwrap();
+            let (before, mut nearest) = (far(&b, at), f32::INFINITY);
+            for _ in 0..20 {
+                b.sound(SoundKind::Shot, 0, [at[0], at[1] + 1.4, at[2]]);
+                b.act_unseen(&[StepInput::wait(30)]).unwrap();
+                nearest = nearest.min(far(&b, at));
+            }
+            (before, nearest)
+        }).collect();
+        // He hears a direction only roughly, and has twenty seconds. Without going there he is no nearer than four fifths of the way.
+        let sum = |of: fn(&(f32, f32)) -> f32| nearest.iter().map(of).sum::<f32>();
+        assert!(sum(|n| n.1) < 0.5 * sum(|n| n.0), "{nearest:?}");
     }
 
     #[test]

@@ -537,6 +537,33 @@ fn offices(p: &mut Plan, dice: &mut Rng) {
     p.chest(Chest::Cabinet, at(x[0] + 6.0, z[1] - 0.1), 2, ABOVE, Use::Office);
 }
 
+impl super::Battle {
+    /// Of a raid that has just begun: what nobody could come to from the gate, or could walk out of the works by. Nothing, if the seed laid it out well.
+    pub fn cut_off(&self) -> Vec<String> {
+        let Some(raid) = &self.raid else { return Vec::new() };
+        let (plan, ways) = (&raid.stage.plan, &raid.stage.ways);
+        let Some(to_gate) = plan.exit.and_then(|e| ways.reach(e.middle())) else { return vec!["the gate".into()] };
+        let comes = |p: [f32; 3]| ways.near(p).is_some_and(|n| to_gate[n as usize].is_finite());
+        let mut out: Vec<String> = plan.starts.iter().filter(|s| !comes(**s)).map(|s| format!("a start {s:?}")).collect();
+        out.extend(plan.chests.iter().filter(|c| !comes(c.before) || !self.room_for(c.before)).map(|c| format!("{c:?}")));
+        out.extend(plan.floors.iter().filter(|f| !comes(f.0)).map(|f| format!("a thing {f:?}")));
+        out.extend(plan.rooms.iter().filter(|r| ways.places.iter().filter(|p| r.1.holds(**p)).count() < 100).map(|r| format!("a room {r:?}")));
+        // All along the outer wall, on both floors, at the height of a knee and of a head.
+        let whole = plan.houses.last().expect("the works");
+        for (k, side) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let (wall, way) = if side == 0 { (whole.lo[1 - k], -1.0) } else { (whole.hi[1 - k], 1.0) };
+            let long = whole.hi[k] - whole.lo[k];
+            let holes = (0..(long / 0.3) as usize).flat_map(|n| [0.4, 1.6, STOREY + 0.4, STOREY + 1.6].map(|up| (n as f32 * 0.3 + 0.15, up))).find(|(along, up)| {
+                let (mut o, mut d) = ([0.0, GROUND + up, 0.0], [0.0; 3]);
+                (o[k * 2], o[2 - k * 2], d[2 - k * 2]) = (whole.lo[k] + along, wall - way * 0.2, way);
+                self.first_solid(o, d, 0.5) >= 0.5
+            });
+            out.extend(holes.map(|h| format!("a hole in the outer wall, side {k} {side} at {h:?}")));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::ways::Ways;
@@ -547,10 +574,6 @@ mod tests {
         Battle::new(seed, BattleConfig::raid(0.0))
     }
 
-    /// What stands about a place.
-    fn stands_about(b: &Battle, p: [f32; 3]) -> Vec<Block> {
-        b.blocks.iter().filter(|b| b.y[0] < p[1] + 1.7 && b.y[1] > p[1] + 0.3 && (0..2).all(|k| b.lo[k] < p[k * 2] + 0.6 && b.hi[k] > p[k * 2] - 0.6)).copied().collect()
-    }
 
     #[test]
     fn everything_in_the_works_can_be_come_to_and_nobody_gets_out_of_them() {
@@ -558,29 +581,18 @@ mod tests {
             let b = works(seed);
             let stage = b.raid.as_ref().unwrap().stage.clone();
             let (plan, ways) = (&stage.plan, &stage.ways);
-            let gate = plan.exit.unwrap().middle();
-            let to_gate = ways.reach(gate).expect("the gate stands on the net");
-            let comes = |p: [f32; 3]| ways.near(p).is_some_and(|n| to_gate[n as usize].is_finite());
-            assert!(plan.starts.iter().all(|s| comes(*s)), "seed {seed}: a start {:?}", plan.starts);
-            for c in &plan.chests {
-                assert!(comes(c.before) && b.room_for(c.before), "seed {seed}: {c:?} {:?}", stands_about(&b, c.before));
-            }
-            assert!(plan.floors.iter().all(|f| comes(f.0)), "seed {seed}: {:?}", plan.floors.iter().find(|f| !comes(f.0)));
+            assert_eq!(b.cut_off(), Vec::<String>::new(), "seed {seed}");
             for (n, part) in plan.parts.iter().enumerate() {
                 assert!(ways.places.iter().filter(|p| part.holds(**p)).count() > 150, "seed {seed}: part {n}");
             }
-            // Every room, and all three levels.
-            for (what, a) in &plan.rooms {
-                assert!(ways.places.iter().filter(|p| a.holds(**p)).count() > 100, "seed {seed}: {what:?} {a:?}");
-            }
+            assert!([UNDER, GROUND, ABOVE].iter().all(|y| plan.rooms.iter().any(|r| r.1.y == *y)));
             // A way goes through the middle of every door, and none hangs down into what is under its floor.
             for d in (0..b.doors.len()).map(|d| b.door(d)) {
                 let n = ways.near(d.at).expect("a door on the net") as usize;
                 let k = if d.side % 2 == 0 { 0 } else { 2 };
                 assert!((ways.places[n][k] - d.at[k]).abs() < 0.01 && b.blocks[d.leaf as usize].y[0] >= d.at[1], "seed {seed}: {d:?} {:?}", ways.places[n]);
             }
-            let whole = plan.houses.last().unwrap();
-            assert!(ways.places.iter().all(|p| (0..2).all(|k| p[k * 2] > whole.lo[k] && p[k * 2] < whole.hi[k])), "seed {seed}");
+
         }
     }
 
@@ -643,7 +655,7 @@ mod tests {
         let hall = plan.starts[4];
         let (hall, under) = ([hall[0], GROUND + 1.2, hall[2]], [plan.rooms[0].1.middle()[0], UNDER + 1.2, plan.rooms[0].1.middle()[2]]);
         // On the floor of the hall right over the passage it is as light as beside it.
-        let over = [under[0], GROUND + 0.01, under[2]];
+        let over = [under[0], GROUND - 0.005, under[2]];
         assert!(day.light_at(hall) > 0.95 && day.light_at(over) > 0.95 && day.light_at(under) < 0.3, "{} {} {}", day.light_at(hall), day.light_at(over), day.light_at(under));
         assert!(night.light_at(hall) < 0.2 && night.light_at(under) < 0.2);
         let mut b = night;
