@@ -26,6 +26,8 @@ pub mod behind;
 mod caught;
 #[path = "doubts.rs"]
 mod doubts;
+#[path = "knows_areas.rs"]
+mod knows_areas;
 
 const RUN_M_PER_S: f32 = 6.2;
 /// How late for the next zone one without a rifle may be for a house. The zone needs 48 s to shrink; before this the player ran past
@@ -446,6 +448,9 @@ pub struct Survivor {
     caught: caught::Caught,
     /// Whom the eye was not sure of.
     unsure: doubts::Doubts,
+    /// Where it is dangerous and where nobody was; and where on the island its own reckoning of steps began.
+    pub areas: super::areas::Areas,
+    began_at: Option<[f32; 2]>,
     boots: bool,
     pub kicked: u32,
     /// The things it knows to stand about, and what it does behind them; and the way to the middle of the next zone by the last map.
@@ -506,7 +511,7 @@ impl Default for Survivor {
             own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            caught: Default::default(), unsure: Default::default(), placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
+            caught: Default::default(), unsure: Default::default(), areas: Default::default(), began_at: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
         }
     }
 }
@@ -593,6 +598,10 @@ impl Survivor {
             self.since = (0.0, 0.0);
         }
         self.place_was = Some(place);
+        if seen.is_some() {
+            let (at, cell) = (self.behind.stands_at(), self.cell_m());
+            self.began_at = Some([place.0 * cell - at[0], place.1 * cell - at[1]]);
+        }
         Ok(Whole { place, next_zone: zone })
     }
 
@@ -1168,7 +1177,10 @@ impl Survivor {
         let to_go = (apart(at, (zx, zy)) - r * 0.9).max(0.0) * metres;
         self.far_to_go = to_go;
         self.hurry = to_go > 0.0 && to_go / pace + 12.0 > seconds;
-        let near = |a: &&(f32, f32), b: &&(f32, f32)| apart(**a, at).total_cmp(&apart(**b, at));
+        // Where shots fall is farther off than the map says.
+        let (areas, now) = (on_trial("minds-areas").then(|| self.areas.clone()), self.now);
+        let far = |h: &(f32, f32)| apart(*h, at) * metres + areas.as_ref().map_or(0.0, |a| knows_areas::dreads(a, [at.0 * metres, at.1 * metres], [h.0 * metres, h.1 * metres], now));
+        let near = |a: &&(f32, f32), b: &&(f32, f32)| far(a).total_cmp(&far(b));
         let new = |h: &&(f32, f32)| !self.searched.iter().chain(&self.not_in).any(|s| apart(*s, **h) < 1.5);
         let nearest = |new: &dyn Fn(&&(f32, f32)) -> bool, within: f32| self.chart.houses.iter().filter(|h| new(h)).filter(|h| in_zone(**h, 0.85) || in_time(**h)).filter(|h| apart(**h, at) < within).min_by(near).copied();
         let mut house = if ready || (self.hurry && grace == 0.0) { None } else { nearest(&new, 60.0) };
@@ -1587,6 +1599,7 @@ impl Survivor {
                 return act;
             }
         }
+        self.learns_of_areas(signs, look);
         let free = free.or_else(|| self.stands_still_to_see(signs, look));
         let mut act = match free {
             Some(act) => act,
@@ -2267,6 +2280,9 @@ impl Survivor {
                 let rifles = game.loot.iter().filter(|l| !l.taken && l.kind == super::world::LootKind::Rifle && h.storey_at([l.x, l.y + 0.1, l.z]).is_some()).count();
                 eprintln!("[BATTLE HOUSE] t{} {} (open {turned:?}) takes itself to be inside {} truly {:?} of {} storeys, {:.1} m from its middle, armed {}, left there {} below {} above, rifles {rifles}", game.step, if self.searched.len() > houses.0 { "searched" } else if self.searched.len() < houses.0 { "not in it after all:" } else { "given up" }, self.indoors, h.storey_at([me.x, me.y + 0.1, me.z]), h.storeys, ((h.lo[0] + h.hi[0]) / 2.0 - me.x).hypot((h.lo[1] + h.hi[1]) / 2.0 - me.z), me.armed, lies(0), lies(1));
             }
+        }
+        if trace && game.step % 300 < 12 && !signs.map_open && self.on_the_island().is_some() {
+            eprintln!("[BATTLE AREAS] t{} {}", game.step, self.areas_truly(game));
         }
         if trace && self.caught.times > caught {
             eprintln!("[BATTLE CAUGHT] t{} at {:.1},{:.1}, for the {}. time", game.step, game.player().x, game.player().z, self.caught.times);
