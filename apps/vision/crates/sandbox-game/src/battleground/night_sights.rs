@@ -48,7 +48,7 @@ const TUBES: [Tube; 6] = [
     Tube { gain: 4.0, floods: true, wide: 0.40, reach_m: 95.0, glares: 1.9, stuns: 1.4, warm_m: 0.0, strays: 1.4, grain: 9.0, ink: [0.76, 1.0, 0.36], lasts_s: 480 },
     Tube { gain: 5.0, floods: true, wide: 0.40, reach_m: 95.0, glares: 1.5, stuns: 1.3, warm_m: 0.0, strays: 1.4, grain: 8.0, ink: [0.84, 0.97, 1.0], lasts_s: 480 },
     Tube { gain: 5.0, floods: true, wide: 0.86, reach_m: 95.0, glares: 1.5, stuns: 1.3, warm_m: 0.0, strays: 1.4, grain: 8.0, ink: [0.84, 0.97, 1.0], lasts_s: 360 },
-    Tube { gain: 1.0, floods: false, wide: 0.40, reach_m: 80.0, glares: 0.1, stuns: 0.25, warm_m: 80.0, strays: 2.0, grain: 6.0, ink: [1.0; 3], lasts_s: 240 },
+    Tube { gain: 1.0, floods: false, wide: 0.40, reach_m: 65.0, glares: 0.1, stuns: 0.25, warm_m: 65.0, strays: 2.0, grain: 6.0, ink: [1.0; 3], lasts_s: 240 },
     Tube { gain: 3.5, floods: true, wide: 0.40, reach_m: 95.0, glares: 1.6, stuns: 1.3, warm_m: 22.0, strays: 1.4, grain: 8.0, ink: [0.20, 1.0, 0.96], lasts_s: 120 },
 ];
 
@@ -67,9 +67,12 @@ const OWN_LAMP_SEEN_M: f32 = 90.0;
 /// Under the sun the ground is as warm as he who stands on it: then only so much is left of how far warmth shows somebody.
 const IN_THE_SUN: f32 = 0.28;
 /// Warmth comes through the thin of a cloud: of its radius so much still hides.
-const SMOKE_HIDES: f32 = 0.5;
+const SMOKE_HIDES: f32 = 0.75;
 /// Who stands out is known for what he is so much sooner.
-const STANDS_OUT: f32 = 0.7;
+const STANDS_OUT: f32 = 0.9;
+/// And so far off so much longer.
+const FAR_OFF: f32 = 1.6;
+const FAR_OFF_M: f32 = 65.0;
 
 pub fn tube(kind: u8) -> &'static Tube {
     &TUBES[(kind.clamp(1, 6) - 1) as usize]
@@ -191,7 +194,9 @@ impl Battle {
         let t = self.fighters[i].looks_through()?;
         let (a, b) = (&self.fighters[i], &self.fighters[j]);
         let warm = self.warmth_shows(t, a.eye(), b.chest());
-        Some(if warm { STANDS_OUT } else { 2.0 - (stronger(t, self.light_on(j)) / SEEN_WELL).min(1.0) })
+        // Near he stands out; far off he is a light point among the light edges of leaves (docs/battleground_graphics_gap.md of the benchmark repository).
+        let away = (b.x - a.x).hypot(b.z - a.z) / FAR_OFF_M;
+        Some(if warm { STANDS_OUT + FAR_OFF * away * away } else { 2.0 - (stronger(t, self.light_on(j)) / SEEN_WELL).min(1.0) })
     }
 
     /// One step of them all: the battery runs, and what has none or nothing to hang on comes off.
@@ -376,7 +381,7 @@ mod tests {
         for who in [0, 1] {
             let all: Vec<i32> = (0..=6).map(|k| sees_as_far(1.0, who, k)).collect();
             let bare = all[0];
-            assert!((GREEN..=FUSED).all(|k| all[k as usize] > bare + 25) && all[DIGITAL as usize] < bare && all[DIGITAL as usize] > 20, "{all:?}");
+            assert!((GREEN..=FUSED).all(|k| all[k as usize] > bare + 20) && all[DIGITAL as usize] < bare && all[DIGITAL as usize] > 20, "{all:?}");
         }
     }
 
@@ -419,7 +424,9 @@ mod tests {
             if what == 1 {
                 // Beside the line between them.
                 let y = b.land.height(200.0, 110.0);
-                b.clouds = vec![Cloud { at: [203.2, y + 1.5, 110.0], age: 300 }];
+                let cloud = Cloud { at: [200.0, y + 1.5, 110.0], age: 300 };
+                // The thin of it: so far beside its middle that only the last of it lies between them.
+                b.clouds = vec![Cloud { at: [200.0 + cloud.radius() * 0.82, y + 1.5, 110.0], age: 300 }];
                 assert!(b.smoked(b.fighters[1].eye(), b.player().chest()));
             }
             if what == 2 {
@@ -434,7 +441,9 @@ mod tests {
             let mut b = two(1.0, 14.0, 0, THERMAL);
             if what == 1 {
                 let y = b.land.height(200.0, 107.0);
-                b.clouds = vec![Cloud { at: [203.2, y + 1.5, 107.0], age: 300 }];
+                let cloud = Cloud { at: [200.0, y + 1.5, 107.0], age: 300 };
+                // The thin of it: so far beside its middle that only the last of it lies between them.
+                b.clouds = vec![Cloud { at: [200.0 + cloud.radius() * 0.82, y + 1.5, 107.0], age: 300 }];
             }
             if what == 2 {
                 b.sets_up(vec![Block { lo: [190.0, 107.0], hi: [210.0, 107.04], y: [-2.0, 6.0], solid: Solid::Glass }]);

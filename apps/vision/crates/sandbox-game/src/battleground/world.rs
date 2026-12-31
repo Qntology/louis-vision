@@ -358,7 +358,7 @@ pub struct Fighter {
     pub(super) turn_side: f32,
     pub(super) mind: Mind,
     /// Where it was in the last steps: an eye is never quite where the other is now.
-    trail: [(f32, f32); TRAIL],
+    pub(super) trail: [(f32, f32); TRAIL],
 }
 
 impl Fighter {

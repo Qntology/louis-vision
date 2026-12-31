@@ -21,7 +21,15 @@ const TOO_NEAR_M: f32 = 5.0;
 const SEEN_M: f32 = 120.0;
 /// A house so near to one of them, or to where he goes, is his.
 const HIS_HOUSE_M: f32 = 12.0;
-const HIS_HOUSE_COSTS: f32 = 80.0;
+const HIS_HOUSE_COSTS: f32 = 25.0;
+/// Farther than this from the nearest of them somebody with a gun comes back; and to one who fights he comes from so far, until he is so near.
+///
+/// The first radio said where everybody was going and what he heard, and all that came of it was that they kept out of each other's houses: they drew apart,
+/// one after the other fell alone, and with the radio a man lived 63 s less than without (+- 26, sixteen islands, told players, 2027-01-01).
+const APART_M: f32 = 45.0;
+const HELPS_FROM_M: f32 = 140.0;
+const BESIDE_HIM_M: f32 = 14.0;
+const HE_FIGHTS_S: f32 = 5.0;
 
 /// What it keeps of the others, and what it is about to say.
 #[derive(Clone, Debug, Default)]
@@ -32,8 +40,8 @@ pub struct Together {
     waits: u32,
     said: [u64; 3],
     /// Sights that were mates, sounds that were theirs, bursts held back for one who stood in the way, and shots that two ears placed together.
-    /// And how often it let another go ahead.
-    pub did: [u32; 5],
+    /// How often it let another go ahead, and how often it went to the side of one.
+    pub did: [u32; 6],
 }
 
 impl Survivor {
@@ -181,6 +189,20 @@ impl Survivor {
         o.squad.known(self.now).map(|(_, m)| m.to.filter(|_| m.doing == Doing::Goes).unwrap_or(m.at)).map(|p| (4.0 - (p[0] - spot[0]).hypot(p[1] - spot[1])).max(0.0) * 3.0).sum()
     }
 
+    /// The way to one of them who fights, as he says himself, or to the nearest when it has got too far from all.
+    pub(super) fn wants_to_his_side(&mut self) -> Option<f32> {
+        let (me, now) = (self.own_place(), self.now);
+        let o = self.others.as_mut()?;
+        let off = |m: &super::super::squad::Mate| [m.at[0] - me[0], m.at[1] - me[1]];
+        let far = |m: &super::super::squad::Mate| off(m)[0].hypot(off(m)[1]);
+        let fights = |m: &super::super::squad::Mate| m.told > 0 && now.saturating_sub(m.told) as f32 / (STEPS_PER_S as f32) < HE_FIGHTS_S && (m.doing == Doing::Covers || m.health < 60.0);
+        let all: Vec<_> = o.squad.known(now).map(|(_, m)| m).filter(|m| m.doing != Doing::Down).collect();
+        let nearest = |all: &mut dyn Iterator<Item = &super::super::squad::Mate>| all.copied().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let to = nearest(&mut all.iter().filter(|m| fights(m) && (BESIDE_HIM_M..HELPS_FROM_M).contains(&far(m)))).or_else(|| nearest(&mut all.iter()).filter(|m| far(m) > APART_M))?;
+        o.did[5] += 1;
+        Some(off(&to)[0].atan2(off(&to)[1]))
+    }
+
     /// A burst that would go through one of them is not fired: a step aside instead, away from him.
     pub(super) fn holds_for_a_mate(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
         let (Some(yaw), Some(at)) = (signs.heading, act.iter().position(|s| s.presses("0"))) else { return };
@@ -308,6 +330,25 @@ mod tests {
 
     fn island(seed: u64) -> Battle {
         Battle::new(seed, BattleConfig { bots_play: Level::High, ..BattleConfig::official_close() })
+    }
+
+    #[test]
+    fn it_comes_to_him_who_fights_and_to_him_who_is_far() {
+        let way = |metres: f32, doing: Doing, says: bool| {
+            let mut p = Survivor::of(&BattleConfig::official_close());
+            p.now = 600;
+            p.joins(0);
+            let at = [metres, 0.0];
+            if says {
+                p.others.as_mut().unwrap().squad.takes(&Said { by: 1, when: 590, word: Word::Me { at, doing, to: None, health: 100.0, rounds: 20 } });
+            }
+            p.sees_marks(&[(1, at)], 600);
+            p.wants_to_his_side()
+        };
+        assert!(way(30.0, Doing::Covers, true).is_some_and(|w| (w - PI / 2.0).abs() < 0.01), "he fights thirty metres off");
+        assert!(way(30.0, Doing::Goes, true).is_none() && way(30.0, Doing::Covers, false).is_none(), "nothing calls it, or nobody has said so");
+        assert!(way(8.0, Doing::Covers, true).is_none(), "it is there");
+        assert!(way(70.0, Doing::Holds, false).is_some(), "too far from all");
     }
 
     #[test]

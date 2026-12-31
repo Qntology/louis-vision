@@ -41,12 +41,18 @@ const GRADES: [Grade; 4] = [
     BARE,
     Grade { louder: 1.5, hiss: 0.006, blurs: 0.25, farther: 1.15, errs: 1.6, ..BARE },
     Grade { louder: 1.2, late_s: 0.04, dull_hz: Some(4500.0), farther: 1.1, errs: 1.2, ..BARE },
-    Grade { louder: 2.4, most: 0.3, farther: 1.3, ..BARE },
+    // It makes every small sound larger, his own steps and breath too, and two microphones on a helmet tell the side worse than two ears.
+    Grade { louder: 2.4, most: 0.3, blurs: 0.06, farther: 1.3, errs: 1.15, ..BARE },
 ];
 
 pub fn grade(kind: u8) -> &'static Grade {
     &GRADES[kind as usize % GRADES.len()]
 }
+
+/// Faster than this his own steps are the largest of the small sounds; so much is left of how far others are heard through what makes them larger: no more
+/// than with bare ears. With .62 and a side by a third more wrong who wore it lost, 47 of a hundred (+- 3, 2027-01-01): then nobody would put it on.
+const RUNS: f32 = 3.0;
+const OWN_STEPS_LEAVE: f32 = 0.77;
 
 /// Sounds that nobody hears from afar with bare ears.
 fn is_small(kind: SoundKind) -> bool {
@@ -129,7 +135,10 @@ impl Battle {
 
     /// As far as a bot hears a sound that carries `reach` metres to bare ears of its level.
     pub(super) fn hears_from(&self, i: usize, kind: SoundKind, reach: f32) -> f32 {
-        reach * farther(self.fighters[i].kit.gear.has[EARS], kind)
+        let worn = self.fighters[i].kit.gear.has[EARS];
+        // The player has it in the sound itself; a bot has to be told: while he runs with a headset on he hears no farther than with bare ears.
+        let own = if worn == HEADSET && is_small(kind) && self.goes(i).is_some_and(|g| g.1 > RUNS) { OWN_STEPS_LEAVE } else { 1.0 };
+        reach * farther(worn, kind) * own
     }
 
     /// How much more wrongly than with bare ears it knows the side.
@@ -176,6 +185,27 @@ mod tests {
     const AFTER: std::ops::Range<usize> = 21_000..30_000;
 
     #[test]
+    fn a_bot_that_runs_with_a_headset_hears_no_farther_than_with_bare_ears() {
+        let mut b = field(0.0);
+        b.fighters[1].alive = true;
+        let reach = |b: &Battle| b.hears_from(1, SoundKind::Run, 40.0);
+        b.stand(1, (200.0, 110.0), 0);
+        let bare = reach(&b);
+        b.fighters[1].kit.gear.has[EARS] = HEADSET;
+        let stands = reach(&b);
+        // It ran five metres a second for some steps.
+        for k in 0..8u64 {
+            let (x, z, step) = (200.0 + k as f32 * 5.0 / 30.0, 110.0, b.step);
+            let f = &mut b.fighters[1];
+            (f.x, f.z, f.moving) = (x, z, true);
+            f.trail[((step + k) % f.trail.len() as u64) as usize] = (x, z);
+        }
+        b.step += 7;
+        assert!(b.goes(1).is_some_and(|g| g.1 > 3.0), "{:?}", b.goes(1));
+        assert!(stands > bare * 1.25 && reach(&b) < bare * 1.01, "{bare} {stands} {}", reach(&b));
+    }
+
+    #[test]
     fn a_step_is_larger_through_all_and_most_through_the_headset() {
         let step = |worn: u8| size(&hears(worn, &[(20, SoundKind::Run, [6.0, 0.0, 6.0])])[1][AFTER]);
         let all = [0, CHEAP, WIRELESS, HEADSET].map(step);
@@ -198,7 +228,7 @@ mod tests {
         let still = |worn: u8| size(&hears(worn, &[])[0][QUIET]);
         assert!(still(CHEAP) > 2.0 * still(0) && still(WIRELESS) < 1.3 * still(0) && still(HEADSET) > 2.0 * still(0), "the wind is louder too");
         let side = |worn: u8| { let [l, r] = hears(worn, &[(20, SoundKind::Shot, [20.0, 1.6, 0.0])]); size(&r[AFTER]) / size(&l[AFTER]) };
-        assert!(side(0) > 2.0 && side(CHEAP) < 0.75 * side(0) && side(HEADSET) > 0.9 * side(0), "{} {} {}", side(0), side(CHEAP), side(HEADSET));
+        assert!(side(0) > 2.0 && side(CHEAP) < 0.75 * side(0) && (0.85..0.98).contains(&(side(HEADSET) / side(0))), "{} {} {}", side(0), side(CHEAP), side(HEADSET));
         let begins = |worn: u8| hears(worn, &[(20, SoundKind::Shot, [20.0, 1.6, 0.0])])[1].iter().position(|v| v.abs() > 0.05).unwrap() as f32 / AUDIO_RATE as f32;
         assert!((begins(WIRELESS) - begins(0) - 0.04).abs() < 0.003 && begins(CHEAP) == begins(0));
         let sharp = |worn: u8| { let v = &hears(worn, &[(20, SoundKind::Pin, [2.0, 1.6, 2.0])])[1][AFTER]; v.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>().sqrt() / size(v) };
@@ -216,6 +246,8 @@ mod tests {
             (b.fighters[1].alive, b.fighters[1].mind.level, b.fighters[1].yaw) = (true, super::super::Level::High, 0.0);
             b.fighters[1].kit.gear.has[EARS] = worn;
             let (x, z) = (b.fighters[1].x, b.fighters[1].z);
+            // It stands: who runs with a headset on hears himself.
+            b.fighters[1].goal = (x, z);
             b.sound(SoundKind::Run, 0, [x, 0.0, z - far]);
             (0..6).for_each(|_| b.advance(&super::super::StepInput::wait(1)));
             b.fighters[1].mind.known.is_some()
@@ -237,7 +269,7 @@ mod tests {
             super::super::world::turn_between(std::f32::consts::PI, (at.0 - x).atan2(at.1 - z)).abs()
         }).sum::<f32>() / 60.0;
         let (bare, cheap, headset) = (errs(0), errs(CHEAP), errs(HEADSET));
-        assert!(cheap > 1.4 * bare && (headset / bare - 1.0).abs() < 0.05, "{bare} {cheap} {headset}");
+        assert!(cheap > 1.4 * bare && headset > 1.05 * bare && headset < cheap, "{bare} {cheap} {headset}");
     }
 
     #[test]

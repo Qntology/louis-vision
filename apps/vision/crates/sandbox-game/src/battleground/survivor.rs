@@ -1900,6 +1900,11 @@ impl Survivor {
                 return act;
             }
         }
+        if armed && foe.is_none() && !signs.hurt && !self.hurry && !self.indoors {
+            if let Some(way) = self.wants_to_his_side() {
+                return self.go(yaw.rem_euclid(TAU), way.rem_euclid(TAU), &look.ways);
+            }
+        }
         if !armed && foe.is_none() && !signs.hurt {
             if let Some(act) = self.goes_to_a_door_in_sight(yaw.rem_euclid(TAU)) {
                 return act;
