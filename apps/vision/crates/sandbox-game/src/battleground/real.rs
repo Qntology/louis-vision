@@ -143,10 +143,10 @@ impl Battle {
 
     /// For the scorer: a bullet that did not hit the player and went by, or struck something, within two metres of its chest.
     fn goes_past(&mut self, b: &Bullet, d: [f32; 3], long: f32, strikes: bool) {
-        if b.by == 0 || !self.fighters[0].alive {
+        if b.by == self.me || !self.fighters[self.me].alive {
             return;
         }
-        let chest = self.fighters[0].chest();
+        let chest = self.fighters[self.me].chest();
         let to = [chest[0] - b.at[0], chest[1] - b.at[1], chest[2] - b.at[2]];
         let along = to[0] * d[0] + to[1] * d[1] + to[2] * d[2];
         let off = |t: f32| (0..3).map(|k| (to[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
@@ -178,15 +178,13 @@ impl Battle {
         v.heal_left = 0;
         let dead = v.health <= 0.0;
         self.feels_hit(j, by);
-        if by == 0 {
-            self.tally.hits += 1;
-            self.tally.damage += harm;
-            self.hit_mark = 0;
-        }
+        self.in_his_seat(by, |b| {
+            b.tally.hits += 1;
+            b.tally.damage += harm;
+            b.hit_mark = 0;
+        });
         self.is_hit(j, by);
-        if j == 0 {
-            self.notes("hit", by, 0.0, harm);
-        }
+        self.in_his_seat(j, |b| b.notes("hit", by, 0.0, harm));
         if dead {
             self.fighters[by].kills += 1;
             self.fall(j, DeathCause::Shot);

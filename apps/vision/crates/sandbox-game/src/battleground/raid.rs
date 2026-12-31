@@ -215,14 +215,14 @@ impl Battle {
     /// How fast somebody goes with what he carries, of what he goes without. Only the player of a raid has a bag.
     pub(super) fn burden(&self, i: usize) -> f32 {
         match &self.raid {
-            Some(r) if i == 0 => bag::pace(r.bag.kg() + self.worn_kg()),
+            Some(r) if i == self.me => bag::pace(r.bag.kg() + self.worn_kg()),
             _ => 1.0,
         }
     }
 
     /// The four are of one mind: they neither look for nor shoot at each other. In every other match all are against all.
     pub(super) fn is_foe(&self, i: usize, j: usize) -> bool {
-        self.raid.is_none() || (i == 0) != (j == 0)
+        self.are_foes(i, j) && (self.raid.is_none() || self.is_a_player(i) != self.is_a_player(j))
     }
 
     /// What the key takes up where he stands, and whether it goes into the bag. What has room comes before what has not.
@@ -253,14 +253,14 @@ impl Battle {
             r.bag.takes(l.ware, l.found, worn);
             r.lying[n].taken = true;
             match of(l.ware).sort {
-                Sort::Rounds(n) => self.fighters[0].spare += n,
-                Sort::Medical { heals: true } => self.fighters[0].medkits += 1,
+                Sort::Rounds(n) => self.fighters[self.me].spare += n,
+                Sort::Medical { heals: true } => self.fighters[self.me].medkits += 1,
                 _ => {}
             }
             self.has_picked();
             return true;
         }
-        let Some(chest) = self.chest_before().filter(|_| self.door_before(0).is_none()) else { return false };
+        let Some(chest) = self.chest_before().filter(|_| self.door_before(self.me).is_none()) else { return false };
         let r = self.raid.as_mut().expect("a raid");
         if r.search.is_none_or(|s| s.0 != chest) {
             r.search = Some((chest, 0));
@@ -299,7 +299,7 @@ impl Battle {
         r.lying.push(Lies { ware: p.ware, at, found: p.found, taken: false });
         r.dropped += 1;
         r.chosen = r.chosen.min(r.bag.all.len().saturating_sub(1));
-        let f = &mut self.fighters[0];
+        let f = &mut self.fighters[self.me];
         match of(p.ware).sort {
             Sort::Rounds(n) => f.spare = f.spare.saturating_sub(n),
             Sort::Medical { heals: true } => f.medkits = f.medkits.saturating_sub(1),
@@ -316,7 +316,7 @@ impl Battle {
             l.taken = true;
             r.lying.push(Lies { ware, at: [l.x, l.y, l.z], found: true, taken: false });
         }
-        let me = &self.fighters[0];
+        let me = &self.fighters[self.me];
         // An empty carton is thrown away, and so is a medkit that was used.
         while r.bag.count(CARTON) > me.spare.div_ceil(wares::CARTON_HOLDS) && r.bag.uses_up(CARTON) {}
         while r.bag.count(MEDKIT) > me.medkits && r.bag.uses_up(MEDKIT) {}

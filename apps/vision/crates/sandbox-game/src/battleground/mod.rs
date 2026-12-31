@@ -61,6 +61,7 @@ pub mod raid_player;
 pub mod raid_signs;
 mod second_look;
 pub mod real;
+pub mod seats;
 pub mod senses;
 pub mod sound;
 pub mod squad;

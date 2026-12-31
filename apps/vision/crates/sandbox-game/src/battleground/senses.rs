@@ -119,7 +119,7 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
         let (yaw, pitch) = (game.looks() + right, game.looks_up() + up);
         let d = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
         let own = usize::from(eye == game.player().eye() || game.config.close && game.player().is_not_drawn_from(eye));
-        game.fighters.iter().skip(own).filter(|f| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < far + 1.5).any(|f| super::world::hits(eye, d, f).is_some_and(|(t, _)| t * pitch.cos() < far - 0.1))
+        game.fighters.iter().enumerate().filter(|(i, _)| own == 0 || *i != game.me).map(|(_, f)| f).filter(|f| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < far + 1.5).any(|f| super::world::hits(eye, d, f).is_some_and(|(t, _)| t * pitch.cos() < far - 0.1))
     };
     there.extend(things.filter(|(_, x, y, far)| !game.config.official_screen || !covered(*x, *y, *far)));
     there
@@ -149,7 +149,7 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
         return Vec::new();
     }
     let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
-    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < if game.config.official_screen { 0.9 } else { 0.8 }) {
+    if !game.others().any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < if game.config.official_screen { 0.9 } else { 0.8 }) {
         return Vec::new();
     }
     let found = super::view::View::of(game).shown();
@@ -160,14 +160,14 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
         let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (game.focal() / metres.max(0.5)).powi(2)).max(1.0);
         Shown { who, x, y, metres, points, part: (points as f32 / whole).min(1.0) }
     };
-    found.into_iter().filter(|s| !game.is_lost_in_the_dark(0, s.0)).map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
+    found.into_iter().filter(|s| !game.is_lost_in_the_dark(game.me, s.0)).map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
 }
 
 /// Truth, for teaching and counting: bodies and boxes in the picture, which are nobody to shoot at.
 pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
     let eye = game.camera();
     let lies = game.bodies().map(|(_, at)| at);
-    let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some()).map(|f| {
+    let boxes = game.others().filter(|f| f.fell.is_some()).map(|f| {
         let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
         [x, game.lies_at(x, z, f.y + 0.1) + 0.23, z]
     });

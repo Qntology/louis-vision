@@ -363,7 +363,7 @@ impl Battle {
 
     /// What the player's sign shows and his key takes.
     pub(super) fn nearest_find(&self) -> Option<(Near, Option<Find>)> {
-        self.at_his_feet(0).first().map(|(near, what, _)| (*near, *what))
+        self.at_his_feet(self.me).first().map(|(near, what, _)| (*near, *what))
     }
 
     /// A gun or a scope of before, which only the rules here may take up.
@@ -379,10 +379,10 @@ impl Battle {
         let Some(&(near, what, want)) = self.at_his_feet(i).first() else { return false };
         let Some(what) = what else { return false };
         // A bot leaves what it does not want. The player's key takes it, unless there is a door to open or a car to get into.
-        if want == Want::Leave && (i > 0 || self.door_before(0).is_some_and(|d| self.is_shut(d)) || self.car_near().is_some()) {
+        if want == Want::Leave && (i != self.me || self.door_before(self.me).is_some_and(|d| self.is_shut(d)) || self.car_near().is_some()) {
             return true;
         }
-        if i > 0 && want == Want::Change {
+        if i != self.me && want == Want::Change {
             self.changes_places(i);
         }
         let done = match what {
@@ -400,7 +400,7 @@ impl Battle {
                 Near::Lying(n) => self.lying[n].taken = true,
             }
         }
-        if i == 0 && done {
+        if i == self.me && done {
             self.has_picked();
         }
         true
@@ -495,11 +495,11 @@ impl Battle {
 
     /// The keys of the player for all of this: `1` and `2` for the guns, `t` for the lamp, `Equal` and `Minus` for the power of a sight.
     pub(super) fn kit_keys(&mut self, input: &StepInput) {
-        if !self.has_kits() || !self.fighters[0].armed {
+        if !self.has_kits() || !self.fighters[self.me].armed {
             return;
         }
         let [one, two, lamp, more, less] = ["1", "2", "t", "Equal", "Minus"].map(|k| self.pressed(input, k));
-        let kit = &mut self.fighters[0].kit;
+        let kit = &mut self.fighters[self.me].kit;
         if self.config.lamps && lamp && kit.has_lamp() {
             kit.lamp_on = !kit.lamp_on;
         }
@@ -507,7 +507,7 @@ impl Battle {
             kit.power = (kit.times() + if more { 1.0 } else { -1.0 }).clamp(LEAST_POWER, TIMES[SIX as usize]);
         }
         if one && kit.second || two && !kit.second {
-            self.takes_other_gun(0);
+            self.takes_other_gun(self.me);
         }
     }
 

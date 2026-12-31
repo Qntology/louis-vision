@@ -104,7 +104,7 @@ impl Battle {
 
     /// How far to the right of the upright eye the camera stands behind the shoulder.
     pub(super) fn camera_aside(&self) -> f32 {
-        let l = self.fighters[0].leaning();
+        let l = self.fighters[self.me].leaning();
         0.3 + if l < 0.0 { (0.6 + CAMERA) * l } else { CAMERA * l }
     }
 

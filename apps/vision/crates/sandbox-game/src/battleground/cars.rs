@@ -71,12 +71,12 @@ impl Battle {
             let hard = car.speed.abs();
             car.speed *= -0.15;
             if hard > 14.0 {
-                self.fighters[0].health = (self.fighters[0].health - (hard - 14.0) * 2.0).max(1.0);
+                self.fighters[self.me].health = (self.fighters[self.me].health - (hard - 14.0) * 2.0).max(1.0);
             }
         }
         self.cars[i] = car;
         let y = self.land.height(car.x, car.z);
-        let me = &mut self.fighters[0];
+        let me = &mut self.fighters[self.me];
         self.tally.walked += (car.x - me.x).hypot(car.z - me.z);
         (me.x, me.y, me.z) = (car.x, y, car.z);
         me.yaw += by + input.dx as f32 * RAD_PER_COUNT;
@@ -95,11 +95,11 @@ impl Battle {
         let spots = (0..60).map(|k| (k as f32 * 1.1, 1.6 + k as f32 * 0.08)).map(|(a, r)| (car.x + a.sin() * r, car.z + a.cos() * r));
         let (x, z) = spots.into_iter().find(|(x, z)| self.free(*x, *z)).unwrap_or((car.x, car.z));
         let y = self.land.height(x, z);
-        let me = &mut self.fighters[0];
+        let me = &mut self.fighters[self.me];
         (me.x, me.y, me.z) = (x, y, z);
         me.health -= harm;
         if me.health <= 0.0 {
-            self.fall(0, super::DeathCause::Shot);
+            self.fall(self.me, super::DeathCause::Shot);
         }
     }
 }

@@ -55,7 +55,7 @@ impl<'a> Gloom<'a> {
         lamps.sort_by(|a, b| far(a).total_cmp(&far(b)));
         lamps.truncate(MOST);
         let own = eye == game.player().eye();
-        let lamps = lamps.into_iter().map(|l| Reaches::of(game, l, l.who == 0 && own)).collect();
+        let lamps = lamps.into_iter().map(|l| Reaches::of(game, l, l.who == game.me && own)).collect();
         let blue = [0.78, 0.92, 1.24].map(|v: f32| 1.0 + (v - 1.0) * dark);
         let light = outside(dark);
         Some(Gloom { game, eye, lamps, rooms, dark, outside: blue.map(|b| b * light), sky: [0.05f32, 0.065, 0.11].map(|v| v.powf(dark)) })
@@ -63,7 +63,7 @@ impl<'a> Gloom<'a> {
 
     /// Inside of smoke, where nothing but the smoke is seen.
     pub fn in_smoke(&self) -> f32 {
-        let own = self.lamps.iter().any(|l| l.lamp.who == 0);
+        let own = self.lamps.iter().any(|l| l.lamp.who == self.game.me);
         (self.outside[1] + if own { 0.35 } else { 0.0 }).min(1.0)
     }
 
@@ -169,7 +169,7 @@ impl View<'_> {
         }
         let used = soft(0.1, 0.8, game.light_at(self.eye));
         for l in game.lamps() {
-            if l.who == 0 {
+            if l.who == game.me {
                 continue;
             }
             let Some((x, y, _)) = self.point_of(l.at) else { continue };

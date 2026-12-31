@@ -112,7 +112,7 @@ impl Battle {
     /// The lamp of somebody, if it is on. It looks where his rifle does, and a little down while he carries it low.
     pub fn lamp_of(&self, i: usize) -> Option<Lamp> {
         let f = &self.fighters[i];
-        if !self.config.lamps || !f.alive || !f.armed || f.swims || !f.kit.lamp_on || !f.kit.has_lamp() || f.kit.change > 0 || i == 0 && (self.air.is_some() || self.drives.is_some()) {
+        if !self.config.lamps || !f.alive || !f.armed || f.swims || !f.kit.lamp_on || !f.kit.has_lamp() || f.kit.change > 0 || i == self.me && (self.air.is_some() || self.drives.is_some()) {
             return None;
         }
         let up = f.pitch - 0.14 * (1.0 - f.raised);
@@ -129,7 +129,7 @@ impl Battle {
 
     /// Where the eyes of somebody look, to the side and up: those of the player with his head, which the key for free look turns by itself.
     fn gaze(&self, j: usize) -> (f32, f32) {
-        if j == 0 { (self.looks(), self.looks_up()) } else { (self.fighters[j].yaw, self.fighters[j].pitch) }
+        if j == self.me { (self.looks(), self.looks_up()) } else { (self.fighters[j].yaw, self.fighters[j].pitch) }
     }
 
     /// How much a lamp hurts the eyes of somebody: near, in the middle of its beam and of his view, and in the dark.
@@ -163,7 +163,7 @@ impl Battle {
         for l in self.lamps() {
             for j in (0..self.fighters.len()).filter(|j| *j != l.who) {
                 let f = &self.fighters[j];
-                if !f.alive || (f.x - l.at[0]).abs() > 45.0 || (f.z - l.at[2]).abs() > 45.0 || j == 0 && self.air.is_some() {
+                if !f.alive || (f.x - l.at[0]).abs() > 45.0 || (f.z - l.at[2]).abs() > 45.0 || j == self.me && self.air.is_some() {
                     continue;
                 }
                 let much = self.glares_at(&l, j);

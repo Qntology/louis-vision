@@ -138,7 +138,7 @@ impl Battle {
         let size = self.config.size_m;
         let (way, aside) = (self.rng.range_f32(-3.1, 3.1), self.rng.range_f32(-0.2, 0.2) * size);
         let half = size * 0.45;
-        let f = &mut self.fighters[0];
+        let f = &mut self.fighters[self.me];
         (f.x, f.z) = (size / 2.0 - way.sin() * half + way.cos() * aside, size / 2.0 - way.cos() * half - way.sin() * aside);
         (f.y, f.yaw) = (PLANE_HIGH, way);
         f.stays_put();
@@ -154,7 +154,7 @@ impl Battle {
     pub(super) fn fly_in(&mut self, input: &StepInput, air: Air) {
         self.turn_map(input);
         let jumps = self.pressed(input, "f");
-        let me = &mut self.fighters[0];
+        let me = &mut self.fighters[self.me];
         let (right, up) = (input.dx as f32 * RAD_PER_COUNT, -input.dy.clamp(-MAX_DY, MAX_DY) as f32 * RAD_PER_COUNT);
         // With the key for free look held only the look turns, all the way round; body and course stay, and let go it is before him again.
         let free = self.config.close && input.has("LeftAlt");
@@ -219,15 +219,15 @@ impl Battle {
 
     /// Beside a house it came down on, out of the water it fell into: the nearest place where one can stand.
     fn lands(&mut self) {
-        let (x, z) = (self.fighters[0].x, self.fighters[0].z);
+        let (x, z) = (self.fighters[self.me].x, self.fighters[self.me].z);
         let spots = (0..400).map(|k| (k as f32 * 2.4, k as f32 * 0.25)).map(|(a, r)| (x + a.sin() * r, z + a.cos() * r));
         let (x, z) = spots.into_iter().find(|(x, z)| self.free(*x, *z) && self.land.height(*x, *z) > 0.4).unwrap_or((x, z));
         let y = self.land.height(x, z);
-        let f = &mut self.fighters[0];
+        let f = &mut self.fighters[self.me];
         (f.x, f.y, f.z, f.pitch) = (x, y, z, f.pitch);
         f.stays_put();
         // The canopy lets him down at five metres a second, and his knees give way.
-        self.comes_down(0, KNEES);
+        self.comes_down(self.me, KNEES);
         self.air = None;
         self.descent.landed = Some(self.step);
         self.tilts_aside = 0.0;
@@ -239,7 +239,7 @@ impl Battle {
     /// How many are left after each of `at` seconds when no player is there: whether the island is like the game it stands for.
     pub fn left_after(seed: u64, config: BattleConfig, at: &[u32]) -> Vec<u32> {
         let mut game = Battle::new(seed, BattleConfig { like: false, ..config });
-        (game.config.like, game.fighters[0].alive, game.goes_on) = (config.like, false, true);
+        (game.config.like, game.fighters[game.me].alive, game.goes_on) = (config.like, false, true);
         at.iter()
             .map(|s| {
                 while game.step < u64::from(s * STEPS_PER_S) && game.alive() > 1 {

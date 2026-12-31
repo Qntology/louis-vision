@@ -2298,7 +2298,7 @@ impl Survivor {
         }
         if trace && self.thrown.times > threw {
             let (me, at) = (game.player(), self.thrown.at);
-            let off = game.fighters.iter().skip(1).filter(|f| f.alive).map(|f| (f.x - me.x - at[0]).hypot(f.z - me.z - at[1])).min_by(f32::total_cmp);
+            let off = game.others().filter(|f| f.alive).map(|f| (f.x - me.x - at[0]).hypot(f.z - me.z - at[1])).min_by(f32::total_cmp);
             eprintln!("[BATTLE THROWS] t{} to {:.0} m, the nearest truly {:.1} m from there, grenades {}", game.step, at[0].hypot(at[1]), off.unwrap_or(999.0), me.grenades);
         }
         if trace && self.caught.times > caught {

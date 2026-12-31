@@ -55,7 +55,7 @@ impl Survivor {
     /// of the empty ones how many have somebody in them; and by how much it is wrong about where it is.
     pub(super) fn areas_truly(&self, game: &Battle) -> String {
         let me = game.player();
-        let somebody = |p: [f32; 2], within: f32| game.fighters.iter().skip(1).any(|f| f.alive && (f.x - p[0]).hypot(f.z - p[1]) < within);
+        let somebody = |p: [f32; 2], within: f32| game.others().any(|f| f.alive && (f.x - p[0]).hypot(f.z - p[1]) < within);
         // One square of every stretch, or one shot would be asked for many times.
         let mut asked: Vec<[f32; 2]> = Vec::new();
         for (p, _) in self.areas.worst(self.now) {

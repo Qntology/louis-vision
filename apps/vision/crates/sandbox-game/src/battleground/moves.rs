@@ -207,12 +207,12 @@ impl Battle {
         let hangs = self.air.is_some();
         let f = &mut self.fighters[i];
         let goes = f.moving && f.stance == 0;
-        let hung = i == 0 && hangs;
+        let hung = i == self.me && hangs;
         let how = if fast >= HARD || fast >= ROLLS && !goes { Lands::Hard } else if fast >= ROLLS { Lands::Rolls } else { Lands::Knees };
         f.lands = Some(Landing { how, left: how.steps(), way: f.yaw, spread, hung });
         let at = [f.x, f.y + 0.05, f.z];
         self.sound(SoundKind::Run, i, at);
-        if i == 0 && self.air.is_none() {
+        if i == self.me && self.air.is_none() {
             self.tally.drops += 1;
         }
     }
