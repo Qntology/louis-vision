@@ -58,3 +58,32 @@ fn and_the_bots_go_the_same_ways_on_them() {
     let now: Vec<[f64; 3]> = rules()[..2].iter().map(|(_, c)| went(&mut Battle::new(995_001, *c), 60)).collect();
     assert_eq!(now, WENT, "somebody goes another way");
 }
+
+/// All that a player is given by the closest rules, and what is really there, as one number: every sample of the sound, every point of two pictures, and
+/// where everybody is to the last bit.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn played(seed: u64) -> u64 {
+    let mut b = Battle::new(seed, BattleConfig { bots: 40, ..BattleConfig::official_close() });
+    let home = b.houses[7].clone();
+    let door = *home.openings.iter().find(|o| !o.window).expect("a door");
+    (b.phase_left, b.fighters[0].health) = (90, 100.0);
+    b.set_down(door.at[0] + door.out.sin() * 2.5, door.at[2] + door.out.cos() * 2.5, door.out + std::f32::consts::PI);
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    let mut takes = |v: u64| sum = (sum ^ v).wrapping_mul(0x100_0000_01b3);
+    for act in [StepInput::hold(&["w"], 20), StepInput::hold(&["f"], 1), StepInput::hold(&["w", "LeftShift"], 50), StepInput { dx: 60, ..StepInput::hold(&["f", "w"], 12) }, StepInput::hold(&["q", "c"], 40), StepInput::hold(&["Tab", "g", "i"], 9), StepInput { scroll: 1, ..StepInput::hold(&["m"], 1) }, StepInput::wait(90)] {
+        let shown = b.act(&[act]).unwrap();
+        shown.audio.iter().for_each(|s| takes(*s as u64));
+        if b.step > 200 {
+            shown.frame.rgb.iter().for_each(|p| takes(u64::from(*p)));
+        }
+    }
+    b.fighters.iter().for_each(|f| [f.x, f.y, f.z, f.yaw, f.health].iter().for_each(|v| takes(u64::from(v.to_bits()))));
+    sum
+}
+
+/// Written down on the island as it was before there was another kind of match (d1385b9, 2026-12-30).
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn a_match_by_the_closest_rules_is_the_same_to_the_last_point() {
+    assert_eq!([played(7), played(995_001)], [11_724_361_546_866_066_536, 13_473_956_614_451_015_673], "it is played, drawn or heard otherwise");
+}
