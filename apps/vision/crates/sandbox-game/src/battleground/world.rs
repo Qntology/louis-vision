@@ -172,6 +172,9 @@ pub struct BattleConfig {
     /// Dark glasses lie about (shades.rs). With `parts`.
     #[serde(default)]
     pub eyewear: bool,
+    /// Earpieces and headsets lie about (earwear.rs). With `parts`.
+    #[serde(default)]
+    pub earwear: bool,
 }
 
 fn yes() -> bool {
@@ -180,7 +183,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, earwear: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 

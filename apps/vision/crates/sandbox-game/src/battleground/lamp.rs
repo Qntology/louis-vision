@@ -154,6 +154,7 @@ impl Battle {
     /// One step of all lamps: who looks into one is blinded, and eyes come back.
     pub(super) fn lamps_shine(&mut self) {
         self.eyes_come_back();
+        self.ears_go_on();
         if !self.config.lamps {
             return;
         }

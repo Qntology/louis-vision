@@ -270,7 +270,7 @@ impl Battle {
                 NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
                 NoiseKind::Reload | NoiseKind::Pin => skill.hears.1.min(22.0),
             };
-            if far > reach {
+            if far > self.hears_from(i, n.kind, reach) {
                 continue;
             }
             if mind.known.is_some_and(|k| k.who == n.by) {
@@ -285,7 +285,7 @@ impl Battle {
                 }
             }
             if seen.is_none() && mind.known.is_none_or(|k| !k.seen && now - k.step > 20) {
-                let (err, how_far) = (self.rng.range_f32(-1.0, 1.0) * skill.hears.2, far * self.rng.range_f32(0.75, 1.3));
+                let (err, how_far) = (self.rng.range_f32(-1.0, 1.0) * skill.hears.2 * self.ears_err(i), far * self.rng.range_f32(0.75, 1.3));
                 let way = (n.at[0] - here.0).atan2(n.at[2] - here.1) + err;
                 let who_else = mind.known.is_none_or(|k| k.who != n.by);
                 mind.known = Some(Known { who: n.by, at: (here.0 + way.sin() * how_far, here.1 + way.cos() * how_far), step: now, seen: false });

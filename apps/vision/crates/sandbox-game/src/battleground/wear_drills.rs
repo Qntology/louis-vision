@@ -33,6 +33,8 @@ pub struct Dress {
     pub gear: Gear,
     /// He never takes it off or puts it on, whatever he would do himself.
     pub keeps: bool,
+    /// The level of the other one's helmet; 0: the second, as his own.
+    pub others_helmet: u8,
 }
 
 impl Dress {
@@ -49,7 +51,7 @@ impl Dress {
 
 /// The rules of the closest look with everything that is worn.
 pub fn rules(dark: f32) -> BattleConfig {
-    BattleConfig { size_m: 800.0, bots: 2, bots_play: Level::High, like: false, streamed: false, dark, eyes_come_back: true, eyewear: true, ..BattleConfig::official_close() }
+    BattleConfig { size_m: 800.0, bots: 2, bots_play: Level::High, like: false, streamed: false, dark, eyes_come_back: true, eyewear: true, earwear: true, ..BattleConfig::official_close() }
 }
 
 /// Whether he who wears it wins; None: nobody within a minute and a half, or both. `who`: 1 or 2 wears it.
@@ -86,7 +88,7 @@ pub fn duel(seed: u64, scene: Scene, dress: Dress, who: usize) -> Option<bool> {
         f.mind.habits = Level::High.habits();
         f.kit.parts = if room { Parts::default() } else { Parts::default().with(RAIL, LAMP) };
         f.kit.lamp_on = scene == Scene::Lamps;
-        f.puts(super::world::LootKind::Helmet, Some(super::armour::Kit::new(super::world::LootKind::Helmet, 2)));
+        f.puts(super::world::LootKind::Helmet, Some(super::armour::Kit::new(super::world::LootKind::Helmet, if i != who && dress.others_helmet > 0 { dress.others_helmet } else { 2 })));
         f.stays_put();
         if i == who {
             f.kit.gear = dress.gear;

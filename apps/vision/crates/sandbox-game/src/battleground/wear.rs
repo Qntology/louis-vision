@@ -1,5 +1,5 @@
 //! What is worn before the eyes and on the ears: what somebody has of it, what lies about, who wants what, the keys and the sign. What each thing does stands
-//! in a file of its own (shades.rs). The same for the player and for the bots.
+//! in a file of its own (shades.rs, earwear.rs). The same for the player and for the bots.
 //!
 //! All of this is our own, and every number in it is assumed. With `parts`, or there is nothing to take it up by.
 
@@ -14,13 +14,14 @@ use crate::render::GameFrame;
 
 /// The places something is worn at.
 pub const EYES: usize = 0;
-pub const PLACES: usize = 1;
+pub const EARS: usize = 1;
+pub const PLACES: usize = 2;
 /// Of the eyes.
 pub const SHADES: u8 = 1;
 /// How many kinds there are for each place, without none.
-pub const KINDS: [u8; PLACES] = [1];
+pub const KINDS: [u8; PLACES] = [1, 3];
 /// How often each lies in a house.
-const OFTEN: [&[f32]; PLACES] = [&[0.16]];
+const OFTEN: [&[f32]; PLACES] = [&[0.16], &[0.16, 0.10, 0.06]];
 /// So long both hands are at it when something comes before the eyes or away from them.
 pub const HANDS_FULL: u32 = STEPS_PER_S;
 /// So long he leaves it as it is after that: else he would do nothing else in a doorway.
@@ -53,9 +54,10 @@ pub struct Gear {
 }
 
 impl Gear {
-    /// Worth taking up in place of what he has there.
-    pub fn wants(&self, new: Item) -> bool {
-        self.has[new.place as usize] == 0
+    /// Worth taking up in place of what he has there. `tight`: his helmet leaves no room for a headset.
+    pub fn wants(&self, new: Item, tight: bool) -> bool {
+        // The kinds for the ears stand in the order of what they are worth.
+        new.kind > self.has[new.place as usize] && !(tight && new.place as usize == EARS && new.kind == super::earwear::HEADSET)
     }
 
     /// What he wants before his eyes where it is so light: 1 is day.
@@ -65,7 +67,7 @@ impl Gear {
 }
 
 /// How a thing to wear is written on the sign for what lies at the feet: numbers that no gun and no part has (kit_signs.rs).
-const CODES: [u32; PLACES] = [63];
+const CODES: [u32; PLACES] = [63, 73];
 
 pub(super) fn code(item: Item) -> u32 {
     CODES[item.place as usize] + u32::from(item.kind)
@@ -75,10 +77,17 @@ pub(super) fn of_code(n: u32) -> Option<Item> {
     (0..PLACES).find(|p| n > CODES[*p] && n <= CODES[*p] + u32::from(KINDS[*p])).map(|p| Item { place: p as u8, kind: (n - CODES[p]) as u8 })
 }
 
+impl super::world::Fighter {
+    /// Under a helmet of the third level there is no room for anything large.
+    pub(super) fn is_tight(&self) -> bool {
+        self.helmet_worn().is_some_and(|k| k.level > 2)
+    }
+}
+
 impl Battle {
     /// Whether things for this place are on this island.
     fn has_place(&self, place: usize) -> bool {
-        self.config.parts && match place { EYES => self.config.eyewear, _ => false }
+        self.config.parts && match place { EYES => self.config.eyewear, EARS => self.config.earwear, _ => false }
     }
 
     /// Lays it all out, with dice of its own for each place: nothing else on the island moves, and not what is worn elsewhere either.
@@ -105,11 +114,17 @@ impl Battle {
         if !self.has_place(new.place as usize) {
             return false;
         }
-        let old = std::mem::replace(&mut self.fighters[i].kit.gear.has[new.place as usize], new.kind);
-        if old > 0 {
-            self.drops(i, Find::Wear(Item { kind: old, ..new }));
-        }
+        self.takes_off(i, new.place as usize);
+        self.fighters[i].kit.gear.has[new.place as usize] = new.kind;
         true
+    }
+
+    /// It falls before his feet.
+    pub(super) fn takes_off(&mut self, i: usize, place: usize) {
+        let kind = std::mem::take(&mut self.fighters[i].kit.gear.has[place]);
+        if kind > 0 {
+            self.drops(i, Find::Wear(Item { place: place as u8, kind }));
+        }
     }
 
     /// Who fell leaves it.
@@ -200,6 +215,15 @@ pub fn read(frame: &GameFrame) -> Option<Says> {
 pub(super) fn icon(item: Item, u: f32, h: f32) -> Option<[f32; 3]> {
     let (dark, rim) = ([26.0, 27.0, 30.0], [70.0, 62.0, 54.0]);
     match (item.place as usize, item.kind) {
+        // A small one in each ear, with a wire or with a stalk; and the headset, whose cups a band holds.
+        (EARS, k @ 1..=2) => {
+            let (x, y) = (u.abs() - 0.16, h - 0.27);
+            if x.hypot(y) < 0.07 { Some(dark) } else if k == 1 { ((x + 0.01).abs() < 0.015 && y < 0.0 && h > 0.06 || (h - 0.05).abs() < 0.02 && u.abs() < 0.17).then_some(rim) } else { (x.abs() < 0.03 && y < 0.0 && h > 0.08).then_some(dark) }
+        }
+        (EARS, _) => {
+            let round = u.hypot(h - 0.17);
+            if (u.abs() - 0.2).abs() < 0.06 && (0.05..0.25).contains(&h) { Some(dark) } else { (h > 0.17 && (round - 0.21).abs() < 0.025).then_some(rim) }
+        }
         (EYES, _) => {
             let (x, y) = (u.abs() - 0.17, h - 0.2);
             if (x / 0.13).powi(2) + (y / 0.1).powi(2) < 1.0 && y < 0.06 { Some(dark) } else { (y > 0.02 && y < 0.07 && u.abs() < 0.36).then_some(rim) }
@@ -212,6 +236,8 @@ pub(super) fn icon(item: Item, u: f32, h: f32) -> Option<[f32; 3]> {
 #[derive(Clone, Debug, Default)]
 pub struct Eyes {
     pub said: Says,
+    /// It wears a helmet of the third level.
+    pub tight: bool,
     changed_at: Option<u64>,
     /// For the log: how often it put something before its eyes or took it away.
     pub times: u32,
@@ -245,9 +271,16 @@ impl Eyes {
     }
 }
 
+/// The player's ears were taught with nothing on them. Through cheap earpieces they know feet 35 m off 66 times of 96 and not 89, and take the hiss for loading;
+/// through wireless ones a shot 60 m off 48 times and not 96. Through a headset they hear feet at 50 m 78 times and not 27 (ear_wear_drills.rs, 2026-12-31).
+/// Until they are taught with them, the player leaves the first two where they lie.
+pub(super) fn is_not_for_learned_ears(what: &Find) -> bool {
+    matches!(what, Find::Wear(w) if w.place as usize == EARS && w.kind != super::earwear::HEADSET)
+}
+
 /// What the rule says of something to wear.
-pub(super) fn wanted(gear: &Gear, item: Item) -> Want {
-    if gear.wants(item) { Want::Take } else { Want::Leave }
+pub(super) fn wanted(gear: &Gear, tight: bool, item: Item) -> Want {
+    if gear.wants(item, tight) { Want::Take } else { Want::Leave }
 }
 
 #[cfg(test)]
@@ -259,7 +292,7 @@ pub(super) mod tests {
     /// One on a plain with a rifle, by the rules of the closer look and all that is worn.
     pub fn field(dark: f32) -> Battle {
         let config = BattleConfig { size_m: 400.0, bots: 1, like: false, two_guns: true, parts: true, lamps: true, dim_rooms: true, dark, ..BattleConfig::official_close() };
-        let mut b = Battle::new(5, BattleConfig { eyes_come_back: true, eyewear: true, ..config });
+        let mut b = Battle::new(5, BattleConfig { eyes_come_back: true, eyewear: true, earwear: true, ..config });
         (b.config.like, b.goes_on, b.green) = (true, true, None);
         b.clear_field();
         b.loot.clear();
@@ -282,7 +315,7 @@ pub(super) mod tests {
 
     #[test]
     fn it_lies_there_by_dice_of_its_own() {
-        let made = |on: bool| Battle::new(11, BattleConfig { eyewear: on, ..BattleConfig::official_close() });
+        let made = |on: bool| Battle::new(11, BattleConfig { eyewear: on, earwear: on, ..BattleConfig::official_close() });
         let (with, without) = (made(true), made(false));
         let old = |b: &Battle| b.lying.iter().filter(|l| !matches!(l.what, Find::Wear(_))).map(|l| (format!("{:?}", l.what), l.at.map(f32::to_bits))).collect::<Vec<_>>();
         assert!(old(&with) == old(&without) && old(&without).len() == without.lying.len());
@@ -361,6 +394,20 @@ pub(super) mod tests {
                     assert_eq!(eyes.key(super::super::own_kit::lightness(f), super::super::own_kit::DARK, 100).is_some(), wants, "dark {dark} {before:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_player_takes_a_headset_and_glasses_and_leaves_what_its_ears_were_not_taught_with() {
+        use super::super::earwear::{CHEAP, HEADSET, WIRELESS};
+        for (item, want) in [(GLASSES, Want::Take), (Item { place: EARS as u8, kind: CHEAP }, Want::Leave), (Item { place: EARS as u8, kind: WIRELESS }, Want::Leave), (Item { place: EARS as u8, kind: HEADSET }, Want::Take)] {
+            let mut b = field(0.0);
+            let at = [b.player().x, b.player().y, b.player().z + 0.3];
+            b.lying.push(Lying { what: Find::Wear(item), at, taken: false });
+            let (frame, mut hands) = (b.frame(), super::super::own_kit::Hands::of(&b.config));
+            hands.looks(&frame, &super::super::player::read_signs(&frame));
+            assert_eq!(hands.picks().map(|p| p.0), Some(want), "{item:?}");
+            assert_eq!(b.holds(1).wants(&Find::Wear(item)), Want::Take, "a bot has no taught ears");
         }
     }
 

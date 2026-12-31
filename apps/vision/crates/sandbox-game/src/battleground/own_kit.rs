@@ -68,6 +68,7 @@ impl Hands {
         }
         let said = kit_signs::read(frame);
         self.eyes.looks(frame);
+        self.eyes.tight = signs.helmet.is_some_and(|p| p.level > 2);
         if signs.mag.is_none() {
             self.said = KitSigns { found: said.found, ..KitSigns::default() };
             return;
@@ -95,7 +96,7 @@ impl Hands {
     }
 
     fn holds(&self) -> Holds {
-        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true, gear: self.eyes.gear() }
+        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true, gear: self.eyes.gear(), tight: self.eyes.tight }
     }
 
     fn piece(&self, k: usize) -> Option<Piece> {
@@ -118,7 +119,7 @@ impl Hands {
         if holds.hand.is_none() && self.said.guns != [None; 2] {
             return None;
         }
-        let want = holds.wants(&found);
+        let want = if super::wear::is_not_for_learned_ears(&found) { Want::Leave } else { holds.wants(&found) };
         self.counts[usize::from(want == Want::Leave)] += 1;
         Some((want, self.other_key()))
     }

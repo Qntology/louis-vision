@@ -198,15 +198,16 @@ pub struct Holds {
     pub spare: u32,
     /// He may carry two.
     pub two: bool,
-    /// What he wears.
+    /// What he wears, and whether his helmet leaves no room for a headset under it.
     pub gear: super::wear::Gear,
+    pub tight: bool,
 }
 
 impl Holds {
     /// The rule for what lies there. A gun has to be a good deal better, for it takes time and a full magazine away.
     pub fn wants(&self, what: &Find) -> Want {
         if let Find::Wear(item) = what {
-            return super::wear::wanted(&self.gear, *item);
+            return super::wear::wanted(&self.gear, self.tight, *item);
         }
         let Some(hand) = self.hand else { return if matches!(what, Find::Gun(_)) { Want::Take } else { Want::Leave } };
         match what {
@@ -358,7 +359,7 @@ impl Battle {
 
     pub(super) fn holds(&self, i: usize) -> Holds {
         let f = &self.fighters[i];
-        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, two: self.config.two_guns, gear: f.kit.gear }
+        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight() }
     }
 
     /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
