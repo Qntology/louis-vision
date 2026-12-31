@@ -46,14 +46,19 @@ pub enum Before {
 pub enum Light {
     #[default]
     Day,
+    /// Light enough for bare eyes, and not through dark glasses.
+    Lit,
     Dark,
     /// Nothing there for an intensifier to make stronger.
     Black,
 }
 
+/// From here on as much is seen through dark glasses as without them.
+const NO_LESS_THROUGH_SHADES: f32 = 0.7;
+
 impl Light {
     pub fn of(light: f32) -> Self {
-        if light >= super::lamp::DIM { Light::Day } else if light > super::night_sights::NOTHING { Light::Dark } else { Light::Black }
+        if light >= NO_LESS_THROUGH_SHADES { Light::Day } else if light >= super::lamp::DIM { Light::Lit } else if light > super::night_sights::NOTHING { Light::Dark } else { Light::Black }
     }
 }
 
@@ -100,8 +105,8 @@ impl Gear {
 
     /// What he wants before his eyes where it is so light. `hangs`: his helmet holds the sight he has.
     pub fn wishes(&self, light: Light, hangs: bool) -> Before {
-        let (dark, shows) = (light != Light::Day, light != Light::Black || super::night_sights::works_without_light(self.has[NIGHT]));
-        if dark && hangs && shows && self.has[NIGHT] > 0 && self.charge > 0 { Before::Night } else if !dark && self.has[EYES] == SHADES { Before::Shades } else { Before::Nothing }
+        let (dark, shows) = (matches!(light, Light::Dark | Light::Black), light != Light::Black || super::night_sights::works_without_light(self.has[NIGHT]));
+        if dark && hangs && shows && self.has[NIGHT] > 0 && self.charge > 0 { Before::Night } else if light == Light::Day && self.has[EYES] == SHADES { Before::Shades } else { Before::Nothing }
     }
 }
 
@@ -258,7 +263,7 @@ impl View<'_> {
         self.number(NUMBER_AT.0, NUMBER_AT.1, n, NUMBER_AT.2, [240.0; 3]);
         if gear.has[NIGHT] > 0 {
             let full = super::night_sights::lasts(gear.has[NIGHT]);
-            let cell = if gear.before != Before::Night { 3 } else { match Light::of(self.game.light_at(self.game.player().eye())) { Light::Dark => 1, Light::Day => 2, Light::Black => 4 } };
+            let cell = if gear.before != Before::Night { 3 } else { match Light::of(self.game.light_at(self.game.player().eye())) { Light::Dark => 1, Light::Day | Light::Lit => 2, Light::Black => 4 } };
             self.number(POWER_AT.0, POWER_AT.1, (gear.charge * 9).div_ceil(full).min(9) * 10 + cell, POWER_AT.2, [240.0; 3]);
         }
     }
@@ -471,6 +476,16 @@ pub(super) mod tests {
             b.bot_minds_its_eyes(1);
             assert_eq!(b.fighters[1].kit.gear.before, wants);
         }
+    }
+
+    #[test]
+    fn nobody_wants_dark_glasses_where_they_would_cost_him_sight() {
+        let has = Gear { has: std::array::from_fn(|p| u8::from(p == EYES)), ..Gear::default() };
+        let wants = |light: f32| has.wishes(Light::of(light), false) == Before::Shades;
+        assert!(wants(1.0) && wants(0.75) && !wants(0.6) && !wants(0.2) && !wants(0.05));
+        // A lit room at night: no sight for the night either.
+        let both = Gear { has: std::array::from_fn(|_| 1), charge: 100, ..Gear::default() };
+        assert_eq!([1.0, 0.6, 0.2].map(|l| both.wishes(Light::of(l), true)), [Before::Shades, Before::Nothing, Before::Night]);
     }
 
     #[test]
