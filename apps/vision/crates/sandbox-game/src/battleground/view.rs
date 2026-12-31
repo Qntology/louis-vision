@@ -587,7 +587,8 @@ impl<'a> View<'a> {
         let mut since = [0.35f32; H];
         // The highest the ground rises in the picture, to a part of a row.
         let mut crest = H as f32;
-        let ends = if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them.
+        let ends = if game.raid.is_some() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
         // Every row of a step gets the look of its own place, else the steps would show as bands.
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
@@ -694,7 +695,7 @@ impl<'a> View<'a> {
                 out[y] = ink(if over[y] > 0.0 { mix(c, out[y].map(f32::from), over[y]) } else { c });
             }
         }
-        for y in 0..filled {
+        for y in 0..if game.raid.is_some() { 0 } else { filled } {
             if let Some(style) = &self.style {
                 let up = (horizon - y as f32 - 0.5) * square / focal;
                 let long = (1.0 + up * up).sqrt();

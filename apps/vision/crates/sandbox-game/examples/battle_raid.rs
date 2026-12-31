@@ -36,6 +36,7 @@ fn look(seed: u64, dir: &str, dark: f32) {
         let d = [c.before[0] - c.at[0], c.before[2] - c.at[2]];
         shots.push((format!("chest{n}"), Some([c.before[0] + d[0] * 0.4, c.before[1], c.before[2] + d[1] * 0.4]), Some(c.at)));
     }
+    let (mut took, many) = (0.0, shots.len());
     for (name, from, to) in shots {
         if let (Some(from), Some(to)) = (from, to) {
             let f = &mut b.fighters[0];
@@ -43,8 +44,12 @@ fn look(seed: u64, dir: &str, dark: f32) {
             f.pitch = ((to[1] + 0.6 - from[1] - 1.6) / (to[0] - from[0]).hypot(to[2] - from[2])).atan().clamp(-0.6, 0.6);
             f.kit.lamp_on = dark > 0.0 || name == "passage";
         }
-        save(dir, &name, &b.frame());
+        let since = std::time::Instant::now();
+        let frame = b.frame();
+        took += since.elapsed().as_secs_f32();
+        save(dir, &name, &frame);
     }
+    println!("{many} pictures, {:.0} ms each on {} threads", 1000.0 * took / many as f32, rayon::current_num_threads());
     b.map_open = true;
     save(dir, "map", &b.frame());
     b.map_open = false;

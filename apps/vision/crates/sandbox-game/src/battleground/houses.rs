@@ -474,9 +474,7 @@ impl Design {
     fn of_a_works(self, home: &House) -> Self {
         let made = if home.works == Works::Hall { Made::Metal } else { [Made::Plaster, Made::Blocks, Made::Plaster, Made::Metal][(self.seed >> 17) as usize % 4] };
         let wall = match made { Made::Metal => [138.0, 146.0, 150.0], Made::Blocks => [170.0, 164.0, 152.0], _ => [[178.0, 184.0, 172.0], [190.0, 178.0, 152.0], [160.0, 174.0, 184.0]][(self.seed >> 21) as usize % 3] };
-        let above = if home.storeys > 1 { Floor::Screed } else { Floor::Planks };
-        let floors = [Floor::Screed, if home.works == Works::Hall { Floor::Screed } else { above }];
-        Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors, ..self }
+        Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 2], ..self }
     }
 
     /// The slabs that stop looks and rounds under the slopes: each as broad as the roof is at half its height.

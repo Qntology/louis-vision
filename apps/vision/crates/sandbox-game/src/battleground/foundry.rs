@@ -303,6 +303,7 @@ pub fn build(seed: u64) -> Plan {
     let [px, pz] = PASSAGE;
     let (lo, hi) = (at(px[0], pz[0]), at(px[1], pz[1]));
     let mut home = p.walls(&Room { lo, hi, floor: UNDER, storeys: 1, works: Works::Dim, gaps: &[] });
+    p.solid(lo, hi, [UNDER - 0.05, UNDER], Solid::Floor);
     let mid = (pz[0] + pz[1]) / 2.0;
     let wells = [(px[0] + 0.1, px[0] + 0.1 + RUN), (px[1] - 0.1 - RUN, px[1] - 0.1)];
     p.flight(at(wells[0].1, mid), 0, -1.0, 1.4, UNDER, None);
@@ -664,6 +665,27 @@ mod tests {
         assert!(b.lamps().iter().all(|l| l.who != 0));
         b.act_unseen(&[super::super::StepInput::hold(&["t"], 1)]).unwrap();
         assert!(b.lamps().iter().any(|l| l.who == 0), "he has a lamp and puts it on");
+    }
+
+    #[test]
+    fn wherever_one_looks_something_of_the_works_is_painted() {
+        // Neither land nor sky is painted there: a gap would be black.
+        for seed in 0..3 {
+            let mut b = works(seed);
+            b.third = false;
+            let stage = b.raid.as_ref().unwrap().stage.clone();
+            for level in [UNDER, GROUND, ABOVE] {
+                let there: Vec<[f32; 3]> = stage.ways.places.iter().filter(|p| p[1] == level).copied().collect();
+                for k in 0..4 {
+                    let at = there[there.len() * (2 * k + 1) / 8];
+                    let f = &mut b.fighters[0];
+                    (f.x, f.y, f.z, f.yaw, f.pitch) = (at[0], at[1], at[2], k as f32 * 1.7, [0.0, -0.4, 0.4, -0.2][k]);
+                    let frame = b.frame();
+                    let black = frame.rgb.chunks(3).filter(|p| **p == [0, 0, 0]).count();
+                    assert!(black < 60, "seed {seed} at {at:?}: {black} points");
+                }
+            }
+        }
     }
 
     #[test]
