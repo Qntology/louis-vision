@@ -22,6 +22,10 @@ const TOGETHER: f32 = 45.0;
 /// Half as wide as a man and what a round strays, for every metre.
 const BODY: f32 = 0.5;
 const STRAYS: f32 = 0.02;
+const BESIDE: f32 = 2.5;
+const STRETCHED: f32 = 1.9;
+/// A round that has missed is dangerous so much farther on.
+const GOES_ON: f32 = 110.0;
 /// What was said of oneself so many seconds ago is not known any more.
 const OLD_S: f32 = 6.0;
 
@@ -166,7 +170,13 @@ impl Squad {
             let off = turn_between(way, dx.atan2(dz));
             let away = dx.hypot(dz);
             let goes = if m.doing == Doing::Goes { now.saturating_sub(m.when) as f32 / 30.0 * 5.0 } else { 0.5 };
-            off.abs() > 1.2 || away > metres + 15.0 || (off.sin() * away).abs() > BODY + STRAYS * away + goes
+            // Right beside him he may lie stretched out, two metres long, with his legs before the muzzle though he himself lies behind: whichever way, not
+            // before they are apart. And how far off the other is the ear says badly: a round goes on behind him.
+            if away < STRETCHED {
+                return false;
+            }
+            let near = away < BESIDE;
+            off.abs() > if near { 2.0 } else { 1.2 } || away > metres.max(GOES_ON) + 15.0 || (off.sin() * away).abs() > if near { 1.2 } else { BODY + STRAYS * away + goes }
         })
     }
 
@@ -262,6 +272,13 @@ mod tests {
     fn nobody_fires_through_another_nor_close_past_him() {
         let s = told(0, &[(1, [0.5, 20.0], Doing::Holds)]);
         assert!(!s.may_fire([0.0, 0.0], 0.0, 40.0, 110), "right through him");
+        // Two lay behind one rock, and one shot the other through the legs (991105).
+        let lies = told(0, &[(1, [0.85, 0.75], Doing::Holds)]);
+        assert!(!lies.may_fire([0.0, 0.0], 0.0, 40.0, 110) && !lies.may_fire([0.0, 0.0], 0.0, 9.0, 110) && !lies.may_fire([0.0, 0.0], -2.0, 40.0, 110));
+        let beside = told(0, &[(1, [1.8, 1.1], Doing::Holds)]);
+        assert!(!beside.may_fire([0.0, 0.0], 0.8, 40.0, 110) && beside.may_fire([0.0, 0.0], -1.6, 40.0, 110));
+        let far_on = told(0, &[(1, [0.5, 70.0], Doing::Holds)]);
+        assert!(!far_on.may_fire([0.0, 0.0], 0.0, 40.0, 110), "whoever misses the one hits the other");
         assert!(!s.may_fire([0.0, 0.0], 0.0, 12.0, 110), "he stands close behind whom it is meant for");
         assert!(s.may_fire([0.0, 0.0], 0.2, 40.0, 110) && s.may_fire([0.0, 0.0], 3.0, 40.0, 110));
         // Who runs may be elsewhere by now, and of whom nothing was heard for long nothing is known.

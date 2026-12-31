@@ -29,7 +29,7 @@ fn main() {
             if std::env::var_os("SAY").is_some() {
                 t.under_fire.iter().filter(|u| u.who < players && u.who != k).for_each(|u| eprintln!("[BATTLE MATES] seed {seed} {} at {k}: {u:?}", u.who));
             }
-            serde_json::json!({"survived_s": t.survival_s, "kills": t.kills, "damage": t.damage, "place": t.place, "by_mates": by_mates, "did": all[k].others.as_ref().map(|o| o.did)})
+            serde_json::json!({"survived_s": t.survival_s, "kills": t.kills, "damage": t.damage, "place": t.place, "by_mates": by_mates, "did": all[k].others.as_ref().map(|o| o.did), "by_turns": all[k].behind.did.by_turns})
         }).collect();
         let sum = |key: &str| each.iter().filter_map(|e| e[key].as_f64()).sum::<f64>();
         let best = |key: &str| each.iter().filter_map(|e| e[key].as_f64()).fold(0.0, f64::max);

@@ -154,11 +154,44 @@ impl Survivor {
         Some(turn_between(yaw, to))
     }
 
+    /// One goes and another covers him (squad.rs): the next cover, if somebody of its side watches the same foe and nobody else goes. On trial by the word
+    /// `goes-by-turns`.
+    pub(super) fn goes_while_another_covers(&mut self) -> Option<(super::behind::Place, f32)> {
+        if !on_trial("goes-by-turns") {
+            return None;
+        }
+        let (now, me, at) = (self.now, self.own_place(), self.behind.stands_at());
+        let (foe, _) = self.thinks_him_at().filter(|f| f.1 < 8.0)?;
+        let o = self.others.as_ref()?;
+        // Its own reckoning begins elsewhere than that of the island.
+        let on_the_map = |p: P| [p[0] - at[0] + me[0], p[1] - at[1] + me[1]];
+        if !o.squad.may_go(me, on_the_map(foe), now) {
+            return None;
+        }
+        let covers = o.squad.known(now).filter(|(_, m)| m.doing == Doing::Covers).map(|(_, m)| [m.at[0] - me[0] + at[0], m.at[1] - me[1] + at[1]]);
+        let other = covers.min_by(|a, b| { let d = |p: &P| (p[0] - at[0]).hypot(p[1] - at[1]); d(a).total_cmp(&d(b)) })?;
+        self.place_ahead(foe, other)
+    }
+
+    /// Metres that a spot of its own reckoning is worse for who is there already.
+    pub(super) fn crowds_there(&self, spot: P) -> f32 {
+        let Some(o) = &self.others else { return 0.0 };
+        let (me, at) = (self.own_place(), self.behind.stands_at());
+        let spot = [spot[0] - at[0] + me[0], spot[1] - at[1] + me[1]];
+        o.squad.known(self.now).map(|(_, m)| m.to.filter(|_| m.doing == Doing::Goes).unwrap_or(m.at)).map(|p| (4.0 - (p[0] - spot[0]).hypot(p[1] - spot[1])).max(0.0) * 3.0).sum()
+    }
+
     /// A burst that would go through one of them is not fired: a step aside instead, away from him.
     pub(super) fn holds_for_a_mate(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
         let (Some(yaw), Some(at)) = (signs.heading, act.iter().position(|s| s.presses("0"))) else { return };
         let way = yaw + heads(&act[..at]).last().copied().unwrap_or(0.0);
         let (me, now, far) = (self.own_place(), self.now, self.heard_at(way).unwrap_or(40.0));
+        if std::env::var_os("SAY").is_some() {
+            if let Some(o) = &self.others {
+                let all: Vec<_> = o.squad.known(now).map(|(k, m)| { let v = [m.at[0] - me[0], m.at[1] - me[1]]; format!("{k} {:.1} m {:.0} deg", v[0].hypot(v[1]), turn_between(way, v[0].atan2(v[1])).to_degrees()) }).collect();
+                eprintln!("[BATTLE AIMS] t{now} by {} mates {all:?} may {}", o.squad.me, o.squad.may_fire(me, way, far, now));
+            }
+        }
         let Some(o) = self.others.as_mut().filter(|o| !o.squad.may_fire(me, way, far, now)) else { return };
         o.did[2] += 1;
         let nearest = o.squad.known(now).map(|(_, m)| turn_between(way, (m.at[0] - me[0]).atan2(m.at[1] - me[1]))).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
@@ -275,6 +308,29 @@ mod tests {
 
     fn island(seed: u64) -> Battle {
         Battle::new(seed, BattleConfig { bots_play: Level::High, ..BattleConfig::official_close() })
+    }
+
+    #[test]
+    fn one_goes_to_the_next_cover_only_while_another_watches_him() {
+        use super::super::behind::Place;
+        let ready = |doing: Doing| {
+            let mut p = Survivor::of(&BattleConfig::official_close());
+            p.now = 600;
+            p.joins(0);
+            // He is forty metres ahead; a rock lies fourteen metres on and to the left, and the other one stands to the right.
+            p.sounds.add(&Noise::known(NoiseKind::Shot, 0.0, 40.0), 0.0, 599);
+            p.behind.knows(Place::told([-8.0, 12.0], 1.2, None, 1.9));
+            let o = p.others.as_mut().unwrap();
+            o.squad.takes(&Said { by: 1, when: 590, word: Word::Me { at: [6.0, 0.0], doing, to: None, health: 100.0, rounds: 25 } });
+            p
+        };
+        let p = ready(Doing::Covers);
+        let found = p.place_ahead([0.0, 40.0], [6.0, 0.0]);
+        assert!(found.is_some_and(|(place, way)| place.middle == [-8.0, 12.0] && way > 0.0), "{found:?}");
+        // Straight behind the other one it gains nothing by it.
+        assert!(p.place_ahead([0.0, 14.0], [6.0, 0.0]).is_none(), "too near to him");
+        let may = |doing| ready(doing).others.unwrap().squad.may_go([0.0; 2], [0.0, 40.0], 600);
+        assert!(may(Doing::Covers) && !may(Doing::Goes) && !may(Doing::Busy) && !may(Doing::Holds));
     }
 
     #[test]
