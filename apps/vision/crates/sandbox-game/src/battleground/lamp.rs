@@ -83,14 +83,18 @@ impl Lamp {
     }
 }
 
+/// What a room with windows has of the day in its middle, in a graded picture.
+const HALF_LIT: f32 = 0.42;
+
 /// How light it is outside, by the setting: 0 day, 1 night.
 pub fn outside(dark: f32) -> f32 {
     if dark <= 0.0 { 1.0 } else { NIGHT.powf(dark.min(1.0)) }
 }
 
 /// What a room leaves of the light outside. `shut`: it has no windows; `glow`: what its openings give at this place.
-pub fn room(dark: f32, shut: bool, dims: bool, glow: f32) -> f32 {
-    let day = if shut && dims { (SHUT_ROOM + LET_IN * glow).min(1.0) } else { 1.0 };
+pub fn room(dark: f32, shut: bool, dims: bool, glow: f32, graded: bool) -> f32 {
+    // By the pictures of real play a room with windows is less than half as light as the day before its door.
+    let day = if shut && dims { (SHUT_ROOM + LET_IN * glow).min(1.0) } else if graded && dims { (HALF_LIT + LET_IN * glow).min(1.0) } else { 1.0 };
     day.min(1.0 - (1.0 - (ROOM_AT_NIGHT + LET_IN * glow).min(1.0)) * dark.clamp(0.0, 1.0)).max((LEAST / outside(dark)).min(1.0))
 }
 
@@ -100,13 +104,20 @@ impl Battle {
         self.config.dark > 0.0 || self.config.dim_rooms && self.homes.is_some()
     }
 
-    /// How much of the daylight there is at a place, without any lamp.
+    /// How much of the daylight there is at a place, with the lamps of houses and without those on guns.
     pub fn light_at(&self, p: [f32; 3]) -> f32 {
+        let without = self.light_without_lamps(p);
+        // By the light of day no lamp of a house is seen to burn.
+        if without < 1.0 && self.config.lamps_break { (without + self.house_light(p)).min(1.0) } else { without }
+    }
+
+    /// The same as it would be if every lamp were out.
+    pub(super) fn light_without_lamps(&self, p: [f32; 3]) -> f32 {
         if !self.knows_the_dark() {
             return 1.0;
         }
         let within = self.homes.as_ref().and_then(|h| h.lets_in(p, &|house| self.shut_sides(house)));
-        outside(self.config.dark) * within.map_or(1.0, |(shut, glow)| room(self.config.dark, shut, self.config.dim_rooms, glow))
+        outside(self.config.dark) * within.map_or(1.0, |(shut, glow)| room(self.config.dark, shut, self.config.dim_rooms, glow, self.config.graded))
     }
 
     /// The lamp of somebody, if it is on. It looks where his rifle does, and a little down while he carries it low.
@@ -128,7 +139,7 @@ impl Battle {
     }
 
     /// Where the eyes of somebody look, to the side and up: those of the player with his head, which the key for free look turns by itself.
-    fn gaze(&self, j: usize) -> (f32, f32) {
+    pub(super) fn gaze(&self, j: usize) -> (f32, f32) {
         if j == self.me { (self.looks(), self.looks_up()) } else { (self.fighters[j].yaw, self.fighters[j].pitch) }
     }
 
@@ -148,16 +159,19 @@ impl Battle {
         let near = 1.0 / (1.0 + (far / 11.0).powi(2));
         // An eye that is used to the day is hardly troubled.
         let used = 1.0 - 0.9 * soft(0.12, 0.8, self.light_at(eye));
-        (1.5 * into * near * soft(0.5, 0.94, seen) * used).min(1.0)
+        (1.5 * into * near * soft(0.5, 0.94, seen) * used).min(1.0) * self.fighters[j].lets_glare() * self.fighters[j].tube_glares().0
     }
 
     /// One step of all lamps: who looks into one is blinded, and eyes come back.
     pub(super) fn lamps_shine(&mut self) {
+        self.eyes_come_back();
+        self.ears_go_on();
+        self.tubes_go_on();
         if !self.config.lamps {
             return;
         }
         for f in self.fighters.iter_mut().filter(|f| f.kit.dazzled > 0.0) {
-            f.kit.dazzled = if f.kit.dazzled < 0.01 { 0.0 } else { f.kit.dazzled * COMES_BACK };
+            f.kit.dazzled = if f.kit.dazzled < 0.01 { 0.0 } else { f.kit.dazzled * f.keeps_glare(COMES_BACK) };
             f.kit.glares = false;
         }
         for l in self.lamps() {
@@ -190,7 +204,7 @@ impl Battle {
     }
 
     /// Light on somebody, his own lamp not counted.
-    fn light_on(&self, j: usize) -> f32 {
+    pub(super) fn light_on(&self, j: usize) -> f32 {
         let at = self.fighters[j].chest();
         let day = self.light_at(at);
         if day > SEEN_WELL {
@@ -199,8 +213,20 @@ impl Battle {
         self.lamps().iter().filter(|l| l.who != j).map(|l| (l, l.on(at))).filter(|(l, much)| *much > 0.03 && !self.blocked(l.at, at)).fold(day, |sum, (_, much)| sum + much)
     }
 
+    /// The same as it comes to the eyes of `i`, through what he has before them.
+    fn light_for(&self, i: usize, j: usize) -> f32 {
+        self.light_on(j) * super::shades::leaves(self.fighters[i].kit.gear.before)
+    }
+
     /// Whether `j` is there and `i` cannot make him out: too dark for so far, or a lamp has blinded him.
     pub fn is_lost_in_the_dark(&self, i: usize, j: usize) -> bool {
+        if self.is_veiled(i, (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z)) {
+            return true;
+        }
+        let tube = self.through_a_tube(i, j);
+        if tube == Some(false) {
+            return true;
+        }
         if !self.config.lamps && !self.knows_the_dark() {
             return false;
         }
@@ -216,20 +242,23 @@ impl Battle {
                 return true;
             }
         }
-        if !self.knows_the_dark() || b.kit.flashes(b.flash_left) {
+        if tube.is_some() || !self.knows_the_dark() || b.kit.flashes(b.flash_left) {
             return false;
         }
-        far > 5.0 && far > 100.0 * (self.light_on(j) / SEEN_WELL).min(1.0).powf(1.6)
+        far > 5.0 && far > 100.0 * (self.light_for(i, j) / SEEN_WELL).min(1.0).powf(1.6)
     }
 
     /// So many times as long it takes to know somebody for what he is, by the light on him.
-    pub(super) fn slower_in_the_dark(&self, j: usize) -> f32 {
-        if self.knows_the_dark() { 2.0 - (self.light_on(j) / SEEN_WELL).min(1.0) } else { 1.0 }
+    pub(super) fn slower_in_the_dark(&self, i: usize, j: usize) -> f32 {
+        if let Some(slower) = self.slower_through_a_tube(i, j) {
+            return slower;
+        }
+        if self.knows_the_dark() { 2.0 - (self.light_for(i, j) / SEEN_WELL).min(1.0) } else { 1.0 }
     }
 
     /// How much farther than usual the rounds of somebody go astray because he is blind.
     pub(super) fn blind_strays(&self, i: usize) -> f32 {
-        1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled
+        (1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled.max(self.fighters[i].kit.dazed.veil())) * self.fighters[i].tube_strays()
     }
 
     /// Whose lamp a bot sees when it sees nobody: the lamp itself, or in the dark the spot it throws on a wall, also round a corner.
@@ -246,7 +275,7 @@ impl Battle {
             let far = dot(to, to).sqrt().max(0.1);
             let dark = 1.0 - self.light_at(l.at);
             let faces = dot(to, l.way) / far;
-            if faces > 0.2 && far < SEEN_FROM_M * (0.2 + 0.8 * dark) * (0.25 + 0.75 * beam(faces)) && before(l.at) && !self.blocked(eye, l.at) && !self.smoked(eye, l.at) {
+            if !self.is_veiled(i, far) && faces > 0.2 && far < SEEN_FROM_M * (0.2 + 0.8 * dark) * (0.25 + 0.75 * beam(faces)) && before(l.at) && !self.blocked(eye, l.at) && !self.smoked(eye, l.at) {
                 return Some((far, l.who, (l.at[0], l.at[2])));
             }
             if dark < 1.0 - DIM || blind {
@@ -255,7 +284,7 @@ impl Battle {
             let reach = self.first_block(l.at, l.way, 25.0);
             let spot = [0, 1, 2].map(|k| l.at[k] + l.way[k] * (reach - 0.15));
             let off = (spot[0] - f.x).hypot(spot[2] - f.z);
-            (reach < 24.9 && off < 30.0 && before(spot) && !self.blocked(eye, spot) && !self.smoked(eye, spot) && !self.smoked(l.at, spot)).then_some((off + 5.0, l.who, (spot[0], spot[2])))
+            (reach < 24.9 && off < 30.0 && !self.is_veiled(i, off) && before(spot) && !self.blocked(eye, spot) && !self.smoked(eye, spot) && !self.smoked(l.at, spot)).then_some((off + 5.0, l.who, (spot[0], spot[2])))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, who, at)| (who, at))
     }
 
@@ -270,7 +299,8 @@ impl Battle {
         let ahead = [here[0] + 2.5 * f.yaw.sin(), here[1], here[2] + 2.5 * f.yaw.cos()];
         let rooms = [here, ahead].into_iter().any(|p| self.room_of([p[0], f.y + 0.3, p[2]]).is_some() && self.light_at(p) < DIM);
         let on = rooms || near && self.light_at(here) < DIM;
-        self.fighters[i].kit.lamp_on = on;
+        // Through a tube his own lamp would only flood him.
+        self.fighters[i].kit.lamp_on = on && f.looks_through().is_none();
     }
 }
 
@@ -463,7 +493,7 @@ mod tests {
         day.fighters[0].kit.lamp_on = true;
         assert!(day.sees_a_lamp(1).is_none());
         // And it takes longer to know him, but not with a lamp on him.
-        let slow = |lit: bool| { let mut b = night(1.0, 8.0); b.fighters[0].kit.lamp_on = lit; b.slower_in_the_dark(1) };
+        let slow = |lit: bool| { let mut b = night(1.0, 8.0); b.fighters[0].kit.lamp_on = lit; b.slower_in_the_dark(0, 1) };
         assert!(slow(false) > 1.3 && slow(true) == 1.0);
     }
 

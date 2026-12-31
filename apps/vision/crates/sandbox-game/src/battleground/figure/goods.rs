@@ -191,6 +191,44 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
 }
 
 /// A gun with what is on it, or a part by itself, twice as large as on the gun: small as they are nobody would find them.
+/// Something for the eyes or the ears as it lies there, twice as large as it is, as the parts are.
+fn worn(all: &mut Heap, item: super::super::wear::Item) {
+    use super::super::earwear::{HEADSET, WIRELESS};
+    use super::super::wear::{EARS, EYES, NIGHT};
+    let dark = Paint { seed: 3, ..paint(Kind::Metal, [34.0, 34.0, 37.0]) };
+    if item.place as usize == EYES {
+        for s in [-1.0f32, 1.0] {
+            all.drum([s * 0.07, 0.05, 0.0], [s * 0.07, 0.05, 0.012], 0.055, paint(Kind::Glass, [36.0, 30.0, 26.0]));
+            all.limb([s * 0.125, 0.07, 0.0], [s * 0.13, 0.02, -0.2], 0.008, 0.008, dark);
+        }
+        all.limb([-0.13, 0.085, 0.004], [0.13, 0.085, 0.004], 0.009, 0.009, dark);
+    } else if item.place as usize == NIGHT {
+        // The mount, and as many tubes as it has.
+        let at: &[f32] = match item.kind { 3 => &[-0.06, 0.06], 4 => &[-0.15, -0.05, 0.05, 0.15], _ => &[0.0] };
+        let r = if item.kind == 4 { 0.04 } else { 0.05 };
+        for x in at {
+            all.drum([*x, 0.055, -0.1], [*x, 0.055, 0.1], r, dark);
+            all.drum([*x, 0.055, 0.1], [*x, 0.055, 0.108], r * 0.8, paint(Kind::Glass, if item.kind == 5 { [170.0, 90.0, 50.0] } else { [50.0, 110.0, 66.0] }));
+        }
+        all.cube([0.0, 0.11, -0.02], [0.03 + at.len() as f32 * 0.02, 0.012, 0.04], frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]), dark);
+    } else if item.place as usize == EARS && item.kind == HEADSET {
+        let round = |k: i32| { let a = k as f32 * 0.35; [0.14 * a.sin(), 0.035, 0.14 * a.cos()] };
+        (-4..4).for_each(|k| all.limb(round(k), round(k + 1), 0.012, 0.012, dark));
+        for s in [-1.0f32, 1.0] {
+            all.drum([s * 0.1, 0.05, -0.04], [s * 0.165, 0.05, -0.04], 0.05, Paint { c: [58.0, 64.0, 52.0], ..dark });
+        }
+    } else if item.place as usize == EARS {
+        let c = if item.kind == WIRELESS { Paint { c: [206.0, 206.0, 204.0], ..dark } } else { dark };
+        for s in [-1.0f32, 1.0] {
+            all.ball([s * 0.06, 0.03, 0.05], [0.026, 0.022, 0.026], frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]), c);
+            all.limb([s * 0.06, 0.02, 0.05], [s * 0.05, 0.012, if item.kind == WIRELESS { -0.02 } else { -0.12 }], 0.008, 0.006, c);
+        }
+        if item.kind == WIRELESS {
+            all.cube([0.0, 0.022, -0.09], [0.06, 0.022, 0.035], frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]), c);
+        }
+    }
+}
+
 pub fn find(what: &super::super::kit::Find, at: V, seed: u64, point: f32) -> Model {
     use super::super::kit::{Find, Parts, GRIP, MAGAZINE, MUZZLE, SIGHT};
     let odd = hash2(seed ^ 0x6669_6e64, (at[0] * 50.0) as i32, (at[2] * 50.0) as i32);
@@ -232,6 +270,10 @@ pub fn find(what: &super::super::kit::Find, at: V, seed: u64, point: f32) -> Mod
             let mut m = Model::new([at[0], at[1] - low, at[2]], (odd >> 8 & 255) as f32 * 0.0246, up.all);
             m.dark = vec![patch([0.0, -0.06], [0.0, 0.06], 0.1, 0.06, 0.5)];
             return m;
+        }
+        Find::Wear(item) => {
+            worn(&mut all, *item);
+            patch([0.0, -0.1], [0.0, 0.1], 0.13, 0.08, 0.5)
         }
     };
     let mut m = Model::new(at, (odd >> 8 & 255) as f32 * 0.0246, all.all);

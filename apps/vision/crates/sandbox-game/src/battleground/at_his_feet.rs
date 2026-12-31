@@ -188,11 +188,11 @@ fn the_better_gun_comes_back_into_the_hands() {
     play_on(&mut b, &mut player, &mut Numb, until, ALL, false).unwrap();
     assert_eq!(b.player().kit.parts, fitted.parts, "the player");
     // An empty one stays where it is, and nobody changes for a little.
-    let holds = |other: Piece| super::kit::Holds { hand: Some(M4), other: Some(other), spare: 90, two: true };
+    let holds = |other: Piece| super::kit::Holds { hand: Some(M4), other: Some(other), spare: 90, two: true, ..Default::default() };
     assert!(holds(Piece { mag: 0, ..fitted }).rather_has_the_other(), "shot empty and put away it comes back and is loaded");
     assert!(!holds(M4).rather_has_the_other());
     // Without a round to spare those in the guns count, and it does not go to and fro.
-    let last = |hand: Piece, other: Piece| super::kit::Holds { hand: Some(hand), other: Some(other), spare: 0, two: true }.rather_has_the_other();
+    let last = |hand: Piece, other: Piece| super::kit::Holds { hand: Some(hand), other: Some(other), spare: 0, two: true, ..Default::default() }.rather_has_the_other();
     let (one, none) = (Piece { mag: 1, ..fitted }, Piece { mag: 0, ..M4 });
     assert!(!last(M4, one) && last(none, M4) && !last(M4, none) && !last(none, Piece { mag: 0, ..fitted }));
 }

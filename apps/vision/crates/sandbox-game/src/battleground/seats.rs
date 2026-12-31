@@ -278,6 +278,24 @@ mod tests {
     }
 
     #[test]
+    fn what_the_second_wears_is_before_his_eyes_and_in_his_ears_alone() {
+        use super::super::wear::{Before, EARS, EYES, SHADES};
+        let mut b = two(5);
+        (b.config.eyewear, b.config.earwear, b.config.parts) = (true, true, true);
+        (b.fighters[1].kit.gear.has[EYES], b.fighters[1].kit.gear.has[EARS]) = (SHADES, super::super::earwear::HEADSET);
+        b.fighters[0].kit.gear.has[EYES] = SHADES;
+        let mut heard = vec![Vec::new(), Vec::new()];
+        for k in 0..40 {
+            let two = if k == 2 { StepInput::hold(&["h"], 1) } else { StepInput::wait(1) };
+            b.step_together(&[StepInput::wait(1), two], &mut heard).unwrap();
+        }
+        assert!(b.fighters[0].kit.gear.before == Before::Nothing && b.fighters[1].kit.gear.before == Before::Shades);
+        let first = b.mixer.worn.worn;
+        b.sits(1);
+        assert_eq!((first, b.mixer.worn.worn), (0, super::super::earwear::HEADSET));
+    }
+
+    #[test]
     fn it_is_over_when_the_last_of_them_has_fallen_and_not_before() {
         let mut b = two(5);
         b.goes_on = false;

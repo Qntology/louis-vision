@@ -379,6 +379,9 @@ impl Outdoors {
         let moss = step(-0.25, 0.45, patch + 0.6 * tuft);
         let weedy = step(0.0, 0.5, 0.7 * patch + 0.6 * tuft + 0.3 * broad) * step(0.55, 0.8, above);
         let grows = middle * step(-0.45, 0.4, tuft + 0.5 * patch) * road * 0.75;
+        // Red earth in patches as wide as a house, where nothing grows (docs/battleground_graphics_gap.md): the meadow of real play is no one cloth.
+        let red = if game.config.graded { step(0.10, 0.30, hills(s, x, z, 27.0, 4.0) + 0.30 * patch + 0.22 * tuft) * (1.0 - 0.45 * overgrown) } else { 0.0 };
+        let bare = bare.max(red);
         let turf = field * (1.0 - bare) + forest * moss + village * weedy * 0.85 + grows;
         let grit = field * bare + village * (1.0 - weedy * 0.85) + road - grows + steep * 0.25;
 
@@ -418,7 +421,8 @@ impl Outdoors {
         if grit > SEEN {
             let f = feel(Soil::Grit);
             let trodden = (road + village).min(1.0);
-            let c = mix(mix([122.0, 98.0, 72.0], [140.0, 116.0, 86.0], 0.5 + 0.6 * patch), mix([166.0, 144.0, 110.0], [178.0, 158.0, 124.0], 0.5 + 0.6 * patch), trodden);
+            let earth = mix(mix([122.0, 98.0, 72.0], [140.0, 116.0, 86.0], 0.5 + 0.6 * patch), [176.0, 112.0, 66.0], red * 0.8);
+            let c = mix(earth, mix([166.0, 144.0, 110.0], [178.0, 158.0, 124.0], 0.5 + 0.6 * patch), trodden);
             // Where wheels go it is smooth and paler, and its stones are pressed in.
             let pressed = rut * road;
             let c = mix(c, [c[0] * 1.08, c[1] * 1.08, c[2] * 1.09], pressed).map(|v| v * (1.0 + 0.1 * tuft + 0.06 * broad));

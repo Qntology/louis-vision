@@ -171,6 +171,24 @@ pub struct BattleConfig {
     /// What the match is about. A raid has a map, an end and a bag of its own (raid.rs); best made by [`BattleConfig::raid`].
     #[serde(default, skip_serializing_if = "super::raid::Mode::is_zone")]
     pub mode: super::raid::Mode,
+    /// After a stun grenade eyes come back bit by bit (dazed.rs).
+    #[serde(default)]
+    pub eyes_come_back: bool,
+    /// Dark glasses lie about (shades.rs). With `parts`.
+    #[serde(default)]
+    pub eyewear: bool,
+    /// Earpieces and headsets lie about (earwear.rs). With `parts`.
+    #[serde(default)]
+    pub earwear: bool,
+    /// Houses have lamps, and a round puts them out (house_lamps.rs). With `close`.
+    #[serde(default)]
+    pub lamps_break: bool,
+    /// The picture has the shadows and the colours of a player who set them to his taste (grade.rs).
+    #[serde(default)]
+    pub graded: bool,
+    /// Sights for the night lie about (night_sights.rs). With `parts`.
+    #[serde(default)]
+    pub night_sights: bool,
 }
 
 fn yes() -> bool {
@@ -179,7 +197,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false }
     }
 }
 
@@ -576,6 +594,7 @@ pub struct Battle {
     pub bits: Vec<super::armour::Bits>,
     /// Parts and dropped guns, beside the things of before (kit.rs).
     pub lying: Vec<super::kit::Lying>,
+    pub house_lamps: super::house_lamps::HouseLamps,
     /// Number 0 is the player.
     pub fighters: Vec<Fighter>,
     /// Whose eyes, ears and hands the picture, the sound and the keys are: number 0, unless several play (seats.rs).
@@ -792,7 +811,7 @@ impl Battle {
         let doors = homes.as_ref().map_or(Vec::new(), |h| vec![super::doors::Swing::default(); h.doors.len()]);
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
-            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
+            seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
@@ -810,6 +829,8 @@ impl Battle {
             }
         }
         battle.deals_armour();
+        battle.strews_wear();
+        battle.hangs_lamps();
         battle.next_zone = battle.smaller_zone();
         if config.like {
             battle.cars = super::cars::park(&battle.land, seed, |x, z| battle.is_free(x, z));
@@ -1127,6 +1148,7 @@ impl Battle {
 
     /// Every whole pane along a way breaks.
     pub(super) fn breaks_panes(&mut self, o: [f32; 3], d: [f32; 3], reach: f32, by: usize) {
+        self.strikes_lamps(o, d, reach, by);
         let mut hit = Vec::new();
         self.along(o[0], o[2], d[0], d[2], reach * d[0].hypot(d[2]).max(1e-6), |ids, _| {
             hit.extend(ids.iter().filter(|i| self.blocks[**i as usize].solid == Solid::Glass && !self.broken.contains(i) && ray_box(o, d, &self.blocks[**i as usize]).is_some_and(|t| t < reach)).copied());
@@ -2000,10 +2022,11 @@ impl Battle {
                 // Within a hundred degrees of where it looks 5.5 s close by and one second at twenty metres; else at most three, near by.
                 let before = turn_between(v.yaw, (at[0] - v.x).atan2(at[2] - v.z)).abs() < 0.873;
                 let s = if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { 3.0 * (1.0 - far / 6.5) } else { 0.0 };
-                self.fighters[j].blind = self.fighters[j].blind.max((s * 30.0) as u32);
+                self.stuns(j, s);
             }
             return;
         }
+        self.blast_puts_out(at, g.by);
         for j in 0..self.fighters.len() {
             let v = &self.fighters[j];
             let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
@@ -2253,7 +2276,7 @@ impl Battle {
             && !self.is_in_the_air(i)
             && !self.is_in_the_air(j)
             && (!self.blocked(a.eye(), b.chest()) || b.lean.abs() > 0.3 && !self.blocked(a.eye(), b.eye()))
-            && !self.smoked(a.eye(), b.chest())
+            && !self.smoke_hides(i, a.eye(), b.chest())
             && !self.in_the_green(a.eye(), b)
             && !self.is_lost_in_the_dark(i, j)
     }
@@ -2325,12 +2348,17 @@ impl Battle {
 
     /// Whether smoke hangs between two places, or about one of them.
     pub fn smoked(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+        self.smoked_by(a, b, 1.0)
+    }
+
+    /// The same when only so much of every cloud hides anything.
+    pub(super) fn smoked_by(&self, a: [f32; 3], b: [f32; 3], part: f32) -> bool {
         self.clouds.iter().any(|c| {
             let (d, m) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c.at[0] - a[0], c.at[1] - a[1], c.at[2] - a[2]]);
             let long = d.iter().map(|v| v * v).sum::<f32>().max(1e-6);
             let t = (d.iter().zip(&m).map(|(p, q)| p * q).sum::<f32>() / long).clamp(0.0, 1.0);
             let off = (0..3).map(|k| (m[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
-            off < c.radius() * 0.85
+            off < c.radius() * 0.85 * part
         })
     }
 
@@ -2341,6 +2369,9 @@ impl Battle {
             return;
         }
         self.bot_uses_kit(i);
+        if self.bot_puts_a_lamp_out(i) {
+            return;
+        }
         if self.fighters[i].mind.level != Level::Old {
             self.think_with_skill(i);
             return;

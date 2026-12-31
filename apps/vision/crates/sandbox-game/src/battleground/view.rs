@@ -291,7 +291,7 @@ impl<'a> View<'a> {
     pub fn draw(self) -> GameFrame {
         let game = self.game;
         if game.aiming && game.player().scope && !game.signs_only && game.player().blind == 0 {
-            return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK);
+            return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK || game.player().looks_through().is_some());
         }
         let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, rgb: self.scene().rgb };
         view.open_sight();
@@ -315,7 +315,7 @@ impl<'a> View<'a> {
         if self.game.signs_only {
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
-        if self.game.player().blind > 0 || self.game.clouds.iter().any(|c| (c.at[0] - self.eye[0]).hypot(c.at[2] - self.eye[2]).hypot(c.at[1] - self.eye[1]) < c.radius() * 0.85) {
+        if self.game.player().blind > 0 || self.game.clouds.iter().any(|c| (c.at[0] - self.eye[0]).hypot(c.at[2] - self.eye[2]).hypot(c.at[1] - self.eye[1]) < c.radius() * 0.85 * self.game.smoke_part(self.game.me)) {
             // White after a stun grenade, grey inside of smoke.
             let shade = if self.game.player().blind > 0 { 250 } else { 196 };
             let shade = if shade == 196 && self.game.config.dark > 0.0 { (196.0 * super::lamplight::Gloom::of(self.game, self.eye, self.yaw).map_or(1.0, |g| g.in_smoke())) as u8 } else { shade };
@@ -324,9 +324,9 @@ impl<'a> View<'a> {
         }
         if let Some(style) = &self.style {
             self.game.outdoors.prepare(style);
-            self.gloom = super::lamplight::Gloom::of(self.game, self.eye, self.yaw);
+            self.gloom = if self.is_of_warmth() { None } else { super::lamplight::Gloom::of(self.game, self.eye, self.yaw) };
         }
-        let (columns, _) = self.columns(false);
+        let (columns, whose) = self.columns(false);
         let tone = self.style.map(|_| outdoors::Tone::new());
         // A few rows at a time, so that the lines stay near at hand; it took a quarter of the drawing one point after the other.
         const BAND: usize = 16;
@@ -339,9 +339,18 @@ impl<'a> View<'a> {
             }
         });
         let mut rgb = std::mem::take(&mut self.rgb);
+        if self.style.is_some() && self.game.homes.is_some() {
+            self.house_lamps(&mut rgb);
+        }
+        if self.game.config.graded && self.style.is_some() {
+            super::grade::Grade::of(self.game.seed).on(&mut rgb);
+        }
+        self.game.through_glasses(&mut rgb);
         if self.style.is_some() {
             self.glares(&mut rgb);
         }
+        self.through_the_tube(&mut rgb, &whose);
+        super::dazed::veils(&mut rgb, self.game.player().kit.dazed.veil());
         GameFrame { width: FRAME_W, height: FRAME_H, rgb }
     }
 
@@ -428,7 +437,7 @@ impl<'a> View<'a> {
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else if f.lean != 0.0 { 1.0 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
-        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius() * if game.config.dark > 0.0 { super::lamplight::TORN } else { 1.0 }, what: What::Smoke(c.radius()), model: None });
+        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| (c, c.radius() * game.smoke_part(self.game.me))).map(|(c, r)| Card { x: c.at[0], y: c.at[1] - r, z: c.at[2], half: r * if game.config.dark > 0.0 { super::lamplight::TORN } else { 1.0 }, what: What::Smoke(r), model: None });
         let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c), model: None });
         let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i), model: None });
         let boxes = game.others().filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {

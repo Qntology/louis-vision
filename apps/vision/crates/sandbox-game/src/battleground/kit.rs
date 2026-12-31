@@ -160,6 +160,8 @@ pub fn worth_of(p: &Piece) -> f32 {
 pub enum Find {
     Gun(Piece),
     Part { slot: u8, kind: u8 },
+    /// Something for the eyes or the ears.
+    Wear(super::wear::Item),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -196,11 +198,17 @@ pub struct Holds {
     pub spare: u32,
     /// He may carry two.
     pub two: bool,
+    /// What he wears, and whether his helmet leaves no room for a headset under it.
+    pub gear: super::wear::Gear,
+    pub tight: bool,
 }
 
 impl Holds {
     /// The rule for what lies there. A gun has to be a good deal better, for it takes time and a full magazine away.
     pub fn wants(&self, what: &Find) -> Want {
+        if let Find::Wear(item) = what {
+            return super::wear::wanted(&self.gear, self.tight, *item);
+        }
         let Some(hand) = self.hand else { return if matches!(what, Find::Gun(_)) { Want::Take } else { Want::Leave } };
         match what {
             Find::Gun(new) => {
@@ -220,6 +228,7 @@ impl Holds {
                 };
                 if gains(&hand) { Want::Take } else if self.other.as_ref().is_some_and(gains) { Want::Change } else { Want::Leave }
             }
+            Find::Wear(_) => Want::Leave,
         }
     }
 
@@ -260,6 +269,10 @@ pub struct Kit {
     pub glares: bool,
     /// Where that lamp was in his view: to the right and up.
     pub glare_at: [f32; 2],
+    /// What a stun grenade has left in his eyes (dazed.rs).
+    pub dazed: super::dazed::Dazed,
+    /// What he wears before his eyes and on his ears (wear.rs).
+    pub gear: super::wear::Gear,
 }
 
 impl Kit {
@@ -346,7 +359,7 @@ impl Battle {
 
     pub(super) fn holds(&self, i: usize) -> Holds {
         let f = &self.fighters[i];
-        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, two: self.config.two_guns }
+        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight() }
     }
 
     /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
@@ -393,6 +406,7 @@ impl Battle {
             }
             Find::Gun(new) => self.takes_gun(i, new),
             Find::Part { slot, kind } => self.fits(i, slot as usize, kind),
+            Find::Wear(item) => self.wears(i, item),
         };
         if done {
             match near {
@@ -474,6 +488,7 @@ impl Battle {
             let x = at[0] - 0.5 * k as f32;
             self.lying.push(Lying { what: Find::Gun(p), at: [x, at[1], at[2]], taken: false });
         }
+        self.leaves_wear(i);
         self.fighters[i].kit = Kit::default();
     }
 
@@ -495,7 +510,12 @@ impl Battle {
 
     /// The keys of the player for all of this: `1` and `2` for the guns, `t` for the lamp, `Equal` and `Minus` for the power of a sight.
     pub(super) fn kit_keys(&mut self, input: &StepInput) {
-        if !self.has_kits() || !self.fighters[self.me].armed {
+        if !self.has_kits() {
+            return;
+        }
+        // Glasses are put on without a gun as well.
+        self.wear_keys(input);
+        if !self.fighters[self.me].armed {
             return;
         }
         let [one, two, lamp, more, less] = ["1", "2", "t", "Equal", "Minus"].map(|k| self.pressed(input, k));
@@ -531,6 +551,7 @@ impl Battle {
         if self.config.lamps {
             self.bot_uses_lamp(i);
         }
+        self.bot_minds_its_eyes(i);
     }
 
     /// By these rules a gun or a scope of before is not worth the way for him: else he would stand before it for ever.
@@ -549,7 +570,8 @@ impl Battle {
         let far = |at: &[f32; 3]| (at[0] - f.x).hypot(at[2] - f.z);
         let holds = self.holds(i);
         let about = |at: &[f32; 3], what: &Find| {
-            far(at) < reach && self.next_zone.outside(at[0], at[2]) == 0.0 && match holds.wants(what) { Want::Leave => false, Want::Rounds => holds.spare < SHORT, _ => true }
+            // For something to wear nobody without a gun goes a way.
+            far(at) < if f.armed || !matches!(what, Find::Wear(_)) { reach } else { 3.0 } && self.next_zone.outside(at[0], at[2]) == 0.0 && match holds.wants(what) { Want::Leave => false, Want::Rounds => holds.spare < SHORT, _ => true }
         };
         let lying = self.lying.iter().filter(|l| !l.taken && about(&l.at, &l.what)).map(|l| l.at);
         // A second gun among the things of before.
@@ -570,7 +592,7 @@ mod tests {
 
     /// With rounds enough, so that nobody unloads anything.
     fn holds(hand: Option<Piece>, other: Option<Piece>) -> Holds {
-        Holds { hand, other, spare: ENOUGH, two: true }
+        Holds { hand, other, spare: ENOUGH, two: true, ..Holds::default() }
     }
 
     pub(super) fn field() -> Battle {
