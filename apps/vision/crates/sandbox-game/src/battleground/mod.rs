@@ -64,6 +64,7 @@ pub mod video;
 pub mod view;
 pub mod way_in;
 pub mod wear;
+pub mod wear_drills;
 pub mod world;
 
 use serde::{Deserialize, Serialize};

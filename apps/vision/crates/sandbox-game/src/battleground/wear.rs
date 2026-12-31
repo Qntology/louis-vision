@@ -49,7 +49,7 @@ pub struct Gear {
     pub has: [u8; PLACES],
     pub before: Before,
     /// When he last changed what is before his eyes.
-    since: u64,
+    pub(super) since: u64,
 }
 
 impl Gear {
