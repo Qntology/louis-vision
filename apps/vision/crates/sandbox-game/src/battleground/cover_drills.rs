@@ -216,6 +216,18 @@ fn behind(b: &Battle) -> f32 {
     (me.x - cam[0]) * me.yaw.sin() + (me.z - cam[2]) * me.yaw.cos()
 }
 
+/// Truth: what a round meets on the way to the middle of what was seen, how far off; none where nothing would stop it.
+pub fn meets(b: &Battle, u: &Upright) -> Option<f32> {
+    let (way, metres) = u.way();
+    // Three ways to its middle: one leaf of a gap says nothing.
+    let half = (u.wide() * 0.2 / metres.max(0.5)).min(0.1);
+    // Behind what is low one crouches: the chest is lower then.
+    let over = if u.high < 1.7 { 0.7 } else { 1.0 };
+    let mut met: Vec<f32> = [-half, 0.0, half].iter().filter_map(|o| hits_there(b, way + o, metres, over)).collect();
+    met.sort_by(f32::total_cmp);
+    (met.len() >= 2).then(|| met[met.len() / 2])
+}
+
 /// One pair at a fresh place, by the keys the player has: some steps aside, or up from a crouch.
 pub fn measure(seed: u64, config: BattleConfig, up: bool, steps: u32) -> (Measured, Pictures, Battle) {
     let mut b = place(seed, config);
@@ -248,13 +260,7 @@ pub fn measure_here(seed: u64, mut b: Battle, up: bool, steps: u32) -> (Measured
         (m.leans, m.ground) = (seen.leans, seen.ground);
         for u in &seen.uprights {
             let (way, metres) = u.way();
-            // Three ways to its middle: one leaf of a gap says nothing.
-            let half = (u.wide() * 0.2 / metres.max(0.5)).min(0.1);
-            // Behind what is low one crouches: the chest is lower then.
-            let over = if u.high < 1.7 { 0.7 } else { 1.0 };
-            let mut met: Vec<f32> = [-half, 0.0, half].iter().filter_map(|o| hits_there(&b, way + o, metres, over)).collect();
-            met.sort_by(f32::total_cmp);
-            let meets = (met.len() >= 2).then(|| met[met.len() / 2]);
+            let meets = meets(&b, u);
             let truly_wide = meets.map_or(0.0, |at| {
                 let reach = |side: f32| (1..400).map(|k| k as f32 * 0.02).find(|w| stopped(&b, way + side * (w / at).atan(), at).is_none_or(|t| (t - at).abs() > 0.8 + 0.5 * w)).unwrap_or(8.0);
                 reach(1.0) + reach(-1.0)

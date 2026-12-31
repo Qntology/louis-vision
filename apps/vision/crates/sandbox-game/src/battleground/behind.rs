@@ -373,6 +373,8 @@ pub struct Behind {
     pub mends: bool,
     /// Whoever comes by gets it up from where it lies in wait, and behind something.
     pub rises: bool,
+    /// What the last pair of pictures showed, for the log.
+    pub fresh: Vec<Upright>,
     /// Its last act was one of these rules, for the log.
     pub moved: bool,
     pub out: Out,
@@ -546,6 +548,7 @@ impl Survivor {
                 }
                 let foe = self.behind.foe.filter(|f| f.3 && self.now < f.2 + 120).map(|f| f.0);
                 self.behind.covers.looked(&seen, g.yaw, &stood, self.now, &people, foe);
+                self.behind.fresh.clone_from(&seen.uprights);
                 self.behind.refused = None;
                 if let Some(mut kept) = self.behind.kept.filter(|_| g.feels) {
                     let before_it = seen.uprights.iter().any(|u| u.way().1 < 2.6 && u.ends[0][0] < 0.6 && u.ends[1][0] > -1.2);

@@ -2113,7 +2113,13 @@ impl Survivor {
         let before = self.risk;
         let caught = self.caught.times;
         self.behind.moved = false;
+        self.behind.fresh.clear();
         let mut act = self.decide(frame, &signs, &look);
+        if trace && !self.behind.fresh.is_empty() {
+            // What it takes for cover, and how much of that would stop a round.
+            let named: Vec<_> = self.behind.fresh.iter().filter(|u| u.stops && u.way().1 < super::cover_drills::ASKED_M).collect();
+            eprintln!("[BATTLE STANDS] t{} stop a round {}/{}", game.step, named.iter().filter(|u| super::cover_drills::meets(game, u).is_some()).count(), named.len());
+        }
         if trace && self.behind.moved {
             // Whether anybody is where it believes somebody to be, as the island knows it.
             let there: Vec<_> = in_picture(game).iter().filter(|s| s.0 == SightKind::Person).map(|s| format!("{:.0} deg {:.0} m", turn_by(s.1, s.2, game.looks_up(), game.focal()).0.to_degrees(), s.3)).collect();

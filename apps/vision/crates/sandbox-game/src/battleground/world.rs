@@ -502,6 +502,9 @@ pub struct BattleTruth {
     pub flight_s: f32,
     pub flight_map_open_s: f32,
     pub free_look_s: f32,
+    /// How long its head was out to a side, by half of what it can or more: the keys for it were taken for days and did nothing.
+    #[serde(default)]
+    pub leaned_s: f32,
     /// Seconds it stood still on its feet, knees or belly with a gun while somebody lived within 150 m, and of these: something that stops a round stood
     /// within 1.5 m of its chest, on the side of whoever fired at it in the last ten seconds, else of the nearest.
     #[serde(default)]
@@ -521,6 +524,7 @@ pub(super) struct Tally {
     outside: u32,
     pub walked: f32,
     stuck: u32,
+    leaned: u32,
     empty: u32,
     survived: u64,
     pub landed: Option<u64>,
@@ -970,7 +974,7 @@ impl Battle {
             survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots, shots_at_dead: t.at_dead,
             hits: t.hits, reloads_when_empty: t.reloads, picked_up: t.picked, outside_zone_s: t.outside as f32 * STEP_S, walked_m: t.walked,
             under_fire: self.under_fire.clone(),
-            stuck_s: t.stuck as f32 * STEP_S, empty_s: t.empty as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
+            stuck_s: t.stuck as f32 * STEP_S, leaned_s: t.leaned as f32 * STEP_S, empty_s: t.empty as f32 * STEP_S, landed_s: t.landed.map(|s| s as f32 * STEP_S), landed_from_house_m: t.landed.map(|_| t.lands_from_house),
             rifle_s: t.rifle.filter(|_| self.config.like).map(|s| s as f32 * STEP_S),
             panes_broken: t.panes, vaults: t.vaults, drops: t.drops, doors_opened: t.doors, doors_kicked: t.kicks,
             flight_s: t.flight as f32 * STEP_S, flight_map_open_s: t.flight_map as f32 * STEP_S, free_look_s: t.free_look as f32 * STEP_S,
@@ -1658,6 +1662,7 @@ impl Battle {
         let before = (me.x, me.z);
         let to = self.leaning_keys(input, sprints);
         self.leans(0, to);
+        self.tally.leaned += u32::from(self.fighters[0].lean.abs() >= 0.5);
         if self.fighters[0].boots.kick.is_some() {
             // Till his foot is down again he does nothing else.
             return;

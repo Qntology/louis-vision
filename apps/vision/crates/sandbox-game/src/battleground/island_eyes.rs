@@ -12,6 +12,7 @@ use super::ears::Ears;
 use super::hearing::{Noise, NoiseKind};
 use super::onsets::Onsets;
 use super::quick_eye::QuickEye;
+use super::second_look::{self, SecondLook};
 use super::view::{under_map, under_signs, MODE_AT};
 use super::senses::{turn_to_pixel, Look, Senses, Sight, SightKind, WAYS, WAY_M};
 use super::{FRAME_H, FRAME_W};
@@ -118,6 +119,8 @@ enum Eyes {
 /// Eyes and ears that were taught on our own island.
 pub struct Learned {
     eyes: Eyes,
+    /// Looks again at the places where the quick eye may have seen somebody, in the pictures of `close`.
+    second: Option<SecondLook>,
     /// Hears loading and pins.
     ears: Ears,
     /// Hears everybody who shoots or walks, each by himself.
@@ -127,7 +130,8 @@ pub struct Learned {
 impl Learned {
     /// The player's eyes and ears. They are inside the program.
     pub fn own(device: &Device) -> Result<Self> {
-        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, false)?, QuickEye::own(device, true)?]), 0), ears: Ears::own()?, onsets: Onsets::own()? })
+        let second = if super::survivor::on_trial("looks-once") { None } else { Some(SecondLook::own(device)?) };
+        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, false)?, QuickEye::own(device, true)?]), 0), second, ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// `gemma`: the folder of `embeddinggemma-2`.
@@ -140,7 +144,7 @@ impl Learned {
             }
             None => Reader::load(OWN_READER)?,
         };
-        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), ears: Ears::own()?, onsets: Onsets::own()? })
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), second: None, ears: Ears::own()?, onsets: Onsets::own()? })
     }
 
     /// The same without making a dark picture lighter first.
@@ -170,11 +174,19 @@ impl Learned {
         let mut sights = Vec::new();
         let near = |at: [u8; 3], ink: u8, wide: u8| at.iter().all(|c| c.abs_diff(ink) < wide);
         let marks = near(frame.pixel(MODE_AT.0 as u32 + 3, MODE_AT.1 as u32 + 3), 255, 60) && near(frame.pixel(MODE_AT.0 as u32 - 2, MODE_AT.1 as u32 - 2), 30, 60);
-        for (kind, sure, limit) in [(SightKind::Person, &said.sure[0], limits[0]), (SightKind::Thing, &said.sure[1], limits[1])] {
-            for i in peaks(sure, limit) {
-                let (row, col) = (i / COLS, i % COLS);
-                let x = (col as f32 + 0.5 + said.aside[i]) * PATCH as f32;
-                let y = ((row + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32;
+        let place = |i: usize| (((i % COLS) as f32 + 0.5 + said.aside[i]) * PATCH as f32, ((i / COLS + SKY_ROWS) as f32 + 0.5 + said.down[i]) * PATCH as f32);
+        let people = match self.second.as_ref().filter(|_| matches!(self.eyes, Eyes::Quick(_, 1))) {
+            Some(second) => {
+                let mut named = peaks(&said.sure[0], second_look::NAMES);
+                named.sort_by(|a, b| said.sure[0][*b].total_cmp(&said.sure[0][*a]));
+                named.truncate(second_look::MOST);
+                second.people(lit, &named.into_iter().map(|i| (place(i), said.sure[0][i])).collect::<Vec<_>>())?
+            }
+            None => peaks(&said.sure[0], limits[0]).into_iter().map(place).collect(),
+        };
+        let things: Vec<_> = peaks(&said.sure[1], limits[1]).into_iter().map(place).collect();
+        for (kind, places) in [(SightKind::Person, people), (SightKind::Thing, things)] {
+            for (x, y) in places {
                 if under_map(x, y) || marks && kind == SightKind::Thing && under_signs(x, y) {
                     continue;
                 }
