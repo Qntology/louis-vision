@@ -1,6 +1,7 @@
 //! Raids through our own works, on the processor alone: `battle_raid FIRST MATCHES [night] [straight] [empty]`.
 //! The plain player that is told the truth plays every seed; `straight`: it goes for the gate and takes nothing; `empty`: nobody else is there. One line for
-//! each seed, then all together. `battle_raid works FIRST MATCHES`: whether everything of each seed can be come to. `battle_raid look SEED DIR [night]`: pictures of the works and of the signs instead.
+//! each seed, then all together. `BATTLE_TRY=no-locks,one-round,one-health,no-boss,all-weak,quiet-floors,no-hunger` takes out what the name says.
+//!  `battle_raid works FIRST MATCHES`: whether everything of each seed can be come to. `battle_raid look SEED DIR [night]`: pictures of the works and of the signs instead.
 
 use rayon::prelude::*;
 use sandbox_game::battleground::raid::{End, RaidTruth};
@@ -92,12 +93,12 @@ fn main() {
         (seed, b.raid_truth().expect("a raid"), t.kills, t.died_of, t.walked_m)
     }).collect();
     for (seed, r, kills, died, walked) in &ends {
-        println!("RAID {seed}: {} after {:.0} s, carried out {}, had {} ({:.1} kg), searched {}, let go {}, gate {}, locks {}, treated {}, felled {kills}, walked {walked:.0} m{}", match r.end { Some(End::Out) => "out", Some(End::Dead) => "dead", Some(End::Late) => "late", None => "?" }, r.s, r.carried_out, r.had, r.kg, r.searched, r.dropped, r.gate.map_or("-".into(), |g| g.to_string()), r.unlocked, r.treated, died.map_or(String::new(), |d| format!(", {d:?}")));
+        println!("RAID {seed}: {} after {:.0} s, carried out {}, had {} ({:.1} kg), searched {}, let go {}, gate {}, locks {}, treated {}, boss {}, calm {}, felled {kills}, walked {walked:.0} m{}", match r.end { Some(End::Out) => "out", Some(End::Dead) => "dead", Some(End::Late) => "late", None => "?" }, r.s, r.carried_out, r.had, r.kg, r.searched, r.dropped, r.gate.map_or("-".into(), |g| g.to_string()), r.unlocked, r.treated, r.boss, r.calm, died.map_or(String::new(), |d| format!(", {d:?}")));
     }
     let count = |e: End| ends.iter().filter(|r| r.1.end == Some(e)).count();
     let mean = |f: &dyn Fn(&RaidTruth) -> f32| ends.iter().map(|r| f(&r.1)).sum::<f32>() / ends.len().max(1) as f32;
     let mut worth: Vec<u32> = ends.iter().map(|r| r.1.carried_out).collect();
     worth.sort_unstable();
-    println!("GATES {:?}, strongroom opened in {}", [0, 1, 2].map(|g| ends.iter().filter(|r| r.1.gate == Some(g)).count()), ends.iter().filter(|r| r.1.unlocked > 0).count());
+    println!("GATES {:?}, strongroom opened in {}, boss felled in {}, calm ones felled {}, treated {:.1} a raid", [0, 1, 2].map(|g| ends.iter().filter(|r| r.1.gate == Some(g)).count()), ends.iter().filter(|r| r.1.unlocked > 0).count(), ends.iter().filter(|r| r.1.boss).count(), ends.iter().map(|r| r.1.calm).sum::<u32>(), mean(&|r| r.treated as f32));
     println!("ALL {n}: out {}, dead {}, late {}; carried out {:.0} on the mean, {} in the middle; {:.0} s, {:.1} searched, {:.2} felled", count(End::Out), count(End::Dead), count(End::Late), mean(&|r| r.carried_out as f32), worth[worth.len() / 2], mean(&|r| r.s), mean(&|r| r.searched as f32), ends.iter().map(|r| r.2 as f32).sum::<f32>() / n as f32);
 }

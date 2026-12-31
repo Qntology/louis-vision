@@ -43,6 +43,7 @@ pub mod rounds;
 #[cfg(test)]
 mod golden;
 pub mod green;
+pub mod crew;
 mod crowd;
 pub mod ear_drills;
 pub mod gun_drills;
