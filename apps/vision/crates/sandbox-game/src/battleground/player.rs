@@ -316,42 +316,6 @@ fn middle_of(points: &[(usize, usize)]) -> (f32, f32) {
     (points.iter().map(|p| p.0 as f32 + 0.5).sum::<f32>() / n, points.iter().map(|p| p.1 as f32 + 0.5).sum::<f32>() / n)
 }
 
-/// No house is longer than so many points of the near map (14 m, and its rim), and none is shorter.
-const HOUSE_PX: (usize, usize) = (8, 3);
-
-/// Of roofs that touch on the map each by itself: cut where the two parts fill their own rectangles best, until what is left is no more than a house and
-/// a rectangle. Taken for one, their middle is the yard between them: three of four that a player had searched it stood before the wall of, six metres
-/// from the middle of any house, and went round it for minutes (977807, our own island, 2026-12-31).
-fn each_house(points: Vec<(usize, usize)>, homes: &mut Vec<(f32, f32)>) {
-    let sides = |p: &[(usize, usize)]| {
-        let of = |v: &dyn Fn(&(usize, usize)) -> usize| p.iter().map(v).fold((usize::MAX, 0), |a, b| (a.0.min(b), a.1.max(b)));
-        (of(&|p| p.0), of(&|p| p.1))
-    };
-    let area = |p: &[(usize, usize)]| { let ((a, b), (c, d)) = sides(p); (b - a + 1) * (d - c + 1) };
-    let ((x0, x1), (y0, y1)) = sides(&points);
-    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
-    let whole = w <= HOUSE_PX.0 && h <= HOUSE_PX.0 && points.len() * 10 >= w * h * 8;
-    if !whole {
-        let part = |along: bool, at: usize| -> (Vec<_>, Vec<_>) { points.iter().copied().partition(|p| if along { p.0 < at } else { p.1 < at }) };
-        let cuts = (x0 + HOUSE_PX.1..(x1 + 2).saturating_sub(HOUSE_PX.1)).map(|at| (true, at)).chain((y0 + HOUSE_PX.1..(y1 + 2).saturating_sub(HOUSE_PX.1)).map(|at| (false, at)));
-        let best = cuts.map(|(along, at)| { let (a, b) = part(along, at); (if a.is_empty() || b.is_empty() { usize::MAX } else { area(&a) + area(&b) }, along, at) }).min();
-        // A cut that saves nothing is made only through what is longer than any house, and there in the middle.
-        if let Some((left, along, at)) = best.filter(|b| b.0 < usize::MAX) {
-            let long = w.max(h) > HOUSE_PX.0;
-            if left * 10 < w * h * 9 || long {
-                let (along, at) = if left * 10 < w * h * 9 { (along, at) } else if w >= h { (true, x0 + w / 2) } else { (false, y0 + h / 2) };
-                let (a, b) = part(along, at);
-                each_house(a, homes);
-                each_house(b, homes);
-                return;
-            }
-        }
-    }
-    if points.len() >= 8 {
-        homes.push(middle_of(&points));
-    }
-}
-
 /// Reads the open map. `heading` tells the thick end of the player's mark from the thin one.
 pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     let clean = is_clean(frame);
@@ -456,18 +420,7 @@ impl Chart {
         };
         self.walls = (0..GRID * GRID).map(|i| roof(i % GRID, i / GRID)).collect();
         self.bumps = vec![0; GRID * GRID];
-        if on_trial("one-roof") {
-            self.houses = roofs(&self.walls, GRID).into_iter().filter(|b| b.len() >= 3).map(|b| middle_of(&b)).map(|m| (m.0 + self.origin.0, m.1 + self.origin.1)).collect();
-            return;
-        }
-        // Every point of the map, not every other one: a house is five points long and stands two metres from the next.
-        let all: Vec<bool> = (0..BIG_PX * BIG_PX).map(|i| {
-            let p = frame.pixel((BIG_AT.0 + i % BIG_PX) as u32, (BIG_AT.1 + BIG_PX - 1 - i / BIG_PX) as u32);
-            like(p, [212, 204, 190]) || like(p, [134, 152, 210])
-        }).collect();
-        let mut homes = Vec::new();
-        roofs(&all, BIG_PX).into_iter().filter(|b| b.len() >= 8).for_each(|b| each_house(b, &mut homes));
-        self.houses = homes.into_iter().map(|m| (m.0 / 2.0 + self.origin.0, m.1 / 2.0 + self.origin.1)).collect();
+        self.houses = roofs(&self.walls, GRID).into_iter().filter(|b| b.len() >= 3).map(|b| middle_of(&b)).map(|m| (m.0 + self.origin.0, m.1 + self.origin.1)).collect();
     }
 
     /// Whether the open map shows water around this place, close to it. The player's own mark lies over the middle.
