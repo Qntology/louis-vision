@@ -208,7 +208,9 @@ impl View<'_> {
             }
         }
         // Not over the open map, whose white ring it would look like.
-        if let Some((_, Some(found))) = game.nearest_find().filter(|_| !game.map_open && game.aloft().is_none()) {
+        // In a raid the key takes what goes into the bag first.
+        let bagged = game.ware_at_his_feet().is_some_and(|w| w.1);
+        if let Some((_, Some(found))) = game.nearest_find().filter(|_| !bagged && !game.map_open && game.aloft().is_none()) {
             let (left, top) = FOUND_AT;
             self.fill(left, top, if matches!(found, Find::Gun(_)) { 116 } else { 34 }, 26, PLATE);
             match found {

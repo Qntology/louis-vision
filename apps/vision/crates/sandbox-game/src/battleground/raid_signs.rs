@@ -332,6 +332,23 @@ mod tests {
     }
 
     #[test]
+    fn a_gun_beside_it_is_named_when_the_key_would_take_that() {
+        use super::super::kit::{Find, Lying, Parts, Piece};
+        let mut b = raid(3, 0.0);
+        lay(&mut b, 14);
+        let gun = Find::Gun(Piece { gun: 1, mag: 30, parts: Parts::default() });
+        let me = b.player();
+        let at = [me.x + 0.2, me.y, me.z];
+        b.lying.push(Lying { what: gun, at, taken: false });
+        let named = |b: &Battle| (both(b, "a gun and a thing").thing.map(|t| t.ware), super::super::kit_signs::read(&b.frame()).found);
+        assert_eq!(named(&b), (Some(14), None));
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(1)]).unwrap();
+        assert_eq!(named(&b), (None, Some(gun)));
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(1)]).unwrap();
+        assert!(b.player().kit.other.is_some_and(|p| p.gun == 1));
+    }
+
+    #[test]
     fn the_open_bag_is_read_thing_by_thing() {
         for seed in 0..4 {
             let mut b = raid(seed, 0.0);
