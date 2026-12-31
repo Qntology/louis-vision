@@ -166,6 +166,9 @@ pub struct BattleConfig {
     /// 0 day to 1 night.
     #[serde(default)]
     pub dark: f32,
+    /// After a stun grenade eyes come back bit by bit (dazed.rs).
+    #[serde(default)]
+    pub eyes_come_back: bool,
 }
 
 fn yes() -> bool {
@@ -174,7 +177,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 
@@ -1900,7 +1903,7 @@ impl Battle {
                 // Within a hundred degrees of where it looks 5.5 s close by and one second at twenty metres; else at most three, near by.
                 let before = turn_between(v.yaw, (at[0] - v.x).atan2(at[2] - v.z)).abs() < 0.873;
                 let s = if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { 3.0 * (1.0 - far / 6.5) } else { 0.0 };
-                self.fighters[j].blind = self.fighters[j].blind.max((s * 30.0) as u32);
+                self.stuns(j, s);
             }
             return;
         }

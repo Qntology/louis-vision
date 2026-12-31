@@ -153,6 +153,7 @@ impl Battle {
 
     /// One step of all lamps: who looks into one is blinded, and eyes come back.
     pub(super) fn lamps_shine(&mut self) {
+        self.eyes_come_back();
         if !self.config.lamps {
             return;
         }
@@ -201,6 +202,9 @@ impl Battle {
 
     /// Whether `j` is there and `i` cannot make him out: too dark for so far, or a lamp has blinded him.
     pub fn is_lost_in_the_dark(&self, i: usize, j: usize) -> bool {
+        if self.is_veiled(i, (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z)) {
+            return true;
+        }
         if !self.config.lamps && !self.knows_the_dark() {
             return false;
         }
@@ -229,7 +233,7 @@ impl Battle {
 
     /// How much farther than usual the rounds of somebody go astray because he is blind.
     pub(super) fn blind_strays(&self, i: usize) -> f32 {
-        1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled
+        1.0 + (BLIND_STRAYS - 1.0) * self.fighters[i].kit.dazzled.max(self.fighters[i].kit.dazed.veil())
     }
 
     /// Whose lamp a bot sees when it sees nobody: the lamp itself, or in the dark the spot it throws on a wall, also round a corner.

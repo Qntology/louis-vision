@@ -22,6 +22,7 @@ pub mod lamp;
 mod lamplight;
 pub mod own_kit;
 pub mod bots;
+pub mod dazed;
 pub mod cars;
 pub mod cover_drills;
 pub mod cover_sense;

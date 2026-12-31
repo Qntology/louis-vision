@@ -260,6 +260,8 @@ pub struct Kit {
     pub glares: bool,
     /// Where that lamp was in his view: to the right and up.
     pub glare_at: [f32; 2],
+    /// What a stun grenade has left in his eyes (dazed.rs).
+    pub dazed: super::dazed::Dazed,
 }
 
 impl Kit {

@@ -339,6 +339,7 @@ impl<'a> View<'a> {
         if self.style.is_some() {
             self.glares(&mut rgb);
         }
+        super::dazed::veils(&mut rgb, self.game.player().kit.dazed.veil());
         GameFrame { width: FRAME_W, height: FRAME_H, rgb }
     }
 
