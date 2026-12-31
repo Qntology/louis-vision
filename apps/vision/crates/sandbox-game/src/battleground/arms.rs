@@ -854,9 +854,9 @@ mod tests {
             let mut player = super::super::survivor::Survivor::of(&close());
             let signs = Signs { heading: Some(1.0), health: 100.0, health_read: true, mag: Some(30), spare: 30, ..Signs::default() };
             let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
-            let there = Look { sights: vec![Sight { kind: SightKind::Person, right: 0.05, up }], ways: vec![9.0; super::super::senses::WAYS] };
+            let there = Look { sights: vec![Sight { kind: SightKind::Person, right: 0.05, up }], ways: vec![9.0; super::super::senses::WAYS], ..Look::default() };
             let at = player.decide(&blank, &signs, &there);
-            let nobody = player.decide(&blank, &signs, &Look { sights: Vec::new(), ways: vec![9.0; super::super::senses::WAYS] });
+            let nobody = player.decide(&blank, &signs, &Look { sights: Vec::new(), ways: vec![9.0; super::super::senses::WAYS], ..Look::default() });
             super::super::check_act(&at).unwrap();
             assert!(at.iter().any(|s| s.presses("0")) && !at.last().unwrap().presses("1") && nobody.iter().all(|s| !s.presses("1")));
             at.iter().filter(|s| s.presses("0")).all(|s| s.has("LeftShift"))

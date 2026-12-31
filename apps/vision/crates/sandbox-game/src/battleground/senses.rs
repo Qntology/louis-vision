@@ -51,6 +51,8 @@ pub struct Look {
     pub sights: Vec<Sight>,
     /// Metres one can walk in each of the [`WAYS`]; empty when not sensed.
     pub ways: Vec<f32>,
+    /// Places where there may be somebody: too little to shoot at, too much to pass over.
+    pub maybe: Vec<Sight>,
 }
 
 pub trait Senses {

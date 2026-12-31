@@ -8,6 +8,8 @@ use super::world::{Battle, Fighter, LootKind};
 
 /// Nearer than this and farther than that nobody is put, metres.
 const REACH: [f32; 2] = [2.5, 110.0];
+/// So far from anybody else.
+const APART: f32 = 0.9;
 /// To either side of the middle of the picture.
 const ASIDE: f32 = 0.72;
 
@@ -28,7 +30,9 @@ impl Battle {
                 // Near him on the floor he stands on, else on the ground.
                 let feet = self.lies_at(x, z, if far < 12.0 { mine + 1.0 } else { self.land.height(x, z) + 0.6 });
                 let hidden = self.blocked(eye, [x, feet + 1.2, z]);
-                if !self.is_free_at(x, z, feet) || feet < 0.0 || hidden && rng.below(6) != 0 {
+                // Not into the player himself and not into one another.
+                let taken = self.fighters.iter().enumerate().any(|(i, f)| i != who && f.alive && (f.x - x).hypot(f.z - z) < APART && (f.y - feet).abs() < 1.7);
+                if taken || !self.is_free_at(x, z, feet) || feet < 0.0 || hidden && rng.below(6) != 0 {
                     continue;
                 }
                 let stance = [0, 0, 0, 1, 1, 2][rng.below(6) as usize];

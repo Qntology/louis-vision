@@ -24,6 +24,8 @@ use crate::render::GameFrame;
 pub mod behind;
 #[path = "caught.rs"]
 mod caught;
+#[path = "doubts.rs"]
+mod doubts;
 
 const RUN_M_PER_S: f32 = 6.2;
 /// How late for the next zone one without a rifle may be for a house. The zone needs 48 s to shrink; before this the player ran past
@@ -424,6 +426,8 @@ pub struct Survivor {
     /// Things it found worth less than what it wears (armour.rs); and that doors can be kicked in here (kicks.rs), and how often it did.
     passed: super::armour::Passed,
     caught: caught::Caught,
+    /// Whom the eye was not sure of.
+    unsure: doubts::Doubts,
     boots: bool,
     pub kicked: u32,
     /// The things it knows to stand about, and what it does behind them; and the way to the middle of the next zone by the last map.
@@ -484,7 +488,7 @@ impl Default for Survivor {
             own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            caught: Default::default(), spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
+            caught: Default::default(), unsure: Default::default(), spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
         }
     }
 }
@@ -1345,7 +1349,7 @@ impl Survivor {
     pub fn as_wide(&self, look: &mut Look) {
         let part = super::view::focal() / self.focal;
         if part != 1.0 {
-            look.sights.iter_mut().for_each(|s| (s.right, s.up) = ((s.right.tan() * part).atan(), (s.up.tan() * part).atan()));
+            look.sights.iter_mut().chain(&mut look.maybe).for_each(|s| (s.right, s.up) = ((s.right.tan() * part).atan(), (s.up.tan() * part).atan()));
         }
     }
 
@@ -1497,6 +1501,7 @@ impl Survivor {
                 return act;
             }
         }
+        let free = free.or_else(|| self.stands_still_to_see(signs, look));
         let mut act = match free {
             Some(act) => act,
             None => self.choose_act(frame, signs, look),
@@ -2096,12 +2101,16 @@ impl Survivor {
                 look.sights.extend(told_sights(game, kind));
             }
         }
+        if told.people {
+            look.maybe.clear();
+        }
         if told.ways {
             look.ways = told_ways(game);
         }
         let listens = Instant::now();
         let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
         let ears = since(listens);
+        if on_trial("no-doubts") { look.maybe.clear() } else { self.asks_ears_and_steps(frame, &signs, &mut look) }
         if trace {
             self.count(game, frame, &signs, compass, &look, known);
         }
@@ -2166,6 +2175,7 @@ impl Survivor {
             let near = in_picture(game).iter().filter(|s| s.0 == SightKind::Person).map(meets).map(|(r, u)| (r - right as f32 * RAD_PER_COUNT).hypot(u - up as f32 * RAD_PER_COUNT)).min_by(f32::total_cmp);
             eprintln!("[BATTLE FIRES] t{} somebody {}", game.step, near.map_or("nowhere".into(), |n| format!("{n:.3} rad beside it")));
         }
+        self.keeps_still_picture(frame, &signs, &act);
         let before = (game.player().x, game.player().z);
         if self.told_all {
             game.signs_only = !self.looks_for_openings() && !self.behind.needs_picture;
@@ -2366,7 +2376,7 @@ fn from_the_eye(look: &Look) -> Look {
         let right = aside.atan2(ahead);
         Sight { kind: s.kind, right, up: (over / ahead.hypot(aside)).atan() }
     };
-    Look { sights: look.sights.iter().map(of).collect(), ways: look.ways.clone() }
+    Look { sights: look.sights.iter().map(of).collect(), ways: look.ways.clone(), maybe: look.maybe.iter().map(of).collect() }
 }
 
 /// The way of the head over an act, step by step.
@@ -2454,7 +2464,7 @@ mod tests {
         let signs = Signs { heading: Some(1.0), health: 100.0, mag: Some(30), spare: 30, ..Signs::default() };
         let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
         let foe = Sight { kind: SightKind::Person, right: 0.3, up: -0.05 };
-        let there = Look { sights: vec![foe], ways: Vec::new() };
+        let there = Look { sights: vec![foe], ways: Vec::new(), ..Look::default() };
         let act = Survivor::default().decide(&blank, &signs, &there);
         check_act(&act).unwrap();
         assert!((act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT - 0.3).abs() < 1e-3);
@@ -2525,7 +2535,7 @@ mod tests {
             let i = ((from + PI) / TAU * super::super::hearing::WAYS_ROUND as f32) as usize;
             heard(&mut player, Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|k| if k == i { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES] }, 1.0);
             let ways = (0..WAYS).map(|k| if (way_at(k) < 0.0) == wall_left { 0.3 } else { 10.0 }).collect();
-            let act = player.decide(&blank, &signs, &Look { sights: Vec::new(), ways });
+            let act = player.decide(&blank, &signs, &Look { sights: Vec::new(), ways, ..Look::default() });
             assert!(act.iter().any(|s| s.has("LeftShift")));
             // Turned towards the open side, or straight on where the shot came from the side.
             assert!(if wall_left { turned(&act) > -0.6 } else { turned(&act) < 0.6 }, "shot at {from}, wall left {wall_left}: {}", turned(&act));
@@ -2545,7 +2555,7 @@ mod tests {
     fn the_way_that_did_not_let_it_through_is_not_run_again() {
         let blank = GameFrame { width: 1024, height: 576, rgb: vec![90; 1024 * 576 * 3] };
         let signs = Signs { heading: Some(1.0), health: 100.0, mag: Some(30), spare: 90, ..Signs::default() };
-        let ways = || Look { sights: Vec::new(), ways: (0..WAYS).map(|i| if way_at(i).abs() < 0.12 { 9.0 } else { 4.0 }).collect() };
+        let ways = || Look { sights: Vec::new(), ways: (0..WAYS).map(|i| if way_at(i).abs() < 0.12 { 9.0 } else { 4.0 }).collect(), ..Look::default() };
         for (recalls, again) in [(false, true), (true, false)] {
             let mut player = Survivor { recalls, want: Some(1.0), legs: 5, towards: 1.0, ..Survivor::default() };
             assert!(player.decide(&blank, &signs, &ways()).iter().any(|s| s.has("LeftShift")), "it runs");
@@ -2859,7 +2869,7 @@ mod tests {
         let open = game.frame();
         let signs = read_signs(&open);
         let mut player = Survivor::default();
-        let scene = Look { sights: Vec::new(), ways: vec![9.0; WAYS] };
+        let scene = Look { sights: Vec::new(), ways: vec![9.0; WAYS], ..Look::default() };
         player.decide(&open, &Signs { map_open: false, ..signs }, &scene);
         player.decide(&open, &signs, &Look::default());
         assert!(player.meant == 0.0 && player.want.is_some(), "it ran with closed eyes");

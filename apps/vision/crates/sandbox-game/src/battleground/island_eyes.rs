@@ -182,19 +182,20 @@ impl Learned {
                 named.truncate(second_look::MOST);
                 second.people(lit, &named.into_iter().map(|i| (place(i), said.sure[0][i])).collect::<Vec<_>>())?
             }
-            None => peaks(&said.sure[0], limits[0]).into_iter().map(place).collect(),
+            None => peaks(&said.sure[0], limits[0]).into_iter().map(|i| (place(i), true)).collect(),
         };
-        let things: Vec<_> = peaks(&said.sure[1], limits[1]).into_iter().map(place).collect();
+        let things: Vec<_> = peaks(&said.sure[1], limits[1]).into_iter().map(|i| (place(i), true)).collect();
+        let mut maybe = Vec::new();
         for (kind, places) in [(SightKind::Person, people), (SightKind::Thing, things)] {
-            for (x, y) in places {
+            for ((x, y), sure) in places {
                 if under_map(x, y) || marks && kind == SightKind::Thing && under_signs(x, y) {
                     continue;
                 }
                 let (right, up) = turn_to_pixel(x, y, 0.0);
-                sights.push(Sight { kind, right, up });
+                if sure { &mut sights } else { &mut maybe }.push(Sight { kind, right, up });
             }
         }
-        Ok(Look { sights, ways: said.ways })
+        Ok(Look { sights, ways: said.ways, maybe })
     }
 }
 

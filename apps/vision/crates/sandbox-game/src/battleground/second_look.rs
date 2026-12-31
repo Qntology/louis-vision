@@ -24,8 +24,8 @@ pub struct SecondLook {
     layers: Vec<Conv2d>,
     last: [Linear; 2],
     device: Device,
-    /// Above the first somebody is there. The second: how much the certainty of the quick eye counts beside its own.
-    limit: [f32; 2],
+    /// Above the first somebody is there. The second: how much the certainty of the quick eye counts beside its own. Above the third somebody may be there.
+    limit: [f32; 3],
 }
 
 impl SecondLook {
@@ -51,20 +51,21 @@ impl SecondLook {
             Ok(Conv2d::new(weight, Some(vb.get(wide, "bias")?), Conv2dConfig { stride: if *halves { 2 } else { 1 }, padding: 1, ..Default::default() }))
         };
         let linear = |name: &str| -> Result<Linear> { Ok(Linear::new(vb.pp(name).get_unchecked("weight")?, Some(vb.pp(name).get_unchecked("bias")?))) };
-        Ok(SecondLook { layers: HALVES.iter().enumerate().map(layer).collect::<Result<_>>()?, last: [linear("a")?, linear("b")?], device: device.clone(), limit: [limit[0], limit[1]] })
+        Ok(SecondLook { layers: HALVES.iter().enumerate().map(layer).collect::<Result<_>>()?, last: [linear("a")?, linear("b")?], device: device.clone(), limit: [limit[0], limit[1], limit.get(2).copied().unwrap_or(limit[0])] })
     }
 
-    /// `places`: points of the picture and how sure the quick eye was of each. Which of them show somebody, the surest first, and nobody twice.
-    pub fn people(&self, frame: &GameFrame, places: &[((f32, f32), f32)]) -> Result<Vec<(f32, f32)>> {
+    /// `places`: points of the picture and how sure the quick eye was of each. Which of them show somebody, the surest first, and nobody twice; and
+    /// whether that is sure.
+    pub fn people(&self, frame: &GameFrame, places: &[((f32, f32), f32)]) -> Result<Vec<((f32, f32), bool)>> {
         let (at, first): (Vec<_>, Vec<_>) = places.iter().copied().unzip();
         let sure: Vec<f32> = self.sure(frame, &at)?.iter().zip(first).map(|(own, first)| own + self.limit[1] * first).collect();
-        let mut by: Vec<usize> = (0..sure.len()).filter(|&i| sure[i] > self.limit[0]).collect();
+        let mut by: Vec<usize> = (0..sure.len()).filter(|&i| sure[i] > self.limit[2].min(self.limit[0])).collect();
         by.sort_by(|a, b| sure[*b].total_cmp(&sure[*a]));
-        let mut there: Vec<(f32, f32)> = Vec::new();
+        let mut there: Vec<((f32, f32), bool)> = Vec::new();
         for i in by {
             let at = at[i];
-            if there.iter().all(|t| (t.0 - at.0).hypot(t.1 - at.1) >= ONE) {
-                there.push(at);
+            if there.iter().all(|(t, _)| (t.0 - at.0).hypot(t.1 - at.1) >= ONE) {
+                there.push((at, sure[i] > self.limit[0]));
             }
         }
         Ok(there)
