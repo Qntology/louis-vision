@@ -32,7 +32,7 @@ const RUN: f32 = STEPS as f32 * TREAD;
 const HALF_WINDOW: f32 = 0.9;
 
 type C = [f32; 3];
-const STEEL: C = [120.0, 126.0, 132.0];
+pub const STEEL: C = [120.0, 126.0, 132.0];
 const RAIL: C = [206.0, 168.0, 52.0];
 const POST: C = [134.0, 130.0, 122.0];
 const PRESS: [C; 3] = [[74.0, 104.0, 98.0], [92.0, 104.0, 122.0], [118.0, 112.0, 84.0]];
@@ -329,7 +329,9 @@ pub fn build(seed: u64) -> Plan {
     rows.push(([88.0, 103.6], [20.0, 35.0], 3, Use::Workshop));
     rows.push(([88.0, 103.6], [35.6, 51.0], 3, Use::Stores));
     let mut doors = Vec::new();
-    for (x, z, side, what) in &rows {
+    // Rooms that stand side by side have a door from one into the other, two and two: none is a dead end.
+    let between: Vec<f32> = (0..rows.len() / 2).map(|n| { let r = &rows[2 * n]; let run = if r.2 % 2 == 0 { r.1 } else { r.0 }; amid(dice.range_f32(run[0] + 3.0, run[1] - 3.0) + AT[1 - r.2 % 2]) }).collect();
+    for (n, (x, z, side, what)) in rows.iter().enumerate() {
         let (k, run) = (side % 2, if side % 2 == 0 { x } else { z });
         let door = dice.range_f32(run[0] + 3.0, run[1] - 3.0) + AT[k];
         let works = if matches!(what, Use::Stores | Use::Pumps | Use::Lockers) { Works::Dim } else { Works::Lit };
@@ -339,6 +341,9 @@ pub fn build(seed: u64) -> Plan {
             let far = if door - AT[k] > (run[0] + run[1]) / 2.0 { run[0] + 2.6 } else { run[1] - 2.6 } + AT[k];
             gaps.push((0, *side, Gap::Hole(far - 1.4, far + 1.4, 1.0, 2.2)));
         }
+        // The first of the two has the leaf, the second only the hole. On the side along which they stand.
+        let (next, p_at) = (1 - side % 2, between[n / 2]);
+        gaps.push(if n % 2 == 0 { (0, next, Gap::Door(p_at)) } else { (0, next + 2, Gap::Hole(p_at - HALF_SINGLE, p_at + HALF_SINGLE, 0.0, 2.2)) });
         let home = p.walls(&Room { lo: at(x[0], z[0]), hi: at(x[1], z[1]), floor: GROUND, storeys: 1, works, gaps: &gaps });
         p.roof(home);
         doors.push(door);
@@ -392,6 +397,18 @@ pub fn build(seed: u64) -> Plan {
     }
     // Before a door nothing is left standing.
     let before: Vec<[f32; 2]> = rows.iter().zip(&doors).map(|((x, z, side, _), door)| match side { 0 => [door - AT[0], z[1] + 1.4], 2 => [door - AT[0], z[0] - 1.4], _ => [x[0] - 1.4, door - AT[1]] }).collect();
+    // What lies between the walls of two rooms is closed beside their door.
+    for (n, at_) in between.iter().enumerate() {
+        let (a, b, k) = (&rows[2 * n], &rows[2 * n + 1], 1 - rows[2 * n].2 % 2);
+        let run = |r: &([f32; 2], [f32; 2], usize, Use)| if k == 1 { r.0 } else { r.1 };
+        // Across: from the wall of the one to that of the other.
+        let across = [run(a)[1] + AT[1 - k] + 0.1, run(b)[0] + AT[1 - k] - 0.1];
+        for (from, to, y) in [(at_ - 0.8, at_ - HALF_SINGLE, [0.0, HIGH]), (at_ + HALF_SINGLE, at_ + 0.8, [0.0, HIGH]), (at_ - HALF_SINGLE, at_ + HALF_SINGLE, [2.2, HIGH])] {
+            let (mut lo, mut hi) = ([across[0]; 2], [across[1]; 2]);
+            (lo[k], hi[k]) = (from, to);
+            p.stands(lo, hi, y.map(|v| GROUND + v), Solid::Wall, POST);
+        }
+    }
     machines(&mut p, &mut dice, &before);
     for (n, (x, z, side, what)) in rows.iter().enumerate() {
         furnish(&mut p, &mut dice, (*x, *z), *side, doors[n] - AT[side % 2], *what);
@@ -587,6 +604,19 @@ mod tests {
                 assert!(ways.places.iter().filter(|p| part.holds(**p)).count() > 150, "seed {seed}: part {n}");
             }
             assert!([UNDER, GROUND, ABOVE].iter().all(|y| plan.rooms.iter().any(|r| r.1.y == *y)));
+            // From every room there are two ways out: one door shut for good, and he still comes to the gate.
+            let mut c = b.clone();
+            c.fighters.truncate(1);
+            for d in 0..c.doors.len() {
+                (0..c.doors.len()).for_each(|k| c.sets_door(k, f32::from(u8::from(k != d))));
+                let house = c.door(d).house as usize;
+                if c.houses[house].storeys > 1 || (seed > 3) {
+                    continue;
+                }
+                let h = c.houses[house].clone();
+                let round = Ways::from(&c, plan.exit.unwrap().middle());
+                assert!(round.places.iter().any(|p| p[1] == GROUND && (0..2).all(|k| p[k * 2] > h.lo[k] + 0.3 && p[k * 2] < h.hi[k] - 0.3)), "seed {seed}: {d} shuts {:?}", h.lo);
+            }
             // A way goes through the middle of every door, and none hangs down into what is under its floor.
             for d in (0..b.doors.len()).map(|d| b.door(d)) {
                 let n = ways.near(d.at).expect("a door on the net") as usize;

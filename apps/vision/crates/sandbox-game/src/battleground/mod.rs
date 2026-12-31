@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize};
 
 pub use bots::{Habits, Level};
 pub use raid::Mode;
-pub use sound::{Heard, SoundKind, AUDIO_RATE};
+pub use sound::{Floor, Heard, SoundKind, AUDIO_RATE};
 pub use view::{FRAME_H, FRAME_W};
 pub use world::{Battle, BattleConfig, BattleTruth, DeathCause};
 

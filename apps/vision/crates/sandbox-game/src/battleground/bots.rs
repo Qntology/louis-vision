@@ -263,7 +263,8 @@ impl Battle {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
             // A door that is kicked in says as much as feet, and much farther.
             let kicked = n.kind == super::SoundKind::Kick;
-            let Some(kind) = kind_of(n.kind).or(kicked.then_some(NoiseKind::Steps)) else { continue };
+            let searched = n.kind == super::SoundKind::Search;
+            let Some(kind) = kind_of(n.kind).or((kicked || searched).then_some(NoiseKind::Steps)) else { continue };
             let reach = n.carries * match kind {
                 NoiseKind::Shot => skill.hears.0,
                 NoiseKind::Steps if kicked => skill.hears.0.min(super::kicks::HEARD_M),
@@ -456,7 +457,7 @@ impl Battle {
             self.fighters[i].moving = false;
             // Behind something it leans out for a look, and back.
             if now >= mind.stays_in && now % 60 < 38 {
-                let at = [known.at.0, self.land.surface(known.at.0, known.at.1) + 1.2, known.at.1];
+                let at = [known.at.0, self.stands_at(known.at, self.fighters[i].y) + 1.2, known.at.1];
                 self.fighters[i].mind.leans = self.leans_out_to(i, at).unwrap_or(0.0);
             }
             if far > 70.0 && now - known.step > 45 {
@@ -484,7 +485,7 @@ impl Battle {
     fn take_cover(&mut self, i: usize, from: (f32, f32), skill: &Skill) -> bool {
         let here = (self.fighters[i].x, self.fighters[i].z);
         // Above, a floor and four walls are cover enough, for as long as there is something to do there.
-        if self.upstairs(i).is_some() {
+        if self.raid.is_none() && self.upstairs(i).is_some() {
             let f = &self.fighters[i];
             let busy = f.reload_left > 0 || f.heal_left > 0 || f.mag < 20 && f.spare > 0 || f.health < 60.0 && f.medkits > 0;
             if busy {
@@ -492,28 +493,44 @@ impl Battle {
             }
             return busy;
         }
-        if self.hides(here, from) {
+        let level = self.fighters[i].y;
+        if self.hides(here, from, level) {
             self.fighters[i].mind.cover = Some(here);
             self.settle(i);
             return true;
         }
-        let known = self.fighters[i].mind.cover.filter(|c| self.hides(*c, from));
-        let Some(to) = known.or_else(|| self.nearest_cover(here, from, skill.cover.min(self.fighters[i].mind.habits.cover_m))) else { return false };
+        let known = self.fighters[i].mind.cover.filter(|c| self.hides(*c, from, level));
+        let Some(to) = known.or_else(|| self.nearest_cover_on(here, from, level, skill.cover.min(self.fighters[i].mind.habits.cover_m))) else { return false };
         self.fighters[i].mind.cover = Some(to);
         self.go(i, (to.0 - here.0).atan2(to.1 - here.1), 6.2);
         true
     }
 
     /// Whether somebody who stands at `at` cannot be seen from a standing eye at `from`.
-    fn hides(&self, at: (f32, f32), from: (f32, f32)) -> bool {
-        let (y, e) = (self.land.surface(at.0, at.1), self.land.surface(from.0, from.1));
+    fn hides(&self, at: (f32, f32), from: (f32, f32), level: f32) -> bool {
+        let (y, e) = (self.stands_at(at, level), self.stands_at(from, level));
         self.blocked([from.0, e + 1.6, from.1], [at.0, y + TALL[0] * 0.75, at.1])
     }
 
+    /// How high somebody stands at a place who comes there from this level: in a works on the floor of that level, on the island on the land.
+    pub(super) fn stands_at(&self, at: (f32, f32), level: f32) -> f32 {
+        if self.raid.is_some() { self.support(at.0, at.1, level + 0.1) } else { self.land.surface(at.0, at.1) }
+    }
+
+    /// Whether he could stand there, on that level.
+    fn free_on(&self, at: (f32, f32), level: f32) -> bool {
+        if self.raid.is_some() { let y = self.stands_at(at, level); (y - level).abs() < 0.6 && self.room_for([at.0, y, at.1]) } else { self.free(at.0, at.1) }
+    }
+
     pub(super) fn nearest_cover(&self, here: (f32, f32), from: (f32, f32), reach: f32) -> Option<(f32, f32)> {
+        self.nearest_cover_on(here, from, 0.0, reach)
+    }
+
+    /// The same for somebody on a level of a works.
+    pub(super) fn nearest_cover_on(&self, here: (f32, f32), from: (f32, f32), level: f32, reach: f32) -> Option<(f32, f32)> {
         let mut best: Option<(f32, (f32, f32))> = None;
         self.around(here.0, here.1, reach, |b| {
-            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.land.surface(b.lo[0], b.lo[1]) + 1.3 {
+            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.stands_at((b.lo[0], b.lo[1]), level) + 1.3 || self.raid.is_some() && b.y[0] > level + 0.5 {
                 return;
             }
             // Behind its middle, as seen from the other.
@@ -522,7 +539,7 @@ impl Battle {
             let deep = ((b.hi[0] - b.lo[0]) * way.sin().abs() + (b.hi[1] - b.lo[1]) * way.cos().abs()) / 2.0 + 0.55;
             let spot = (middle.0 + way.sin() * deep, middle.1 + way.cos() * deep);
             let far = (spot.0 - here.0).hypot(spot.1 - here.1);
-            if far < reach && best.is_none_or(|(d, _)| far < d) && self.free(spot.0, spot.1) && self.hides(spot, from) && self.straight(here, spot) {
+            if far < reach && best.is_none_or(|(d, _)| far < d) && self.free_on(spot, level) && self.hides(spot, from, level) && self.straight_on(here, spot, level) {
                 best = Some((far, spot));
             }
         });
@@ -531,10 +548,14 @@ impl Battle {
 
     /// Whether one can walk there without turning. Behind a wall there may be a room, and its door elsewhere.
     pub(super) fn straight(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+        self.straight_on(from, to, 0.0)
+    }
+
+    fn straight_on(&self, from: (f32, f32), to: (f32, f32), level: f32) -> bool {
         let steps = ((from.0 - to.0).hypot(from.1 - to.1) / 0.4).ceil().max(1.0);
         (1..=steps as u32).all(|k| {
             let t = k as f32 / steps;
-            self.free(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+            self.free_on((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t), level)
         })
     }
 
@@ -616,7 +637,7 @@ impl Battle {
         // From above it comes down by the stairs, whatever it goes for.
         let f = &self.fighters[i];
         let (x, y, z) = (f.x, f.y, f.z);
-        let way = if self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
+        let way = if self.raid.is_none() && self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
             let (tx, tz) = self.next_on_the_way(i, [x + way.sin() * 40.0, 0.0, z + way.cos() * 40.0]);
             (tx - x).atan2(tz - z)
         } else {

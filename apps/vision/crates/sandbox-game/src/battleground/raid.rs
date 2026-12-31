@@ -19,8 +19,9 @@ use super::foundry::{self, Plan, Stand};
 use super::kit::{Parts, Piece, LAMP, RAIL};
 use super::wares::{self, of, Sort, CARTON, MEDKIT};
 use super::ways::Ways;
-use super::world::{turn_between, Battle, BattleConfig, LootKind};
-use super::{Level, StepInput, STEPS_PER_S};
+use super::sound::Floor;
+use super::world::{turn_between, Battle, BattleConfig, Fighter, LootKind, Solid};
+use super::{Level, SoundKind, StepInput, STEPS_PER_S};
 
 /// What a match is about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,8 @@ const BEGINS_M: f32 = 24.0;
 /// From so near a thing is taken up, and something is searched.
 const REACH_M: f32 = 1.8;
 const SEARCHES_M: f32 = 1.6;
+/// Every so many steps of a search something is heard of it.
+const RUMMAGES: u32 = 20;
 /// How fast one of the four goes about, and how fast after somebody he knows of.
 const STROLLS: f32 = 2.2;
 const GOES_AFTER: f32 = 4.0;
@@ -204,6 +207,28 @@ impl Battle {
         self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, leaving: 0, end: None, walks, searched: 0, dropped: 0 }));
     }
 
+    /// In which of the fighters the player sits. All that is here asks this and no number.
+    pub(super) fn seat(&self) -> usize {
+        0
+    }
+
+    pub(super) fn player_mut(&mut self) -> &mut Fighter {
+        let me = self.seat();
+        &mut self.fighters[me]
+    }
+
+    /// What one goes on in a works: the catwalk and its steps are of steel, the upper floor of the offices of wood, all else of concrete. None on the island.
+    pub(super) fn floor_of_the_works(&self, at: [f32; 3]) -> Option<Floor> {
+        if self.config.mode.is_zone() {
+            return None;
+        }
+        let homes = self.homes.as_ref()?;
+        // What carries him: the highest of what is under his feet.
+        let under = self.ids_around(at[0], at[2], 0.05).filter(|i| { let b = &self.blocks[*i as usize]; b.solid == Solid::Floor && b.y[1] < at[1] + 0.2 && at[0] >= b.lo[0] && at[0] <= b.hi[0] && at[2] >= b.lo[1] && at[2] <= b.hi[1] });
+        let top = under.max_by(|a, b| self.blocks[*a as usize].y[1].total_cmp(&self.blocks[*b as usize].y[1]))?;
+        Some(if homes.paint.get(&top) == Some(&foundry::STEEL) { Floor::Steel } else if self.blocks[top as usize].y[1] > foundry::GROUND + 0.1 { Floor::Wood } else { Floor::Concrete })
+    }
+
     /// Kilograms on the body of the player beside his bag.
     pub fn worn_kg(&self) -> f32 {
         let f = self.player();
@@ -326,6 +351,10 @@ impl Battle {
             let busy = me.moving || me.flash_left > 0 || me.reload_left > 0 || self.hurt_mark < 2 || me.vault.is_some() || !me.alive;
             r.search = if busy || (s.before[0] - me.x).hypot(s.before[2] - me.z) > SEARCHES_M { None } else { Some((n, gone + 1)) };
             let (opens, each) = s.chest.takes();
+            if r.search.is_some() && gone % RUMMAGES == 4 {
+                let me = self.seat();
+                self.sound(SoundKind::Search, me, [s.at[0], s.at[1] + 0.6, s.at[2]]);
+            }
             if r.search.is_some() && gone + 1 >= opens && (gone + 1 - opens) % each == 0 {
                 // One after the other it comes to lie before him.
                 if gone + 1 > opens || r.chests[n].left.is_empty() {
@@ -344,6 +373,7 @@ impl Battle {
                 }
             }
         }
+        let me = self.player();
         let gate = r.stage.plan.exit.expect("the works have a gate");
         r.leaving = if me.alive && gate.holds([me.x, me.y, me.z]) { r.leaving + 1 } else { 0 };
         let end = if !me.alive { Some(End::Dead) } else if r.leaving >= LEAVES { Some(End::Out) } else if self.step >= LASTS { Some(End::Late) } else { None };
@@ -422,7 +452,7 @@ impl Battle {
 #[cfg(test)]
 mod tests {
     use super::super::player::read_signs;
-    use super::super::{Repeat, SoundKind};
+    use super::super::Repeat;
     use super::*;
 
     fn raid(seed: u64) -> Battle {
@@ -706,6 +736,56 @@ mod tests {
         // He hears a direction only roughly, and has twenty seconds. Without going there he is no nearer than four fifths of the way.
         let sum = |of: fn(&(f32, f32)) -> f32| nearest.iter().map(of).sum::<f32>();
         assert!(sum(|n| n.1) < 0.5 * sum(|n| n.0), "{nearest:?}");
+    }
+
+    #[test]
+    fn steps_sound_by_the_floor_and_steel_is_heard_farther_and_so_is_a_search() {
+        let mut b = raid(3);
+        let plan = state(&b).stage.plan.clone();
+        let steel = *b.raid.as_ref().unwrap().stage.ways.places.iter().find(|p| p[1] == foundry::ABOVE && !plan.parts[2].holds(**p) && plan.parts[2].lo[0] - 3.0 < p[0] && (p[0] - plan.parts[2].hi[0]).abs() > 4.0 && (p[0] - plan.parts[2].lo[0]).abs() > 4.0).unwrap();
+        let on = |p: [f32; 3]| b.floor_of_the_works([p[0], p[1] + 0.05, p[2]]);
+        assert_eq!([on(steel), on(plan.parts[2].middle()), on(plan.starts[0]), on(plan.rooms[0].1.middle())], [Some(Floor::Steel), Some(Floor::Wood), Some(Floor::Concrete), Some(Floor::Concrete)]);
+        assert_eq!(Battle::new(3, BattleConfig { bots: 1, size_m: 400.0, like: false, ..BattleConfig::official_close() }).floor_of_the_works([200.0, 3.0, 200.0]), None);
+        // As far as somebody who runs on it is heard at all.
+        let mut heard = |at: [f32; 3], floor: Floor, far: f32| {
+            let mut m = super::super::sound::Mixer::new(1, 0);
+            m.make_with(SoundKind::Run, 1, at, 1, 0, floor);
+            let mut out = Vec::new();
+            (1..=30).for_each(|s| m.step(s, [at[0] + far, at[1], at[2]], 0.0, &|_| false, &mut out));
+            m.heard.len()
+        };
+        assert_eq!([heard(steel, Floor::Steel, 70.0), heard(steel, Floor::Concrete, 70.0), heard(steel, Floor::Concrete, 25.0)], [1, 0, 1]);
+        // The bots are told the same.
+        put(&mut b, steel, 0.0);
+        b.act_unseen(&[StepInput::hold(&["w", "LeftShift"], 12)]).unwrap();
+        assert!(b.noises.iter().any(|n| n.kind == SoundKind::Run && n.carries > 1.5), "{:?}", b.noises);
+        before_a_chest(&mut b, 2);
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(30)]).unwrap();
+        assert!(b.noises.iter().filter(|n| n.kind == SoundKind::Search).count() >= 1);
+    }
+
+    #[test]
+    fn who_knows_how_hides_behind_what_stands_on_his_own_floor() {
+        for seed in 0..4 {
+            let mut b = Battle::new(seed, BattleConfig { bots: 1, bots_play: Level::High, ..BattleConfig::raid(0.0) });
+            let part = state(&b).stage.plan.parts[0];
+            let there: Vec<[f32; 3]> = state(&b).stage.ways.places.iter().filter(|p| part.holds(**p)).copied().collect();
+            let (mut found, mut asked) = (0, 0);
+            for k in 0..12 {
+                let (p, from) = (there[there.len() * (2 * k + 1) / 24], there[there.len() * (2 * ((k + 5) % 12) + 1) / 24]);
+                if b.blocked([from[0], from[1] + 1.6, from[2]], [p[0], p[1] + 1.33, p[2]]) {
+                    continue;
+                }
+                asked += 1;
+                if let Some(to) = b.nearest_cover_on((p[0], p[2]), (from[0], from[2]), p[1], 22.0) {
+                    found += 1;
+                    assert!(b.room_for([to.0, p[1], to.1]) && b.blocked([from[0], from[1] + 1.6, from[2]], [to.0, p[1] + 1.33, to.1]), "seed {seed}: {to:?}");
+                }
+            }
+            assert!(found * 2 > asked, "seed {seed}: {found} of {asked}");
+            b.fighters[1].y = foundry::ABOVE;
+            assert_eq!(b.stands_at((part.middle()[0], part.middle()[2]), foundry::GROUND), foundry::GROUND);
+        }
     }
 
     #[test]

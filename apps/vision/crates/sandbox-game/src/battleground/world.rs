@@ -1093,18 +1093,26 @@ impl Battle {
     /// A sound for the player's ears and for the bots'.
     pub(super) fn sound(&mut self, kind: SoundKind, by: usize, at: [f32; 3]) {
         self.make_sound(kind, by, at, self.step);
-        let carries = if kind == SoundKind::Shot { self.silenced(by) } else { 1.0 };
+        let carries = if kind == SoundKind::Shot { self.silenced(by) } else { self.floor_for(kind, at).carries() };
         self.noises.push(Noise { kind, at, step: self.step, by, carries });
     }
 
     /// A sound at a place, with what lies under the feet there and with the rifle of who made it. Whoever teaches the ears puts some in too.
     pub fn make_sound(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64) {
         let gun = self.fighters.get(by).map_or(0, |f| f.gun);
-        let wood = matches!(kind, SoundKind::Run | SoundKind::Walk) && self.room_of([at[0], at[1] + 0.3, at[2]]).is_some();
-        self.mixer.make_with(kind, by, at, step, gun, wood);
+        self.mixer.make_with(kind, by, at, step, gun, self.floor_for(kind, at));
         if kind == SoundKind::Shot {
             self.mixer.last_carries(self.silenced(by));
         }
+    }
+
+    /// What feet go on there; of other sounds nobody asks.
+    fn floor_for(&self, kind: SoundKind, at: [f32; 3]) -> super::sound::Floor {
+        use super::sound::Floor;
+        if !matches!(kind, SoundKind::Run | SoundKind::Walk) {
+            return Floor::Soil;
+        }
+        self.floor_of_the_works(at).unwrap_or(if self.room_of([at[0], at[1] + 0.3, at[2]]).is_some() { Floor::Wood } else { Floor::Soil })
     }
 
     /// Every whole pane along a way breaks.
