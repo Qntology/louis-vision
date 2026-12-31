@@ -55,6 +55,7 @@ pub mod plants;
 pub mod player;
 pub mod quick_eye;
 pub mod raid;
+pub mod raid_player;
 pub mod raid_signs;
 mod second_look;
 pub mod real;
