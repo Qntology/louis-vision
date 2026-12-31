@@ -1,0 +1,207 @@
+//! Everything that can be carried out of a raid, as one table: what it is worth, what it weighs, how many cells of the bag it takes and what it looks like;
+//! then what lies in which kind of room, and what stands there to be searched. Every number is ours and assumed. Whoever adds a kind of thing adds a line
+//! here and nothing elsewhere: the bag, the signs and the picture ask this table.
+
+use sandbox_world::rng::Rng;
+
+/// What a thing is for. The rules ask only for rounds and medical things so far; the others only have their worth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Goods,
+    /// A carton of so many rounds for the guns. Their kinds are to come: then a line for each.
+    Rounds(u32),
+    /// Heals as the older rules do; a dressing has only its worth yet.
+    Medical { heals: bool },
+}
+
+/// How it is drawn where it lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Box,
+    Case,
+    Roll,
+    Tin,
+    Board,
+    Heap,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Ware {
+    pub name: &'static str,
+    pub sort: Sort,
+    pub worth: u32,
+    pub kg: f32,
+    /// Across and down.
+    pub cells: [u8; 2],
+    pub form: Form,
+    pub paint: [f32; 3],
+}
+
+const fn ware(name: &'static str, sort: Sort, worth: u32, kg: f32, cells: [u8; 2], form: Form, paint: [f32; 3]) -> Ware {
+    Ware { name, sort, worth, kg, cells, form, paint }
+}
+
+pub const CARTON: u8 = 0;
+pub const MEDKIT: u8 = 1;
+/// Rounds in a carton.
+pub const CARTON_HOLDS: u32 = 30;
+
+pub const WARES: [Ware; 20] = [
+    ware("carton of rounds", Sort::Rounds(CARTON_HOLDS), 30, 0.45, [1, 1], Form::Box, [118.0, 116.0, 72.0]),
+    ware("medkit", Sort::Medical { heals: true }, 90, 0.9, [1, 1], Form::Case, [214.0, 210.0, 202.0]),
+    ware("dressings", Sort::Medical { heals: false }, 35, 0.1, [1, 1], Form::Roll, [226.0, 220.0, 206.0]),
+    ware("scrap steel", Sort::Goods, 25, 4.0, [2, 2], Form::Heap, [112.0, 92.0, 78.0]),
+    ware("tin of bolts", Sort::Goods, 20, 1.2, [1, 1], Form::Tin, [128.0, 134.0, 140.0]),
+    ware("coil of copper", Sort::Goods, 110, 3.2, [2, 1], Form::Roll, [186.0, 104.0, 62.0]),
+    ware("bearing", Sort::Goods, 85, 0.8, [1, 1], Form::Tin, [168.0, 174.0, 180.0]),
+    ware("pressure gauge", Sort::Goods, 130, 0.6, [1, 1], Form::Tin, [198.0, 174.0, 92.0]),
+    ware("set of drills", Sort::Goods, 160, 1.5, [2, 1], Form::Case, [46.0, 92.0, 124.0]),
+    ware("welding rods", Sort::Goods, 60, 2.5, [2, 1], Form::Box, [150.0, 74.0, 52.0]),
+    ware("hand drill", Sort::Goods, 240, 2.8, [2, 2], Form::Case, [206.0, 142.0, 44.0]),
+    ware("pump valve", Sort::Goods, 150, 3.5, [2, 1], Form::Heap, [84.0, 112.0, 96.0]),
+    ware("motor", Sort::Goods, 380, 11.0, [3, 2], Form::Heap, [70.0, 96.0, 128.0]),
+    ware("battery", Sort::Goods, 190, 4.5, [2, 1], Form::Case, [70.0, 140.0, 152.0]),
+    ware("circuit board", Sort::Goods, 210, 0.3, [1, 1], Form::Board, [48.0, 122.0, 76.0]),
+    ware("ledger", Sort::Goods, 70, 0.7, [1, 1], Form::Board, [112.0, 58.0, 54.0]),
+    ware("radio set", Sort::Goods, 320, 2.2, [2, 2], Form::Case, [92.0, 98.0, 74.0]),
+    ware("tin of coffee", Sort::Goods, 55, 0.6, [1, 1], Form::Tin, [122.0, 66.0, 42.0]),
+    ware("lens in its case", Sort::Goods, 420, 0.5, [1, 1], Form::Case, [138.0, 104.0, 176.0]),
+    ware("platinum wire", Sort::Goods, 650, 0.2, [1, 1], Form::Roll, [214.0, 216.0, 222.0]),
+];
+
+pub fn of(ware: u8) -> &'static Ware {
+    &WARES[ware as usize]
+}
+
+/// What guns weigh, by their number, and helmets and vests by their level: what is worn is carried too.
+pub const GUNS_KG: [f32; 4] = [3.6, 4.3, 2.5, 4.6];
+pub const HELMETS_KG: [f32; 3] = [1.0, 1.6, 3.2];
+pub const VESTS_KG: [f32; 3] = [4.0, 6.5, 9.0];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Use {
+    Hall,
+    Stores,
+    Workshop,
+    Office,
+    Canteen,
+    Lockers,
+    FirstAid,
+    Pumps,
+    Passage,
+    /// Where the way out is.
+    Gate,
+}
+
+impl Use {
+    /// What lies there: a thing, and how often among the others.
+    fn holds(self) -> &'static [(u8, u32)] {
+        match self {
+            Use::Hall => &[(3, 5), (4, 4), (5, 2), (6, 3), (9, 3), (0, 1)],
+            Use::Stores => &[(4, 3), (5, 4), (6, 4), (9, 3), (11, 3), (13, 3), (12, 2), (0, 2), (18, 1)],
+            Use::Workshop => &[(6, 3), (7, 4), (8, 4), (10, 4), (4, 2), (14, 2), (12, 2)],
+            Use::Office => &[(15, 5), (14, 4), (16, 3), (17, 2), (18, 2), (19, 1)],
+            Use::Canteen => &[(17, 6), (2, 2), (4, 1), (13, 1), (16, 1)],
+            Use::Lockers => &[(0, 5), (2, 3), (1, 2), (17, 2), (15, 1), (18, 1)],
+            Use::FirstAid => &[(1, 5), (2, 6), (7, 1)],
+            Use::Pumps => &[(11, 5), (7, 4), (6, 2), (12, 2), (3, 2)],
+            Use::Passage => &[(5, 3), (3, 3), (13, 1), (19, 1)],
+            Use::Gate => &[(3, 2), (4, 2)],
+        }
+    }
+
+    pub fn deals(self, dice: &mut Rng) -> u8 {
+        let all = self.holds();
+        let mut at = dice.below(all.iter().map(|w| w.1).sum());
+        for (ware, often) in all {
+            if at < *often {
+                return *ware;
+            }
+            at -= often;
+        }
+        all[0].0
+    }
+
+    /// What stands along its walls to be searched.
+    pub fn furniture(self) -> Chest {
+        match self {
+            Use::Office | Use::FirstAid | Use::Canteen => Chest::Cabinet,
+            Use::Workshop | Use::Pumps => Chest::Tools,
+            Use::Lockers => Chest::Locker,
+            _ => Chest::Crate,
+        }
+    }
+}
+
+/// Something that is searched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chest {
+    Crate,
+    Tools,
+    Cabinet,
+    Locker,
+}
+
+impl Chest {
+    /// How broad, deep and high it is.
+    pub fn size(self) -> [f32; 3] {
+        match self {
+            Chest::Crate => [1.2, 0.7, 0.8],
+            Chest::Tools => [0.9, 0.5, 1.0],
+            Chest::Cabinet => [0.9, 0.45, 1.4],
+            Chest::Locker => [0.7, 0.5, 1.9],
+        }
+    }
+
+    pub fn paint(self) -> [f32; 3] {
+        match self {
+            Chest::Crate => [142.0, 116.0, 74.0],
+            Chest::Tools => [172.0, 52.0, 42.0],
+            Chest::Cabinet => [104.0, 126.0, 140.0],
+            Chest::Locker => [82.0, 110.0, 92.0],
+        }
+    }
+
+    /// Steps until it is open, and for every thing that is found in it.
+    pub fn takes(self) -> (u32, u32) {
+        match self {
+            Chest::Crate => (36, 24),
+            Chest::Tools => (24, 30),
+            Chest::Cabinet => (24, 24),
+            Chest::Locker => (30, 18),
+        }
+    }
+
+    /// At least and at most so many things are in it.
+    pub fn holds(self) -> (u32, u32) {
+        match self {
+            Chest::Locker => (0, 2),
+            _ => (1, 3),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::bag::{ACROSS, DOWN, MOST_KG};
+    use super::*;
+
+    #[test]
+    fn every_line_of_the_table_can_be_carried_and_lies_somewhere() {
+        for (n, w) in WARES.iter().enumerate() {
+            assert!(w.worth > 0 && w.worth < 1000 && w.kg > 0.0 && w.kg < MOST_KG / 2.0, "{}", w.name);
+            assert!(w.cells[0] >= w.cells[1] && w.cells[1] > 0 && w.cells[0] <= ACROSS && w.cells[1] <= DOWN, "{}", w.name);
+            let rooms = [Use::Hall, Use::Stores, Use::Workshop, Use::Office, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps, Use::Passage, Use::Gate];
+            assert!(rooms.iter().any(|r| r.holds().iter().any(|h| h.0 == n as u8)), "{} lies nowhere", w.name);
+        }
+        assert_eq!((of(CARTON).sort, of(MEDKIT).sort), (Sort::Rounds(CARTON_HOLDS), Sort::Medical { heals: true }));
+    }
+
+    #[test]
+    fn a_room_deals_what_belongs_there() {
+        let mut dice = Rng::new(5);
+        let mut worth = |room: Use| (0..4000).map(|_| { let w = room.deals(&mut dice); assert!(room.holds().iter().any(|h| h.0 == w)); of(w).worth }).sum::<u32>() / 4000;
+        let (office, hall, aid) = (worth(Use::Office), worth(Use::Hall), worth(Use::FirstAid));
+        assert!(office > 3 * hall && aid > 40, "office {office}, hall {hall}, first aid {aid}");
+    }
+}

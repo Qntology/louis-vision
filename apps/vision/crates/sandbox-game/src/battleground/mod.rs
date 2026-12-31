@@ -11,6 +11,7 @@
 pub mod advice;
 pub mod armour;
 pub mod armour_drills;
+pub mod bag;
 pub mod arms;
 #[cfg(test)]
 mod at_his_feet;
@@ -60,6 +61,7 @@ pub mod survivor;
 pub mod tactics;
 pub mod video;
 pub mod view;
+pub mod wares;
 pub mod way_in;
 pub mod world;
 
