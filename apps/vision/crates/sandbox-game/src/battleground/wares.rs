@@ -10,6 +10,8 @@ pub enum Sort {
     Goods,
     /// A carton of so many rounds for the guns. Their kinds are to come: then a line for each.
     Rounds(u32),
+    /// Opens what is locked, and stays with him.
+    Key,
     /// Heals as the older rules do; a dressing has only its worth yet.
     Medical { heals: bool },
 }
@@ -23,6 +25,7 @@ pub enum Form {
     Tin,
     Board,
     Heap,
+    Key,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +49,11 @@ pub const MEDKIT: u8 = 1;
 /// Rounds in a carton.
 pub const CARTON_HOLDS: u32 = 30;
 
-pub const WARES: [Ware; 20] = [
+pub const STRONG_KEY: u8 = 20;
+pub const WEST_KEY: u8 = 21;
+pub const EAST_KEY: u8 = 22;
+
+pub const WARES: [Ware; 23] = [
     ware("carton of rounds", Sort::Rounds(CARTON_HOLDS), 30, 0.45, [1, 1], Form::Box, [118.0, 116.0, 72.0]),
     ware("medkit", Sort::Medical { heals: true }, 90, 0.9, [1, 1], Form::Case, [214.0, 210.0, 202.0]),
     ware("dressings", Sort::Medical { heals: false }, 35, 0.1, [1, 1], Form::Roll, [226.0, 220.0, 206.0]),
@@ -67,6 +74,9 @@ pub const WARES: [Ware; 20] = [
     ware("tin of coffee", Sort::Goods, 55, 0.6, [1, 1], Form::Tin, [122.0, 66.0, 42.0]),
     ware("lens in its case", Sort::Goods, 420, 0.5, [1, 1], Form::Case, [138.0, 104.0, 176.0]),
     ware("platinum wire", Sort::Goods, 650, 0.2, [1, 1], Form::Roll, [214.0, 216.0, 222.0]),
+    ware("key of the strongroom", Sort::Key, 60, 0.05, [1, 1], Form::Key, [206.0, 174.0, 74.0]),
+    ware("key of the west gate", Sort::Key, 40, 0.05, [1, 1], Form::Key, [96.0, 150.0, 206.0]),
+    ware("key of the east gate", Sort::Key, 40, 0.05, [1, 1], Form::Key, [206.0, 96.0, 84.0]),
 ];
 
 pub fn of(ware: u8) -> &'static Ware {
@@ -82,6 +92,8 @@ pub const VESTS_KG: [f32; 3] = [4.0, 6.5, 9.0];
 pub enum Use {
     Hall,
     Stores,
+    /// Behind locked doors: what is worth most.
+    Strongroom,
     Workshop,
     Office,
     Canteen,
@@ -99,6 +111,7 @@ impl Use {
         match self {
             Use::Hall => &[(3, 5), (4, 4), (5, 2), (6, 3), (9, 3), (0, 1)],
             Use::Stores => &[(4, 3), (5, 4), (6, 4), (9, 3), (11, 3), (13, 3), (12, 2), (0, 2), (18, 1)],
+            Use::Strongroom => &[(18, 3), (19, 2), (12, 2), (16, 3), (13, 2), (10, 2), (14, 3)],
             Use::Workshop => &[(6, 3), (7, 4), (8, 4), (10, 4), (4, 2), (14, 2), (12, 2)],
             Use::Office => &[(15, 5), (14, 4), (16, 3), (17, 2), (18, 2), (19, 1)],
             Use::Canteen => &[(17, 6), (2, 2), (4, 1), (13, 1), (16, 1)],
@@ -191,7 +204,11 @@ mod tests {
         for (n, w) in WARES.iter().enumerate() {
             assert!(w.worth > 0 && w.worth < 1000 && w.kg > 0.0 && w.kg < MOST_KG / 2.0, "{}", w.name);
             assert!(w.cells[0] >= w.cells[1] && w.cells[1] > 0 && w.cells[0] <= ACROSS && w.cells[1] <= DOWN, "{}", w.name);
-            let rooms = [Use::Hall, Use::Stores, Use::Workshop, Use::Office, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps, Use::Passage, Use::Gate];
+            // A key lies in one place of every raid, wherever that is (raid.rs).
+            if w.sort == Sort::Key {
+                continue;
+            }
+            let rooms = [Use::Hall, Use::Stores, Use::Strongroom, Use::Workshop, Use::Office, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps, Use::Passage, Use::Gate];
             assert!(rooms.iter().any(|r| r.holds().iter().any(|h| h.0 == n as u8)), "{} lies nowhere", w.name);
         }
         assert_eq!((of(CARTON).sort, of(MEDKIT).sort), (Sort::Rounds(CARTON_HOLDS), Sort::Medical { heals: true }));

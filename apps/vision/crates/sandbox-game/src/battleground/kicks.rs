@@ -167,7 +167,7 @@ impl Battle {
     /// Begins to kick in a shut door. False: he cannot just now.
     pub(super) fn kicks_in(&mut self, i: usize, d: usize) -> bool {
         let f = &self.fighters[i];
-        if !self.config.kicks_doors || f.boots.kick.is_some() || f.stance == 2 || f.swims || f.has_no_hand() || f.throw_left > 0 || !self.is_shut(d) || self.doors[d].opens {
+        if !self.config.kicks_doors || f.boots.kick.is_some() || f.stance == 2 || f.swims || f.has_no_hand() || f.throw_left > 0 || !self.is_shut(d) || self.doors[d].opens || self.wants_key(d).is_some() {
             return false;
         }
         let (at, _) = self.before_the_lock(i, d);

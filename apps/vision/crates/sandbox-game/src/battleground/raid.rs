@@ -109,8 +109,11 @@ pub struct Raid {
     pub chests: Vec<Holds>,
     /// What is being searched, and the steps since it was begun.
     pub search: Option<(usize, u32)>,
-    /// Steps in the gate without having left it.
+    /// Doors that are locked, by their number, and the key they want.
+    pub locks: Vec<(u32, u8)>,
+    /// Steps in a gate without having left it, and which gate that is.
     pub leaving: u32,
+    pub at_gate: Option<usize>,
     pub end: Option<End>,
     walks: Vec<Walk>,
     searched: u32,
@@ -129,6 +132,9 @@ pub struct RaidTruth {
     pub kg: f32,
     pub searched: u32,
     pub dropped: u32,
+    /// By which gate he left, and how many doors he unlocked.
+    pub gate: Option<usize>,
+    pub unlocked: u32,
 }
 
 impl BattleConfig {
@@ -162,7 +168,7 @@ impl Battle {
             homes.paint = plan.paint.clone();
         }
         let mut dice = Rng::new(self.seed ^ 0x7261_6964);
-        let exit = plan.exit.expect("the works have a gate").middle();
+        let exit = plan.gate().middle();
         let far = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
         // Not beside the gate.
         let mut starts: Vec<[f32; 3]> = plan.starts.clone();
@@ -175,10 +181,18 @@ impl Battle {
             self.doors = doors;
             ways
         };
-        let chests: Vec<Holds> = plan.chests.iter().map(|s| {
+        let locks: Vec<(u32, u8)> = plan.locks.iter().filter_map(|(at, key)| (0..self.doors.len()).find(|d| { let m = self.door(*d).at; (m[1] - at[1]).abs() < 0.1 && far(m, *at) < 0.2 }).map(|d| (d as u32, *key))).collect();
+        let mut chests: Vec<Holds> = plan.chests.iter().map(|s| {
             let (least, most) = s.chest.holds();
             Holds { stand: *s, left: (0..least + dice.below(most - least + 1)).map(|_| s.room.deals(&mut dice)).collect(), searched: false }
         }).collect();
+        // Every key lies in something that can be searched without it.
+        for key in [wares::STRONG_KEY, wares::WEST_KEY, wares::EAST_KEY] {
+            let may: Vec<usize> = (0..chests.len()).filter(|n| !matches!(chests[*n].stand.room, wares::Use::Strongroom | wares::Use::Passage) && !chests[*n].left.iter().any(|w| of(*w).sort == Sort::Key)).collect();
+            let n = may[dice.below(may.len() as u32) as usize];
+            let at = dice.below(chests[n].left.len() as u32 + 1) as usize;
+            chests[n].left.insert(at, key);
+        }
         let lying = plan.floors.iter().map(|(at, room)| Lies { ware: room.deals(&mut dice), at: *at, found: true, taken: false }).collect();
         let look = |f: [f32; 3]| (self.config.size_m / 2.0 - f[0]).atan2(self.config.size_m / 2.0 - f[2]);
         for i in 0..self.fighters.len() {
@@ -204,7 +218,7 @@ impl Battle {
             bag.takes(ware, false, 0.0);
         }
         let walks = vec![Walk::default(); self.fighters.len()];
-        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, leaving: 0, end: None, walks, searched: 0, dropped: 0 }));
+        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, locks, leaving: 0, at_gate: None, end: None, walks, searched: 0, dropped: 0 }));
     }
 
     /// In which of the fighters the player sits. All that is here asks this and no number.
@@ -227,6 +241,29 @@ impl Battle {
         let under = self.ids_around(at[0], at[2], 0.05).filter(|i| { let b = &self.blocks[*i as usize]; b.solid == Solid::Floor && b.y[1] < at[1] + 0.2 && at[0] >= b.lo[0] && at[0] <= b.hi[0] && at[2] >= b.lo[1] && at[2] <= b.hi[1] });
         let top = under.max_by(|a, b| self.blocks[*a as usize].y[1].total_cmp(&self.blocks[*b as usize].y[1]))?;
         Some(if homes.paint.get(&top) == Some(&foundry::STEEL) { Floor::Steel } else if self.blocks[top as usize].y[1] > foundry::GROUND + 0.1 { Floor::Wood } else { Floor::Concrete })
+    }
+
+    /// The key a door still wants. None: it is not locked.
+    pub fn wants_key(&self, d: usize) -> Option<u8> {
+        self.raid.as_ref()?.locks.iter().find(|l| l.0 as usize == d).map(|l| l.1)
+    }
+
+    /// The doors that are locked for the player with what he has, or for everybody else.
+    pub fn locked_for(&self, player: bool) -> Vec<u32> {
+        self.raid.iter().flat_map(|r| r.locks.iter().filter(move |l| !player || r.bag.count(l.1) == 0)).map(|l| l.0).collect()
+    }
+
+    /// Somebody turns the handle. With the key he unlocks it for good; without it is only heard that he tried.
+    pub(super) fn stays_locked(&mut self, i: usize, d: usize) -> bool {
+        let Some(key) = self.wants_key(d) else { return false };
+        let has = i == self.seat() && self.raid.as_ref().is_some_and(|r| r.bag.count(key) > 0);
+        if has {
+            self.raid.as_mut().expect("a raid").locks.retain(|l| l.0 as usize != d);
+        } else {
+            let at = self.door(d).at;
+            self.sound(SoundKind::Pin, i, [at[0], at[1] + 1.1, at[2]]);
+        }
+        !has
     }
 
     /// Kilograms on the body of the player beside his bag.
@@ -374,8 +411,9 @@ impl Battle {
             }
         }
         let me = self.player();
-        let gate = r.stage.plan.exit.expect("the works have a gate");
-        r.leaving = if me.alive && gate.holds([me.x, me.y, me.z]) { r.leaving + 1 } else { 0 };
+        let gate = r.stage.plan.exits.iter().position(|e| me.alive && e.area.holds([me.x, me.y, me.z]));
+        let opens = gate.is_some_and(|g| r.stage.plan.exits[g].asks.is_none_or(|key| r.bag.count(key) > 0));
+        (r.leaving, r.at_gate) = (if opens { r.leaving + 1 } else { 0 }, gate);
         let end = if !me.alive { Some(End::Dead) } else if r.leaving >= LEAVES { Some(End::Out) } else if self.step >= LASTS { Some(End::Late) } else { None };
         r.end = r.end.or(end);
         let over = r.end.is_some();
@@ -386,7 +424,7 @@ impl Battle {
     pub fn raid_truth(&self) -> Option<RaidTruth> {
         let r = self.raid.as_ref()?;
         let had = r.bag.worth();
-        Some(RaidTruth { end: r.end, s: self.step as f32 / STEPS_PER_S as f32, carried_out: if r.end == Some(End::Out) { had } else { 0 }, had, kg: r.bag.kg(), searched: r.searched, dropped: r.dropped })
+        Some(RaidTruth { end: r.end, s: self.step as f32 / STEPS_PER_S as f32, carried_out: if r.end == Some(End::Out) { had } else { 0 }, had, kg: r.bag.kg(), searched: r.searched, dropped: r.dropped, gate: r.at_gate.filter(|_| r.end == Some(End::Out)), unlocked: r.stage.plan.locks.len().saturating_sub(r.locks.len()) as u32 })
     }
 
     /// What one of the four does while he sees nobody: goes from place to place of his part, stands there for a while, and looks where he heard or lost
@@ -396,7 +434,7 @@ impl Battle {
         let stage = raid.stage.clone();
         let mut walk = std::mem::take(&mut raid.walks[i]);
         self.raid = Some(raid);
-        let part = stage.plan.parts[(i - 1) % stage.plan.parts.len()];
+        let (part, locked) = (stage.plan.parts[(i - 1) % stage.plan.parts.len()], self.locked_for(false));
         let f = &self.fighters[i];
         let here = [f.x, f.y, f.z];
         // As near to there as his part goes.
@@ -405,7 +443,7 @@ impl Battle {
         if let Some((at, step)) = known.filter(|k| k.1 > walk.after + 30) {
             // Something may stand just there.
             let about = [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)].map(|(x, z)| [at[0] + x, at[1], at[2] + z]);
-            if let Some(way) = about.into_iter().find_map(|at| stage.ways.way(here, at)) {
+            if let Some(way) = about.into_iter().find_map(|at| stage.ways.way(here, at, &locked)) {
                 walk = Walk { way, after: step, ..Walk::default() };
             }
         }
@@ -421,7 +459,7 @@ impl Battle {
                 walk.rests = 45 + self.rng.below(150);
                 for _ in 0..8 {
                     let to = [self.rng.range_f32(part.lo[0], part.hi[0]), part.y, self.rng.range_f32(part.lo[1], part.hi[1])];
-                    if let Some(way) = stage.ways.near(to).and_then(|n| stage.ways.way(here, stage.ways.places[n as usize])) {
+                    if let Some(way) = stage.ways.near(to).and_then(|n| stage.ways.way(here, stage.ways.places[n as usize], &locked)) {
                         walk.way = way;
                         break;
                     }
@@ -524,7 +562,7 @@ mod tests {
         let mut b = raid(2);
         lay(&mut b, named("platinum wire"));
         b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
-        let gate = state(&b).stage.plan.exit.unwrap();
+        let gate = state(&b).stage.plan.gate();
         let outside = [gate.middle()[0], gate.y, if gate.middle()[2] > 64.0 { gate.lo[1] - 1.0 } else { gate.hi[1] + 1.0 }];
         put(&mut b, gate.middle(), 0.0);
         b.act_unseen(&[StepInput::wait(LEAVES - 1)]).unwrap();
@@ -546,7 +584,7 @@ mod tests {
         lay(&mut b, named("platinum wire"));
         b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
         // Also in the gate, a step before he would be out.
-        let gate = state(&b).stage.plan.exit.unwrap().middle();
+        let gate = state(&b).stage.plan.gate().middle();
         put(&mut b, gate, 0.0);
         b.raid.as_mut().unwrap().leaving = LEAVES - 1;
         b.hurt(0, 1, 500.0);
@@ -747,7 +785,7 @@ mod tests {
         assert_eq!([on(steel), on(plan.parts[2].middle()), on(plan.starts[0]), on(plan.rooms[0].1.middle())], [Some(Floor::Steel), Some(Floor::Wood), Some(Floor::Concrete), Some(Floor::Concrete)]);
         assert_eq!(Battle::new(3, BattleConfig { bots: 1, size_m: 400.0, like: false, ..BattleConfig::official_close() }).floor_of_the_works([200.0, 3.0, 200.0]), None);
         // As far as somebody who runs on it is heard at all.
-        let mut heard = |at: [f32; 3], floor: Floor, far: f32| {
+        let heard = |at: [f32; 3], floor: Floor, far: f32| {
             let mut m = super::super::sound::Mixer::new(1, 0);
             m.make_with(SoundKind::Run, 1, at, 1, 0, floor);
             let mut out = Vec::new();
@@ -789,11 +827,66 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_door_opens_to_its_key_alone_and_neither_to_a_boot_nor_to_a_bot() {
+        for seed in 0..6 {
+            let mut b = raid(seed);
+            let r = state(&b);
+            assert_eq!(r.locks.len(), 2, "seed {seed}: the strongroom has two doors");
+            // Without its key nothing in there can be come to; every key can.
+            let gate = r.stage.plan.gate().middle();
+            let reach = r.stage.ways.reach(gate, &b.locked_for(true)).unwrap();
+            let comes = |p: [f32; 3]| r.stage.ways.near(p).is_some_and(|n| reach[n as usize].is_finite());
+            for c in &r.chests {
+                assert_eq!(comes(c.stand.before), c.stand.room != wares::Use::Strongroom, "seed {seed}: {:?}", c.stand);
+            }
+            for key in [wares::STRONG_KEY, wares::WEST_KEY, wares::EAST_KEY] {
+                assert_eq!(r.chests.iter().filter(|c| c.stand.room != wares::Use::Strongroom).map(|c| c.left.iter().filter(|w| **w == key).count()).sum::<usize>(), 1, "seed {seed}");
+            }
+            let d = r.locks[(seed % 2) as usize].0 as usize;
+            b.raid.as_mut().unwrap().lying.clear();
+            b.raid.as_mut().unwrap().chests.clear();
+            let door = *b.door(d);
+            let to = |b: &mut Battle| put(b, [door.at[0] + 1.1 * door.out.sin(), door.at[1], door.at[2] + 1.1 * door.out.cos()], door.out + std::f32::consts::PI);
+            to(&mut b);
+            for keys in [vec!["f"], vec!["f", "LeftShift"], vec!["f", "LeftShift"]] {
+                b.act_unseen(&[StepInput::hold(&keys, 1), StepInput::wait(40)]).unwrap();
+            }
+            assert!(b.is_shut(d) && !b.doors[d].opens && b.truth().doors_opened == 0, "seed {seed}");
+            b.raid.as_mut().unwrap().bag.takes(wares::EAST_KEY, true, 0.0);
+            to(&mut b);
+            b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(20)]).unwrap();
+            assert!(b.is_shut(d), "another key");
+            b.raid.as_mut().unwrap().bag.takes(wares::STRONG_KEY, true, 0.0);
+            b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(20)]).unwrap();
+            assert!(!b.is_shut(d) && state(&b).locks.len() == 1 && b.raid_truth().unwrap().unlocked == 1);
+        }
+    }
+
+    #[test]
+    fn a_gate_with_a_lock_lets_nobody_out_without_its_key() {
+        for (gate, key) in [(1, wares::WEST_KEY), (2, wares::EAST_KEY)] {
+            let mut b = raid(gate as u64);
+            let area = state(&b).stage.plan.exits[gate].area;
+            put(&mut b, area.middle(), 0.0);
+            b.act_unseen(&[StepInput::wait(LEAVES + 30)]).unwrap();
+            assert!(!b.over() && state(&b).leaving == 0);
+            // The other key is none.
+            b.raid.as_mut().unwrap().bag.takes(if gate == 1 { wares::EAST_KEY } else { wares::WEST_KEY }, true, 0.0);
+            b.act_unseen(&[StepInput::wait(LEAVES)]).unwrap();
+            assert!(!b.over());
+            b.raid.as_mut().unwrap().bag.takes(key, true, 0.0);
+            b.act_unseen(&[StepInput::wait(LEAVES)]).unwrap();
+            let t = b.raid_truth().unwrap();
+            assert!(b.over() && t.end == Some(End::Out) && t.gate == Some(gate));
+        }
+    }
+
+    #[test]
     fn nobody_begins_where_he_sees_the_player() {
         for seed in 0..30 {
             let b = Battle::new(seed, BattleConfig::raid(0.0));
             let me = b.player();
-            let gate = state(&b).stage.plan.exit.unwrap().middle();
+            let gate = state(&b).stage.plan.gate().middle();
             assert!((me.x - gate[0]).hypot(me.z - gate[2]) > 30.0, "seed {seed}: beside the gate");
             for f in &b.fighters[1..] {
                 assert!((f.x - me.x).hypot(f.z - me.z) > BEGINS_M && b.blocked([me.x, me.y + 1.6, me.z], [f.x, f.y + 1.2, f.z]), "seed {seed}");

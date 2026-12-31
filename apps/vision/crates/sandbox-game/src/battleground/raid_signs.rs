@@ -3,9 +3,9 @@
 //! the clock of the zone does, and is read as that is.
 
 use super::bag::{ACROSS, DOWN, EASY_KG};
-use super::foundry::{ABOVE, GATE, GROUND};
+use super::foundry::{ABOVE, BARRED, GATE, GROUND};
 use super::raid::LEAVES;
-use super::view::{read_number, View, FRAME_H, FRAME_W, PICK_AT};
+use super::view::{read_number, View, DOOR_AT, FRAME_H, FRAME_W, PICK_AT};
 use super::wares::{of, WARES};
 use super::world::{Battle, Solid};
 use crate::render::GameFrame;
@@ -42,9 +42,13 @@ const BAG: (usize, usize) = (24, 104);
 const CELL: usize = 36;
 const FRAME: C = [222.0, 150.0, 70.0];
 const EMPTY: C = [56.0, 58.0, 62.0];
-/// Added to the number of a thing, so that it always has two figures; and once more if it lies on its side.
+/// Added to the number of a thing, so that it always has two figures.
 const FIRST: u32 = 10;
-const TURNED: u32 = 50;
+/// Beside the sign for a door: a padlock, red without the key and green with it. And under the bar: the key that this gate wants.
+const LOCK_AT: (usize, usize) = (DOOR_AT.0 + 64, DOOR_AT.1);
+const ASKS: (usize, usize, usize, usize) = (W / 2 - 30, 218, 60, 23);
+const OPENS: C = [60.0, 190.0, 100.0];
+const BARS: C = [220.0, 70.0, 56.0];
 
 /// What lies at his feet, as the sign says it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +81,9 @@ pub struct RaidSigns {
     pub searching: Option<f32>,
     pub leaving: Option<f32>,
     pub can_search: bool,
+    /// The door before him is locked, and whether he has the key; and the key that the gate he stands in wants.
+    pub locked: Option<bool>,
+    pub asks: Option<u8>,
     pub thing: Option<Thing>,
     pub bag: Option<Vec<Packed>>,
 }
@@ -103,6 +110,13 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
         (s.searching, s.leaving) = ((seeks > 0.0).then_some(seeks), (goes > 0.0).then_some(goes));
     }
     s.can_search = says(frame, SEARCH_AT) && near(at(SEARCH_AT.0 + 45, SEARCH_AT.1 + 18), SEARCHES, 60.0);
+    let (x, y) = LOCK_AT;
+    if near(at(x + 13, y + 17), DARK, 40.0) && near(at(x + 2, y + 2), WHITE, 40.0) {
+        s.locked = [(OPENS, true), (BARS, false)].into_iter().find(|(c, _)| near(at(x + 7, y + 17), *c, 60.0)).map(|l| l.1);
+    }
+    if plate(ASKS) && near(at(ASKS.0 + 8, ASKS.1 + 15), BARS, 60.0) {
+        s.asks = read_number(frame, (ASKS.0 + 52, ASKS.1 + 4, DOT), INK).and_then(|n| n.checked_sub(FIRST)).filter(|w| (*w as usize) < WARES.len()).map(|w| w as u8);
+    }
     if plate(THING) {
         let n = THING_RIGHTS.map(|right| read_number(frame, (right, THING.1 + 4, DOT), INK));
         if let [Some(ware), Some(worth), Some(cells), Some(kg)] = n {
@@ -116,8 +130,8 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
         s.bag = Some(cells.filter_map(|c| {
             let (x, y) = corner(c);
             let n = read_number(frame, (x + 30, y + 7, DOT), INK)?;
-            let turned = n >= TURNED;
-            let ware = n.checked_sub(if turned { TURNED } else { FIRST }).filter(|w| (*w as usize) < WARES.len())?;
+            let turned = near(at(x + 27, y + 27), WHITE, 60.0);
+            let ware = n.checked_sub(FIRST).filter(|w| (*w as usize) < WARES.len())?;
             // The frame about it, left and above.
             let chosen = [(2, 12), (2, 20), (10, 2), (20, 2)].iter().all(|(a, b)| near(at(x + a, y + b), WHITE, 60.0));
             Some(Packed { ware: ware as u8, at: c, turned, chosen })
@@ -162,6 +176,15 @@ impl View<'_> {
             self.fill(x - 4, y - 4, w + 8, h + 8, DARK);
             self.fill(x, y, ((part.min(1.0) * w as f32).round() as usize).max(1), h, c);
         }
+        if let Some(key) = raid.at_gate.and_then(|g| raid.stage.plan.exits[g].asks).filter(|key| raid.bag.count(*key) == 0) {
+            let (x, y, w, h) = ASKS;
+            self.fill(x, y, w, h, DARK);
+            self.fill(x + 4, y + 10, 12, 9, BARS);
+            self.fill(x + 6, y + 4, 8, 6, BARS);
+            self.fill(x + 8, y + 6, 4, 4, DARK);
+            self.fill(x + 20, y + 18, 32, 3, of(key).paint);
+            self.number(x + 52, y + 4, u32::from(key) + FIRST, DOT, WHITE);
+        }
         if raid.open {
             self.open_bag();
         }
@@ -193,6 +216,18 @@ impl View<'_> {
         true
     }
 
+    /// A padlock beside the sign for a door that is locked.
+    pub(super) fn lock_sign(&mut self, door: usize) {
+        let game = self.game;
+        let Some(key) = game.wants_key(door) else { return };
+        let ((x, y), c) = (LOCK_AT, if game.raid.as_ref().is_some_and(|r| r.bag.count(key) > 0) { OPENS } else { BARS });
+        self.fill(x, y, 26, 26, WHITE);
+        self.fill(x + 8, y + 4, 10, 9, c);
+        self.fill(x + 11, y + 7, 4, 6, WHITE);
+        self.fill(x + 5, y + 12, 16, 11, c);
+        self.fill(x + 12, y + 15, 3, 5, DARK);
+    }
+
     fn letter(&mut self, at: (usize, usize), c: C) {
         self.fill(at.0, at.1, 26, 26, c);
         for (a, b, w, h) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
@@ -215,7 +250,8 @@ impl View<'_> {
             self.fill(x + 1, y + 1, w - 2, h - 2, if n == raid.chosen { WHITE } else { DARK });
             self.fill(x + 4, y + 4, w - 8, h - 8, of(p.ware).paint);
             self.fill(x + 5, y + 5, 26, 19, DARK);
-            self.number(x + 30, y + 7, u32::from(p.ware) + if p.turned { TURNED } else { FIRST }, DOT, WHITE);
+            self.number(x + 30, y + 7, u32::from(p.ware) + FIRST, DOT, WHITE);
+            self.fill(x + 23, y + 24, 8, 7, if p.turned { WHITE } else { DARK });
         }
         // Of the chosen one: worth and weight.
         if let Some(p) = raid.bag.all.get(raid.chosen) {
@@ -244,8 +280,8 @@ pub(super) fn floor_plan(game: &Battle, across: usize) -> Vec<C> {
     for h in plan.houses.iter().filter(|h| (h.floor - GROUND).abs() < 0.1 && h.lo != whole.lo) {
         paint(h.lo, h.hi, [172.0, 160.0, 138.0]);
     }
-    if let Some(gate) = plan.exit {
-        paint(gate.lo, gate.hi, GATE);
+    for e in &plan.exits {
+        paint(e.area.lo, e.area.hi, if e.asks.is_some() { BARRED } else { GATE });
     }
     let eye = GROUND + 1.1;
     for b in game.blocks.iter().filter(|b| b.y[0] < eye && b.y[1] > eye) {
@@ -389,12 +425,40 @@ mod tests {
             before = part;
         }
         let mut b = raid(5, 1.0);
-        let gate = b.raid.as_ref().unwrap().stage.plan.exit.unwrap().middle();
+        let gate = b.raid.as_ref().unwrap().stage.plan.gate().middle();
         let f = &mut b.fighters[0];
         (f.x, f.y, f.z) = (gate[0], gate[1], gate[2]);
         b.act_unseen(&[StepInput::wait(LEAVES / 2)]).unwrap();
         let said = both(&b, "leaving");
         assert!((said.leaving.unwrap() - 0.5).abs() < 0.03 && said.searching.is_none(), "{said:?}");
+    }
+
+    #[test]
+    fn a_lock_is_seen_and_whether_he_has_the_key_and_so_is_what_a_gate_wants() {
+        use super::super::wares::{EAST_KEY, STRONG_KEY, WEST_KEY};
+        let mut b = raid(4, 0.0);
+        let plan = b.raid.as_ref().unwrap().stage.plan.clone();
+        let d = b.raid.as_ref().unwrap().locks[0].0 as usize;
+        let door = *b.door(d);
+        let f = &mut b.fighters[0];
+        (f.x, f.y, f.z, f.yaw) = (door.at[0] + 1.2 * door.out.sin(), door.at[1], door.at[2] + 1.2 * door.out.cos(), door.out + std::f32::consts::PI);
+        assert_eq!(both(&b, "locked").locked, Some(false));
+        b.raid.as_mut().unwrap().bag.takes(STRONG_KEY, true, 0.0);
+        assert_eq!(both(&b, "with the key").locked, Some(true));
+        b.act_unseen(&[StepInput::hold(&["f"], 1), StepInput::wait(20)]).unwrap();
+        assert_eq!(both(&b, "open").locked, None);
+        for (gate, key) in [(1, WEST_KEY), (2, EAST_KEY)] {
+            let at = plan.exits[gate].area.middle();
+            let f = &mut b.fighters[0];
+            (f.x, f.y, f.z) = (at[0], at[1], at[2]);
+            b.act_unseen(&[StepInput::wait(30)]).unwrap();
+            let s = both(&b, "a gate");
+            assert_eq!((s.asks, s.leaving), (Some(key), None));
+            b.raid.as_mut().unwrap().bag.takes(key, true, 0.0);
+            b.act_unseen(&[StepInput::wait(30)]).unwrap();
+            let s = both(&b, "a gate with its key");
+            assert!(s.asks.is_none() && s.leaving.is_some());
+        }
     }
 
     #[test]
@@ -416,7 +480,7 @@ mod tests {
         assert!(super::super::player::read_signs(&frame).map_open);
         let scale = b.config.size_m / 480.0;
         let on = |x: f32, z: f32| frame.pixel(272 + (x / scale) as u32, 48 + 479 - (z / scale) as u32);
-        let gate = b.raid.as_ref().unwrap().stage.plan.exit.unwrap().middle();
+        let gate = b.raid.as_ref().unwrap().stage.plan.gate().middle();
         assert!(near(on(gate[0], gate[2]), GATE, 8.0), "{:?}", on(gate[0], gate[2]));
         let me = b.player();
         let (x, z) = super::super::player::read_place(&frame, me.yaw).expect("his mark");

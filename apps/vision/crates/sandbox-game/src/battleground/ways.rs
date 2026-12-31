@@ -20,6 +20,8 @@ pub struct Ways {
     pub places: Vec<[f32; 3]>,
     links: Vec<[u32; 8]>,
     tight: Vec<bool>,
+    /// The door in whose gap a place lies, by its number.
+    pub(super) door: HashMap<u32, u32>,
     at: HashMap<(i32, i32), Vec<u32>>,
 }
 
@@ -78,6 +80,12 @@ impl Ways {
                 }
             }
         }
+        for d in 0..b.doors.len() {
+            let at = b.door(d).at;
+            let about = (0..w.places.len() as u32).filter(|n| { let p = w.places[*n as usize]; (p[1] - at[1]).abs() < 0.3 && b.door(d).sees(p[0], p[2]).0.abs() < 0.3 && (p[0] - at[0]).hypot(p[2] - at[2]) < 0.6 });
+            let about: Vec<u32> = about.collect();
+            w.door.extend(about.into_iter().map(|n| (n, d as u32)));
+        }
         w.tight = w.links.iter().map(|l| l.contains(&NONE)).collect();
         w
     }
@@ -103,7 +111,7 @@ impl Ways {
     }
 
     /// How many metres it is from a place to all others, a little more along walls; and from where one comes to each. `until`: it ends there.
-    fn spread(&self, from: u32, until: Option<u32>) -> (Vec<f32>, Vec<u32>) {
+    fn spread(&self, from: u32, until: Option<u32>, shut: &[u32]) -> (Vec<f32>, Vec<u32>) {
         let (mut far, mut came) = (vec![f32::INFINITY; self.places.len()], vec![NONE; self.places.len()]);
         let goal = until.map(|n| self.places[n as usize]);
         let left = |n: u32| goal.map_or(0.0, |g| { let p = self.places[n as usize]; (p[0] - g[0]).hypot(p[2] - g[2]) });
@@ -118,7 +126,7 @@ impl Ways {
             if reached.0 > key(far[n as usize] + left(n)).0 {
                 continue;
             }
-            for (k, m) in self.links[n as usize].iter().enumerate().filter(|l| *l.1 != NONE) {
+            for (k, m) in self.links[n as usize].iter().enumerate().filter(|l| *l.1 != NONE && (shut.is_empty() || !self.door.get(l.1).is_some_and(|d| shut.contains(d)))) {
                 let long = if k < 4 { PART_M } else { PART_M * std::f32::consts::SQRT_2 } * if self.tight[*m as usize] { TIGHT } else { 1.0 };
                 let to = far[n as usize] + long;
                 if to < far[*m as usize] - 1e-4 {
@@ -130,15 +138,15 @@ impl Ways {
         (far, came)
     }
 
-    /// Metres from here to every place of the net.
-    pub fn reach(&self, from: [f32; 3]) -> Option<Vec<f32>> {
-        Some(self.spread(self.near(from)?, None).0)
+    /// Metres from here to every place of the net. `shut`: doors he cannot go through.
+    pub fn reach(&self, from: [f32; 3], shut: &[u32]) -> Option<Vec<f32>> {
+        Some(self.spread(self.near(from)?, None, shut).0)
     }
 
     /// The way from one place to another, the next step last; empty when he stands there already.
-    pub fn way(&self, from: [f32; 3], to: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+    pub fn way(&self, from: [f32; 3], to: [f32; 3], shut: &[u32]) -> Option<Vec<[f32; 3]>> {
         let (a, b) = (self.near(from)?, self.near(to)?);
-        let (far, came) = self.spread(a, Some(b));
+        let (far, came) = self.spread(a, Some(b), shut);
         if !far[b as usize].is_finite() {
             return None;
         }

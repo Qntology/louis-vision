@@ -12,7 +12,7 @@ use sandbox_world::rng::Rng;
 
 use super::doors::HALF_SINGLE;
 use super::rooms::{House, Opening, Works, HIGH, SLAB, STOREY};
-use super::wares::{Chest, Use};
+use super::wares::{Chest, Use, EAST_KEY, STRONG_KEY, WEST_KEY};
 use super::ways::PART_M;
 use super::world::{Block, Solid};
 
@@ -43,6 +43,8 @@ const TABLE: C = [156.0, 132.0, 98.0];
 const BOXES: [C; 3] = [[150.0, 122.0, 82.0], [116.0, 124.0, 92.0], [138.0, 104.0, 84.0]];
 /// The gate: seen from afar, and nothing else in the works has its green.
 pub const GATE: C = [58.0, 176.0, 92.0];
+/// The same for one that wants a key.
+pub const BARRED: C = [226.0, 132.0, 40.0];
 
 /// Where somebody begins, or an area on one floor: two corners and the height of the floor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +89,24 @@ pub struct Plan {
     pub starts: Vec<[f32; 3]>,
     /// The part of the works each of the four keeps to.
     pub parts: Vec<Area>,
-    pub exit: Option<Area>,
+    /// The ways out. The first asks for nothing.
+    pub exits: Vec<Exit>,
+    /// The middles of the doors that are locked, and the key they want.
+    pub locks: Vec<([f32; 3], u8)>,
+}
+
+/// A way out, and what one has to have in the bag for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Exit {
+    pub area: Area,
+    pub asks: Option<u8>,
+}
+
+impl Plan {
+    /// The gate that is open to everybody.
+    pub fn gate(&self) -> Area {
+        self.exits[0].area
+    }
 }
 
 /// What a wall has in it: a door, a window, or just a hole, by the place along the wall.
@@ -261,14 +280,14 @@ impl Plan {
                 point(head);
             }
         }
-        for a in self.rooms.iter_mut().map(|r| &mut r.1).chain(&mut self.parts).chain(&mut self.exit) {
+        for a in self.rooms.iter_mut().map(|r| &mut r.1).chain(&mut self.parts).chain(self.exits.iter_mut().map(|e| &mut e.area)) {
             flip(&mut a.lo, &mut a.hi);
         }
         for c in &mut self.chests {
             point(&mut c.at);
             point(&mut c.before);
         }
-        self.floors.iter_mut().map(|f| &mut f.0).chain(&mut self.starts).for_each(point);
+        self.floors.iter_mut().map(|f| &mut f.0).chain(self.locks.iter_mut().map(|l| &mut l.0)).chain(&mut self.starts).for_each(point);
     }
 }
 
@@ -292,7 +311,7 @@ pub fn build(seed: u64) -> Plan {
     let mut p = Plan::default();
     let (whole, end) = (at(0.0, 0.0), at(LONG[0], LONG[1]));
     // Which room is what, and which of the two gates in the south is open.
-    let mut uses = [Use::Stores, Use::Stores, Use::Workshop, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps];
+    let mut uses = [Use::Stores, Use::Strongroom, Use::Workshop, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps];
     for i in (1..uses.len()).rev() {
         uses.swap(i, dice.below(i as u32 + 1) as usize);
     }
@@ -334,7 +353,7 @@ pub fn build(seed: u64) -> Plan {
     for (n, (x, z, side, what)) in rows.iter().enumerate() {
         let (k, run) = (side % 2, if side % 2 == 0 { x } else { z });
         let door = dice.range_f32(run[0] + 3.0, run[1] - 3.0) + AT[k];
-        let works = if matches!(what, Use::Stores | Use::Pumps | Use::Lockers) { Works::Dim } else { Works::Lit };
+        let works = if matches!(what, Use::Stores | Use::Strongroom | Use::Pumps | Use::Lockers) { Works::Dim } else { Works::Lit };
         // A window beside the door would be a second gap; it looks out where there is another side to the hall.
         let mut gaps = vec![(0, *side, Gap::Door(door))];
         if works == Works::Lit {
@@ -346,6 +365,14 @@ pub fn build(seed: u64) -> Plan {
         gaps.push(if n % 2 == 0 { (0, next, Gap::Door(p_at)) } else { (0, next + 2, Gap::Hole(p_at - HALF_SINGLE, p_at + HALF_SINGLE, 0.0, 2.2)) });
         let home = p.walls(&Room { lo: at(x[0], z[0]), hi: at(x[1], z[1]), floor: GROUND, storeys: 1, works, gaps: &gaps });
         p.roof(home);
+        if *what == Use::Strongroom {
+            // Its own door and that to its neighbour.
+            let middle = |k: usize, along: f32, side: f32| { let mut m = [side + AT[1 - k], GROUND, side + AT[1 - k]]; m[k * 2] = along; m };
+            let run = |r: &([f32; 2], [f32; 2], usize, Use)| if side % 2 == 0 { r.0 } else { r.1 };
+            let front = if side % 2 == 0 { z } else { x };
+            p.locks.push((middle(side % 2, amid(door), if *side < 2 { front[1] } else { front[0] }), STRONG_KEY));
+            p.locks.push((middle(1 - side % 2, p_at, run(&rows[n - n % 2])[1]), STRONG_KEY));
+        }
         doors.push(door);
         p.rooms.push((*what, Area { lo: at(x[0], z[0]), hi: at(x[1], z[1]), y: GROUND }));
     }
@@ -421,7 +448,16 @@ pub fn build(seed: u64) -> Plan {
 
     let gate = SOUTH[gate];
     let wide = (gate[0] + 6.0, gate[1] - 6.0);
-    p.exit = Some(Area { lo: at(wide.0, 0.6), hi: at(wide.1, 4.6), y: GROUND });
+    p.exits.push(Exit { area: Area { lo: at(wide.0, 0.6), hi: at(wide.1, 4.6), y: GROUND }, asks: None });
+    // Two more want a key: behind the offices, and at the end of the corridor in the north-east.
+    for (lo, hi, wall, asks) in [([0.2, 33.0], [3.6, 38.6], [0.1, 0.22], WEST_KEY), ([100.4, 52.4], [103.8, 56.6], [103.78, 103.9], EAST_KEY)] {
+        p.exits.push(Exit { area: Area { lo: at(lo[0], lo[1]), hi: at(hi[0], hi[1]), y: GROUND }, asks: Some(asks) });
+        p.stands(at(wall[0], lo[1] + 0.4), at(wall[1], hi[1] - 0.4), [GROUND, GROUND + 2.7], Solid::Wall, BARRED);
+        let inner = if lo[0] < 1.0 { hi[0] } else { lo[0] };
+        for (a, b) in [([inner - 0.1, lo[1]], [inner + 0.1, hi[1]]), ([lo[0], lo[1] - 0.1], [hi[0], lo[1] + 0.1]), ([lo[0], hi[1] - 0.1], [hi[0], hi[1] + 0.1])] {
+            p.stands(at(a[0], a[1]), at(b[0], b[1]), [GROUND - 0.01, GROUND + 0.012], Solid::Floor, BARRED);
+        }
+    }
     p.stands(at(wide.0 + 1.0, 0.5), at(wide.1 - 1.0, 0.62), [GROUND, GROUND + 2.7], Solid::Wall, GATE);
     for (a, b) in [((wide.0, 4.5), (wide.1, 4.7)), ((wide.0 - 0.1, 0.62), (wide.0 + 0.1, 4.7)), ((wide.1 - 0.1, 0.62), (wide.1 + 0.1, 4.7))] {
         p.stands(at(a.0, a.1), at(b.0, b.1), [GROUND - 0.01, GROUND + 0.012], Solid::Floor, GATE);
@@ -525,7 +561,7 @@ fn furnish(p: &mut Plan, dice: &mut Rng, (x, z): ([f32; 2], [f32; 2]), side: usi
                 continue;
             }
             match what {
-                Use::Stores | Use::Lockers => p.puts(place((a + b) / 2.0, d), size(b - a, 0.6, 2.1), RACK),
+                Use::Stores | Use::Strongroom | Use::Lockers => p.puts(place((a + b) / 2.0, d), size(b - a, 0.6, 2.1), RACK),
                 Use::Pumps => p.puts(place((a + b) / 2.0, d), size(1.8, 1.4, 1.5), PRESS[row]),
                 _ => p.puts(place((a + b) / 2.0, d), size((b - a).min(3.6), 0.9, 0.85), TABLE),
             }
@@ -560,9 +596,10 @@ impl super::Battle {
     pub fn cut_off(&self) -> Vec<String> {
         let Some(raid) = &self.raid else { return Vec::new() };
         let (plan, ways) = (&raid.stage.plan, &raid.stage.ways);
-        let Some(to_gate) = plan.exit.and_then(|e| ways.reach(e.middle())) else { return vec!["the gate".into()] };
+        let Some(to_gate) = ways.reach(plan.gate().middle(), &[]) else { return vec!["the gate".into()] };
         let comes = |p: [f32; 3]| ways.near(p).is_some_and(|n| to_gate[n as usize].is_finite());
-        let mut out: Vec<String> = plan.starts.iter().filter(|s| !comes(**s)).map(|s| format!("a start {s:?}")).collect();
+        let mut out: Vec<String> = plan.exits.iter().filter(|e| !comes(e.area.middle())).map(|e| format!("a gate {e:?}")).collect();
+        out.extend(plan.starts.iter().filter(|s| !comes(**s)).map(|s| format!("a start {s:?}")));
         out.extend(plan.chests.iter().filter(|c| !comes(c.before) || !self.room_for(c.before)).map(|c| format!("{c:?}")));
         out.extend(plan.floors.iter().filter(|f| !comes(f.0)).map(|f| format!("a thing {f:?}")));
         out.extend(plan.rooms.iter().filter(|r| ways.places.iter().filter(|p| r.1.holds(**p)).count() < 100).map(|r| format!("a room {r:?}")));
@@ -614,7 +651,7 @@ mod tests {
                     continue;
                 }
                 let h = c.houses[house].clone();
-                let round = Ways::from(&c, plan.exit.unwrap().middle());
+                let round = Ways::from(&c, plan.gate().middle());
                 assert!(round.places.iter().any(|p| p[1] == GROUND && (0..2).all(|k| p[k * 2] > h.lo[k] + 0.3 && p[k * 2] < h.hi[k] - 0.3)), "seed {seed}: {d} shuts {:?}", h.lo);
             }
             // A way goes through the middle of every door, and none hangs down into what is under its floor.
@@ -634,10 +671,10 @@ mod tests {
             (0..b.doors.len()).for_each(|d| b.sets_door(d, 1.0));
             let stage = b.raid.as_ref().unwrap().stage.clone();
             let find = |y: f32, use_: Use| stage.plan.rooms.iter().find(|r| r.0 == use_ && r.1.y == y).unwrap().1.middle();
-            let (under, above, gate) = (find(UNDER, Use::Passage), find(ABOVE, Use::Office), stage.plan.exit.unwrap().middle());
+            let (under, above, gate) = (find(UNDER, Use::Passage), find(ABOVE, Use::Office), stage.plan.gate().middle());
             for to in [under, above, gate] {
                 let me = b.player();
-                let mut way = stage.ways.way([me.x, me.y, me.z], to).expect("a way");
+                let mut way = stage.ways.way([me.x, me.y, me.z], to, &[]).expect("a way");
                 for _ in 0..3000 {
                     let me = b.player();
                     let here = [me.x, me.y, me.z];
@@ -653,9 +690,9 @@ mod tests {
     #[test]
     fn the_seed_turns_the_works_and_moves_what_stands_in_them() {
         let plans: Vec<Plan> = (0..24).map(build).collect();
-        let turned: std::collections::HashSet<(bool, bool)> = plans.iter().map(|p| (p.parts[2].middle()[0] > SIZE / 2.0, p.exit.unwrap().middle()[2] > SIZE / 2.0)).collect();
+        let turned: std::collections::HashSet<(bool, bool)> = plans.iter().map(|p| (p.parts[2].middle()[0] > SIZE / 2.0, p.gate().middle()[2] > SIZE / 2.0)).collect();
         assert_eq!(turned.len(), 4);
-        let gates: std::collections::HashSet<i32> = plans.iter().map(|p| p.exit.unwrap().middle()[0] as i32).collect();
+        let gates: std::collections::HashSet<i32> = plans.iter().map(|p| p.gate().middle()[0] as i32).collect();
         assert!(gates.len() >= 2, "{gates:?}");
         let sum = |p: &Plan| p.blocks.iter().map(|b| f64::from(b.lo[0] * 3.0 + b.hi[1])).sum::<f64>();
         assert!(plans.windows(2).all(|w| (sum(&w[0]) - sum(&w[1])).abs() > 0.1));
@@ -670,7 +707,7 @@ mod tests {
             // Behind one of the windows without glass, and people anywhere in the nearer half of the hall.
             let office = plan.parts[2];
             let out = if office.middle()[0] < SIZE / 2.0 { 1.0 } else { -1.0 };
-            let turned = plan.exit.unwrap().middle()[2] > SIZE / 2.0;
+            let turned = plan.gate().middle()[2] > SIZE / 2.0;
             let (x, z) = (if out > 0.0 { office.hi[0] - 0.7 } else { office.lo[0] + 0.7 }, if turned { SIZE - AT[1] - 27.0 } else { AT[1] + 27.0 });
             let eye = [x, ABOVE + 1.62, z];
             let hall: Vec<[f32; 3]> = b.raid.as_ref().unwrap().stage.ways.places.iter().filter(|p| plan.parts[0].holds(**p)).copied().collect();
@@ -723,8 +760,8 @@ mod tests {
     fn a_sound_of_a_room_comes_out_of_its_door_into_the_hall() {
         let mut b = works(2);
         let (n, home) = b.houses.iter().enumerate().find(|(_, h)| h.floor == GROUND && h.storeys == 1).map(|(n, h)| (n, h.clone())).unwrap();
-        let door = *home.openings.iter().find(|o| !o.window).unwrap();
-        let d = (0..b.doors.len()).find(|d| b.door(*d).house as usize == n).unwrap();
+        let door = *home.openings.iter().find(|o| !o.window && b.room_of([o.at[0] + 3.0 * o.out.sin(), o.at[1], o.at[2] + 3.0 * o.out.cos()]).is_some_and(|r| r.0 + 1 == b.houses.len())).unwrap();
+        let d = (0..b.doors.len()).find(|d| b.door(*d).house as usize == n && b.door(*d).out == door.out).unwrap();
         // Deep in the room, out of sight of the ear in the hall.
         let (s, c) = door.out.sin_cos();
         let at = [door.at[0] - s * 4.0 + c * 6.0 * if door.at[0] * c.abs() + door.at[2] * s.abs() > (home.lo[0] + home.hi[0]) / 2.0 * c.abs() + (home.lo[1] + home.hi[1]) / 2.0 * s.abs() { -c.signum() } else { c.signum() }, GROUND + 0.05, door.at[2] - c * 4.0];

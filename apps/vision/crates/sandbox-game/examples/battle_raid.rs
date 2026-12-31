@@ -18,7 +18,7 @@ fn look(seed: u64, dir: &str, dark: f32) {
     b.third = false;
     let raid = b.raid.as_ref().expect("a raid");
     let plan = raid.stage.plan.clone();
-    let turned = (plan.exit.expect("a gate").middle()[2] > 64.0, plan.parts[2].middle()[0] > 64.0);
+    let turned = (plan.gate().middle()[2] > 64.0, plan.parts[2].middle()[0] > 64.0);
     // As the plan is laid out, turned as this seed turns it.
     let at = |x: f32, y: f32, z: f32| [if turned.1 { 116.0 - x } else { 12.0 + x }, y, if turned.0 { 100.0 - z } else { 28.0 + z }];
     use sandbox_game::battleground::foundry::{ABOVE, GROUND, UNDER};
@@ -29,7 +29,7 @@ fn look(seed: u64, dir: &str, dark: f32) {
         ("under_catwalk", Some(at(60.0, GROUND, 39.0)), Some(at(23.0, ABOVE, 41.0))), ("steps", Some(at(80.0, GROUND, 14.5)), Some(at(83.0, ABOVE, 21.0))),
     ];
     let mut shots: Vec<(String, Option<[f32; 3]>, Option<[f32; 3]>)> = places.into_iter().map(|(n, a, b)| (n.to_string(), a, b)).collect();
-    let gate = plan.exit.expect("a gate").middle();
+    let gate = plan.gate().middle();
     let inward = if turned.0 { -1.0 } else { 1.0 };
     shots.push(("gate".into(), Some([gate[0] + 2.0, GROUND, gate[2] + 8.0 * inward]), Some(gate)));
     for (n, c) in plan.chests.iter().enumerate().step_by(4) {
@@ -92,11 +92,12 @@ fn main() {
         (seed, b.raid_truth().expect("a raid"), t.kills, t.died_of, t.walked_m)
     }).collect();
     for (seed, r, kills, died, walked) in &ends {
-        println!("RAID {seed}: {} after {:.0} s, carried out {}, had {} ({:.1} kg), searched {}, let go {}, felled {kills}, walked {walked:.0} m{}", match r.end { Some(End::Out) => "out", Some(End::Dead) => "dead", Some(End::Late) => "late", None => "?" }, r.s, r.carried_out, r.had, r.kg, r.searched, r.dropped, died.map_or(String::new(), |d| format!(", {d:?}")));
+        println!("RAID {seed}: {} after {:.0} s, carried out {}, had {} ({:.1} kg), searched {}, let go {}, gate {}, locks {}, felled {kills}, walked {walked:.0} m{}", match r.end { Some(End::Out) => "out", Some(End::Dead) => "dead", Some(End::Late) => "late", None => "?" }, r.s, r.carried_out, r.had, r.kg, r.searched, r.dropped, r.gate.map_or("-".into(), |g| g.to_string()), r.unlocked, died.map_or(String::new(), |d| format!(", {d:?}")));
     }
     let count = |e: End| ends.iter().filter(|r| r.1.end == Some(e)).count();
     let mean = |f: &dyn Fn(&RaidTruth) -> f32| ends.iter().map(|r| f(&r.1)).sum::<f32>() / ends.len().max(1) as f32;
     let mut worth: Vec<u32> = ends.iter().map(|r| r.1.carried_out).collect();
     worth.sort_unstable();
+    println!("GATES {:?}, strongroom opened in {}", [0, 1, 2].map(|g| ends.iter().filter(|r| r.1.gate == Some(g)).count()), ends.iter().filter(|r| r.1.unlocked > 0).count());
     println!("ALL {n}: out {}, dead {}, late {}; carried out {:.0} on the mean, {} in the middle; {:.0} s, {:.1} searched, {:.2} felled", count(End::Out), count(End::Dead), count(End::Late), mean(&|r| r.carried_out as f32), worth[worth.len() / 2], mean(&|r| r.s), mean(&|r| r.searched as f32), ends.iter().map(|r| r.2 as f32).sum::<f32>() / n as f32);
 }

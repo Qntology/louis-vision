@@ -1066,6 +1066,7 @@ impl<'a> View<'a> {
             self.fill(DOOR_AT.0 + 35, DOOR_AT.1 + 3, 20, 23, [20.0; 3]);
             let shut = game.is_shut(door);
             self.fill(DOOR_AT.0 + 35, DOOR_AT.1 + 3, if shut { 20 } else { 5 }, 23, [186.0, 132.0, 74.0]);
+            self.lock_sign(door);
         }
         let (x, y, w, h) = HEALTH_BAR;
         if game.config.official_screen {

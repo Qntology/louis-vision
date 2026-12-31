@@ -47,6 +47,12 @@ pub fn ware(n: u8, at: V, seed: u64, point: f32) -> Model {
             all.cube([0.0, 0.02, 0.0], [a, 0.02, b * 1.2], UPRIGHT, dull);
             all.cube([0.03, 0.045, 0.02], [0.03, 0.008, 0.03], UPRIGHT, black);
         }
+        Form::Key => {
+            // On a tag of its colour, larger than life or nobody would find it.
+            all.cube([0.0, 0.012, 0.0], [0.07, 0.012, 0.045], UPRIGHT, dull);
+            all.drum([0.1, 0.0, 0.0], [0.1, 0.02, 0.0], 0.035, of_kind(Kind::Metal, [206.0, 206.0, 200.0]));
+            all.cube([0.19, 0.01, 0.0], [0.07, 0.01, 0.012], UPRIGHT, of_kind(Kind::Metal, [206.0, 206.0, 200.0]));
+        }
         Form::Heap => {
             all.cube([0.0, 0.09, 0.0], [a * 0.8, 0.09, b * 0.7], UPRIGHT, metal);
             all.drum([-a, 0.11, 0.0], [a, 0.11, 0.0], b * 0.45, metal);

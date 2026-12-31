@@ -2,7 +2,7 @@
 //! won and what it is worth, and is the measure for those who get only pictures and sounds. It presses the same keys as they do.
 
 use super::raid::{End, LASTS, LEAVES_S};
-use super::wares::of;
+use super::wares::{of, Sort, Use, STRONG_KEY};
 use super::world::{turn_between, Battle};
 use super::{StepInput, MAX_DX, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
 
@@ -34,13 +34,15 @@ pub struct Runner {
     left: Vec<Goal>,
     was: [f32; 3],
     stuck: u32,
-    /// Metres from every place to the gate.
+    /// Metres from every place to the nearest gate it can use, for the gates and the locked doors it was reckoned for; and to which it goes.
     to_gate: Vec<f32>,
+    known: (Vec<usize>, Vec<u32>),
+    gate: usize,
 }
 
 impl Default for Runner {
     fn default() -> Self {
-        Runner { searches: true, goal: None, way: Vec::new(), decided: 0, left: Vec::new(), was: [0.0; 3], stuck: 0, to_gate: Vec::new() }
+        Runner { searches: true, goal: None, way: Vec::new(), decided: 0, left: Vec::new(), was: [0.0; 3], stuck: 0, to_gate: Vec::new(), known: Default::default(), gate: 0 }
     }
 }
 
@@ -133,20 +135,32 @@ impl Runner {
         self.decided = b.step;
         let raid = b.raid.as_ref().expect("it plays raids");
         let ways = &raid.stage.ways;
-        let gate = raid.stage.plan.exit.expect("a gate").middle();
-        if self.to_gate.is_empty() {
-            self.to_gate = ways.reach(gate).unwrap_or_default();
+        let locked = b.locked_for(true);
+        // The gates it has what it takes for, and how far it is from everywhere to the nearest of them.
+        let gates: Vec<usize> = (0..raid.stage.plan.exits.len()).filter(|g| raid.stage.plan.exits[*g].asks.is_none_or(|key| raid.bag.count(key) > 0)).collect();
+        if self.known != (gates.clone(), locked.clone()) {
+            let each: Vec<Vec<f32>> = gates.iter().filter_map(|g| ways.reach(raid.stage.plan.exits[*g].area.middle(), &locked)).collect();
+            self.to_gate = (0..ways.places.len()).map(|n| each.iter().map(|r| r[n]).fold(f32::INFINITY, f32::min)).collect();
+            self.known = (gates.clone(), locked.clone());
         }
         let before = self.goal;
         self.goal = Some(Goal::Out);
-        if let Some(reach) = ways.reach(here).filter(|_| self.searches) {
+        let reach = ways.reach(here, &locked);
+        if let Some(reach) = &reach {
+            let far = |g: usize| ways.near(raid.stage.plan.exits[g].area.middle()).map_or(f32::INFINITY, |n| reach[n as usize]);
+            self.gate = gates.into_iter().min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or(0);
+        }
+        let gate = raid.stage.plan.exits[self.gate].area.middle();
+        if let Some(reach) = reach.filter(|_| self.searches) {
             let pace = 4.0 * b.burden(0);
             let left = (LASTS.saturating_sub(b.step)) as f32 / STEPS_PER_S as f32 - LEAVES_S as f32 - SPARE_S;
             let worn = b.worn_kg();
+            // What a key opens is worth more than the key.
+            let opens = |ware: u8| if raid.bag.count(ware) > 0 { 0.0 } else if ware == STRONG_KEY { 500.0 } else if of(ware).sort == Sort::Key { 60.0 } else { 0.0 };
             let gains = |ware: u8| raid.bag.leaves_for(ware, worn).map(|out| (of(ware).worth - out.iter().map(|n| of(raid.bag.all[*n].ware).worth).sum::<u32>()) as f32);
-            let things = raid.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Thing(n), l.at, gains(l.ware)?, 0.7)));
+            let things = raid.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Thing(n), l.at, gains(l.ware)? + opens(l.ware), 0.7)));
             let room = (raid.bag.free() as f32 / 6.0).min(1.0).max(0.35);
-            let chests = raid.chests.iter().enumerate().filter(|(_, c)| !c.searched).map(|(n, c)| { let t = c.stand.chest.takes(); (Goal::Chest(n), c.stand.before, HOPES * room, (t.0 + 2 * t.1) as f32 / STEPS_PER_S as f32) });
+            let chests = raid.chests.iter().enumerate().filter(|(_, c)| !c.searched).map(|(n, c)| { let t = c.stand.chest.takes(); (Goal::Chest(n), c.stand.before, HOPES * room * if c.stand.room == Use::Strongroom { 2.0 } else { 1.0 }, (t.0 + 2 * t.1) as f32 / STEPS_PER_S as f32) });
             let best = things.chain(chests).filter(|c| !self.left.contains(&c.0)).filter_map(|(goal, at, gain, takes)| {
                 let n = ways.near(at)? as usize;
                 let (there, back) = (reach[n] / pace, self.to_gate[n] / pace);
@@ -158,7 +172,7 @@ impl Runner {
         }
         if self.goal != before || self.way.is_empty() {
             let to = match self.goal { Some(Goal::Thing(n)) => raid.lying[n].at, Some(Goal::Chest(n)) => raid.chests[n].stand.before, _ => gate };
-            self.way = ways.way(here, to).unwrap_or_default();
+            self.way = ways.way(here, to, &locked).unwrap_or_default();
         }
     }
 
@@ -166,7 +180,7 @@ impl Runner {
     fn is_there(&mut self, b: &Battle, goal: Goal, here: [f32; 3]) -> Option<Vec<StepInput>> {
         let (raid, me) = (b.raid.as_ref().expect("it plays raids"), b.player());
         match goal {
-            Goal::Out => raid.stage.plan.exit.is_some_and(|e| e.holds(here) && flat(e.middle(), here) < 1.5).then(|| vec![StepInput::wait(ACT)]),
+            Goal::Out => Some(raid.stage.plan.exits[self.gate].area).is_some_and(|e| e.holds(here) && flat(e.middle(), here) < 1.5).then(|| vec![StepInput::wait(ACT)]),
             Goal::Thing(n) => {
                 let l = raid.lying[n];
                 if flat(l.at, here) > 1.3 || (l.at[1] - here[1]).abs() > 1.0 {
@@ -294,6 +308,18 @@ mod tests {
         assert!(out >= 7 && ends.iter().filter(|e| e.1 > 1500).count() >= 6, "{ends:?}");
         let straight = raids(BOTS, Runner::straight);
         assert!(straight.iter().filter(|e| e.0 == End::Out).count() >= 7 && straight.iter().all(|e| e.1 == 0), "{straight:?}");
+    }
+
+    #[test]
+    fn it_opens_the_strongroom_when_it_finds_the_key_and_leaves_by_the_gate_that_is_near() {
+        let ends: Vec<(u32, Option<usize>, bool)> = (900..924u64).into_par_iter().map(|seed| {
+            let mut b = Battle::new(seed, BattleConfig { bots: 0, ..BattleConfig::raid(0.0) });
+            plays(&mut b, &mut Runner::default());
+            let r = b.raid.as_ref().unwrap();
+            (b.raid_truth().unwrap().unlocked, b.raid_truth().unwrap().gate, r.chests.iter().any(|c| c.searched && c.stand.room == Use::Strongroom))
+        }).collect();
+        assert!(ends.iter().filter(|e| e.0 > 0 && e.2).count() >= 5, "{ends:?}");
+        assert!(ends.iter().filter(|e| e.1.is_some_and(|g| g > 0)).count() >= 3 && ends.iter().any(|e| e.1 == Some(0)), "{ends:?}");
     }
 
     #[test]

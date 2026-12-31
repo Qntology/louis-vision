@@ -256,6 +256,9 @@ impl Battle {
 
     /// Opens a shut door and shuts an open one, the other leaf stays. It is heard.
     pub(super) fn turns_door(&mut self, i: usize, d: usize) {
+        if self.stays_locked(i, d) {
+            return;
+        }
         self.doors[d].opens ^= true;
         (self.doors[d].hard, self.doors[d].shakes) = (false, false);
         if !self.swinging.contains(&(d as u32)) {
