@@ -348,8 +348,17 @@ struct Glimpse {
     feels: bool,
 }
 
+/// How it came out from behind its cover: what it took that for, at which side, and how far aside it believed the edge to be from where it stood.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameOut {
+    pub wall: bool,
+    pub right: bool,
+    pub edge: f32,
+}
+
 /// For the log and the counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Did {
     pub pairs: u32,
     pub refused: u32,
@@ -358,6 +367,8 @@ pub struct Did {
     pub went: [u32; 4],
     pub came: u32,
     pub outs: u32,
+    /// Those of them to the left.
+    pub outs_left: u32,
     /// Looks spent behind something; and how often it stayed in because it was hit, loaded, healed and looked at the map there.
     pub kept: u32,
     pub stayed: u32,
@@ -380,6 +391,8 @@ pub struct Behind {
     pub seeks: bool,
     pub covers: Covers,
     pub did: Did,
+    /// The last time it came out, for a drill that knows where the edge truly is.
+    pub came_out: Option<CameOut>,
     /// The drill tells it where the cover is: it takes no pair.
     pub told: bool,
     task: Option<Task>,
@@ -470,6 +483,11 @@ impl Behind {
     /// Another rule has its feet now.
     pub fn leaves(&mut self) {
         (self.task, self.kept) = (None, None);
+    }
+
+    /// What it believes to stand behind: a wall, or something round.
+    pub fn is_behind_a_wall(&self) -> Option<bool> {
+        self.kept.map(|k| k.place.wall.is_some())
     }
 
     /// For the pictures of a drill: where it believes to be hidden, and from what.
@@ -1186,6 +1204,8 @@ impl Survivor {
             kept.wider = (kept.wider + 0.12).min(1.4);
         }
         self.behind.did.outs += 1;
+        self.behind.did.outs_left += u32::from(!to_right);
+        self.behind.came_out = Some(CameOut { wall: kept.place.wall.is_some(), right: to_right, edge: if to_right { edge } else { -left } });
         // Not twice at the same height, where the cover is high enough for both.
         if !kept.low && kept.outs % 2 == 0 {
             act.push(StepInput::hold(&["c"], 1));

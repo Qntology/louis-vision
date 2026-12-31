@@ -308,7 +308,8 @@ pub struct Begins {
     pub after_s: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Fought {
     pub seed: u64,
     pub won: bool,
@@ -330,6 +331,19 @@ pub struct Fought {
     pub pairs: u32,
     pub ms: f32,
     pub did: super::survivor::behind::Did,
+    /// The step of its first shot, and how many of its rounds something solid took within three metres.
+    pub first_shot: Option<u64>,
+    pub into_cover: u32,
+    /// What it believed to stand behind when it came out first, else at the end: 0 nothing, 1 something round, 2 a wall. And what a round from him met
+    /// within three metres before it just then: 0 nothing, 1 a trunk, 2 a rock, 3 a wall, 4 something else.
+    pub kept_kind: u8,
+    pub truly_kind: u8,
+    /// That first time: how far aside it believed the edge to be, and how far its eye truly had to go to that side until his chest was free, 3 if that was
+    /// not enough; and whether it was to the left.
+    pub edge: Option<f32>,
+    pub true_edge: Option<f32>,
+    pub first_left: bool,
+    pub outs_left: u32,
 }
 
 /// How much of the body of `i` lies open to a round from an eye.
@@ -443,13 +457,25 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
         b.arrives.push((comes, 1, b.fighters[1].clone()));
         b.fighters[1].alive = false;
     }
+    let mut stood = None;
     while b.step < comes + 30 * 60 && (b.fighters[1].alive || b.fighters[1].fell.is_none()) && b.player().alive {
         if begins.told {
             player.behind.is_told([b.player().x, b.player().z], cover.place);
         }
+        // Where it stands before the act in which it comes out.
+        if end.edge.is_none() {
+            if let Some(wall) = player.behind.is_behind_a_wall() {
+                (stood, end.kept_kind) = (Some((clears(&b, 1), stands_before(&b, 1))), 1 + u8::from(wall));
+                end.truly_kind = stood.map_or(0, |s| s.1);
+            }
+        }
         // An act at a time.
         let until = b.step + 1;
         play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
+        if let Some((out, (clear, kind))) = player.behind.came_out.filter(|_| end.edge.is_none()).zip(stood) {
+            (end.edge, end.true_edge, end.first_left) = (Some(out.edge), Some(clear[usize::from(!out.right)]), !out.right);
+            (end.kept_kind, end.truly_kind) = (1 + u8::from(out.wall), kind);
+        }
         each(&b, &player);
     }
     let (t, did) = (b.truth(), player.behind.did);
@@ -458,6 +484,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     let (open, much) = b.lies_open.unwrap_or_default();
     (end.showed_s, end.showed) = (open as f32 / 30.0, much / open.max(1) as f32);
     (end.outs, end.came, end.pairs, end.ms, end.did) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32, did);
+    (end.outs_left, end.first_shot, end.into_cover) = (did.outs_left, b.tally.first_shot, b.tally.into_cover);
     Ok(end)
 }
 
@@ -572,6 +599,21 @@ pub fn clears(b: &Battle, i: usize) -> [f32; 2] {
     [1.0, -1.0].map(|side| (0..60).map(|k| k as f32 * 0.05).find(|s| !b.blocked([me.x + way.cos() * s * side, eye, me.z - way.sin() * s * side], he)).unwrap_or(3.0))
 }
 
+/// What stands within three metres of the player's chest on the way to the other's: 0 nothing, 1 a trunk, 2 a rock, 3 a wall, 4 something else.
+pub fn stands_before(b: &Battle, i: usize) -> u8 {
+    let (from, to) = (b.player().chest(), b.fighters[i].chest());
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let far = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
+    let d = d.map(|v| v / far);
+    let t = b.first_solid(from, d, 3.0);
+    if t > 3.0 - 1e-3 {
+        return 0;
+    }
+    let p = [0, 1, 2].map(|k| from[k] + d[k] * (t + 0.02));
+    let is_in = |k: &&super::world::Block| p[0] > k.lo[0] - 0.01 && p[0] < k.hi[0] + 0.01 && p[2] > k.lo[1] - 0.01 && p[2] < k.hi[1] + 0.01 && p[1] > k.y[0] && p[1] < k.y[1];
+    match b.blocks.iter().find(is_in).map(|k| k.solid) { Some(Solid::Trunk) => 1, Some(Solid::Rock) => 2, Some(Solid::Wall) => 3, _ => 4 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::survivor::behind::Out;
@@ -593,6 +635,29 @@ mod tests {
             (f.x, f.z, f.goal, b.arrives.iter().map(|a| (a.0, a.1, a.2.x, a.2.goal)).collect::<Vec<_>>())
         });
         assert!(all[0] == all[1] && all[1] == all[2], "{all:?}");
+    }
+
+    #[test]
+    fn what_a_duel_says_of_the_edge_is_where_it_is_when_it_is_told() {
+        let (mut outs, mut walls) = (0, 0);
+        for seed in 3000..3020 {
+            let Ok(f) = at_cover(seed, BattleConfig::official_close(), Level::High, How::Leans, Begins { beside: 0.0, told: true, after_s: 0.0 }, |_, _| {}) else { continue };
+            // Rocks and trunks are boxes for a round, and the drill tells their half width: seen from a corner they are wider, a trunk by a hand's breadth.
+            if let (Some(edge), Some(truly), true) = (f.edge, f.true_edge, f.kind != 1) {
+                (outs, walls) = (outs + 1, walls + u32::from(f.kept_kind == 2));
+                assert!((edge - truly).abs() < if f.kind == 2 { 0.16 } else { 0.25 }, "{f:?}");
+                assert!((f.kept_kind == 2) == (f.kind == 2) && f.truly_kind == [1, 2, 3][usize::from(f.kind)], "{f:?}");
+                assert!(f.first_shot.is_some() && f.into_cover * 2 <= f.shots, "{f:?}");
+            }
+        }
+        assert!(outs >= 8 && walls >= 2, "{outs} {walls}");
+    }
+
+    #[test]
+    fn a_record_of_before_can_still_be_read() {
+        let old = r#"{"seed":986601,"won":false,"lost":true,"seconds":5.5,"shots":8,"hits":1,"taken":2,"kind":1,"r":1.2,"outs":2,"did":{"pairs":4,"went":[0,0,0,1],"outs":2}}"#;
+        let f: Fought = serde_json::from_str(old).unwrap();
+        assert_eq!((f.seed, f.did.outs, f.edge, f.first_shot, f.kept_kind), (986601, 2, None, None, 0));
     }
 
     #[test]
