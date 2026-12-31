@@ -58,6 +58,7 @@ mod second_look;
 pub mod real;
 pub mod senses;
 pub mod sound;
+pub mod squad;
 pub mod survivor;
 pub mod tactics;
 pub mod video;
