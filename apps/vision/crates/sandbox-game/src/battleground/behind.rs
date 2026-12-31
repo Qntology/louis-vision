@@ -8,7 +8,7 @@
 //! `mends-behind`, to go there to load and to heal; `rises`, to get up for that from where it lies in wait as soon as it hears somebody: it
 //! is hit half a round more often for it; with grass about it lived a little less, and where nothing hides who lies a little more. Whoever is there for a fight loads and heals there without that word.
 
-use super::super::cover_sense::{still_there, two_looks, Moved, Refused, Seen, Stood, Upright, BEHIND, DEPTH_H, DEPTH_W};
+use super::super::cover_sense::{still_there, two_looks, End, Moved, Refused, Seen, Stood, Upright, Wall, BEHIND, DEPTH_H, DEPTH_W};
 use super::super::{lean, real};
 use super::*;
 
@@ -50,12 +50,67 @@ pub struct Place {
     missed: u32,
     /// Its right end was not in the picture: it goes on.
     cut: bool,
+    /// Taken for a wall because it is flat, and of each of its ends whether it is known to be one: only there it can be left to fire.
+    flat: bool,
+    open: [bool; 2],
 }
 
 impl Place {
     /// What truly stands there, for a drill that tells.
     pub fn told(middle: P, r: f32, wall: Option<[P; 2]>, high: f32) -> Self {
-        Place { middle, r, wall, high, seen: 0, from: 0.0, times: 9, missed: 0, cut: false }
+        Place { middle, r, wall, high, seen: 0, from: 0.0, times: 9, missed: 0, cut: false, flat: false, open: [true; 2] }
+    }
+
+    /// Which of the ends of a wall is the right one for somebody who looks that way.
+    fn right_end(ends: &[P; 2], way: f32) -> usize {
+        usize::from(dot(sub(ends[1], ends[0]), right_of(way)) > 0.0)
+    }
+
+    /// Whether it stands before somebody at `at` who looks that way, not farther off than [`SIDE_M`].
+    fn is_before(&self, at: P, way: f32) -> bool {
+        let t = along(way);
+        let Some(e) = self.wall else {
+            let m = sub(self.middle, at);
+            return dot(m, right_of(way)).abs() < self.r && (0.0..SIDE_M).contains(&dot(m, t));
+        };
+        let (a, b) = (dot(sub(e[0], at), right_of(way)), dot(sub(e[1], at), right_of(way)));
+        a * b < 0.0 && (0.0..SIDE_M).contains(&dot(sub(on(e[0], sub(e[1], e[0]), a / (a - b)), at), t))
+    }
+
+    /// How far a wall stands from there.
+    fn metres(&self, at: P) -> f32 {
+        let Some(e) = self.wall else { return (far(sub(self.middle, at)) - self.r).max(0.0) };
+        let run = sub(e[1], e[0]);
+        far(sub(on(e[0], run, (dot(sub(at, e[0]), run) / dot(run, run).max(1e-3)).clamp(0.0, 1.0)), at))
+    }
+
+    /// The same flat thing seen twice, as one: an end where one saw past it is where it was seen last, else it goes on as far as anybody saw it go.
+    fn with(self, was: &Place) -> Place {
+        let nearer = self.from < was.from * 1.3;
+        let (a, b) = if nearer { (self, *was) } else { (*was, self) };
+        let (Some(p), Some(mut q)) = (a.wall, b.wall) else { return a };
+        let run = sub(p[1], p[0]);
+        let l = far(run).max(0.1);
+        let (run, mut open) = ([run[0] / l, run[1] / l], b.open);
+        if dot(sub(q[1], q[0]), run) < 0.0 {
+            (q, open) = ([q[1], q[0]], [open[1], open[0]]);
+        }
+        let mut out = a;
+        let mut ends = p;
+        for (k, way) in [(0, -1.0), (1, 1.0)] {
+            // So much farther out the other look saw it end, or go on.
+            let more = dot(sub(q[k], p[k]), run) * way;
+            let goes_on = more > 0.5 + 0.05 * b.from;
+            if a.open[k] && !goes_on {
+                continue;
+            }
+            if open[k] && more > -0.5 || more > 0.0 {
+                (ends[k], out.open[k]) = (on(p[k], run, more * way), open[k]);
+            }
+        }
+        (out.wall, out.middle, out.r) = (Some(ends), [(ends[0][0] + ends[1][0]) / 2.0, (ends[0][1] + ends[1][1]) / 2.0], far(sub(ends[1], ends[0])) / 2.0);
+        (out.high, out.seen, out.cut) = (a.high.max(b.high.min(a.high + 0.3)), a.seen.max(b.seen), !out.open[1]);
+        out
     }
 
     /// Its left and its right end across a line of sight from `at` that way, and how far before `at` it stands.
@@ -81,6 +136,34 @@ impl Place {
         let (left, right, ahead) = self.across(at, way);
         left < 0.0 && right > 0.0 && ahead > 0.0 && ahead < 4.5
     }
+}
+
+/// What a hiding place is worth beside that it hides from the danger, in metres it goes farther for it. All of these are assumed and not measured: that
+/// a side counts as much as an open way of a quarter of a second at a run, the back a little more, for there it does not look; that what stands farther
+/// off than this hides nothing worth it, for whoever comes there comes before it; and that the edge of the zone at its back is worth half a wall there:
+/// hardly anybody lives out there for long, but for a while he can fire from there.
+const SIDE_WORTH_M: f32 = 1.5;
+const BACK_WORTH_M: f32 = 2.0;
+const SIDE_M: f32 = 8.0;
+const ZONE_OF_A_WALL: f32 = 0.5;
+/// The edge is at its back if it is as near as the first of these, and is not if it is as far as the second; and so far inside it has to be.
+const ZONE_BACK_M: [f32; 2] = [15.0, 45.0];
+const ZONE_IN_M: f32 = 5.0;
+
+/// How much the edge of a zone round `middle` is at the back of somebody at `at` whose danger is that way: 0 not at all, 1 right there.
+pub fn zone_at_its_back(middle: P, r: f32, at: P, way: f32) -> f32 {
+    let (m, back) = (sub(middle, at), along(way + PI));
+    if far(m) > r - ZONE_IN_M {
+        return 0.0;
+    }
+    let ahead = dot(m, back);
+    let metres = ahead + (r * r - dot(m, m) + ahead * ahead).max(0.0).sqrt();
+    ((ZONE_BACK_M[1] - metres) / (ZONE_BACK_M[1] - ZONE_BACK_M[0])).clamp(0.0, 1.0)
+}
+
+/// The ways of a quarter of all that is about, by which it is asked how much of it is hidden.
+pub fn quarter(way: f32) -> impl Iterator<Item = f32> {
+    (-4..=4).map(move |k| way + k as f32 * PI / 18.0)
 }
 
 /// So far to the left of the danger it looks: straight on it would stand behind its own head and shoulder.
@@ -113,7 +196,12 @@ pub fn spot_behind(p: &Place, way: f32, here: P) -> Option<(P, bool)> {
         if dot(out, t) > -0.35 {
             return None;
         }
-        let end = if dot(sub(ends[1], ends[0]), side) > 0.0 { ends[1] } else { ends[0] };
+        // Where it may go on nobody leans out: that would be into it.
+        let k = Place::right_end(&ends, way);
+        if !p.open[k] {
+            return None;
+        }
+        let end = ends[k];
         let inward = { let v = sub(p.middle, end); let l = far(v).max(0.1); [v[0] / l, v[1] / l] };
         // So far along the wall that its end stands [`EDGE_M`] to the right of the line to the danger, however aslant that is.
         let off = CLOSE_M + 0.1;
@@ -132,6 +220,8 @@ pub struct Covers {
     pub at: P,
     /// Metres it meant to go since what it saw last told it where it is.
     gone: f32,
+    /// Whether a wall is told by its shape, and not by its width alone.
+    pub flat: bool,
 }
 
 impl Covers {
@@ -183,7 +273,15 @@ impl Covers {
         let wall = wide > 3.8;
         let r = (wide / 2.0).max(0.13);
         let middle = if wall { m } else { on(m, [v[0] / away, v[1] / away], r.min(1.8) * 0.9) };
-        Place { middle, r, wall: wall.then_some(ends), high: u.high, seen: now, from: away, times: 1, missed: 0, cut: u.looks.shown[2] > DEPTH_W - 14 }
+        Place { middle, r, wall: wall.then_some(ends), high: u.high, seen: now, from: away, times: 1, missed: 0, cut: u.looks.shown[2] > DEPTH_W - 14, flat: false, open: [true; 2] }
+    }
+
+    fn place_of_wall(&self, w: &Wall, yaw: f32, now: u64) -> Place {
+        let ends = w.thing.ends.map(|p| on(on(self.at, right_of(yaw), p[0]), along(yaw), p[1]));
+        let open = w.ends_are.map(|e| e == End::Open);
+        let mut p = Place { middle: [(ends[0][0] + ends[1][0]) / 2.0, (ends[0][1] + ends[1][1]) / 2.0], r: w.thing.wide() / 2.0, wall: Some(ends), high: w.thing.high, seen: now, from: 0.0, times: 1, missed: 0, cut: !open[1], flat: true, open };
+        p.from = p.metres(self.at).max(0.1);
+        p
     }
 
     /// After a look: what is there is written down or put right, and what should have been there and was not is forgotten.
@@ -194,7 +292,8 @@ impl Covers {
         let is_he = |p: &Place| p.r < 0.7 && foe.is_some_and(|f| far(sub(f, p.middle)) < 2.0);
         // Of what stands close by at the rim of the picture one end is not known: where that goes on it would lean out into the wall.
         let whole = |u: &Upright| u.way().1 > 8.0 || u.looks.shown[0] > 14 && u.looks.shown[2] < DEPTH_W - 14;
-        let all = |c: &Covers| -> Vec<Place> { seen.uprights.iter().filter(|u| u.stops && u.high > 0.95 && u.way().1 < 28.0 && whole(u) && nobody(u)).map(|u| c.place_of(u, yaw, now)).filter(|p| !is_he(p)).collect() };
+        let all = |c: &Covers| -> Vec<Place> { seen.uprights.iter().filter(|u| u.stops && u.high > 0.95 && u.way().1 < 28.0 && whole(u) && nobody(u)).filter(|u| !c.flat || !is_part_of_a_wall(u, seen)).map(|u| c.place_of(u, yaw, now)).filter(|p| !is_he(p))
+            .chain(seen.walls.iter().filter(|w| c.flat && w.thing.stops).map(|w| c.place_of_wall(w, yaw, now))).collect() };
         let mut news = all(self);
         // Things do not walk. If what it knows close by stands all to one side of where it should, it is not where it took itself to be: something held it up.
         if let Some(off) = self.is_beside(&news) {
@@ -222,6 +321,9 @@ impl Covers {
         for n in news {
             match self.places.iter_mut().filter(|p| same(&n, p)).min_by(|a, b| far(sub(a.middle, n.middle)).total_cmp(&far(sub(b.middle, n.middle)))) {
                 // From nearer it is known better.
+                Some(p) if p.flat && n.flat => *p = Place { times: p.times + 1, missed: 0, ..n.with(p) },
+                // A piece of a wall it knows says nothing new.
+                Some(p) if p.flat => (p.seen, p.times, p.missed) = (now, p.times + 1, 0),
                 Some(p) => {
                     let times = p.times + 1;
                     *p = if n.from < p.from * 1.3 { n } else { Place { seen: now, ..*p } };
@@ -229,6 +331,11 @@ impl Covers {
                 }
                 None => self.places.push(n),
             }
+        }
+        if self.flat {
+            // What was taken for something round before it was seen to be a piece of a wall.
+            let walls: Vec<Place> = self.places.iter().filter(|p| p.flat).copied().collect();
+            self.places.retain(|p| p.flat || !walls.iter().any(|w| same(p, w)));
         }
         let at = self.at;
         self.places.retain(|p| far(sub(p.middle, at)) < 70.0);
@@ -244,7 +351,8 @@ impl Covers {
     fn is_beside(&self, news: &[Place]) -> Option<P> {
         // It cannot be farther off than it went since it last knew: else that is another trunk like the one it knows.
         let most = (0.3 + 0.7 * self.gone).min(2.4);
-        let alike = |a: &Place, b: &Place| a.wall.is_some() == b.wall.is_some() && (a.r / b.r).max(b.r / a.r) < 2.2 && (a.high.min(2.0) - b.high.min(2.0)).abs() < 0.6;
+        let along_one_line = |a: &Place, b: &Place| a.wall.zip(b.wall).is_some_and(|(p, q)| { let (u, v) = (sub(p[1], p[0]), sub(q[1], q[0])); dot(u, v) > 0.95 * far(u) * far(v) });
+        let alike = |a: &Place, b: &Place| if a.flat || b.flat { a.flat && b.flat && along_one_line(a, b) } else { a.wall.is_some() == b.wall.is_some() && (a.r / b.r).max(b.r / a.r) < 2.2 && (a.high.min(2.0) - b.high.min(2.0)).abs() < 0.6 };
         let mut said: Vec<(P, f32)> = news.iter().filter(|n| n.from < 12.0).filter_map(|n| {
             // Of a wall one never sees the whole: its right end is what tells.
             let mark = |p: &Place| p.wall.map_or(p.middle, |e| e[1]);
@@ -260,8 +368,33 @@ impl Covers {
     }
 }
 
+/// Most of its columns are those of something flat, and it stands there: a piece of a wall, or two of them round a corner.
+fn is_part_of_a_wall(u: &Upright, seen: &Seen) -> bool {
+    let columns = &seen.flat[u.looks.shown[0].min(seen.flat.len())..(u.looks.shown[2] + 1).min(seen.flat.len())];
+    let near = |w: &Wall| {
+        let (a, run) = (w.thing.ends[0], sub(w.thing.ends[1], w.thing.ends[0]));
+        let part = (dot(sub(u.middle(), a), run) / dot(run, run).max(1e-3)).clamp(0.0, 1.0);
+        far(sub(on(a, run, part), u.middle())) < 0.5 + 0.05 * u.way().1 + 0.3 * u.wide()
+    };
+    columns.iter().filter(|c| **c).count() * 10 > columns.len() * 6 && seen.walls.iter().any(|w| w.thing.stops && near(w))
+}
+
 /// The same thing seen again: as far apart as the depth may be wrong by.
 fn same(a: &Place, b: &Place) -> bool {
+    if a.flat && b.flat {
+        // On one line, and one of them goes on where the other is.
+        let (Some(p), Some(q)) = (a.wall, b.wall) else { return false };
+        let (u, v) = (sub(p[1], p[0]), sub(q[1], q[0]));
+        let (l, m) = (far(u).max(0.1), far(v).max(0.1));
+        let t = [u[0] / l, u[1] / l];
+        let off = |e: P| (dot(sub(e, p[0]), [t[1], -t[0]])).abs();
+        let s = q.map(|e| dot(sub(e, p[0]), t));
+        return dot(u, v).abs() > 0.95 * l * m && off(b.middle) < 0.5 + 0.05 * a.from.max(b.from) && s[0].min(s[1]) < l + 1.0 && s[0].max(s[1]) > -1.0;
+    }
+    if a.flat != b.flat {
+        let (wall, other) = if a.flat { (a, b) } else { (b, a) };
+        return other.r < 1.9 && wall.metres(other.middle) < 0.4 + 0.05 * other.from + 0.6 * other.r;
+    }
     if let (Some(p), Some(q)) = (a.wall, b.wall) {
         return !a.cut && !b.cut && far(sub(p[1], q[1])) < 0.8 + 0.06 * a.from.max(b.from) || far(sub(a.middle, b.middle)) < 0.4 * (a.r + b.r) && dot(sub(p[1], p[0]), sub(q[1], q[0])).abs() > 0.9 * 4.0 * a.r * b.r;
     }
@@ -348,8 +481,17 @@ struct Glimpse {
     feels: bool,
 }
 
+/// How it came out from behind its cover: what it took that for, at which side, and how far aside it believed the edge to be from where it stood.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameOut {
+    pub wall: bool,
+    pub right: bool,
+    pub edge: f32,
+}
+
 /// For the log and the counts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Did {
     pub pairs: u32,
     pub refused: u32,
@@ -358,6 +500,8 @@ pub struct Did {
     pub went: [u32; 4],
     pub came: u32,
     pub outs: u32,
+    /// Those of them to the left.
+    pub outs_left: u32,
     /// Looks spent behind something; and how often it stayed in because it was hit, loaded, healed and looked at the map there.
     pub kept: u32,
     pub stayed: u32,
@@ -378,10 +522,15 @@ pub struct Behind {
     /// Its last act was one of these rules, for the log.
     pub moved: bool,
     pub out: Out,
+    /// A place is worth more the more of its other sides are hidden too; and the next zone by the last map, in its own reckoning.
+    pub sides: bool,
+    zone: Option<(P, f32)>,
     /// It goes behind something near when a fight begins, not only when it is hit.
     pub seeks: bool,
     pub covers: Covers,
     pub did: Did,
+    /// The last time it came out, for a drill that knows where the edge truly is.
+    pub came_out: Option<CameOut>,
     /// The drill tells it where the cover is: it takes no pair.
     pub told: bool,
     task: Option<Task>,
@@ -397,6 +546,8 @@ pub struct Behind {
     /// Where and when it last looked all about for cover, and why the last pair said nothing.
     looked_at: Option<(P, u64)>,
     refused: Option<Refused>,
+    /// So many looks for the end of a wall since it last looked all about.
+    ends_tried: u32,
     /// Where it looked when it last stepped aside: if that said nothing, it tries once without a step.
     no_room: Option<f32>,
     /// The picture before a run that looks the same way at its end, and where it stood; and how often it ran against something on this way.
@@ -426,7 +577,7 @@ impl Behind {
         }
         let fights = !has("no-leans-out");
         let out = if !fights { Out::Not } else if has("steps-out") || !config.leans { Out::Steps } else { Out::Leans };
-        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, ..Behind::default() }
+        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, covers: Covers { flat: !has("round-walls"), ..Covers::default() }, sides: !has("one-side"), ..Behind::default() }
     }
 
     pub fn any(&self) -> bool {
@@ -472,6 +623,21 @@ impl Behind {
     /// Another rule has its feet now.
     pub fn leaves(&mut self) {
         (self.task, self.kept) = (None, None);
+    }
+
+    /// The map lies open: so far from where it stands is the middle of the next zone.
+    pub fn knows_the_zone(&mut self, off: P, r: f32) {
+        self.zone = Some((on(self.covers.at, off, 1.0), r));
+    }
+
+    /// From which way it hides behind something.
+    pub fn hides_from(&self) -> Option<f32> {
+        self.kept.map(|k| k.way)
+    }
+
+    /// What it believes to stand behind: a wall, or something round.
+    pub fn is_behind_a_wall(&self) -> Option<bool> {
+        self.kept.map(|k| k.place.wall.is_some())
     }
 
     /// For the pictures of a drill: where it believes to be hidden, and from what.
@@ -597,7 +763,9 @@ impl Survivor {
 
     /// Something that stops rounds is right before it. Of sixty places where that was so the pair said it at five of six.
     fn stands_before_it(&self, seen: &Seen) -> bool {
-        seen.uprights.iter().any(|u| u.stops && u.way().1 < 2.6 && u.ends[0][0] < 0.6 && u.ends[1][0] > -1.2)
+        // Of a wall the middle may be far off to its left.
+        let wall = |w: &Wall| w.thing.stops && Place::told(w.thing.middle(), 0.0, Some(w.thing.ends), 0.0).metres([0.0; 2]) < 1.6 && w.thing.ends[0][0] < 0.6 && w.thing.ends[1][0] > -1.2;
+        self.behind.covers.flat && seen.walls.iter().any(wall) || seen.uprights.iter().any(|u| u.stops && u.way().1 < 2.6 && u.ends[0][0] < 0.6 && u.ends[1][0] > -1.2)
     }
 
     /// The columns of the picture at half its size where the eye has somebody.
@@ -657,6 +825,14 @@ impl Survivor {
         }
     }
 
+    /// How many metres worse a spot is for what lies open of its left, its right and its back.
+    fn open_sides(&self, spot: P, way: f32, low: bool) -> f32 {
+        let tall = if low { 1.0 } else { 1.5 };
+        let open = |way: f32| quarter(way).filter(|w| !self.behind.covers.places.iter().any(|p| p.high >= tall && p.is_before(spot, *w))).count() as f32 / 9.0;
+        let zone = self.behind.zone.map_or(0.0, |(middle, r)| zone_at_its_back(middle, r, spot, way));
+        SIDE_WORTH_M * (open(way - PI / 2.0) + open(way + PI / 2.0)) + BACK_WORTH_M * open(way + PI) * (1.0 - ZONE_OF_A_WALL * zone)
+    }
+
     /// The nearest place to be hidden from what is that way.
     fn hiding_place(&self, way: f32, reach: f32) -> Option<Place> {
         let at = self.behind.covers.at;
@@ -665,10 +841,20 @@ impl Survivor {
             let v = sub(spot, at);
             let metres = far(v);
             // Towards the danger is dearer than away from it, and to crouch than to stand.
-            (metres < reach).then_some(metres + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 })
+            (metres < reach).then_some(metres + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 } + if self.behind.sides { self.open_sides(spot, way, low) } else { 0.0 })
         };
         let car = |p: &Place| p.high < 1.75 && self.behind.cars.iter().any(|c| far(sub(p.middle, *c)) < CAR_M + p.r.min(2.0));
         self.behind.covers.places.iter().filter(|p| !car(p)).filter_map(|p| costs(p).map(|c| (c, *p))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
+    }
+
+    /// The way to the right end of a wall that would hide it from there, if it only knew where that ends; and how far that is.
+    fn end_to_look_for(&self, way: f32, reach: f32) -> Option<(f32, f32)> {
+        let at = self.behind.covers.at;
+        let hides = |p: &&Place| p.flat && spot_behind(p, way, at).is_none() && spot_behind(&Place { open: [true; 2], ..**p }, way, at).is_some_and(|s| far(sub(s.0, at)) < reach);
+        let p = self.behind.covers.places.iter().filter(hides).min_by(|a, b| a.metres(at).total_cmp(&b.metres(at)))?;
+        let ends = p.wall?;
+        let v = sub(ends[Place::right_end(&ends, way)], at);
+        Some((v[0].atan2(v[1]), far(v)))
     }
 
     /// One step aside, with the picture before it kept: the next look will know how far everything is.
@@ -726,7 +912,7 @@ impl Survivor {
                 // Seen again it stands a little beside where it was thought to be.
                 if let Some(p) = self.behind.covers.places.iter().filter(|p| same(p, &kept.place)).min_by(|a, b| far(sub(a.middle, kept.place.middle)).total_cmp(&far(sub(b.middle, kept.place.middle)))) {
                     // By a hand's breadth lower or narrower than it seemed before it is no reason to run from what has hidden it so far.
-                    kept.place = Place { high: p.high.max(kept.place.high.min(p.high + 0.3)), r: p.r.max(kept.place.r.min(p.r + 0.12)), ..*p };
+                    kept.place = Place { high: p.high.max(kept.place.high.min(p.high + 0.3)), r: if p.flat { p.r } else { p.r.max(kept.place.r.min(p.r + 0.12)) }, ..*p };
                 }
             }
             if !self.behind.told && kept.felt && (far(sub(at, kept.felt_at)) > 1.0 || kept.missed_outs >= 3) {
@@ -824,7 +1010,9 @@ impl Survivor {
                 self.behind.kept = Some(kept);
                 return None;
             }
-            if kept.felt && foe.is_some() && !stays && self.behind.out != Out::Not && signs.mag.is_some_and(|m| m > 0) {
+            // A wall that was seen to go on where it was to end is no place to come out at.
+            let ends = kept.place.wall.is_none_or(|e| kept.place.open[Place::right_end(&e, kept.way)]);
+            if ends && kept.felt && foe.is_some() && !stays && self.behind.out != Out::Not && signs.mag.is_some_and(|m| m > 0) {
                 if let Some(act) = self.comes_out(signs, yaw, kept) {
                     return Some(act);
                 }
@@ -858,11 +1046,12 @@ impl Survivor {
             } else if fights && !self.behind.told && foe.is_none() && (!self.lies || self.behind.rises) && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 5.0 || self.now > when + 600) {
                 // Under fire there is time for one look, and none to get up from the ground for it: then it answers from there.
                 self.behind.task = Some(Task::Looks { left: if hit { vec![way] } else { vec![way + 1.4, way - 1.4, way] }, way, why });
+                self.behind.ends_tried = 0;
             }
         }
         // Two bursts and he still stands there: does something it has not seen stand before its own rifle?
         if self.behind.task.is_none() && self.behind.seeks && !self.lies && !self.behind.told && foe.is_some() && self.bursts.0 >= 2 && self.now < self.bursts.2 + 60 && self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 1.5 || self.now > when + 600) {
-            self.bursts.0 = 0;
+            (self.bursts.0, self.behind.ends_tried) = (0, 0);
             self.behind.task = Some(Task::Looks { left: vec![yaw], way: danger.map_or(yaw, |d| d.0), why: Why::Fights });
         }
         // Somebody in the picture and no cover yet: it answers, unless it is as good as there.
@@ -891,7 +1080,21 @@ impl Survivor {
                 let Some(to) = left.last().copied() else {
                     self.behind.looked_at = Some((self.behind.covers.at, self.now));
                     let reach = if why == Why::Settles { 25.0 } else { NEAR_FIGHT_M + 3.0 };
-                    let place = self.hiding_place(way, reach)?;
+                    let Some(place) = self.hiding_place(way, reach) else {
+                        // A wall whose end it does not know: a look at that, and then one from a step or two nearer to it. Not with somebody before it.
+                        let (to, metres) = self.end_to_look_for(way, reach).filter(|_| self.behind.ends_tried < 2 && self.shown.iter().all(|s| s.kind != SightKind::Person))?;
+                        self.behind.ends_tried += 1;
+                        self.behind.task = Some(Task::Looks { left: vec![to], way, why });
+                        if self.behind.ends_tried < 2 || metres < 1.8 {
+                            return self.goes_on_with_it(frame, signs, yaw);
+                        }
+                        let mut act = Vec::new();
+                        self.stand(&mut act);
+                        act.extend(self.aim(turn_between(yaw, to), -self.pitch));
+                        act.push(StepInput::hold(&["w"], if metres > 2.4 { 8 } else { 4 }));
+                        self.behind.needs_picture = true;
+                        return Some(act);
+                    };
                     self.behind.did.went[why as usize] += 1;
                     self.behind.task = Some(Task::Goes { place, way, tries: 0, why });
                     return self.goes_on_with_it(frame, signs, yaw);
@@ -1024,6 +1227,9 @@ impl Survivor {
         let Some((spot, low)) = spot_behind(&kept.place, way, at) else {
             // Not from there: another one, or away.
             self.behind.kept = None;
+            if kept.place.flat {
+                self.behind.looked_at = None;
+            }
             return None;
         };
         (kept.way, kept.low) = (way, low);
@@ -1189,6 +1395,8 @@ impl Survivor {
             kept.wider = (kept.wider + 0.12).min(1.4);
         }
         self.behind.did.outs += 1;
+        self.behind.did.outs_left += u32::from(!to_right);
+        self.behind.came_out = Some(CameOut { wall: kept.place.wall.is_some(), right: to_right, edge: if to_right { edge } else { -left } });
         // Not twice at the same height, where the cover is high enough for both.
         if !kept.low && kept.outs % 2 == 0 {
             act.push(StepInput::hold(&["c"], 1));
@@ -1210,6 +1418,7 @@ impl Survivor {
             self.behind.did.went[Why::Settles as usize] += 1;
             self.behind.task = Some(Task::Goes { place, way, tries: 0, why: Why::Settles });
         } else if self.behind.looked_at.is_none_or(|(p, when)| far(sub(p, at)) > 8.0 || self.now > when + 1800) {
+            self.behind.ends_tried = 0;
             self.behind.task = Some(Task::Looks { left: vec![yaw - PI / 2.0, yaw + PI, yaw + PI / 2.0, yaw], way, why: Why::Settles });
         }
         self.goes_on_with_it(frame, signs, yaw)
@@ -1238,6 +1447,106 @@ mod tests {
             assert!(spot_behind(&wall(way), way, on([0.0; 2], along(way), 6.0)).is_none());
         }
         assert!(spot_behind(&Place::told([0.0; 2], 0.5, None, 0.8), 0.0, [0.0, -3.0]).is_none(), "too low for anybody");
+    }
+
+    /// A wall as two pictures show it to somebody at the origin who looks north: its ends as he sees them.
+    fn shown(ends: [P; 2], ends_are: [End; 2]) -> Seen {
+        let thing = Upright { ends, high: 2.6, tall: 2.4, stops: true, looks: super::super::super::cover_sense::Texture { shown: [40, 0, 200, 200], columns: 160, ..Default::default() } };
+        let mut flat = vec![false; DEPTH_W];
+        flat[40..=200].fill(true);
+        Seen { uprights: vec![thing], walls: vec![Wall { thing, ends_are }], flat, depth: vec![f32::NAN; DEPTH_W * DEPTH_H], ground: 1.0, ..Seen::default() }
+    }
+
+    const STANDS: Stood = Stood { third: true, stance: 0, pitch: 0.0, focal: 512.0 };
+
+    #[test]
+    fn behind_a_part_of_a_wall_it_stands_at_its_true_end() {
+        // The last so many metres of it, seen from three metres beside the end, at a slant to the danger.
+        for wide in [1.2f32, 2.2, 3.4] {
+            // More the other way, and it would stand on the danger's side of it.
+            for slant in -4..=2 {
+                let (end, run) = ([-3.0, 1.9], along(-PI / 2.0 + slant as f32 * 0.17));
+                let mut edges = [true, false].map(|flat| {
+                    let mut c = Covers { flat, ..Covers::default() };
+                    c.looked(&shown([on(end, run, wide), end], [End::Cut, End::Open]), 0.0, &STANDS, 1, &[], None);
+                    let [p] = c.places[..] else { panic!("{:?}", c.places) };
+                    let (spot, _) = spot_behind(&p, 0.0, [0.0; 2]).unwrap();
+                    sub(end, spot)[0]
+                });
+                assert!((0.15..0.45).contains(&edges[0]), "{wide} m at {slant}: {edges:?}");
+                // Taken for something round it stood too far in for a lean.
+                edges[1] = edges[1].abs();
+                assert!(edges[1] > 0.6, "{wide} m at {slant}: {edges:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn it_goes_out_only_where_a_wall_is_known_to_end() {
+        let ends = [[-6.0, 2.0], [-0.5, 2.0]];
+        let of = |ends_are: [End; 2]| { let (mut p, ..) = behind_a_trunk(); p.behind.covers = Covers { flat: true, ..Covers::default() }; p.behind.covers.looked(&shown(ends, ends_are), 0.0, &STANDS, 1, &[], None); p };
+        let p = of([End::Cut, End::Open]);
+        assert!(p.hiding_place(0.0, 9.0).is_some_and(|w| w.wall.is_some()) && p.end_to_look_for(0.0, 9.0).is_none());
+        for unknown in [End::Unknown, End::Cut] {
+            let p = of([End::Open, unknown]);
+            assert!(p.hiding_place(0.0, 9.0).is_none());
+            // It looks there again.
+            assert!(p.end_to_look_for(0.0, 9.0).is_some_and(|(way, m)| turn_between(way, (-0.5f32).atan2(2.0)).abs() < 0.01 && (m - 2.06).abs() < 0.01));
+        }
+        // Seen from the other side its left end is the right one.
+        assert!(of([End::Open, End::Unknown]).behind.covers.places.iter().all(|w| spot_behind(w, PI, [-3.0, 6.0]).is_some()));
+    }
+
+    #[test]
+    fn two_looks_at_one_wall_are_one_wall() {
+        let mut c = Covers { flat: true, ..Covers::default() };
+        // A round thing that was a piece of it, then its middle, then its right end, then all of it but that.
+        c.places.push(Place { from: 5.0, ..Place::told([-3.0, 3.3], 0.3, None, 2.4) });
+        for (ends, ends_are) in [([[-5.0, 3.0], [-3.0, 3.0]], [End::Unknown; 2]), ([[-3.4, 3.05], [-1.0, 3.0]], [End::Cut, End::Open]), ([[-7.0, 3.0], [-1.6, 3.0]], [End::Open, End::Unknown])] {
+            c.looked(&shown(ends, ends_are), 0.0, &STANDS, 1, &[], None);
+        }
+        let [p] = c.places[..] else { panic!("{:?}", c.places) };
+        let e = p.wall.unwrap();
+        assert!((e[0][0] + 7.0).abs() < 0.1 && (e[1][0] + 1.0).abs() < 0.1 && p.open == [true; 2], "{p:?}");
+        // It is seen to go on where it was to end.
+        c.looked(&shown([[-4.0, 3.0], [2.0, 3.0]], [End::Unknown; 2]), 0.0, &STANDS, 2, &[], None);
+        assert!(c.places.len() == 1 && !c.places[0].open[1] && (c.places[0].wall.unwrap()[1][0] - 2.0).abs() < 0.1, "{:?}", c.places);
+    }
+
+    #[test]
+    fn of_two_places_it_takes_the_one_that_is_hidden_on_more_sides() {
+        let trunk = |x: f32| Place::told([x, 2.0], 0.3, None, 2.4);
+        let wall = |a: P, b: P| Place::told([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], far(sub(a, b)) / 2.0, Some([a, b]), 2.6);
+        let takes = |sides: bool, off: f32, more: Vec<Place>, zone: Option<(P, f32)>| {
+            let (mut p, ..) = behind_a_trunk();
+            (p.behind.covers.at, p.behind.covers.places, p.behind.sides, p.behind.zone) = ([0.0; 2], [vec![trunk(-3.0), trunk(3.0 + off)], more].concat(), sides, zone);
+            p.hiding_place(0.0, 12.0).unwrap().middle[0] > 0.0
+        };
+        // Along the danger's way: it hides the right side of the right trunk, and nobody from him.
+        let beside = |off: f32| wall([5.0 + off, -4.0], [5.0 + off, 4.0]);
+        assert!(!takes(false, 0.8, vec![beside(0.8)], None) && takes(true, 0.8, vec![beside(0.8)], None));
+        assert!(!takes(true, 3.5, vec![beside(3.5)], None), "not at any price");
+        // A wall at the back of one, the edge of the zone at the back of the other: the wall counts more, the zone more than nothing.
+        let back = |x: f32| wall([x - 6.0, -4.0], [x + 6.0, -4.0]);
+        assert!(takes(true, 0.8, vec![back(3.8 + 3.0)], None));
+        // The left one has the edge twenty metres behind it; the right one stands so near to the edge that the zone will soon be over it.
+        let zone = Some(([-30.0, 0.0], 34.0));
+        assert!(takes(true, -0.3, vec![], None) && !takes(true, -0.3, vec![], zone));
+        assert!(takes(true, -0.3, vec![back(2.7 + 3.0)], zone));
+    }
+
+    #[test]
+    fn where_the_zone_will_be_over_it_its_edge_is_no_cover() {
+        for (inside, at_its_back) in [(-20.0, 0.0), (3.0, 0.0), (10.0, 1.0), (30.0, 0.5), (60.0, 0.0)] {
+            assert!((zone_at_its_back([0.0, 100.0 - inside], 100.0, [0.0; 2], 0.0) - at_its_back).abs() < 0.01, "{inside} m inside");
+        }
+        // The edge before it is not the edge at its back.
+        assert_eq!(zone_at_its_back([0.0, 90.0], 100.0, [0.0; 2], PI), 0.0);
+        // What the map says is where it stands by its own steps.
+        let (mut p, ..) = behind_a_trunk();
+        p.behind.covers.at = [7.0, -3.0];
+        p.behind.knows_the_zone([10.0, 20.0], 50.0);
+        assert_eq!(p.behind.zone, Some(([17.0, 17.0], 50.0)));
     }
 
     #[test]
@@ -1663,7 +1972,7 @@ mod tests {
             let (left, right, ahead) = p.behind.kept.unwrap().place.across(at, 0.0);
             let z = (ahead + BEHIND[0]) * times - BEHIND[0];
             let u = Upright { ends: [[left * times, z], [right * times, z]], high: 2.4, tall: 2.0, stops: true, looks: Default::default() };
-            let seen = Seen { uprights: vec![u], depth: Vec::new(), leans: 0.0, ground: 1.0 };
+            let seen = Seen { uprights: vec![u], ground: 1.0, ..Seen::default() };
             let g = Glimpse { frame, yaw: 0.0, stood: p.how_it_stood(), moved: Moved::Aside(-0.47), people: Vec::new(), feels: true };
             assert_eq!(p.too_far_by(&seen, &g).is_none(), taken, "{times}");
             assert!(!taken || p.stands_before_it(&seen) && !p.stands_before_it(&Seen { uprights: vec![Upright { stops: false, ..u }], ..seen.clone() }));
@@ -1673,7 +1982,7 @@ mod tests {
     #[test]
     fn a_trunk_like_the_one_it_knows_does_not_carry_it_off() {
         for (gone, most) in [(0.6f32, 0.75), (5.0, 2.4)] {
-            let c = Covers { places: vec![Place { from: 4.0, ..Place::told([0.0, 6.0], 0.3, None, 2.4) }], at: [0.0; 2], gone };
+            let c = Covers { places: vec![Place { from: 4.0, ..Place::told([0.0, 6.0], 0.3, None, 2.4) }], at: [0.0; 2], gone, ..Covers::default() };
             for off in [0.5f32, 1.5, 2.3] {
                 let seen = Place { from: 2.0, ..Place::told([off, 6.0], 0.3, None, 2.4) };
                 assert_eq!(c.is_beside(&[seen]).is_some(), off < most, "{gone} m gone, {off} m beside");

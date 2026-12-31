@@ -540,6 +540,9 @@ pub(super) struct Tally {
     pub free_look: u32,
     still: u32,
     covered: u32,
+    /// For a drill: when the player fired first, and how many of his rounds something solid took within three metres.
+    pub first_shot: Option<u64>,
+    pub into_cover: u32,
 }
 
 #[derive(Clone)]
@@ -2088,6 +2091,8 @@ impl Battle {
         if i == 0 {
             self.tally.shots += 1;
             self.tally.at_dead += u32::from(self.aims_at_dead(o, d));
+            self.tally.first_shot.get_or_insert(self.step);
+            self.tally.into_cover += u32::from(self.first_solid(o, d, 3.0) < 3.0 - 1e-3);
         }
         if self.config.real {
             self.bullets.push(real::Bullet::leaves(i, o, d, gun));
