@@ -1436,7 +1436,7 @@ impl Survivor {
             return None;
         }
         let at = self.behind.covers.at;
-        let way = self.danger().filter(|d| d.2 < 60.0).map(|d| d.0).or(self.middle_way).unwrap_or(yaw);
+        let way = self.danger().filter(|d| d.2 < 60.0).map(|d| d.0).or_else(|| self.worst_way()).or(self.middle_way).unwrap_or(yaw);
         if let Some(place) = self.hiding_place(way, 25.0) {
             self.behind.did.went[Why::Settles as usize] += 1;
             self.behind.task = Some(Task::Goes { place, way, tries: 0, why: Why::Settles });

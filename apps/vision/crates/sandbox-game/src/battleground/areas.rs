@@ -132,6 +132,32 @@ impl Areas {
         (1..=n).map(|k| k as f32 / n as f32).map(|t| self.threat([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], now)).sum::<f32>() * SQUARE
     }
 
+    /// The danger laid over a map of `wide` cells of so many metres whose corner lies there: 0 to 6 for every cell, or nothing when there is none.
+    pub fn over(&self, corner: [f32; 2], cell: f32, wide: usize, now: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (at, s) in self.squares.iter().filter(|(_, s)| seconds(s.when, now) < OLD_S) {
+            let (much, m) = (s.now(now), middle_of(*at));
+            if much < 0.15 {
+                continue;
+            }
+            let (x, z, reach) = ((m[0] - corner[0]) / cell, (m[1] - corner[1]) / cell, (8.0 + WALKS * seconds(s.when, now)) / cell);
+            let n = (reach * 2.0).ceil();
+            for j in (z - n).max(0.0) as usize..=((z + n).max(0.0) as usize).min(wide - 1) {
+                for i in (x - n).max(0.0) as usize..=((x + n).max(0.0) as usize).min(wide - 1) {
+                    let off = (i as f32 + 0.5 - x).hypot(j as f32 + 0.5 - z);
+                    let here = (much * (-(off / reach).powi(2) / 2.0).exp() * 6.0).round() as u8;
+                    if here > 0 {
+                        if out.is_empty() {
+                            out = vec![0; wide * wide];
+                        }
+                        out[j * wide + i] = here.max(out[j * wide + i]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The most dangerous places it knows, the worst first.
     pub fn worst(&self, now: u64) -> Vec<([f32; 2], f32)> {
         let mut all: Vec<_> = self.squares.iter().filter(|(_, s)| seconds(s.when, now) < OLD_S).map(|(at, s)| (middle_of(*at), s.now(now))).filter(|s| s.1 > 0.2).collect();
@@ -190,6 +216,18 @@ mod tests {
         b.nobody([0.0, 0.0], 0.0, 70.0, 330);
         assert!(b.is_empty([1.0, 40.0], 340) && !b.is_empty([1.0, 40.0], 330 + 900) && !b.is_empty([1.0, 90.0], 340));
         assert!(b.threat([1.0, 40.0], 340) < a.threat([1.0, 40.0], 340));
+    }
+
+    #[test]
+    fn laid_over_a_map_the_danger_is_where_it_was_told() {
+        let mut a = Areas::default();
+        assert!(a.over([0.0, 0.0], 4.25, 240, 300).is_empty());
+        a.somebody([400.0, 400.0], 0.0, 60.0, 0.1, 1.0, How::Seen, 300);
+        let map = a.over([100.0, 100.0], 4.25, 240, 300);
+        let at = |x: f32, z: f32| map[((z - 100.0) / 4.25) as usize * 240 + ((x - 100.0) / 4.25) as usize];
+        assert!(at(400.0, 460.0) >= 4 && at(400.0, 420.0) == 0 && at(440.0, 460.0) == 0, "{} {} {}", at(400.0, 460.0), at(400.0, 420.0), at(440.0, 460.0));
+        // Off the map nothing is written and nothing breaks.
+        assert!(a.over([5000.0, 5000.0], 4.25, 240, 300).is_empty());
     }
 
     #[test]

@@ -1305,6 +1305,11 @@ impl Survivor {
             }
         }
         let aside = want.is_some();
+        if on_trial("minds-areas") {
+            // Round where somebody is, rather than through it.
+            let corner = self.chart.corner();
+            self.chart.dread = self.areas.over([corner.0 * metres, corner.1 * metres], metres, GRID, self.now);
+        }
         let next = self.chart.ahead(at, goal);
         let want = want.unwrap_or_else(|| (next.0 - at.0).atan2(next.1 - at.1));
         self.ran = Some((at, want));

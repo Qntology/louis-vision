@@ -45,6 +45,12 @@ impl Survivor {
         }
     }
 
+    /// The way to the most dangerous place it knows of near by: against that side it hides when nobody is before it.
+    pub(super) fn worst_way(&self) -> Option<f32> {
+        let me = self.on_the_island().filter(|_| on_trial("minds-areas"))?;
+        self.areas.worst(self.now).into_iter().map(|(p, _)| [p[0] - me[0], p[1] - me[1]]).find(|v| (15.0..150.0).contains(&v[0].hypot(v[1]))).map(|v| v[0].atan2(v[1]))
+    }
+
     /// For the log: of the most dangerous places how many truly have somebody within two squares, and of places as far off to three other sides how many;
     /// of the empty ones how many have somebody in them; and by how much it is wrong about where it is.
     pub(super) fn areas_truly(&self, game: &Battle) -> String {
