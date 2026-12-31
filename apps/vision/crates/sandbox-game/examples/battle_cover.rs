@@ -49,6 +49,27 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        // The first looks of a duel that begins three metres beside a wall: `battle_cover beside FIRST TIMES STEPS TURN [PICTURES]`, TURN from the way to him,
+        // with the two ends of that wall as they truly stand, from the player's own feet as [`Upright`] says them.
+        "beside" => {
+            let (steps, turn): (u32, f32) = (args[4].parse()?, args[5].parse()?);
+            for seed in (first..first + times).filter(|s| s % 5 == 3 || std::env::var_os("COVER_WALLS").is_none()) {
+                let Ok((mut b, cover)) = set_at_cover(seed, BattleConfig { streamed, ..config }, Level::High, Begins { beside: 3.0, told: false, after_s: 0.0 }) else { continue };
+                b.fighters[1].armed = false;
+                b.fighters[0].yaw += turn;
+                // To the right only if it looks to the right of him.
+                let (m, p, b) = measure_here(if turn > 0.5 { 2 } else { 1 }, b, false, steps);
+                let me = b.player();
+                let mine = cover.place.wall.map(|ends| ends.map(|e| { let (dx, dz) = (e[0] - me.x, e[1] - me.z); [dx * me.yaw.cos() - dz * me.yaw.sin(), dx * me.yaw.sin() + dz * me.yaw.cos()] }));
+                let walls = p.seen.as_ref().map(|s| s.walls.clone()).unwrap_or_default();
+                println!("{}", serde_json::json!({ "seed": seed, "kind": cover.kind, "looks": m, "wall": mine, "walls": walls }));
+                if let Some(out) = args.get(6) {
+                    std::fs::write(format!("{out}/{seed}_after.rgb"), &p.after.rgb)?;
+                    let depth = p.seen.map_or(vec![f32::NAN; DEPTH_W * DEPTH_H], |s| s.depth);
+                    std::fs::write(format!("{out}/{seed}_depth.f32"), depth.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+                }
+            }
+        }
         // Somebody behind a post leans to one side and the other: from before him, from his side, over his shoulder and by his eye. PICTURES is needed.
         "lean" => {
             let out = args.get(5).expect("a folder");
@@ -87,9 +108,11 @@ fn main() -> anyhow::Result<()> {
         "duel" => {
             let how = match args[4].as_str() { "now" => How::Now, "steps" => How::Steps, "leans" => How::Leans, "flees" => How::Flees, other => anyhow::bail!("now, steps, leans; not {other}") };
             let begins = Begins { told: args[5] == "told", beside: args[6].parse()?, after_s: std::env::var("COVER_AFTER").map_or(Ok(0.0), |v| v.parse())? };
+            // COVER_WALLS: only the seeds that are put at the corner of a house.
+            let walls = std::env::var_os("COVER_WALLS").is_some();
             let level = Level::from_id(args.get(7).map_or("high", String::as_str)).expect("low, middle, high");
             let config = BattleConfig { streamed, ..config };
-            let all: Vec<_> = (first..first + times).into_par_iter().filter_map(|seed| at_cover(seed, config, level, how, begins, |b, p| {
+            let all: Vec<_> = (first..first + times).into_par_iter().filter(|seed| !walls || seed % 5 == 3).filter_map(|seed| at_cover(seed, config, level, how, begins, |b, p| {
                 if std::env::var_os("COVER_SAYS").is_some() {
                     let (me, he) = (b.player(), &b.fighters[1]);
                     eprintln!("t{} clears {:.2?} me {:.1},{:.1} yaw {:.2} lean {:.1} stance {} hp {:.0} mag {} | he {:.1},{:.1} hp {:.0} lean {:.1} | shows {:.2} he {:.2} | {}", b.step, clears(b, 1), me.x, me.z, me.yaw, me.lean, me.stance, me.health, me.mag, he.x, he.z, he.health, he.lean, shows_of(b, 0, he.eye()), shows_of(b, 1, me.eye()), p.behind.says());

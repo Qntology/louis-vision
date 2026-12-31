@@ -38,6 +38,7 @@ pub mod rooms;
 #[cfg(test)]
 mod golden;
 pub mod green;
+mod crowd;
 pub mod gun_drills;
 pub mod hearing;
 pub mod houses;
@@ -51,6 +52,7 @@ pub mod like;
 pub mod plants;
 pub mod player;
 pub mod quick_eye;
+mod second_look;
 pub mod real;
 pub mod senses;
 pub mod sound;

@@ -28,7 +28,7 @@ impl Senses for Sees {
         "sees him"
     }
     fn look_at_picture(&mut self, _: &crate::render::GameFrame) -> Look {
-        Look { sights: self.0.clone(), ways: Vec::new() }
+        Look { sights: self.0.clone(), ways: Vec::new(), ..Look::default() }
     }
     fn listen_to_piece(&mut self, _: &[i16]) -> Vec<Noise> {
         Vec::new()

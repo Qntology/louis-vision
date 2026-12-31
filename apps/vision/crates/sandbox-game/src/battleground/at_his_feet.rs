@@ -207,7 +207,7 @@ fn it_changes_guns_by_how_far_the_ear_has_him_and_not_by_a_picture_that_cannot_s
     let looked = || { let mut hands = super::own_kit::Hands::of(&b.config); hands.looks(&frame, &signs); hands };
     assert!(looked().changes(None, 10).is_none() && looked().changes(Some(10.0), 10).is_none() && looked().changes(Some(150.0), 10) == Some("2"));
     // Somebody a little above the horizon, whom it does not hear: it shoots.
-    let look = Look { sights: vec![Sight { kind: SightKind::Person, right: 0.0, up: 0.03 }], ways: vec![10.0; WAYS] };
+    let look = Look { sights: vec![Sight { kind: SightKind::Person, right: 0.0, up: 0.03 }], ways: vec![10.0; WAYS], ..Look::default() };
     let act = Survivor::of(&b.config).decide(&frame, &signs, &look);
     assert!(act.iter().any(|s| s.presses("0")) && !act.iter().any(|s| s.has("2")), "{act:?}");
 }

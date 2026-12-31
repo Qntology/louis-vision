@@ -189,6 +189,8 @@ mod tests {
                 assert!((b.camera()[0] - eye[0]) * side > aside, "the camera looks past the same side");
                 b.act_unseen(&[holds(&[], STEPS)]).unwrap();
                 assert!(b.player().lean == 0.0 && b.player().eye() == eye);
+                let leaned = b.truth().leaned_s;
+                assert!(leaned > 0.05 && leaned < 1.0, "said to have leaned {leaned} s");
             }
         }
     }

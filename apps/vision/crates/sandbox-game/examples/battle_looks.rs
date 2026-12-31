@@ -8,6 +8,8 @@
 //! LIKE plays by the rules like the official ones. GREEN: where bushes and grass grow. OFFICIAL: the wide picture of the official screen.
 //! CLOSE: drawn with the closer look, STRANGE: in a light and in colours that the eyes were never taught, to ask them and not to teach them.
 //!
+//! NOW: the island as matches are played on it today, with armour, lamps and dim rooms; CROWD: in three looks of four people are put into the picture.
+//!
 //! `OUT.rgb`: the rows below the sky, 1024x448. `OUT.jsonl`: people and things (x, y of the whole picture, metres), open ways, seed, step.
 
 use std::io::Write;
@@ -34,8 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut rng = Rng::new(seed ^ 0x5eed);
         let like = std::env::var_os("LIKE").is_some();
         let on = |name: &str| std::env::var_os(name).is_some();
-        let config = if like { BattleConfig::official_like() } else { BattleConfig::default() };
-        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN"), close: on("CLOSE"), strange: on("STRANGE"), official_screen: on("OFFICIAL"), ..config });
+        let config = if on("NOW") { BattleConfig::official_close() } else if like { BattleConfig::official_like() } else { BattleConfig::default() };
+        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN") || on("NOW"), close: on("CLOSE") || on("NOW"), strange: on("STRANGE"), official_screen: on("OFFICIAL") || on("NOW"), ..config });
         let mut player = Survivor::of(&game.config);
         game.signs_only = true;
         let (mut frame, mut audio, mut known, mut kept, mut last) = (game.frame(), Vec::new(), 0, 0, 0);
@@ -50,12 +52,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if posed {
                 game.fighters.iter_mut().skip(1).for_each(|f| f.stance = [0, 0, 0, 1, 1, 2][rng.below(6) as usize]);
             }
+            let before = (on("CROWD") && !game.map_open && game.aloft().is_none() && rng.below(4) != 0).then(|| {
+                let many = 1 + rng.below(4) as usize;
+                game.crowd(many, &mut rng)
+            });
             let hidden = people_shown(&game).iter().any(|s| s.part < 0.5);
+            // Whoever puts people there himself need not wait for them: he takes his looks from the whole of a match.
+            let gap = if on("CROWD") { 260 } else if hidden { 6 } else { 20 };
             let there = in_picture(&game);
             let dead = dead_in_picture(&game);
             let someone = !dead.is_empty() || there.iter().any(|s| s.0 == SightKind::Person);
             // Looks that follow each other show nearly the same.
-            if !game.map_open && game.aloft().is_none() && (game.step >= last + if hidden { 6 } else { 20 } || last == 0) && (someone || hidden || rng.below(4) == 0) {
+            if !game.map_open && game.aloft().is_none() && (game.step >= last + gap || last == 0) && (someone || hidden || rng.below(4) == 0) {
                 // Only now the scenery is drawn: who is told everything needs no more of a picture than its signs.
                 game.signs_only = false;
                 let taken = game.frame();
@@ -70,6 +78,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (kept, last) = (kept + 1, game.step);
             }
             game.third = own;
+            if let Some(before) = before {
+                game.as_before(before);
+            }
             game.fighters.iter_mut().zip(stood).for_each(|(f, s)| f.stance = s);
             let now = game.mixer.heard.len();
             let shown = player.turn_of(&mut game, &mut Numb, &frame, &audio, known, all, false)?;
