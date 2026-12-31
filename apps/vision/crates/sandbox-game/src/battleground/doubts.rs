@@ -311,4 +311,34 @@ mod tests {
             assert_eq!(look.sights.is_empty(), third);
         }
     }
+
+    #[test]
+    fn whoever_plays_it_from_outside_gets_the_same_doubts() {
+        // The way of the app and of the official game: a picture in, an act out. The rule was joined to the island's own way alone at first.
+        struct Unsure;
+        impl Senses for Unsure {
+            fn name(&self) -> &str {
+                "unsure"
+            }
+            fn look_at_picture(&mut self, _: &GameFrame) -> Look {
+                Look { maybe: vec![Sight { kind: SightKind::Person, right: 0.3, up: 0.0 }], ways: vec![9.0; WAYS], ..Look::default() }
+            }
+            fn listen_to_piece(&mut self, _: &[i16]) -> Vec<super::super::super::hearing::Noise> {
+                Vec::new()
+            }
+        }
+        let mut b = Battle::new(5201, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+        b.air = None;
+        b.fighters[1].alive = false;
+        (b.fighters[0].armed, b.fighters[0].mag, b.fighters[0].spare) = (true, 30, 90);
+        let mut p = Survivor::of(&b.config);
+        let (mut frame, mut stood) = (b.frame(), false);
+        for _ in 0..12 {
+            let act = p.answer(&mut Unsure, &frame, &[], b.step, 0);
+            stood |= act == [StepInput::wait(STILL)] && p.unsure.did[3] > 0;
+            b.act_unseen(&act).unwrap();
+            frame = b.frame();
+        }
+        assert!(p.unsure.did[0] > 0 && stood, "asked about {:?}", p.unsure.did);
+    }
 }

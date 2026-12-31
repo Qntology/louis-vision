@@ -2021,8 +2021,10 @@ impl Survivor {
         let listens = Instant::now();
         self.listen(None, senses, audio, step, 0, signs.heading);
         let ears = listens.elapsed().as_secs_f32() * 1000.0;
+        if on_trial("no-doubts") { look.maybe.clear() } else { self.asks_ears_and_steps(frame, &signs, &mut look) }
         let chooses = Instant::now();
         let act = self.decide(frame, &signs, &look);
+        self.keeps_still_picture(frame, &signs, &act);
         self.spent.push([eyes, ears, read + chooses.elapsed().as_secs_f32() * 1000.0]);
         self.went = heads(&act);
         self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
@@ -2141,6 +2143,7 @@ impl Survivor {
         let chooses = Instant::now();
         let before = self.risk;
         let caught = self.caught.times;
+        let houses = (self.searched.len(), self.not_in.len());
         self.behind.moved = false;
         self.behind.fresh.clear();
         let mut act = self.decide(frame, &signs, &look);
@@ -2155,6 +2158,16 @@ impl Survivor {
             let said: Vec<_> = self.shown.iter().filter(|s| s.kind == SightKind::Person).map(|s| format!("{:.0} deg", s.right.to_degrees())).collect();
             let keys: Vec<_> = act.iter().flat_map(|s| s.keys.iter().map(String::as_str).chain(s.buttons.iter().map(|b| if b == "0" { "FIRE" } else { "aim" }))).fold(Vec::new(), |mut all, k| { if all.last() != Some(&k) { all.push(k) } all });
             eprintln!("[BATTLE COVER] t{} health {:.0} sees {said:?} there {there:?} {} -> {keys:?}", game.step, game.player().health, self.behind.says());
+        }
+        if trace && (self.searched.len(), self.not_in.len()) != houses && !(self.not_in.is_empty() && self.searched.len() == houses.0) {
+            // It has done with a house. Was it in one, and what lies there still?
+            let me = game.player();
+            let near = game.houses.iter().min_by(|a, b| { let d = |h: &super::rooms::House| ((h.lo[0] + h.hi[0]) / 2.0 - me.x).hypot((h.lo[1] + h.hi[1]) / 2.0 - me.z); d(a).total_cmp(&d(b)) });
+            if let Some(h) = near {
+                let lies = |storey: u32| game.loot.iter().filter(|l| !l.taken && h.storey_at([l.x, l.y + 0.1, l.z]) == Some(storey)).count();
+                let rifles = game.loot.iter().filter(|l| !l.taken && l.kind == super::world::LootKind::Rifle && h.storey_at([l.x, l.y + 0.1, l.z]).is_some()).count();
+                eprintln!("[BATTLE HOUSE] t{} {} takes itself to be inside {} truly {:?} of {} storeys, {:.1} m from its middle, armed {}, left there {} below {} above, rifles {rifles}", game.step, if self.searched.len() > houses.0 { "searched" } else { "given up" }, self.indoors, h.storey_at([me.x, me.y + 0.1, me.z]), h.storeys, ((h.lo[0] + h.hi[0]) / 2.0 - me.x).hypot((h.lo[1] + h.hi[1]) / 2.0 - me.z), me.armed, lies(0), lies(1));
+            }
         }
         if trace && self.caught.times > caught {
             eprintln!("[BATTLE CAUGHT] t{} at {:.1},{:.1}, for the {}. time", game.step, game.player().x, game.player().z, self.caught.times);
