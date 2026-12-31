@@ -11,9 +11,18 @@
 use super::super::{FRAME_H, FRAME_W};
 use super::*;
 
+/// Shot at so often without anything coming of it, it is looked at standing still; and seen so often without a stir it is a door, for so many steps.
+const VAIN: u32 = 2;
+const STIRLESS: u32 = 2;
+const A_DOOR: u64 = 40 * STEPS_PER_S as u64;
+/// The player's own back in a picture from behind his shoulder: points beside the middle and under the horizon. It is somebody, and nobody to shoot at.
+const OWN: [f32; 3] = [-82.0, 8.0, 62.0];
+
 /// As old as this a sound may be, and so far beside the place.
 const HEARD_S: f32 = 3.0;
 const BESIDE: f32 = 0.3;
+/// The same thing, as seen from where it stands: so little beside it.
+const SAME_DOOR: f32 = 0.04;
 /// Steps it stands still between two pictures: somebody who walks goes 0.2 m in them.
 const STILL: u32 = 5;
 /// It does not stand still for the same place again before so many steps, and never oftener than this.
@@ -34,6 +43,10 @@ pub(super) struct Doubts {
     before: Option<GameFrame>,
     /// Places it stood still for: the way in the world, and when.
     asked: Vec<(f32, u64)>,
+    /// What did not stir while it stood still: the way in the world, how often, and when last.
+    stirless: Vec<(f32, u32, u64)>,
+    /// The way of the last burst, and how many went there in a row.
+    shot: (f32, u32),
     /// Of whom it was not sure, how many the ear and how many the picture said to be somebody, and how often it stood still.
     pub did: [u32; 4],
 }
@@ -74,21 +87,68 @@ impl Survivor {
     pub(super) fn asks_ears_and_steps(&mut self, frame: &GameFrame, signs: &Signs, look: &mut Look) {
         let before = self.unsure.before.take();
         let Some(yaw) = signs.heading.filter(|_| !signs.map_open) else { return look.maybe.clear() };
+        let horizon = FRAME_H as f32 / 2.0 + self.focal * self.pitch.tan();
+        let at = |s: &Sight, focal: f32| (FRAME_W as f32 / 2.0 + focal * s.right.tan(), FRAME_H as f32 / 2.0 - focal * s.up.tan() * (1.0 + (s.right.tan() * focal / super::super::view::focal()).powi(2)).sqrt());
+        if self.third {
+            let focal = self.focal;
+            let own = |s: &Sight| { let (x, y) = at(s, focal); s.kind == SightKind::Person && (OWN[0]..OWN[1]).contains(&(x - FRAME_W as f32 / 2.0)) && y > horizon + OWN[2] };
+            look.sights.retain(|s| !own(s));
+            look.maybe.retain(|s| !own(s));
+        }
         let sounds: Vec<f32> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0).map(|b| b.at).collect();
         for s in std::mem::take(&mut look.maybe) {
             self.unsure.did[0] += 1;
-            let (x, y) = (FRAME_W as f32 / 2.0 + self.focal * s.right.tan(), FRAME_H as f32 / 2.0 - self.focal * s.up.tan() * (1.0 + (s.right.tan() * self.focal / super::super::view::focal()).powi(2)).sqrt());
+            let (x, y) = at(&s, self.focal);
             let heard = sounds.iter().any(|at| turn_between(*at, yaw + s.right).abs() < BESIDE);
             let steps = before.as_ref().is_some_and(|b| moved(b, frame, x, y));
             self.unsure.did[1] += u32::from(heard);
             self.unsure.did[2] += u32::from(steps && !heard);
             if heard || steps { look.sights.push(s) } else { look.maybe.push(s) }
         }
+        // Of whom it was sure: who stirs or is heard is somebody, and what has not stirred twice is none.
+        // Whoever has just been hit has somebody before him after all.
+        self.unsure.stirless.retain(|d| self.now < d.2 + A_DOOR && !signs.hurt);
+        let focal = self.focal;
+        let unsure = &mut self.unsure;
+        let now = self.now;
+        look.sights.retain(|s| {
+            if s.kind != SightKind::Person {
+                return true;
+            }
+            let (x, y) = at(s, focal);
+            let way = yaw + s.right;
+            let heard = sounds.iter().any(|at| turn_between(*at, way).abs() < BESIDE);
+            let known = unsure.stirless.iter().position(|d| turn_between(d.0, way).abs() < SAME_DOOR);
+            if heard || before.as_ref().is_some_and(|b| moved(b, frame, x, y)) {
+                known.map(|i| unsure.stirless.remove(i));
+                return true;
+            }
+            if before.is_some() {
+                match known {
+                    Some(i) => (unsure.stirless[i].1, unsure.stirless[i].2) = (unsure.stirless[i].1 + 1, now),
+                    None => unsure.stirless.push((way, 1, now)),
+                }
+            }
+            known.is_none_or(|i| unsure.stirless[i].1 < STIRLESS)
+        });
+    }
+
+    /// It has fired: where to, and how often there in a row.
+    pub(super) fn fired_that_way(&mut self, way: f32) {
+        let again = turn_between(self.unsure.shot.0, way).abs() < SAME_DOOR;
+        self.unsure.shot = (way, if again { self.unsure.shot.1 + 1 } else { 1 });
     }
 
     /// Stands still for one it is not sure of, if nothing else presses.
     pub(super) fn stands_still_to_see(&mut self, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
         let yaw = signs.heading?;
+        // It fires and fires and nothing comes of it: is that somebody at all?
+        let vain = |s: &&Sight| s.kind == SightKind::Person && self.unsure.shot.1 >= VAIN && turn_between(self.unsure.shot.0, yaw + s.right).abs() < SAME_DOOR;
+        if !signs.hurt && !signs.map_open && self.hurt_at.is_none_or(|when| self.now > when + 90) && look.sights.iter().filter(|s| s.kind == SightKind::Person).count() == 1 && look.sights.iter().any(|s| vain(&s)) {
+            self.unsure.shot.1 = 0;
+            self.unsure.did[3] += 1;
+            return Some(vec![StepInput::wait(STILL)]);
+        }
         let presses = signs.mag.is_none() || signs.map_open || signs.aloft.is_some() || signs.speed.is_some() || signs.hurt || self.hurry || look.sights.iter().any(|s| s.kind == SightKind::Person);
         if presses || self.unsure.asked.last().is_some_and(|a| self.now < a.1 + REST) {
             return None;
@@ -198,6 +258,57 @@ mod tests {
         for (act, kept) in [(StepInput::wait(5), true), (StepInput::wait(2), false), (StepInput::hold(&["d"], 5), false), (StepInput { dx: 3, ..StepInput::wait(5) }, false), (StepInput { buttons: vec!["0".into()], ..StepInput::wait(5) }, false)] {
             p.keeps_still_picture(&frame, &signs, &[act.clone()]);
             assert_eq!(p.unsure.before.is_some(), kept, "{act:?}");
+        }
+    }
+
+    #[test]
+    fn a_door_it_shot_at_in_vain_is_left_alone_and_who_is_heard_there_is_not() {
+        use super::super::super::hearing::Noise;
+        let frame = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![90; (FRAME_W * FRAME_H * 3) as usize] };
+        let signs = Signs { heading: Some(1.0), mag: Some(30), spare: 60, health: 100.0, ..Signs::default() };
+        let door = || Look { sights: vec![Sight { kind: SightKind::Person, right: 0.2, up: 0.0 }], ways: vec![9.0; WAYS], ..Look::default() };
+        for heard in [false, true] {
+            let mut p = Survivor::of(&BattleConfig::official_close());
+            p.now = 400;
+            let mut waits = 0;
+            for _ in 0..12 {
+                p.now += 10;
+                if heard {
+                    let now = p.now;
+                    p.sounds.add(&Noise::known(NoiseKind::Shot, 0.2, 25.0), 1.0, now);
+                }
+                let mut look = door();
+                p.asks_ears_and_steps(&frame, &signs, &mut look);
+                if look.sights.is_empty() {
+                    break;
+                }
+                let act = p.stands_still_to_see(&signs, &look).unwrap_or_else(|| { p.fired_that_way(1.2); vec![StepInput { buttons: vec!["0".into()], ..StepInput::wait(9) }] });
+                waits += u32::from(act[0].buttons.is_empty());
+                p.keeps_still_picture(&frame, &signs, &act);
+            }
+            let mut look = door();
+            p.now += 5;
+            if heard {
+                let now = p.now;
+                p.sounds.add(&Noise::known(NoiseKind::Shot, 0.2, 25.0), 1.0, now);
+            }
+            p.asks_ears_and_steps(&frame, &signs, &mut look);
+            assert_eq!((look.sights.is_empty(), waits >= STIRLESS), (!heard, true), "heard {heard}, stood still {waits} times");
+        }
+    }
+
+    #[test]
+    fn its_own_back_is_nobody_to_shoot_at() {
+        // Behind the shoulder his back stands in the same place of every picture; the same place seen with the eye may be somebody.
+        let signs = Signs { heading: Some(1.0), mag: Some(30), health: 100.0, ..Signs::default() };
+        let frame = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![90; (FRAME_W * FRAME_H * 3) as usize] };
+        for third in [true, false] {
+            let mut p = Survivor::of(&BattleConfig::official_close());
+            p.third = third;
+            let (right, up) = super::super::super::senses::turn_by(471.0, 422.0, 0.0, p.focal);
+            let mut look = Look { sights: vec![Sight { kind: SightKind::Person, right, up }], ..Look::default() };
+            p.asks_ears_and_steps(&frame, &signs, &mut look);
+            assert_eq!(look.sights.is_empty(), third);
         }
     }
 }

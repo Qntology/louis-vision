@@ -127,7 +127,7 @@ mod tests {
     use sandbox_world::rng::Rng;
 
     /// What the net that was taught (tools/distill/second_look.py) says of three places in each of three made pictures. Written by its export.
-    const TAUGHT: [[f32; 3]; 3] = [[-0.52143234, -1.8650204, -4.2764497], [0.99685127, -3.179918, -3.312298], [0.30238846, -3.7685556, -1.9166298]];
+    const TAUGHT: [[f32; 3]; 3] = [[-4.53213, -2.979938, 1.269347], [1.579382, -3.783004, 0.768098], [1.905284, -3.248955, -0.92495]];
 
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {

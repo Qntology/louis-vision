@@ -1751,6 +1751,7 @@ impl Survivor {
                     // Two bursts, and he still stands there: does its own cover take them? The eye knows, for there the rounds begin.
                     let same = self.now < self.bursts.2 + 60 && turn_between(self.bursts.1, at).abs() < 0.35;
                     self.bursts = (if same { self.bursts.0 + 1 } else { 1 }, at, self.now);
+                    self.fired_that_way(at);
                     if self.doubts && self.bursts.0 >= 2 {
                         (self.bursts.0, self.by_eye, self.shot_at) = (0, self.now + 75, Some((at, self.now)));
                     }
@@ -2110,7 +2111,26 @@ impl Survivor {
         let listens = Instant::now();
         let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
         let ears = since(listens);
-        if on_trial("no-doubts") { look.maybe.clear() } else { self.asks_ears_and_steps(frame, &signs, &mut look) }
+        if on_trial("no-doubts") {
+            look.maybe.clear();
+        } else if !told.people {
+            let (was, unsure, named) = (self.unsure.did, look.maybe.len(), if trace { look.sights.clone() } else { Vec::new() });
+            self.asks_ears_and_steps(frame, &signs, &mut look);
+            if trace && unsure > 0 {
+                // Of those the ear or his steps spoke for, and of those nothing spoke for, how many are truly somebody.
+                let there = told_sights(game, SightKind::Person);
+                let right = |s: &[Sight]| s.iter().filter(|s| there.iter().any(|t| same_sight(*t, **s))).count();
+                let now = self.unsure.did;
+                let new: Vec<Sight> = look.sights.iter().filter(|s| !named.contains(s)).copied().collect();
+                eprintln!("[BATTLE UNSURE] t{} heard {} moved {} right {}/{} left {}/{}", game.step, now[1] - was[1], now[2] - was[2], right(&new), new.len(), right(&look.maybe), look.maybe.len());
+            }
+            if trace {
+                let there = told_sights(game, SightKind::Person);
+                for s in named.iter().filter(|s| s.kind == SightKind::Person && !look.sights.contains(s)) {
+                    eprintln!("[BATTLE NOBODY] t{} left alone, truly {}", game.step, if there.iter().any(|t| same_sight(*t, *s)) { "somebody" } else { "nobody" });
+                }
+            }
+        }
         if trace {
             self.count(game, frame, &signs, compass, &look, known);
         }

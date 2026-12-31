@@ -2,9 +2,9 @@
 
     battle_looks (example of sandbox-game) with NOW=1 CROWD=1 SHOULDER=1 POSED=1 STREAMED=alone, and looks of the player's own matches (BATTLE_KEEPS)
     python second_look.py cut OUT EYE.pt THREADS [all] LOOKS...        places out of LOOKS.rgb and LOOKS.jsonl; all: every place, to ask and not to teach
-    python second_look.py teach OUT.pt MINUTES THREADS ASKED TAUGHT...  names as they were cut
+    python second_look.py teach OUT.pt STEPS THREADS ASKED TAUGHT...  names as they were cut
     python second_look.py curve PLACES EYE_COUNTS SECOND.pt...           people found and invented at every limit
-    python second_look.py export SECOND.pt OUT.safetensors LIMIT EYE_COUNTS
+    python second_look.py export SECOND.pt OUT.safetensors LIMIT EYE_COUNTS MAYBE
 
 A picture of a dark place is lifted first, as lifts.rs does before the player's eyes get it. Of the rows above the 128th nothing is kept, so the light of
 their squares is taken from the first row below. Every look counts as often as it stands for ("each")."""
@@ -42,6 +42,10 @@ def places(o):
         out.append(sorted(p,reverse=True)[:MOST])
     return out
 
+def own_back(q,x,y):
+    """The player's own back, always in the same place of a picture from behind his shoulder (view level): somebody, but nobody to shoot at. second_look.rs OWN"""
+    return bool(q.get('third')) and 430<x<520 and y>350
+
 def in_his_back(q,x,far):
     """Somebody put where the player himself stands: the camera is 2.7 m behind him and 0.3 m to his right"""
     a=np.arctan((x-512)/FOCAL); return bool(q.get('third')) and np.hypot(far*np.cos(a)-2.7,far*np.sin(a)+.3)<.9
@@ -49,7 +53,7 @@ def in_his_back(q,x,far):
 def cuts(out,eye,threads,names,every):
     torch.set_num_threads(threads); rng=np.random.default_rng(3); K=torch.load(eye); n=E.Eye(); n.load_state_dict(K['sd']); n.eval(); X=[];M=[];people=looks=0
     for name in names:
-        rows=[json.loads(l) for l in open(name+'.jsonl') if l.endswith('\n')]; a=np.memmap(name+'.rgb','u1','r').reshape(-1,448,1024,3); k=min(len(rows),len(a)); once=set(); use=[]
+        rows=[json.loads(l) for l in open(name+'.jsonl') if l.endswith('\n')]; a=np.memmap(name+'.rgb','u1','r'); a=a[:len(a)//(448*1024*3)*448*1024*3].reshape(-1,448,1024,3); k=min(len(rows),len(a)); once=set(); use=[]
         for i in range(k):   # the first match of a run is played twice
             if (rows[i]['seed'],rows[i]['step'],rows[i].get('third')) not in once: once.add((rows[i]['seed'],rows[i]['step'],rows[i].get('third'))); use.append(i)
         looks+=len(use)
@@ -60,6 +64,7 @@ def cuts(out,eye,threads,names,every):
                 q=rows[i]; who=q['people']; people+=len(who); got=set()
                 for v,x,y in sp:
                     lab,t=0,-1
+                    if own_back(q,x,y): continue
                     if who:
                         m,t=min((np.hypot(x-px,y-py),t) for t,(px,py,_) in enumerate(who)); tall=1.7*FOCAL/max(who[t][2],1)
                         if m<ONE: lab=1
@@ -106,14 +111,14 @@ def curve(v,M,people,limits):
     return rows
 LIMITS=np.arange(-2,9,.5)
 
-def teach(out,minutes,threads,asked,taught):
+def teach(out,most,threads,asked,taught):
     torch.set_num_threads(threads); torch.manual_seed(1); rng=np.random.default_rng(1)
     X,M,at,_,_=load(taught); y=np.array([m[5] for m in M]); v0=np.array([m[4] for m in M]); own=np.array(['_own_' in m[0] for m in M]); pos,neg=y==1,y==0; p=np.zeros(len(M))
     p[pos]=1.; p[pos]*=.4/p[pos].sum(); p[neg]=np.where(own[neg],2.,1.)*np.where(v0[neg]>-1.5,2.,1.)*np.where(v0[neg]>-.5,2.,1.); p[neg]*=.6/p[neg].sum()
     print('places',len(M),'somebody',pos.sum(),'nobody',neg.sum(),flush=True); net=Twice().to(memory_format=torch.channels_last); print('weights',sum(q.numel() for q in net.parameters()))
-    opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.05); most=minutes*60; step=run=last=0; B=128; cdf=np.cumsum(p); AX,AM,Aat,people,_=load([asked]); f=lambda x:net(x.to(memory_format=torch.channels_last)); t0=time.time(); first=np.array([m[4] for m in AM])
-    while (t:=time.time()-t0)<most:
-        for g in opt.param_groups: g['lr']=2e-3*min(1,(step+1)/200)*max(.01,.5*(1+np.cos(np.pi*t/most)))
+    opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.05); step=run=0; B=128; cdf=np.cumsum(p); AX,AM,Aat,people,_=load([asked]); f=lambda x:net(x.to(memory_format=torch.channels_last)); t0=time.time(); first=np.array([m[4] for m in AM])
+    while step<most:
+        for g in opt.param_groups: g['lr']=2e-3*min(1,(step+1)/200)*max(.01,.5*(1+np.cos(np.pi*step/most)))
         j=np.searchsorted(cdf,rng.random(B)*cdf[-1]); x=torch.from_numpy(np.stack([X[a][b] for a,b in at[j]])).float(); Y=torch.from_numpy(y[j]).float()
         if rng.random()<.5: x=x.flip(3)
         dx,dy=(int(i) for i in rng.integers(-4,5,2)); x=torch.cat([torch.roll(x[:,:3],(dy,dx),(2,3)),x[:,3:]],1)   # the quick eye is not sure of the place either
@@ -121,8 +126,8 @@ def teach(out,minutes,threads,asked,taught):
         g=torch.from_numpy(rng.uniform(.6,1.35,(B,3,1,1))).float().repeat(1,2,1,1); l=torch.from_numpy(rng.uniform(-25,25,(B,1,1,1))).float(); m=torch.from_numpy(rng.random((B,1,1,1))<.6).float()
         x=x*(1-m)+m*((x*g+l+(torch.rand_like(x)-.5)*20).clamp(0,255)); net.train(); z=net((x/127.5-1).to(memory_format=torch.channels_last),.2)
         loss=F.binary_cross_entropy_with_logits(z,Y*.96+.02); opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(net.parameters(),5); opt.step(); step+=1; run=.99*run+.01*loss.item()
-        if t-last>most/6: last=t; net.eval(); v=says(f,AX,Aat); print(step,round(t),'s loss',round(run,3),'best',max(curve(v+first,AM,people,LIMITS),key=lambda r:r[3]),flush=True)
-    torch.save(dict(sd=net.state_dict()),out); print('steps',step)
+        if step%(most//6)==0: t=time.time()-t0; net.eval(); v=says(f,AX,Aat); print(step,round(t),'s loss',round(run,3),'best',max(curve(v+first,AM,people,LIMITS),key=lambda r:r[3]),flush=True)
+    torch.save(dict(sd=net.state_dict()),out)
 
 def curves(asked,first,files):
     X,M,at,people,looks=load([asked]); v0=np.array([m[4] for m in M]); print(asked,people,'people in',looks,'looks'); print('quick eye alone'); [print('  ',r) for r in curve(v0,M,people,(-.5,0,.33,.6667,1))]
@@ -130,12 +135,12 @@ def curves(asked,first,files):
         n=Twice(); n.load_state_dict(torch.load(p)['sd']); n.eval(); v=says(n,X,at); print(p)
         for r in curve(v+first*v0,M,people,LIMITS): print('  ',r)
 
-def export(file,out,limit,first):
+def export(file,out,limit,first,maybe):
     from safetensors.torch import save_file
     net=Twice(); net.load_state_dict(torch.load(file)['sd']); net.eval(); sd={}
     for i,l in enumerate(net.net): g=l[1].weight/torch.sqrt(l[1].running_var+l[1].eps); sd[f'net.{i}.weight']=l[0].weight*g[:,None,None,None]; sd[f'net.{i}.bias']=l[1].bias-l[1].running_mean*g
     for n in 'ab': m=getattr(net,n); sd[n+'.weight']=m.weight; sd[n+'.bias']=m.bias
-    sd={k:v.detach().half().contiguous() for k,v in sd.items()}; sd['limit']=torch.tensor([limit,first]); save_file(sd,out); said=[]
+    sd={k:v.detach().half().contiguous() for k,v in sd.items()}; sd['limit']=torch.tensor([limit,first,maybe]); save_file(sd,out); said=[]
     for seed in range(3):   # the made pictures of the test in second_look.rs
         y,x=np.mgrid[0:448,0:1024]; p=np.stack([(x*(seed+1)+y*3+c*40)%251 for c in range(3)],-1).astype('u1')
         with torch.no_grad(): said.append([round(float(net(torch.from_numpy(cut(p,a,b).copy())[None].float()/127.5-1)),6) for a,b in ((512.,300.),(10.,140.),(1015.,570.))])
@@ -144,6 +149,6 @@ def export(file,out,limit,first):
 if __name__=='__main__':
     what,*a=sys.argv[1:]
     if what=='cut': every=a[3]=='all'; cuts(a[0],a[1],int(a[2]),a[4:] if every else a[3:],every)
-    elif what=='teach': teach(a[0],float(a[1]),int(a[2]),a[3],a[4:])
+    elif what=='teach': teach(a[0],int(a[1]),int(a[2]),a[3],a[4:])
     elif what=='curve': curves(a[0],float(a[1]),a[2:])
-    else: export(a[0],a[1],float(a[2]),float(a[3]))
+    else: export(a[0],a[1],*map(float,a[2:5]))
