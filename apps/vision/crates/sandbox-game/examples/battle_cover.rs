@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
         // with the two ends of that wall as they truly stand, from the player's own feet as [`Upright`] says them.
         "beside" => {
             let (steps, turn): (u32, f32) = (args[4].parse()?, args[5].parse()?);
-            for seed in (first..first + times).filter(|s| s % 5 == 3) {
+            for seed in (first..first + times).filter(|s| s % 5 == 3 || std::env::var_os("COVER_WALLS").is_none()) {
                 let Ok((mut b, cover)) = set_at_cover(seed, BattleConfig { streamed, ..config }, Level::High, Begins { beside: 3.0, told: false, after_s: 0.0 }) else { continue };
                 b.fighters[1].armed = false;
                 b.fighters[0].yaw += turn;
@@ -61,7 +61,8 @@ fn main() -> anyhow::Result<()> {
                 let (m, p, b) = measure_here(if turn > 0.5 { 2 } else { 1 }, b, false, steps);
                 let me = b.player();
                 let mine = cover.place.wall.map(|ends| ends.map(|e| { let (dx, dz) = (e[0] - me.x, e[1] - me.z); [dx * me.yaw.cos() - dz * me.yaw.sin(), dx * me.yaw.sin() + dz * me.yaw.cos()] }));
-                println!("{}", serde_json::json!({ "seed": seed, "looks": m, "wall": mine }));
+                let walls = p.seen.as_ref().map(|s| s.walls.clone()).unwrap_or_default();
+                println!("{}", serde_json::json!({ "seed": seed, "kind": cover.kind, "looks": m, "wall": mine, "walls": walls }));
                 if let Some(out) = args.get(6) {
                     std::fs::write(format!("{out}/{seed}_after.rgb"), &p.after.rgb)?;
                     let depth = p.seen.map_or(vec![f32::NAN; DEPTH_W * DEPTH_H], |s| s.depth);

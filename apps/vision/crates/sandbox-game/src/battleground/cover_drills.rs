@@ -444,7 +444,8 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     let (mut b, cover) = set_at_cover(seed, config, level, begins)?;
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;
-    with_rules(&mut player, &b.config, how.words());
+    // With what `BATTLE_TRY` says besides, as in a match.
+    with_rules(&mut player, &b.config, &[how.words(), &std::env::var("BATTLE_TRY").unwrap_or_default()].join(","));
     player.behind.told = begins.told;
     let (far, way) = { let (a, c) = (&b.fighters[0], &b.fighters[1]); ((a.x - c.x).hypot(a.z - c.z), (c.x - a.x).atan2(c.z - a.z)) };
     player.has_heard_a_shot(way, far);

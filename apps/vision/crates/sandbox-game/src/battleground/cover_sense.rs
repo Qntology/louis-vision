@@ -126,10 +126,32 @@ pub enum Refused {
     Unlike,
 }
 
+/// What is known of one end of a wall.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub enum End {
+    /// Beside it one sees farther than the wall goes: there it ends, or turns away.
+    Open,
+    /// Past it the wall may go on: nothing is known there, or something stands before it.
+    #[default]
+    Unknown,
+    /// There ends what two pictures have in common.
+    Cut,
+}
+
+/// A stretch of something flat that stands up from the ground: whatever its pieces were taken for, they lie on one line.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Wall {
+    pub thing: Upright,
+    pub ends_are: [End; 2],
+}
+
 /// All that came of a pair. The depth is for pictures of it only.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Seen {
     pub uprights: Vec<Upright>,
+    /// What of it is flat, and the columns in which that stands. The uprights are said as if nothing were known of it.
+    pub walls: Vec<Wall>,
+    pub flat: Vec<bool>,
     /// Metres from the camera, straight ahead, for every point of the later picture at half its size; not a number where nothing is known.
     pub depth: Vec<f32>,
     /// By how much the camera rose for every metre of the step, as far as the pictures tell.
@@ -333,8 +355,12 @@ pub fn two_looks(before: &GameFrame, after: &GameFrame, moved: Moved, s: &Stood)
     if !(0.5..1.75).contains(&land.fits) {
         return Err(Refused::WrongGround);
     }
-    let uprights = uprights(after, &depth, base.abs(), horizon, s, &land);
-    Ok(Seen { uprights, depth, leans, ground: land.fits })
+    let columns: Vec<Option<Column>> = (0..W).into_par_iter().map(|x| stands_in(&depth, x, base.abs(), horizon, s, &land)).collect();
+    let uprights = uprights(after, &columns, horizon, s);
+    // Of a step to the left the left rim of the later picture is not in the earlier one, and what stands behind the left side of something is not either.
+    let step = if up { 0 } else if base < 0.0 { -1 } else { 1 };
+    let (walls, flat) = walls(after, &depth, &columns, base.abs(), step, horizon, s);
+    Ok(Seen { uprights, walls, flat, depth, leans, ground: land.fits })
 }
 
 /// Its own head goes along with the camera and stands in both pictures at one place, a hand's breadth under the middle and to the left: if the camera is as
@@ -637,9 +663,8 @@ fn stands_in(depth: &[f32], x: usize, base: f32, horizon: f32, s: &Stood, land: 
 }
 
 /// Columns that stand side by side at one distance are one thing.
-fn uprights(after: &GameFrame, depth: &[f32], base: f32, horizon: f32, s: &Stood, land: &Ground) -> Vec<Upright> {
+fn uprights(after: &GameFrame, columns: &[Option<Column>], horizon: f32, s: &Stood) -> Vec<Upright> {
     let grass = green_of_the_ground(after, horizon, s);
-    let columns: Vec<Option<Column>> = (0..W).into_par_iter().map(|x| stands_in(depth, x, base, horizon, s, land)).collect();
     let f = s.focal / 2.0;
     let mut out = Vec::new();
     let mut taken = vec![false; W];
@@ -693,6 +718,138 @@ fn joined(all: Vec<Upright>) -> Vec<Upright> {
         }
     }
     out
+}
+
+/// So far from the camera a wall is told from a row of other things.
+const FLAT_M: f32 = 14.0;
+/// Narrower than this it may be a trunk or a post: those are the same from all sides.
+const LEAST_WALL_M: f32 = 0.8;
+/// What is flat and lower is the face of a rock: those get narrower upwards and are the same from all sides too. Of 124 looks at walls the lowest was 2.32.
+const WALL_HIGH_M: f32 = 2.2;
+/// A door, a window, or plaster in one colour in which nothing can be matched: across so much it is one wall still.
+const HOLE_M: f32 = 1.6;
+
+/// The walls: seen from the front a plane that stands upright is a straight line in what it shifts from picture to picture, column by column. The line on
+/// which the most of what stands about lies is one, then the next. `step`: to which side the camera went, 0 if up or down.
+fn walls(after: &GameFrame, depth: &[f32], columns: &[Option<Column>], base: f32, step: i32, horizon: f32, s: &Stood) -> (Vec<Wall>, Vec<bool>) {
+    let f = s.focal / 2.0;
+    let shift: Vec<Option<f32>> = columns.iter().map(|c| c.filter(|c| c.z < FLAT_M && c.top > 1.5).map(|c| f * base / c.z)).collect();
+    let (mut free, mut out): (Vec<bool>, Vec<Wall>) = (shift.iter().map(|d| d.is_some()).collect(), Vec::new());
+    let grass = green_of_the_ground(after, horizon, s);
+    let wide = |k: f32| 0.6 + 0.012 * k;
+    // Where a line of shifts has a column: to the right of the camera and before it.
+    let at = |l: (f32, f32), x: f32| { let z = f * base / (l.0 + l.1 * x).max(1.0); [(x - W as f32 / 2.0) * z / f, z] };
+    let apart = |l: (f32, f32), a: usize, b: usize| { let (p, q) = (at(l, a as f32), at(l, b as f32)); (p[0] - q[0]).hypot(p[1] - q[1]) };
+    // The columns on a line that hang together, from where it was drawn.
+    let run = |l: (f32, f32), from: usize, free: &[bool]| -> Vec<usize> {
+        let is_on = |x: usize| free[x] && shift[x].is_some_and(|d| (d - l.0 - l.1 * x as f32).abs() < wide(d));
+        let mut all = vec![from];
+        for right in [true, false] {
+            let mut last = from;
+            let mut x = from;
+            loop {
+                x = if right { x + 1 } else { x.wrapping_sub(1) };
+                if x >= W || l.0 + l.1 * x as f32 <= f * base / (FLAT_M + 4.0) || apart(l, last, x) > HOLE_M {
+                    break;
+                }
+                if is_on(x) {
+                    last = x;
+                    all.push(x);
+                }
+            }
+        }
+        all.sort_unstable();
+        all
+    };
+    let covers = |l: (f32, f32), all: &[usize]| all.iter().map(|x| apart(l, *x, x + 1).min(0.2)).sum::<f32>();
+    for _ in 0..6 {
+        let tries: Vec<(usize, usize)> = (0..W).step_by(3).filter(|x| free[*x]).flat_map(|x| {
+            let part = shift[x].unwrap_or(1.0) / base;
+            [0.5f32, 0.9, 1.6].map(|m| x + (m * part) as usize)
+                .into_iter().filter_map(|y| (y..(y + 4).min(W)).find(|y| free[*y])).filter(move |y| *y > x + 5).map(move |y| (x, y))
+        }).collect();
+        let best = tries.par_iter().map(|(x, y)| {
+            let (a, b) = (shift[*x].unwrap_or(0.0), shift[*y].unwrap_or(0.0));
+            let slope = (b - a) / (*y as f32 - *x as f32);
+            let l = (a - slope * *x as f32, slope);
+            (covers(l, &run(l, *x, &free)), *x, l)
+        }).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let Some((much, from, mut l)) = best.filter(|b| b.0 > 0.6 * LEAST_WALL_M) else { break };
+        let mut all = run(l, from, &free);
+        for _ in 0..2 {
+            // By all that lies on it, and what lies on that.
+            let n = all.len() as f32;
+            let of = |g: &dyn Fn(usize) -> f32| all.iter().map(|x| g(*x)).sum::<f32>() / n;
+            let (mx, md) = (of(&|x| x as f32), of(&|x| shift[x].unwrap_or(0.0)));
+            let (xx, xd) = (of(&|x| (x as f32 - mx).powi(2)), of(&|x| (x as f32 - mx) * (shift[x].unwrap_or(0.0) - md)));
+            let slope = xd / xx.max(1e-3);
+            l = (md - slope * mx, slope);
+            let Some(near) = all.iter().copied().find(|x| shift[*x].is_some_and(|d| (d - l.0 - l.1 * *x as f32).abs() < wide(d))) else { break };
+            all = run(l, near, &free);
+        }
+        // Whatever comes of it, it is not asked again.
+        all.iter().for_each(|x| free[*x] = false);
+        // A sliver at its end, past a hole, is mostly something else that happens to lie on the line.
+        for right in [true, false] {
+            while let Some(k) = (1..all.len()).map(|k| if right { all.len() - k } else { k }).find(|k| apart(l, all[*k - 1], all[*k]) > 0.3) {
+                let end = if right { &all[k..] } else { &all[..k] };
+                if covers(l, end) > 0.35 {
+                    break;
+                }
+                if right { all.truncate(k) } else { all.drain(..k); }
+            }
+        }
+        let (a, b) = (all[0], all[all.len() - 1]);
+        if all.len() < 10 || much < 0.6 * LEAST_WALL_M || apart(l, a, b) < LEAST_WALL_M || covers(l, &all) < 0.35 * apart(l, a, b) {
+            continue;
+        }
+        let its: Vec<(usize, Column)> = all.iter().filter_map(|x| columns[*x].map(|c| (*x, c))).collect();
+        let Some(mut thing) = upright(after, &its, f, horizon, s, grass) else { continue };
+        if thing.high < WALL_HIGH_M || all.len() * 2 < b + 1 - a {
+            continue;
+        }
+        let back = if s.third { BEHIND } else { [0.0; 3] };
+        thing.ends = [(a as f32), b as f32 + 1.0].map(|x| { let p = at(l, x); [p[0] + back[1], p[1] - back[0] * s.pitch.cos()] });
+        let ends_are = [false, true].map(|right| end_of(depth, l, if right { b } else { a }, right, base, step, horizon, s));
+        out.push(Wall { thing, ends_are });
+    }
+    let mut flat = vec![false; W];
+    for w in &out {
+        flat[w.thing.looks.shown[0]..=w.thing.looks.shown[2]].fill(true);
+    }
+    (out, flat)
+}
+
+/// What is known past the end of a wall in column `x`: how far one sees beside it, between the knees and the head.
+fn end_of(depth: &[f32], l: (f32, f32), x: usize, right: bool, base: f32, step: i32, horizon: f32, s: &Stood) -> End {
+    let f = s.focal / 2.0;
+    let its = l.0 + l.1 * x as f32;
+    // On the side to which the camera went nothing stands in both pictures, as far in as something so near is shifted.
+    let rim = if step == if right { 1 } else { -1 } { its as usize + 4 } else { 7 };
+    if if right { x + rim >= W } else { x < rim } {
+        return End::Cut;
+    }
+    // On that side also, what it hid from the first place is not known, though the wall has ended.
+    let hidden = if step == if right { 1 } else { -1 } { its } else { 0.0 };
+    let z = f * base / its;
+    let (metre, mut far, mut on, mut first) = (f / z, 0, 0, None);
+    for k in 2..(hidden + metre * 0.9) as usize {
+        let at = if right { x + k } else { match x.checked_sub(k) { Some(at) => at, None => break } };
+        if at >= W {
+            break;
+        }
+        let line = f * base / (l.0 + l.1 * at as f32).max(1.0);
+        let (top, foot) = ((horizon + (s.camera_high() - 1.6) * f / z).max(2.0) as usize, ((horizon + (s.camera_high() - 0.6) * f / z) as usize).min(H - 3));
+        let mut all: Vec<f32> = (top..foot).filter(|y| !own(at as f32, *y as f32, horizon, s)).map(|y| depth[y * W + at]).filter(|z| z.is_finite()).collect();
+        if all.len() * 4 < foot.saturating_sub(top).max(8) {
+            continue;
+        }
+        let k2 = all.len() / 2;
+        let there = *all.select_nth_unstable_by(k2, f32::total_cmp).1;
+        first.get_or_insert(k as f32 / metre);
+        if there > line + 0.3 + 0.05 * z { far += 1 } else { on += 1 }
+    }
+    if far >= 4 && far > 2 * on && first.is_some_and(|m| m < 0.35 + hidden / metre) { End::Open } else { End::Unknown }
 }
 
 fn greenness(p: [f32; 3]) -> f32 {
@@ -799,6 +956,57 @@ mod tests {
             let u = found.unwrap_or_else(|| panic!("{key}: a post at {aside:.1}, {ahead:.1} and not {:?}", seen.uprights));
             assert!(u.stops && (u.wide() - 0.6).abs() < 0.35 && u.high > 1.8, "{u:?}");
             assert!(seen.leans.abs() < 0.03);
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_wall_is_a_wall_and_its_end_is_known() {
+        use super::super::cover_drills::{set_at_cover, Begins};
+        // Three metres beside the corner of a house, where a duel begins: of the wall a metre or two is in the picture.
+        let (mut asked, mut right, mut wrong) = (0, 0, 0);
+        for seed in (4203..4260).step_by(5) {
+            let Ok((mut b, cover)) = set_at_cover(seed, BattleConfig::official_close(), super::super::Level::High, Begins { beside: 3.0, told: false, after_s: 0.0 }) else { continue };
+            b.fighters[1].armed = false;
+            b.act_unseen(&[StepInput::wait(10)]).unwrap();
+            let (before, after, metres) = pair(&mut b, "a", 4);
+            let Ok(seen) = two_looks(&before, &after, Moved::Aside(-metres), &stood(&b)) else { continue };
+            let me = b.player().clone();
+            let ends = cover.place.wall.unwrap().map(|e| { let (dx, dz) = (e[0] - me.x, e[1] - me.z); [dx * me.yaw.cos() - dz * me.yaw.sin(), dx * me.yaw.sin() + dz * me.yaw.cos()] });
+            let end = if ends[0][0] > ends[1][0] { ends[0] } else { ends[1] };
+            asked += 1;
+            // Whatever is said to end there ends there: that is what it leans out at.
+            let near: Vec<_> = seen.walls.iter().filter(|w| w.thing.ends[1][0] < 0.0 && w.thing.way().1 < 6.0 && w.ends_are[1] == End::Open).collect();
+            right += u32::from(near.iter().any(|w| (w.thing.ends[1][0] - end[0]).hypot(w.thing.ends[1][1] - end[1]) < 0.3));
+            wrong += u32::from(near.iter().any(|w| w.thing.ends[1][0] < end[0] - 0.4 && (w.thing.ends[1][1] - end[1]).abs() < 0.5));
+        }
+        println!("{right} of {asked} right ends, {wrong} where it goes on");
+        assert!(asked > 7 && right * 10 >= asked * 7 && wrong == 0, "{right} of {asked}, {wrong} wrong");
+        // A trunk is none.
+        let mut b = plain(vec![Block { lo: [147.0, 154.0], hi: [147.6, 154.6], y: [-5.0, 9.0], solid: Solid::Trunk }]);
+        let (before, after, metres) = pair(&mut b, "a", 4);
+        assert!(two_looks(&before, &after, Moved::Aside(-metres), &stood(&b)).unwrap().walls.is_empty());
+    }
+
+    #[test]
+    fn a_hole_in_the_depth_is_not_the_end_of_a_wall() {
+        let s = Stood { third: true, stance: 0, pitch: 0.0, focal: 512.0 };
+        let (horizon, base) = (H as f32 / 2.0, 0.627);
+        // It stands five metres from the camera, a little aslant; in the middle nothing of it could be matched, a metre wide.
+        let z = |x: usize| 1.0 / (0.2 + (x as f32 - 256.0) * 1.5e-4);
+        for (hole, beyond, right) in [(320..370, Some(20.0f32), End::Open), (320..370, None, End::Unknown), (320..370, Some(4.0), End::Unknown)] {
+            let (mut depth, mut columns) = (vec![f32::NAN; W * H], vec![None; W]);
+            for x in 280..440usize {
+                let there = if x < 410 { Some(z(x)).filter(|_| !hole.contains(&x)) } else { beyond };
+                let Some(there) = there else { continue };
+                (60..240).for_each(|y| depth[y * W + x] = there);
+                if x < 410 {
+                    columns[x] = Some(Column { z: there, top: 2.4, foot: 0.1, rows: (110, 230), filled: 0.9, rough: 0.003 });
+                }
+            }
+            let grey = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![120; (FRAME_W * FRAME_H * 3) as usize] };
+            let (found, _) = walls(&grey, &depth, &columns, base, -1, horizon, &s);
+            let [w] = &found[..] else { panic!("{found:?}") };
+            assert_eq!((w.thing.looks.shown[0], w.thing.looks.shown[2], w.ends_are[1]), (280, 409, right), "{beyond:?}");
         }
     }
 
