@@ -255,10 +255,10 @@ impl Battle {
 
     fn perceive(&mut self, i: usize, skill: &Skill) {
         let near = |j: usize| (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z);
-        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < skill.reach && self.sees(i, j, skill.reach)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
+        let seen = (0..self.fighters.len()).filter(|&j| j != i && self.is_foe(i, j) && self.fighters[j].alive && near(j) < skill.reach && self.sees(i, j, skill.reach)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
         let (mut mind, here, now) = (self.fighters[i].mind, (self.fighters[i].x, self.fighters[i].z), self.step);
         // What sounds near, one after the other: rounds of the known one are counted, somebody unknown is turned to.
-        let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && now - n.step < 6).copied().collect();
+        let heard: Vec<_> = self.noises.iter().filter(|n| n.by != i && self.is_foe(i, n.by) && now - n.step < 6).copied().collect();
         for n in heard {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
             // A door that is kicked in says as much as feet, and much farther.
