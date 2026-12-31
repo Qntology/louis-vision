@@ -4,7 +4,7 @@
 //! beside it.
 
 use super::houses::{side_of, HALF_WALL};
-use super::rooms::{House, Opening, HIGH};
+use super::rooms::{House, Opening, Works, HIGH};
 use super::sound::SoundKind;
 use super::world::{turn_between, Battle, Block, Fighter, Solid, BODY_R};
 
@@ -45,6 +45,8 @@ pub struct Door {
     pub twin: Option<u32>,
     /// Whether the wall has room for it beside the doorway.
     pub(super) room: bool,
+    /// How far below its floor it goes: [`BELOW`], or not at all where the floor is a slab with something under it.
+    pub(super) below: f32,
 }
 
 /// How a door stands: 0 shut, 1 open, and which way it moves.
@@ -68,6 +70,7 @@ pub(super) struct Leaf {
     pub wide: f32,
     pub face: [f32; 2],
     pub floor: f32,
+    pub below: f32,
 }
 
 /// Where a look meets a leaf: how far, how far from the hinge, and the way the side it meets looks, over the ground.
@@ -85,7 +88,7 @@ impl Door {
         let l = self.stands(0.0);
         let end = [l.hinge[0] + l.along[0] * l.wide, l.hinge[1] + l.along[1] * l.wide];
         let wide = [0, 1].map(|a| HALF_THICK * l.face[a].abs());
-        Block { lo: [0, 1].map(|a| l.hinge[a].min(end[a]) - wide[a]), hi: [0, 1].map(|a| l.hinge[a].max(end[a]) + wide[a]), y: [self.at[1] + BELOW, self.at[1] + TALL], solid: Solid::Door }
+        Block { lo: [0, 1].map(|a| l.hinge[a].min(end[a]) - wide[a]), hi: [0, 1].map(|a| l.hinge[a].max(end[a]) + wide[a]), y: [self.at[1] + self.below, self.at[1] + TALL], solid: Solid::Door }
     }
 
     /// Where it is when it is `part` of the way open. Below 0: so far into the room, where only a kick brings it.
@@ -106,6 +109,7 @@ impl Door {
             wide: 2.0 * self.half + MEETS,
             face: [0, 1].map(|a| out[a] * cos - wall[a] * sin),
             floor: self.at[1],
+            below: self.below,
         }
     }
 
@@ -143,7 +147,7 @@ impl Leaf {
     fn meets(&self, o: [f32; 3], d: [f32; 3]) -> Option<f32> {
         let met = self.crossed([o[0], o[2]], [d[0], d[2]])?;
         let up = |t: f32| o[1] + d[1] * t - self.floor;
-        let inside = |v: f32| (BELOW..TALL).contains(&v);
+        let inside = |v: f32| (self.below..TALL).contains(&v);
         // Over its upper edge a ray may come in between its two faces: as thin as it is, that is the edge.
         (inside(up(met.near)) || inside(up(met.far))).then_some(met.near)
     }
@@ -360,7 +364,7 @@ pub(super) fn hang(houses: &[House], half: impl Fn(usize) -> f32, first: u32, hi
             let one = |far_hinge: bool, middle: f32, half: f32, leaf: u32, twin: Option<u32>| {
                 let mut at = floor;
                 at[k * 2] += middle;
-                Door { house: i as u32, side, at, half, out: o.out, leaf: first + leaf, far_hinge, twin, room: if far_hinge { s + middle + half + 0.13 + 2.0 * half < long - 0.1 } else { s + middle - half - 0.13 - 2.0 * half > 0.1 } }
+                Door { house: i as u32, side, below: if h.works == Works::No { BELOW } else { 0.0 }, at, half, out: o.out, leaf: first + leaf, far_hinge, twin, room: if far_hinge { s + middle + half + 0.13 + 2.0 * half < long - 0.1 } else { s + middle - half - 0.13 - 2.0 * half > 0.1 } }
             };
             if half < 0.8 {
                 doors.push(one(hinge(i, side), 0.0, half, n, None));
