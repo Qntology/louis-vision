@@ -130,14 +130,18 @@ pub struct Mixer {
     voices: std::sync::Arc<Vec<Voice>>,
     made: Vec<Made>,
     pub heard: Vec<Heard>,
+    /// Whose ears these are: his own sounds are in his head.
+    pub(super) own: usize,
     rng: Rng,
     wind: [f32; 2],
     gust: f32,
+    /// What the player has on his ears (earwear.rs).
+    pub(super) worn: super::earwear::Earpiece,
 }
 
 impl Default for Mixer {
     fn default() -> Self {
-        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), rng: Rng::new(0), wind: [0.0; 2], gust: 0.0 }
+        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), own: 0, rng: Rng::new(0), wind: [0.0; 2], gust: 0.0, worn: Default::default() }
     }
 }
 
@@ -207,11 +211,12 @@ impl Mixer {
         let (s0, s1) = (first_sample(step - 1), first_sample(step));
         let n = (s1 - s0) as usize;
         let mut mix = vec![[0.0f32; 2]; n];
-        let (voices, heard) = (&self.voices, &mut self.heard);
+        let (voices, heard, self_own, worn) = (&self.voices, &mut self.heard, self.own, self.worn.worn);
         self.made.retain_mut(|m| {
             let (loud, half, reach) = m.kind.carries();
             let (loud, half, reach) = if m.carries != 1.0 { (loud * m.carries.sqrt(), half * m.carries.sqrt(), reach * m.carries) } else { (loud, half, reach) };
-            let own = m.by == 0;
+            let reach = reach * super::earwear::farther(worn, m.kind);
+            let own = m.by == self_own;
             let to = |p: [f32; 3]| (p[0] - ear[0], p[1] - ear[1], p[2] - ear[2]);
             let long = |(x, y, z): (f32, f32, f32)| (x * x + y * y + z * z).sqrt();
             // Dropped before anybody asks which way it takes.
@@ -278,11 +283,15 @@ impl Mixer {
         self.gust = (self.gust + self.rng.range_f32(-0.06, 0.06)).clamp(-0.5, 0.8);
         out.reserve(n * 2);
         for both in mix {
-            for (ear, v) in both.into_iter().enumerate() {
+            let mut both = both;
+            for (ear, v) in both.iter_mut().enumerate() {
                 self.wind[ear] += (self.rng.range_f32(-1.0, 1.0) - self.wind[ear]) * 0.05;
-                let v = v + self.wind[ear] * 0.012 * (1.0 + self.gust);
-                out.push((v.tanh() * 32_000.0) as i16);
+                *v += self.wind[ear] * 0.012 * (1.0 + self.gust);
             }
+            if worn > 0 {
+                both = self.worn.pass(both);
+            }
+            out.extend(both.map(|v| (v.tanh() * 32_000.0) as i16));
         }
     }
 }

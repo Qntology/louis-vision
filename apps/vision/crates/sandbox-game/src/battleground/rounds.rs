@@ -112,6 +112,7 @@ impl Battle {
         let origin = match what {
             Find::Gun(_) => Origin { kind: r.pouch.loaded[hand], own: r.own_guns[hand] },
             Find::Part { slot, kind } => Origin { own: (r.own_guns[0] || r.own_guns[1]) && (*slot as usize, *kind) == (RAIL, LAMP), ..Origin::default() },
+            Find::Wear(_) => return,
         };
         r.origins.insert(n, origin);
     }

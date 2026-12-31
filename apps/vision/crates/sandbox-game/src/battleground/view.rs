@@ -182,7 +182,8 @@ enum What<'a> {
     /// The way it flies.
     Plane(f32),
     /// How far it has filled, and how far it has sunk after he landed.
-    Canopy(f32, f32),
+    /// How far open, how far down, and the way he looks who hangs under it.
+    Canopy(f32, f32, f32),
     Car(&'a super::cars::Car),
 }
 
@@ -290,7 +291,7 @@ impl<'a> View<'a> {
     pub fn draw(self) -> GameFrame {
         let game = self.game;
         if game.aiming && game.player().scope && !game.signs_only && game.player().blind == 0 {
-            return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK);
+            return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK || game.player().looks_through().is_some());
         }
         let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, rgb: self.scene().rgb };
         view.open_sight();
@@ -314,7 +315,7 @@ impl<'a> View<'a> {
         if self.game.signs_only {
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
-        if self.game.player().blind > 0 || self.game.clouds.iter().any(|c| (c.at[0] - self.eye[0]).hypot(c.at[2] - self.eye[2]).hypot(c.at[1] - self.eye[1]) < c.radius() * 0.85) {
+        if self.game.player().blind > 0 || self.game.clouds.iter().any(|c| (c.at[0] - self.eye[0]).hypot(c.at[2] - self.eye[2]).hypot(c.at[1] - self.eye[1]) < c.radius() * 0.85 * self.game.smoke_part(self.game.me)) {
             // White after a stun grenade, grey inside of smoke.
             let shade = if self.game.player().blind > 0 { 250 } else { 196 };
             let shade = if shade == 196 && self.game.config.dark > 0.0 { (196.0 * super::lamplight::Gloom::of(self.game, self.eye, self.yaw).map_or(1.0, |g| g.in_smoke())) as u8 } else { shade };
@@ -323,9 +324,9 @@ impl<'a> View<'a> {
         }
         if let Some(style) = &self.style {
             self.game.outdoors.prepare(style);
-            self.gloom = super::lamplight::Gloom::of(self.game, self.eye, self.yaw);
+            self.gloom = if self.is_of_warmth() { None } else { super::lamplight::Gloom::of(self.game, self.eye, self.yaw) };
         }
-        let (columns, _) = self.columns(false);
+        let (columns, whose) = self.columns(false);
         let tone = self.style.map(|_| outdoors::Tone::new());
         // A few rows at a time, so that the lines stay near at hand; it took a quarter of the drawing one point after the other.
         const BAND: usize = 16;
@@ -338,9 +339,18 @@ impl<'a> View<'a> {
             }
         });
         let mut rgb = std::mem::take(&mut self.rgb);
+        if self.style.is_some() && self.game.homes.is_some() {
+            self.house_lamps(&mut rgb);
+        }
+        if self.game.config.graded && self.style.is_some() {
+            super::grade::Grade::of(self.game.seed).on(&mut rgb);
+        }
+        self.game.through_glasses(&mut rgb);
         if self.style.is_some() {
             self.glares(&mut rgb);
         }
+        self.through_the_tube(&mut rgb, &whose);
+        super::dazed::veils(&mut rgb, self.game.player().kit.dazed.veil());
         GameFrame { width: FRAME_W, height: FRAME_H, rgb }
     }
 
@@ -385,9 +395,9 @@ impl<'a> View<'a> {
                 }
             }
         }
-        let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i > 0));
+        let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i != self.game.me));
         // For who is seen nothing that grows behind the last of them matters.
-        let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i > 0)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
+        let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i != self.game.me)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
         let grows = self.growth(&|x| !people || others(&by_column[x]), if people { last + 1.0 } else { f32::INFINITY });
         by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
     }
@@ -422,15 +432,15 @@ impl<'a> View<'a> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         // Behind its own shoulder it sees itself.
-        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane());
-        let people = game.fighters.iter().enumerate().skip(own).filter(|(_, f)| f.alive && near(f.x, f.z, FAR));
+        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane(game.me));
+        let people = game.fighters.iter().enumerate().filter(|(i, f)| (own == 0 || *i != game.me) && !game.is_in_the_plane(*i) && f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else if f.lean != 0.0 { 1.0 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
-        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| Card { x: c.at[0], y: c.at[1] - c.radius(), z: c.at[2], half: c.radius() * if game.config.dark > 0.0 { super::lamplight::TORN } else { 1.0 }, what: What::Smoke(c.radius()), model: None });
+        let clouds = game.clouds.iter().filter(|c| near(c.at[0], c.at[2], FAR)).map(|c| (c, c.radius() * game.smoke_part(self.game.me))).map(|(c, r)| Card { x: c.at[0], y: c.at[1] - r, z: c.at[2], half: r * if game.config.dark > 0.0 { super::lamplight::TORN } else { 1.0 }, what: What::Smoke(r), model: None });
         let cars = game.cars.iter().enumerate().filter(|(i, c)| game.drives != Some(*i) && near(c.x, c.z, FAR)).map(|(_, c)| Card { x: c.x, y: game.land.height(c.x, c.z), z: c.z, half: 2.2, what: What::Car(c), model: None });
         let bodies = game.bodies().filter(|(_, at)| near(at[0], at[2], FAR)).map(|(i, _)| Card { x: game.fighters[i].x, y: game.fighters[i].y, z: game.fighters[i].z, half: 1.0, what: What::Body(&game.fighters[i], i), model: None });
-        let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
+        let boxes = game.others().filter(|f| f.fell.is_some() && near(f.x, f.z, FAR)).map(|f| {
             let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
             Card { x, y: game.lies_at(x, z, f.y + 0.1), z, half: 0.4, what: What::Box, model: None }
         });
@@ -440,7 +450,7 @@ impl<'a> View<'a> {
         let bits = game.bits.iter().filter(|b| game.step < b.step + super::armour::BITS_LIE && near(b.at[0], b.at[2], 40.0)).map(|b| Card { x: b.at[0], y: b.at[1], z: b.at[2], half: 2.0, what: What::Bits(b), model: None });
         let kicks = (own == 1 && self.style.is_some() && me.alive && me.is_kicking() && self.eye == me.eye()).then(|| Card { x: me.x, y: me.y, z: me.z, half: 1.2, what: What::Kicks(me), model: None });
         let plane = game.flies_there().filter(|(at, _)| near(at[0], at[2], 900.0)).map(|(at, way)| Card { x: at[0], y: at[1], z: at[2], half: 20.0, what: What::Plane(way), model: None });
-        let canopy = game.canopy().map(|(open, down)| Card { x: me.x, y: me.y, z: me.z, half: 7.0, what: What::Canopy(open, down), model: None });
+        let canopy = (0..game.players()).filter_map(|k| game.canopy(k).map(|c| (&game.fighters[k], c))).map(|(f, (open, down))| Card { x: f.x, y: f.y, z: f.z, half: 7.0, what: What::Canopy(open, down, f.yaw), model: None });
         let lying = game.lying.iter().filter(|l| !l.taken && near(l.at[0], l.at[2], 60.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Find(l.what), model: None });
         let wares = game.raid.iter().flat_map(|r| r.lying.iter()).filter(|l| !l.taken && near(l.at[0], l.at[2], 40.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Ware(l.ware), model: None });
         people.chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
@@ -469,14 +479,14 @@ impl<'a> View<'a> {
             let mut model = match c.what {
                 What::Smoke(_) => return,
                 // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
-                What::Person(f, 0) if f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
+                What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
                 What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
                 What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
                 What::Plane(way) => figure::flight::plane(at, way, point),
-                What::Canopy(open, down) => figure::flight::canopy(at, game.player().yaw, game.seed, open, down, point),
+                What::Canopy(open, down, yaw) => figure::flight::canopy(at, yaw, game.seed, open, down, point),
                 What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Bits(b) => figure::armour::bits(b, (game.step.saturating_sub(b.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
-                What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(0), point),
+                What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(game.me), point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
                 What::Find(what) => figure::goods::find(&what, at, game.seed, point),
                 What::Ware(ware) => figure::wares::ware(ware, at, game.seed, point),
@@ -1056,7 +1066,7 @@ impl<'a> View<'a> {
                 self.fill(DRIVE_AT.0 + a, DRIVE_AT.1 + b, c, d, [20.0; 3]);
             }
         }
-        if let Some(door) = game.door_before(0).filter(|_| game.drives.is_none() && game.aloft().is_none() && !game.map_open) {
+        if let Some(door) = game.door_before(game.me).filter(|_| game.drives.is_none() && game.aloft().is_none() && !game.map_open) {
             self.fill(DOOR_AT.0, DOOR_AT.1, 26, 26, white);
             for (a, b, c, d) in [(8, 5, 3, 16), (8, 5, 11, 3), (8, 12, 8, 3)] {
                 self.fill(DOOR_AT.0 + a, DOOR_AT.1 + b, c, d, [20.0; 3]);
@@ -1135,7 +1145,7 @@ impl<'a> View<'a> {
             return;
         }
         // Something to pick up lies at the feet: not a floor above or below, where the key does nothing.
-        let near = game.loot.iter().filter(|l| l.in_reach_of(me) && game.wants(0, l)).map(|l| (l, (l.x - me.x).hypot(l.z - me.z)));
+        let near = game.loot.iter().filter(|l| l.in_reach_of(me) && game.wants(game.me, l)).map(|l| (l, (l.x - me.x).hypot(l.z - me.z)));
         let shown = match first { Some((super::kit::Near::Loot(n), _)) => Some(&game.loot[n]), _ => near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|l| l.0) };
         if let Some(loot) = shown {
             self.fill(PICK_AT.0, PICK_AT.1, 26, 26, white);

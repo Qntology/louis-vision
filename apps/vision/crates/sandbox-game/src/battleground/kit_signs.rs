@@ -77,7 +77,7 @@ pub fn read(frame: &GameFrame) -> KitSigns {
         let first = read_number(frame, (FOUND_AT.0 + 30, FOUND_AT.1 + 5, DOT_PX), INK)?;
         if first >= 50 {
             let (slot, kind) = ((first / 10 - 5) as usize, (first % 10) as u8);
-            return (slot < SLOTS && kind > 0 && kind <= super::kit::KINDS[slot]).then_some(Find::Part { slot: slot as u8, kind });
+            return (slot < SLOTS && kind > 0 && kind <= super::kit::KINDS[slot]).then_some(Find::Part { slot: slot as u8, kind }).or(super::wear::of_code(first).map(Find::Wear));
         }
         let (gun, parts) = gun_of(first, read_number(frame, (FOUND_AT.0 + 84, FOUND_AT.1 + 5, DOT_PX), INK)?)?;
         Some(Find::Gun(Piece { gun, mag: magazine(frame, FOUND_AT.0 + 114, FOUND_AT.1 + 5)?, parts }))
@@ -207,6 +207,7 @@ impl View<'_> {
                 self.fill(LAMP_AT.0, LAMP_AT.1, 12, 13, if me.kit.lamp_on { LAMP_ON } else { LAMP_OFF });
             }
         }
+        self.wear_signs();
         // Not over the open map, whose white ring it would look like.
         // In a raid the key takes what goes into the bag first.
         let bagged = game.ware_at_his_feet().is_some_and(|w| w.room);
@@ -221,6 +222,15 @@ impl View<'_> {
                     self.number(left + 114, top + 5, p.mag, DOT_PX, WHITE);
                 }
                 Find::Part { slot, kind } => self.number(left + 30, top + 5, (u32::from(slot) + 5) * 10 + u32::from(kind), DOT_PX, WHITE),
+                Find::Wear(item) => self.number(left + 30, top + 5, super::wear::code(item), DOT_PX, WHITE),
+            }
+        }
+    }
+
+    fn draws(&mut self, icon: &dyn Fn(f32, f32) -> Option<[f32; 3]>) {
+        for (x, y) in (0..26).flat_map(|y| (0..52).map(move |x| (x, y))) {
+            if let Some(c) = icon((x as f32 - 25.5) / 60.0, (25.5 - y as f32) / 60.0) {
+                self.fill(PICK_AT.0 + 32 + x, PICK_AT.1 + y, 1, 1, c);
             }
         }
     }
@@ -241,11 +251,11 @@ impl View<'_> {
             Find::Part { slot, kind } => {
                 // On a light ground, or nobody would see a black part before dark earth.
                 self.fill(PICK_AT.0 + 32, PICK_AT.1, 52, 26, [196.0, 198.0, 200.0]);
-                for (x, y) in (0..26).flat_map(|y| (0..52).map(move |x| (x, y))) {
-                    if let Some(c) = icon(*slot as usize, *kind, (x as f32 - 25.5) / 60.0, (25.5 - y as f32) / 60.0) {
-                        self.fill(PICK_AT.0 + 32 + x, PICK_AT.1 + y, 1, 1, c);
-                    }
-                }
+                self.draws(&|u, h| icon(*slot as usize, *kind, u, h));
+            }
+            Find::Wear(item) => {
+                self.fill(PICK_AT.0 + 32, PICK_AT.1, 52, 26, [196.0, 198.0, 200.0]);
+                self.draws(&|u, h| super::wear::icon(*item, u, h));
             }
         }
     }

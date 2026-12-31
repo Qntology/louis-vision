@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (folder, how) = (std::path::PathBuf::from(&args[1]), args.get(2).map_or("plain", String::as_str));
     let seed: u64 = args.get(3).map_or(Ok(7001), |s| s.parse())?;
     std::fs::create_dir_all(&folder)?;
-    let config = BattleConfig { green: how != "plain", close: matches!(how, "close" | "strange"), strange: how == "strange", ..BattleConfig::official_like() };
+    let config = BattleConfig { green: how != "plain", close: matches!(how, "close" | "strange"), strange: how == "strange", graded: std::env::var_os("GRADED").is_some(), ..BattleConfig::official_like() };
     let new = || {
         let mut game = Battle::new(seed, config);
         game.fighters.iter_mut().skip(1).for_each(|f| (f.x, f.z) = (5.0, 5.0));

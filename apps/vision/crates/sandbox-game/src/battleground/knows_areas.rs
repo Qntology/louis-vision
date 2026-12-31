@@ -23,7 +23,8 @@ impl Survivor {
         for kind in [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload] {
             // Only what is new: an old belief is on the chart already.
             for b in self.sounds.beliefs(kind, now).into_iter().filter(|b| b.age < 0.7 && b.sure > 0.5) {
-                self.areas.somebody(me, b.at, b.metres, EAR, b.sure, How::Heard, now);
+                let (far, rough) = if kind == NoiseKind::Shot { self.both_heard(me, b.at, b.metres) } else { None }.unwrap_or((b.metres, EAR));
+                self.areas.somebody(me, b.at, far, rough, b.sure, How::Heard, now);
             }
         }
         if signs.map_open {
@@ -55,7 +56,7 @@ impl Survivor {
     /// of the empty ones how many have somebody in them; and by how much it is wrong about where it is.
     pub(super) fn areas_truly(&self, game: &Battle) -> String {
         let me = game.player();
-        let somebody = |p: [f32; 2], within: f32| game.fighters.iter().skip(1).any(|f| f.alive && (f.x - p[0]).hypot(f.z - p[1]) < within);
+        let somebody = |p: [f32; 2], within: f32| game.others().any(|f| f.alive && (f.x - p[0]).hypot(f.z - p[1]) < within);
         // One square of every stretch, or one shot would be asked for many times.
         let mut asked: Vec<[f32; 2]> = Vec::new();
         for (p, _) in self.areas.worst(self.now) {

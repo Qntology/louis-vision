@@ -508,6 +508,8 @@ pub struct Did {
     pub loads: u32,
     pub heals: u32,
     pub maps: u32,
+    /// Went on to the next cover while another of its side fired.
+    pub by_turns: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -654,6 +656,17 @@ impl Behind {
     }
 
     /// From which way it hides behind something.
+    /// How far off the nearest thing stands in this direction, of those it measured by its own steps not long ago.
+    pub(super) fn stands_that_way(&self, way: f32, now: u64) -> Option<f32> {
+        let at = self.covers.at;
+        self.covers.places.iter().filter(|p| now.saturating_sub(p.seen) < 60 * STEPS_PER_S as u64).filter_map(|p| {
+            let v = sub(p.middle, at);
+            let far = far(v);
+            let off = turn_between(way, v[0].atan2(v[1]));
+            (off.abs() < 1.2 && (off.sin() * far).abs() < p.r + 0.3).then_some(if p.wall.is_some() { far } else { (far - p.r).max(1.0) })
+        }).min_by(f32::total_cmp)
+    }
+
     pub fn hides_from(&self) -> Option<f32> {
         self.kept.map(|k| k.way)
     }
@@ -857,17 +870,39 @@ impl Survivor {
     }
 
     /// The nearest place to be hidden from what is that way.
-    fn hiding_place(&self, way: f32, reach: f32) -> Option<Place> {
+    pub(super) fn hiding_place(&self, way: f32, reach: f32) -> Option<Place> {
         let at = self.behind.covers.at;
         let costs = |p: &Place| {
             let (spot, low) = spot_behind(p, way, at)?;
             let v = sub(spot, at);
             let metres = far(v);
-            // Towards the danger is dearer than away from it, and to crouch than to stand.
-            (metres < reach).then_some(metres + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 } + if self.behind.sides { self.open_sides(spot, way, low) } else { 0.0 })
+            // Towards the danger is dearer than away from it, and to crouch than to stand; and where one of its own side is there is no room for two.
+            (metres < reach).then_some(metres + self.crowds_there(spot) + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 } + if self.behind.sides { self.open_sides(spot, way, low) } else { 0.0 })
         };
         let car = |p: &Place| p.high < 1.75 && self.behind.cars.iter().any(|c| far(sub(p.middle, *c)) < CAR_M + p.r.min(2.0));
         self.behind.covers.places.iter().filter(|p| !car(p)).filter_map(|p| costs(p).map(|c| (c, *p))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
+    }
+
+    /// The next cover nearer to him, and more to the side of him than the one who covers: from two sides nothing hides him. Not nearer than a room's length.
+    pub(super) fn place_ahead(&self, foe: P, other: P) -> Option<(Place, f32)> {
+        const LEAST: f32 = 10.0;
+        let at = self.behind.covers.at;
+        let (him, me) = (sub(other, foe), sub(at, foe));
+        let side = |p: P| turn_between(him[0].atan2(him[1]), p[0].atan2(p[1])).abs();
+        let worth = |p: &Place| {
+            let v = sub(foe, p.middle);
+            let way = v[0].atan2(v[1]);
+            let (spot, _) = spot_behind(p, way, at)?;
+            let (goes, left) = (far(sub(spot, at)), far(sub(spot, foe)));
+            let gains = far(me) - left + (side(sub(spot, foe)) - side(me)) * 8.0;
+            (left > LEAST && (3.0..18.0).contains(&goes) && gains > 4.0 && p.times > 1).then_some((gains - goes * 0.4, way))
+        };
+        self.behind.covers.places.iter().filter_map(|p| worth(p).map(|(w, way)| (w, *p, way))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|b| (b.1, b.2))
+    }
+
+    /// Where he is thought to be, in its own reckoning, and for how long he has not been seen or heard.
+    pub(super) fn thinks_him_at(&self) -> Option<(P, f32)> {
+        self.behind.foe.map(|f| (f.0, (self.now - f.2) as f32 / STEPS_PER_S as f32))
     }
 
     /// The way to the right end of a wall that would hide it from there, if it only knew where that ends; and how far that is.
@@ -1049,6 +1084,14 @@ impl Survivor {
                     return None;
                 }
                 self.hold -= 1;
+            }
+            if !hit && !comes && foe.is_none() && kept.busy.is_none() && signs.health > 60.0 && signs.mag.is_some_and(|m| m > 14) {
+                if let Some((place, way)) = self.goes_while_another_covers() {
+                    self.behind.did.by_turns += 1;
+                    self.behind.kept = None;
+                    self.behind.sets_out(place, way, Why::Fights);
+                    return self.goes_on_with_it(frame, signs, yaw);
+                }
             }
             return self.stays_behind(frame, signs, danger, yaw, kept, comes);
         }
@@ -1348,7 +1391,7 @@ impl Survivor {
                 (self.lies, self.low) = (true, false);
                 act.push(StepInput::hold(&["z"], 1));
             }
-            act.extend(turn(1.0, &[]));
+            act.extend(turn(self.watches_its_side(yaw).unwrap_or(1.0), &[]));
             act.push(StepInput::wait(16));
         } else {
             act.push(StepInput::wait(if danger.is_some() { 5 } else { 12 }));

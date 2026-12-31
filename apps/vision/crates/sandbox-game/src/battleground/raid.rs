@@ -99,11 +99,12 @@ pub struct AtFeet {
     pub room: bool,
 }
 
-/// Which line of the table a gun or a part is.
-pub fn ware_of(what: &Find) -> u8 {
+/// Which line of the table a gun or a part is. What is worn before the eyes or on the ears has none yet: it is put on and not stowed.
+pub fn ware_of(what: &Find) -> Option<u8> {
     match what {
-        Find::Gun(p) => wares::GUN + p.gun % 4,
-        Find::Part { slot, kind } => wares::PART + KINDS[..*slot as usize].iter().sum::<u8>() + kind - 1,
+        Find::Gun(p) => Some(wares::GUN + p.gun % 4),
+        Find::Part { slot, kind } => Some(wares::PART + KINDS[..*slot as usize].iter().sum::<u8>() + kind - 1),
+        Find::Wear(_) => None,
     }
 }
 
@@ -285,7 +286,7 @@ impl Battle {
 
     /// In which of the fighters the player sits. All that is here asks this and no number.
     pub(super) fn seat(&self) -> usize {
-        0
+        self.me
     }
 
     pub(super) fn player_mut(&mut self) -> &mut Fighter {
@@ -347,14 +348,14 @@ impl Battle {
     /// How fast somebody goes with what he carries, of what he goes without. Only the player of a raid has a bag.
     pub(super) fn burden(&self, i: usize) -> f32 {
         match &self.raid {
-            Some(r) if i == 0 => bag::pace(r.bag.kg() + self.worn_kg()),
+            Some(r) if i == self.me => bag::pace(r.bag.kg() + self.worn_kg()),
             _ => 1.0,
         }
     }
 
     /// The four are of one mind: they neither look for nor shoot at each other. In every other match all are against all.
     pub(super) fn is_foe(&self, i: usize, j: usize) -> bool {
-        self.raid.is_none() || (i == 0) != (j == 0)
+        self.are_foes(i, j) && (self.raid.is_none() || self.is_a_player(i) != self.is_a_player(j))
     }
 
     /// What the key takes up where he stands, and whether it goes into the bag. What has room comes before what has not.
@@ -376,7 +377,8 @@ impl Battle {
         }
         let found = AtFeet { stow: Stow::Lying(0), ware: 0, found: true, left: 100, room: false };
         if let Some((near, Some(what), _)) = all.first() {
-            return match near { Near::Lying(n) => Some(AtFeet { stow: Stow::Lying(*n), ware: ware_of(what), found: !self.origin_of(*near).own, ..found }), Near::Loot(n) => Some(AtFeet { stow: Stow::Loot(*n), ware: ware_of(what), ..found }) };
+            let ware = ware_of(what)?;
+            return match near { Near::Lying(n) => Some(AtFeet { stow: Stow::Lying(*n), ware, found: !self.origin_of(*near).own, ..found }), Near::Loot(n) => Some(AtFeet { stow: Stow::Loot(*n), ware, ..found }) };
         }
         self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(me) && !self.wants(self.seat(), l)).find_map(|(n, l)| {
             let (kit, first) = (self.kit_of(l)?, if l.kind == LootKind::Helmet { wares::HELMET } else { wares::VEST });
@@ -417,7 +419,7 @@ impl Battle {
             self.has_picked();
             return true;
         }
-        let Some(chest) = self.chest_before().filter(|_| self.door_before(self.seat()).is_none()) else { return false };
+        let Some(chest) = self.chest_before().filter(|_| self.door_before(self.me).is_none()) else { return false };
         let r = self.raid.as_mut().expect("a raid");
         if r.search.is_none_or(|s| s.0 != chest) {
             r.search = Some((chest, 0));
@@ -1182,7 +1184,7 @@ mod tests {
         assert_eq!((b.player().grenades, state(&b).bag.count(wares::GRENADE), b.flying.len()), (0, 0, 1));
         for (slot, kinds) in KINDS.iter().enumerate() {
             for kind in 1..=*kinds {
-                assert_eq!(of(ware_of(&Find::Part { slot: slot as u8, kind })).sort, Sort::Part { slot: slot as u8, kind });
+                assert_eq!(of(ware_of(&Find::Part { slot: slot as u8, kind }).unwrap()).sort, Sort::Part { slot: slot as u8, kind });
             }
         }
     }

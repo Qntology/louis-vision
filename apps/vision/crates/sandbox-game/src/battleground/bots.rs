@@ -253,6 +253,14 @@ impl Battle {
         to_go > 0.0 && (shrinks || to_go / 4.0 + 12.0 > left)
     }
 
+    /// Looks and listens on its usual beat, whatever else it is at. True: it sees somebody.
+    pub(super) fn looks_about(&mut self, i: usize) -> bool {
+        if (self.step + i as u64) % 6 == 0 {
+            self.perceive(i, self.fighters[i].mind.level.skill());
+        }
+        self.fighters[i].mind.known.is_some_and(|k| k.seen)
+    }
+
     fn perceive(&mut self, i: usize, skill: &Skill) {
         let near = |j: usize| (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z);
         let seen = (0..self.fighters.len()).filter(|&j| j != i && self.is_foe(i, j) && self.fighters[j].alive && near(j) < skill.reach && self.sees(i, j, skill.reach)).min_by(|a, b| near(*a).total_cmp(&near(*b)));
@@ -271,7 +279,7 @@ impl Battle {
                 NoiseKind::Steps => skill.hears.1.min(if n.kind == super::SoundKind::Run { 56.0 } else { 23.0 }),
                 NoiseKind::Reload | NoiseKind::Pin => skill.hears.1.min(22.0),
             };
-            if far > reach {
+            if far > self.hears_from(i, n.kind, reach) {
                 continue;
             }
             if mind.known.is_some_and(|k| k.who == n.by) {
@@ -286,7 +294,7 @@ impl Battle {
                 }
             }
             if seen.is_none() && mind.known.is_none_or(|k| !k.seen && now - k.step > 20) {
-                let (err, how_far) = (self.rng.range_f32(-1.0, 1.0) * skill.hears.2, far * self.rng.range_f32(0.75, 1.3));
+                let (err, how_far) = (self.rng.range_f32(-1.0, 1.0) * skill.hears.2 * self.ears_err(i), far * self.rng.range_f32(0.75, 1.3));
                 let way = (n.at[0] - here.0).atan2(n.at[2] - here.1) + err;
                 let who_else = mind.known.is_none_or(|k| k.who != n.by);
                 mind.known = Some(Known { who: n.by, at: (here.0 + way.sin() * how_far, here.1 + way.cos() * how_far), step: now, seen: false });
@@ -304,7 +312,7 @@ impl Battle {
                 if !mind.known.is_some_and(|k| k.seen && k.who == j) {
                     let (low, high) = skill.react;
                     mind.react_left = (low + self.rng.below(high - low + 1)) / if again { 2 } else { 1 };
-                    mind.react_left = (mind.react_left as f32 * self.slower_in_the_dark(j)).round() as u32;
+                    mind.react_left = (mind.react_left as f32 * self.slower_in_the_dark(i, j)).round() as u32;
                     mind.aim_size = if again { (skill.aim.0 + skill.aim.1) / 2.0 } else { skill.aim.0 };
                     mind.side = if self.rng.below(2) == 0 { 1.0 } else { -1.0 };
                 }

@@ -265,7 +265,7 @@ impl Battle {
             self.swinging.push(d as u32);
         }
         let at = self.door(d).at;
-        if i == 0 && self.doors[d].opens {
+        if i == self.me && self.doors[d].opens {
             self.tally.doors += 1;
         }
         self.sound(SoundKind::Door, i, [at[0], at[1] + 1.1, at[2]]);

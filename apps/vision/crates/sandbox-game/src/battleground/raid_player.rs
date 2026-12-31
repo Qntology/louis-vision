@@ -178,7 +178,7 @@ impl Runner {
             let things = raid.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Thing(n), l.at, gains(l.ware)? + opens(l.ware), 0.7)));
             // What others left: worth something in the bag, and what is better than his own he puts on.
             let has_room = |ware: u8| raid.bag.has_room(ware, worn).then(|| of(ware).worth as f32);
-            let finds = b.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Find(n), l.at, has_room(ware_of(&l.what))?, 0.7)));
+            let finds = b.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Find(n), l.at, has_room(ware_of(&l.what)?)?, 0.7)));
             let armour = b.loot.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| {
                 let first = if l.kind == LootKind::Helmet { HELMET } else { VEST };
                 let kit = b.kit_of(l)?;

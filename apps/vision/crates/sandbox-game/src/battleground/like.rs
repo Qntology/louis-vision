@@ -47,7 +47,7 @@ impl BattleConfig {
         let handling = !without("one-recoil");
         let (parts, by) = (!without("no-parts"), |name: &str, much: f32| if without(name) { much } else { 0.0 });
         let kits = BattleConfig { two_guns: !without("one-gun"), parts, lamps: parts && !without("no-lamp"), dim_rooms: !without("bright-rooms"), dark: by("dusk", 0.5).max(by("night", 1.0)), ..Self::official_like() };
-        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), leans: !without("no-lean"), ..kits }.with_armour()
+        BattleConfig { official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), leans: !without("no-lean"), ..kits }.with_armour().with_eyes_and_ears()
     }
 }
 
@@ -72,17 +72,18 @@ pub(super) struct Descent {
 
 impl Battle {
     /// How he hangs in the air, for the picture; nothing on the ground and in the plane.
-    pub(super) fn is_aloft(&self) -> Option<Aloft> {
-        match self.air.filter(|_| self.config.close)? {
+    pub(super) fn is_aloft(&self, i: usize) -> Option<Aloft> {
+        let (air, descent) = self.air_of(i)?;
+        match air.filter(|_| self.config.close)? {
             Air::Plane { .. } => None,
-            Air::Falls => Some(Aloft::Falls(self.descent.dives)),
+            Air::Falls => Some(Aloft::Falls(descent.dives)),
             Air::Chute { steps } => Some(Aloft::Hangs(soft(0.0, 26.0, steps as f32))),
         }
     }
 
     /// He sits in the plane and is not seen.
-    pub(super) fn is_in_the_plane(&self) -> bool {
-        self.config.close && matches!(self.air, Some(Air::Plane { .. }))
+    pub(super) fn is_in_the_plane(&self, i: usize) -> bool {
+        self.config.close && matches!(self.air_of(i), Some((Some(Air::Plane { .. }), _)))
     }
 
     /// The plane where it flies now.
@@ -91,11 +92,12 @@ impl Battle {
     }
 
     /// How far his canopy has filled, and how far it has sunk to the ground.
-    pub(super) fn canopy(&self) -> Option<(f32, f32)> {
+    pub(super) fn canopy(&self, i: usize) -> Option<(f32, f32)> {
         if !self.config.close {
             return None;
         }
-        match (self.air, self.descent.landed) {
+        let (air, descent) = self.air_of(i)?;
+        match (air, descent.landed) {
             (Some(Air::Chute { steps }), _) => Some((soft(3.0, 48.0, steps as f32), 0.0)),
             (None, Some(at)) if self.step < at + SINKS => Some((1.0, soft(0.0, 34.0, (self.step - at) as f32))),
             _ => None,
@@ -138,7 +140,7 @@ impl Battle {
         let size = self.config.size_m;
         let (way, aside) = (self.rng.range_f32(-3.1, 3.1), self.rng.range_f32(-0.2, 0.2) * size);
         let half = size * 0.45;
-        let f = &mut self.fighters[0];
+        let f = &mut self.fighters[self.me];
         (f.x, f.z) = (size / 2.0 - way.sin() * half + way.cos() * aside, size / 2.0 - way.cos() * half - way.sin() * aside);
         (f.y, f.yaw) = (PLANE_HIGH, way);
         f.stays_put();
@@ -154,7 +156,7 @@ impl Battle {
     pub(super) fn fly_in(&mut self, input: &StepInput, air: Air) {
         self.turn_map(input);
         let jumps = self.pressed(input, "f");
-        let me = &mut self.fighters[0];
+        let me = &mut self.fighters[self.me];
         let (right, up) = (input.dx as f32 * RAD_PER_COUNT, -input.dy.clamp(-MAX_DY, MAX_DY) as f32 * RAD_PER_COUNT);
         // With the key for free look held only the look turns, all the way round; body and course stay, and let go it is before him again.
         let free = self.config.close && input.has("LeftAlt");
@@ -219,15 +221,15 @@ impl Battle {
 
     /// Beside a house it came down on, out of the water it fell into: the nearest place where one can stand.
     fn lands(&mut self) {
-        let (x, z) = (self.fighters[0].x, self.fighters[0].z);
+        let (x, z) = (self.fighters[self.me].x, self.fighters[self.me].z);
         let spots = (0..400).map(|k| (k as f32 * 2.4, k as f32 * 0.25)).map(|(a, r)| (x + a.sin() * r, z + a.cos() * r));
         let (x, z) = spots.into_iter().find(|(x, z)| self.free(*x, *z) && self.land.height(*x, *z) > 0.4).unwrap_or((x, z));
         let y = self.land.height(x, z);
-        let f = &mut self.fighters[0];
+        let f = &mut self.fighters[self.me];
         (f.x, f.y, f.z, f.pitch) = (x, y, z, f.pitch);
         f.stays_put();
         // The canopy lets him down at five metres a second, and his knees give way.
-        self.comes_down(0, KNEES);
+        self.comes_down(self.me, KNEES);
         self.air = None;
         self.descent.landed = Some(self.step);
         self.tilts_aside = 0.0;
@@ -239,7 +241,7 @@ impl Battle {
     /// How many are left after each of `at` seconds when no player is there: whether the island is like the game it stands for.
     pub fn left_after(seed: u64, config: BattleConfig, at: &[u32]) -> Vec<u32> {
         let mut game = Battle::new(seed, BattleConfig { like: false, ..config });
-        (game.config.like, game.fighters[0].alive, game.goes_on) = (config.like, false, true);
+        (game.config.like, game.fighters[game.me].alive, game.goes_on) = (config.like, false, true);
         at.iter()
             .map(|s| {
                 while game.step < u64::from(s * STEPS_PER_S) && game.alive() > 1 {
@@ -348,7 +350,7 @@ mod tests {
     #[test]
     fn he_sees_himself_from_behind_and_neither_he_nor_his_canopy_hides_the_middle_or_counts_as_somebody() {
         let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_close() });
-        assert!(game.is_in_the_plane());
+        assert!(game.is_in_the_plane(0));
         game.act_unseen(&[StepInput::wait(70), StepInput::hold(&["f"], 1), StepInput::hold(&["w"], 40)]).unwrap();
         let mut asked = 0;
         for steps in [1, 300, 300, 60, 60, 60, 60, 60] {
@@ -364,7 +366,7 @@ mod tests {
                 b.fighters[0].pitch = pitch;
                 let cam = b.camera();
                 let (o, d) = (turned([cam[0] - me.x, cam[1] - me.y, cam[2] - me.z]), turned(super::super::world::heading(me.yaw, pitch)));
-                let canopy = b.canopy().map(|(open, down)| super::super::figure::flight::canopy([0.0; 3], 0.0, b.seed, open, down, 0.01));
+                let canopy = b.canopy(0).map(|(open, down)| super::super::figure::flight::canopy([0.0; 3], 0.0, b.seed, open, down, 0.01));
                 assert!(model(&b).first(o, d).is_none() && canopy.is_none_or(|c| c.first(o, d).is_none()), "hidden at {high} m with the pitch {pitch}");
                 asked += 1;
             }

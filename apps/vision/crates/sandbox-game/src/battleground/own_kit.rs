@@ -5,6 +5,7 @@ use super::kit::{self, Find, Holds, Piece, Want, LAMP, LEAST_POWER, RAIL, SIGHT,
 use super::kit_signs::{self, KitSigns};
 use super::player::Signs;
 use super::survivor::on_trial;
+use super::wear::Before;
 use super::StepInput;
 use crate::render::GameFrame;
 
@@ -16,7 +17,7 @@ const BARE_FROM_M: f32 = 200.0;
 /// Metres for every power.
 const POWER_M: f32 = 25.0;
 /// The sides of a picture darker than this, of 255, are those of a dark place.
-const DARK: f32 = 46.0;
+pub(super) const DARK: f32 = 46.0;
 /// No place is as light as this at night.
 const DAY: f32 = 80.0;
 /// Whom it lights up, to see him and to blind him.
@@ -42,6 +43,8 @@ pub struct Hands {
     /// It has seen daylight in this match: then what is dark is a room.
     day: bool,
     changed_at: Option<u64>,
+    /// What it has before its eyes, and when it wants its hands for that (wear.rs).
+    pub eyes: super::wear::Eyes,
     /// For the log: how often it took something of all this up, left it, changed guns, put the lamp on and took the sights.
     pub counts: [u32; 5],
 }
@@ -65,6 +68,9 @@ impl Hands {
             return;
         }
         let said = kit_signs::read(frame);
+        self.eyes.looks(frame);
+        self.eyes.helmet = signs.helmet.is_some();
+        self.eyes.tight = signs.helmet.is_some_and(|p| p.level > 2);
         if signs.mag.is_none() {
             self.said = KitSigns { found: said.found, ..KitSigns::default() };
             return;
@@ -84,15 +90,16 @@ impl Hands {
             self.mags[self.said.hand] = mag;
         }
         // A picture without any scenery, as those who are told everything get, says nothing.
-        let light = if signs.map_open { 0.0 } else { lightness(frame) };
-        if light > 0.0 {
+        let light = if signs.map_open { 0.0 } else { lightness(frame) / super::shades::leaves(self.eyes.said.before) };
+        // What a sight for the night makes of the light says nothing of the place.
+        if light > 0.0 && self.eyes.said.before != Before::Night {
             self.light = light;
             self.day |= light > DAY;
         }
     }
 
     fn holds(&self) -> Holds {
-        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true }
+        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true, gear: self.eyes.gear(), tight: self.eyes.tight }
     }
 
     fn piece(&self, k: usize) -> Option<Piece> {
@@ -115,7 +122,7 @@ impl Hands {
         if holds.hand.is_none() && self.said.guns != [None; 2] {
             return None;
         }
-        let want = holds.wants(&found);
+        let want = if super::wear::is_not_learned_yet(&found) { Want::Leave } else { holds.wants(&found) };
         self.counts[usize::from(want == Want::Leave)] += 1;
         Some((want, self.other_key()))
     }
@@ -134,6 +141,9 @@ impl Hands {
 
     /// The key for the better gun, when nothing happens and the worse one is in its hands.
     pub fn rather(&mut self, now: u64) -> Option<&'static str> {
+        if let Some(key) = self.eyes.key(self.light, DARK, now) {
+            return Some(key);
+        }
         if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !self.holds().rather_has_the_other() {
             return None;
         }
@@ -168,7 +178,7 @@ impl Hands {
         let Some(on) = self.said.lamp.filter(|_| parts.0[RAIL] == LAMP) else { return false };
         // With the lamp on the sides of the picture are a little lighter.
         let dark = self.light < DARK * if on { 1.35 } else { 1.0 };
-        let wants = dark && (room || self.day || metres.is_some_and(|m| m < NEAR_M));
+        let wants = dark && self.eyes.said.before != Before::Night && (room || self.day || metres.is_some_and(|m| m < NEAR_M));
         self.counts[3] += u32::from(wants && !on);
         wants != on
     }
@@ -241,6 +251,19 @@ mod tests {
         let at = [300.0, b.player().y, 100.4];
         b.lying.push(Lying { what: Find::Part { slot: GRIP as u8, kind: UPRIGHT }, at, taken: false });
         assert_eq!(looked(&b).picks(), Some((Want::Change, "2")));
+    }
+
+    #[test]
+    fn dark_glasses_do_not_make_the_day_dark_nor_does_it_want_its_lamp_for_them() {
+        let through = |before: Before| {
+            let mut b = plain(0.0);
+            b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
+            (b.fighters[0].kit.gear.has[super::super::wear::EYES], b.fighters[0].kit.gear.before) = (super::super::wear::SHADES, before);
+            looked(&b)
+        };
+        let (bare, mut shaded) = (through(Before::Nothing), through(Before::Shades));
+        assert!((shaded.light / bare.light - 1.0).abs() < 0.12, "{} {}", bare.light, shaded.light);
+        assert!(bare.day && shaded.day && !shaded.lamp(true, None));
     }
 
     #[test]

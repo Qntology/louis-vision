@@ -98,7 +98,7 @@ pub(super) fn set_duel(game: &mut Battle, seed: u64, at: (f32, f32)) -> Result<(
     let foe = game.spot(at, (25.0, 60.0)).ok_or("no place for the other")?;
     let to = (foe.0 - at.0).atan2(foe.1 - at.1);
     let (mine, his) = [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize];
-    game.fighters[0].yaw = to + mine;
+    game.fighters[game.me].yaw = to + mine;
     game.put(1, foe, to + 3.14 + his);
     game.arm(1, 60);
     game.fighters[1].goal = at;

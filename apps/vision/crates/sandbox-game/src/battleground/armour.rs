@@ -305,7 +305,7 @@ impl Battle {
             let level = self.kit_of(l).map_or(0, |k| usize::from(k.level));
             return (0..level).map(|k| ([x + 36 + k * 11, y + 28, 8, 5], LEVELS)).collect();
         }
-        self.loot.iter().find(|l| l.in_reach_of(me) && !self.wants(0, l)).map_or(Vec::new(), |_| vec![([x, y, 26, 26], DULL), ([x + 4, y + 10, 18, 6], DARK)])
+        self.loot.iter().find(|l| l.in_reach_of(me) && !self.wants(self.me, l)).map_or(Vec::new(), |_| vec![([x, y, 26, 26], DULL), ([x + 4, y + 10, 18, 6], DARK)])
     }
 }
 

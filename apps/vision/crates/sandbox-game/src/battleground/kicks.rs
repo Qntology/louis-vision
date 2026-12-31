@@ -258,9 +258,7 @@ impl Battle {
             a.legs = (a.legs - LEGS_KICK).max(0.0);
         }
         self.sound(SoundKind::Kick, i, k.at);
-        if i == 0 {
-            self.tally.kicks += 1;
-        }
+        self.in_his_seat(i, |b| b.tally.kicks += 1);
         let (door, d) = (*self.door(k.door), k.door);
         let outside = door.sees(self.fighters[i].x, self.fighters[i].z).0 >= 0.0;
         if !self.is_shut(d) {
@@ -278,9 +276,7 @@ impl Battle {
             return;
         }
         (s.opens, s.hard, s.shakes) = (true, true, false);
-        if i == 0 {
-            self.tally.doors += 1;
-        }
+        self.in_his_seat(i, |b| b.tally.doors += 1);
         self.throws_back(i, d, outside);
         self.leaf_breaks_panes(i, d);
     }
@@ -294,7 +290,7 @@ impl Battle {
             let f = &self.fighters[j];
             let (dx, dz) = (f.x - leaf.hinge[0], f.z - leaf.hinge[1]);
             let (s, deep) = (dx * leaf.along[0] + dz * leaf.along[1], (dx * leaf.face[0] + dz * leaf.face[1]) * away);
-            if j == by || !f.alive || (f.y - leaf.floor).abs() > 1.2 || !(-0.1..leaf.wide + 0.35).contains(&s) || !(0.0..leaf.wide + 0.1).contains(&deep) || s.hypot(deep) > leaf.wide + 0.3 || f.vault.is_some() || j == 0 && (self.air.is_some() || self.drives.is_some()) {
+            if j == by || !f.alive || (f.y - leaf.floor).abs() > 1.2 || !(-0.1..leaf.wide + 0.35).contains(&s) || !(0.0..leaf.wide + 0.1).contains(&deep) || s.hypot(deep) > leaf.wide + 0.3 || f.vault.is_some() || self.is_in_the_air(j) || self.drives_of(j).is_some() {
                 continue;
             }
             let way = (leaf.face[0] * away).atan2(leaf.face[1] * away);
