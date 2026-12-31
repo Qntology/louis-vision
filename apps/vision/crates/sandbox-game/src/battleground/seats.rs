@@ -107,13 +107,33 @@ impl Battle {
         self.sits(back);
     }
 
+    /// How a player comes down, and how far he is with it. None: he is none.
+    pub(super) fn air_of(&self, i: usize) -> Option<(Option<Air>, &Descent)> {
+        if i == self.me { Some((self.air, &self.descent)) } else { self.parked.get(i)?.as_ref().map(|s| (s.air, &s.descent)) }
+    }
+
     pub(super) fn is_in_the_air(&self, i: usize) -> bool {
-        if i == self.me { self.air.is_some() } else { self.parked.get(i).and_then(Option::as_ref).is_some_and(|s| s.air.is_some()) }
+        self.air_of(i).is_some_and(|a| a.0.is_some())
+    }
+
+    /// The car he sits at the wheel of.
+    pub(super) fn drives_of(&self, i: usize) -> Option<usize> {
+        if i == self.me { self.drives } else { self.parked.get(i)?.as_ref()?.drives }
     }
 
     /// His rifle is at his shoulder: of a player his own hands say it.
     pub(super) fn holds_it_up(&self, i: usize) -> Option<bool> {
         if i == self.me { Some(self.shouldered || self.aiming) } else { self.parked.get(i).and_then(Option::as_ref).map(|s| s.shouldered || s.aiming) }
+    }
+
+    /// Two of one side do not stand in one another: whoever would come nearer than that to somebody close by does not get there. Away from him he may always go.
+    pub(super) fn runs_into_a_mate(&self, i: usize, x: f32, z: f32) -> bool {
+        const NO_NEARER: f32 = 0.7;
+        self.is_a_player(i) && (0..self.players()).filter(|j| *j != i && self.fighters[*j].alive).any(|j| {
+            let (me, he) = (&self.fighters[i], &self.fighters[j]);
+            let then = (he.x - x).hypot(he.z - z);
+            (me.y - he.y).abs() < 1.5 && then < NO_NEARER && then < (he.x - me.x).hypot(he.z - me.z)
+        })
     }
 
     /// Whether the two are against each other: of one side nobody is, and who has no side is alone.
@@ -200,6 +220,61 @@ mod tests {
         let other = b.truth();
         assert!(other.shots == 0 && other.hits == 0 && !other.under_fire.is_empty() && b.hurt_mark < 60, "{other:?}");
         assert!(!b.are_foes(0, 1) && b.are_foes(0, 2) && b.are_foes(2, 3));
+    }
+
+    #[test]
+    fn two_of_a_side_do_not_walk_into_one_another_and_come_apart_again() {
+        let mut b = two(5);
+        let at = (b.fighters[0].x, b.fighters[0].z + 5.0);
+        b.stand(1, at, 0);
+        b.fighters[0].yaw = 0.0;
+        let mut heard = vec![Vec::new(), Vec::new()];
+        let apart = |b: &Battle| (b.fighters[0].x - b.fighters[1].x).hypot(b.fighters[0].z - b.fighters[1].z);
+        (0..90).for_each(|_| { b.step_together(&[StepInput::hold(&["w"], 1), StepInput::wait(1)], &mut heard).unwrap(); });
+        assert!((0.65..1.2).contains(&apart(&b)), "{} m", apart(&b));
+        (0..30).for_each(|_| { b.step_together(&[StepInput::hold(&["s"], 1), StepInput::wait(1)], &mut heard).unwrap(); });
+        assert!(apart(&b) > 1.5, "{} m", apart(&b));
+    }
+
+    #[test]
+    fn what_goes_past_the_second_is_noted_for_him_and_a_side_that_is_left_has_won() {
+        let mut b = two(5);
+        // Two metres and a half off the line of the shot, so that it goes by.
+        let at = (b.fighters[0].x + 1.2, b.fighters[0].z + 12.0);
+        b.stand(1, at, 0);
+        (b.fighters[0].armed, b.fighters[0].mag, b.fighters[0].yaw) = (true, 30, 0.0);
+        let mut heard = vec![Vec::new(), Vec::new()];
+        for k in 0..45 {
+            let one = StepInput { buttons: if k < 25 { vec!["1".into()] } else { vec!["0".into(), "1".into()] }, ..StepInput::wait(1) };
+            b.step_together(&[one, StepInput::wait(1)], &mut heard).unwrap();
+        }
+        assert!(b.truth().under_fire.is_empty());
+        b.sits(1);
+        assert!(b.truth().under_fire.iter().any(|u| u.who == 0 && u.what == "by"), "{:?}", b.truth().under_fire);
+        assert!(b.truth().place == 1);
+        b.fighters[3].alive = true;
+        assert!(b.truth().place == 2, "one foe is left, and the mate counts for nothing");
+    }
+
+    #[test]
+    fn nobody_gets_in_where_a_mate_sits_at_the_wheel_and_who_is_in_the_plane_is_not_seen() {
+        let mut b = Battle::new(977_104, BattleConfig { bots_play: Level::High, ..BattleConfig::official_close() });
+        b.seats_for(2);
+        assert!(b.is_in_the_plane(0) && b.is_in_the_plane(1) && b.is_aloft(1).is_none());
+        let mut heard = vec![Vec::new(), Vec::new()];
+        while b.is_in_the_plane(1) && b.step < 3000 {
+            b.step_together(&[StepInput::wait(1), StepInput::hold(&["f"], 1)], &mut heard).unwrap();
+        }
+        if b.is_in_the_plane(0) {
+            assert!(b.is_aloft(1).is_some(), "he falls, and is drawn falling");
+        }
+        let mut b = two(5);
+        b.cars.push(super::super::cars::Car { x: b.fighters[0].x, z: b.fighters[0].z, yaw: 0.0, speed: 0.0 });
+        assert!(b.car_near().is_some());
+        b.drives = b.car_near();
+        b.sits(1);
+        (b.fighters[1].x, b.fighters[1].z) = (b.fighters[0].x, b.fighters[0].z);
+        assert!(b.car_near().is_none());
     }
 
     #[test]

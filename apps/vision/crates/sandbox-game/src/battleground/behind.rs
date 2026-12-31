@@ -654,6 +654,17 @@ impl Behind {
     }
 
     /// From which way it hides behind something.
+    /// How far off the nearest thing stands in this direction, of those it measured by its own steps not long ago.
+    pub(super) fn stands_that_way(&self, way: f32, now: u64) -> Option<f32> {
+        let at = self.covers.at;
+        self.covers.places.iter().filter(|p| now.saturating_sub(p.seen) < 60 * STEPS_PER_S as u64).filter_map(|p| {
+            let v = sub(p.middle, at);
+            let far = far(v);
+            let off = turn_between(way, v[0].atan2(v[1]));
+            (off.abs() < 1.2 && (off.sin() * far).abs() < p.r + 0.3).then_some(if p.wall.is_some() { far } else { (far - p.r).max(1.0) })
+        }).min_by(f32::total_cmp)
+    }
+
     pub fn hides_from(&self) -> Option<f32> {
         self.kept.map(|k| k.way)
     }
@@ -857,7 +868,7 @@ impl Survivor {
     }
 
     /// The nearest place to be hidden from what is that way.
-    fn hiding_place(&self, way: f32, reach: f32) -> Option<Place> {
+    pub(super) fn hiding_place(&self, way: f32, reach: f32) -> Option<Place> {
         let at = self.behind.covers.at;
         let costs = |p: &Place| {
             let (spot, low) = spot_behind(p, way, at)?;
@@ -1348,7 +1359,7 @@ impl Survivor {
                 (self.lies, self.low) = (true, false);
                 act.push(StepInput::hold(&["z"], 1));
             }
-            act.extend(turn(1.0, &[]));
+            act.extend(turn(self.watches_its_side(yaw).unwrap_or(1.0), &[]));
             act.push(StepInput::wait(16));
         } else {
             act.push(StepInput::wait(if danger.is_some() { 5 } else { 12 }));

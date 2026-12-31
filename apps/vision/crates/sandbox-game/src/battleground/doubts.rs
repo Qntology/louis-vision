@@ -24,6 +24,8 @@ const OWN: [f32; 3] = [-82.0, 8.0, 62.0];
 const HEARD_S: f32 = 1.5;
 const BESIDE: f32 = 0.09;
 const SURE: f32 = 0.6;
+/// The ear is wrong by half of the distance often, by more than this seldom.
+const OFF_BY: f32 = 2.5;
 /// To tell front from back the head goes so far to one side and then to the other, and is held still there for so many steps: of 48 who shot 30 m off 40
 /// were known to within seven degrees by a still head and all 48 by one that turned.
 const ASIDE: f32 = 0.35;
@@ -56,6 +58,8 @@ pub(super) struct Doubts {
     shot: (f32, u32),
     /// Of whom it was not sure, how many the ear and how many the picture said to be somebody, and how often it stood still.
     pub did: [u32; 4],
+    /// Heard ones where something stands of which the steps aside had told how far off it is: that, and how far off the ear has the sound.
+    pub crossed: Vec<(Sight, f32, f32)>,
     /// How often it turned its head to both sides for one of them.
     pub harks: u32,
 }
@@ -95,6 +99,7 @@ impl Survivor {
     /// Whom the ear or his own steps give away is somebody; of the others nothing is said but that they are doubtful.
     pub(super) fn asks_ears_and_steps(&mut self, frame: &GameFrame, signs: &Signs, look: &mut Look) {
         let before = self.unsure.before.take();
+        self.unsure.crossed.clear();
         let Some(yaw) = signs.heading.filter(|_| !signs.map_open) else { return look.maybe.clear() };
         let horizon = FRAME_H as f32 / 2.0 + self.focal * self.pitch.tan();
         let at = |s: &Sight, focal: f32| (FRAME_W as f32 / 2.0 + focal * s.right.tan(), FRAME_H as f32 / 2.0 - focal * s.up.tan() * (1.0 + (s.right.tan() * focal / super::super::view::focal()).powi(2)).sqrt());
@@ -104,11 +109,20 @@ impl Survivor {
             look.sights.retain(|s| !own(s));
             look.maybe.retain(|s| !own(s));
         }
-        let sounds: Vec<f32> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0 && b.sure > SURE).map(|b| b.at).collect();
+        let sounds: Vec<(f32, f32)> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0 && b.sure > SURE).map(|b| (b.at, b.metres)).collect();
         for s in std::mem::take(&mut look.maybe) {
             self.unsure.did[0] += 1;
             let (x, y) = at(&s, self.focal);
-            let heard = sounds.iter().any(|at| turn_between(*at, yaw + s.right).abs() < BESIDE);
+            // The ear and the depth of the picture check each other: what is seen there stands so far off, and the sound came from so far off.
+            let stands = self.behind.stands_that_way(yaw + s.right, self.now);
+            let mut heard = false;
+            for (_, metres) in sounds.iter().filter(|b| turn_between(b.0, yaw + s.right).abs() < BESIDE) {
+                let apart = stands.is_some_and(|there| metres / there > OFF_BY || there / metres > OFF_BY);
+                if let Some(there) = stands {
+                    self.unsure.crossed.push((s, there, *metres));
+                }
+                heard |= !(apart && on_trial("depth-checks-ear"));
+            }
             let steps = before.as_ref().is_some_and(|b| moved(b, frame, x, y));
             self.unsure.did[1] += u32::from(heard);
             self.unsure.did[2] += u32::from(steps && !heard);
@@ -126,7 +140,7 @@ impl Survivor {
             }
             let (x, y) = at(s, focal);
             let way = yaw + s.right;
-            let heard = sounds.iter().any(|at| turn_between(*at, way).abs() < BESIDE);
+            let heard = sounds.iter().any(|b| turn_between(b.0, way).abs() < BESIDE);
             let known = unsure.stirless.iter().position(|d| turn_between(d.0, way).abs() < SAME_DOOR);
             if heard || before.as_ref().is_some_and(|b| moved(b, frame, x, y)) {
                 known.map(|i| unsure.stirless.remove(i));

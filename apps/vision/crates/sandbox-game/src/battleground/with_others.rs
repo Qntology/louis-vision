@@ -1,0 +1,307 @@
+//! The player as one of a squad (squad.rs): it knows its mates by the marks over their heads, tells them over the radio what it saw and heard, does not take
+//! them for foes, does not fire through them, and does not search the house that one of them is in.
+//!
+//! The marks are what the screen of every such game shows of one's own side, whatever stands between; here the match hands them over instead of drawing them.
+//! All else comes by the radio, and with the radio turned off nobody knows anything of what the others see, hear or mean to do.
+
+use std::collections::VecDeque;
+
+use super::super::cover_sense::BEHIND;
+use super::super::hearing::{middle_of, Noise};
+use super::super::squad::{Doing, Radio, Said, Squad, Word, P};
+use super::*;
+
+/// Steps between two words about oneself, and between two about places.
+const ME_EVERY: u64 = 45;
+const AREAS_EVERY: u64 = 90;
+const SHOTS_EVERY: u64 = 15;
+/// Two who run nearer together than this fall under one burst and one grenade.
+const TOO_NEAR_M: f32 = 5.0;
+/// Farther than this the eye makes nobody out, and a mark there explains no one in the picture.
+const SEEN_M: f32 = 120.0;
+/// A house so near to one of them, or to where he goes, is his.
+const HIS_HOUSE_M: f32 = 12.0;
+const HIS_HOUSE_COSTS: f32 = 80.0;
+
+/// What it keeps of the others, and what it is about to say.
+#[derive(Clone, Debug, Default)]
+pub struct Together {
+    pub squad: Squad,
+    says: Vec<Word>,
+    /// The count of its waits when it last went on.
+    waits: u32,
+    said: [u64; 3],
+    /// Sights that were mates, sounds that were theirs, bursts held back for one who stood in the way, and shots that two ears placed together.
+    /// And how often it let another go ahead.
+    pub did: [u32; 5],
+}
+
+impl Survivor {
+    pub fn joins(&mut self, me: usize) {
+        self.others = Some(Box::new(Together { squad: Squad::of(me), ..Together::default() }));
+    }
+
+    /// Its own place in the numbers it reckons with: those of the island once the map has told them.
+    fn own_place(&self) -> P {
+        self.on_the_island().unwrap_or_else(|| self.behind.stands_at())
+    }
+
+    /// Where the marks of the others are, from itself.
+    pub fn sees_marks(&mut self, marks: &[(usize, P)], now: u64) {
+        let me = self.own_place();
+        if let Some(o) = &mut self.others {
+            marks.iter().for_each(|(k, at)| o.squad.marked(*k, [me[0] + at[0], me[1] + at[1]], now));
+        }
+    }
+
+    pub fn hears_words(&mut self, all: &[Said], now: u64) {
+        let Some(o) = &mut self.others else { return };
+        for said in all {
+            if let Some(reports) = o.squad.takes(said) {
+                self.areas.learns(said.by as u8 + 1, &reports, now);
+            }
+        }
+        o.squad.forgets(now);
+    }
+
+    pub fn has_said(&mut self) -> Vec<Word> {
+        self.others.as_mut().map_or(Vec::new(), |o| std::mem::take(&mut o.says))
+    }
+
+    /// Whether somebody in this direction is one of them. Near by he fills more of the picture, and its own place and his are each known by a metre.
+    fn is_a_mate(&self, from: P, way: f32, metres: Option<f32>, wide: f32) -> bool {
+        let Some(o) = &self.others else { return false };
+        o.squad.known(self.now).any(|(_, m)| {
+            let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
+            let far = dx.hypot(dz).max(0.5);
+            turn_between(way, dx.atan2(dz)).abs() < (1.2 / far).atan() + wide && metres.is_none_or(|heard| heard < far * 2.5 + 6.0 && far < heard * 2.5 + 6.0)
+        })
+    }
+
+    /// The look without those of its own side.
+    pub(super) fn leaves_mates_out(&mut self, signs: &Signs, look: &Look) -> Option<Look> {
+        self.others.as_ref()?;
+        let yaw = signs.heading? + self.peeked.unwrap_or(0.0);
+        let mut out = look.clone();
+        // From behind the shoulder everything is seen from where the camera is, and a mate three metres off stands elsewhere there. A wall at its back
+        // pushes the camera up to the eye.
+        let (eye, (sin, cos)) = (self.own_place(), yaw.sin_cos());
+        let camera = [eye[0] - BEHIND[0] * sin + BEHIND[1] * cos, eye[1] - BEHIND[0] * cos - BEHIND[1] * sin];
+        // One of them is one person: of all who are seen on his side the nearest to where he is. The others are foes, though they stand close beside him.
+        for (_, m) in self.others.as_ref()?.squad.known(self.now) {
+            let beside = |from: P, right: f32| {
+                let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
+                let far = dx.hypot(dz).max(0.5);
+                let off = turn_between(yaw + right, dx.atan2(dz)).abs();
+                (far < SEEN_M && off < (1.2 / far).atan() + 0.03).then_some(off)
+            };
+            let him = |s: &Sight| if s.kind != SightKind::Person { None } else { [Some(eye), self.third.then_some(camera)].into_iter().flatten().filter_map(|from| beside(from, s.right)).min_by(f32::total_cmp) };
+            let nearest = |all: &[Sight]| all.iter().enumerate().filter_map(|(i, s)| him(s).map(|off| (i, off))).min_by(|a, b| a.1.total_cmp(&b.1));
+            match (nearest(&out.sights), nearest(&out.maybe)) {
+                (Some(a), b) if b.is_none_or(|b| a.1 <= b.1) => { out.sights.remove(a.0); }
+                (_, Some(b)) => { out.maybe.remove(b.0); }
+                _ => {}
+            }
+        }
+        let fewer = (look.sights.len() - out.sights.len()) as u32;
+        self.others.as_mut()?.did[0] += fewer;
+        Some(out)
+    }
+
+    /// Whether the ear has one of them: the way it holds for likeliest, and about as far.
+    pub(super) fn is_a_mates_noise(&mut self, noise: &Noise, yaw: f32) -> bool {
+        if self.others.is_none() {
+            return false;
+        }
+        let best = noise.chances.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0.0, |(i, _)| middle_of(i));
+        let his = self.is_a_mate(self.own_place(), yaw + best, Some(noise.metres), 0.2);
+        if let Some(o) = self.others.as_mut().filter(|_| his) {
+            o.did[1] += 1;
+        }
+        his
+    }
+
+    /// Where a shot was that two of them heard from two places: metres from itself, and by what part that may be wrong.
+    pub(super) fn both_heard(&mut self, me: P, way: f32, metres: f32) -> Option<(f32, f32)> {
+        let now = self.now;
+        let o = self.others.as_mut()?;
+        let (p, wrong) = o.squad.both_hear(me, way, metres, now)?;
+        let far = (p[0] - me[0]).hypot(p[1] - me[1]);
+        let part = wrong / far.max(1.0);
+        (part < 0.3).then(|| {
+            o.did[3] += 1;
+            (far, part)
+        })
+    }
+
+    /// Metres that a house is worse because it is that of another, or because nobody else is near it.
+    pub(super) fn is_his_house(&self, house: P) -> f32 {
+        let Some(o) = &self.others else { return 0.0 };
+        let near = |p: P| (p[0] - house[0]).hypot(p[1] - house[1]) < HIS_HOUSE_M;
+        let his = o.squad.known(self.now).any(|(_, m)| near(m.at) || m.to.is_some_and(near));
+        if his { HIS_HOUSE_COSTS } else { 0.0 }.max(o.squad.crowds(house, true, self.now))
+    }
+
+    /// With others near by nobody turns all the way round: every one looks to and fro on a side of his own.
+    pub(super) fn watches_its_side(&self, yaw: f32) -> Option<f32> {
+        let o = self.others.as_ref()?;
+        let mates = o.squad.known(self.now).filter(|(_, m)| m.doing != Doing::Down).count();
+        if mates == 0 {
+            return None;
+        }
+        let side = PI / (mates + 1) as f32;
+        let to = o.squad.watches(self.middle_way.unwrap_or(0.0), self.now) + if self.now / 60 % 2 == 0 { side * 0.5 } else { -side * 0.5 };
+        Some(turn_between(yaw, to))
+    }
+
+    /// A burst that would go through one of them is not fired: a step aside instead, away from him.
+    pub(super) fn holds_for_a_mate(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
+        let (Some(yaw), Some(at)) = (signs.heading, act.iter().position(|s| s.presses("0"))) else { return };
+        let way = yaw + heads(&act[..at]).last().copied().unwrap_or(0.0);
+        let (me, now, far) = (self.own_place(), self.now, self.heard_at(way).unwrap_or(40.0));
+        let Some(o) = self.others.as_mut().filter(|o| !o.squad.may_fire(me, way, far, now)) else { return };
+        o.did[2] += 1;
+        let nearest = o.squad.known(now).map(|(_, m)| turn_between(way, (m.at[0] - me[0]).atan2(m.at[1] - me[1]))).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
+        *act = vec![StepInput::hold(&[if nearest > 0.0 { "a" } else { "d" }], 10)];
+        self.meant = 0.0;
+    }
+
+    /// Two who want the same thing run in one another's steps. The one with the higher number lets the other get ahead, as long as nobody is about.
+    pub(super) fn keeps_apart(&mut self, signs: &Signs, look: &Look, act: &mut Vec<StepInput>) {
+        let calm = !signs.map_open && !signs.hurt && signs.aloft.is_none() && signs.speed.is_none() && !self.hurry && !self.indoors && foe_free(look) && self.risk != Risk::Fight;
+        if !calm || !act.iter().any(|s| s.has("w") && s.repeat.0 >= 8) {
+            return;
+        }
+        let (me, now) = (self.own_place(), self.now);
+        let Some(o) = &mut self.others else { return };
+        let mine = o.squad.me;
+        // Who stands still is not waited for.
+        if o.squad.known(now).any(|(k, m)| k < mine && m.doing != Doing::Down && (m.at[0] - me[0]).hypot(m.at[1] - me[1]) < TOO_NEAR_M) && o.did[4] < o.waits + 6 {
+            o.did[4] += 1;
+            act.insert(0, StepInput::wait(8));
+        } else {
+            o.waits = o.did[4];
+        }
+    }
+
+    /// After every decision: himself, his chart and what he heard, each now and then.
+    pub(super) fn tells_the_others(&mut self, signs: &Signs, act: &[StepInput]) {
+        let Some(me) = self.on_the_island().filter(|_| self.others.is_some()) else { return };
+        let now = self.now;
+        let shot = self.sounds.belief(NoiseKind::Shot, now).filter(|b| b.age < 0.5 && b.sure > 0.5);
+        let doing = if act.iter().any(|s| s.has("r")) || self.loads { Doing::Busy } else if act.iter().any(|s| s.presses("0")) || self.risk == Risk::Fight && !act.iter().any(|s| s.has("w")) { Doing::Covers } else if act.iter().any(|s| s.has("w")) { Doing::Goes } else { Doing::Holds };
+        let cell = self.cell_m();
+        let to = self.wants_house.map(|h| [h.0 * cell, h.1 * cell]);
+        let Some(o) = &mut self.others else { return };
+        if now >= o.said[0] + ME_EVERY {
+            o.said[0] = now;
+            o.says.push(Word::Me { at: me, doing, to, health: signs.health, rounds: signs.mag.unwrap_or(0) });
+        }
+        if now >= o.said[1] + AREAS_EVERY {
+            let reports = self.areas.reports(o.said[1]);
+            o.said[1] = now;
+            if !reports.is_empty() {
+                o.says.push(Word::Areas(reports));
+            }
+        }
+        if let Some(b) = shot.filter(|_| now >= o.said[2] + SHOTS_EVERY) {
+            o.said[2] = now;
+            o.says.push(Word::Hears { from: me, way: b.at, metres: b.metres });
+        }
+    }
+}
+
+/// One of them between two looks: what he still has to do of his last act, and what he has heard since.
+struct Hand {
+    left: VecDeque<StepInput>,
+    known: usize,
+    audio: Vec<i16>,
+    before: P,
+}
+
+/// Several players on one side through one match, each deciding when his own act is done. `radio`: turned off they know each other's marks and nothing else.
+pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool) -> Result<u32, String> {
+    let n = players.len();
+    assert_eq!(n, game.players());
+    senses.painted(game.config.close);
+    for (k, player) in players.iter_mut().enumerate() {
+        player.told_all = told.people && told.things && told.ways;
+        if n > 1 && player.others.is_none() {
+            player.joins(k);
+        }
+    }
+    let mut hands: Vec<Hand> = (0..n).map(|_| Hand { left: VecDeque::new(), known: 0, audio: Vec::new(), before: [0.0; 2] }).collect();
+    let mut acts = 0;
+    while !game.over() && game.step < until {
+        for k in 0..n {
+            if !game.fighters[k].alive || !hands[k].left.is_empty() {
+                continue;
+            }
+            game.sits(k);
+            let (player, hand) = (&mut players[k], &mut hands[k]);
+            if game.step > 0 {
+                player.has_done(game, hand.before, trace);
+            }
+            let me = [game.fighters[k].x, game.fighters[k].z];
+            let marks: Vec<(usize, P)> = (0..n).filter(|j| *j != k && game.fighters[*j].alive).map(|j| (j, [game.fighters[j].x - me[0], game.fighters[j].z - me[1]])).collect();
+            player.sees_marks(&marks, game.step);
+            player.hears_words(&radio.hears(k, game.step), game.step);
+            game.signs_only = player.told_all && !player.looks_for_openings() && !player.behind.needs_picture;
+            let (frame, audio, now) = (game.frame(), std::mem::take(&mut hand.audio), game.mixer.heard.len());
+            let act = player.meets(game, senses, &frame, &audio, hand.known, told, trace)?;
+            player.has_said().into_iter().for_each(|w| radio.says(k, n, w, game.step));
+            (hand.known, hand.before) = (now, me);
+            hand.left = act.iter().flat_map(|s| std::iter::repeat_n(StepInput { repeat: Repeat(1), ..s.clone() }, s.repeat.0 as usize)).collect();
+            acts += 1;
+        }
+        game.sits(0);
+        let inputs: Vec<StepInput> = hands.iter_mut().map(|h| h.left.pop_front().unwrap_or_else(|| StepInput::wait(1))).collect();
+        let mut heard: Vec<Vec<i16>> = hands.iter_mut().map(|h| std::mem::take(&mut h.audio)).collect();
+        game.step_together(&inputs, &mut heard)?;
+        hands.iter_mut().zip(heard).for_each(|(h, audio)| h.audio = audio);
+    }
+    game.signs_only = false;
+    players.iter_mut().for_each(|p| p.told_all = false);
+    Ok(acts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::senses::Numb;
+    use super::super::super::{BattleConfig, Level};
+    use super::*;
+
+    const ALL: Told = Told { people: true, things: true, ways: true, sounds: true };
+
+    fn island(seed: u64) -> Battle {
+        Battle::new(seed, BattleConfig { bots_play: Level::High, ..BattleConfig::official_close() })
+    }
+
+    #[test]
+    fn alone_it_plays_as_it_always_did() {
+        let (mut a, mut b) = (island(977_104), island(977_104));
+        let (mut one, mut other) = (Survivor::of(&a.config), [Survivor::of(&b.config)]);
+        play_on(&mut a, &mut one, &mut Numb, 1500, ALL, false).unwrap();
+        // Up to the end of its last act the first goes on.
+        play_together(&mut b, &mut other, &mut Numb, &mut Radio::new(1, true), a.step, ALL, false).unwrap();
+        assert_eq!((a.step, a.player().x, a.player().z, a.player().yaw, a.player().health), (b.step, b.player().x, b.player().z, b.player().yaw, b.player().health));
+    }
+
+    #[test]
+    fn two_land_near_each_other_talk_and_do_not_take_each_other_for_foes() {
+        let mut b = island(977_104);
+        b.seats_for(2);
+        let mut both = [Survivor::of(&b.config), Survivor::of(&b.config)];
+        let mut radio = Radio::new(1, true);
+        play_together(&mut b, &mut both, &mut Numb, &mut radio, 3600, ALL, false).unwrap();
+        let apart = (b.fighters[0].x - b.fighters[1].x).hypot(b.fighters[0].z - b.fighters[1].z);
+        assert!(apart < 250.0 && radio.said > 20, "{apart} m apart, {} words", radio.said);
+        assert!(both.iter().any(|p| p.others.as_ref().unwrap().did[0] > 0), "they never saw each other");
+        for k in 0..2 {
+            b.sits(k);
+            // Past one who stands beside him a round may go; into him it may not, nor from afar close by him.
+            let bad: Vec<_> = b.truth().under_fire.into_iter().filter(|u| u.who < 2 && (u.what == "hit" || u.far > 6.0)).collect();
+            assert!(bad.is_empty(), "one fired at the other: {bad:?}");
+        }
+    }
+}

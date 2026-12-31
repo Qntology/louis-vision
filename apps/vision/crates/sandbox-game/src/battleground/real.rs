@@ -143,17 +143,22 @@ impl Battle {
 
     /// For the scorer: a bullet that did not hit the player and went by, or struck something, within two metres of its chest.
     fn goes_past(&mut self, b: &Bullet, d: [f32; 3], long: f32, strikes: bool) {
-        if b.by == self.me || !self.fighters[self.me].alive {
-            return;
+        for k in 0..self.players() {
+            if b.by != k && self.fighters[k].alive {
+                self.goes_past_him(k, b, d, long, strikes);
+            }
         }
-        let chest = self.fighters[self.me].chest();
+    }
+
+    fn goes_past_him(&mut self, k: usize, b: &Bullet, d: [f32; 3], long: f32, strikes: bool) {
+        let chest = self.fighters[k].chest();
         let to = [chest[0] - b.at[0], chest[1] - b.at[1], chest[2] - b.at[2]];
         let along = to[0] * d[0] + to[1] * d[1] + to[2] * d[2];
         let off = |t: f32| (0..3).map(|k| (to[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
         if strikes && off(long) < 2.0 {
-            self.notes("strikes", b.by, off(long), 0.0);
+            self.in_his_seat(k, |g| g.notes("strikes", b.by, off(long), 0.0));
         } else if (0.0..long).contains(&along) && off(along) < 2.0 {
-            self.notes("by", b.by, off(along), 0.0);
+            self.in_his_seat(k, |g| g.notes("by", b.by, off(along), 0.0));
         }
     }
 

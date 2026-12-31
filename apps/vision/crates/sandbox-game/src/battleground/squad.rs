@@ -106,6 +106,8 @@ pub struct Mate {
     pub health: f32,
     pub rounds: u32,
     pub when: u64,
+    /// When he last said something of himself.
+    pub told: u64,
 }
 
 /// What a member keeps in mind of the others.
@@ -132,12 +134,24 @@ impl Squad {
             Word::Areas(all) => return Some(all.clone()),
             Word::Hears { from, way, metres } => self.heard.push((*from, *way, *metres, said.when)),
             Word::Me { at, doing, to, health, rounds } => {
-                if self.mates[said.by].is_none_or(|m| m.when <= said.when) {
-                    self.mates[said.by] = Some(Mate { at: *at, doing: *doing, to: *to, health: *health, rounds: *rounds, when: said.when });
+                let old = self.mates[said.by];
+                if old.is_none_or(|m| m.told <= said.when) {
+                    // The mark over him is newer than his word.
+                    let (at, when) = old.filter(|m| m.when > said.when).map_or((*at, said.when), |m| (m.at, m.when));
+                    self.mates[said.by] = Some(Mate { at, doing: *doing, to: *to, health: *health, rounds: *rounds, when, told: said.when });
                 }
             }
         }
         None
+    }
+
+    /// His mark is there. What he said of himself counts as long as it is not old.
+    pub fn marked(&mut self, who: usize, at: P, now: u64) {
+        let old = self.mates[who].filter(|m| m.told > 0 && now.saturating_sub(m.told) as f32 / 30.0 < OLD_S);
+        self.mates[who] = Some(match old {
+            Some(m) => Mate { at, when: now, ..m },
+            None => Mate { at, doing: Doing::Holds, to: None, health: 100.0, rounds: 0, when: now, told: 0 },
+        });
     }
 
     /// Those of whom one knows where they are.

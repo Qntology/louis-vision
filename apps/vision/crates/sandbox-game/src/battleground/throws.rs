@@ -25,6 +25,10 @@ const TRUNK_R: f32 = 0.7;
 /// So high over the ground it may burst.
 const HEAD_M: f32 = 2.8;
 const AGAIN: u64 = 7 * STEPS_PER_S as u64;
+/// Smoke so far before it, against one who fires from so far off or farther; and nothing to stand behind nearer than this.
+const SMOKE_M: f32 = 9.0;
+const SMOKE_FROM: f32 = 28.0;
+const NOTHING_NEARER: f32 = 14.0;
 
 /// How high to look and how many steps it takes to a place so far off on level ground, over something so high that stands so far off. By the published throw:
 /// how fast, and how far above the look it leaves the hand. The arm knows one strength only, so right behind a rock twenty metres off nothing comes down; but
@@ -61,6 +65,7 @@ pub(super) fn arc(metres: f32, over: Option<(f32, f32)>) -> Option<(f32, u32)> {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Thrown {
     pub times: u32,
+    pub smoked: u32,
     last: Option<u64>,
     /// Metres to the right of where it looked and before it.
     pub at: [f32; 2],
@@ -108,6 +113,29 @@ impl Survivor {
         Some((place, at, far + deep + BEHIND_IT, aside))
     }
 
+    /// Shot at in the open by somebody far off, and nothing near to stand behind: smoke between him and itself, and aside under it. On trial by the word
+    /// `smokes`: told everything, as many lived with it as without.
+    pub(super) fn smokes_between(&mut self, signs: &Signs) -> Option<Vec<StepInput>> {
+        let fit = signs.smokes > 0 && signs.hurt && self.like && self.real && !signs.map_open && !self.indoors && signs.aloft.is_none() && signs.speed.is_none();
+        if !fit || !on_trial("smokes") || self.thrown.last.is_some_and(|at| self.now < at + AGAIN) || self.behind.is_hidden() {
+            return None;
+        }
+        let yaw = signs.heading?;
+        let (way, _, _) = self.danger().filter(|d| d.1 > SMOKE_FROM && d.2 < 3.0)?;
+        if self.hiding_place(way, NOTHING_NEARER).is_some() {
+            return None;
+        }
+        let up = throws_at(SMOKE_M, true)?;
+        (self.thrown.smoked, self.thrown.last) = (self.thrown.smoked + 1, Some(self.now));
+        self.holds = [signs.grenades > 0, signs.smokes > 0, signs.stuns > 0];
+        let off = turn_between(yaw, way);
+        let mut act = self.throw("6", off, up);
+        // Along the smoke, to the side it was going to anyway.
+        let side = if self.last_way.is_some_and(|last| turn_between(way, last) < 0.0) { -PI / 2.0 } else { PI / 2.0 };
+        self.run(&mut act, side, way + side, 8.0);
+        Some(act)
+    }
+
     /// The whole of it in one act: into the hand, the pin, the fuse, and let go when only the flight is left.
     pub(super) fn throws_over(&mut self, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
         if !self.throws || signs.grenades == 0 || signs.mag.is_none() || signs.map_open || signs.hurt || self.indoors || self.hurry || !self.like || !self.real || signs.aloft.is_some() || signs.speed.is_some() {
@@ -125,7 +153,7 @@ impl Survivor {
         let over = (aside == 0.0).then_some((metres - BEHIND_IT - 2.0 * place.r.min(1.8), place.high));
         let (up, flight) = arc(metres, over)?;
         let way = turn_between(yaw, at) + (aside / metres).atan();
-        self.thrown = Thrown { times: self.thrown.times + 1, last: Some(self.now), at: [metres * (yaw + way).sin(), metres * (yaw + way).cos()] };
+        self.thrown = Thrown { times: self.thrown.times + 1, smoked: self.thrown.smoked, last: Some(self.now), at: [metres * (yaw + way).sin(), metres * (yaw + way).cos()] };
         self.holds = [signs.grenades > 0, signs.smokes > 0, signs.stuns > 0];
         let holds = |keys: &[&str], steps: u32| StepInput { buttons: vec!["0".into()], ..StepInput::hold(keys, steps) };
         let mut act = Vec::new();

@@ -112,7 +112,7 @@ impl Battle {
     /// The lamp of somebody, if it is on. It looks where his rifle does, and a little down while he carries it low.
     pub fn lamp_of(&self, i: usize) -> Option<Lamp> {
         let f = &self.fighters[i];
-        if !self.config.lamps || !f.alive || !f.armed || f.swims || !f.kit.lamp_on || !f.kit.has_lamp() || f.kit.change > 0 || i == self.me && (self.air.is_some() || self.drives.is_some()) {
+        if !self.config.lamps || !f.alive || !f.armed || f.swims || !f.kit.lamp_on || !f.kit.has_lamp() || f.kit.change > 0 || self.is_in_the_air(i) || self.drives_of(i).is_some() {
             return None;
         }
         let up = f.pitch - 0.14 * (1.0 - f.raised);

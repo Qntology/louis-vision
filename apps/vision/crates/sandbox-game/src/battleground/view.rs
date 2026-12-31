@@ -182,7 +182,8 @@ enum What<'a> {
     /// The way it flies.
     Plane(f32),
     /// How far it has filled, and how far it has sunk after he landed.
-    Canopy(f32, f32),
+    /// How far open, how far down, and the way he looks who hangs under it.
+    Canopy(f32, f32, f32),
     Car(&'a super::cars::Car),
 }
 
@@ -422,8 +423,8 @@ impl<'a> View<'a> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         // Behind its own shoulder it sees itself.
-        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane());
-        let people = game.fighters.iter().enumerate().filter(|(i, f)| (own == 0 || *i != game.me) && f.alive && near(f.x, f.z, FAR));
+        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane(game.me));
+        let people = game.fighters.iter().enumerate().filter(|(i, f)| (own == 0 || *i != game.me) && !game.is_in_the_plane(*i) && f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else if f.lean != 0.0 { 1.0 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
         let flying = game.flying.iter().filter(|g| near(g.at[0], g.at[2], 60.0)).map(|g| Card { x: g.at[0], y: g.at[1] - 0.05, z: g.at[2], half: 0.12, what: What::Thing(g.kind), model: None });
@@ -440,7 +441,7 @@ impl<'a> View<'a> {
         let bits = game.bits.iter().filter(|b| game.step < b.step + super::armour::BITS_LIE && near(b.at[0], b.at[2], 40.0)).map(|b| Card { x: b.at[0], y: b.at[1], z: b.at[2], half: 2.0, what: What::Bits(b), model: None });
         let kicks = (own == 1 && self.style.is_some() && me.alive && me.is_kicking() && self.eye == me.eye()).then(|| Card { x: me.x, y: me.y, z: me.z, half: 1.2, what: What::Kicks(me), model: None });
         let plane = game.flies_there().filter(|(at, _)| near(at[0], at[2], 900.0)).map(|(at, way)| Card { x: at[0], y: at[1], z: at[2], half: 20.0, what: What::Plane(way), model: None });
-        let canopy = game.canopy().map(|(open, down)| Card { x: me.x, y: me.y, z: me.z, half: 7.0, what: What::Canopy(open, down), model: None });
+        let canopy = (0..game.players()).filter_map(|k| game.canopy(k).map(|c| (&game.fighters[k], c))).map(|(f, (open, down))| Card { x: f.x, y: f.y, z: f.z, half: 7.0, what: What::Canopy(open, down, f.yaw), model: None });
         let lying = game.lying.iter().filter(|l| !l.taken && near(l.at[0], l.at[2], 60.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Find(l.what), model: None });
         let wares = game.raid.iter().flat_map(|r| r.lying.iter()).filter(|l| !l.taken && near(l.at[0], l.at[2], 40.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Ware(l.ware), model: None });
         people.chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
@@ -469,11 +470,11 @@ impl<'a> View<'a> {
             let mut model = match c.what {
                 What::Smoke(_) => return,
                 // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
-                What::Person(f, 0) if f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
+                What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
                 What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
                 What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
                 What::Plane(way) => figure::flight::plane(at, way, point),
-                What::Canopy(open, down) => figure::flight::canopy(at, game.player().yaw, game.seed, open, down, point),
+                What::Canopy(open, down, yaw) => figure::flight::canopy(at, yaw, game.seed, open, down, point),
                 What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Bits(b) => figure::armour::bits(b, (game.step.saturating_sub(b.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(game.me), point),

@@ -72,17 +72,18 @@ pub(super) struct Descent {
 
 impl Battle {
     /// How he hangs in the air, for the picture; nothing on the ground and in the plane.
-    pub(super) fn is_aloft(&self) -> Option<Aloft> {
-        match self.air.filter(|_| self.config.close)? {
+    pub(super) fn is_aloft(&self, i: usize) -> Option<Aloft> {
+        let (air, descent) = self.air_of(i)?;
+        match air.filter(|_| self.config.close)? {
             Air::Plane { .. } => None,
-            Air::Falls => Some(Aloft::Falls(self.descent.dives)),
+            Air::Falls => Some(Aloft::Falls(descent.dives)),
             Air::Chute { steps } => Some(Aloft::Hangs(soft(0.0, 26.0, steps as f32))),
         }
     }
 
     /// He sits in the plane and is not seen.
-    pub(super) fn is_in_the_plane(&self) -> bool {
-        self.config.close && matches!(self.air, Some(Air::Plane { .. }))
+    pub(super) fn is_in_the_plane(&self, i: usize) -> bool {
+        self.config.close && matches!(self.air_of(i), Some((Some(Air::Plane { .. }), _)))
     }
 
     /// The plane where it flies now.
@@ -91,11 +92,12 @@ impl Battle {
     }
 
     /// How far his canopy has filled, and how far it has sunk to the ground.
-    pub(super) fn canopy(&self) -> Option<(f32, f32)> {
+    pub(super) fn canopy(&self, i: usize) -> Option<(f32, f32)> {
         if !self.config.close {
             return None;
         }
-        match (self.air, self.descent.landed) {
+        let (air, descent) = self.air_of(i)?;
+        match (air, descent.landed) {
             (Some(Air::Chute { steps }), _) => Some((soft(3.0, 48.0, steps as f32), 0.0)),
             (None, Some(at)) if self.step < at + SINKS => Some((1.0, soft(0.0, 34.0, (self.step - at) as f32))),
             _ => None,
@@ -348,7 +350,7 @@ mod tests {
     #[test]
     fn he_sees_himself_from_behind_and_neither_he_nor_his_canopy_hides_the_middle_or_counts_as_somebody() {
         let mut game = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_close() });
-        assert!(game.is_in_the_plane());
+        assert!(game.is_in_the_plane(0));
         game.act_unseen(&[StepInput::wait(70), StepInput::hold(&["f"], 1), StepInput::hold(&["w"], 40)]).unwrap();
         let mut asked = 0;
         for steps in [1, 300, 300, 60, 60, 60, 60, 60] {
@@ -364,7 +366,7 @@ mod tests {
                 b.fighters[0].pitch = pitch;
                 let cam = b.camera();
                 let (o, d) = (turned([cam[0] - me.x, cam[1] - me.y, cam[2] - me.z]), turned(super::super::world::heading(me.yaw, pitch)));
-                let canopy = b.canopy().map(|(open, down)| super::super::figure::flight::canopy([0.0; 3], 0.0, b.seed, open, down, 0.01));
+                let canopy = b.canopy(0).map(|(open, down)| super::super::figure::flight::canopy([0.0; 3], 0.0, b.seed, open, down, 0.01));
                 assert!(model(&b).first(o, d).is_none() && canopy.is_none_or(|c| c.first(o, d).is_none()), "hidden at {high} m with the pitch {pitch}");
                 asked += 1;
             }

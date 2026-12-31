@@ -197,7 +197,7 @@ impl View<'_> {
             }
         }
         for (i, f) in game.fighters.iter().enumerate() {
-            let aims = if i == 0 { game.shouldered || game.aiming } else { f.raised > 0.8 };
+            let aims = game.holds_it_up(i).unwrap_or(f.raised > 0.8);
             if !f.alive || !f.armed || f.kit.parts.0[RAIL] != LASER || !aims || (f.x - self.eye[0]).hypot(f.z - self.eye[2]) > 60.0 {
                 continue;
             }

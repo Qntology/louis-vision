@@ -1000,7 +1000,8 @@ impl Battle {
 
     pub fn truth(&self) -> BattleTruth {
         let (me, t) = (&self.fighters[self.me], &self.tally);
-        let place = if me.alive { self.alive() } else { me.place };
+        // Of one side all who live are as far as the side is.
+        let place = if me.alive { 1 + self.fighters.iter().enumerate().filter(|(i, f)| f.alive && !self.is_a_player(*i)).count() as u32 } else { me.place };
         BattleTruth {
             step: self.step, alive: self.alive(), place, kills: me.kills, points: placement_points(place) + me.kills,
             survival_s: t.survived as f32 * STEP_S, died_of: me.died_of, health: me.health, armed: me.armed, damage: t.damage, shots: t.shots, shots_at_dead: t.at_dead,
@@ -1445,7 +1446,7 @@ impl Battle {
         }
         let away = |f: &Fighter| (f.x - me.x).hypot(f.z - me.z);
         let shot_at = self.under_fire.iter().rev().take_while(|u| u.step + 300 > self.step).filter(|u| u.what != "blast").map(|u| &self.fighters[u.who]).find(|f| f.alive && f.x != me.x);
-        let he = shot_at.or_else(|| self.others().filter(|f| f.alive && away(f) < 150.0).min_by(|a, b| away(a).total_cmp(&away(b))))?;
+        let he = shot_at.or_else(|| self.fighters.iter().enumerate().filter(|(j, _)| *j != self.me && self.are_foes(self.me, *j)).map(|(_, f)| f).filter(|f| f.alive && away(f) < 150.0).min_by(|a, b| away(a).total_cmp(&away(b))))?;
         let (from, to) = (me.chest(), he.chest());
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let far = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
@@ -2123,7 +2124,7 @@ impl Battle {
         let ground = self.land.height(x, z);
         let here = if self.fighters[i].swims { ground } else { self.fighters[i].y };
         let climbs = |a: f32, b: f32| self.support(a, b, here) > self.land.height(a, b) + 0.01 || self.land.height(a, b) - ground < TOO_STEEP * (a - x).hypot(b - z).max(1e-4) || self.land.swims(x, z);
-        let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free_at(*x, *z, self.support(*x, *z, here)) && climbs(*x, *z));
+        let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free_at(*x, *z, self.support(*x, *z, here)) && climbs(*x, *z) && !self.runs_into_a_mate(i, *x, *z));
         let swims = to.is_some_and(|(x, z)| self.land.swims(x, z));
         let height = to.map_or(here, |(x, z)| if swims { WATER - SWIMS_LOW } else { let to = self.support(x, z, here); if here - to > FALLS_FROM { here } else { to } });
         let f = &mut self.fighters[i];
@@ -2266,7 +2267,7 @@ impl Battle {
     pub(super) fn raises(&self, i: usize) -> f32 {
         let f = &self.fighters[i];
         let aims = f.kit.change == 0 && self.holds_it_up(i).map_or_else(|| f.takes_aim(self.step), |up| f.armed && (up || f.flash_left > 0));
-        super::figure::people::raises(self.seed, f, i, aims, self.goes(i))
+        super::figure::people::raises(self.seed, f, if self.is_a_player(i) { 0 } else { i }, aims, self.goes(i))
     }
 
     /// Which way and how fast somebody goes, when it is known.
@@ -2284,7 +2285,7 @@ impl Battle {
         let f = &self.fighters[i];
         // Nobody fires from the hip.
         let raised = if f.flash_left > 0 { 1.0 } else { f.raised };
-        super::figure::people::Doing { raised, aloft: self.is_aloft().filter(|_| i == self.me), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
+        super::figure::people::Doing { raised, aloft: self.is_aloft(i), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
     }
 
     /// How the ground rises a metre to the right and before somebody who looks along `yaw`; a floor of a house does not.

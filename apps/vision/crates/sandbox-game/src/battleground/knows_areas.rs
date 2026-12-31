@@ -23,7 +23,8 @@ impl Survivor {
         for kind in [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload] {
             // Only what is new: an old belief is on the chart already.
             for b in self.sounds.beliefs(kind, now).into_iter().filter(|b| b.age < 0.7 && b.sure > 0.5) {
-                self.areas.somebody(me, b.at, b.metres, EAR, b.sure, How::Heard, now);
+                let (far, rough) = if kind == NoiseKind::Shot { self.both_heard(me, b.at, b.metres) } else { None }.unwrap_or((b.metres, EAR));
+                self.areas.somebody(me, b.at, far, rough, b.sure, How::Heard, now);
             }
         }
         if signs.map_open {

@@ -39,7 +39,7 @@ impl Battle {
     pub fn car_near(&self) -> Option<usize> {
         let me = self.player();
         let far = |c: &Car| (c.x - me.x).hypot(c.z - me.z);
-        (self.drives.is_none() && self.air.is_none()).then(|| (0..self.cars.len()).filter(|i| far(&self.cars[*i]) < REACH_M).min_by(|a, b| far(&self.cars[*a]).total_cmp(&far(&self.cars[*b]))))?
+        (self.drives.is_none() && self.air.is_none()).then(|| (0..self.cars.len()).filter(|i| far(&self.cars[*i]) < REACH_M && (0..self.players()).all(|k| k == self.me || !self.fighters[k].alive || self.drives_of(k) != Some(*i))).min_by(|a, b| far(&self.cars[*a]).total_cmp(&far(&self.cars[*b]))))?
     }
 
     pub(super) fn drive(&mut self, input: &StepInput, i: usize) {
