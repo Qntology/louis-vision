@@ -1605,7 +1605,7 @@ impl Survivor {
             }
         }
         self.learns_of_areas(signs, look);
-        let free = free.or_else(|| self.throws_over(frame, signs, look));
+        let free = free.or_else(|| self.throws_over(signs, look));
         let free = free.or_else(|| self.stands_still_to_see(signs, look));
         let mut act = match free {
             Some(act) => act,

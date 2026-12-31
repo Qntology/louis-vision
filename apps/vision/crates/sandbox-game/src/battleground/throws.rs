@@ -10,7 +10,7 @@ use super::behind::Place;
 use super::*;
 
 /// Seen so many seconds ago: before, he may look out again at once, and later he may be anywhere.
-const GONE_S: (f32, f32) = (0.6, 6.0);
+const GONE_S: (f32, f32) = (1.5, 6.0);
 /// Heard so long ago at most; and so many times nearer or farther the ear may have him.
 const HEARD_S: f32 = 2.5;
 const EAR_FAR: f32 = 1.6;
@@ -62,8 +62,6 @@ pub(super) fn arc(metres: f32, over: Option<(f32, f32)>) -> Option<(f32, u32)> {
 pub(super) struct Thrown {
     pub times: u32,
     last: Option<u64>,
-    /// When it last stepped aside to know how far off his cover stands.
-    looked: Option<u64>,
     /// Metres to the right of where it looked and before it.
     pub at: [f32; 2],
 }
@@ -105,31 +103,23 @@ impl Survivor {
     }
 
     /// The whole of it in one act: into the hand, the pin, the fuse, and let go when only the flight is left.
-    pub(super) fn throws_over(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
-        if std::env::var_os("BATTLE_THROW_WHY").is_some() {
-            eprintln!("[WHY] now {} throws {} grenades {} mag {:?} map {} hurt {} indoors {} hurry {} like {} real {} third {} where {:?} cover {:?} places {} last {:?}", self.now, self.throws, signs.grenades, signs.mag, signs.map_open, signs.hurt, self.indoors, self.hurry, self.like, self.real, self.third, self.where_he_went(), self.his_cover().map(|c| (c.0.high, c.0.r, c.1, c.2, c.3)), self.behind.covers.places.len(), self.thrown.last);
-        }
+    pub(super) fn throws_over(&mut self, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
         if !self.throws || signs.grenades == 0 || signs.mag.is_none() || signs.map_open || signs.hurt || self.indoors || self.hurry || !self.like || !self.real || signs.aloft.is_some() || signs.speed.is_some() {
             return None;
         }
         if self.thrown.last.is_some_and(|at| self.now < at + AGAIN) || look.sights.iter().any(|s| s.kind == SightKind::Person) {
             return None;
         }
+        // Four seconds with the hands full are for who stands hidden himself: in the open, or stepping aside for it first, it lost duels (.70 to .63 won, 120).
+        if !self.behind.is_hidden() {
+            return None;
+        }
         let yaw = signs.heading?;
-        let Some((place, at, metres, aside)) = self.his_cover() else {
-            // Gone behind something it knows nothing of: a step aside says how far that is.
-            let (way, heard, _) = self.where_he_went().filter(|_| self.third && self.behind.any())?;
-            if turn_between(yaw, way).abs() > 0.5 || heard.is_some_and(|h| !(REACH.0 - 3.0..REACH.1 * 1.3).contains(&h)) || self.thrown.looked.is_some_and(|at| self.now < at + 90) {
-                return None;
-            }
-            self.thrown.looked = Some(self.now);
-            let right = look.ways.last().copied().unwrap_or(0.0) >= look.ways.first().copied().unwrap_or(0.0);
-            return Some(self.steps_to_look(frame, yaw, right, 4));
-        };
+        let (place, at, metres, aside) = self.his_cover()?;
         let over = (aside == 0.0).then_some((metres - BEHIND_IT - 2.0 * place.r.min(1.8), place.high));
         let (up, flight) = arc(metres, over)?;
         let way = turn_between(yaw, at) + (aside / metres).atan();
-        self.thrown = Thrown { times: self.thrown.times + 1, last: Some(self.now), looked: self.thrown.looked, at: [metres * (yaw + way).sin(), metres * (yaw + way).cos()] };
+        self.thrown = Thrown { times: self.thrown.times + 1, last: Some(self.now), at: [metres * (yaw + way).sin(), metres * (yaw + way).cos()] };
         self.holds = [signs.grenades > 0, signs.smokes > 0, signs.stuns > 0];
         let holds = |keys: &[&str], steps: u32| StepInput { buttons: vec!["0".into()], ..StepInput::hold(keys, steps) };
         let mut act = Vec::new();
@@ -183,7 +173,6 @@ mod tests {
     #[test]
     fn who_is_heard_behind_what_stands_there_gets_it_and_who_is_heard_elsewhere_does_not() {
         use super::super::super::hearing::Noise;
-        let frame = GameFrame { width: super::super::super::FRAME_W, height: super::super::super::FRAME_H, rgb: vec![90; (super::super::super::FRAME_W * super::super::super::FRAME_H * 3) as usize] };
         let signs = Signs { heading: Some(0.0), mag: Some(30), spare: 60, health: 100.0, grenades: 2, ..Signs::default() };
         let look = Look { ways: vec![9.0; WAYS], ..Look::default() };
         // A rock twenty metres before it; a shot from right behind it, from beside it, from far behind it.
@@ -192,20 +181,27 @@ mod tests {
             p.now = 600;
             p.behind.knows(Place::told([0.0, 20.0], 1.2, None, 1.9));
             p.sounds.add(&Noise::known(NoiseKind::Shot, way, metres), 0.0, 590);
-            // The first may be a step aside to see what stands there; that is no throw.
-            let _ = p.throws_over(&frame, &signs, &look);
+            p.behind.hides_for_a_test();
+            let _ = p.throws_over(&signs, &look);
             assert_eq!(p.thrown.times == 1, throws, "{way} {metres}");
             if throws {
                 assert!((p.thrown.at[1] - 21.9).abs() < 0.3 && p.thrown.at[0].abs() < 0.3, "{:?}", p.thrown.at);
-                assert!(p.throws_over(&frame, &signs, &look).is_none(), "not two at once");
+                assert!(p.throws_over(&signs, &look).is_none(), "not two at once");
             }
         }
         // Seen just now he is shot at.
         let mut p = Survivor::of(&BattleConfig::official_close());
         p.now = 600;
+        p.behind.hides_for_a_test();
         p.behind.knows(Place::told([0.0, 20.0], 1.2, None, 1.9));
         p.sounds.add(&Noise::known(NoiseKind::Shot, 0.0, 24.0), 0.0, 590);
         let there = Look { sights: vec![Sight { kind: SightKind::Person, right: 0.0, up: 0.0 }], ways: vec![9.0; WAYS], ..Look::default() };
-        assert!(p.throws_over(&frame, &signs, &there).is_none() && p.thrown.times == 0);
+        assert!(p.throws_over(&signs, &there).is_none() && p.thrown.times == 0);
+        // Nor does it stand in the open for four seconds with its hands full.
+        let mut p = Survivor::of(&BattleConfig::official_close());
+        p.now = 600;
+        p.behind.knows(Place::told([0.0, 20.0], 1.2, None, 1.9));
+        p.sounds.add(&Noise::known(NoiseKind::Shot, 0.0, 24.0), 0.0, 590);
+        assert!(p.throws_over(&signs, &look).is_none());
     }
 }

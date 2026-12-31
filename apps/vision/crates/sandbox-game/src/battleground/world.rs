@@ -1923,6 +1923,12 @@ impl Battle {
 
     fn burst(&mut self, g: Flying) {
         let at = [g.at[0], g.at[1] + 0.3, g.at[2]];
+        if g.by == 0 && std::env::var_os("BATTLE_TRACE").is_some() {
+            let near = self.fighters.iter().skip(1).filter(|f| f.alive).min_by(|a, b| (a.x - at[0]).hypot(a.z - at[2]).total_cmp(&(b.x - at[0]).hypot(b.z - at[2])));
+            if let Some(f) = near {
+                eprintln!("[BATTLE BURST] t{} {:?} {:.1} m beside the nearest and {:.1} m up, {}", self.step, g.kind, (f.x - at[0]).hypot(f.z - at[2]), at[1] - f.y, if self.blocked(at, f.chest()) { "something between" } else { "nothing between" });
+            }
+        }
         if g.kind == LootKind::Smoke {
             self.clouds.push(Cloud { at: [at[0], at[1] + 1.2, at[2]], age: 0 });
             return;

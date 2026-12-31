@@ -489,7 +489,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
         }
         // An act at a time.
         let until = b.step + 1;
-        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
+        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, std::env::var_os("BATTLE_TRACE").is_some())?;
         if let Some((out, (clear, kind))) = player.behind.came_out.filter(|_| end.edge.is_none()).zip(stood) {
             (end.edge, end.true_edge, end.first_left) = (Some(out.edge), Some(clear[usize::from(!out.right)]), !out.right);
             (end.kept_kind, end.truly_kind) = (1 + u8::from(out.wall), kind);

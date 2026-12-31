@@ -601,6 +601,18 @@ impl Behind {
         self.covers.places.push(place);
     }
 
+    /// It stands behind something and has looked at that from close by.
+    pub fn is_hidden(&self) -> bool {
+        self.kept.is_some_and(|k| k.felt)
+    }
+
+    /// Tests only: hidden behind something of its own.
+    #[cfg(test)]
+    pub(super) fn hides_for_a_test(&mut self) {
+        let place = Place::told([0.0, 1.0], 0.5, None, 2.0);
+        self.kept = Some(Kept { place, spot: [0.0; 2], way: 0.0, low: false, felt: true, tried: 0, known: true, stays: 0, busy: None, why: Why::Fights, since: 0, outs: 0, vain: 0, at_whom: (0.0, 0), waited: 0, leaned: false, felt_at: [0.0; 2], missed_outs: 0, wider: 0.0, peered: 0.0 });
+    }
+
     /// The danger it minds is somebody it has seen, not only heard.
     pub fn saw_him(&self) -> bool {
         self.foe.is_some_and(|f| f.3)
