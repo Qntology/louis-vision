@@ -2017,6 +2017,7 @@ impl Battle {
         let harm = self.body_shakes(j, harm).min(self.fighters[j].health);
         self.fighters[j].health -= harm;
         self.fighters[j].heal_left = 0;
+        self.is_wronged(j, by);
         if by == 0 && j != 0 {
             self.tally.damage += harm;
             self.hit_mark = 0;
@@ -2065,6 +2066,7 @@ impl Battle {
         let Some((n, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
         self.loot[n].taken = true;
         if self.config.armour_levels {
+            self.notes_armour(i, n);
             self.swaps_armour(i, self.loot[n]);
         }
         let f = &mut self.fighters[i];

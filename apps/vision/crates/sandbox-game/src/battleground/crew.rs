@@ -105,6 +105,16 @@ impl Battle {
         (crew, kinds)
     }
 
+    /// The player hurt somebody, with a round, a blast or a door. In a raid who was hurt knows it at once, and if he had wanted no quarrel all of them do.
+    pub(super) fn is_wronged(&mut self, j: usize, by: usize) {
+        if by != self.seat() || j == by || self.raid.is_none() {
+            return;
+        }
+        self.fighters[j].mind.hit_at = Some(self.step);
+        let crew = &mut self.raid.as_mut().expect("a raid").crew;
+        crew.wronged |= crew.calm.get(j) == Some(&true);
+    }
+
     /// Where somebody goes about.
     pub(super) fn area_of(&self, i: usize) -> Area {
         let r = self.raid.as_ref().expect("a raid");
@@ -129,9 +139,7 @@ impl Battle {
             self.boss_comes(&crew);
         }
         let seat = self.seat();
-        // Whoever was hit, by whomever: only the player shoots at them.
-        if !crew.wronged && (1..self.fighters.len()).any(|i| crew.calm.get(i) == Some(&true) && self.fighters[i].mind.hit_at.is_some()) {
-            self.raid.as_mut().expect("a raid").crew.wronged = true;
+        if crew.wronged {
             self.fighters.iter_mut().for_each(|f| f.mind.peaceful = false);
         }
         let Some(boss) = crew.roles.iter().position(|r| *r == Role::Boss).filter(|b| !crew.paid && *b != seat && self.fighters[*b].fell.is_some()) else { return };
@@ -141,7 +149,7 @@ impl Battle {
             let (a, ware) = (k as f32 * 2.1, Use::Strongroom.deals(&mut dice));
             let (px, pz) = (x + 0.6 * a.sin(), z + 0.6 * a.cos());
             let at = if self.room_for([px, y, pz]) { [px, self.lies_at(px, pz, y + 0.1), pz] } else { [x, y, z] };
-            self.raid.as_mut().expect("a raid").lying.push(Lies { ware, at, found: true, left: 100, taken: false });
+            self.raid.as_mut().expect("a raid").lying.push(Lies { ware, at, found: true, left: wares::whole(ware), taken: false });
         }
         self.raid.as_mut().expect("a raid").crew.paid = true;
     }
@@ -260,7 +268,12 @@ mod tests {
             let (boss, me) = (b.fighters[5].clone(), b.player().clone());
             assert!(boss.alive && b.fighters[6].alive && boss.worn.vest == 3 && boss.worn.helmet == 3 && boss.kit.parts.holds(1) == 40);
             assert!(b.raid.as_ref().unwrap().bodies[5].sum() > 600.0 && b.blocked(me.eye(), boss.chest()));
-            assert!(b.raid.as_ref().unwrap().stage.plan.exits.iter().any(|e| e.area.holds([boss.x, boss.y, boss.z])), "seed {seed}");
+            // Of the gates he cannot see from here it is the farthest.
+            let exits = &b.raid.as_ref().unwrap().stage.plan.exits;
+            let far = |p: [f32; 3]| (p[0] - me.x).hypot(p[2] - me.z);
+            let gate = exits.iter().position(|e| e.area.holds([boss.x, boss.y, boss.z])).expect("a gate");
+            let most = exits.iter().map(|e| e.area.middle()).filter(|g| b.blocked(me.eye(), [g[0], g[1] + 1.2, g[2]])).map(far).fold(0.0, f32::max);
+            assert_eq!(far(exits[gate].area.middle()), most, "seed {seed}");
             let (mut went, mut was) = (0.0, (boss.x, boss.z));
             for _ in 0..60 {
                 seconds(&mut b, 1);
@@ -311,8 +324,11 @@ mod tests {
             assert!(b.fighters[1..3].iter().all(|f| f.fired_at.is_none()));
         }
         assert!(b.player().health == 100.0 && !b.means_harm(1) && !b.means_harm(2));
-        b.feels_hit(2, 0);
-        b.is_hit(2, 0);
+        // A stray round of another of the crew is no quarrel with the player.
+        b.is_wronged(2, 1);
+        assert!(!crew(&b).wronged);
+        // A grenade of his that hurts only one of them is.
+        b.hurt(2, 0, 5.0);
         seconds(&mut b, 1);
         assert!(crew(&b).wronged && b.means_harm(1) && b.means_harm(2));
         (0..60).for_each(|_| if !b.over() { seconds(&mut b, 1) });

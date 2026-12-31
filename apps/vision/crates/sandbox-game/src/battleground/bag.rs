@@ -1,6 +1,6 @@
 //! The bag of a raid: cells that hold things of different sizes, a weight that slows whoever carries it, and what is best left behind for something better.
 
-use super::wares::of;
+use super::wares::{of, whole};
 
 /// Cells across and down.
 pub const ACROSS: u8 = 6;
@@ -22,7 +22,7 @@ pub struct Put {
     pub at: [u8; 2],
     pub turned: bool,
     pub found: bool,
-    /// What of it is left, of a hundred: armour that was shot at, a medkit that was opened.
+    /// What of it is left, of [`whole`]: armour that was shot at, a medkit that was opened, a carton with some rounds.
     pub left: u8,
 }
 
@@ -45,7 +45,7 @@ pub struct Bag {
 
 fn place(all: &[Put], ware: u8, found: bool) -> Option<Put> {
     let square = of(ware).cells[0] == of(ware).cells[1];
-    let spots = (0..DOWN).flat_map(|y| (0..ACROSS).map(move |x| [x, y])).flat_map(|at| [false, true].map(|turned| Put { ware, at, turned, found, left: 100 }));
+    let spots = (0..DOWN).flat_map(|y| (0..ACROSS).map(move |x| [x, y])).flat_map(|at| [false, true].map(|turned| Put { ware, at, turned, found, left: whole(ware) }));
     spots.filter(|p| !(p.turned && square)).find(|p| {
         let [w, h] = p.cells();
         p.at[0] + w <= ACROSS && p.at[1] + h <= DOWN && !(p.at[0]..p.at[0] + w).any(|x| (p.at[1]..p.at[1] + h).any(|y| all.iter().any(|o| o.covers(x, y))))
@@ -73,7 +73,7 @@ impl Bag {
 
     /// What of it was found here is worth.
     pub fn worth(&self) -> u32 {
-        self.all.iter().filter(|p| p.found).map(|p| of(p.ware).worth * u32::from(p.left) / 100).sum()
+        self.all.iter().filter(|p| p.found).map(|p| of(p.ware).worth * u32::from(p.left) / u32::from(whole(p.ware))).sum()
     }
 
     pub fn count(&self, ware: u8) -> u32 {
@@ -82,12 +82,12 @@ impl Bag {
 
     /// Whether there is room for it, if need be after all is put in anew. `worn`: kilograms that are carried beside the bag.
     pub fn has_room(&self, ware: u8, worn: f32) -> bool {
-        self.kg() + worn + of(ware).kg <= MOST_KG && with(&self.all, ware, true, 100).is_some()
+        self.kg() + worn + of(ware).kg <= MOST_KG && with(&self.all, ware, true, whole(ware)).is_some()
     }
 
     /// Puts it in. False: it does not go in, or is too heavy, and nothing has changed.
     pub fn takes(&mut self, ware: u8, found: bool, worn: f32) -> bool {
-        self.takes_used(ware, found, 100, worn)
+        self.takes_used(ware, found, whole(ware), worn)
     }
 
     /// The same with something of which not all is left.

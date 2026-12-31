@@ -142,7 +142,7 @@ impl Fighter {
         (self.vest && self.worn.vest > 0).then_some(Kit { level: self.worn.vest, left: self.vest_left, visor: 0.0 })
     }
 
-    fn wears(&self, kind: LootKind) -> Option<Kit> {
+    pub(super) fn wears(&self, kind: LootKind) -> Option<Kit> {
         // Somebody dressed without a level has one of the second.
         let (on, level, left, visor) = if kind == LootKind::Helmet { (self.helmet, self.worn.helmet, self.helmet_left, self.worn.visor) } else { (self.vest, self.worn.vest, self.vest_left, 0.0) };
         on.then_some(Kit { level: if level == 0 { 2 } else { level }, left, visor })

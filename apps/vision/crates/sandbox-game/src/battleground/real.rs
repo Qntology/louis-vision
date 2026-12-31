@@ -180,6 +180,7 @@ impl Battle {
         v.heal_left = 0;
         let dead = v.health <= 0.0;
         self.feels_hit(j, by);
+        self.is_wronged(j, by);
         if by == 0 {
             self.tally.hits += 1;
             self.tally.damage += harm;

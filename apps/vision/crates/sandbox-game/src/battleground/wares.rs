@@ -154,6 +154,11 @@ pub const WARES: [Ware; 62] = [
     ware("tinned meat", Sort::Meal { food: 60, drink: -10 }, 45, 0.5, [1, 1], Form::Tin, [168.0, 66.0, 54.0]),
 ];
 
+/// What is in a thing when nothing of it was used: the rounds of a carton, of all else a hundred of a hundred.
+pub fn whole(ware: u8) -> u8 {
+    if matches!(of(ware).sort, Sort::Rounds(_)) { CARTON_HOLDS as u8 } else { 100 }
+}
+
 pub fn of(ware: u8) -> &'static Ware {
     &WARES[ware as usize]
 }

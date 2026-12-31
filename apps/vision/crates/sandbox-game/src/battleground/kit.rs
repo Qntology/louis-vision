@@ -385,13 +385,20 @@ impl Battle {
         if i > 0 && want == Want::Change {
             self.changes_places(i);
         }
+        let origin = self.origin_of(near);
+        let on_the_back = self.config.two_guns && self.fighters[i].armed && self.fighters[i].kit.other.is_none();
         let done = match what {
             Find::Gun(gun) if want == Want::Rounds => {
-                self.fighters[i].spare += gun.mag;
+                self.gets_rounds(i, Some(origin.kind), gun.mag);
+                self.notes_emptied(i, origin);
                 self.lying.push(Lying { what: Find::Gun(Piece { mag: 0, ..gun }), at: self.place_of(near), taken: false });
                 true
             }
-            Find::Gun(new) => self.takes_gun(i, new),
+            Find::Gun(new) => {
+                let done = self.takes_gun(i, new);
+                self.notes_taken(i, origin, on_the_back);
+                done
+            }
             Find::Part { slot, kind } => self.fits(i, slot as usize, kind),
         };
         if done {
@@ -434,24 +441,26 @@ impl Battle {
             return false;
         }
         let f = &mut self.fighters[i];
-        let old = if f.armed && Parts::goes_on(f.gun, slot, kind) {
+        let (old, over, hand) = if f.armed && Parts::goes_on(f.gun, slot, kind) {
             let old = f.kit.parts.0[slot];
             let (p, left) = (f.piece().expect("he is armed"), f.reload_left);
             f.takes_in_hand(Piece { parts: p.parts.with(slot, kind), ..p });
             f.reload_left = left;
             // Rounds for which there is no room any more go to the others.
             let over = f.mag.saturating_sub(f.kit.parts.holds(f.gun));
-            (f.mag, f.spare) = (f.mag - over, f.spare + over);
-            old
+            f.mag -= over;
+            (old, over, true)
         } else if let Some(p) = f.kit.other.as_mut().filter(|p| Parts::goes_on(p.gun, slot, kind)) {
             let old = p.parts.0[slot];
             p.parts = p.parts.with(slot, kind);
             let over = p.mag.saturating_sub(p.parts.holds(p.gun));
-            (p.mag, f.spare) = (p.mag - over, f.spare + over);
-            old
+            p.mag -= over;
+            (old, over, false)
         } else {
             return false;
         };
+        let kind = self.kind_in(i, hand);
+        self.gets_rounds(i, kind, over);
         if old > 0 {
             self.drops(i, Find::Part { slot: slot as u8, kind: old });
         }
@@ -460,6 +469,7 @@ impl Battle {
 
     /// Before his feet, so that it is not what lies nearest the next moment.
     pub(super) fn drops(&mut self, i: usize, what: Find) {
+        self.notes_drop(i, &what);
         let f = &self.fighters[i];
         let (x, z) = (f.x + 0.7 * f.yaw.sin(), f.z + 0.7 * f.yaw.cos());
         let at = [x, self.lies_at(x, z, f.y + 0.1), z];
@@ -469,11 +479,12 @@ impl Battle {
     /// Who fell leaves both guns as they are.
     pub(super) fn leaves_guns(&mut self, i: usize) {
         let f = &self.fighters[i];
-        let (hand, other, at) = (f.piece(), f.kit.other, [f.x, f.y, f.z]);
+        let (hand, other, at, first) = (f.piece(), f.kit.other, [f.x, f.y, f.z], self.lying.len());
         for (k, p) in [hand, other].into_iter().flatten().enumerate() {
             let x = at[0] - 0.5 * k as f32;
             self.lying.push(Lying { what: Find::Gun(p), at: [x, at[1], at[2]], taken: false });
         }
+        self.notes_fallen(i, first);
         self.fighters[i].kit = Kit::default();
     }
 

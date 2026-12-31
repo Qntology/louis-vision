@@ -436,7 +436,7 @@ mod tests {
         let at = [me.x, me.y, me.z];
         let r = b.raid.as_mut().unwrap();
         r.lying.clear();
-        r.lying.push(Lies { ware, at, found: true, left: 100, taken: false });
+        r.lying.push(Lies { ware, at, found: true, left: super::super::wares::whole(ware), taken: false });
     }
 
     #[test]

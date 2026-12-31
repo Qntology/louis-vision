@@ -4,6 +4,7 @@
 //! That a round is made for a level, does what it should against that and less against a higher one is the published kind of rule of such raids; every number
 //! here is assumed. The plain ones against the second level do what rounds do in every other match.
 
+use super::kit::{Find, Near, LAMP, RAIL};
 use super::wares::{CARTON, HARD_CARTON, SOFT_CARTON};
 use super::world::Battle;
 use super::SoundKind;
@@ -36,6 +37,13 @@ impl Round {
         let by = f32::from(level) - f32::from(self.made_for);
         (takes * if by <= -1.0 { 0.4 } else if by > 0.0 { 1.0 + 0.35 * by } else { 1.0 }).min(0.9)
     }
+}
+
+/// What is known of a gun or a part on the floor: the kind of its rounds, and that the player brought it along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub kind: u8,
+    pub own: bool,
 }
 
 /// The rounds of the player, beside those his gun is filled from.
@@ -75,7 +83,8 @@ impl Battle {
 
     /// The next kind he has any of.
     pub(super) fn chooses_rounds(&mut self) {
-        let Some(chosen) = self.raid.as_ref().map(|r| r.pouch.chosen) else { return };
+        // While he loads the magazine is filled with what was chosen when he began.
+        let Some(chosen) = self.raid.as_ref().filter(|_| self.player().reload_left == 0).map(|r| r.pouch.chosen) else { return };
         let Some(next) = (1..KINDS as u8).map(|k| (chosen + k) % KINDS as u8).find(|k| self.rounds_of(*k) > 0) else { return };
         let had = self.player().spare;
         let r = self.raid.as_mut().expect("a raid");
@@ -85,6 +94,67 @@ impl Battle {
         self.player_mut().spare = now;
         let at = self.player().chest();
         self.sound(SoundKind::Pin, self.seat(), at);
+    }
+
+    /// Of what kind the rounds in a gun that lies there are, and whether he brought it.
+    pub(super) fn origin_of(&self, near: Near) -> Origin {
+        match (&self.raid, near) {
+            (Some(r), Near::Lying(n)) => r.origins.get(&n).copied().unwrap_or_default(),
+            _ => Origin::default(),
+        }
+    }
+
+    /// He is about to lay down a gun or a part: what is in it stays what it is.
+    pub(super) fn notes_drop(&mut self, i: usize, what: &Find) {
+        let (seat, n) = (self.seat(), self.lying.len());
+        let hand = usize::from(self.fighters[i].kit.second);
+        let Some(r) = self.raid.as_mut().filter(|_| i == seat) else { return };
+        let origin = match what {
+            Find::Gun(_) => Origin { kind: r.pouch.loaded[hand], own: r.own_guns[hand] },
+            Find::Part { slot, kind } => Origin { own: (r.own_guns[0] || r.own_guns[1]) && (*slot as usize, *kind) == (RAIL, LAMP), ..Origin::default() },
+        };
+        r.origins.insert(n, origin);
+    }
+
+    /// The gun he took the rounds from stays where it lies, whosever it was.
+    pub(super) fn notes_emptied(&mut self, i: usize, origin: Origin) {
+        let (seat, n) = (self.seat(), self.lying.len());
+        if let Some(r) = self.raid.as_mut().filter(|_| i == seat) {
+            r.origins.insert(n, origin);
+        }
+    }
+
+    /// The guns of who fell, from this one on, hold what he fired.
+    pub(super) fn notes_fallen(&mut self, i: usize, first: usize) {
+        let last = self.lying.len();
+        if let Some(r) = self.raid.as_mut() {
+            let kind = r.kinds.get(i).copied().unwrap_or(PLAIN);
+            (first..last).for_each(|n| { r.origins.insert(n, Origin { kind, own: false }); });
+        }
+    }
+
+    /// A gun that lay there is his now: in his hands, or on his back if he had one and room for a second.
+    pub(super) fn notes_taken(&mut self, i: usize, origin: Origin, on_the_back: bool) {
+        let seat = self.seat();
+        let hand = usize::from(self.fighters[i].kit.second);
+        if let Some(r) = self.raid.as_mut().filter(|_| i == seat) {
+            let slot = if on_the_back { 1 - hand } else { hand };
+            (r.pouch.loaded[slot], r.own_guns[slot]) = (origin.kind, origin.own);
+        }
+    }
+
+    /// Rounds that somebody has beside his guns now: of the kind they are.
+    pub(super) fn gets_rounds(&mut self, i: usize, kind: Option<u8>, n: u32) {
+        match kind.filter(|_| self.raid.is_some() && i == self.seat()) {
+            Some(kind) => self.adds_rounds(kind, n as i32),
+            None => self.fighters[i].spare += n,
+        }
+    }
+
+    /// The kind in the gun in his hands, or in the other.
+    pub(super) fn kind_in(&self, i: usize, hand: bool) -> Option<u8> {
+        let second = self.fighters[i].kit.second;
+        self.raid.as_ref().map(|r| r.pouch.loaded[usize::from(second == hand)])
     }
 
     /// Before a magazine is filled with another kind, what is left in it goes back to its own.
@@ -151,6 +221,51 @@ mod tests {
         // The plain one against the second level is that of every match.
         let (plain, _) = shot(PLAIN, 2);
         assert!((plain / bare[0] - 0.6).abs() < 0.01, "{plain} of {}", bare[0]);
+    }
+
+    #[test]
+    fn what_is_chosen_while_he_loads_waits_for_the_next_magazine() {
+        let mut b = two();
+        b.fighters[1].alive = false;
+        b.adds_rounds(HARD, 30);
+        (b.fighters[0].mag, b.fighters[0].spare) = (0, 60);
+        b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(5), StepInput::hold(&["b"], 1), StepInput::wait(120)]).unwrap();
+        assert_eq!((b.player().mag, b.round_of(0).unwrap().made_for, b.rounds_of(PLAIN), b.rounds_of(HARD)), (30, 2, 30, 30));
+    }
+
+    #[test]
+    fn rounds_stay_what_they_are_when_the_gun_changes_hands() {
+        use super::super::kit::{Lying, Parts, Piece};
+        let mut b = two();
+        b.fighters[1].alive = false;
+        b.raid.as_mut().unwrap().lying.clear();
+        b.raid.as_mut().unwrap().chests.clear();
+        let bare = |gun: u8, mag: u32| Piece { gun, mag, parts: Parts::default() };
+        let press = |b: &mut Battle, key: &str| { b.act_unseen(&[StepInput::hold(&[key], 1), StepInput::wait(40)]).unwrap(); };
+        // Somebody who fired hard ones left his gun: on his back it has them still, and in his hands.
+        b.raid.as_mut().unwrap().kinds[1] = HARD;
+        b.player_mut().spare = 200;
+        let at = { let me = b.player(); [me.x, me.y, me.z] };
+        b.lying.push(Lying { what: Find::Gun(bare(1, 30)), at, taken: false });
+        let n = b.lying.len();
+        b.notes_fallen(1, n - 1);
+        press(&mut b, "f");
+        assert_eq!((b.player().kit.other.map(|p| p.gun), b.raid.as_ref().unwrap().pouch.loaded), (Some(1), [PLAIN, HARD]));
+        press(&mut b, "2");
+        assert!(b.player().gun == 1 && b.round_of(0).unwrap().made_for == 3);
+        // He lays it down for another and takes it up again.
+        b.notes_drop(0, &Find::Gun(bare(1, 30)));
+        b.lying.push(Lying { what: Find::Gun(bare(1, 30)), at, taken: false });
+        let r = b.raid.as_mut().unwrap();
+        r.pouch.loaded = [PLAIN; 2];
+        let n = b.lying.len();
+        assert_eq!(b.origin_of(Near::Lying(n - 1)).kind, HARD);
+        // Only its rounds are wanted: they come to the hard ones.
+        let f = b.player_mut();
+        (f.spare, f.gun, f.mag) = (10, 0, 30);
+        f.kit.other = Some(bare(0, 30));
+        press(&mut b, "f");
+        assert_eq!((b.rounds_of(HARD), b.rounds_of(PLAIN)), (30, 10));
     }
 
     #[test]

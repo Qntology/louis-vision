@@ -166,7 +166,7 @@ impl Runner {
         }
         let gate = raid.stage.plan.exits[self.gate].area.middle();
         if let Some(reach) = reach.filter(|_| self.searches) {
-            let pace = 4.0 * b.burden(0);
+            let pace = 4.0 * b.burden(b.seat());
             // With the boss in the works it stays only for what is at hand.
             let worth_a_s = if b.boss_is_there() && raid.bag.worth() > 800 { 60.0 } else { WORTH_A_S };
             let left = (LASTS.saturating_sub(b.step)) as f32 / STEPS_PER_S as f32 - LEAVES_S as f32 - SPARE_S;
@@ -295,7 +295,7 @@ impl Runner {
         let to = to.expect("asked above");
         let me = b.player();
         // A door that is shut on the way.
-        if let Some(d) = b.door_before(0).filter(|d| b.is_shut(*d) && !b.doors[*d].opens) {
+        if let Some(d) = b.door_before(b.seat()).filter(|d| b.is_shut(*d) && !b.doors[*d].opens) {
             let at = b.door(d).at;
             let (dx, dz) = (to[0] - here[0], to[2] - here[2]);
             let long = dx.hypot(dz).max(0.1);
@@ -332,8 +332,8 @@ mod tests {
     use super::*;
     use rayon::prelude::*;
 
-    fn raids(bots: u32, player: fn() -> Runner) -> Vec<(End, u32)> {
-        (900..912u64).into_par_iter().map(|seed| {
+    fn raids(bots: u32, many: u64, player: fn() -> Runner) -> Vec<(End, u32)> {
+        (900..900 + many).into_par_iter().map(|seed| {
             let mut b = Battle::new(seed, BattleConfig { bots, ..BattleConfig::raid(0.0) });
             let end = plays(&mut b, &mut player()).expect("it comes to an end");
             (end, b.raid_truth().unwrap().carried_out)
@@ -342,10 +342,11 @@ mod tests {
 
     #[test]
     fn a_raid_can_be_won_and_searching_pays() {
-        let ends = raids(BOTS, Runner::default);
+        let ends = raids(BOTS, 30, Runner::default);
         let out = ends.iter().filter(|e| e.0 == End::Out).count();
-        assert!(out >= 4 && ends.iter().filter(|e| e.1 > 1500).count() >= 3, "{ends:?}");
-        let straight = raids(BOTS, Runner::straight);
+        // About four of ten come out (80 seeds of the drill): fewer than seven of thirty would be another game.
+        assert!(out >= 7 && ends.iter().filter(|e| e.1 > 1500).count() >= 5, "{ends:?}");
+        let straight = raids(BOTS, 12, Runner::straight);
         assert!(straight.iter().filter(|e| e.0 == End::Out).count() >= 7 && straight.iter().all(|e| e.1 == 0), "{straight:?}");
     }
 
@@ -363,7 +364,7 @@ mod tests {
 
     #[test]
     fn with_nobody_there_it_is_always_out_in_time() {
-        let ends = raids(0, Runner::default);
+        let ends = raids(0, 12, Runner::default);
         assert!(ends.iter().all(|e| e.0 == End::Out && e.1 > 1000), "{ends:?}");
         // Also when little time is left.
         let late: Vec<(End, u64)> = (900..912u64).into_par_iter().map(|seed| {

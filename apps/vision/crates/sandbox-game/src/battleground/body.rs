@@ -318,7 +318,7 @@ impl Battle {
     pub(super) fn is_treated(&mut self, i: usize) {
         let me = self.seat();
         if i == me {
-            let Some(t) = self.body_mut(i).and_then(|b| b.cure.take()) else { return };
+            let Some(t) = self.body_mut(i).and_then(|b| b.cure.take()).filter(|t| self.raid.as_ref().is_some_and(|r| r.bag.count(t.ware) > 0)) else { return };
             let sort = of(t.ware).sort;
             let cost = self.body_mut(i).expect("a body").is_treated(sort, t.limb);
             let r = self.raid.as_mut().expect("a raid");
@@ -563,8 +563,8 @@ mod tests {
         let (walk, run) = (goes(&mut b, &["w"]), goes(&mut b, &["w", "LeftShift"]));
         assert!(run > walk * 1.2 && b.has_breath(0) && b.wounds_stray(0) == 1.0 && b.wounds_load(0) == 1.0);
         mine(&mut b).limbs[LEGS[0]].broken = true;
-        let (lame, hops) = (goes(&mut b, &["s"]), goes(&mut b, &["s", "LeftShift"]));
-        assert!(lame < walk * 0.62 && hops < walk * 0.62, "{walk} {lame} {hops}");
+        let (lame, hops) = (goes(&mut b, &["w"]), goes(&mut b, &["w", "LeftShift"]));
+        assert!(lame < walk * 0.62 && hops < lame * 1.05, "{walk} {lame} {hops}");
         assert!(!b.has_breath(0) && (b.wounds_stray(0) - PAIN_STRAYS).abs() < 1e-5);
         // A painkiller: it still limps, but less, and the hands are calm.
         b.raid.as_mut().unwrap().bag.takes(cure(Cure::Painkillers), true, 0.0);
