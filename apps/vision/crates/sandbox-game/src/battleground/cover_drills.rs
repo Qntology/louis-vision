@@ -402,7 +402,6 @@ pub fn set_at_cover(seed: u64, config: BattleConfig, level: super::Level, begins
     // At the length of a throw, with something to throw: COVER_FAR=14,34 COVER_GRENADES=2.
     let said = |name: &str| std::env::var(name).ok();
     let (near, off) = said("COVER_FAR").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((25.0, 60.0));
-    b.fighters[0].grenades = said("COVER_GRENADES").and_then(|v| v.parse().ok()).unwrap_or(b.fighters[0].grenades);
     for _ in 0..900 {
         let (kind, lo, hi, top) = wanted[b.dice(0.0, wanted.len() as f32 - 0.01) as usize];
         let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
@@ -473,6 +472,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     }
     let mut stood = None;
     let mut sides = (0, 0);
+    let mut grenades: u32 = std::env::var("COVER_GRENADES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     while b.step < comes + 30 * 60 && (b.fighters[1].alive || b.fighters[1].fell.is_none()) && b.player().alive {
         if begins.told {
             player.behind.is_told([b.player().x, b.player().z], cover.place);
@@ -489,6 +489,10 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
         }
         // An act at a time.
         let until = b.step + 1;
+        // Something to throw only once he is there: at the beginning it is told of somebody who comes later.
+        if grenades > 0 && b.step > (begins.after_s * 30.0) as u64 + 45 {
+            b.fighters[0].grenades = std::mem::take(&mut grenades);
+        }
         play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, std::env::var_os("BATTLE_TRACE").is_some())?;
         if let Some((out, (clear, kind))) = player.behind.came_out.filter(|_| end.edge.is_none()).zip(stood) {
             (end.edge, end.true_edge, end.first_left) = (Some(out.edge), Some(clear[usize::from(!out.right)]), !out.right);

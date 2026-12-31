@@ -545,7 +545,7 @@ impl Survivor {
         let views = std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(if config.official_screen { 4 } else { 0 });
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { throws: config.throwables && config.official_screen && !on_trial("no-throws"), behind: behind::Behind::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.

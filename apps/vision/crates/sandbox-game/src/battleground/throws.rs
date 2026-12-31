@@ -71,10 +71,12 @@ impl Survivor {
     /// how much of a radian the way may be wrong. The ear is good to a degree or two by side and bad by distance, and the depth of the picture is good by
     /// distance: what stands there at about that distance is what he is behind.
     fn where_he_went(&self) -> Option<(f32, Option<f32>, f32)> {
-        if let Some((way, _, _)) = self.danger().filter(|d| self.behind.saw_him() && (GONE_S.0..GONE_S.1).contains(&d.2)) {
-            return Some((way, None, 0.0));
-        }
         let all = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now));
+        if let Some((way, _, _)) = self.danger().filter(|d| self.behind.saw_him() && (GONE_S.0..GONE_S.1).contains(&d.2)) {
+            // How far off he was the picture does not say; who fires is heard.
+            let far = all.clone().filter(|b| b.age < 8.0 && turn_between(b.at, way).abs() < 0.12).min_by(|a, b| a.age.total_cmp(&b.age)).map(|b| b.metres)?;
+            return Some((way, Some(far), 0.0));
+        }
         all.filter(|b| b.age < HEARD_S && b.sure > 0.6 && b.metres < REACH.1 * 1.5).min_by(|a, b| a.metres.total_cmp(&b.metres)).map(|b| (b.at, Some(b.metres), 0.03))
     }
 
@@ -90,7 +92,11 @@ impl Survivor {
             let fits = heard.is_none_or(|h| (far + p.r) / h < EAR_FAR && h / (far + p.r) < EAR_FAR);
             (fits && (off * far).abs() < p.r + 1.6 + wide * far && REACH.0 - 2.0 < far && far < REACH.1).then_some((far, v[0].atan2(v[1])))
         };
-        let (place, (far, at)) = self.behind.covers.places.iter().filter_map(|p| of(p).map(|o| (*p, o))).min_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
+        let (place, (far, at)) = self.behind.covers.places.iter().filter_map(|p| of(p).map(|o| (*p, o))).min_by(|a, b| {
+            // Of several on the line the one that is as far off as he sounds; one was thrown at the first of them, 28 m before him.
+            let off = |o: &(Place, (f32, f32))| heard.map_or(0.0, |h| ((o.1.0 + o.0.r) / h).ln().abs());
+            off(a).total_cmp(&off(b))
+        })?;
         // Not what it stands behind itself.
         let deep = place.r.min(1.8);
         let trunk = place.r < TRUNK_R && place.high > HIGHEST;
@@ -177,8 +183,10 @@ mod tests {
         let look = Look { ways: vec![9.0; WAYS], ..Look::default() };
         // A rock twenty metres before it; a shot from right behind it, from beside it, from far behind it.
         for (way, metres, throws) in [(0.0, 24.0, true), (0.3, 24.0, false), (0.0, 55.0, false)] {
-            let mut p = Survivor::of(&BattleConfig::official_close());
+            let mut p = Survivor { throws: true, ..Survivor::of(&BattleConfig::official_close()) };
             p.now = 600;
+            // Another one on the line, much nearer than he sounds.
+            p.behind.knows(Place::told([0.0, 12.0], 0.6, None, 1.6));
             p.behind.knows(Place::told([0.0, 20.0], 1.2, None, 1.9));
             p.sounds.add(&Noise::known(NoiseKind::Shot, way, metres), 0.0, 590);
             p.behind.hides_for_a_test();
@@ -190,7 +198,7 @@ mod tests {
             }
         }
         // Seen just now he is shot at.
-        let mut p = Survivor::of(&BattleConfig::official_close());
+        let mut p = Survivor { throws: true, ..Survivor::of(&BattleConfig::official_close()) };
         p.now = 600;
         p.behind.hides_for_a_test();
         p.behind.knows(Place::told([0.0, 20.0], 1.2, None, 1.9));
@@ -198,7 +206,7 @@ mod tests {
         let there = Look { sights: vec![Sight { kind: SightKind::Person, right: 0.0, up: 0.0 }], ways: vec![9.0; WAYS], ..Look::default() };
         assert!(p.throws_over(&signs, &there).is_none() && p.thrown.times == 0);
         // Nor does it stand in the open for four seconds with its hands full.
-        let mut p = Survivor::of(&BattleConfig::official_close());
+        let mut p = Survivor { throws: true, ..Survivor::of(&BattleConfig::official_close()) };
         p.now = 600;
         p.behind.knows(Place::told([0.0, 20.0], 1.2, None, 1.9));
         p.sounds.add(&Noise::known(NoiseKind::Shot, 0.0, 24.0), 0.0, 590);
