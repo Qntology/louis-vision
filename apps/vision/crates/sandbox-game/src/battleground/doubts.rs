@@ -327,18 +327,19 @@ mod tests {
                 Vec::new()
             }
         }
-        let mut b = Battle::new(5201, BattleConfig { bots: 1, ..BattleConfig::official_close() });
-        b.air = None;
-        b.fighters[1].alive = false;
+        let mut b = (5200..5240).find_map(|seed| before_a_house(seed, 12.0)).unwrap();
         (b.fighters[0].armed, b.fighters[0].mag, b.fighters[0].spare) = (true, 30, 90);
         let mut p = Survivor::of(&b.config);
-        let (mut frame, mut stood) = (b.frame(), false);
-        for _ in 0..12 {
-            let act = p.answer(&mut Unsure, &frame, &[], b.step, 0);
+        let (mut frame, mut stood, mut gone, mut read) = (b.frame(), false, 0, Vec::new());
+        for _ in 0..40 {
+            let act = p.answer(&mut Unsure, &frame, &[], b.step, gone);
+            let signs = super::super::super::player::read_signs(&frame);
+            read.push((signs.map_open, signs.heading.is_some(), signs.mag));
             stood |= act == [StepInput::wait(STILL)] && p.unsure.did[3] > 0;
+            gone = act.iter().map(|s| s.repeat.0 as usize).sum();
             b.act_unseen(&act).unwrap();
             frame = b.frame();
         }
-        assert!(p.unsure.did[0] > 0 && stood, "asked about {:?}", p.unsure.did);
+        assert!(p.unsure.did[0] > 0 && stood, "asked about {:?}, read {read:?}", p.unsure.did);
     }
 }
