@@ -19,10 +19,15 @@ const A_DOOR: u64 = 40 * STEPS_PER_S as u64;
 const OWN: [f32; 3] = [-82.0, 8.0, 62.0];
 
 /// As old as this a sound may be, so far beside the place, and so sure of its side. With three seconds and twice the angle the ear spoke for 324 places in
-/// 32 matches and somebody was at 80 of them.
+/// 32 matches and somebody was at 80 of them. The ear itself is off by a degree or two once it knows front from back (ear_drills.rs); the rest is for the
+/// place of the camera behind the shoulder.
 const HEARD_S: f32 = 1.5;
-const BESIDE: f32 = 0.13;
+const BESIDE: f32 = 0.09;
 const SURE: f32 = 0.6;
+/// To tell front from back the head goes so far to one side and then to the other, and is held still there for so many steps: of 48 who shot 30 m off 40
+/// were known to within seven degrees by a still head and all 48 by one that turned.
+const ASIDE: f32 = 0.35;
+const HARKS: u32 = 9;
 /// The same thing, as seen from where it stands: so little beside it.
 const SAME_DOOR: f32 = 0.04;
 /// Steps it stands still between two pictures: somebody who walks goes 0.2 m in them.
@@ -51,6 +56,8 @@ pub(super) struct Doubts {
     shot: (f32, u32),
     /// Of whom it was not sure, how many the ear and how many the picture said to be somebody, and how often it stood still.
     pub did: [u32; 4],
+    /// How often it turned its head to both sides for one of them.
+    pub harks: u32,
 }
 
 /// The most that a square of the place changed, and what nine of ten squares about it stay below.
@@ -159,6 +166,18 @@ impl Survivor {
         let new = look.maybe.iter().map(|s| yaw + s.right).find(|at| self.unsure.asked.iter().all(|a| turn_between(a.0, *at).abs() > 0.05))?;
         self.unsure.asked.push((new, self.now));
         self.unsure.did[3] += 1;
+        // Something sounds from there or from just as far behind: the head tells which, by going to both sides and back.
+        let mirrored = |at: f32| yaw + PI - turn_between(yaw, at);
+        let sounds = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0);
+        if !on_trial("holds-its-head") && sounds.into_iter().any(|b| b.sure <= SURE && [b.at, mirrored(b.at)].iter().any(|at| turn_between(*at, new).abs() < BESIDE)) {
+            self.unsure.harks += 1;
+            let mut act = Vec::new();
+            for by in [ASIDE, -2.0 * ASIDE, ASIDE] {
+                act.extend(turn(by, &[]));
+                act.push(StepInput::wait(HARKS));
+            }
+            return Some(act);
+        }
         Some(vec![StepInput::wait(STILL)])
     }
 
@@ -242,8 +261,19 @@ mod tests {
         p.now += REST + 1;
         assert_eq!(p.stands_still_to_see(&signs, &look), None, "not again for the same door");
         assert!(p.stands_still_to_see(&Signs { hurt: true, ..signs.clone() }, &there(-0.4)).is_none(), "who is hit does not wait");
+        // A sound that may as well come from behind: it turns to both sides and looks there again.
+        let mut p = Survivor::of(&BattleConfig::official_close());
+        p.now = 400;
+        let either = |i: usize| if [0.3f32, PI - 0.3].iter().any(|a| turn_between(*a, super::super::super::hearing::middle_of(i)).abs() < 0.1) { 0.0 } else { -9.0 };
+        p.sounds.add(&Noise { kind: NoiseKind::Steps, sure: 1.0, chances: std::array::from_fn(either), metres: 25.0, up: 0.0, tone: [0.0; super::super::super::hearing::TONES] }, 1.0, 395);
+        let mut look = there(0.3);
+        p.asks_ears_and_steps(&frame, &signs, &mut look);
+        assert!(look.sights.is_empty(), "it may be behind");
+        let act = p.stands_still_to_see(&signs, &look).unwrap();
+        let turns: Vec<f32> = heads(&act);
+        assert!(turns.iter().copied().fold(0.0, f32::max) > 0.3 && turns.iter().copied().fold(0.0, f32::min) < -0.3 && turns.last().unwrap().abs() < 0.01 && p.unsure.harks == 1, "{act:?}");
         // Steps from there, and then from the other side.
-        for (at, found) in [(0.3, true), (-0.9, false)] {
+        for (at, found) in [(0.3, true), (-0.9, false), (0.5, false)] {
             let mut p = Survivor::of(&BattleConfig::official_close());
             p.now = 400;
             p.sounds.add(&Noise::known(NoiseKind::Steps, at, 25.0), 1.0, 395);

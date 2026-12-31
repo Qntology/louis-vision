@@ -39,6 +39,7 @@ pub mod rooms;
 mod golden;
 pub mod green;
 mod crowd;
+pub mod ear_drills;
 pub mod gun_drills;
 pub mod hearing;
 pub mod houses;
