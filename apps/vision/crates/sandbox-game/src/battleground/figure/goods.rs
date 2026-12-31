@@ -191,6 +191,19 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
 }
 
 /// A gun with what is on it, or a part by itself, twice as large as on the gun: small as they are nobody would find them.
+/// Something for the eyes or the ears as it lies there, twice as large as it is, as the parts are.
+fn worn(all: &mut Heap, item: super::super::wear::Item) {
+    use super::super::wear::EYES;
+    let dark = Paint { seed: 3, ..paint(Kind::Metal, [34.0, 34.0, 37.0]) };
+    if item.place as usize == EYES {
+        for s in [-1.0f32, 1.0] {
+            all.drum([s * 0.07, 0.05, 0.0], [s * 0.07, 0.05, 0.012], 0.055, paint(Kind::Glass, [36.0, 30.0, 26.0]));
+            all.limb([s * 0.125, 0.07, 0.0], [s * 0.13, 0.02, -0.2], 0.008, 0.008, dark);
+        }
+        all.limb([-0.13, 0.085, 0.004], [0.13, 0.085, 0.004], 0.009, 0.009, dark);
+    }
+}
+
 pub fn find(what: &super::super::kit::Find, at: V, seed: u64, point: f32) -> Model {
     use super::super::kit::{Find, Parts, GRIP, MAGAZINE, MUZZLE, SIGHT};
     let odd = hash2(seed ^ 0x6669_6e64, (at[0] * 50.0) as i32, (at[2] * 50.0) as i32);
@@ -232,6 +245,10 @@ pub fn find(what: &super::super::kit::Find, at: V, seed: u64, point: f32) -> Mod
             let mut m = Model::new([at[0], at[1] - low, at[2]], (odd >> 8 & 255) as f32 * 0.0246, up.all);
             m.dark = vec![patch([0.0, -0.06], [0.0, 0.06], 0.1, 0.06, 0.5)];
             return m;
+        }
+        Find::Wear(item) => {
+            worn(&mut all, *item);
+            patch([0.0, -0.1], [0.0, 0.1], 0.13, 0.08, 0.5)
         }
     };
     let mut m = Model::new(at, (odd >> 8 & 255) as f32 * 0.0246, all.all);

@@ -44,7 +44,7 @@ impl Fighter {
 impl BattleConfig {
     /// What this and the files of what is worn add, each by its word of `BATTLE_TRY`, for the player and the bots alike.
     pub(super) fn with_eyes_and_ears(self) -> Self {
-        BattleConfig { eyes_come_back: on_trial("eyewear") || on_trial("night-sights"), ..self }
+        BattleConfig { eyes_come_back: on_trial("eyewear") || on_trial("night-sights"), eyewear: on_trial("eyewear"), ..self }
     }
 }
 
@@ -57,7 +57,8 @@ impl Battle {
             f.blind = f.blind.max(steps as u32);
             return;
         }
-        let (white, back) = ((steps * WHITE) as u32, (steps * WAY_BACK) as u32);
+        let (lets, comes) = f.lets_stun();
+        let (white, back) = ((steps * WHITE * lets) as u32, (steps * WAY_BACK * comes) as u32);
         // The longer of two, not their sum.
         if white + back > f.blind + f.kit.dazed.left {
             f.kit.dazed = Dazed { left: back, of: back };

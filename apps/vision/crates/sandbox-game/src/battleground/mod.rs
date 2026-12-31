@@ -56,12 +56,14 @@ pub mod quick_eye;
 mod second_look;
 pub mod real;
 pub mod senses;
+pub mod shades;
 pub mod sound;
 pub mod survivor;
 pub mod tactics;
 pub mod video;
 pub mod view;
 pub mod way_in;
+pub mod wear;
 pub mod world;
 
 use serde::{Deserialize, Serialize};

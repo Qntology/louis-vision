@@ -169,6 +169,9 @@ pub struct BattleConfig {
     /// After a stun grenade eyes come back bit by bit (dazed.rs).
     #[serde(default)]
     pub eyes_come_back: bool,
+    /// Dark glasses lie about (shades.rs). With `parts`.
+    #[serde(default)]
+    pub eyewear: bool,
 }
 
 fn yes() -> bool {
@@ -177,7 +180,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 
@@ -794,6 +797,7 @@ impl Battle {
             }
         }
         battle.deals_armour();
+        battle.strews_wear();
         battle.next_zone = battle.smaller_zone();
         if config.like {
             battle.cars = super::cars::park(&battle.land, seed, |x, z| battle.is_free(x, z));

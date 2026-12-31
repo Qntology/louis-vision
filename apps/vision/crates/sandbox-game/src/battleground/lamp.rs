@@ -148,7 +148,7 @@ impl Battle {
         let near = 1.0 / (1.0 + (far / 11.0).powi(2));
         // An eye that is used to the day is hardly troubled.
         let used = 1.0 - 0.9 * soft(0.12, 0.8, self.light_at(eye));
-        (1.5 * into * near * soft(0.5, 0.94, seen) * used).min(1.0)
+        (1.5 * into * near * soft(0.5, 0.94, seen) * used).min(1.0) * self.fighters[j].lets_glare()
     }
 
     /// One step of all lamps: who looks into one is blinded, and eyes come back.
@@ -158,7 +158,7 @@ impl Battle {
             return;
         }
         for f in self.fighters.iter_mut().filter(|f| f.kit.dazzled > 0.0) {
-            f.kit.dazzled = if f.kit.dazzled < 0.01 { 0.0 } else { f.kit.dazzled * COMES_BACK };
+            f.kit.dazzled = if f.kit.dazzled < 0.01 { 0.0 } else { f.kit.dazzled * f.keeps_glare(COMES_BACK) };
             f.kit.glares = false;
         }
         for l in self.lamps() {
@@ -200,6 +200,11 @@ impl Battle {
         self.lamps().iter().filter(|l| l.who != j).map(|l| (l, l.on(at))).filter(|(l, much)| *much > 0.03 && !self.blocked(l.at, at)).fold(day, |sum, (_, much)| sum + much)
     }
 
+    /// The same as it comes to the eyes of `i`, through what he has before them.
+    fn light_for(&self, i: usize, j: usize) -> f32 {
+        self.light_on(j) * super::shades::leaves(self.fighters[i].kit.gear.before)
+    }
+
     /// Whether `j` is there and `i` cannot make him out: too dark for so far, or a lamp has blinded him.
     pub fn is_lost_in_the_dark(&self, i: usize, j: usize) -> bool {
         if self.is_veiled(i, (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z)) {
@@ -223,12 +228,12 @@ impl Battle {
         if !self.knows_the_dark() || b.kit.flashes(b.flash_left) {
             return false;
         }
-        far > 5.0 && far > 100.0 * (self.light_on(j) / SEEN_WELL).min(1.0).powf(1.6)
+        far > 5.0 && far > 100.0 * (self.light_for(i, j) / SEEN_WELL).min(1.0).powf(1.6)
     }
 
     /// So many times as long it takes to know somebody for what he is, by the light on him.
-    pub(super) fn slower_in_the_dark(&self, j: usize) -> f32 {
-        if self.knows_the_dark() { 2.0 - (self.light_on(j) / SEEN_WELL).min(1.0) } else { 1.0 }
+    pub(super) fn slower_in_the_dark(&self, i: usize, j: usize) -> f32 {
+        if self.knows_the_dark() { 2.0 - (self.light_for(i, j) / SEEN_WELL).min(1.0) } else { 1.0 }
     }
 
     /// How much farther than usual the rounds of somebody go astray because he is blind.
@@ -467,7 +472,7 @@ mod tests {
         day.fighters[0].kit.lamp_on = true;
         assert!(day.sees_a_lamp(1).is_none());
         // And it takes longer to know him, but not with a lamp on him.
-        let slow = |lit: bool| { let mut b = night(1.0, 8.0); b.fighters[0].kit.lamp_on = lit; b.slower_in_the_dark(1) };
+        let slow = |lit: bool| { let mut b = night(1.0, 8.0); b.fighters[0].kit.lamp_on = lit; b.slower_in_the_dark(0, 1) };
         assert!(slow(false) > 1.3 && slow(true) == 1.0);
     }
 

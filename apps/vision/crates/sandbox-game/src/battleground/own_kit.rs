@@ -16,7 +16,7 @@ const BARE_FROM_M: f32 = 200.0;
 /// Metres for every power.
 const POWER_M: f32 = 25.0;
 /// The sides of a picture darker than this, of 255, are those of a dark place.
-const DARK: f32 = 46.0;
+pub(super) const DARK: f32 = 46.0;
 /// No place is as light as this at night.
 const DAY: f32 = 80.0;
 /// Whom it lights up, to see him and to blind him.
@@ -42,6 +42,8 @@ pub struct Hands {
     /// It has seen daylight in this match: then what is dark is a room.
     day: bool,
     changed_at: Option<u64>,
+    /// What it has before its eyes, and when it wants its hands for that (wear.rs).
+    pub eyes: super::wear::Eyes,
     /// For the log: how often it took something of all this up, left it, changed guns, put the lamp on and took the sights.
     pub counts: [u32; 5],
 }
@@ -65,6 +67,7 @@ impl Hands {
             return;
         }
         let said = kit_signs::read(frame);
+        self.eyes.looks(frame);
         if signs.mag.is_none() {
             self.said = KitSigns { found: said.found, ..KitSigns::default() };
             return;
@@ -92,7 +95,7 @@ impl Hands {
     }
 
     fn holds(&self) -> Holds {
-        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true }
+        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true, gear: self.eyes.gear() }
     }
 
     fn piece(&self, k: usize) -> Option<Piece> {
@@ -134,6 +137,9 @@ impl Hands {
 
     /// The key for the better gun, when nothing happens and the worse one is in its hands.
     pub fn rather(&mut self, now: u64) -> Option<&'static str> {
+        if let Some(key) = self.eyes.key(self.light, DARK, now) {
+            return Some(key);
+        }
         if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !self.holds().rather_has_the_other() {
             return None;
         }
