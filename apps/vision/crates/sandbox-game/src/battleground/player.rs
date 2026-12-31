@@ -177,10 +177,24 @@ pub fn read_place(frame: &GameFrame, heading: f32) -> Option<(f32, f32)> {
     let clean = is_clean(frame);
     let ink = |x: usize, y: usize| is_mark(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean);
     let dot: Vec<(f32, f32)> = (0..BIG_PX * BIG_PX).map(|i| (i % BIG_PX, i / BIG_PX)).filter(|(x, y)| ink(*x, *y)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
-    let ahead = |p: &(f32, f32)| p.0 * heading.sin() + p.1 * heading.cos();
-    let back = dot.iter().map(ahead).fold(f32::INFINITY, f32::min);
-    let end: Vec<_> = dot.iter().filter(|p| ahead(p) < back + 0.9).collect();
-    (!end.is_empty()).then(|| (end.iter().map(|p| p.0).sum::<f32>() / end.len() as f32, end.iter().map(|p| p.1).sum::<f32>() / end.len() as f32))
+    thick_end(&dot, heading)
+}
+
+/// Where the player's mark begins among all points of its colour. A stream gives that colour to a point here and there; one of them was taken for the
+/// mark whenever it lay behind him, every other look at the map, 490 m off, and one ran to and fro for minutes without a rifle (977509, our own island,
+/// 2026-12-31). The mark is where most of them stand together.
+fn thick_end(dot: &[(f32, f32)], heading: f32) -> Option<(f32, f32)> {
+    const TOGETHER: f32 = 3.5;
+    let near = |a: &(f32, f32), b: &(f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < TOGETHER;
+    // So many are no mark but sand or a roof; then a part of them tells as much.
+    let some: Vec<_> = dot.iter().step_by((dot.len() / 400).max(1)).collect();
+    let middle = *some.iter().max_by_key(|a| some.iter().filter(|b| near(a, b)).count())?;
+    let ahead = |p: &&(f32, f32)| p.0 * heading.sin() + p.1 * heading.cos();
+    let mark: Vec<_> = dot.iter().filter(|p| near(p, middle)).collect();
+    let back = mark.iter().map(ahead).fold(f32::INFINITY, f32::min);
+    let end: Vec<_> = mark.into_iter().filter(|p| ahead(p) < back + 0.9).collect();
+    let n = end.len() as f32;
+    Some((end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n))
 }
 
 /// Two pictures nearer to each other than this were taken from the same place.
@@ -247,11 +261,7 @@ pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     if dot.is_empty() || ring.is_empty() {
         return None;
     }
-    let ahead = |p: &(f32, f32)| p.0 * heading.sin() + p.1 * heading.cos();
-    let back = dot.iter().map(ahead).fold(f32::INFINITY, f32::min);
-    let end: Vec<_> = dot.iter().filter(|p| ahead(p) < back + 0.9).collect();
-    let n = end.len() as f32;
-    Some(Whole { place: (end.iter().map(|p| p.0).sum::<f32>() / n, end.iter().map(|p| p.1).sum::<f32>() / n), next_zone: ring_of(&ring, clean)? })
+    Some(Whole { place: thick_end(&dot, heading)?, next_zone: ring_of(&ring, clean)? })
 }
 
 /// The zone these places are the edge of. In a clear picture a whole circle is read by its ends; of one that runs off the map only an arc is there,
@@ -711,6 +721,20 @@ mod tests {
         let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
         let chart = open((240.0, 240.0));
         assert!((way(from, chart.ahead(from, goal)) - way(from, goal)).abs() < 0.05, "{:?}", chart.ahead(from, goal));
+    }
+
+    #[test]
+    fn a_point_of_the_marks_colour_elsewhere_on_the_map_is_not_the_player() {
+        // His mark, thin end ahead, and one point far off that a stream has coloured: behind him it was read as his place.
+        let mark: Vec<(f32, f32)> = (0..12).map(|i| (100.0 + (i % 3) as f32 * 0.5, 80.0 + (i / 3) as f32 * 0.5)).collect();
+        for heading in (0..12).map(|k| k as f32 * 0.52) {
+            let alone = thick_end(&mark, heading).unwrap();
+            for stray in [(20.0, 30.0), (200.0, 190.0), (30.0, 210.0), (180.0, 12.0)] {
+                let with: Vec<_> = mark.iter().copied().chain([stray, (stray.0 + 0.5, stray.1)]).collect();
+                assert_eq!(thick_end(&with, heading), Some(alone), "{stray:?} looking to {heading}");
+            }
+        }
+        assert_eq!(thick_end(&[], 0.0), None);
     }
 
     #[test]
