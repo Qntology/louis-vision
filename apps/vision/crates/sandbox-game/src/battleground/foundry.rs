@@ -669,7 +669,8 @@ mod tests {
 
     #[test]
     fn wherever_one_looks_something_of_the_works_is_painted() {
-        // Neither land nor sky is painted there: a gap would be black.
+        // Neither land nor sky is painted there: a gap would be as black as nothing at all is in a picture.
+        let nothing = super::super::outdoors::Tone::new().of([0, 0, 0]);
         for seed in 0..3 {
             let mut b = works(seed);
             b.third = false;
@@ -681,7 +682,7 @@ mod tests {
                     let f = &mut b.fighters[0];
                     (f.x, f.y, f.z, f.yaw, f.pitch) = (at[0], at[1], at[2], k as f32 * 1.7, [0.0, -0.4, 0.4, -0.2][k]);
                     let frame = b.frame();
-                    let black = frame.rgb.chunks(3).filter(|p| **p == [0, 0, 0]).count();
+                    let black = frame.rgb.chunks(3).filter(|p| **p == nothing).count();
                     assert!(black < 60, "seed {seed} at {at:?}: {black} points");
                 }
             }
