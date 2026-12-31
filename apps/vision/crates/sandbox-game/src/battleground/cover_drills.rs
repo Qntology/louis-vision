@@ -399,10 +399,14 @@ pub fn set_at_cover(seed: u64, config: BattleConfig, level: super::Level, begins
     if wanted.is_empty() {
         return Err("nothing of that kind".into());
     }
+    // At the length of a throw, with something to throw: COVER_FAR=14,34 COVER_GRENADES=2.
+    let said = |name: &str| std::env::var(name).ok();
+    let (near, off) = said("COVER_FAR").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((25.0, 60.0));
+    b.fighters[0].grenades = said("COVER_GRENADES").and_then(|v| v.parse().ok()).unwrap_or(b.fighters[0].grenades);
     for _ in 0..900 {
         let (kind, lo, hi, top) = wanted[b.dice(0.0, wanted.len() as f32 - 0.01) as usize];
         let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        let (way, far) = (b.dice(-3.1, 3.1), b.dice(25.0, 60.0));
+        let (way, far) = (b.dice(-3.1, 3.1), b.dice(near, off));
         let (t, right) = ([way.sin(), way.cos()], [way.cos(), -way.sin()]);
         let foot = b.land.height(middle[0], middle[1]);
         let place = if kind == 2 {

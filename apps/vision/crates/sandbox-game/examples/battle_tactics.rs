@@ -9,6 +9,19 @@ use sandbox_game::battleground::Level;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // `battle_tactics throws FIRST COUNT LEVEL`: a rock and a room with the official keys: as it is, thrown at once, and held back with the fuse burning.
+    // `battle_tactics own FIRST COUNT LEVEL`: the same scenes with the player as it is, a line of JSON for each, to be set beside another BATTLE_TRY.
+    if args[1] == "own" {
+        let (first, count, level) = (args[2].parse::<u64>().unwrap(), args[3].parse::<u64>().unwrap(), Level::from_id(&args[4]).unwrap());
+        for scene in [Scene::Cover, Scene::Room] {
+            (first..first + count).into_par_iter().for_each_init(|| Learned::own(&candle_core::Device::Cpu).unwrap(), |senses, seed| {
+                let Some(b) = set_by(scene, seed, level, true) else { return };
+                let had = b.player().grenades;
+                let o = play(b, scene, Plan::Usual, senses, 60);
+                println!("{}", serde_json::json!({"scene": format!("{scene:?}"), "seed": seed, "alive": o.alive, "kills": o.kills, "seconds": o.seconds, "had": had}));
+            });
+        }
+        return;
+    }
     if args[1] == "throws" {
         let (first, count, level) = (args[2].parse::<u64>().unwrap(), args[3].parse::<u64>().unwrap(), Level::from_id(&args[4]).unwrap());
         for scene in [Scene::Cover, Scene::Room] {

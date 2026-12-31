@@ -595,6 +595,17 @@ impl Behind {
     }
 
     /// Where it stands, by its own steps.
+    /// Tests only: something stands there.
+    #[cfg(test)]
+    pub(super) fn knows(&mut self, place: Place) {
+        self.covers.places.push(place);
+    }
+
+    /// The danger it minds is somebody it has seen, not only heard.
+    pub fn saw_him(&self) -> bool {
+        self.foe.is_some_and(|f| f.3)
+    }
+
     pub fn stands_at(&self) -> P {
         self.covers.at
     }
@@ -781,7 +792,7 @@ impl Survivor {
     }
 
     /// The way to whom it knows of, how far he is, and how many seconds ago it knew.
-    fn danger(&self) -> Option<(f32, f32, f32)> {
+    pub(super) fn danger(&self) -> Option<(f32, f32, f32)> {
         let (at, _, when, _) = self.behind.foe?;
         let v = sub(at, self.behind.covers.at);
         Some((v[0].atan2(v[1]), far(v), (self.now - when) as f32 / STEPS_PER_S as f32))
@@ -858,7 +869,7 @@ impl Survivor {
     }
 
     /// One step aside, with the picture before it kept: the next look will know how far everything is.
-    fn steps_to_look(&mut self, frame: &GameFrame, yaw: f32, right: bool, steps: u32) -> Vec<StepInput> {
+    pub(super) fn steps_to_look(&mut self, frame: &GameFrame, yaw: f32, right: bool, steps: u32) -> Vec<StepInput> {
         let pace = real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32;
         self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Aside(pace * steps as f32 * if right { 1.0 } else { -1.0 }), people: self.people_shown(), feels: false });
         self.behind.needs_picture = true;

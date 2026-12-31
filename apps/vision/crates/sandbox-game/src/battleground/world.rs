@@ -42,7 +42,7 @@ pub(super) const THROWN_IN: u32 = 12;
 const STUN_AFTER_TOUCH: u32 = 21;
 /// Read frame by frame from three standing throws in the training place of the PC version, landing after 3.0 to 3.3 s at about 45 m
 /// (docs of the benchmark harness, battleground_frames.md): 19 to 22 m/s at 9.8 m/s², and it leaves the hand 14 to 20 degrees above the look.
-const REAL_THROW: (f32, f32) = (20.5, 0.30);
+pub(super) const REAL_THROW: (f32, f32) = (20.5, 0.30);
 const THROW: (f32, f32) = (17.0, 0.35);
 /// The part of its own speed over the ground a throw takes along: from the 55 to 60 m the same people name for a throw in a run. Assumed.
 const TAKES_ALONG: f32 = 0.65;

@@ -73,7 +73,7 @@ pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
 pub fn set_by(scene: Scene, seed: u64, level: Level, like: bool) -> Option<Battle> {
     let around = matches!(scene, Scene::Crossfire | Scene::Outnumbered | Scene::Passing);
     let bots = if around { 3 } else { 1 };
-    let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, throwables: true, real: true, green: matches!(scene, Scene::Outnumbered | Scene::Passing), ..BattleConfig::default() });
+    let mut b = Battle::new(seed, if like { BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, like: false, streamed: false, ..BattleConfig::official_close() } } else { BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, throwables: true, real: true, green: matches!(scene, Scene::Outnumbered | Scene::Passing), ..BattleConfig::default() } });
     b.loot.clear();
     // Only the keys and the clock: nobody comes by plane.
     b.config.like = like;
@@ -458,6 +458,10 @@ fn lies_low(b: &Battle, kind: u8, spot: &mut Option<(f32, f32)>) -> Option<Vec<S
     }
 }
 
+fn b_traces() -> bool {
+    std::env::var_os("BATTLE_TRACE").is_some()
+}
+
 /// Plays a scene to its end, or for so many seconds.
 pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, seconds: u64) -> Outcome {
     let mut player = Survivor::of(&b.config);
@@ -550,7 +554,7 @@ pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, se
                 (planned, thrown_at) = (planned + 1, Some(b.step));
                 b.act(&act)
             }
-            None => player.turn_of(&mut b, senses, &frame, &audio, known, told(false), false),
+            None => player.turn_of(&mut b, senses, &frame, &audio, known, told(false), b_traces()),
         };
         let Ok(shown) = shown else { break };
         (frame, audio, known) = (shown.frame, shown.audio, heard);
