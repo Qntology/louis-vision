@@ -1709,6 +1709,7 @@ impl Survivor {
             return act;
         }
         if let Some(act) = self.from_behind(frame, signs, foe, yaw) {
+            self.behind.moved = true;
             return act;
         }
         if let Some(key) = foe.filter(|_| armed).and_then(|foe| { let heard = self.heard_at(yaw + foe.right); self.hands.changes(heard, self.now) }) {
@@ -2111,7 +2112,15 @@ impl Survivor {
         let chooses = Instant::now();
         let before = self.risk;
         let caught = self.caught.times;
+        self.behind.moved = false;
         let mut act = self.decide(frame, &signs, &look);
+        if trace && self.behind.moved {
+            // Whether anybody is where it believes somebody to be, as the island knows it.
+            let there: Vec<_> = in_picture(game).iter().filter(|s| s.0 == SightKind::Person).map(|s| format!("{:.0} deg {:.0} m", turn_by(s.1, s.2, game.looks_up(), game.focal()).0.to_degrees(), s.3)).collect();
+            let said: Vec<_> = self.shown.iter().filter(|s| s.kind == SightKind::Person).map(|s| format!("{:.0} deg", s.right.to_degrees())).collect();
+            let keys: Vec<_> = act.iter().flat_map(|s| s.keys.iter().map(String::as_str).chain(s.buttons.iter().map(|b| if b == "0" { "FIRE" } else { "aim" }))).fold(Vec::new(), |mut all, k| { if all.last() != Some(&k) { all.push(k) } all });
+            eprintln!("[BATTLE COVER] t{} health {:.0} sees {said:?} there {there:?} {} -> {keys:?}", game.step, game.player().health, self.behind.says());
+        }
         if trace && self.caught.times > caught {
             eprintln!("[BATTLE CAUGHT] t{} at {:.1},{:.1}, for the {}. time", game.step, game.player().x, game.player().z, self.caught.times);
         }

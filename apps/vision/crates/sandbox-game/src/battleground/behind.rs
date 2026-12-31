@@ -373,6 +373,8 @@ pub struct Behind {
     pub mends: bool,
     /// Whoever comes by gets it up from where it lies in wait, and behind something.
     pub rises: bool,
+    /// Its last act was one of these rules, for the log.
+    pub moved: bool,
     pub out: Out,
     /// It goes behind something near when a fight begins, not only when it is hit.
     pub seeks: bool,
