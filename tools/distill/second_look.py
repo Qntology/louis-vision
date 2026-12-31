@@ -2,7 +2,7 @@
 
     battle_looks (example of sandbox-game) with NOW=1 CROWD=1 SHOULDER=1 POSED=1 STREAMED=alone, and looks of the player's own matches (BATTLE_KEEPS)
     python second_look.py cut OUT EYE.pt THREADS [all] LOOKS...        places out of LOOKS.rgb and LOOKS.jsonl; all: every place, to ask and not to teach
-    python second_look.py teach OUT.pt STEPS THREADS ASKED TAUGHT...  names as they were cut
+    python second_look.py teach OUT.pt STEPS THREADS ASKED TAUGHT...  names as they were cut; FIRST=SECOND.pt goes on from that one
     python second_look.py curve PLACES EYE_COUNTS SECOND.pt...           people found and invented at every limit
     python second_look.py export SECOND.pt OUT.safetensors LIMIT EYE_COUNTS MAYBE
 
@@ -113,12 +113,12 @@ LIMITS=np.arange(-2,9,.5)
 
 def teach(out,most,threads,asked,taught):
     torch.set_num_threads(threads); torch.manual_seed(1); rng=np.random.default_rng(1)
-    X,M,at,_,_=load(taught); y=np.array([m[5] for m in M]); v0=np.array([m[4] for m in M]); own=np.array(['_own_' in m[0] for m in M]); pos,neg=y==1,y==0; p=np.zeros(len(M))
+    X,M,at,_,_=load(taught); y=np.array([m[5] for m in M]); v0=np.array([m[4] for m in M]); own=np.array(['_own_' in m[0] or 'keeps/' in m[0] for m in M]); pos,neg=y==1,y==0; p=np.zeros(len(M))
     p[pos]=1.; p[pos]*=.4/p[pos].sum(); p[neg]=np.where(own[neg],2.,1.)*np.where(v0[neg]>-1.5,2.,1.)*np.where(v0[neg]>-.5,2.,1.); p[neg]*=.6/p[neg].sum()
-    print('places',len(M),'somebody',pos.sum(),'nobody',neg.sum(),flush=True); net=Twice().to(memory_format=torch.channels_last); print('weights',sum(q.numel() for q in net.parameters()))
-    opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.05); step=run=0; B=128; cdf=np.cumsum(p); AX,AM,Aat,people,_=load([asked]); f=lambda x:net(x.to(memory_format=torch.channels_last)); t0=time.time(); first=np.array([m[4] for m in AM])
+    print('places',len(M),'somebody',pos.sum(),'nobody',neg.sum(),flush=True); net=Twice(); goes_on='FIRST' in os.environ and net.load_state_dict(torch.load(os.environ['FIRST'])['sd']); peak=1e-3 if goes_on else 2e-3; net=net.to(memory_format=torch.channels_last); print('weights',sum(q.numel() for q in net.parameters()))
+    opt=torch.optim.AdamW(net.parameters(),peak,weight_decay=.05); step=run=0; B=128; cdf=np.cumsum(p); AX,AM,Aat,people,_=load([asked]); f=lambda x:net(x.to(memory_format=torch.channels_last)); t0=time.time(); first=np.array([m[4] for m in AM])
     while step<most:
-        for g in opt.param_groups: g['lr']=2e-3*min(1,(step+1)/200)*max(.01,.5*(1+np.cos(np.pi*step/most)))
+        for g in opt.param_groups: g['lr']=peak*min(1,(step+1)/200)*max(.01,.5*(1+np.cos(np.pi*step/most)))
         j=np.searchsorted(cdf,rng.random(B)*cdf[-1]); x=torch.from_numpy(np.stack([X[a][b] for a,b in at[j]])).float(); Y=torch.from_numpy(y[j]).float()
         if rng.random()<.5: x=x.flip(3)
         dx,dy=(int(i) for i in rng.integers(-4,5,2)); x=torch.cat([torch.roll(x[:,:3],(dy,dx),(2,3)),x[:,3:]],1)   # the quick eye is not sure of the place either
