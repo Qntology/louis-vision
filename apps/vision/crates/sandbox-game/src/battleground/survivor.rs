@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use super::player::{read_map, read_place, read_signs, read_zone, turn, Chart, Signs, Whole, GRID};
+use super::player::{read_map, read_place, read_place_by, read_signs, read_zone, turn, Chart, Signs, Whole, GRID};
 use super::advice::{Advice, Order, FACTS};
 use super::hearing::{held, NoiseKind, Rounds, SoundMap};
 use super::island_eyes::{PATCH, SKY_ROWS};
@@ -425,6 +425,8 @@ pub struct Survivor {
     far_zone: Option<(f32, f32, f32)>,
     pub(super) zone_was: Option<(f32, f32, f32)>,
     place_was: Option<(f32, f32)>,
+    /// When it last read its place on its feet.
+    placed_at: Option<u64>,
     /// Metres it has come since the map told that place, and the way of the run it has just begun: a hole seen between two maps is put on the right spot.
     since: (f32, f32),
     runs: Option<f32>,
@@ -504,7 +506,7 @@ impl Default for Survivor {
             own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            caught: Default::default(), unsure: Default::default(), spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
+            caught: Default::default(), unsure: Default::default(), placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
         }
     }
 }
@@ -582,8 +584,11 @@ impl Survivor {
         self.chart.read(frame);
         self.map_at = self.now;
         // Where it cannot see its own mark it goes by the last place it knew.
-        let seen = read_place(frame, heading).map(|p| (p.0 + origin.0, p.1 + origin.1));
-        let place = seen.or(self.place_was).ok_or_else(|| wheel(-1))?;
+        // On its feet it cannot have come farther than it can run since the last time it knew.
+        let about = self.place_was.zip(self.placed_at).filter(|_| signs.aloft.is_none() && signs.speed.is_none()).map(|(p, when)| (p.0 - origin.0, p.1 - origin.1, ((self.now - when) as f32 / STEPS_PER_S as f32 * 7.0 + 12.0) / cell));
+        let seen = read_place_by(frame, heading, about).map(|p| (p.0 + origin.0, p.1 + origin.1));
+        let place = seen.or(self.place_was.map(|p| (p.0 + self.since.0 / cell, p.1 + self.since.1 / cell))).ok_or_else(|| wheel(-1))?;
+        self.placed_at = if signs.aloft.is_none() && signs.speed.is_none() { if seen.is_some() { Some(self.now) } else { self.placed_at } } else { None };
         if seen.is_some() {
             self.since = (0.0, 0.0);
         }

@@ -18,9 +18,11 @@ const A_DOOR: u64 = 40 * STEPS_PER_S as u64;
 /// The player's own back in a picture from behind his shoulder: points beside the middle and under the horizon. It is somebody, and nobody to shoot at.
 const OWN: [f32; 3] = [-82.0, 8.0, 62.0];
 
-/// As old as this a sound may be, and so far beside the place.
-const HEARD_S: f32 = 3.0;
-const BESIDE: f32 = 0.3;
+/// As old as this a sound may be, so far beside the place, and so sure of its side. With three seconds and twice the angle the ear spoke for 324 places in
+/// 32 matches and somebody was at 80 of them.
+const HEARD_S: f32 = 1.5;
+const BESIDE: f32 = 0.13;
+const SURE: f32 = 0.6;
 /// The same thing, as seen from where it stands: so little beside it.
 const SAME_DOOR: f32 = 0.04;
 /// Steps it stands still between two pictures: somebody who walks goes 0.2 m in them.
@@ -95,7 +97,7 @@ impl Survivor {
             look.sights.retain(|s| !own(s));
             look.maybe.retain(|s| !own(s));
         }
-        let sounds: Vec<f32> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0).map(|b| b.at).collect();
+        let sounds: Vec<f32> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0 && b.sure > SURE).map(|b| b.at).collect();
         for s in std::mem::take(&mut look.maybe) {
             self.unsure.did[0] += 1;
             let (x, y) = at(&s, self.focal);

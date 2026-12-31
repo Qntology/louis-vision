@@ -3,6 +3,7 @@
 use std::f32::consts::TAU;
 
 use super::view::{read_number, read_number_by_light, read_number_whole, ALOFT_AT, ALOFT_INK, BIG_AT, BIG_PX, CLOCK_AT, DOOR_AT, DRIVE_AT, GRENADES_AT, HEADING_AT, HEALTH_BAR, MAG_AT, MEDKITS_AT, MODE_AT, OFFICIAL_BAR, OFFICIAL_FILLS, PICK_AT, SMOKES_AT, SPARE_AT, SPEED_AT, STUNS_AT, TILE_AT};
+use super::survivor::on_trial;
 use super::world::turn_between;
 use super::{Repeat, StepInput, MAX_DX, RAD_PER_COUNT};
 use crate::render::GameFrame;
@@ -174,10 +175,52 @@ pub struct Whole {
 
 /// Where the player stands on the open map, also when no zone is on it.
 pub fn read_place(frame: &GameFrame, heading: f32) -> Option<(f32, f32)> {
+    read_place_by(frame, heading, None)
+}
+
+/// The same for one who knows about where he is: that place and how far he may be from it, in cells. What looks like the mark elsewhere is believed only
+/// if it looks far more like it.
+pub fn read_place_by(frame: &GameFrame, heading: f32, about: Option<(f32, f32, f32)>) -> Option<(f32, f32)> {
     let clean = is_clean(frame);
+    if !clean && !on_trial("mark-by-colour") {
+        return mark_by_its_shape(frame, heading, about);
+    }
     let ink = |x: usize, y: usize| is_mark(frame.pixel((BIG_AT.0 + x) as u32, (BIG_AT.1 + y) as u32), clean);
     let dot: Vec<(f32, f32)> = (0..BIG_PX * BIG_PX).map(|i| (i % BIG_PX, i / BIG_PX)).filter(|(x, y)| ink(*x, *y)).map(|(x, y)| ((x as f32 + 0.5) / 2.0, ((BIG_PX - y) as f32 - 0.5) / 2.0)).collect();
     thick_end(&dot, heading)
+}
+
+/// So much yellower than its surroundings the mark is at least, of the 180 it was drawn with.
+const YELLOW: f32 = 30.0;
+
+/// The mark is a dot of two points and a thin line of twelve to where he looks. Among roofs a stream leaves hardly a point of its colour, and read by its
+/// colour alone the place was off by ten metres one time in ten. So the whole of it is laid over the map: where is most yellow along the line and in the
+/// dot, and none behind and beside it?
+fn mark_by_its_shape(frame: &GameFrame, heading: f32, about: Option<(f32, f32, f32)>) -> Option<(f32, f32)> {
+    let yellow: Vec<f32> = (0..BIG_PX * BIG_PX).map(|i| {
+        let p = frame.pixel((BIG_AT.0 + i % BIG_PX) as u32, (BIG_AT.1 + i / BIG_PX) as u32);
+        (f32::from(p[0].min(p[1])) - f32::from(p[2])).clamp(0.0, 180.0)
+    }).collect();
+    let (sin, cos) = heading.sin_cos();
+    // How far along the line and to its side, and what a yellow point there says. Behind the dot and beside the line there is none.
+    let mut shape: Vec<(f32, f32, f32)> = (0..24).map(|k| (k as f32 * 0.5, 0.0, 1.0 / 24.0)).collect();
+    shape.extend([(0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (0.5, 0.5)].map(|(a, s)| (a, s, 0.12)));
+    shape.extend([-2.0, -3.0, -4.0].map(|a| (a, 0.0, -0.16)));
+    shape.extend((1..6).flat_map(|k| [(k as f32 * 2.0, -2.5, -0.1), (k as f32 * 2.0, 3.0, -0.1)]));
+    let at = |x: f32, y: f32| -> f32 {
+        let (x, y) = (x.floor(), y.floor());
+        if x < 0.0 || y < 0.0 || x >= BIG_PX as f32 || y >= BIG_PX as f32 { 0.0 } else { yellow[y as usize * BIG_PX + x as usize] }
+    };
+    // The dot is drawn to the right of the place and below it, whichever way he looks.
+    let says = |x: f32, y: f32| shape.iter().map(|(along, aside, much)| {
+        let dot = *aside == 1.0 || *aside == 0.5;
+        let (px, py) = if dot { (x + sin * along + aside, y - cos * along + aside) } else { (x + sin * along + cos * aside, y - cos * along + sin * aside) };
+        at(px, py) * much
+    }).sum::<f32>();
+    let starts = (0..BIG_PX * BIG_PX).filter(|i| yellow[*i] > YELLOW).map(|i| ((i % BIG_PX) as f32, (i / BIG_PX) as f32));
+    let near = |x: f32, y: f32| about.is_none_or(|(a, b, reach)| (x / 2.0 - a).hypot((BIG_PX as f32 - y) / 2.0 - b) < reach);
+    let (_, much, x, y) = starts.flat_map(|(x, y)| [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].map(|(a, b)| (x + a, y + b))).map(|(x, y)| { let much = says(x, y); (if near(x, y) { much } else { much * 0.2 }, much, x, y) }).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (much > YELLOW).then_some((x / 2.0, (BIG_PX as f32 - y) / 2.0))
 }
 
 /// Where the player's mark begins among all points of its colour. A stream gives that colour to a point here and there; one of them was taken for the
@@ -244,6 +287,71 @@ pub fn read_zone(frame: &GameFrame, within: Option<(f32, f32, f32)>) -> Option<(
     ring_of(&ring, clean)
 }
 
+/// What hangs together of a square map `wide` points on a side.
+fn roofs(is: &[bool], wide: usize) -> Vec<Vec<(usize, usize)>> {
+    let (mut seen, mut out) = (vec![false; is.len()], Vec::new());
+    for start in 0..is.len() {
+        if !is[start] || seen[start] {
+            continue;
+        }
+        let (mut open, mut all) = (vec![start], Vec::new());
+        seen[start] = true;
+        while let Some(i) = open.pop() {
+            let (x, y) = (i % wide, i / wide);
+            all.push((x, y));
+            for (near, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < wide, i + 1), (y > 0, i.wrapping_sub(wide)), (y + 1 < wide, i + wide)] {
+                if near && is[j] && !seen[j] {
+                    seen[j] = true;
+                    open.push(j);
+                }
+            }
+        }
+        out.push(all);
+    }
+    out
+}
+
+fn middle_of(points: &[(usize, usize)]) -> (f32, f32) {
+    let n = points.len() as f32;
+    (points.iter().map(|p| p.0 as f32 + 0.5).sum::<f32>() / n, points.iter().map(|p| p.1 as f32 + 0.5).sum::<f32>() / n)
+}
+
+/// No house is longer than so many points of the near map (14 m, and its rim), and none is shorter.
+const HOUSE_PX: (usize, usize) = (8, 3);
+
+/// Of roofs that touch on the map each by itself: cut where the two parts fill their own rectangles best, until what is left is no more than a house and
+/// a rectangle. Taken for one, their middle is the yard between them: three of four that a player had searched it stood before the wall of, six metres
+/// from the middle of any house, and went round it for minutes (977807, our own island, 2026-12-31).
+fn each_house(points: Vec<(usize, usize)>, homes: &mut Vec<(f32, f32)>) {
+    let sides = |p: &[(usize, usize)]| {
+        let of = |v: &dyn Fn(&(usize, usize)) -> usize| p.iter().map(v).fold((usize::MAX, 0), |a, b| (a.0.min(b), a.1.max(b)));
+        (of(&|p| p.0), of(&|p| p.1))
+    };
+    let area = |p: &[(usize, usize)]| { let ((a, b), (c, d)) = sides(p); (b - a + 1) * (d - c + 1) };
+    let ((x0, x1), (y0, y1)) = sides(&points);
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    let whole = w <= HOUSE_PX.0 && h <= HOUSE_PX.0 && points.len() * 10 >= w * h * 8;
+    if !whole {
+        let part = |along: bool, at: usize| -> (Vec<_>, Vec<_>) { points.iter().copied().partition(|p| if along { p.0 < at } else { p.1 < at }) };
+        let cuts = (x0 + HOUSE_PX.1..(x1 + 2).saturating_sub(HOUSE_PX.1)).map(|at| (true, at)).chain((y0 + HOUSE_PX.1..(y1 + 2).saturating_sub(HOUSE_PX.1)).map(|at| (false, at)));
+        let best = cuts.map(|(along, at)| { let (a, b) = part(along, at); (if a.is_empty() || b.is_empty() { usize::MAX } else { area(&a) + area(&b) }, along, at) }).min();
+        // A cut that saves nothing is made only through what is longer than any house, and there in the middle.
+        if let Some((left, along, at)) = best.filter(|b| b.0 < usize::MAX) {
+            let long = w.max(h) > HOUSE_PX.0;
+            if left * 10 < w * h * 9 || long {
+                let (along, at) = if left * 10 < w * h * 9 { (along, at) } else if w >= h { (true, x0 + w / 2) } else { (false, y0 + h / 2) };
+                let (a, b) = part(along, at);
+                each_house(a, homes);
+                each_house(b, homes);
+                return;
+            }
+        }
+    }
+    if points.len() >= 8 {
+        homes.push(middle_of(&points));
+    }
+}
+
 /// Reads the open map. `heading` tells the thick end of the player's mark from the thin one.
 pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
     let clean = is_clean(frame);
@@ -258,10 +366,11 @@ pub fn read_map(frame: &GameFrame, heading: f32) -> Option<Whole> {
             }
         }
     }
-    if dot.is_empty() || ring.is_empty() {
+    if dot.is_empty() && clean || ring.is_empty() {
         return None;
     }
-    Some(Whole { place: thick_end(&dot, heading)?, next_zone: ring_of(&ring, clean)? })
+    let place = if clean { thick_end(&dot, heading) } else { read_place(frame, heading) };
+    Some(Whole { place: place?, next_zone: ring_of(&ring, clean)? })
 }
 
 /// The zone these places are the edge of. In a clear picture a whole circle is read by its ends; of one that runs off the map only an arc is there,
@@ -347,27 +456,18 @@ impl Chart {
         };
         self.walls = (0..GRID * GRID).map(|i| roof(i % GRID, i / GRID)).collect();
         self.bumps = vec![0; GRID * GRID];
-        let mut seen = vec![false; GRID * GRID];
-        for start in 0..GRID * GRID {
-            if !self.walls[start] || seen[start] {
-                continue;
-            }
-            let (mut open, mut n, mut sum) = (vec![start], 0.0, (0.0, 0.0));
-            seen[start] = true;
-            while let Some(i) = open.pop() {
-                n += 1.0;
-                sum = (sum.0 + (i % GRID) as f32 + 0.5, sum.1 + (i / GRID) as f32 + 0.5);
-                for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(GRID), i + GRID] {
-                    if j < GRID * GRID && self.walls[j] && !seen[j] {
-                        seen[j] = true;
-                        open.push(j);
-                    }
-                }
-            }
-            if n >= 3.0 {
-                self.houses.push((sum.0 / n + self.origin.0, sum.1 / n + self.origin.1));
-            }
+        if on_trial("one-roof") {
+            self.houses = roofs(&self.walls, GRID).into_iter().filter(|b| b.len() >= 3).map(|b| middle_of(&b)).map(|m| (m.0 + self.origin.0, m.1 + self.origin.1)).collect();
+            return;
         }
+        // Every point of the map, not every other one: a house is five points long and stands two metres from the next.
+        let all: Vec<bool> = (0..BIG_PX * BIG_PX).map(|i| {
+            let p = frame.pixel((BIG_AT.0 + i % BIG_PX) as u32, (BIG_AT.1 + BIG_PX - 1 - i / BIG_PX) as u32);
+            like(p, [212, 204, 190]) || like(p, [134, 152, 210])
+        }).collect();
+        let mut homes = Vec::new();
+        roofs(&all, BIG_PX).into_iter().filter(|b| b.len() >= 8).for_each(|b| each_house(b, &mut homes));
+        self.houses = homes.into_iter().map(|m| (m.0 / 2.0 + self.origin.0, m.1 / 2.0 + self.origin.1)).collect();
     }
 
     /// Whether the open map shows water around this place, close to it. The player's own mark lies over the middle.
@@ -721,6 +821,64 @@ mod tests {
         let (from, goal) = ((300.5, 310.5), (300.5 + 400.0, 310.5 + 150.0));
         let chart = open((240.0, 240.0));
         assert!((way(from, chart.ahead(from, goal)) - way(from, goal)).abs() < 0.05, "{:?}", chart.ahead(from, goal));
+    }
+
+    #[test]
+    fn every_house_of_a_village_is_known_by_its_own_middle() {
+        let (mut asked, mut found, mut said, mut yards) = (0, 0, 0, 0);
+        for seed in 5300..5306 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 1, streamed: true, ..BattleConfig::official_close() });
+            game.air = None;
+            // In the middle of where most houses stand.
+            let middle = |h: &super::super::rooms::House| ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
+            let homes: Vec<_> = game.houses.iter().map(middle).collect();
+            let far = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+            let at = *homes.iter().max_by_key(|a| homes.iter().filter(|b| far(**a, **b) < 60.0).count()).unwrap();
+            game.set_down(at.0, at.1, 0.0);
+            game.map_open = true;
+            game.map_near = true;
+            let frame = game.frame();
+            let (a, b) = read_signs(&frame).tile.expect("a part of the map");
+            let mut chart = Chart::at((a as f32 * GRID as f32 / 2.0, b as f32 * GRID as f32 / 2.0));
+            chart.read(&frame);
+            let cell = super::super::world::MAP_NEAR_M / GRID as f32;
+            let known: Vec<_> = chart.houses.iter().map(|h| (h.0 * cell, h.1 * cell)).filter(|h| far(*h, at) < 200.0).collect();
+            asked += homes.iter().filter(|h| far(**h, at) < 200.0).count();
+            found += homes.iter().filter(|h| far(**h, at) < 200.0 && known.iter().any(|k| far(*k, **h) < 3.5)).count();
+            said += known.len();
+            yards += known.iter().filter(|k| !homes.iter().any(|h| far(**k, *h) < 4.5)).count();
+        }
+        println!("{found} of {asked} houses known by their middle; of {said} it speaks of {yards} are none");
+        assert!(found * 100 > asked * 85 && yards * 100 < said * 12);
+    }
+
+    #[test]
+    fn it_knows_where_it_stands_through_a_stream_among_houses_too() {
+        let (mut off, mut ahead, mut unknown) = (Vec::new(), 0, 0);
+        for seed in 5300..5304 {
+            let mut game = Battle::new(seed, BattleConfig { bots: 1, streamed: true, ..BattleConfig::official_close() });
+            game.air = None;
+            for k in 0..16usize {
+                let h = game.houses[k * 7 % game.houses.len()].clone();
+                let (x, z) = if k % 2 == 0 { ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0) } else { (h.lo[0] - 1.0, h.lo[1] - 1.0) };
+                let yaw = k as f32 * 1.7;
+                game.set_down(x, z, yaw);
+                (game.map_open, game.map_near) = (true, true);
+                let frame = game.frame();
+                let Some((a, b)) = read_signs(&frame).tile else { continue };
+                let cell = super::super::world::MAP_NEAR_M / GRID as f32;
+                let half = super::super::world::MAP_NEAR_M / 2.0;
+                // It knew fifteen metres off, a few seconds ago.
+                let about = ((x + 15.0 - a as f32 * half) / cell, (z - b as f32 * half) / cell, 40.0 / cell);
+                let Some(p) = read_place_by(&frame, yaw, Some(about)) else { unknown += 1; continue };
+                let (dx, dz) = (p.0 * cell + a as f32 * half - x, p.1 * cell + b as f32 * half - z);
+                off.push(dx.hypot(dz));
+                ahead += u32::from(dx * yaw.sin() + dz * yaw.cos() > 4.0);
+            }
+        }
+        off.sort_by(f32::total_cmp);
+        println!("off by {:.1} m in the middle, {:.1} m of ten the worst, {:.1} m at worst; {ahead} of {} too far ahead, {unknown} not known", off[off.len() / 2], off[off.len() * 9 / 10], off[off.len() - 1], off.len());
+        assert!(off[off.len() / 2] < 2.5 && off[off.len() * 9 / 10] < 6.0 && off[off.len() - 1] < 12.0 && unknown < 4);
     }
 
     #[test]
