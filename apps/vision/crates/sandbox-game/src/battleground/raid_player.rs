@@ -1,14 +1,18 @@
 //! A plain player of raids who is told the truth: where everything lies, where the four are if nothing stands between, and the ways. It shows that a raid can be
 //! won and what it is worth, and is the measure for those who get only pictures and sounds. It presses the same keys as they do.
 
-use super::raid::{End, LASTS, LEAVES_S};
-use super::wares::{of, Sort, Use, STRONG_KEY};
-use super::world::{turn_between, Battle};
+use super::raid::{ware_of, Stow, End, LASTS, LEAVES_S};
+use super::rounds::{HARD, PLAIN, SOFT};
+use super::wares::{of, Sort, Use, HELMET, STRONG_KEY, VEST};
+use super::world::{turn_between, Battle, LootKind};
 use super::{StepInput, MAX_DX, MAX_DY, RAD_PER_COUNT, STEPS_PER_S};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Goal {
     Thing(usize),
+    /// A gun or a part, a helmet or a vest, by its number among those of every match.
+    Find(usize),
+    Armour(usize),
     Chest(usize),
     Out,
 }
@@ -85,16 +89,26 @@ impl Runner {
         if me.health < 65.0 && me.medkits > 0 {
             return press("7");
         }
-        if me.mag < 12 && me.spare > 0 {
+        let raid = b.raid.as_ref().expect("it plays raids");
+        // The hard ones first: whoever is worth fearing wears something.
+        let loaded = raid.pouch.loaded[usize::from(me.kit.second)];
+        let best = [HARD, PLAIN, SOFT].into_iter().find(|k| b.rounds_of(*k) + if loaded == *k { me.mag } else { 0 } >= 15).unwrap_or(raid.pouch.chosen);
+        // While the best is in the gun there is nothing to do till it runs low; then whatever there is comes next.
+        let next = if best == loaded && b.rounds_of(best) == 0 { [HARD, PLAIN, SOFT].into_iter().find(|k| b.rounds_of(*k) > 0).unwrap_or(best) } else { best };
+        if raid.pouch.chosen != next && b.rounds_of(next) > 0 {
+            return press("b");
+        }
+        if (me.mag < 12 || loaded != best) && me.spare > 0 {
             return press("r");
         }
-        let raid = b.raid.as_ref().expect("it plays raids");
         if raid.search.is_some() {
             return vec![StepInput::wait(ACT)];
         }
         let done = match self.goal {
             None => true,
             Some(Goal::Thing(n)) => raid.lying[n].taken,
+            Some(Goal::Find(n)) => b.lying[n].taken,
+            Some(Goal::Armour(n)) => b.loot[n].taken,
             Some(Goal::Chest(n)) => raid.chests[n].searched,
             Some(Goal::Out) => false,
         };
@@ -159,9 +173,17 @@ impl Runner {
             let opens = |ware: u8| if raid.bag.count(ware) > 0 { 0.0 } else if ware == STRONG_KEY { 500.0 } else if of(ware).sort == Sort::Key { 60.0 } else { 0.0 };
             let gains = |ware: u8| raid.bag.leaves_for(ware, worn).map(|out| (of(ware).worth - out.iter().map(|n| of(raid.bag.all[*n].ware).worth).sum::<u32>()) as f32);
             let things = raid.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Thing(n), l.at, gains(l.ware)? + opens(l.ware), 0.7)));
+            // What others left: worth something in the bag, and what is better than his own he puts on.
+            let has_room = |ware: u8| raid.bag.has_room(ware, worn).then(|| of(ware).worth as f32);
+            let finds = b.lying.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| Some((Goal::Find(n), l.at, has_room(ware_of(&l.what))?, 0.7)));
+            let armour = b.loot.iter().enumerate().filter(|(_, l)| !l.taken).filter_map(|(n, l)| {
+                let first = if l.kind == LootKind::Helmet { HELMET } else { VEST };
+                let kit = b.kit_of(l)?;
+                Some((Goal::Armour(n), [l.x, l.y, l.z], has_room(first + kit.level.clamp(1, 3) - 1)? * kit.part(l.kind), 0.7))
+            });
             let room = (raid.bag.free() as f32 / 6.0).min(1.0).max(0.35);
             let chests = raid.chests.iter().enumerate().filter(|(_, c)| !c.searched).map(|(n, c)| { let t = c.stand.chest.takes(); (Goal::Chest(n), c.stand.before, HOPES * room * if c.stand.room == Use::Strongroom { 2.0 } else { 1.0 }, (t.0 + 2 * t.1) as f32 / STEPS_PER_S as f32) });
-            let best = things.chain(chests).filter(|c| !self.left.contains(&c.0)).filter_map(|(goal, at, gain, takes)| {
+            let best = things.chain(finds).chain(armour).chain(chests).filter(|c| !self.left.contains(&c.0)).filter_map(|(goal, at, gain, takes)| {
                 let n = ways.near(at)? as usize;
                 let (there, back) = (reach[n] / pace, self.to_gate[n] / pace);
                 (there + takes + back < left).then(|| (goal, gain / (there + takes + 1.0)))
@@ -171,7 +193,7 @@ impl Runner {
             }
         }
         if self.goal != before || self.way.is_empty() {
-            let to = match self.goal { Some(Goal::Thing(n)) => raid.lying[n].at, Some(Goal::Chest(n)) => raid.chests[n].stand.before, _ => gate };
+            let to = match self.goal { Some(Goal::Thing(n)) => raid.lying[n].at, Some(Goal::Find(n)) => b.lying[n].at, Some(Goal::Armour(n)) => [b.loot[n].x, b.loot[n].y, b.loot[n].z], Some(Goal::Chest(n)) => raid.chests[n].stand.before, _ => gate };
             self.way = ways.way(here, to, &locked).unwrap_or_default();
         }
     }
@@ -181,6 +203,16 @@ impl Runner {
         let (raid, me) = (b.raid.as_ref().expect("it plays raids"), b.player());
         match goal {
             Goal::Out => Some(raid.stage.plan.exits[self.gate].area).is_some_and(|e| e.holds(here) && flat(e.middle(), here) < 1.5).then(|| vec![StepInput::wait(ACT)]),
+            Goal::Find(_) | Goal::Armour(_) => {
+                let to = if let Goal::Find(n) = goal { b.lying[n].at } else if let Goal::Armour(n) = goal { [b.loot[n].x, b.loot[n].y, b.loot[n].z] } else { here };
+                if flat(to, here) > 1.0 || (to[1] - here[1]).abs() > 1.0 {
+                    return None;
+                }
+                // Once: whatever the key did, it does not try the same again.
+                self.left.push(goal);
+                self.goal = None;
+                Some(press("f"))
+            }
             Goal::Thing(n) => {
                 let l = raid.lying[n];
                 if flat(l.at, here) > 1.3 || (l.at[1] - here[1]).abs() > 1.0 {
@@ -188,7 +220,7 @@ impl Runner {
                 }
                 if raid.bag.has_room(l.ware, b.worn_kg()) {
                     // The key takes the nearest: not what it has just let go.
-                    let nearest = b.ware_at_his_feet().map(|w| Goal::Thing(w.0));
+                    let nearest = b.ware_at_his_feet().and_then(|w| match w.stow { Stow::Lies(n) => Some(Goal::Thing(n)), _ => None });
                     if nearest == Some(goal) || nearest.is_some_and(|g| !self.left.contains(&g)) {
                         return Some(press("f"));
                     }
@@ -210,7 +242,11 @@ impl Runner {
                     vec![StepInput { scroll: if raid.chosen > out { 1 } else { -1 }, ..StepInput::default() }]
                 } else {
                     // It does not come back for that.
-                    self.left.push(Goal::Thing(raid.lying.len()));
+                    self.left.push(match of(raid.bag.all[out].ware).sort {
+                        Sort::Gun(_) | Sort::Part { .. } => Goal::Find(b.lying.len()),
+                        Sort::Armour { .. } => Goal::Armour(b.loot.len()),
+                        _ => Goal::Thing(raid.lying.len()),
+                    });
                     press("g")
                 })
             }
@@ -224,7 +260,7 @@ impl Runner {
                     return Some(vec![StepInput { dx: counts(off, MAX_DX), ..StepInput::default() }]);
                 }
                 // Something that has room lies there too: the key takes that first.
-                if b.chest_before() != Some(n) && b.ware_at_his_feet().is_none_or(|w| !w.1) {
+                if b.chest_before() != Some(n) && b.ware_at_his_feet().is_none_or(|w| !w.room) {
                     self.left.push(goal);
                     self.goal = None;
                 }

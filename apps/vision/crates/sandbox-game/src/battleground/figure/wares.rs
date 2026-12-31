@@ -26,7 +26,7 @@ pub fn ware(n: u8, at: V, seed: u64, point: f32) -> Model {
             all.cube([0.0, 0.075, 0.0], [a, 0.075, b], UPRIGHT, dull);
             all.cube([0.0, 0.1, 0.0], [a + 0.003, 0.006, b + 0.003], UPRIGHT, black);
             all.cube([0.0, 0.16, 0.0], [0.05, 0.012, 0.015], UPRIGHT, black);
-            if matches!(w.sort, Sort::Medical { .. }) {
+            if matches!(w.sort, Sort::Medical { .. } | Sort::Cure(_)) {
                 let red = paint(Kind::Plain, [204.0, 38.0, 36.0]);
                 all.cube([0.0, 0.151, 0.0], [0.055, 0.002, 0.016], UPRIGHT, red);
                 all.cube([0.0, 0.151, 0.0], [0.016, 0.002, 0.055], UPRIGHT, red);

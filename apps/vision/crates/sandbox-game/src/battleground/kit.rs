@@ -351,7 +351,7 @@ impl Battle {
 
     /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
     /// of both the nearest first. Armour he would not put on is not among it: the key does nothing with that.
-    fn at_his_feet(&self, i: usize) -> Vec<(Near, Option<Find>, Want)> {
+    pub(super) fn at_his_feet(&self, i: usize) -> Vec<(Near, Option<Find>, Want)> {
         let (f, holds) = (&self.fighters[i], self.holds(i));
         let far = |x: f32, z: f32| (x - f.x).hypot(z - f.z);
         let mut all: Vec<(f32, Near, Option<Find>)> = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(f) && self.wants(i, l)).map(|(n, l)| (far(l.x, l.z), Near::Loot(n), as_find(l))).collect();
@@ -379,7 +379,7 @@ impl Battle {
         let Some(&(near, what, want)) = self.at_his_feet(i).first() else { return false };
         let Some(what) = what else { return false };
         // A bot leaves what it does not want. The player's key takes it, unless there is a door to open or a car to get into.
-        if want == Want::Leave && (i > 0 || self.door_before(0).is_some_and(|d| self.is_shut(d)) || self.car_near().is_some()) {
+        if want == Want::Leave && (i > 0 || self.raid.is_some() || self.door_before(0).is_some_and(|d| self.is_shut(d)) || self.car_near().is_some()) {
             return true;
         }
         if i > 0 && want == Want::Change {

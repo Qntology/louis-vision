@@ -1,6 +1,6 @@
 //! The bag of a raid: cells that hold things of different sizes, a weight that slows whoever carries it, and what is best left behind for something better.
 
-use super::wares::{of, Sort};
+use super::wares::of;
 
 /// Cells across and down.
 pub const ACROSS: u8 = 6;
@@ -22,6 +22,8 @@ pub struct Put {
     pub at: [u8; 2],
     pub turned: bool,
     pub found: bool,
+    /// What of it is left, of a hundred: armour that was shot at, a medkit that was opened.
+    pub left: u8,
 }
 
 impl Put {
@@ -43,7 +45,7 @@ pub struct Bag {
 
 fn place(all: &[Put], ware: u8, found: bool) -> Option<Put> {
     let square = of(ware).cells[0] == of(ware).cells[1];
-    let spots = (0..DOWN).flat_map(|y| (0..ACROSS).map(move |x| [x, y])).flat_map(|at| [false, true].map(|turned| Put { ware, at, turned, found }));
+    let spots = (0..DOWN).flat_map(|y| (0..ACROSS).map(move |x| [x, y])).flat_map(|at| [false, true].map(|turned| Put { ware, at, turned, found, left: 100 }));
     spots.filter(|p| !(p.turned && square)).find(|p| {
         let [w, h] = p.cells();
         p.at[0] + w <= ACROSS && p.at[1] + h <= DOWN && !(p.at[0]..p.at[0] + w).any(|x| (p.at[1]..p.at[1] + h).any(|y| all.iter().any(|o| o.covers(x, y))))
@@ -51,13 +53,13 @@ fn place(all: &[Put], ware: u8, found: bool) -> Option<Put> {
 }
 
 /// The same things and one more: as they lie, else all put in anew, the largest first.
-fn with(all: &[Put], ware: u8, found: bool) -> Option<Vec<Put>> {
+fn with(all: &[Put], ware: u8, found: bool, left: u8) -> Option<Vec<Put>> {
     if let Some(p) = place(all, ware, found) {
-        return Some(all.iter().copied().chain([p]).collect());
+        return Some(all.iter().copied().chain([Put { left, ..p }]).collect());
     }
-    let mut things: Vec<(u8, bool)> = all.iter().map(|p| (p.ware, p.found)).chain([(ware, found)]).collect();
+    let mut things: Vec<(u8, bool, u8)> = all.iter().map(|p| (p.ware, p.found, p.left)).chain([(ware, found, left)]).collect();
     things.sort_by_key(|t| { let [w, h] = of(t.0).cells; std::cmp::Reverse((w * h, w)) });
-    things.into_iter().try_fold(Vec::new(), |mut all, (ware, found)| { let p = place(&all, ware, found)?; all.push(p); Some(all) })
+    things.into_iter().try_fold(Vec::new(), |mut all, (ware, found, left)| { let p = place(&all, ware, found)?; all.push(Put { left, ..p }); Some(all) })
 }
 
 impl Bag {
@@ -71,7 +73,7 @@ impl Bag {
 
     /// What of it was found here is worth.
     pub fn worth(&self) -> u32 {
-        self.all.iter().filter(|p| p.found).map(|p| of(p.ware).worth).sum()
+        self.all.iter().filter(|p| p.found).map(|p| of(p.ware).worth * u32::from(p.left) / 100).sum()
     }
 
     pub fn count(&self, ware: u8) -> u32 {
@@ -80,15 +82,20 @@ impl Bag {
 
     /// Whether there is room for it, if need be after all is put in anew. `worn`: kilograms that are carried beside the bag.
     pub fn has_room(&self, ware: u8, worn: f32) -> bool {
-        self.kg() + worn + of(ware).kg <= MOST_KG && with(&self.all, ware, true).is_some()
+        self.kg() + worn + of(ware).kg <= MOST_KG && with(&self.all, ware, true, 100).is_some()
     }
 
     /// Puts it in. False: it does not go in, or is too heavy, and nothing has changed.
     pub fn takes(&mut self, ware: u8, found: bool, worn: f32) -> bool {
+        self.takes_used(ware, found, 100, worn)
+    }
+
+    /// The same with something of which not all is left.
+    pub fn takes_used(&mut self, ware: u8, found: bool, left: u8, worn: f32) -> bool {
         if self.kg() + worn + of(ware).kg > MOST_KG {
             return false;
         }
-        match with(&self.all, ware, found) {
+        match with(&self.all, ware, found, left) {
             Some(all) => { self.all = all; true }
             None => false,
         }
@@ -113,7 +120,7 @@ impl Bag {
     /// What is best left behind so that this goes in, by its number, the last first; None if that would cost more than it brings. Rounds, medkits and what was
     /// brought along stay.
     pub fn leaves_for(&self, ware: u8, worn: f32) -> Option<Vec<usize>> {
-        let mut poor: Vec<usize> = (0..self.all.len()).filter(|n| self.all[*n].found && of(self.all[*n].ware).sort == Sort::Goods).collect();
+        let mut poor: Vec<usize> = (0..self.all.len()).filter(|n| self.all[*n].found && of(self.all[*n].ware).sort.is_goods()).collect();
         poor.sort_by(|a, b| Bag::keeps(self.all[*a].ware).total_cmp(&Bag::keeps(self.all[*b].ware)));
         let (mut left, mut out) = (self.clone(), Vec::new());
         for n in std::iter::once(None).chain(poor.into_iter().map(Some)) {
@@ -166,7 +173,7 @@ mod tests {
     fn what_lies_badly_is_put_in_anew() {
         let (drill, wire) = (named("hand drill"), named("platinum wire"));
         // Every other column is taken, so that nowhere two by two are free, though half of it is.
-        let mut b = Bag { all: (0..DOWN).flat_map(|y| (0..ACROSS).step_by(2).map(move |x| Put { ware: wire, at: [x + 1, y], turned: false, found: true })).collect() };
+        let mut b = Bag { all: (0..DOWN).flat_map(|y| (0..ACROSS).step_by(2).map(move |x| Put { ware: wire, at: [x + 1, y], turned: false, found: true, left: 100 })).collect() };
         assert!(lies_well(&b) && place(&b.all, drill, true).is_none(), "it lies there as meant: {b:?}");
         let n = b.all.len();
         assert!(b.takes(drill, true, 0.0) && lies_well(&b) && b.all.len() == n + 1);

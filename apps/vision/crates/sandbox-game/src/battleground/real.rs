@@ -160,8 +160,9 @@ impl Battle {
     #[allow(clippy::too_many_arguments)]
     fn wounds(&mut self, by: usize, j: usize, far: f32, part: Option<super::armour::HeadPart>, legs: bool, damage: f32, way: [f32; 2]) {
         let head = part.is_some();
-        let raw = damage * falls_off(far) * if head { HEAD } else if legs { LEGS } else { 1.0 };
-        let through = self.config.armour_levels.then(|| self.through_armour(j, raw, part, legs, way));
+        let round = self.round_of(by);
+        let raw = damage * round.map_or(1.0, |r| r.harm) * falls_off(far) * if head { HEAD } else if legs { LEGS } else { 1.0 };
+        let through = self.config.armour_levels.then(|| self.through_armour(j, raw, part, legs, way, round));
         let v = &mut self.fighters[j];
         let mut harm = through.unwrap_or(raw);
         if through.is_some() {

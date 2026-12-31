@@ -233,27 +233,28 @@ impl Battle {
     }
 
     /// What of a round comes through, and what that costs the helmet, the visor or the vest. `raw`: what it would do to bare skin.
-    pub(super) fn through_armour(&mut self, j: usize, raw: f32, head: Option<HeadPart>, legs: bool, way: [f32; 2]) -> f32 {
+    pub(super) fn through_armour(&mut self, j: usize, raw: f32, head: Option<HeadPart>, legs: bool, way: [f32; 2], round: Option<&super::rounds::Round>) -> f32 {
         let open_faces = self.config.open_faces;
         let v = &mut self.fighters[j];
         let kind = if head.is_some() { LootKind::Helmet } else { LootKind::Vest };
         let Some(kit) = v.wears(kind).filter(|_| !legs) else { return raw };
-        let through = raw * (1.0 - kit.takes());
+        let through = raw * (1.0 - round.map_or(kit.takes(), |r| r.stopped(kit.takes(), kit.level)));
+        let worn = raw * round.map_or(1.0, |r| r.wears);
         let broke = if head == Some(HeadPart::Face) && open_faces {
             if kit.visor <= 0.0 {
                 return raw;
             }
-            v.worn.visor -= raw;
+            v.worn.visor -= worn;
             (v.worn.visor <= 0.0).then_some(Piece::Visor)
         } else if head.is_some() {
-            v.helmet_left -= raw;
+            v.helmet_left -= worn;
             let gone = v.helmet_left <= 0.0;
             if gone {
                 v.puts(LootKind::Helmet, None);
             }
             gone.then_some(Piece::Helmet)
         } else {
-            v.vest_left -= raw;
+            v.vest_left -= worn;
             (kit.left > 0.0 && v.vest_left <= 0.0).then_some(Piece::Vest)
         };
         if let Some(piece) = broke {

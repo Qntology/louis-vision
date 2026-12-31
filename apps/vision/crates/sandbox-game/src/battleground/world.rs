@@ -2029,6 +2029,7 @@ impl Battle {
     }
 
     pub(super) fn reload(&mut self, i: usize) {
+        self.empties_for_another_kind(i);
         let close = self.config.close;
         let f = &mut self.fighters[i];
         // Every stroke of who swims breaks it off.

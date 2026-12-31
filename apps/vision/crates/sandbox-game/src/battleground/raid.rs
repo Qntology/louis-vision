@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use super::armour::Kit;
 use super::bag::{self, Bag};
 use super::foundry::{self, Plan, Stand};
-use super::kit::{Parts, Piece, LAMP, RAIL};
+use super::kit::{Find, Lying, Near, Parts, KINDS, Piece, Want, LAMP, RAIL};
+use super::rounds::{Pouch, ROUNDS};
 use super::wares::{self, of, Sort, CARTON, MEDKIT};
 use super::ways::Ways;
 use super::sound::Floor;
@@ -71,7 +72,35 @@ pub struct Lies {
     pub ware: u8,
     pub at: [f32; 3],
     pub found: bool,
+    pub left: u8,
     pub taken: bool,
+}
+
+/// Something at the feet of the player that would go into the bag: where it is kept, and what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stow {
+    Lies(usize),
+    /// A helmet or a vest among the things of every match, a gun or a part among those of kit.rs.
+    Loot(usize),
+    Lying(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtFeet {
+    pub stow: Stow,
+    pub ware: u8,
+    pub found: bool,
+    pub left: u8,
+    /// It has room in the bag.
+    pub room: bool,
+}
+
+/// Which line of the table a gun or a part is.
+pub fn ware_of(what: &Find) -> u8 {
+    match what {
+        Find::Gun(p) => wares::GUN + p.gun % 4,
+        Find::Part { slot, kind } => wares::PART + KINDS[..*slot as usize].iter().sum::<u8>() + kind - 1,
+    }
 }
 
 /// What is still in something that can be searched.
@@ -115,6 +144,9 @@ pub struct Raid {
     pub leaving: u32,
     pub at_gate: Option<usize>,
     pub end: Option<End>,
+    /// The rounds the player has, and which kind each of the others fires.
+    pub pouch: Pouch,
+    pub kinds: Vec<u8>,
     walks: Vec<Walk>,
     searched: u32,
     dropped: u32,
@@ -193,7 +225,7 @@ impl Battle {
             let at = dice.below(chests[n].left.len() as u32 + 1) as usize;
             chests[n].left.insert(at, key);
         }
-        let lying = plan.floors.iter().map(|(at, room)| Lies { ware: room.deals(&mut dice), at: *at, found: true, taken: false }).collect();
+        let lying = plan.floors.iter().map(|(at, room)| Lies { ware: room.deals(&mut dice), at: *at, found: true, left: 100, taken: false }).collect();
         let look = |f: [f32; 3]| (self.config.size_m / 2.0 - f[0]).atan2(self.config.size_m / 2.0 - f[2]);
         for i in 0..self.fighters.len() {
             let at = if i == 0 { start } else {
@@ -218,7 +250,7 @@ impl Battle {
             bag.takes(ware, false, 0.0);
         }
         let walks = vec![Walk::default(); self.fighters.len()];
-        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, locks, leaving: 0, at_gate: None, end: None, walks, searched: 0, dropped: 0 }));
+        self.raid = Some(Box::new(Raid { stage: Arc::new(Stage { plan, ways }), bag, open: false, chosen: 0, lying, chests, search: None, locks, leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds: vec![super::rounds::PLAIN; self.fighters.len()], walks, searched: 0, dropped: 0 }));
     }
 
     /// In which of the fighters the player sits. All that is here asks this and no number.
@@ -269,9 +301,14 @@ impl Battle {
     /// Kilograms on the body of the player beside his bag.
     pub fn worn_kg(&self) -> f32 {
         let f = self.player();
-        let guns: f32 = [f.piece(), f.kit.other].iter().flatten().map(|p| wares::GUNS_KG[p.gun as usize % 4]).sum();
-        let level = |on: bool, level: u8, kg: [f32; 3]| if on { kg[usize::from(level.clamp(1, 3)) - 1] } else { 0.0 };
-        guns + level(f.helmet, f.worn.helmet, wares::HELMETS_KG) + level(f.vest, f.worn.vest, wares::VESTS_KG)
+        let guns: f32 = [f.piece(), f.kit.other].iter().flatten().map(|p| of(wares::GUN + p.gun % 4).kg + p.parts.0.iter().filter(|k| **k > 0).count() as f32 * of(wares::PART).kg).sum();
+        let level = |on: bool, level: u8, first: u8| if on { of(first + level.clamp(1, 3) - 1).kg } else { 0.0 };
+        guns + level(f.helmet, f.worn.helmet, wares::HELMET) + level(f.vest, f.worn.vest, wares::VEST)
+    }
+
+    /// What somebody has of his health.
+    pub fn health_of(&self, i: usize) -> f32 {
+        self.fighters[i].health
     }
 
     /// How fast somebody goes with what he carries, of what he goes without. Only the player of a raid has a bag.
@@ -288,10 +325,30 @@ impl Battle {
     }
 
     /// What the key takes up where he stands, and whether it goes into the bag. What has room comes before what has not.
-    pub(super) fn ware_at_his_feet(&self) -> Option<(usize, bool)> {
+    pub(super) fn ware_at_his_feet(&self) -> Option<AtFeet> {
         let (r, me, worn) = (self.raid.as_ref()?, self.player(), self.worn_kg());
         let at = [me.x, me.y, me.z];
-        r.thing_near(at, |l| r.bag.has_room(l.ware, worn)).map(|n| (n, true)).or_else(|| r.thing_near(at, |_| true).map(|n| (n, false)))
+        let lies = |n: usize, room: bool| { let l = &r.lying[n]; AtFeet { stow: Stow::Lies(n), ware: l.ware, found: l.found, left: l.left, room } };
+        if let Some(n) = r.thing_near(at, |l| r.bag.has_room(l.ware, worn)) {
+            return Some(lies(n, true));
+        }
+        self.stows().map(|a| AtFeet { room: r.bag.has_room(a.ware, worn), ..a }).or_else(|| r.thing_near(at, |_| true).map(|n| lies(n, false)))
+    }
+
+    /// A gun, a part, a helmet or a vest at his feet that he has no use for himself: that is goods. None while there is one he would put on or take in hand.
+    fn stows(&self) -> Option<AtFeet> {
+        let (me, all) = (self.player(), self.at_his_feet(self.seat()));
+        if all.iter().any(|a| a.2 != Want::Leave) {
+            return None;
+        }
+        let found = AtFeet { stow: Stow::Lying(0), ware: 0, found: true, left: 100, room: false };
+        if let Some((near, Some(what), _)) = all.first() {
+            return match near { Near::Lying(n) => Some(AtFeet { stow: Stow::Lying(*n), ware: ware_of(what), ..found }), Near::Loot(n) => Some(AtFeet { stow: Stow::Loot(*n), ware: ware_of(what), ..found }) };
+        }
+        self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(me) && !self.wants(self.seat(), l)).find_map(|(n, l)| {
+            let (kit, first) = (self.kit_of(l)?, if l.kind == LootKind::Helmet { wares::HELMET } else { wares::VEST });
+            Some(AtFeet { stow: Stow::Loot(n), ware: first + kit.level.clamp(1, 3) - 1, left: (kit.part(l.kind) * 100.0).round() as u8, ..found })
+        })
     }
 
     /// What he stands before and has not searched yet.
@@ -308,17 +365,16 @@ impl Battle {
         if self.raid.is_none() {
             return false;
         }
-        if let Some((n, true)) = self.ware_at_his_feet() {
+        if let Some(a) = self.ware_at_his_feet().filter(|a| a.room) {
             let worn = self.worn_kg();
             let r = self.raid.as_mut().expect("a raid");
-            let l = r.lying[n];
-            r.bag.takes(l.ware, l.found, worn);
-            r.lying[n].taken = true;
-            match of(l.ware).sort {
-                Sort::Rounds(n) => self.fighters[0].spare += n,
-                Sort::Medical { heals: true } => self.fighters[0].medkits += 1,
-                _ => {}
+            r.bag.takes_used(a.ware, a.found, a.left, worn);
+            match a.stow {
+                Stow::Lies(n) => r.lying[n].taken = true,
+                Stow::Loot(n) => self.loot[n].taken = true,
+                Stow::Lying(n) => self.lying[n].taken = true,
             }
+            self.has_more_of(a.ware, 1);
             self.has_picked();
             return true;
         }
@@ -330,10 +386,27 @@ impl Battle {
         true
     }
 
-    /// The keys for the bag.
+    /// What the hands and the older rules know of something in the bag goes up or down with it.
+    fn has_more_of(&mut self, ware: u8, n: i32) {
+        let f = self.player_mut();
+        let more = |v: &mut u32| *v = (*v as i32 + n).max(0) as u32;
+        match of(ware).sort {
+            Sort::Rounds(kind) => self.adds_rounds(kind, n * wares::CARTON_HOLDS as i32),
+            Sort::Medical { heals: true } => more(&mut f.medkits),
+            Sort::Thrown(LootKind::Smoke) => more(&mut f.smokes),
+            Sort::Thrown(LootKind::Stun) => more(&mut f.stuns),
+            Sort::Thrown(_) => more(&mut f.grenades),
+            _ => {}
+        }
+    }
+
+    /// The keys for the bag, and for what the next magazine is filled with.
     pub(super) fn raid_keys(&mut self, input: &StepInput) {
         if self.raid.is_none() {
             return;
+        }
+        if self.pressed(input, "b") {
+            self.chooses_rounds();
         }
         let (opens, lets_go) = (self.pressed(input, "Tab"), self.pressed(input, "g"));
         let map = self.map_open;
@@ -358,14 +431,21 @@ impl Battle {
         let at = [x, self.lies_at(x, z, y + 0.1), z];
         let r = self.raid.as_mut().expect("a raid");
         let Some(p) = r.bag.gives(n) else { return };
-        r.lying.push(Lies { ware: p.ware, at, found: p.found, taken: false });
         r.dropped += 1;
         r.chosen = r.chosen.min(r.bag.all.len().saturating_sub(1));
-        let f = &mut self.fighters[0];
+        // Guns, parts and armour lie there as such again; a gun out of the bag is empty and bare.
         match of(p.ware).sort {
-            Sort::Rounds(n) => f.spare = f.spare.saturating_sub(n),
-            Sort::Medical { heals: true } => f.medkits = f.medkits.saturating_sub(1),
-            _ => {}
+            Sort::Gun(gun) => self.lying.push(Lying { what: Find::Gun(Piece { gun, mag: 0, parts: Parts::default() }), at, taken: false }),
+            Sort::Part { slot, kind } => self.lying.push(Lying { what: Find::Part { slot, kind }, at, taken: false }),
+            Sort::Armour { vest, level } => {
+                let kind = if vest { LootKind::Vest } else { LootKind::Helmet };
+                let kit = Kit::new(kind, level);
+                self.lays_kit(kind, Kit { left: kit.left * f32::from(p.left) / 100.0, ..kit }, at);
+            }
+            _ => {
+                r.lying.push(Lies { ware: p.ware, at, found: p.found, left: p.left, taken: false });
+                self.has_more_of(p.ware, -1);
+            }
         }
     }
 
@@ -374,14 +454,28 @@ impl Battle {
         let Some(mut r) = self.raid.take() else { return false };
         // What somebody who fell had with him of these kinds lies there as things for the bag.
         for l in self.loot.iter_mut().filter(|l| !l.taken) {
-            let ware = match l.kind { LootKind::Ammo => CARTON, LootKind::Medkit => MEDKIT, _ => continue };
+            let ware = match l.kind {
+                // Of the kind he fired himself.
+                LootKind::Ammo => {
+                    let whose = self.fighters.iter().enumerate().filter(|(_, f)| !f.alive).min_by(|a, b| (a.1.x - l.x).hypot(a.1.z - l.z).total_cmp(&(b.1.x - l.x).hypot(b.1.z - l.z)));
+                    whose.and_then(|(i, _)| ROUNDS.get(*r.kinds.get(i)? as usize)).map_or(CARTON, |k| k.carton)
+                }
+                LootKind::Medkit => MEDKIT,
+                LootKind::Grenade => wares::GRENADE,
+                LootKind::Smoke => wares::SMOKE,
+                LootKind::Stun => wares::STUN,
+                _ => continue,
+            };
             l.taken = true;
-            r.lying.push(Lies { ware, at: [l.x, l.y, l.z], found: true, taken: false });
+            r.lying.push(Lies { ware, at: [l.x, l.y, l.z], found: true, left: 100, taken: false });
         }
         let me = &self.fighters[0];
-        // An empty carton is thrown away, and so is a medkit that was used.
-        while r.bag.count(CARTON) > me.spare.div_ceil(wares::CARTON_HOLDS) && r.bag.uses_up(CARTON) {}
-        while r.bag.count(MEDKIT) > me.medkits && r.bag.uses_up(MEDKIT) {}
+        // An empty carton is thrown away, and so is a medkit that was used and a grenade that flew.
+        let spare = |kind: u8| if r.pouch.chosen == kind { me.spare } else { r.pouch.others[kind as usize] };
+        let cartons = [0u8, 1, 2].map(|k| (ROUNDS[k as usize].carton, spare(k).div_ceil(wares::CARTON_HOLDS)));
+        for (ware, has) in cartons.into_iter().chain([(MEDKIT, me.medkits), (wares::GRENADE, me.grenades), (wares::SMOKE, me.smokes), (wares::STUN, me.stuns)]) {
+            while r.bag.count(ware) > has && r.bag.uses_up(ware) {}
+        }
         r.chosen = r.chosen.min(r.bag.all.len().saturating_sub(1));
         if let Some((n, gone)) = r.search {
             let s = r.chests[n].stand;
@@ -401,7 +495,7 @@ impl Battle {
                         let long = dx.hypot(dz).max(0.1);
                         let (x, z) = (s.before[0] - 0.3 * dx / long + 0.4 * k * dz / long, s.before[2] - 0.3 * dz / long - 0.4 * k * dx / long);
                         let y = self.lies_at(x, z, s.before[1] + 0.1);
-                        r.lying.push(Lies { ware, at: [x, y, z], found: true, taken: false });
+                        r.lying.push(Lies { ware, at: [x, y, z], found: true, left: 100, taken: false });
                     }
                     if r.chests[n].left.is_empty() {
                         (r.search, r.chests[n].searched) = (None, true);
@@ -522,7 +616,7 @@ mod tests {
     fn lay(b: &mut Battle, ware: u8) {
         let me = b.player();
         let at = [me.x, me.y, me.z];
-        b.raid.as_mut().unwrap().lying.push(Lies { ware, at, found: true, taken: false });
+        b.raid.as_mut().unwrap().lying.push(Lies { ware, at, found: true, left: 100, taken: false });
     }
 
     fn named(name: &str) -> u8 {
@@ -878,6 +972,45 @@ mod tests {
             b.act_unseen(&[StepInput::wait(LEAVES)]).unwrap();
             let t = b.raid_truth().unwrap();
             assert!(b.over() && t.end == Some(End::Out) && t.gate == Some(gate));
+        }
+    }
+
+    #[test]
+    fn guns_parts_and_armour_he_does_not_need_go_into_the_bag_and_come_out_as_what_they_are() {
+        let mut b = raid(6);
+        b.raid.as_mut().unwrap().lying.clear();
+        let press = |b: &mut Battle, key: &str| { b.act_unseen(&[StepInput::hold(&[key], 1), StepInput::wait(1)]).unwrap(); };
+        // Two guns on him: a third, worse one, is goods. Its weight counts, on the back as in the bag.
+        let gun = |gun: u8| Find::Gun(Piece { gun, mag: 0, parts: Parts::default() });
+        let (free, light) = (state(&b).bag.free(), b.worn_kg());
+        b.player_mut().kit.other = Some(Piece { gun: 0, mag: 30, parts: Parts::default().with(RAIL, LAMP) });
+        assert!((b.worn_kg() - light - 3.9).abs() < 0.01, "{}", b.worn_kg() - light);
+        let at = { let me = b.player(); [me.x, me.y, me.z] };
+        b.fighters[0].spare = 200;
+        b.lying.push(Lying { what: gun(2), at, taken: false });
+        press(&mut b, "f");
+        assert_eq!((state(&b).bag.count(wares::GUN + 2), state(&b).bag.free()), (1, free - 6));
+        // A vest worse than his own, half shot.
+        b.lays_kit(LootKind::Vest, Kit { left: 100.0, ..Kit::new(LootKind::Vest, 1) }, at);
+        press(&mut b, "f");
+        let n = state(&b).bag.all.iter().position(|p| p.ware == wares::VEST).expect("in the bag");
+        assert_eq!((state(&b).bag.all[n].left, b.player().worn.vest, state(&b).bag.worth()), (50, 2, 240 + 45));
+        b.leaves_behind(n);
+        let lies = b.loot.last().unwrap();
+        assert!(!lies.taken && lies.kind == LootKind::Vest && (b.kit_of(lies).unwrap().left - 100.0).abs() < 1.5);
+        let n = state(&b).bag.all.iter().position(|p| p.ware == wares::GUN + 2).unwrap();
+        b.leaves_behind(n);
+        assert!(b.lying.last().is_some_and(|l| l.what == gun(2) && !l.taken));
+        // Grenades lie in it too, and each that flies is gone from there.
+        lay(&mut b, wares::GRENADE);
+        press(&mut b, "f");
+        assert_eq!((b.player().grenades, state(&b).bag.count(wares::GRENADE)), (1, 1));
+        b.act_unseen(&[StepInput::hold(&["5"], 1), StepInput::wait(1), StepInput { buttons: vec!["0".into()], repeat: Repeat(3), ..StepInput::default() }, StepInput::wait(20)]).unwrap();
+        assert_eq!((b.player().grenades, state(&b).bag.count(wares::GRENADE), b.flying.len()), (0, 0, 1));
+        for (slot, kinds) in KINDS.iter().enumerate() {
+            for kind in 1..=*kinds {
+                assert_eq!(of(ware_of(&Find::Part { slot: slot as u8, kind })).sort, Sort::Part { slot: slot as u8, kind });
+            }
         }
     }
 

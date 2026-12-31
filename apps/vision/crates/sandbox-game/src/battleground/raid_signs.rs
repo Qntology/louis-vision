@@ -4,8 +4,8 @@
 
 use super::bag::{ACROSS, DOWN, EASY_KG};
 use super::foundry::{ABOVE, BARRED, GATE, GROUND};
-use super::raid::LEAVES;
-use super::view::{read_number, View, DOOR_AT, FRAME_H, FRAME_W, PICK_AT};
+use super::raid::{AtFeet, Stow, LEAVES};
+use super::view::{read_number, View, DOOR_AT, FRAME_H, FRAME_W, PICK_AT, SPARE_AT};
 use super::wares::{of, WARES};
 use super::world::{Battle, Solid};
 use crate::render::GameFrame;
@@ -47,6 +47,8 @@ const FIRST: u32 = 10;
 /// Beside the sign for a door: a padlock, red without the key and green with it. And under the bar: the key that this gate wants.
 const LOCK_AT: (usize, usize) = (DOOR_AT.0 + 64, DOOR_AT.1);
 const ASKS: (usize, usize, usize, usize) = (W / 2 - 30, 218, 60, 23);
+/// Right of the rounds: two figures, the kind in the gun and the next.
+const KINDS_AT: (usize, usize, usize, usize) = (SPARE_AT.0 + 14, SPARE_AT.1 - 8, 40, 28);
 const OPENS: C = [60.0, 190.0, 100.0];
 const BARS: C = [220.0, 70.0, 56.0];
 
@@ -84,6 +86,8 @@ pub struct RaidSigns {
     /// The door before him is locked, and whether he has the key; and the key that the gate he stands in wants.
     pub locked: Option<bool>,
     pub asks: Option<u8>,
+    /// The kind of rounds in the gun and that of the next magazine (rounds.rs).
+    pub rounds: Option<[u8; 2]>,
     pub thing: Option<Thing>,
     pub bag: Option<Vec<Packed>>,
 }
@@ -116,6 +120,10 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
     }
     if plate(ASKS) && near(at(ASKS.0 + 8, ASKS.1 + 15), BARS, 60.0) {
         s.asks = read_number(frame, (ASKS.0 + 52, ASKS.1 + 4, DOT), INK).and_then(|n| n.checked_sub(FIRST)).filter(|w| (*w as usize) < WARES.len()).map(|w| w as u8);
+    }
+    if plate(KINDS_AT) {
+        let kind = |right: usize| read_number(frame, (KINDS_AT.0 + right, KINDS_AT.1 + 6, DOT), INK).filter(|n| (1..=super::rounds::KINDS as u32).contains(n)).map(|n| n as u8 - 1);
+        s.rounds = kind(18).zip(kind(36)).map(|(a, b)| [a, b]);
     }
     if plate(THING) {
         let n = THING_RIGHTS.map(|right| read_number(frame, (right, THING.1 + 4, DOT), INK));
@@ -195,11 +203,20 @@ impl View<'_> {
             self.fill(x + 3, y + 5, 20, 5, SEARCHES);
             self.fill(x + 3, y + 12, 20, 11, SEARCHES);
         }
-        let Some((n, room)) = game.ware_at_his_feet() else { return false };
-        if !room && (game.nearest_find().is_some() || game.loot.iter().any(|l| l.in_reach_of(game.player()))) {
+        if let Some(p) = &game.raid {
+            // Which kind is in the gun and which comes next.
+            let (x, y, w, h) = KINDS_AT;
+            self.fill(x, y, w, h, DARK);
+            let gun = usize::from(game.player().kit.second);
+            for (right, kind) in [(x + 18, p.pouch.loaded[gun]), (x + 36, p.pouch.chosen)] {
+                self.number(right, y + 6, u32::from(kind) + 1, DOT, WHITE);
+            }
+        }
+        let Some(AtFeet { ware, room, stow, .. }) = game.ware_at_his_feet() else { return false };
+        if !room && matches!(stow, Stow::Lies(_)) && (game.nearest_find().is_some() || game.loot.iter().any(|l| l.in_reach_of(game.player()))) {
             return false;
         }
-        let w = of(raid.lying[n].ware);
+        let w = of(ware);
         if room {
             self.letter(PICK_AT, WHITE);
         } else {
@@ -209,7 +226,7 @@ impl View<'_> {
         self.fill(PICK_AT.0 + 32, PICK_AT.1, 26, 26, DARK);
         self.fill(PICK_AT.0 + 35, PICK_AT.1 + 3, 20, 20, w.paint);
         self.fill(THING.0, THING.1, THING.2, THING.3, DARK);
-        let said = [u32::from(raid.lying[n].ware) + FIRST, w.worth, u32::from(w.cells[0]) * 10 + u32::from(w.cells[1]), w.kg.round() as u32];
+        let said = [u32::from(ware) + FIRST, w.worth, u32::from(w.cells[0]) * 10 + u32::from(w.cells[1]), w.kg.round() as u32];
         for (right, n) in THING_RIGHTS.into_iter().zip(said) {
             self.number(right, THING.1 + 4, n, DOT, WHITE);
         }
@@ -331,7 +348,7 @@ mod tests {
         let at = [me.x, me.y, me.z];
         let r = b.raid.as_mut().unwrap();
         r.lying.clear();
-        r.lying.push(Lies { ware, at, found: true, taken: false });
+        r.lying.push(Lies { ware, at, found: true, left: 100, taken: false });
     }
 
     #[test]
@@ -344,7 +361,7 @@ mod tests {
                 let r = b.raid.as_ref().unwrap();
                 let kg = r.bag.kg() + b.worn_kg();
                 assert_eq!((s.worth, s.kg, s.free, s.slowed), (Some(r.bag.worth()), Some(kg.round() as u32), Some(r.bag.free()), kg > EASY_KG), "seed {seed}");
-                assert!(s.bag.is_none() && s.searching.is_none() && s.leaving.is_none() && s.thing.is_none());
+                assert!(s.rounds == Some([0, 0]) && s.bag.is_none() && s.searching.is_none() && s.leaving.is_none() && s.thing.is_none());
                 b.raid.as_mut().unwrap().bag.takes(ware, true, 0.0);
             }
         }
@@ -361,6 +378,8 @@ mod tests {
             assert!(super::super::player::read_signs(&b.frame()).can_pick);
         }
         while b.raid.as_mut().unwrap().bag.takes(12, true, 0.0) {}
+        b.raid.as_mut().unwrap().pouch = super::super::rounds::Pouch { others: [0; 3], chosen: 2, loaded: [1, 0] };
+        assert_eq!(both(&b, "other rounds").rounds, Some([1, 2]));
         lay(&mut b, 12);
         assert_eq!(both(&b, "too heavy").thing.map(|t| t.room), Some(false));
         let said = super::super::player::read_signs(&b.frame());
@@ -402,7 +421,7 @@ mod tests {
         // One on its side.
         let mut b = raid(1, 0.0);
         let r = b.raid.as_mut().unwrap();
-        (r.open, r.bag.all) = (true, vec![Put { ware: 13, at: [4, 2], turned: true, found: true }]);
+        (r.open, r.bag.all) = (true, vec![Put { ware: 13, at: [4, 2], turned: true, found: true, left: 100 }]);
         assert_eq!(both(&b, "on its side").bag, Some(vec![Packed { ware: 13, at: [4, 2], turned: true, chosen: true }]));
     }
 
