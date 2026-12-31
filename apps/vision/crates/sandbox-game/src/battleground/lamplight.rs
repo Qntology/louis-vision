@@ -6,6 +6,7 @@ use rayon::prelude::*;
 use super::kit::{LASER, RAIL};
 use super::house_lamps::{self, HouseLamp};
 use super::lamp::{self, outside, soft, Reaches};
+use super::night_sights::made_lighter;
 use super::view::{View, FRAME_H, FRAME_W};
 use super::world::{heading, turn_between, Battle};
 
@@ -36,6 +37,9 @@ pub struct Gloom<'a> {
     game: &'a Battle,
     eye: [f32; 3],
     lamps: Vec<Reaches>,
+    /// By how much a sight for the night makes all of it lighter, and its own weak lamp.
+    gain: Option<f32>,
+    own: Option<(lamp::Lamp, f32)>,
     /// Lamps of houses that burn outside and near enough to matter.
     burn: Vec<HouseLamp>,
     rooms: Vec<u32>,
@@ -62,13 +66,14 @@ impl<'a> Gloom<'a> {
         let blue = [0.78, 0.92, 1.24].map(|v: f32| 1.0 + (v - 1.0) * dark);
         let light = outside(dark);
         let burn = if dark > 0.0 { game.house_lamps.outside_near(eye, 130.0, game.step) } else { Vec::new() };
-        Some(Gloom { game, eye, lamps, burn, rooms, dark, outside: blue.map(|b| b * light), sky: [0.05f32, 0.065, 0.11].map(|v| v.powf(dark)) })
+        let (gain, own) = View::tube_light(game);
+        Some(Gloom { game, eye, lamps, gain, own, burn, rooms, dark, outside: blue.map(|b| b * light), sky: [0.05f32, 0.065, 0.11].map(|v| v.powf(dark)) })
     }
 
     /// Inside of smoke, where nothing but the smoke is seen.
     pub fn in_smoke(&self) -> f32 {
         let own = self.lamps.iter().any(|l| l.lamp.who == 0);
-        (self.outside[1] + if own { 0.35 } else { 0.0 }).min(1.0)
+        made_lighter(self.outside[1] + if own { 0.35 } else { 0.0 }, self.gain).min(1.0)
     }
 
     /// One upright line of the picture, `far`: how far away each of its points is, over the ground.
@@ -85,7 +90,7 @@ impl<'a> Gloom<'a> {
             let at = far[y];
             if !at.is_finite() {
                 if self.dark > 0.0 {
-                    *c = std::array::from_fn(|k| (f32::from(c[k]) * self.sky[k]) as u8);
+                    *c = std::array::from_fn(|k| (f32::from(c[k]) * self.sky[k] * self.gain.unwrap_or(1.0)).min(255.0) as u8);
                 }
                 continue;
             }
@@ -105,6 +110,7 @@ impl<'a> Gloom<'a> {
                 },
             };
             let lit: f32 = self.lamps.iter().map(|l| l.on(p)).sum::<f32>().min(1.25);
+            let lit = self.own.as_ref().map_or(lit, |(l, much)| (lit + l.on(p) * much).min(1.25));
             let burns = match room {
                 Some(i) if self.game.config.lamps_break => self.game.houses[i as usize].storey_at(p).map_or([0.0; 3], |s| self.game.house_lamps.in_room(i as usize, s, p, self.game.step).0),
                 None if !self.burn.is_empty() => house_lamps::sum(self.burn.iter(), p, self.game.step).0,
@@ -112,7 +118,7 @@ impl<'a> Gloom<'a> {
             };
             *c = std::array::from_fn(|k| {
                 let day = if burns[k] > 0.0 { (self.outside[k] * dim + burns[k]).min(1.05) } else { self.outside[k] * dim };
-                (f32::from(c[k]) * (day + (1.0 - day.min(1.0)) * lit * LAMP_INK[k])).min(255.0) as u8
+                (f32::from(c[k]) * made_lighter(day + (1.0 - day.min(1.0)) * lit * LAMP_INK[k], self.gain)).min(255.0) as u8
             });
         }
     }

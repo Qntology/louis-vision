@@ -194,7 +194,7 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
 /// Something for the eyes or the ears as it lies there, twice as large as it is, as the parts are.
 fn worn(all: &mut Heap, item: super::super::wear::Item) {
     use super::super::earwear::{HEADSET, WIRELESS};
-    use super::super::wear::{EARS, EYES};
+    use super::super::wear::{EARS, EYES, NIGHT};
     let dark = Paint { seed: 3, ..paint(Kind::Metal, [34.0, 34.0, 37.0]) };
     if item.place as usize == EYES {
         for s in [-1.0f32, 1.0] {
@@ -202,6 +202,15 @@ fn worn(all: &mut Heap, item: super::super::wear::Item) {
             all.limb([s * 0.125, 0.07, 0.0], [s * 0.13, 0.02, -0.2], 0.008, 0.008, dark);
         }
         all.limb([-0.13, 0.085, 0.004], [0.13, 0.085, 0.004], 0.009, 0.009, dark);
+    } else if item.place as usize == NIGHT {
+        // The mount, and as many tubes as it has.
+        let at: &[f32] = match item.kind { 3 => &[-0.06, 0.06], 4 => &[-0.15, -0.05, 0.05, 0.15], _ => &[0.0] };
+        let r = if item.kind == 4 { 0.04 } else { 0.05 };
+        for x in at {
+            all.drum([*x, 0.055, -0.1], [*x, 0.055, 0.1], r, dark);
+            all.drum([*x, 0.055, 0.1], [*x, 0.055, 0.108], r * 0.8, paint(Kind::Glass, if item.kind == 5 { [170.0, 90.0, 50.0] } else { [50.0, 110.0, 66.0] }));
+        }
+        all.cube([0.0, 0.11, -0.02], [0.03 + at.len() as f32 * 0.02, 0.012, 0.04], frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]), dark);
     } else if item.place as usize == EARS && item.kind == HEADSET {
         let round = |k: i32| { let a = k as f32 * 0.35; [0.14 * a.sin(), 0.035, 0.14 * a.cos()] };
         (-4..4).for_each(|k| all.limb(round(k), round(k + 1), 0.012, 0.012, dark));

@@ -178,6 +178,9 @@ pub struct BattleConfig {
     /// Houses have lamps, and a round puts them out (house_lamps.rs). With `close`.
     #[serde(default)]
     pub lamps_break: bool,
+    /// Sights for the night lie about (night_sights.rs). With `parts`.
+    #[serde(default)]
+    pub night_sights: bool,
 }
 
 fn yes() -> bool {
@@ -186,7 +189,7 @@ fn yes() -> bool {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, armour_levels: false, open_faces: false, kicks_doors: false, leans: false }
     }
 }
 
@@ -2173,7 +2176,7 @@ impl Battle {
             && a.blind == 0
             && !(self.air.is_some() && (i == 0 || j == 0))
             && (!self.blocked(a.eye(), b.chest()) || b.lean.abs() > 0.3 && !self.blocked(a.eye(), b.eye()))
-            && !self.smoked(a.eye(), b.chest())
+            && !self.smoke_hides(i, a.eye(), b.chest())
             && !self.in_the_green(a.eye(), b)
             && !self.is_lost_in_the_dark(i, j)
     }
@@ -2245,12 +2248,17 @@ impl Battle {
 
     /// Whether smoke hangs between two places, or about one of them.
     pub fn smoked(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+        self.smoked_by(a, b, 1.0)
+    }
+
+    /// The same when only so much of every cloud hides anything.
+    pub(super) fn smoked_by(&self, a: [f32; 3], b: [f32; 3], part: f32) -> bool {
         self.clouds.iter().any(|c| {
             let (d, m) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c.at[0] - a[0], c.at[1] - a[1], c.at[2] - a[2]]);
             let long = d.iter().map(|v| v * v).sum::<f32>().max(1e-6);
             let t = (d.iter().zip(&m).map(|(p, q)| p * q).sum::<f32>() / long).clamp(0.0, 1.0);
             let off = (0..3).map(|k| (m[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
-            off < c.radius() * 0.85
+            off < c.radius() * 0.85 * part
         })
     }
 

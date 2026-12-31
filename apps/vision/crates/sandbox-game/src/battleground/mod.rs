@@ -34,6 +34,7 @@ pub mod ear_wear_drills;
 pub mod ears;
 pub mod earwear;
 mod fall_in;
+pub mod night_sights;
 pub mod onsets;
 pub mod outdoors;
 pub mod soils;

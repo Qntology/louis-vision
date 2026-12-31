@@ -44,7 +44,7 @@ impl Fighter {
 impl BattleConfig {
     /// What this and the files of what is worn add, each by its word of `BATTLE_TRY`, for the player and the bots alike.
     pub(super) fn with_eyes_and_ears(self) -> Self {
-        BattleConfig { eyes_come_back: on_trial("eyewear") || on_trial("night-sights"), eyewear: on_trial("eyewear"), earwear: on_trial("earwear"), lamps_break: on_trial("lamps-break"), ..self }
+        BattleConfig { eyes_come_back: on_trial("eyewear") || on_trial("night-sights"), eyewear: on_trial("eyewear"), earwear: on_trial("earwear"), lamps_break: on_trial("lamps-break"), night_sights: on_trial("night-sights"), ..self }
     }
 }
 
@@ -57,8 +57,8 @@ impl Battle {
             f.blind = f.blind.max(steps as u32);
             return;
         }
-        let (lets, comes) = f.lets_stun();
-        let (white, back) = ((steps * WHITE * lets) as u32, (steps * WAY_BACK * comes) as u32);
+        let ((lets, comes), tube) = (f.lets_stun(), f.tube_glares().1);
+        let (white, back) = ((steps * WHITE * lets * tube) as u32, (steps * WAY_BACK * comes * tube) as u32);
         // The longer of two, not their sum.
         if white + back > f.blind + f.kit.dazed.left {
             f.kit.dazed = Dazed { left: back, of: back };
@@ -167,6 +167,22 @@ mod tests {
         };
         let (near, middle, away) = (sees_from(6.0), sees_from(30.0), sees_from(80.0));
         assert!(near + 5 < middle && middle + 5 < away, "{near} {middle} {away}");
+    }
+
+    #[test]
+    fn a_bot_sees_no_lamp_through_a_thick_veil() {
+        use super::super::kit::{Parts, LAMP, RAIL};
+        let sees = |veiled: bool| {
+            let mut b = plain(50.0, BattleConfig { dark: 1.0, ..fades(true) });
+            let f = &mut b.fighters[0];
+            (f.armed, f.raised, f.kit.parts, f.kit.lamp_on) = (true, 1.0, Parts::default().with(RAIL, LAMP), true);
+            if veiled {
+                b.stuns(1, 3.0);
+                b.fighters[1].blind = 0;
+            }
+            b.sees_a_lamp(1).is_some()
+        };
+        assert!(sees(false) && !sees(true));
     }
 
     #[test]

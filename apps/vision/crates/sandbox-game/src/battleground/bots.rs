@@ -253,6 +253,14 @@ impl Battle {
         to_go > 0.0 && (shrinks || to_go / 4.0 + 12.0 > left)
     }
 
+    /// Looks and listens on its usual beat, whatever else it is at. True: it sees somebody.
+    pub(super) fn looks_about(&mut self, i: usize) -> bool {
+        if (self.step + i as u64) % 6 == 0 {
+            self.perceive(i, self.fighters[i].mind.level.skill());
+        }
+        self.fighters[i].mind.known.is_some_and(|k| k.seen)
+    }
+
     fn perceive(&mut self, i: usize, skill: &Skill) {
         let near = |j: usize| (self.fighters[j].x - self.fighters[i].x).hypot(self.fighters[j].z - self.fighters[i].z);
         let seen = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive && near(j) < skill.reach && self.sees(i, j, skill.reach)).min_by(|a, b| near(*a).total_cmp(&near(*b)));

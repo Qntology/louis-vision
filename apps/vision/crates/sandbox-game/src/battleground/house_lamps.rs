@@ -217,7 +217,7 @@ impl Battle {
                 continue;
             }
             let before = turn_between(f.yaw, (l.at[0] - f.x).atan2(l.at[2] - f.z)).abs() < 0.96;
-            let saw = l.burns && f.blind == 0 && before && !self.blocked(f.eye(), l.at) && !self.smoked(f.eye(), l.at);
+            let saw = l.burns && f.blind == 0 && !self.is_veiled(j, far) && before && !self.blocked(f.eye(), l.at) && !self.smoked(f.eye(), l.at);
             let at = if saw {
                 // Back along the round, as far as it can have come through the open.
                 let back = self.first_block(l.at, d.map(|v| -v), 40.0);
@@ -232,7 +232,7 @@ impl Battle {
         }
     }
 
-    /// A bot of the best level that has a lamp on its gun, stands in a lit room which would be dark without that light, and knows that somebody is about whom
+    /// A bot of the best level that has a lamp on its gun or a sight for the night, stands in a lit room which would be dark without that light, and knows that somebody is about whom
     /// it does not see, shoots the lamp out; half of them do. True: that is what it does in this step.
     pub(super) fn bot_puts_a_lamp_out(&mut self, i: usize) -> bool {
         let f = &self.fighters[i];
@@ -245,13 +245,21 @@ impl Battle {
         }
         let eye = f.eye();
         let Some(house) = self.homes.as_ref().and_then(|h| h.house_at(eye)) else { return false };
+        // Blind he hits nothing, and from a grenade he runs.
+        if f.veil() > 0.5 || f.kit.dazzled > 0.8 || self.flying.iter().any(|g| (g.at[0] - f.x).hypot(g.at[2] - f.z) < 10.0) {
+            return false;
+        }
         let storey = self.houses[house as usize].storey_at(eye);
         let lamps = self.house_lamps.of_house(house as usize);
         let Some(l) = lamps.iter().find(|l| Some(l.storey) == storey && l.kind != Fixture::Wall && l.broke.is_none() && l.burns).copied() else { return false };
         let to = [l.at[0] - eye[0], l.at[1] - eye[1], l.at[2] - eye[2]];
         let flat = to[0].hypot(to[2]);
-        if flat > SHOOTS_FROM_M || flat < 1.0 || self.light_at(eye) - self.house_light(eye) > super::lamp::DIM || self.blocked(eye, l.at) {
+        if flat > SHOOTS_FROM_M || flat < 1.0 || self.light_without_lamps(eye) > super::lamp::DIM || self.blocked(eye, l.at) {
             return false;
+        }
+        if self.looks_about(i) {
+            // Somebody has come: from the next step on he is what counts.
+            return true;
         }
         let (way, up) = (to[0].atan2(to[2]), (to[1] / flat).atan());
         let f = &mut self.fighters[i];
@@ -267,7 +275,8 @@ impl Battle {
 
     /// Whether the dark is no worse for him than for the other.
     fn sees_without_it(&self, i: usize) -> bool {
-        self.config.lamps && self.fighters[i].kit.has_lamp()
+        let f = &self.fighters[i];
+        self.config.lamps && f.kit.has_lamp() || f.has_a_tube()
     }
 }
 
@@ -436,6 +445,109 @@ pub(super) mod tests {
         };
         let (saw, heard) = (knows(true), knows(false));
         assert!(saw.0 < -1.0 && heard == (0.0, 0.0), "{saw:?} {heard:?}");
+    }
+
+    /// A bot of the best level with a lamp on its gun in a lit room, that knows of somebody outside: one of those that shoot lamps out.
+    fn about_to(dark: f32) -> (Battle, usize) {
+        let n = (0..40u64).find(|n| hash2((7003 + n) ^ 0x6f75_74, 1, 0) & 1 == 1).unwrap();
+        let (mut b, k) = in_a_lit_room(7003 + n, dark, false);
+        let (at, me) = (b.house_lamps.all[k].at, b.player().clone());
+        b.fighters[0].alive = false;
+        let f = &mut b.fighters[1];
+        (f.alive, f.mind.level, f.x, f.y, f.z, f.armed, f.mag, f.spare, f.yaw) = (true, Level::High, me.x, me.y, me.z, true, 30, 60, 0.0);
+        f.kit.parts = Parts::default().with(RAIL, LAMP);
+        b.step = 600;
+        f_knows(&mut b, (at[0] + 20.0, at[2]));
+        (b, k)
+    }
+
+    fn f_knows(b: &mut Battle, at: (f32, f32)) {
+        b.fighters[1].mind.known = Some(Known { who: 0, at, step: b.step, seen: false });
+    }
+
+    #[test]
+    fn it_does_not_shoot_lamps_while_it_is_blind_or_a_grenade_lies_near() {
+        assert!(about_to(1.0).0.bot_puts_a_lamp_out(1));
+        let mut b = about_to(1.0).0;
+        b.config.eyes_come_back = true;
+        b.stuns(1, 3.0);
+        assert!(!b.bot_puts_a_lamp_out(1));
+        // The white is over, and most of the veil is still there.
+        b.fighters[1].blind = 0;
+        assert!(b.fighters[1].veil() > 0.5 && !b.bot_puts_a_lamp_out(1));
+        let mut b = about_to(1.0).0;
+        b.fighters[1].kit.dazzled = 0.9;
+        assert!(!b.bot_puts_a_lamp_out(1));
+        let mut b = about_to(1.0).0;
+        (b.fighters[1].grenades, b.fighters[1].pitch, b.fighters[1].throw_hard) = (1, -1.2, 0.05);
+        b.pull_pin(1, super::super::world::LootKind::Grenade);
+        while b.flying.is_empty() {
+            b.advance(&StepInput::wait(1));
+        }
+        let at = b.house_lamps.all[0].at;
+        let there = (b.fighters[1].x + 20.0, at[2]);
+        f_knows(&mut b, there);
+        assert!(!b.bot_puts_a_lamp_out(1));
+    }
+
+    #[test]
+    fn it_goes_on_looking_meanwhile_and_gives_up_for_somebody_it_sees() {
+        let (mut b, _) = about_to(1.0);
+        let f = b.fighters[1].clone();
+        let he = &mut b.fighters[0];
+        (he.alive, he.x, he.y, he.z) = (true, f.x + 1.0, f.y, f.z + 2.5);
+        he.stays_put();
+        for _ in 0..6 {
+            b.step += 1;
+            b.fighters[1].yaw = 0.3;
+            b.bot_puts_a_lamp_out(1);
+        }
+        assert!(b.fighters[1].mind.known.is_some_and(|k| k.seen) && !b.bot_puts_a_lamp_out(1));
+    }
+
+    #[test]
+    fn whether_the_room_would_be_dark_is_asked_without_its_lamp() {
+        let (b, k) = about_to(0.0);
+        // Close under a lamp by day the two together are more than one sees.
+        let at = b.house_lamps.all[k].at;
+        let p = [at[0], at[1] - 0.3, at[2]];
+        let mut out = b.clone();
+        out.house_lamps.all.iter_mut().for_each(|l| l.burns = false);
+        assert!(b.light_without_lamps(p) == out.light_at(p) && b.light_at(p) > out.light_at(p));
+        // With a little more light let in, what is cut off at the top would make a room of daylight a dark one.
+        let mut b = b;
+        b.doors.iter_mut().for_each(|d| d.part = 1.0);
+        let h = &b.houses[b.house_lamps.all[k].house as usize];
+        let spots: Vec<[f32; 3]> = (1..20).flat_map(|i| (1..20).map(move |j| (i as f32 / 20.0, j as f32 / 20.0))).map(|(u, v)| [h.lo[0] + (h.hi[0] - h.lo[0]) * u, h.floor + 1.6, h.lo[1] + (h.hi[1] - h.lo[1]) * v]).collect();
+        let wrong = spots.iter().filter(|p| b.light_without_lamps(**p) > super::super::lamp::DIM && b.light_at(**p) - b.house_light(**p) <= super::super::lamp::DIM).count();
+        assert!(wrong > 0, "nowhere does it matter");
+        let p = *spots.iter().find(|p| b.light_without_lamps(**p) > super::super::lamp::DIM && b.light_at(**p) - b.house_light(**p) <= super::super::lamp::DIM && (p[0] - at[0]).hypot(p[2] - at[2]) > 1.1 && !b.blocked(**p, at)).expect("one from where it could shoot");
+        (b.fighters[1].x, b.fighters[1].z) = (p[0], p[2]);
+        assert!(!b.bot_puts_a_lamp_out(1));
+    }
+
+    #[test]
+    fn through_the_veil_of_a_stun_grenade_no_lamp_is_seen_to_go() {
+        let (mut b, k) = in_a_lit_room(7003, 1.0, false);
+        b.config.eyes_come_back = true;
+        let (at, floor) = (b.house_lamps.all[k].at, b.player().y);
+        let f = &mut b.fighters[1];
+        (f.alive, f.mind.level, f.x, f.y, f.z, f.yaw) = (true, Level::High, at[0] + 2.0, floor, at[2] + 1.0, -std::f32::consts::FRAC_PI_2);
+        b.stuns(1, 3.0);
+        b.fighters[1].blind = 0;
+        b.strikes_lamps([at[0] - 4.0, at[1] - 0.8, at[2]], { let l = 16.64f32.sqrt(); [4.0 / l, 0.8 / l, 0.0] }, 6.0, 0);
+        assert_eq!(b.fighters[1].mind.known.map(|k| k.at), Some((at[0], at[2])), "it only heard the glass");
+    }
+
+    #[test]
+    fn who_sees_somebody_else_is_not_told() {
+        let (mut b, k) = in_a_lit_room(7003, 1.0, false);
+        let (at, floor) = (b.house_lamps.all[k].at, b.player().y);
+        let f = &mut b.fighters[1];
+        (f.alive, f.mind.level, f.x, f.y, f.z) = (true, Level::High, at[0] + 2.0, floor, at[2] + 1.0);
+        f.mind.known = Some(Known { who: 0, at: (7.0, 7.0), step: 0, seen: true });
+        b.strikes_lamps([at[0], at[1] - 1.0, at[2]], [0.0, 1.0, 0.0], 2.0, 0);
+        assert!(b.house_lamps.all[k].broke.is_some() && b.fighters[1].mind.known.unwrap().at == (7.0, 7.0));
     }
 
     #[test]

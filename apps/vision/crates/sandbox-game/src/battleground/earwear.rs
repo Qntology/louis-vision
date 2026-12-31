@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn a_headset_goes_under_no_helmet_of_the_third_level() {
         let mut b = field(0.0);
-        let headset = Item { place: EARS as u8, kind: HEADSET };
+        let headset = Item::new(EARS, HEADSET);
         b.fighters[0].puts(LootKind::Helmet, Some(Kit::new(LootKind::Helmet, 2)));
         assert_eq!(b.holds(0).wants(&Find::Wear(headset)), Want::Take);
         assert!(b.wears(0, headset));

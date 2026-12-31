@@ -145,7 +145,7 @@ const LEAST_POINTS: u32 = 10;
 pub fn people_shown(game: &Battle) -> Vec<Shown> {
     let eye = game.camera();
     let me = game.player();
-    if me.blind > 0 || game.map_open || game.config.official_screen && game.smoked(eye, eye) {
+    if me.blind > 0 || game.map_open || game.config.official_screen && game.smoke_hides(0, eye, eye) {
         return Vec::new();
     }
     let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
