@@ -35,7 +35,9 @@ const THROW_AFTER: u32 = 18;
 const FUSE: u32 = 135;
 const BLAST_M: f32 = 9.0;
 /// By the published rules: five seconds, begun as it leaves the hand unless it is held on to with the pin out.
-const REAL_FUSE: u32 = 150;
+const REAL_FUSE: u32 = real::FUSE_STEPS;
+/// Steps from the button that is let go to the hand that opens.
+pub(super) const THROWN_IN: u32 = 12;
 /// A stun grenade bursts 0.7 s after it first touched anything, or at the end of its fuse (update 6.2).
 const STUN_AFTER_TOUCH: u32 = 21;
 /// Read frame by frame from three standing throws in the training place of the PC version, landing after 3.0 to 3.3 s at about 45 m
@@ -637,6 +639,8 @@ pub struct Battle {
     /// What the player holds instead of the rifle to throw it, and whether its pin is out.
     pub(super) to_throw: Option<LootKind>,
     pin_out: bool,
+    /// Steps the fuse of what the player holds has burnt already: with the pin out `r` lets it, as in the published controls.
+    burnt: Option<u32>,
     shot_held: bool,
     /// Steps since the player began to aim: a scope shows nothing at first.
     pub(super) aims_for: u32,
@@ -775,7 +779,7 @@ impl Battle {
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
             hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
-            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, shot_held: false, aims_for: 0,
+            rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
             let (x, z) = (battle.rng.range_f32(4.0, size - 4.0), battle.rng.range_f32(4.0, size - 4.0));
@@ -1612,7 +1616,7 @@ impl Battle {
         if self.config.like {
             let beside = |k: &str| input.has(k) || self.held.iter().any(|h| h == k);
             let lost = beside("LeftControl") || beside("LeftAlt");
-            (reload, pick) = (reload && !lost, pick && !lost);
+            (reload, pick) = (reload && !lost && !self.pin_out, pick && !lost);
             let held = input.has("GraveAccent") && !lost;
             let direct = heal && !lost && self.config.official_screen;
             self.picked = held && (self.picked || input.dx != 0 || input.dy != 0) || !held && self.picked;
@@ -1747,10 +1751,26 @@ impl Battle {
             let from = self.to_throw.and_then(|k| KINDS.iter().position(|o| *o == k)).map_or(0, |i| i + 1);
             self.to_throw = (0..3).map(|i| KINDS[(from + i) % 3]).find(|k| has(*k));
         }
-        if ["1", "2", "x"].iter().any(|k| self.pressed(input, k)) {
+        if ["1", "2", "x"].iter().any(|k| self.pressed(input, k)) && self.burnt.is_none() {
             (self.to_throw, self.pin_out) = (None, false);
         }
         let Some(kind) = self.to_throw else { return };
+        if let Some(burnt) = self.burnt.filter(|_| self.pin_out).map(|b| b + 1) {
+            self.burnt = Some(burnt);
+            if burnt >= self.fuse(kind) {
+                // Held for too long.
+                self.burnt = None;
+                let f = &mut self.fighters[0];
+                if kind == LootKind::Stun { f.stuns -= 1 } else { f.grenades -= 1 }
+                let mut g = self.leaves_the_hand(0, kind, self.fighters[0].yaw, 0.0, 0.0);
+                g.left = 1;
+                self.flying.push(g);
+                (self.to_throw, self.pin_out) = (None, false);
+                return;
+            }
+        } else if self.pin_out && kind != LootKind::Smoke && self.config.real && self.pressed(input, "r") {
+            self.burnt = Some(0);
+        }
         if input.presses("0") && !self.pin_out {
             self.pin_out = true;
             let at = self.fighters[0].chest();
@@ -1763,7 +1783,7 @@ impl Battle {
                 _ => f.grenades -= 1,
             }
             // It leaves the hand 0.4 s after the button.
-            (f.in_hand, f.throw_left, f.throw_hard, f.heal_left) = (kind, 12, 1.0, 0);
+            (f.in_hand, f.throw_left, f.throw_hard, f.heal_left) = (kind, THROWN_IN, 1.0, 0);
             (self.to_throw, self.pin_out) = (None, false);
         }
     }
@@ -1786,7 +1806,14 @@ impl Battle {
 
     fn throw(&mut self, i: usize) {
         let f = &self.fighters[i];
-        self.flying.push(self.leaves_the_hand(i, f.in_hand, f.yaw, f.pitch, f.throw_hard));
+        let mut g = self.leaves_the_hand(i, f.in_hand, f.yaw, f.pitch, f.throw_hard);
+        if i == 0 {
+            // It burnt on while the arm went forward.
+            if let Some(burnt) = self.burnt.take() {
+                g.left = g.left.saturating_sub(burnt + THROWN_IN).max(1);
+            }
+        }
+        self.flying.push(g);
     }
 
     fn leaves_the_hand(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32, hard: f32) -> Flying {
@@ -1856,6 +1883,17 @@ impl Battle {
             self.flight(&mut g);
         }
         g.at
+    }
+
+    /// The way of a throw, step by step, until its fuse would end.
+    pub(super) fn way_of_a_throw(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
+        let mut g = self.leaves_the_hand(i, kind, yaw, pitch, 1.0);
+        let mut way = Vec::new();
+        while g.left > 0 {
+            self.flight(&mut g);
+            way.push(g.at);
+        }
+        way
     }
 
     fn fly(&mut self) {

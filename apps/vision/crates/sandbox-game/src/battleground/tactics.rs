@@ -36,6 +36,8 @@ pub enum Plan {
     Usual,
     /// A plan of the scene, told everything; some scenes have several.
     Best(u8),
+    /// The same for a room and a rock, with the official keys: thrown at the place, or held back with the fuse burning so that it bursts as it comes there.
+    Throws { burns: bool },
 
 }
 
@@ -54,6 +56,8 @@ pub struct Throw {
     pub yaw: f32,
     pub pitch: f32,
     pub misses: f32,
+    /// Steps after which it is there: so long the fuse has to burn when it leaves the hand.
+    pub after: u32,
 }
 
 fn told(all: bool) -> Told {
@@ -62,10 +66,17 @@ fn told(all: bool) -> Told {
 
 /// The scene of a seed, or none when its island has no place for it.
 pub fn set(scene: Scene, seed: u64, level: Level) -> Option<Battle> {
+    set_by(scene, seed, level, false)
+}
+
+/// `like`: with the keys of the official game.
+pub fn set_by(scene: Scene, seed: u64, level: Level, like: bool) -> Option<Battle> {
     let around = matches!(scene, Scene::Crossfire | Scene::Outnumbered | Scene::Passing);
     let bots = if around { 3 } else { 1 };
     let mut b = Battle::new(seed, BattleConfig { size_m: 300.0, bots, first_wait_s: 600.0, bots_play: level, throwables: true, real: true, green: matches!(scene, Scene::Outnumbered | Scene::Passing), ..BattleConfig::default() });
     b.loot.clear();
+    // Only the keys and the clock: nobody comes by plane.
+    b.config.like = like;
     b.goes_on = true;
     let dice = |b: &mut Battle, a: f32, c: f32| b.dice(a, c);
     let mut found = None;
@@ -165,12 +176,53 @@ impl Battle {
                 let far = ((end[0] - at[0]).powi(2) + (end[1] - at[1]).powi(2) + (end[2] - at[2]).powi(2)).sqrt();
                 let own = (end[0] - f.x).hypot(end[2] - f.z);
                 if best.is_none_or(|b| far < b.misses) && (kind != LootKind::Grenade || own > 7.0 || self.blocked([end[0], end[1] + 0.3, end[2]], f.chest())) && !self.blocked([end[0], end[1] + 0.3, end[2]], at) {
-                    best = Some(Throw { yaw, pitch, misses: far });
+                    best = Some(Throw { yaw, pitch, misses: far, after: super::real::FUSE_STEPS });
                 }
             }
         }
         best
     }
+}
+
+impl Battle {
+    /// The throw that passes or lands nearest to a place, over whatever stands before it, and when: burst then, it leaves nobody time to walk off.
+    pub fn best_timed_throw(&self, i: usize, at: [f32; 3]) -> Option<Throw> {
+        let f = &self.fighters[i];
+        let towards = (at[0] - f.x).atan2(at[2] - f.z);
+        let mut best: Option<(f32, Throw)> = None;
+        for a in -4i32..=4 {
+            for p in 0..=24 {
+                let (yaw, pitch) = (towards + a as f32 * 0.03, -0.75 + p as f32 * 0.075);
+                let way = self.way_of_a_throw(i, LootKind::Grenade, yaw, pitch);
+                // As long as the fuse is, less the time the arm needs.
+                for (k, q) in way.iter().enumerate().take(way.len() - super::world::THROWN_IN as usize - 6).skip(4) {
+                    let far = ((q[0] - at[0]).powi(2) + (q[1] - at[1]).powi(2) + (q[2] - at[2]).powi(2)).sqrt();
+                    let own = (q[0] - f.x).hypot(q[2] - f.z);
+                    // The sooner the better, a metre for a second.
+                    let worth = far + k as f32 / 30.0;
+                    if best.is_none_or(|b| worth < b.0) && own > 8.0 && !self.blocked([q[0], q[1] + 0.3, q[2]], at) {
+                        best = Some((worth, Throw { yaw, pitch, misses: far, after: k as u32 + 1 }));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// `5`, the pin, `r` to let it burn, and the button let go when only the flight is left of the fuse.
+fn burns_and_throws(after: u32) -> Vec<StepInput> {
+    let holds = |keys: &[&str], steps: u32| StepInput { buttons: vec!["0".into()], ..StepInput::hold(keys, steps) };
+    let burns = super::real::FUSE_STEPS.saturating_sub(after + super::world::THROWN_IN);
+    let mut act = vec![StepInput::hold(&["5"], 1), StepInput::wait(3), holds(&[], 2), holds(&["r"], 1)];
+    let mut left = burns.saturating_sub(1);
+    while left > 0 {
+        let n = left.min(60);
+        act.push(holds(&[], n));
+        left -= n;
+    }
+    act.push(StepInput::wait(super::world::THROWN_IN + 4));
+    act
 }
 
 /// What turns the head by so much and leaves it there.
@@ -421,6 +473,16 @@ pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, se
         let sees = b.fighters[1..].iter().any(|f| f.alive && !b.blocked(eye, f.chest()));
         let act = if let (Plan::Best(way), Scene::Outnumbered, true) = (plan, if scene == Scene::Passing { Scene::Outnumbered } else { scene }, b.step > 20) {
             lies_low(&b, way, &mut spot)
+        } else if let (Plan::Throws { burns }, true) = (plan, ready && b.step > 20 && !sees && me.grenades > 0 && me.reload_left == 0) {
+            b.fighters[1..].iter().find(|f| f.alive).and_then(|f| {
+                let at = [f.x, f.y + 0.5, f.z];
+                let t = b.best_timed_throw(0, at).filter(|t| t.misses < 2.5)?;
+                let mut act = head_to(turn_between(me.yaw, t.yaw), t.pitch - me.pitch);
+                act.extend(burns_and_throws(if burns { t.after } else { super::real::FUSE_STEPS }));
+                act.extend(head_to(0.0, -t.pitch));
+                act.push(StepInput::hold(&["1"], 1));
+                Some(act)
+            })
         } else if let (Plan::Best(way), true) = (plan, ready && b.step > 20) {
             match scene {
                 Scene::Room | Scene::Cover | Scene::Above if !sees && me.grenades > 0 && (scene != Scene::Above || way == 1) => b.fighters[1..].iter().find(|f| f.alive).and_then(|f| {
@@ -499,4 +561,65 @@ pub fn play(mut b: Battle, scene: Scene, plan: Plan, senses: &mut dyn Senses, se
     }
     let t = b.truth();
     Outcome { alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, planned }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grenade_held_back_bursts_as_it_comes_there_and_one_held_too_long_in_the_hand() {
+        let ground = |seed: u64| -> Battle {
+            let mut b = super::super::gun_drills::ground(seed, BattleConfig { throwables: true, real: true, like: true, ..BattleConfig::default() }, 300.0);
+            let at = (0..400).map(|k| (40.0 + (k * 37 % 220) as f32, 40.0 + (k * 91 % 220) as f32)).find(|p| b.free(p.0, p.1) && b.free(p.0, p.1 + 26.0) && b.land.height(p.0, p.1) > 1.0 && b.land.height(p.0, p.1 + 26.0) > 1.0 && b.straight(*p, (p.0, p.1 + 26.0))).unwrap();
+            b.set_down(at.0, at.1, 0.0);
+            b.stand(1, (at.0, at.1 + 26.0), 0);
+            b.fighters[1].stays_put();
+            b.fighters[1].armed = false;
+            (b.fighters[0].grenades, b.fighters[0].armed, b.fighters[0].mag, b.fighters[0].spare) = (2, true, 5, 90);
+            // Set down somewhere he is taken to have run there, and a throw takes that along.
+            b.act_unseen(&[StepInput::wait(20)]).unwrap();
+            b
+        };
+        let mut hurt = 0;
+        for seed in 0..6 {
+            let mut b = ground(seed);
+            let him = b.fighters[1].clone();
+            let t = b.best_timed_throw(0, [him.x, him.y + 0.5, him.z]).unwrap();
+            assert!(t.misses < 2.0 && (20..110).contains(&t.after), "{t:?}");
+            let me = b.player().clone();
+            b.act_unseen(&head_to(turn_between(me.yaw, t.yaw), t.pitch - me.pitch)).unwrap();
+            let act = burns_and_throws(t.after);
+            b.act_unseen(&act).unwrap();
+            assert_eq!((b.player().grenades, b.player().mag, b.player().reload_left), (1, 5, 0), "`r` was for the fuse");
+            assert_eq!(b.flying.len(), 1);
+            let (mut waits, mut last) = (0, [0.0; 3]);
+            while !b.flying.is_empty() {
+                last = b.flying[0].at;
+                // He is not to walk off from what is asked.
+                (b.fighters[1].x, b.fighters[1].y, b.fighters[1].z) = (him.x, him.y, him.z);
+                b.act_unseen(&[StepInput::wait(1)]).unwrap();
+                waits += 1;
+            }
+            assert!(waits + 4 <= t.after + 4 && waits + 12 > t.after, "{waits} steps in the air and not {}", t.after);
+            assert!((last[0] - him.x).hypot(last[2] - him.z) < 3.0, "{last:?} and he at {} {}", him.x, him.z);
+            hurt += u32::from(b.fighters[1].health < 60.0 || !b.fighters[1].alive);
+            assert_eq!(b.player().health, 100.0);
+        }
+        assert!(hurt >= 5, "{hurt} of 6 hit");
+        // Not let go.
+        let mut b = ground(3);
+        let holds = |keys: &[&str], steps: u32| StepInput { buttons: vec!["0".into()], ..StepInput::hold(keys, steps) };
+        b.act_unseen(&[StepInput::hold(&["5"], 1), StepInput::wait(2), holds(&[], 2), holds(&["r"], 1)]).unwrap();
+        for _ in 0..3 {
+            b.act_unseen(&[holds(&[], 48)]).unwrap();
+        }
+        assert!(b.player().alive);
+        b.act_unseen(&[holds(&[], 9)]).unwrap();
+        assert!(!b.player().alive || b.player().health < 30.0, "{}", b.player().health);
+        // With the pin out alone nothing burns.
+        let mut b = ground(4);
+        b.act_unseen(&[StepInput::hold(&["5"], 1), StepInput::wait(2), holds(&[], 60), holds(&[], 60), holds(&[], 60)]).unwrap();
+        assert!(b.player().health == 100.0 && b.player().grenades == 2);
+    }
 }

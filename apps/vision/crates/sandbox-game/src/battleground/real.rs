@@ -14,6 +14,8 @@ pub const SWIM: f32 = 3.6;
 pub const RELOAD: u32 = 72;
 pub const RELOAD_EMPTY: u32 = 93;
 pub const HEAL_STEPS: u32 = 180;
+/// From the pin to the burst of a grenade that is held back with the fuse burning.
+pub const FUSE_STEPS: u32 = 150;
 /// What a level 2 vest and helmet stand, and what they take off until then. A broken vest still takes a fifth.
 pub const VEST: f32 = 220.0;
 pub const HELMET: f32 = 150.0;

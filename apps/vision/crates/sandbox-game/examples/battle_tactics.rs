@@ -3,11 +3,29 @@
 
 use rayon::prelude::*;
 use sandbox_game::battleground::island_eyes::Learned;
-use sandbox_game::battleground::tactics::{play, set, Outcome, Plan, Scene};
+use sandbox_game::battleground::tactics::{play, set, set_by, Outcome, Plan, Scene};
 use sandbox_game::battleground::Level;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // `battle_tactics throws FIRST COUNT LEVEL`: a rock and a room with the official keys: as it is, thrown at once, and held back with the fuse burning.
+    if args[1] == "throws" {
+        let (first, count, level) = (args[2].parse::<u64>().unwrap(), args[3].parse::<u64>().unwrap(), Level::from_id(&args[4]).unwrap());
+        for scene in [Scene::Cover, Scene::Room] {
+            let all: Vec<[Outcome; 3]> = (first..first + count).into_par_iter().map_init(|| Learned::own(&candle_core::Device::Cpu).unwrap(), |senses, seed| {
+                let b = set_by(scene, seed, level, true)?;
+                Some([Plan::Usual, Plan::Throws { burns: false }, Plan::Throws { burns: true }].map(|plan| play(b.clone(), scene, plan, senses, 60)))
+            }).flatten().collect();
+            let used: Vec<_> = all.iter().filter(|o| o[2].planned > 0).collect();
+            let n = used.len().max(1) as f64;
+            let mean = |f: &dyn Fn(&[Outcome; 3]) -> f64| { let v: Vec<f64> = used.iter().map(|o| f(o)).collect(); let m = v.iter().sum::<f64>() / n; (m, (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / n).sqrt() / n.sqrt()) };
+            let alive = |k: usize| mean(&|o| f64::from(u8::from(o[k].alive))).0;
+            let kills = |k: usize| mean(&|o| f64::from(o[k].kills)).0;
+            let more = |a: usize, b: usize| mean(&|o| f64::from(u8::from(o[a].alive)) - f64::from(u8::from(o[b].alive)));
+            println!("{scene:?} {level:?}: {} scenes, thrown in {}: alive as it is {:.2}, thrown at once {:.2}, burnt first {:.2}; kills {:.2} {:.2} {:.2}; burnt against at once {:+.3} ± {:.3}, against as it is {:+.3} ± {:.3}", all.len(), used.len(), alive(0), alive(1), alive(2), kills(0), kills(1), kills(2), more(2, 1).0, more(2, 1).1, more(2, 0).0, more(2, 0).1);
+        }
+        return;
+    }
     let (first, count) = (args[1].parse::<u64>().unwrap(), args[2].parse::<u64>().unwrap());
     let level = Level::from_id(&args[3]).unwrap();
     for (scene, way) in [(Scene::Room, 0), (Scene::Cover, 0), (Scene::Crossfire, 0), (Scene::Crossfire, 1), (Scene::Crossfire, 2), (Scene::Passing, 0), (Scene::Passing, 1), (Scene::Passing, 2), (Scene::Outnumbered, 0), (Scene::Outnumbered, 1), (Scene::Outnumbered, 2), (Scene::Above, 0), (Scene::Above, 1), (Scene::Above, 2)] {
