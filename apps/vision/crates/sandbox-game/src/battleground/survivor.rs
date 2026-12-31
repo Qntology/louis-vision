@@ -1073,6 +1073,7 @@ impl Survivor {
         }
         self.middle_way = (apart(at, (zx, zy)) > 0.15 * r).then(|| (zx - at.0).atan2(zy - at.1));
         let metres = self.cell_m();
+        self.behind.knows_the_zone([(zx - at.0) * metres, (zy - at.1) * metres], r * metres);
         let in_zone = |p: (f32, f32), part: f32| apart(p, (zx, zy)) < (r * part).max(0.6);
         let ready = signs.mag.is_some() && signs.spare >= 60;
         // While the zone stands still there may be time for a house outside the next one.
@@ -2120,6 +2121,9 @@ impl Survivor {
             let said: Vec<_> = self.shown.iter().filter(|s| s.kind == SightKind::Person).map(|s| format!("{:.0} deg", s.right.to_degrees())).collect();
             let keys: Vec<_> = act.iter().flat_map(|s| s.keys.iter().map(String::as_str).chain(s.buttons.iter().map(|b| if b == "0" { "FIRE" } else { "aim" }))).fold(Vec::new(), |mut all, k| { if all.last() != Some(&k) { all.push(k) } all });
             eprintln!("[BATTLE COVER] t{} health {:.0} sees {said:?} there {there:?} {} -> {keys:?}", game.step, game.player().health, self.behind.says());
+            if let Some(way) = self.behind.hides_from() {
+                eprintln!("[BATTLE SIDES] t{} {}", game.step, super::cover_drills::sides_of(game, way).says());
+            }
         }
         if trace && self.caught.times > caught {
             eprintln!("[BATTLE CAUGHT] t{} at {:.1},{:.1}, for the {}. time", game.step, game.player().x, game.player().z, self.caught.times);

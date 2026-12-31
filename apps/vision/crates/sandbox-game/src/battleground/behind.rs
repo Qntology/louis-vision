@@ -66,6 +66,17 @@ impl Place {
         usize::from(dot(sub(ends[1], ends[0]), right_of(way)) > 0.0)
     }
 
+    /// Whether it stands before somebody at `at` who looks that way, not farther off than [`SIDE_M`].
+    fn is_before(&self, at: P, way: f32) -> bool {
+        let t = along(way);
+        let Some(e) = self.wall else {
+            let m = sub(self.middle, at);
+            return dot(m, right_of(way)).abs() < self.r && (0.0..SIDE_M).contains(&dot(m, t));
+        };
+        let (a, b) = (dot(sub(e[0], at), right_of(way)), dot(sub(e[1], at), right_of(way)));
+        a * b < 0.0 && (0.0..SIDE_M).contains(&dot(sub(on(e[0], sub(e[1], e[0]), a / (a - b)), at), t))
+    }
+
     /// How far a wall stands from there.
     fn metres(&self, at: P) -> f32 {
         let Some(e) = self.wall else { return (far(sub(self.middle, at)) - self.r).max(0.0) };
@@ -125,6 +136,34 @@ impl Place {
         let (left, right, ahead) = self.across(at, way);
         left < 0.0 && right > 0.0 && ahead > 0.0 && ahead < 4.5
     }
+}
+
+/// What a hiding place is worth beside that it hides from the danger, in metres it goes farther for it. All of these are assumed and not measured: that
+/// a side counts as much as an open way of a quarter of a second at a run, the back a little more, for there it does not look; that what stands farther
+/// off than this hides nothing worth it, for whoever comes there comes before it; and that the edge of the zone at its back is worth half a wall there:
+/// hardly anybody lives out there for long, but for a while he can fire from there.
+const SIDE_WORTH_M: f32 = 1.5;
+const BACK_WORTH_M: f32 = 2.0;
+const SIDE_M: f32 = 8.0;
+const ZONE_OF_A_WALL: f32 = 0.5;
+/// The edge is at its back if it is as near as the first of these, and is not if it is as far as the second; and so far inside it has to be.
+const ZONE_BACK_M: [f32; 2] = [15.0, 45.0];
+const ZONE_IN_M: f32 = 5.0;
+
+/// How much the edge of a zone round `middle` is at the back of somebody at `at` whose danger is that way: 0 not at all, 1 right there.
+pub fn zone_at_its_back(middle: P, r: f32, at: P, way: f32) -> f32 {
+    let (m, back) = (sub(middle, at), along(way + PI));
+    if far(m) > r - ZONE_IN_M {
+        return 0.0;
+    }
+    let ahead = dot(m, back);
+    let metres = ahead + (r * r - dot(m, m) + ahead * ahead).max(0.0).sqrt();
+    ((ZONE_BACK_M[1] - metres) / (ZONE_BACK_M[1] - ZONE_BACK_M[0])).clamp(0.0, 1.0)
+}
+
+/// The ways of a quarter of all that is about, by which it is asked how much of it is hidden.
+pub fn quarter(way: f32) -> impl Iterator<Item = f32> {
+    (-4..=4).map(move |k| way + k as f32 * PI / 18.0)
 }
 
 /// So far to the left of the danger it looks: straight on it would stand behind its own head and shoulder.
@@ -481,6 +520,9 @@ pub struct Behind {
     /// Its last act was one of these rules, for the log.
     pub moved: bool,
     pub out: Out,
+    /// A place is worth more the more of its other sides are hidden too; and the next zone by the last map, in its own reckoning.
+    pub sides: bool,
+    zone: Option<(P, f32)>,
     /// It goes behind something near when a fight begins, not only when it is hit.
     pub seeks: bool,
     pub covers: Covers,
@@ -533,7 +575,7 @@ impl Behind {
         }
         let fights = !has("no-leans-out");
         let out = if !fights { Out::Not } else if has("steps-out") || !config.leans { Out::Steps } else { Out::Leans };
-        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, covers: Covers { flat: !has("round-walls"), ..Covers::default() }, ..Behind::default() }
+        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, covers: Covers { flat: !has("round-walls"), ..Covers::default() }, sides: !has("one-side"), ..Behind::default() }
     }
 
     pub fn any(&self) -> bool {
@@ -579,6 +621,16 @@ impl Behind {
     /// Another rule has its feet now.
     pub fn leaves(&mut self) {
         (self.task, self.kept) = (None, None);
+    }
+
+    /// The map lies open: so far from where it stands is the middle of the next zone.
+    pub fn knows_the_zone(&mut self, off: P, r: f32) {
+        self.zone = Some((on(self.covers.at, off, 1.0), r));
+    }
+
+    /// From which way it hides behind something.
+    pub fn hides_from(&self) -> Option<f32> {
+        self.kept.map(|k| k.way)
     }
 
     /// What it believes to stand behind: a wall, or something round.
@@ -770,6 +822,14 @@ impl Survivor {
         }
     }
 
+    /// How many metres worse a spot is for what lies open of its left, its right and its back.
+    fn open_sides(&self, spot: P, way: f32, low: bool) -> f32 {
+        let tall = if low { 1.0 } else { 1.5 };
+        let open = |way: f32| quarter(way).filter(|w| !self.behind.covers.places.iter().any(|p| p.high >= tall && p.is_before(spot, *w))).count() as f32 / 9.0;
+        let zone = self.behind.zone.map_or(0.0, |(middle, r)| zone_at_its_back(middle, r, spot, way));
+        SIDE_WORTH_M * (open(way - PI / 2.0) + open(way + PI / 2.0)) + BACK_WORTH_M * open(way + PI) * (1.0 - ZONE_OF_A_WALL * zone)
+    }
+
     /// The nearest place to be hidden from what is that way.
     fn hiding_place(&self, way: f32, reach: f32) -> Option<Place> {
         let at = self.behind.covers.at;
@@ -778,7 +838,7 @@ impl Survivor {
             let v = sub(spot, at);
             let metres = far(v);
             // Towards the danger is dearer than away from it, and to crouch than to stand.
-            (metres < reach).then_some(metres + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 })
+            (metres < reach).then_some(metres + if low { 1.5 } else { 0.0 } + 0.4 * dot(v, along(way)).max(0.0) + (0.28 - p.r).max(0.0) * 15.0 + if p.times < 2 && p.from > 14.0 { 2.0 } else { 0.0 } + if self.behind.sides { self.open_sides(spot, way, low) } else { 0.0 })
         };
         let car = |p: &Place| p.high < 1.75 && self.behind.cars.iter().any(|c| far(sub(p.middle, *c)) < CAR_M + p.r.min(2.0));
         self.behind.covers.places.iter().filter(|p| !car(p)).filter_map(|p| costs(p).map(|c| (c, *p))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
@@ -1448,6 +1508,42 @@ mod tests {
         // It is seen to go on where it was to end.
         c.looked(&shown([[-4.0, 3.0], [2.0, 3.0]], [End::Unknown; 2]), 0.0, &STANDS, 2, &[], None);
         assert!(c.places.len() == 1 && !c.places[0].open[1] && (c.places[0].wall.unwrap()[1][0] - 2.0).abs() < 0.1, "{:?}", c.places);
+    }
+
+    #[test]
+    fn of_two_places_it_takes_the_one_that_is_hidden_on_more_sides() {
+        let trunk = |x: f32| Place::told([x, 2.0], 0.3, None, 2.4);
+        let wall = |a: P, b: P| Place::told([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], far(sub(a, b)) / 2.0, Some([a, b]), 2.6);
+        let takes = |sides: bool, off: f32, more: Vec<Place>, zone: Option<(P, f32)>| {
+            let (mut p, ..) = behind_a_trunk();
+            (p.behind.covers.at, p.behind.covers.places, p.behind.sides, p.behind.zone) = ([0.0; 2], [vec![trunk(-3.0), trunk(3.0 + off)], more].concat(), sides, zone);
+            p.hiding_place(0.0, 12.0).unwrap().middle[0] > 0.0
+        };
+        // Along the danger's way: it hides the right side of the right trunk, and nobody from him.
+        let beside = |off: f32| wall([5.0 + off, -4.0], [5.0 + off, 4.0]);
+        assert!(!takes(false, 0.8, vec![beside(0.8)], None) && takes(true, 0.8, vec![beside(0.8)], None));
+        assert!(!takes(true, 3.5, vec![beside(3.5)], None), "not at any price");
+        // A wall at the back of one, the edge of the zone at the back of the other: the wall counts more, the zone more than nothing.
+        let back = |x: f32| wall([x - 6.0, -4.0], [x + 6.0, -4.0]);
+        assert!(takes(true, 0.8, vec![back(3.8 + 3.0)], None));
+        // The left one has the edge twenty metres behind it; the right one stands so near to the edge that the zone will soon be over it.
+        let zone = Some(([-30.0, 0.0], 34.0));
+        assert!(takes(true, -0.3, vec![], None) && !takes(true, -0.3, vec![], zone));
+        assert!(takes(true, -0.3, vec![back(2.7 + 3.0)], zone));
+    }
+
+    #[test]
+    fn where_the_zone_will_be_over_it_its_edge_is_no_cover() {
+        for (inside, at_its_back) in [(-20.0, 0.0), (3.0, 0.0), (10.0, 1.0), (30.0, 0.5), (60.0, 0.0)] {
+            assert!((zone_at_its_back([0.0, 100.0 - inside], 100.0, [0.0; 2], 0.0) - at_its_back).abs() < 0.01, "{inside} m inside");
+        }
+        // The edge before it is not the edge at its back.
+        assert_eq!(zone_at_its_back([0.0, 90.0], 100.0, [0.0; 2], PI), 0.0);
+        // What the map says is where it stands by its own steps.
+        let (mut p, ..) = behind_a_trunk();
+        p.behind.covers.at = [7.0, -3.0];
+        p.behind.knows_the_zone([10.0, 20.0], 50.0);
+        assert_eq!(p.behind.zone, Some(([17.0, 17.0], 50.0)));
     }
 
     #[test]

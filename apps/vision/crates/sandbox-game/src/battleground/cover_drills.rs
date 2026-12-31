@@ -344,6 +344,9 @@ pub struct Fought {
     pub true_edge: Option<f32>,
     pub first_left: bool,
     pub outs_left: u32,
+    /// Of its four sides so many were truly covered while it was behind something, in the mean of so many looks.
+    pub sides: f32,
+    pub sides_n: u32,
 }
 
 /// How much of the body of `i` lies open to a round from an eye.
@@ -459,6 +462,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
         b.fighters[1].alive = false;
     }
     let mut stood = None;
+    let mut sides = (0, 0);
     while b.step < comes + 30 * 60 && (b.fighters[1].alive || b.fighters[1].fell.is_none()) && b.player().alive {
         if begins.told {
             player.behind.is_told([b.player().x, b.player().z], cover.place);
@@ -469,6 +473,9 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
                 (stood, end.kept_kind) = (Some((clears(&b, 1), stands_before(&b, 1))), 1 + u8::from(wall));
                 end.truly_kind = stood.map_or(0, |s| s.1);
             }
+        }
+        if let Some(way) = player.behind.hides_from() {
+            sides = (sides.0 + sides_of(&b, way).covered(), sides.1 + 1);
         }
         // An act at a time.
         let until = b.step + 1;
@@ -486,6 +493,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     (end.showed_s, end.showed) = (open as f32 / 30.0, much / open.max(1) as f32);
     (end.outs, end.came, end.pairs, end.ms, end.did) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32, did);
     (end.outs_left, end.first_shot, end.into_cover) = (did.outs_left, b.tally.first_shot, b.tally.into_cover);
+    (end.sides, end.sides_n) = (sides.0 as f32 / sides.1.max(1) as f32, sides.1);
     Ok(end)
 }
 
@@ -519,6 +527,9 @@ pub struct Held {
     pub pairs: u32,
     pub refused: u32,
     pub did: super::survivor::behind::Did,
+    /// As in [`Fought`].
+    pub sides: f32,
+    pub sides_n: u32,
 }
 
 /// Two minutes at a place in the open country with trunks and rocks about and no house near: three come by one after the other and do not know of it.
@@ -532,13 +543,17 @@ pub fn hold(seed: u64, config: BattleConfig, level: super::Level, words: &str, b
     player.thinks = 2;
     with_rules(&mut player, &b.config, if words == "none" { How::Now.words() } else { words });
     let told = Told { people: true, things: true, ways: true, sounds: true };
+    let mut sides = (0, 0);
     while b.step < 30 * 120 && b.player().alive {
+        if let Some(way) = player.behind.hides_from() {
+            sides = (sides.0 + sides_of(&b, way).covered(), sides.1 + 1);
+        }
         let until = b.step + 1;
         play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
         each(&b, &player);
     }
     let (t, did) = (b.truth(), player.behind.did);
-    Ok(Held { seed, alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32, shots: t.shots, hits: t.hits, still_s: t.still_s, covered_s: t.still_covered_s, outs: did.outs, went: did.went, came: did.came, pairs: did.pairs, refused: did.refused, did })
+    Ok(Held { seed, alive: b.player().alive, kills: t.kills, seconds: b.step as f32 / 30.0, taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32, shots: t.shots, hits: t.hits, still_s: t.still_s, covered_s: t.still_covered_s, outs: did.outs, went: did.went, came: did.came, pairs: did.pairs, refused: did.refused, did, sides: sides.0 as f32 / sides.1.max(1) as f32, sides_n: sides.1 })
 }
 
 /// The place of [`hold`], and the three with their steps.
@@ -600,6 +615,37 @@ pub fn clears(b: &Battle, i: usize) -> [f32; 2] {
     [1.0, -1.0].map(|side| (0..60).map(|k| k as f32 * 0.05).find(|s| !b.blocked([me.x + way.cos() * s * side, eye, me.z - way.sin() * s * side], he)).unwrap_or(3.0))
 }
 
+/// What truly covers the player on each side, if the danger is that way: before him, to his right, at his back, to his left.
+#[derive(Clone, Copy, Debug)]
+pub struct Sides {
+    /// Before him: whether something stops a round a step and a half from his chest, as for the seconds he stood covered. Of each of the other quarters
+    /// the part in which something does within eight metres.
+    pub parts: [f32; 4],
+    /// The edge of the next zone is at his back, not much more than thirty metres off.
+    pub zone_behind: bool,
+}
+
+impl Sides {
+    /// So many of the four are covered; of a quarter it takes half.
+    pub fn covered(&self) -> u32 {
+        self.parts.iter().map(|p| u32::from(*p >= 0.5)).sum()
+    }
+
+    pub fn says(&self) -> String {
+        let p = self.parts;
+        format!("covered {}/4 zone_behind {} (before {:.1} right {:.1} back {:.1} left {:.1})", self.covered(), self.zone_behind, p[0], p[1], p[2], p[3])
+    }
+}
+
+pub fn sides_of(b: &Battle, way: f32) -> Sides {
+    use super::survivor::behind::{quarter, zone_at_its_back};
+    let me = b.player();
+    let stops = |way: f32, reach: f32| b.first_for_feet(me.chest(), [way.sin(), 0.0, way.cos()], reach) < reach - 1e-3;
+    let part = |way: f32| quarter(way).filter(|w| stops(*w, 8.0)).count() as f32 / 9.0;
+    let quarters = [1.0, 2.0, 3.0].map(|k| part(way + k * std::f32::consts::FRAC_PI_2));
+    Sides { parts: [if stops(way, 1.5) { 1.0 } else { 0.0 }, quarters[0], quarters[1], quarters[2]], zone_behind: zone_at_its_back([b.next_zone.x, b.next_zone.z], b.next_zone.r, [me.x, me.z], way) >= 0.5 }
+}
+
 /// What stands within three metres of the player's chest on the way to the other's: 0 nothing, 1 a trunk, 2 a rock, 3 a wall, 4 something else.
 pub fn stands_before(b: &Battle, i: usize) -> u8 {
     let (from, to) = (b.player().chest(), b.fighters[i].chest());
@@ -652,6 +698,25 @@ mod tests {
             }
         }
         assert!(outs >= 8 && walls >= 2, "{outs} {walls}");
+    }
+
+    #[test]
+    fn of_the_four_sides_it_counts_those_where_something_truly_stands() {
+        use super::super::world::{Block, Zone};
+        let block = |lo: [f32; 2], hi: [f32; 2], solid| Block { lo, hi, y: [-5.0, 60.0], solid };
+        let (trunk, right, back) = (block([249.7, 251.0], [250.3, 251.6], Solid::Trunk), block([253.0, 245.0], [253.3, 256.0], Solid::Wall), block([240.0, 246.0], [253.0, 246.3], Solid::Wall));
+        for (blocks, covered) in [(vec![], 0), (vec![trunk], 1), (vec![trunk, right], 2), (vec![trunk, right, back], 3), (vec![right, back], 2)] {
+            let mut b = Battle::new(5, BattleConfig { bots: 1, size_m: 500.0, like: false, ..BattleConfig::official_close() });
+            b.sets_up(blocks);
+            b.stand(0, (250.0, 250.0), 0);
+            // The danger is to the north: the zone goes on far behind him, or ends there; and outside of it nothing is at his back.
+            for (z, behind) in [(250.0, false), (380.0, true), (430.0, false)] {
+                b.next_zone = Zone { x: 250.0, z, r: 150.0 };
+                let s = sides_of(&b, 0.0);
+                assert_eq!((s.covered(), s.zone_behind), (covered, behind), "{s:?}");
+                assert!(s.says().starts_with(&format!("covered {covered}/4 zone_behind {behind}")));
+            }
+        }
     }
 
     #[test]
