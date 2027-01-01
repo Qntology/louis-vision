@@ -14,6 +14,8 @@ pub const SWIM: f32 = 3.6;
 pub const RELOAD: u32 = 72;
 pub const RELOAD_EMPTY: u32 = 93;
 pub const HEAL_STEPS: u32 = 180;
+/// From the pin to the burst of a grenade that is held back with the fuse burning.
+pub const FUSE_STEPS: u32 = 150;
 /// What a level 2 vest and helmet stand, and what they take off until then. A broken vest still takes a fifth.
 pub const VEST: f32 = 220.0;
 pub const HELMET: f32 = 150.0;
@@ -94,12 +96,33 @@ pub struct Bullet {
     rises: f32,
     gone: f32,
     gun: Gun,
+    /// How rounds of its class fly (fly.rs); none: as all of them do here.
+    flies: Option<&'static super::fly::Flies>,
 }
 
 impl Bullet {
     pub fn leaves(by: usize, at: [f32; 3], d: [f32; 3], gun: Gun) -> Self {
         let flat = d[0].hypot(d[2]).max(1e-4);
-        Bullet { by, at, level: [d[0], d[2]], rises: (d[1] + ZEROED * flat) * gun.speed, gone: 0.0, gun }
+        Bullet { by, at, level: [d[0], d[2]], rises: (d[1] + ZEROED * flat) * gun.speed, gone: 0.0, gun, flies: None }
+    }
+
+    /// The same by the class of the gun, if there is one.
+    pub(super) fn of_its_class(self, flies: Option<&'static super::fly::Flies>, d: [f32; 3]) -> Self {
+        let Some(f) = flies else { return self };
+        Bullet { rises: (d[1] + f.zeroed() * d[0].hypot(d[2]).max(1e-4)) * f.speed(0.0), flies, ..self }
+    }
+
+    fn speed(&self, gone: f32) -> f32 {
+        self.flies.map_or_else(|| speed_at(gone) * (self.gun.speed / FLIES[0]), |f| f.speed(gone))
+    }
+
+    fn harm_left(&self, gone: f32) -> f32 {
+        self.flies.map_or_else(|| falls_off(gone), |f| f.harm_left(gone))
+    }
+
+    #[cfg(test)]
+    pub(super) fn where_it_is(&self) -> [f32; 3] {
+        self.at
     }
 }
 
@@ -113,19 +136,23 @@ impl Battle {
     /// A part of a step. False when it hit something or is out of the world.
     fn fly_on(&mut self, b: &mut Bullet) -> bool {
         let time = 1.0 / (STEPS_PER_S as f32 * PARTS as f32);
-        let part = b.gun.speed / FLIES[0];
-        let speed = speed_at(b.gone) * part;
+        let speed = b.speed(b.gone);
         let to = [b.level[0] * speed * time, b.rises * time - GRAVITY / 2.0 * time * time, b.level[1] * speed * time];
         let long = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         let d = to.map(|v| v / long);
         let wall = self.first_block(b.at, d, long);
         self.breaks_panes(b.at, d, long.min(wall), b.by);
         let struck = (0..self.fighters.len()).filter(|&j| j != b.by && self.fighters[j].alive).filter_map(|j| hits(b.at, d, &self.fighters[j]).filter(|(t, _)| *t < long && *t < wall).map(|(t, head)| (t, j, head)));
-        if let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) {
+        let struck = struck.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((k, _)) = self.drone_in_the_way(b.at, d, long.min(wall)).filter(|(_, t)| struck.is_none_or(|s| *t < s.0)) {
+            self.strikes_drone(k, b.by, b.gun.damage * b.harm_left(b.gone));
+            return false;
+        }
+        if let Some((t, j, head)) = struck {
             let high = b.at[1] + d[1] * t - self.fighters[j].y;
             let legs = !head && self.fighters[j].stance < 2 && high < TALL[self.fighters[j].stance] * 0.47;
             let part = head.then(|| super::armour::HeadPart::of(&self.fighters[j], [0, 1, 2].map(|k| b.at[k] + d[k] * t), d));
-            self.wounds(b.by, j, b.gone + t, part, legs, b.gun.damage, b.level);
+            self.wounds(b.by, j, b.harm_left(b.gone + t), part, legs, b.gun.damage, b.level, [0, 1, 2].map(|k| b.at[k] + d[k] * t));
             return false;
         }
         self.goes_past(b, d, long.min(wall), wall < long);
@@ -134,32 +161,39 @@ impl Battle {
         }
         b.at = [b.at[0] + to[0], b.at[1] + to[1], b.at[2] + to[2]];
         // The air slows it along its whole way, not only over the ground.
-        b.rises = b.rises * speed_at(b.gone + long) * part / speed - GRAVITY * time;
+        b.rises = b.rises * b.speed(b.gone + long) / speed - GRAVITY * time;
         b.gone += long;
         b.at[1] > self.land.height(b.at[0], b.at[2]) - 0.05
     }
 
     /// For the scorer: a bullet that did not hit the player and went by, or struck something, within two metres of its chest.
     fn goes_past(&mut self, b: &Bullet, d: [f32; 3], long: f32, strikes: bool) {
-        if b.by == 0 || !self.fighters[0].alive {
-            return;
+        for k in 0..self.players() {
+            if b.by != k && self.fighters[k].alive {
+                self.goes_past_him(k, b, d, long, strikes);
+            }
         }
-        let chest = self.fighters[0].chest();
+    }
+
+    fn goes_past_him(&mut self, k: usize, b: &Bullet, d: [f32; 3], long: f32, strikes: bool) {
+        let chest = self.fighters[k].chest();
         let to = [chest[0] - b.at[0], chest[1] - b.at[1], chest[2] - b.at[2]];
         let along = to[0] * d[0] + to[1] * d[1] + to[2] * d[2];
         let off = |t: f32| (0..3).map(|k| (to[k] - d[k] * t).powi(2)).sum::<f32>().sqrt();
         if strikes && off(long) < 2.0 {
-            self.notes("strikes", b.by, off(long), 0.0);
+            self.in_his_seat(k, |g| g.notes("strikes", b.by, off(long), 0.0));
         } else if (0.0..long).contains(&along) && off(along) < 2.0 {
-            self.notes("by", b.by, off(along), 0.0);
+            self.in_his_seat(k, |g| g.notes("by", b.by, off(along), 0.0));
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wounds(&mut self, by: usize, j: usize, far: f32, part: Option<super::armour::HeadPart>, legs: bool, damage: f32, way: [f32; 2]) {
+    fn wounds(&mut self, by: usize, j: usize, left: f32, part: Option<super::armour::HeadPart>, legs: bool, damage: f32, way: [f32; 2], at: [f32; 3]) {
         let head = part.is_some();
-        let raw = damage * falls_off(far) * if head { HEAD } else if legs { LEGS } else { 1.0 };
-        let through = self.config.armour_levels.then(|| self.through_armour(j, raw, part, legs, way));
+        let round = self.round_of(by);
+        let raw = damage * round.map_or(1.0, |r| r.harm) * left * if self.has_bodies() { 1.0 } else if head { HEAD } else if legs { LEGS } else { 1.0 };
+        let through = self.config.armour_levels.then(|| self.through_armour(j, raw, part, legs, way, round));
+        let through = if self.has_bodies() { Some(self.body_takes(j, at, part, through.unwrap_or(raw), round)) } else { through };
         let v = &mut self.fighters[j];
         let mut harm = through.unwrap_or(raw);
         if through.is_some() {
@@ -176,15 +210,14 @@ impl Battle {
         v.heal_left = 0;
         let dead = v.health <= 0.0;
         self.feels_hit(j, by);
-        if by == 0 {
-            self.tally.hits += 1;
-            self.tally.damage += harm;
-            self.hit_mark = 0;
-        }
+        self.is_wronged(j, by);
+        self.in_his_seat(by, |b| {
+            b.tally.hits += 1;
+            b.tally.damage += harm;
+            b.hit_mark = 0;
+        });
         self.is_hit(j, by);
-        if j == 0 {
-            self.notes("hit", by, 0.0, harm);
-        }
+        self.in_his_seat(j, |b| b.notes("hit", by, 0.0, harm));
         if dead {
             self.fighters[by].kills += 1;
             self.fall(j, DeathCause::Shot);

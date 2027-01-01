@@ -10,7 +10,7 @@ use super::solid::{add, cross, frame, lerp, mul, paint, sub, unit, Heap, Kind, P
 use super::{dark, Model};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Head {
+pub(super) enum Head {
     Bald,
     Short,
     Long,
@@ -23,30 +23,30 @@ enum Head {
 #[derive(Clone, Copy, Debug)]
 pub struct Wear {
     /// How broad and how high he is, of the common size.
-    broad: f32,
-    tall: f32,
-    skin: V,
-    hair: V,
-    beard: bool,
-    head: Head,
-    top: Paint,
+    pub(super) broad: f32,
+    pub(super) tall: f32,
+    pub(super) skin: V,
+    pub(super) hair: V,
+    pub(super) beard: bool,
+    pub(super) head: Head,
+    pub(super) top: Paint,
     /// Sleeves end above the elbow, trousers above the knee.
-    short_sleeves: bool,
+    pub(super) short_sleeves: bool,
     /// Stands off the body and ends over the hips.
-    jacket: bool,
+    pub(super) jacket: bool,
     /// A shirt that is not tucked in.
-    loose: bool,
+    pub(super) loose: bool,
     /// Pockets on the thighs.
-    pockets: bool,
-    pads: bool,
-    legs: Paint,
-    short_legs: bool,
-    shoes: V,
-    high_boots: bool,
-    gloves: bool,
-    vest: V,
-    helmet: (u32, V),
-    pack: Option<(f32, V)>,
+    pub(super) pockets: bool,
+    pub(super) pads: bool,
+    pub(super) legs: Paint,
+    pub(super) short_legs: bool,
+    pub(super) shoes: V,
+    pub(super) high_boots: bool,
+    pub(super) gloves: bool,
+    pub(super) vest: V,
+    pub(super) helmet: (u32, V),
+    pub(super) pack: Option<(f32, V)>,
 }
 
 fn pick(dice: &mut Rng, of: &[V]) -> V {
@@ -131,17 +131,17 @@ impl Wear {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pose {
     pub hips: V,
-    neck: V,
+    pub(super) neck: V,
     /// To his right, at the hips and at the shoulders.
     pub across: [V; 2],
-    head: V,
-    looks: V,
-    crown: V,
-    hand: [V; 2],
-    elbow_to: [V; 2],
+    pub(super) head: V,
+    pub(super) looks: V,
+    pub(super) crown: V,
+    pub(super) hand: [V; 2],
+    pub(super) elbow_to: [V; 2],
     pub foot: [V; 2],
     pub knee_to: [V; 2],
-    toe: [V; 2],
+    pub(super) toe: [V; 2],
     /// Where the grip of the rifle is and where it points.
     pub gun: Option<(V, V, V)>,
 }
@@ -161,12 +161,12 @@ pub fn bend(from: V, end: &mut V, first: f32, second: f32, to: V) -> V {
     add(add(from, mul(along, a)), mul(unit(aside), off))
 }
 
-const THIGH: f32 = 0.43;
-const SHIN: f32 = 0.42;
-const UPPER: f32 = 0.29;
-const FORE: f32 = 0.27;
-const SHOULDER: f32 = 0.185;
-const HIP: f32 = 0.095;
+pub(super) const THIGH: f32 = 0.43;
+pub(super) const SHIN: f32 = 0.42;
+pub(super) const UPPER: f32 = 0.29;
+pub(super) const FORE: f32 = 0.27;
+pub(super) const SHOULDER: f32 = 0.185;
+pub(super) const HIP: f32 = 0.095;
 
 
 /// Somebody under way: where he goes, against where he looks, the part of a double step gone, whether he runs, and how his feet go.
@@ -542,7 +542,7 @@ fn tumbles(p: Pose, by: f32, high: f32) -> Pose {
 }
 
 /// How somebody who fell lies: on his back, on his front or on his side, arms and legs where they came to be.
-fn lies(odd: u64) -> Pose {
+pub(super) fn lies(odd: u64) -> Pose {
     let part = |k: u32| (odd >> (8 + k * 7) & 127) as f32 / 127.0 - 0.5;
     let base = Pose {
         hips: [0.0, 0.13, -0.08],
@@ -770,7 +770,7 @@ fn dress(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter, pack: bool) {
     }
 }
 
-fn head(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter) {
+pub(super) fn head(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter) {
     let axes = frame(p.looks, p.crown);
     let at = |x: f32, y: f32, z: f32| add(add(add(p.head, mul(axes[0], x)), mul(axes[1], y)), mul(axes[2], z));
     let hair = Paint { seed: w.top.seed ^ 3, ..paint(Kind::Hair, w.hair) };
@@ -889,7 +889,7 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter) {
 }
 
 /// How far before its grip a rifle ends, by its number.
-pub(super) const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
+pub const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
 
 /// A rifle by its grip, the way it points and what is up for it. Every number is another make.
 pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: u64) {
@@ -962,6 +962,10 @@ pub struct Doing {
     pub aloft: Option<Aloft>,
     /// How far behind him a wall stands, if one is near.
     pub room: Option<f32>,
+    /// He is drawn by persons.rs, with the band of this side (armband.rs; 0: none), so many steps after his last shot if that was just now.
+    pub detailed: bool,
+    pub side: u8,
+    pub since_shot: Option<u32>,
 }
 
 /// What somebody always does his own way: how low he lets the muzzle hang, how he sets his feet.
@@ -1044,6 +1048,9 @@ fn leans(p: Pose, much: f32, hips: f32) -> Pose {
 
 /// Somebody alive. `lean`: how the ground rises a metre to his right and before him.
 pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2], point: f32) -> Model {
+    if doing.detailed {
+        return super::persons::somebody(seed, f, who, doing, lean, point);
+    }
     let wear = Wear::of(seed, who);
     let (level, pose) = (f.level(), pose_of(seed, f, who, doing, lean));
     let mut all = heap(point);
@@ -1067,8 +1074,15 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
         shrink(&mut all, shrinks);
     }
     let mut m = Model::new([f.x, f.y, f.z], f.yaw + doing.turned, all.all);
+    m.face = Some((mul(pose.head, shrinks.min(1.0)), frame(pose.looks, pose.crown)));
+    stands_on(&mut m, f, &pose, doing, lean, flash.map(|p| mul(p, shrinks)));
+    m
+}
+
+/// Where the ground is under him and where it is dark, and where his shot leaves the rifle.
+pub(super) fn stands_on(m: &mut Model, f: &Fighter, pose: &Pose, doing: Doing, lean: [f32; 2], flash: Option<V>) {
     m.ground = lean;
-    m.flash = flash.map(|p| mul(p, shrinks));
+    m.flash = flash;
     if doing.aloft.is_some() {
         // Nothing is under him that could be dark.
         m.stands = true;
@@ -1081,7 +1095,6 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     } else {
         m.from_y = 0.0;
     }
-    m
 }
 
 /// What he sees of himself while he kicks: the leg from the knee on.
@@ -1113,6 +1126,7 @@ pub fn fallen(seed: u64, f: &Fighter, who: usize, lean: [f32; 2], point: f32) ->
     let mut all = heap(point);
     dress(&mut all, &wear, &lies(odd), f, odd % 4 >= 2);
     let mut m = Model::new([f.x, f.y, f.z], f.yaw, all.all);
+    m.face = Some((lies(odd).head, frame(lies(odd).looks, lies(odd).crown)));
     (m.stands, m.lean) = (false, lean);
     m.ground = lean;
     m.dark = vec![dark([0.0, -0.75], [0.0, 0.65], 0.3, 0.25, 0.5)];
@@ -1135,7 +1149,8 @@ mod tests {
     }
 
     /// Of the lines that a round could take into the head and into the body, how many meet the figure and how many the flat one, from all sides.
-    fn filled(stance: usize) -> [f32; 4] {
+    /// `raised`: who holds the rifle up, of those with an odd number and those with an even one.
+    fn filled(stance: usize, detailed: bool, raised: [f32; 2]) -> [f32; 4] {
         let (mut head, mut body) = ([0u32; 3], [0u32; 3]);
         for who in 0..24 {
             let mut f = one(stance);
@@ -1143,7 +1158,7 @@ mod tests {
             f.moving = who % 3 == 0;
             f.gone = who as f32 * 0.37;
             (f.vest, f.helmet) = (who % 2 == 0, who % 4 == 0);
-            let m = somebody(5, &f, who, Doing { raised: (who % 2) as f32, ..Doing::default() }, [0.0; 2], 0.0);
+            let m = somebody(5, &f, who, Doing { raised: raised[who % 2], detailed, side: 1, ..Doing::default() }, [0.0; 2], 0.0);
             for side in 0..6 {
                 let a = side as f32 * 1.047;
                 let (dx, dz) = (a.sin(), a.cos());
@@ -1167,20 +1182,28 @@ mod tests {
     #[test]
     fn a_figure_fills_what_a_round_meets() {
         // About as well as the flat picture of before did.
-        for stance in 0..3 {
-            let [head, flat_head, body, flat_body] = filled(stance);
-            println!("stance {stance}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
-            assert!(head > 0.85 * flat_head && body > 0.85 * flat_body, "stance {stance}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
+        for (stance, detailed) in (0..3).flat_map(|s| [(s, false), (s, true)]) {
+            let [head, flat_head, body, flat_body] = filled(stance, detailed, if detailed { [0.0; 2] } else { [0.0, 1.0] });
+            println!("stance {stance}, detailed {detailed}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
+            // The plainer one with the rifle down, for the detailed one: with it up his stock goes through his neck and counts as head.
+            let wants = if detailed { let bare = filled(stance, false, [0.0; 2])[0]; println!("stance {stance}, plain, rifle down: head {bare:.2}"); 0.95 * bare } else { 0.85 * flat_head };
+            assert!(head > wants && body > 0.85 * flat_body, "stance {stance}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
+            if detailed {
+                // With the rifle up the head goes to the stock by a finger's breadth and fills its place as well as before. The plainer one's stock goes through his neck and counts as head there.
+                let [up, _, body_up, _] = filled(stance, true, [1.0; 2]);
+                println!("stance {stance}, rifle up: head {up:.2}, body {body_up:.2}");
+                assert!(up > 0.95 * head && body_up > 0.95 * body, "stance {stance}: with the rifle up head {up:.2} against {head:.2}, body {body_up:.2} against {body:.2}");
+            }
         }
     }
 
     #[test]
     fn nothing_but_the_rifle_and_the_arms_stands_out_above_and_the_head_is_where_a_round_meets_it() {
-        for stance in 0..3 {
+        for (stance, detailed) in (0..3).flat_map(|s| [(s, false), (s, true)]) {
             for who in 0..60 {
                 let mut f = one(stance);
                 (f.vest, f.helmet, f.moving, f.gone) = (who % 2 == 0, who % 3 == 0, who % 4 == 1, who as f32 * 0.21);
-                let m = somebody(who as u64 * 7, &f, who, Doing::default(), [0.0; 2], 0.0);
+                let m = somebody(who as u64 * 7, &f, who, Doing { detailed, side: 2, ..Doing::default() }, [0.0; 2], 0.0);
                 let face = m.all.iter().find(|s| s.paint.kind == Kind::Face).expect("he has a face").ends[0].0;
                 assert!(face[0].abs() < 0.08 && face[2].abs() < 0.13, "stance {stance}: {face:?}");
                 assert!((TALL[stance] - HEAD_H - 0.03..TALL[stance]).contains(&face[1]), "stance {stance}: {face:?}");
@@ -1198,13 +1221,13 @@ mod tests {
     #[test]
     fn little_of_a_figure_lies_where_no_round_meets_it() {
         // Of all lines that meet somebody from the side, those that pass the boxes of a round. The rest is arms, rifle, pack and spread legs.
-        for (stance, most) in [(0, 0.08), (1, 0.12), (2, 0.32)] {
+        for (stance, most, detailed) in [(0, 0.08, false), (1, 0.12, false), (2, 0.32, false), (0, 0.10, true), (1, 0.15, true), (2, 0.34, true)] {
             let mut n = [0u32; 2];
             for who in 0..24 {
                 let mut f = one(stance);
                 (f.yaw, f.moving, f.gone) = (who as f32 * 0.9, who % 3 == 0, who as f32 * 0.37);
                 (f.vest, f.helmet) = (who % 2 == 0, who % 4 == 0);
-                let m = somebody(5, &f, who, Doing { raised: (who % 2) as f32, ..Doing::default() }, [0.0; 2], 0.0);
+                let m = somebody(5, &f, who, Doing { raised: (who % 2) as f32, detailed, side: 1, ..Doing::default() }, [0.0; 2], 0.0);
                 for side in 0..6 {
                     let (dx, dz) = (side as f32 * 1.047).sin_cos();
                     for (i, k) in (0..70).flat_map(|i| (0..40).map(move |k| (i, k))) {
@@ -1218,7 +1241,7 @@ mod tests {
                 }
             }
             let part = n[1] as f32 / n[0] as f32;
-            println!("stance {stance}: {part:.3} of the figure lies outside");
+            println!("stance {stance}, detailed {detailed}: {part:.3} of the figure lies outside");
             assert!(part < most, "stance {stance}: {part}");
         }
     }
@@ -1229,7 +1252,7 @@ mod tests {
             for room in [0.6f32, 0.8, 1.0] {
                 let mut f = one(2);
                 (f.moving, f.gone) = (who % 2 == 0, who as f32 * 0.1);
-                let m = somebody(5, &f, who, Doing { room: Some(room), ..Doing::default() }, [0.0; 2], 0.0);
+                let m = somebody(5, &f, who, Doing { room: Some(room), detailed: who % 4 > 1, ..Doing::default() }, [0.0; 2], 0.0);
                 // Looked at from above, nothing of him lies more than a hand's breadth behind the face of the wall.
                 for (i, k) in (0..60).flat_map(|i| (0..30).map(move |k| (i, k))) {
                     let (x, z) = ((i as f32 - 29.5) * 0.025, -room - 0.05 - k as f32 * 0.025);

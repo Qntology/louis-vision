@@ -221,7 +221,7 @@ fn draw(first: u64, looks: u64) -> Result<(), Box<dyn std::error::Error>> {
 fn contrast(first: u64, times: u64) -> Result<(), Box<dyn std::error::Error>> {
     // And whether the player's own eye, which was taught by day, finds him.
     let mut eyes = Learned::own(&candle_core::Device::Cpu)?;
-    eyes.painted(true);
+    eyes.painted(sandbox_game::battleground::BattleConfig::official_close().drawn());
     for (place, shut) in [("open", None), ("room without windows", Some(true)), ("room with windows", Some(false))] {
         for (light, dark) in [("day, no room dim", -1.0f32), ("day", 0.0), ("dusk", 0.5), ("night", 1.0)] {
             for lamp in [false, true] {

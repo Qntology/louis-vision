@@ -19,6 +19,8 @@ const LATER: u64 = 10 * STEPS_PER_S as u64;
 #[derive(Clone, Debug)]
 struct Seen {
     frame: GameFrame,
+    /// Where it stood, if it is told that.
+    feet: Option<[f32; 2]>,
     heading: f32,
     at: [f32; 2],
     stood: Stood,
@@ -58,7 +60,8 @@ impl Caught {
 impl Survivor {
     /// Before it decides. The way out, if it did not come away from where it was.
     pub(super) fn comes_free(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
-        if signs.aloft.is_some() || signs.speed.is_some() || !self.vaults || on_trial("no-comes-free") {
+        if signs.aloft.is_some() || signs.speed.is_some() || !self.vaults || on_trial("no-comes-free") || self.told_all && self.rooms.places {
+            // Who is told all in the drill for rooms has no scenery drawn: two empty pictures are alike wherever he went.
             self.caught.seen.clear();
             return None;
         }
@@ -75,11 +78,11 @@ impl Survivor {
         let (heading, at, stood) = (self.faces.or(signs.heading)?.rem_euclid(std::f32::consts::TAU), self.passed.stands_at(), self.how_it_stood());
         let apart = |a: [f32; 2]| (a[0] - at[0]).hypot(a[1] - at[1]);
         let same = |s: &Seen| turn_between(s.heading, heading).abs() < 0.02 && (s.stood.pitch - stood.pitch).abs() < 0.01 && (s.stood.third, s.stood.stance) == (stood.third, stood.stance);
-        let before = self.caught.seen.iter().rev().find(|s| same(s)).filter(|s| apart(s.at) > MEANT_M && still_there(&s.frame, frame, &stood)).map(|s| (s.at, s.beside, s.since, s.house_m, s.mapped));
+        let before = self.caught.seen.iter().rev().find(|s| same(s)).filter(|s| apart(s.at) > MEANT_M && s.feet.zip(self.feet).map_or_else(|| still_there(&s.frame, frame, &stood), |(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.2)).map(|s| (s.at, s.beside, s.since, s.house_m, s.mapped));
         let Some((was, beside, since, house_m, mapped)) = before else {
             self.caught.seen.retain(|s| !same(s) || apart(s.at) < 0.05);
             if !self.caught.seen.iter().any(same) {
-                self.caught.seen.push(Seen { frame: frame.clone(), heading, at, stood, beside: self.behind.stands_at(), since: self.since, house_m: self.house_m, mapped: false });
+                self.caught.seen.push(Seen { frame: frame.clone(), feet: self.feet, heading, at, stood, beside: self.behind.stands_at(), since: self.since, house_m: self.house_m, mapped: false });
             }
             let more = self.caught.seen.len().saturating_sub(KEPT);
             self.caught.seen.drain(..more);
@@ -187,6 +190,40 @@ mod tests {
         }
         println!("{came} of {asked} came in, {without} without it, {told} noticed that they were caught");
         assert!(asked == 12 && told >= 9 && came >= 11 && without <= 3, "{came} and without {without}, {told} noticed, of {asked}");
+    }
+
+    /// Who is told all gets no picture of the world, and two of those are alike wherever he stands.
+    #[test]
+    fn pictures_that_were_not_painted_hold_nobody_up() {
+        let (mut p, frame, signs, look) = before_a_wall();
+        let run = vec![StepInput::hold(&["w"], 20)];
+        let mut caught = |feet: [[f32; 2]; 2]| {
+            (p.caught, p.now) = (Default::default(), 900);
+            p.feet = Some(feet[0]);
+            assert!(p.comes_free(&frame, &signs, &look).is_none());
+            p.passed.goes(p.faces.or(signs.heading).unwrap(), &run);
+            (p.feet, p.now) = (Some(feet[1]), 920);
+            p.comes_free(&frame, &signs, &look).is_some()
+        };
+        assert!(!caught([[10.0, 10.0], [10.0, 13.0]]), "he has come three metres");
+        assert!(caught([[10.0, 10.0], [10.0, 10.05]]), "and here he has not");
+    }
+
+    /// By the map it has come nowhere near as far as by its keys: along a wall.
+    #[test]
+    fn whoever_slid_along_a_wall_is_put_back_by_the_map_and_what_he_saw_before_stays() {
+        let mut p = Survivor::of(&BattleConfig::official_close());
+        let cell = p.cell_m();
+        p.behind.is_back_at([0.0, 0.0]);
+        p.minds_a_slide((100.0 / cell, 100.0 / cell));
+        p.behind.is_back_at([0.0, 30.0]);
+        p.now = 300;
+        p.minds_a_slide((102.0 / cell, 108.0 / cell));
+        let at = p.behind.stands_at();
+        assert!((at[0] - 2.0).hypot(at[1] - 8.0) < 0.1 && p.slid == 1, "{at:?}");
+        // What the map reads a little beside moves nobody.
+        p.minds_a_slide((105.0 / cell, 108.0 / cell));
+        assert!(p.slid == 1 && p.behind.stands_at() == at);
     }
 
     /// A player that sees the same picture whatever it does.

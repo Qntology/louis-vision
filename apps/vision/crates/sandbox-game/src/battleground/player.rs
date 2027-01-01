@@ -396,6 +396,8 @@ fn circle(ring: &[(f32, f32)]) -> Option<(f32, f32, f32)> {
 pub struct Chart {
     walls: Vec<bool>,
     bumps: Vec<u8>,
+    /// How much longer than it is every step is taken to be where it is dangerous: 0 to 6. Empty: nothing is known.
+    pub dread: Vec<u8>,
     /// Middles of the houses.
     pub houses: Vec<(f32, f32)>,
     /// Where its corner lies on the island, in cells. Everything asked and answered counts from the corner of the island.
@@ -438,6 +440,11 @@ impl Chart {
         blue >= 5
     }
 
+    /// The corner of what it shows, in cells of the island.
+    pub fn corner(&self) -> (f32, f32) {
+        self.origin
+    }
+
     pub fn known(&self) -> bool {
         !self.walls.is_empty()
     }
@@ -464,7 +471,7 @@ impl Chart {
             [-0.45, 0.0, 0.45].iter().all(|side| {
                 let (x, y) = (at.0 - dy * side - self.origin.0, at.1 + dx * side - self.origin.1);
                 let own = (x - from.0 + self.origin.0).abs() < 1.0 && (y - from.1 + self.origin.1).abs() < 1.0;
-                own || x >= 0.0 && y >= 0.0 && (x as usize) < GRID && (y as usize) < GRID && { let i = y as usize * GRID + x as usize; !self.walls[i] && self.bumps[i] == 0 }
+                own || x >= 0.0 && y >= 0.0 && (x as usize) < GRID && (y as usize) < GRID && { let i = y as usize * GRID + x as usize; !self.walls[i] && self.bumps[i] == 0 && self.dread.get(i).is_none_or(|d| *d < 2) }
             })
         })
     }
@@ -507,7 +514,7 @@ impl Chart {
                 }
                 let j = id(a as usize, b as usize);
                 let step = if dx != 0 && dy != 0 { 14 } else { 10 };
-                let c = c + step * (1 + if self.walls[i] { 8 } else { 0 } + 6 * u32::from(self.bumps[i]));
+                let c = c + step * (1 + if self.walls[i] { 8 } else { 0 } + 6 * u32::from(self.bumps[i]) + u32::from(self.dread.get(i).copied().unwrap_or(0)));
                 if c < cost[j] {
                     (cost[j], next[j]) = (c, i);
                     open.push(std::cmp::Reverse((c, j)));

@@ -19,10 +19,17 @@ const A_DOOR: u64 = 40 * STEPS_PER_S as u64;
 const OWN: [f32; 3] = [-82.0, 8.0, 62.0];
 
 /// As old as this a sound may be, so far beside the place, and so sure of its side. With three seconds and twice the angle the ear spoke for 324 places in
-/// 32 matches and somebody was at 80 of them.
+/// 32 matches and somebody was at 80 of them. The ear itself is off by a degree or two once it knows front from back (ear_drills.rs); the rest is for the
+/// place of the camera behind the shoulder.
 const HEARD_S: f32 = 1.5;
-const BESIDE: f32 = 0.13;
+const BESIDE: f32 = 0.09;
 const SURE: f32 = 0.6;
+/// The ear is wrong by half of the distance often, by more than this seldom.
+const OFF_BY: f32 = 2.5;
+/// To tell front from back the head goes so far to one side and then to the other, and is held still there for so many steps: of 48 who shot 30 m off 40
+/// were known to within seven degrees by a still head and all 48 by one that turned.
+const ASIDE: f32 = 0.35;
+const HARKS: u32 = 9;
 /// The same thing, as seen from where it stands: so little beside it.
 const SAME_DOOR: f32 = 0.04;
 /// Steps it stands still between two pictures: somebody who walks goes 0.2 m in them.
@@ -51,6 +58,10 @@ pub(super) struct Doubts {
     shot: (f32, u32),
     /// Of whom it was not sure, how many the ear and how many the picture said to be somebody, and how often it stood still.
     pub did: [u32; 4],
+    /// Heard ones where something stands of which the steps aside had told how far off it is: that, and how far off the ear has the sound.
+    pub crossed: Vec<(Sight, f32, f32)>,
+    /// How often it turned its head to both sides for one of them.
+    pub harks: u32,
 }
 
 /// The most that a square of the place changed, and what nine of ten squares about it stay below.
@@ -88,6 +99,7 @@ impl Survivor {
     /// Whom the ear or his own steps give away is somebody; of the others nothing is said but that they are doubtful.
     pub(super) fn asks_ears_and_steps(&mut self, frame: &GameFrame, signs: &Signs, look: &mut Look) {
         let before = self.unsure.before.take();
+        self.unsure.crossed.clear();
         let Some(yaw) = signs.heading.filter(|_| !signs.map_open) else { return look.maybe.clear() };
         let horizon = FRAME_H as f32 / 2.0 + self.focal * self.pitch.tan();
         let at = |s: &Sight, focal: f32| (FRAME_W as f32 / 2.0 + focal * s.right.tan(), FRAME_H as f32 / 2.0 - focal * s.up.tan() * (1.0 + (s.right.tan() * focal / super::super::view::focal()).powi(2)).sqrt());
@@ -97,11 +109,20 @@ impl Survivor {
             look.sights.retain(|s| !own(s));
             look.maybe.retain(|s| !own(s));
         }
-        let sounds: Vec<f32> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0 && b.sure > SURE).map(|b| b.at).collect();
+        let sounds: Vec<(f32, f32)> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0 && b.sure > SURE).map(|b| (b.at, b.metres)).collect();
         for s in std::mem::take(&mut look.maybe) {
             self.unsure.did[0] += 1;
             let (x, y) = at(&s, self.focal);
-            let heard = sounds.iter().any(|at| turn_between(*at, yaw + s.right).abs() < BESIDE);
+            // The ear and the depth of the picture check each other: what is seen there stands so far off, and the sound came from so far off.
+            let stands = self.behind.stands_that_way(yaw + s.right, self.now);
+            let mut heard = false;
+            for (_, metres) in sounds.iter().filter(|b| turn_between(b.0, yaw + s.right).abs() < BESIDE) {
+                let apart = stands.is_some_and(|there| metres / there > OFF_BY || there / metres > OFF_BY);
+                if let Some(there) = stands {
+                    self.unsure.crossed.push((s, there, *metres));
+                }
+                heard |= !(apart && on_trial("depth-checks-ear"));
+            }
             let steps = before.as_ref().is_some_and(|b| moved(b, frame, x, y));
             self.unsure.did[1] += u32::from(heard);
             self.unsure.did[2] += u32::from(steps && !heard);
@@ -119,7 +140,7 @@ impl Survivor {
             }
             let (x, y) = at(s, focal);
             let way = yaw + s.right;
-            let heard = sounds.iter().any(|at| turn_between(*at, way).abs() < BESIDE);
+            let heard = sounds.iter().any(|b| turn_between(b.0, way).abs() < BESIDE);
             let known = unsure.stirless.iter().position(|d| turn_between(d.0, way).abs() < SAME_DOOR);
             if heard || before.as_ref().is_some_and(|b| moved(b, frame, x, y)) {
                 known.map(|i| unsure.stirless.remove(i));
@@ -159,12 +180,24 @@ impl Survivor {
         let new = look.maybe.iter().map(|s| yaw + s.right).find(|at| self.unsure.asked.iter().all(|a| turn_between(a.0, *at).abs() > 0.05))?;
         self.unsure.asked.push((new, self.now));
         self.unsure.did[3] += 1;
+        // Something sounds from there or from just as far behind: the head tells which, by going to both sides and back.
+        let mirrored = |at: f32| yaw + PI - turn_between(yaw, at);
+        let sounds = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < HEARD_S && b.metres < 90.0);
+        if !on_trial("holds-its-head") && sounds.into_iter().any(|b| b.sure <= SURE && [b.at, mirrored(b.at)].iter().any(|at| turn_between(*at, new).abs() < BESIDE)) {
+            self.unsure.harks += 1;
+            let mut act = Vec::new();
+            for by in [ASIDE, -2.0 * ASIDE, ASIDE] {
+                act.extend(turn(by, &[]));
+                act.push(StepInput::wait(HARKS));
+            }
+            return Some(act);
+        }
         Some(vec![StepInput::wait(STILL)])
     }
 
     /// After it decided: a picture is kept only if it is about to do nothing.
     pub(super) fn keeps_still_picture(&mut self, frame: &GameFrame, signs: &Signs, act: &[StepInput]) {
-        let still = !signs.map_open && act.iter().all(|s| s.keys.is_empty() && s.buttons.is_empty() && s.dx == 0 && s.dy == 0);
+        let still = !signs.map_open && !self.looks_from_above(frame) && act.iter().all(|s| s.keys.is_empty() && s.buttons.is_empty() && s.dx == 0 && s.dy == 0);
         self.unsure.before = (still && act.iter().map(|s| s.repeat.0).sum::<u32>() >= 3).then(|| frame.clone());
     }
 }
@@ -176,8 +209,8 @@ mod tests {
     use super::*;
 
     /// One of the island's houses before the player, `far` metres off, and a bot between them that stands there.
-    fn before_a_house(seed: u64, far: f32) -> Option<Battle> {
-        let mut b = Battle::new(seed, BattleConfig { bots: 1, bots_play: Level::Low, streamed: true, ..BattleConfig::official_close() });
+    fn before_a_house(seed: u64, far: f32, detailed: bool) -> Option<Battle> {
+        let mut b = Battle::new(seed, BattleConfig { detailed, bots: 1, bots_play: Level::Low, streamed: true, ..BattleConfig::official_close() });
         b.air = None;
         let h = b.houses.get(seed as usize % b.houses.len().max(1))?.clone();
         let (x, z) = ((h.lo[0] + h.hi[0]) / 2.0, h.lo[1] - far - 3.0);
@@ -195,10 +228,11 @@ mod tests {
     #[test]
     fn who_walks_is_told_from_a_door_and_the_own_steps_from_his() {
         // Walking to the side at a walk's pace: he is found while the player stands still, and nothing else of the picture is taken for him.
-        for far in [12.0f32, 30.0, 55.0] {
+        // And with more detail, where leaves stir in the wind, as well.
+        for (far, detailed) in [(12.0f32, false), (30.0, false), (55.0, false), (12.0, true), (30.0, true), (55.0, true)] {
             let (mut walks, mut stands, mut wrong, mut places, mut asked) = (0, 0, 0, 0, 0);
             for seed in 5200..5214u64 {
-                let Some(mut b) = before_a_house(seed, far) else { continue };
+                let Some(mut b) = before_a_house(seed, far, detailed) else { continue };
                 let there = |b: &Battle| people_shown(b).first().map(|s| (s.x, s.y));
                 if there(&b).is_none() {
                     continue;
@@ -242,8 +276,19 @@ mod tests {
         p.now += REST + 1;
         assert_eq!(p.stands_still_to_see(&signs, &look), None, "not again for the same door");
         assert!(p.stands_still_to_see(&Signs { hurt: true, ..signs.clone() }, &there(-0.4)).is_none(), "who is hit does not wait");
+        // A sound that may as well come from behind: it turns to both sides and looks there again.
+        let mut p = Survivor::of(&BattleConfig::official_close());
+        p.now = 400;
+        let either = |i: usize| if [0.3f32, PI - 0.3].iter().any(|a| turn_between(*a, super::super::super::hearing::middle_of(i)).abs() < 0.1) { 0.0 } else { -9.0 };
+        p.sounds.add(&Noise { kind: NoiseKind::Steps, sure: 1.0, chances: std::array::from_fn(either), metres: 25.0, up: 0.0, tone: [0.0; super::super::super::hearing::TONES] }, 1.0, 395);
+        let mut look = there(0.3);
+        p.asks_ears_and_steps(&frame, &signs, &mut look);
+        assert!(look.sights.is_empty(), "it may be behind");
+        let act = p.stands_still_to_see(&signs, &look).unwrap();
+        let turns: Vec<f32> = heads(&act);
+        assert!(turns.iter().copied().fold(0.0, f32::max) > 0.3 && turns.iter().copied().fold(0.0, f32::min) < -0.3 && turns.last().unwrap().abs() < 0.01 && p.unsure.harks == 1, "{act:?}");
         // Steps from there, and then from the other side.
-        for (at, found) in [(0.3, true), (-0.9, false)] {
+        for (at, found) in [(0.3, true), (-0.9, false), (0.5, false)] {
             let mut p = Survivor::of(&BattleConfig::official_close());
             p.now = 400;
             p.sounds.add(&Noise::known(NoiseKind::Steps, at, 25.0), 1.0, 395);
@@ -329,7 +374,7 @@ mod tests {
                 Vec::new()
             }
         }
-        let mut b = (5200..5240).find_map(|seed| before_a_house(seed, 12.0)).unwrap();
+        let mut b = (5200..5240).find_map(|seed| before_a_house(seed, 12.0, false)).unwrap();
         (b.fighters[0].armed, b.fighters[0].mag, b.fighters[0].spare) = (true, 30, 90);
         let mut p = Survivor::of(&b.config);
         let (mut frame, mut stood, mut gone, mut read) = (b.frame(), false, 0, Vec::new());

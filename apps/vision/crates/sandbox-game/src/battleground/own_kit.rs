@@ -1,10 +1,12 @@
 //! The player's own hands: which gun, which parts, which sight and when the lamp. It knows only what its screen says (kit_signs.rs), how light its picture is,
 //! and what it did itself; what is worth having says the rule that the bots follow as well (kit.rs).
 
-use super::kit::{self, Find, Holds, Piece, Want, LAMP, LEAST_POWER, RAIL, SIGHT, SIX};
+use super::fitting;
+use super::kit::{self, Find, Holds, Piece, Want, LAMP, RAIL, SIGHT, SIX};
 use super::kit_signs::{self, KitSigns};
 use super::player::Signs;
 use super::survivor::on_trial;
+use super::wear::Before;
 use super::StepInput;
 use crate::render::GameFrame;
 
@@ -16,11 +18,31 @@ const BARE_FROM_M: f32 = 200.0;
 /// Metres for every power.
 const POWER_M: f32 = 25.0;
 /// The sides of a picture darker than this, of 255, are those of a dark place.
-const DARK: f32 = 46.0;
+pub(super) const DARK: f32 = 46.0;
 /// No place is as light as this at night.
 const DAY: f32 = 80.0;
 /// Whom it lights up, to see him and to blind him.
 const NEAR_M: f32 = 14.0;
+/// So far aside of its middle the beam still lights and blinds somebody.
+const BEFORE_IT: f32 = 0.3;
+/// From so far somebody comes for a light, or fires at it.
+const COMES_M: f32 = 60.0;
+
+/// By what the player decides when his lamp is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LampBy {
+    /// In dark rooms, and for somebody it sees near by.
+    #[default]
+    Eye,
+    /// The ear as well: on for one who is heard near by and before it, which shows him and blinds him; and in a room not while somebody is heard who is too far
+    /// off to be blinded and near enough to come for the light.
+    Ear,
+    Never,
+    Always,
+}
+
+/// Somebody who was heard just now: how far aside of where it looks, and how far off.
+pub type Heard = (f32, f32);
 
 /// How it takes the sights in an act: steps until they are up, and the key for the power with how often it is pressed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,11 +59,23 @@ pub struct Hands {
     /// Rounds in both guns as it last read them, and beside them.
     mags: [u32; 2],
     spare: u32,
+    /// Parts go by the class of a gun (fitting.rs), and rounds too: how many it has for each, as its screen said when that gun was in its hands, and as it
+    /// took some up since.
+    fit: bool,
+    calibres: bool,
+    rounds: [u32; fitting::CALIBRES],
+    /// When its lamp is on.
+    pub by: LampBy,
     /// How light the sides of its pictures are.
     pub light: f32,
     /// It has seen daylight in this match: then what is dark is a room.
     day: bool,
     changed_at: Option<u64>,
+    /// Drones and wires are of these rules, and what the plate says it has of them.
+    flies: bool,
+    pub pack: super::drone_signs::Has,
+    /// What it has before its eyes, and when it wants its hands for that (wear.rs).
+    pub eyes: super::wear::Eyes,
     /// For the log: how often it took something of all this up, left it, changed guns, put the lamp on and took the sights.
     pub counts: [u32; 5],
 }
@@ -56,7 +90,7 @@ pub fn lightness(frame: &GameFrame) -> f32 {
 
 impl Hands {
     pub fn of(config: &super::BattleConfig) -> Self {
-        Hands { on: config.two_guns || config.parts, lamps: config.lamps, light: 255.0, mags: [30; 2], ..Hands::default() }
+        Hands { fit: config.parts_fit, calibres: config.calibres(), on: config.two_guns || config.parts, lamps: config.lamps, by: if on_trial("lamp-by-eye") { LampBy::Eye } else if on_trial("lamp-by-ear") { LampBy::Ear } else { LampBy::default() }, light: 255.0, flies: config.drones, mags: [30; 2], ..Hands::default() }
     }
 
     /// Before it decides.
@@ -65,13 +99,17 @@ impl Hands {
             return;
         }
         let said = kit_signs::read(frame);
+        self.eyes.looks(frame);
+        self.pack = super::drone_signs::read_pack(frame).unwrap_or_default();
+        self.eyes.helmet = signs.helmet.is_some();
+        self.eyes.tight = signs.helmet.is_some_and(|p| p.level > 2);
         if signs.mag.is_none() {
-            self.said = KitSigns { found: said.found, ..KitSigns::default() };
+            self.said = KitSigns { found: said.found, make: said.make, ..KitSigns::default() };
             return;
         }
         // A row that cannot be read this time says nothing new.
         let was = self.said;
-        self.said = if said.guns[said.hand].is_some() { said } else { KitSigns { found: said.found, ..was } };
+        self.said = if said.guns[said.hand].is_some() { said } else { KitSigns { found: said.found, make: said.make, ..was } };
         if self.said.guns[1 - self.said.hand].is_none() && said.guns[said.hand].is_none() {
             self.said.guns = was.guns;
         }
@@ -80,19 +118,23 @@ impl Hands {
             *mag = read.unwrap_or(*mag);
         }
         self.spare = signs.spare;
+        if let Some((gun, _)) = said.guns[said.hand] {
+            self.rounds[gun as usize % fitting::CALIBRES] = signs.spare;
+        }
         if let Some(mag) = signs.mag {
             self.mags[self.said.hand] = mag;
         }
         // A picture without any scenery, as those who are told everything get, says nothing.
-        let light = if signs.map_open { 0.0 } else { lightness(frame) };
-        if light > 0.0 {
+        let light = if signs.map_open { 0.0 } else { lightness(frame) / super::shades::leaves(self.eyes.said.before) };
+        // What a sight for the night makes of the light says nothing of the place, nor does the picture of a drone.
+        if light > 0.0 && super::drone_signs::read_box(frame).is_none() && self.eyes.said.before != Before::Night {
             self.light = light;
             self.day |= light > DAY;
         }
     }
 
     fn holds(&self) -> Holds {
-        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true }
+        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, rounds: self.calibres.then_some(self.rounds), fit: self.fit, two: true, gear: self.eyes.gear(), tight: self.eyes.tight, flier: self.flies.then_some((self.pack.drone, self.pack.wires)) }
     }
 
     fn piece(&self, k: usize) -> Option<Piece> {
@@ -104,18 +146,40 @@ impl Hands {
         self.said.hand
     }
 
+    /// How the rounds of the gun in its hands fly, as its plate names it: by the rules under which that differs (fly.rs).
+    pub(super) fn flies(&self) -> Option<&'static super::fly::Flies> {
+        self.said.guns[self.said.hand].filter(|_| self.fit).map(|(gun, _)| super::fly::Flies::of(gun))
+    }
+
+    /// So far over him it has to look, as an angle, for somebody so far away.
+    pub(super) fn holds_over(&self, metres: f32) -> f32 {
+        self.flies().map_or(0.0, |f| f.hold_over(metres) / metres.max(5.0))
+    }
+
     fn other_key(&self) -> &'static str {
         ["2", "1"][self.said.hand]
     }
 
     /// The sign says that something can be taken up: is it worth it? Ordinary things always. None: it cannot read what it has, and leaves it for now.
     pub fn picks(&mut self) -> Option<(Want, &'static str)> {
-        let Some(found) = self.said.found.filter(|_| self.on) else { return Some((Want::Take, "f")) };
         let holds = self.holds();
+        let Some(found) = self.said.found.filter(|_| self.on) else {
+            // Rounds say by a mark for which gun they are.
+            let Some(gun) = self.said.make.filter(|m| self.calibres && (*m as usize) < fitting::CALIBRES) else { return Some((Want::Take, "f")) };
+            let wants = holds.wants_rounds(gun);
+            self.counts[usize::from(!wants)] += 1;
+            if wants {
+                self.rounds[gun as usize] += 30;
+            }
+            return Some((if wants { Want::Take } else { Want::Leave }, "f"));
+        };
         if holds.hand.is_none() && self.said.guns != [None; 2] {
             return None;
         }
-        let want = holds.wants(&found);
+        let want = if super::wear::is_not_learned_yet(&found) { Want::Leave } else { holds.wants_made(&found, self.said.make) };
+        if let (Want::Rounds, Find::Gun(p)) = (want, found) {
+            self.rounds[p.gun as usize % fitting::CALIBRES] += p.mag;
+        }
         self.counts[usize::from(want == Want::Leave)] += 1;
         Some((want, self.other_key()))
     }
@@ -124,7 +188,7 @@ impl Hands {
     /// stands level with the eye or higher, and then only an empty gun is reason enough.
     pub fn changes(&mut self, heard: Option<f32>, now: u64) -> Option<&'static str> {
         let (hand, other) = (self.piece(self.said.hand)?, self.piece(1 - self.said.hand)?);
-        if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !kit::changes(hand, other, heard.unwrap_or(0.0).min(200.0)) {
+        if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !kit::changes(hand, other, heard.unwrap_or(0.0).min(200.0), self.fit) {
             return None;
         }
         self.changed_at = Some(now);
@@ -134,6 +198,9 @@ impl Hands {
 
     /// The key for the better gun, when nothing happens and the worse one is in its hands.
     pub fn rather(&mut self, now: u64) -> Option<&'static str> {
+        if let Some(key) = self.eyes.key(self.light, DARK, now) {
+            return Some(key);
+        }
         if !self.on || self.changed_at.is_some_and(|at| now < at + 90) || !self.holds().rather_has_the_other() {
             return None;
         }
@@ -146,12 +213,13 @@ impl Hands {
     pub fn sights(&mut self, metres: f32, single: bool) -> Option<Sights> {
         let p = self.piece(self.said.hand).filter(|_| self.on && !on_trial("no-sights"))?;
         let from = if p.parts.0[SIGHT] > 0 { SIGHTS_FROM_M } else { BARE_FROM_M };
-        if !(from..400.0).contains(&metres) || single && metres < from + 20.0 {
+        let (from, to) = if self.fit && p.parts.0[SIGHT] > 0 { fitting::sights_from_to(p.gun) } else { (from, 400.0) };
+        if !(from..to).contains(&metres) || single && metres < from + 20.0 {
             return None;
         }
         self.counts[4] += 1;
-        let up = (super::world::SIGHTS_UP as f32 * p.parts.does().comes_up).round() as u32 + 1;
-        let power = (metres / POWER_M).round().clamp(LEAST_POWER, 6.0) as i32;
+        let up = (super::world::SIGHTS_UP as f32 * (if self.fit { p.parts.does_on(p.gun) } else { p.parts.does() }).comes_up).round() as u32 + 1;
+        let power = (metres / POWER_M).round().clamp(kit::least_power(self.fit), 6.0) as i32;
         let turns = self.said.power.filter(|_| p.parts.0[SIGHT] == SIX).map_or(0, |now| power - now as i32);
         Some(Sights { up, key: (turns != 0).then(|| (if turns > 0 { "Equal" } else { "Minus" }, turns.unsigned_abs())) })
     }
@@ -159,18 +227,40 @@ impl Hands {
     /// In a room the power is turned down again, one press an act: the sight may be needed at once.
     pub fn turns_down(&self, indoors: bool) -> Option<&'static str> {
         let p = self.piece(self.said.hand)?;
-        (self.on && indoors && p.parts.0[SIGHT] == SIX && self.said.power.is_some_and(|n| n > LEAST_POWER as u32)).then_some("Minus")
+        (self.on && indoors && p.parts.0[SIGHT] == SIX && self.said.power.is_some_and(|n| n > kit::least_power(self.fit) as u32)).then_some("Minus")
     }
 
     /// Whether the key for the lamp is pressed now. `room`: it is in a house or before its door; `metres`: how far the nearest one it sees is.
-    pub fn lamp(&mut self, room: bool, metres: Option<f32>) -> bool {
+    /// `heard`: everybody it heard just now and is sure of the side of.
+    pub fn lamp(&mut self, room: bool, metres: Option<f32>, heard: &[Heard]) -> bool {
         let Some((_, parts)) = self.said.guns[self.said.hand].filter(|_| self.on && self.lamps) else { return false };
         let Some(on) = self.said.lamp.filter(|_| parts.0[RAIL] == LAMP) else { return false };
         // With the lamp on the sides of the picture are a little lighter.
         let dark = self.light < DARK * if on { 1.35 } else { 1.0 };
-        let wants = dark && (room || self.day || metres.is_some_and(|m| m < NEAR_M));
+        let near = metres.is_some_and(|m| m < NEAR_M);
+        let wanted = match self.by {
+            LampBy::Never => false,
+            LampBy::Always => true,
+            LampBy::Eye => room || self.day || near,
+            LampBy::Ear => {
+                let before = heard.iter().any(|(off, m)| off.abs() < BEFORE_IT && *m < NEAR_M);
+                let comes = heard.iter().any(|(_, m)| (NEAR_M..COMES_M).contains(m));
+                near || before || (room || self.day) && !comes
+            }
+        };
+        let wants = dark && self.eyes.said.before != Before::Night && wanted;
         self.counts[3] += u32::from(wants && !on);
         wants != on
+    }
+
+    /// Its own lamp is on, as its screen says.
+    pub(super) fn shines(&self) -> bool {
+        self.said.lamp == Some(true)
+    }
+
+    /// There are lamps on guns by these rules, and it is not day: from a dim room the open door is as white as a lamp.
+    pub(super) fn minds_lamps(&self) -> bool {
+        self.lamps && !self.day
     }
 
     /// Whether what lies there is something of the kind it has to think about.
@@ -244,6 +334,19 @@ mod tests {
     }
 
     #[test]
+    fn dark_glasses_do_not_make_the_day_dark_nor_does_it_want_its_lamp_for_them() {
+        let through = |before: Before| {
+            let mut b = plain(0.0);
+            b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
+            (b.fighters[0].kit.gear.has[super::super::wear::EYES], b.fighters[0].kit.gear.before) = (super::super::wear::SHADES, before);
+            looked(&b)
+        };
+        let (bare, mut shaded) = (through(Before::Nothing), through(Before::Shades));
+        assert!((shaded.light / bare.light - 1.0).abs() < 0.12, "{} {}", bare.light, shaded.light);
+        assert!(bare.day && shaded.day && !shaded.lamp(true, None, &[]));
+    }
+
+    #[test]
     fn it_fits_a_part_that_lies_before_it_by_itself() {
         let mut b = plain(0.0);
         // Beside its own back, which hides what lies straight before it.
@@ -304,14 +407,27 @@ mod tests {
         b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
         let mut hands = looked(&b);
         assert!(hands.light < DARK, "{}", hands.light);
-        assert!(hands.lamp(true, None) && hands.lamp(false, Some(8.0)) && !hands.lamp(false, None) && !hands.lamp(false, Some(60.0)));
+        assert!(hands.lamp(true, None, &[]) && hands.lamp(false, Some(8.0), &[]) && !hands.lamp(false, None, &[]) && !hands.lamp(false, Some(60.0), &[]));
         b.fighters[0].kit.lamp_on = true;
         let mut hands = looked(&b);
-        assert!(!hands.lamp(true, None) && hands.lamp(false, None), "on it stays in the room and goes off outside: {}", hands.light);
+        assert!(!hands.lamp(true, None, &[]) && hands.lamp(false, None, &[]), "on it stays in the room and goes off outside: {}", hands.light);
         let mut day = plain(0.0);
         day.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
         let mut hands = looked(&day);
-        assert!(!hands.lamp(true, Some(5.0)), "{}", hands.light);
+        assert!(!hands.lamp(true, Some(5.0), &[]), "{}", hands.light);
+    }
+
+    #[test]
+    fn by_ear_the_lamp_goes_on_for_one_near_and_before_it_and_stays_off_while_one_farther_off_may_come() {
+        let mut b = plain(1.0);
+        b.fighters[0].kit.parts = Parts::default().with(RAIL, LAMP);
+        let mut hands = looked(&b);
+        hands.by = LampBy::Ear;
+        let mut on = |room: bool, heard: &[Heard]| hands.lamp(room, None, heard);
+        assert!(on(false, &[(0.1, 9.0)]), "near and before it");
+        assert!(!on(false, &[(1.2, 9.0)]), "aside of it: it turns first");
+        assert!(!on(false, &[(0.1, 30.0)]) && !on(false, &[]));
+        assert!(on(true, &[]) && !on(true, &[(1.2, 30.0)]) && on(true, &[(1.2, 90.0)]), "in a room by who may come");
     }
 
     #[test]

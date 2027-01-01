@@ -10,16 +10,33 @@
 //!
 //! NOW: the island as matches are played on it today, with armour, lamps and dim rooms; CROWD: in three looks of four people are put into the picture.
 //!
+//! GRADED: with the shadows and colours of a player who set them to his taste (grade.rs). DARKS: three matches of ten at night and two at dusk.
+//! TUBES: by night two looks of three through a sight for the night or dark glasses, by day one of eight through the glasses.
+//!
+//! FIELD: by the rules of the field: through the camera on his chest, made straight again as the player does it before its eye gets the picture. Faces are
+//! blurred in every other look and plain in the rest, so that the eye learns to go by neither; in every other look they wear bands of some sides.
+//!
+//! THINGS: looks with things in them, and a few without: of looks with people put into them few show what lies on a floor.
+//!
 //! `OUT.rgb`: the rows below the sky, 1024x448. `OUT.jsonl`: people and things (x, y of the whole picture, metres), open ways, seed, step.
 
 use std::io::Write;
 
 use sandbox_game::battleground::island_eyes::{PATCH, SKY_ROWS};
-use sandbox_game::battleground::senses::{dead_in_picture, in_picture, people_shown, told_ways, Numb, SightKind};
+use sandbox_game::battleground::bodycam_eyes::{for_the_eye, level_on};
+use sandbox_game::battleground::senses::{turn_to, dead_in_picture, in_picture, people_shown, told_ways, Numb, SightKind};
 use sandbox_game::battleground::survivor::{Survivor, Told};
+use sandbox_game::battleground::night_sights::{self, DIGITAL, FUSED};
 use sandbox_game::battleground::video::streamed;
+use sandbox_game::battleground::wear::{Before, EYES, NIGHT, SHADES};
 use sandbox_game::battleground::{Battle, BattleConfig, Level, FRAME_W};
 use sandbox_world::rng::Rng;
+
+/// Where a turn from the aim lies in the picture made straight.
+fn in_the_straight((right, up): (f32, f32), pitch: f32) -> (f32, f32) {
+    let a = right.tan();
+    (512.0 + 512.0 * a, 288.0 - 512.0 * ((up + pitch).tan() * (1.0 + a * a).sqrt() - pitch.tan()))
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -36,8 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut rng = Rng::new(seed ^ 0x5eed);
         let like = std::env::var_os("LIKE").is_some();
         let on = |name: &str| std::env::var_os(name).is_some();
-        let config = if on("NOW") { BattleConfig::official_close() } else if like { BattleConfig::official_like() } else { BattleConfig::default() };
-        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN") || on("NOW"), close: on("CLOSE") || on("NOW"), strange: on("STRANGE"), official_screen: on("OFFICIAL") || on("NOW"), ..config });
+        let config = if on("FIELD") { BattleConfig::field() } else if on("NOW") { BattleConfig::official_close() } else if like { BattleConfig::official_like() } else { BattleConfig::default() };
+        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN") || on("NOW") || on("FIELD"), close: on("CLOSE") || on("NOW") || on("FIELD"), strange: on("STRANGE"), graded: on("GRADED") || on("FIELD"), dark: if on("DARKS") { [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.7, 1.0, 1.0, 1.0][(seed % 10) as usize] } else { 0.0 }, official_screen: on("OFFICIAL") || on("NOW") || on("FIELD"), ..config });
         let mut player = Survivor::of(&game.config);
         game.signs_only = true;
         let (mut frame, mut audio, mut known, mut kept, mut last) = (game.frame(), Vec::new(), 0, 0, 0);
@@ -56,14 +73,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let many = 1 + rng.below(4) as usize;
                 game.crowd(many, &mut rng)
             });
+            // What he wears for this picture alone: who is seen in it is asked with it on.
+            let bare = game.fighters[0].kit.gear;
+            if on("TUBES") && !game.map_open {
+                let gear = &mut game.fighters[0].kit.gear;
+                let night = game.config.dark > 0.0;
+                if night && rng.below(3) > 0 && rng.below(8) > 0 {
+                    let kind = DIGITAL + rng.below(u32::from(FUSED)) as u8;
+                    (gear.has[NIGHT], gear.before, gear.charge) = (kind, Before::Night, night_sights::lasts(kind));
+                } else if rng.below(8) == 0 {
+                    (gear.has[EYES], gear.before) = (SHADES, Before::Shades);
+                }
+            }
+            // Blurred faces and bands are for this picture alone as well.
+            let (blurred, bands) = (game.config.faces_blurred, game.fighters.iter().map(|f| f.side).collect::<Vec<_>>());
+            if on("FIELD") {
+                game.config.faces_blurred = rng.below(2) == 0;
+                let banded = rng.below(2) == 0;
+                game.fighters.iter_mut().skip(1).for_each(|f| f.side = if banded { 1 + rng.below(6) as u8 } else { 0 });
+            }
+            let blurs = game.config.faces_blurred;
+            let wears = game.fighters[0].kit.gear;
+            let wears = match wears.before { Before::Night => i32::from(wears.has[NIGHT]), Before::Shades => 10, Before::Nothing => 0 };
             let hidden = people_shown(&game).iter().any(|s| s.part < 0.5);
             // Whoever puts people there himself need not wait for them: he takes his looks from the whole of a match.
-            let gap = if on("CROWD") { 260 } else if hidden { 6 } else { 20 };
+            let gap = if on("CROWD") { 260 } else if on("THINGS") { 40 } else if hidden { 6 } else { 20 };
             let there = in_picture(&game);
             let dead = dead_in_picture(&game);
+            let lies = there.iter().any(|s| s.0 == SightKind::Thing);
             let someone = !dead.is_empty() || there.iter().any(|s| s.0 == SightKind::Person);
             // Looks that follow each other show nearly the same.
-            if !game.map_open && game.aloft().is_none() && (game.step >= last + gap || last == 0) && (someone || hidden || rng.below(4) == 0) {
+            if !game.map_open && game.aloft().is_none() && (game.step >= last + gap || last == 0) && (if on("THINGS") { lies || rng.below(400) == 0 } else { someone || hidden || rng.below(4) == 0 }) {
                 // Only now the scenery is drawn: who is told everything needs no more of a picture than its signs.
                 game.signs_only = false;
                 let taken = game.frame();
@@ -71,17 +111,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(clean) = &mut clean {
                     clean.write_all(&taken.rgb[below..])?;
                 }
-                let seen = if through_a_stream { streamed(&taken, 10.0) } else { taken };
+                let seen = if through_a_stream { streamed(&taken, 10.0) } else { taken.clone() };
+                // Made straight as the player makes it, by the gauge on the picture as it came.
+                let level = game.worn_camera().and_then(|_| level_on(&seen).or_else(|| level_on(&taken)));
+                let seen = level.map_or(seen.clone(), |level| for_the_eye(&seen, &level, game.looks_up()));
                 rgb.write_all(&seen.rgb[below..])?;
-                let of = |kind: SightKind| there.iter().filter(|s| s.0 == kind).map(|s| [s.1, s.2, s.3]).collect::<Vec<_>>();
-                writeln!(told, "{}", serde_json::json!({"people": of(SightKind::Person), "things": of(SightKind::Thing), "dead": dead, "shown": people_shown(&game).iter().map(|s| serde_json::json!([s.x, s.y, s.metres, s.points, s.part, game.fighters[s.who].stance])).collect::<Vec<_>>(), "third": game.third, "ways": told_ways(&game), "seed": seed, "step": game.step}))?;
+                let straight = |x: f32, y: f32| if level.is_some() { in_the_straight(turn_to(&game, x, y), game.looks_up()) } else { (x, y) };
+                let of = |kind: SightKind| there.iter().filter(|s| s.0 == kind).map(|s| { let (x, y) = straight(s.1, s.2); [x, y, s.3] }).collect::<Vec<_>>();
+                writeln!(told, "{}", serde_json::json!({"wears": wears, "blurred": blurs, "dark": game.config.dark, "people": of(SightKind::Person), "things": of(SightKind::Thing), "dead": dead.iter().map(|d| { let (x, y) = straight(d.0, d.1); (x, y, d.2) }).collect::<Vec<_>>(), "shown": people_shown(&game).iter().map(|s| { let (x, y) = straight(s.x, s.y); serde_json::json!([x, y, s.metres, s.points, s.part, game.fighters[s.who].stance]) }).collect::<Vec<_>>(), "third": game.third, "ways": told_ways(&game), "seed": seed, "step": game.step}))?;
                 (kept, last) = (kept + 1, game.step);
             }
             game.third = own;
+            game.fighters[0].kit.gear = bare;
             if let Some(before) = before {
                 game.as_before(before);
             }
             game.fighters.iter_mut().zip(stood).for_each(|(f, s)| f.stance = s);
+            game.config.faces_blurred = blurred;
+            game.fighters.iter_mut().zip(bands).for_each(|(f, s)| f.side = s);
             let now = game.mixer.heard.len();
             let shown = player.turn_of(&mut game, &mut Numb, &frame, &audio, known, all, false)?;
             (frame, audio, known) = (shown.frame, shown.audio, now);

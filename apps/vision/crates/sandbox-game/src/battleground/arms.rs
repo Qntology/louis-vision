@@ -179,7 +179,7 @@ impl Battle {
     pub(super) fn kicks(&mut self, i: usize) {
         let (dice, now) = ([self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0)], self.step);
         let f = &mut self.fighters[i];
-        let (gun, kick, does) = (f.gun as usize, KICKS[f.gun as usize % KICKS.len()], f.kit.parts.does());
+        let (gun, kick, does) = (f.gun as usize, KICKS[f.gun as usize % KICKS.len()], f.does());
         let a = &mut f.arms;
         a.round = if a.last > 0 && now - a.last <= real::GUNS[gun].every.ceil() as u64 + NEW_BURST { a.round + 1 } else { 0 };
         a.last = now;
@@ -187,7 +187,7 @@ impl Battle {
         let up = kick.climbs * does.climbs * if a.round == 0 { does.jumps } else { 1.0 } * low * PATTERN[(a.round as usize).min(PATTERN.len() - 1)] * (1.0 + 0.12 * dice[0]);
         let aside = kick.aside * does.aside * low * (OWN_WAY * own_way(gun, a.round) + (1.0 - OWN_WAY) * dice[1] + kick.leans);
         a.owed = [a.owed[0] + aside * kick.returns, a.owed[1] + up * kick.returns];
-        if i == 0 {
+        if i == self.me {
             (f.yaw, f.pitch) = (f.yaw + aside, (f.pitch + up).min(1.3));
         } else {
             a.hangs = [a.hangs[0] + aside, a.hangs[1] + up];
@@ -197,7 +197,7 @@ impl Battle {
     /// Where the rifle of a bot points beside what it aims at. The player's own view has all of it in it.
     pub(super) fn points_beside(&self, i: usize) -> [f32; 2] {
         let a = &self.fighters[i].arms;
-        if i == 0 { [0.0; 2] } else { [a.hangs[0] + a.drift[0], a.hangs[1] + a.drift[1]] }
+        if i == self.me { [0.0; 2] } else { [a.hangs[0] + a.drift[0], a.hangs[1] + a.drift[1]] }
     }
 
     /// The spread of a bot, by the same table as that of the player: from the sights when he is far, by its stance and its pace.
@@ -207,7 +207,7 @@ impl Battle {
         let (f, sights) = (&mut self.fighters[i], far > BOTS_SIGHTS_M);
         (f.arms.sights, f.arms.holds) = (sights, far > BOTS_BREATH_M);
         let up = f.arms.is_up();
-        let (does, through) = (f.kit.parts.does(), sights && f.arms.up_for > f.sights_up() + f.arms.late());
+        let (does, through) = (f.does(), sights && f.arms.up_for > f.sights_up() + f.arms.late());
         super::world::STRAYS[if through { 2 } else if up { 1 } else { 0 }] * super::world::STEADY[f.stance] * pace * does.strays * if through { 1.0 } else { does.blind } * blind
     }
 
@@ -241,19 +241,19 @@ impl Battle {
     /// One step of arms, legs, breath and drift of somebody alive.
     pub(super) fn tires(&mut self, i: usize) {
         let c = self.config;
-        if !(c.handling || c.arms_tire || c.legs_tire) || i == 0 && (self.air.is_some() || self.drives.is_some()) {
+        if !(c.handling || c.arms_tire || c.legs_tire) || i == self.me && (self.air.is_some() || self.drives.is_some()) {
             return;
         }
         let now = self.step;
-        let up = { let f = &self.fighters[i]; f.armed && f.reload_left == 0 && !f.swims && if i == 0 { self.shouldered || self.aiming } else { f.takes_aim(now) } };
+        let up = { let f = &self.fighters[i]; f.armed && f.reload_left == 0 && !f.swims && self.holds_it_up(i).unwrap_or_else(|| f.takes_aim(now)) };
         let rests = if !up { false } else if (now + i as u64) % 6 == 0 || self.fighters[i].arms.up_for == 0 { self.has_a_rest(&self.fighters[i]) } else { self.fighters[i].arms.rests };
         let goes = self.goes(i).is_some();
         let aiming = self.aiming;
         let f = &mut self.fighters[i];
-        let (stance, scope, gun, leaps, sways) = (f.stance, f.scope, f.gun as usize, f.vault.is_some(), f.kit.parts.does().sways);
+        let (stance, scope, gun, leaps, sways) = (f.stance, f.scope, f.gun as usize, f.vault.is_some(), f.does().sways);
         let a = &mut f.arms;
         let part = |s: f32| STEP_S / s;
-        if i == 0 {
+        if i == self.me {
             a.sights = aiming;
         }
         let ran = std::mem::take(&mut a.ran);
@@ -287,7 +287,7 @@ impl Battle {
             a.owed = [a.owed[0] - back[0], a.owed[1] - back[1]];
             moves = [moves[0] - back[0], moves[1] - back[1]];
         }
-        if i == 0 {
+        if i == self.me {
             (f.yaw, f.pitch) = (f.yaw + moves[0], (f.pitch + moves[1]).clamp(-1.3, 1.3));
         }
     }

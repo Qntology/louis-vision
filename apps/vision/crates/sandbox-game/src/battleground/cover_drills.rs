@@ -89,9 +89,29 @@ fn hits_there(b: &Battle, right: f32, metres: f32, high: f32) -> Option<f32> {
     (t < far - 1e-3).then_some(begins + t)
 }
 
+/// Where a place is in the picture as the player looks at it: that of a camera on his chest made straight.
+fn straight_pixel(b: &Battle, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+    let (x, y, far) = pixel_of(b, p)?;
+    if b.worn_camera().is_none() {
+        return Some((x, y, far));
+    }
+    let (pitch, (right, up)) = (b.looks_up(), super::senses::turn_to(b, x, y));
+    let (x, y) = (512.0 + 512.0 * right.tan(), 288.0 + 512.0 * (pitch.tan() - (up + pitch).tan() / right.cos()));
+    (right.abs() < 0.78 && (0.0..1024.0).contains(&x) && (0.0..576.0).contains(&y)).then_some((x, y, far))
+}
+
+/// The picture as the player looks at it.
+pub(super) fn looks_at(b: &Battle) -> crate::render::GameFrame {
+    let frame = b.frame();
+    match super::bodycam_eyes::level_on(&frame).filter(|_| b.worn_camera().is_some()) {
+        Some(level) => super::bodycam_eyes::for_the_eye(&frame, &level, b.looks_up()),
+        None => frame,
+    }
+}
+
 /// What stands within [`ASKED_M`] of the player and in his picture.
 pub fn truly_stand(b: &Battle) -> Vec<Stands> {
-    let (me, cam) = (b.player().clone(), b.camera());
+    let (me, cam) = (b.player().clone(), b.worn_camera().map_or_else(|| b.camera(), |p| p.at));
     let shown = |p: [f32; 3], lo: [f32; 2], hi: [f32; 2]| {
         let d = [p[0] - cam[0], p[1] - cam[1], p[2] - cam[2]];
         let far = d.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -113,7 +133,7 @@ pub fn truly_stand(b: &Battle) -> Vec<Stands> {
         let across = ((hi[0] - lo[0]) * way.cos().abs() + (hi[1] - lo[1]) * way.sin().abs()) / 2.0;
         // Points over its width, half of them at the height of a chest and half lower.
         let points: Vec<[f32; 3]> = (0..10).map(|k| { let s = (k / 2) as f32 / 2.0 - 1.0; [middle[0] + way.cos() * across * s * 0.8, ground + if k % 2 == 0 { 0.95f32 } else { 0.6 }.min((top - ground) * 0.8), middle[1] - way.sin() * across * s * 0.8] }).collect();
-        let there: Vec<_> = points.iter().filter_map(|p| pixel_of(b, *p).filter(|_| shown(*p, lo, hi))).collect();
+        let there: Vec<_> = points.iter().filter_map(|p| straight_pixel(b, *p).filter(|_| shown(*p, lo, hi))).collect();
         if there.len() < 6 {
             return;
         }
@@ -136,7 +156,7 @@ pub fn truly_stand(b: &Battle) -> Vec<Stands> {
 }
 
 pub fn stood(b: &Battle) -> Stood {
-    Stood { third: b.third, stance: b.player().stance, pitch: b.player().pitch, focal: b.focal() }
+    Stood { third: b.third, chest: b.worn_camera().is_some(), stance: b.player().stance, pitch: b.player().pitch, focal: b.focal() }
 }
 
 /// A place on a small island by these rules where at least something stands about, and the player on it with his rifle.
@@ -238,12 +258,12 @@ pub fn measure(seed: u64, config: BattleConfig, up: bool, steps: u32) -> (Measur
 /// The same where the player stands.
 pub fn measure_here(seed: u64, mut b: Battle, up: bool, steps: u32) -> (Measured, Pictures, Battle) {
     let _ = b.act_unseen(&if up { vec![StepInput::hold(&["c"], 1), StepInput::wait(14)] } else { vec![StepInput::wait(10)] });
-    let before = b.frame();
+    let before = looks_at(&b);
     let from = (b.player().x, b.player().z, b.camera()[1]);
     let (right, camera) = (seed % 2 == 0, behind(&b));
     let act = if up { vec![StepInput::hold(&["c"], 1), StepInput::wait(9)] } else { vec![StepInput { repeat: Repeat(steps), ..StepInput::hold(&[if right { "d" } else { "a" }], 1) }] };
     let _ = b.act_unseen(&act);
-    let after = b.frame();
+    let after = looks_at(&b);
     let me = b.player();
     let side = if right { 1.0 } else { -1.0 };
     let (moved, came, meant) = if up {
@@ -353,6 +373,10 @@ pub struct Fought {
     /// Of its four sides so many were truly covered while it was behind something, in the mean of so many looks.
     pub sides: f32,
     pub sides_n: u32,
+    /// Of a drone that followed him: how often it showed somebody where he is, how often it was shot down, and his glances at its picture.
+    pub given_away: u32,
+    pub drones_lost: u32,
+    pub glances: super::survivor::by_his_drone::Did,
 }
 
 /// How much of the body of `i` lies open to a round from an eye.
@@ -399,10 +423,13 @@ pub fn set_at_cover(seed: u64, config: BattleConfig, level: super::Level, begins
     if wanted.is_empty() {
         return Err("nothing of that kind".into());
     }
+    // At the length of a throw, with something to throw: COVER_FAR=14,34 COVER_GRENADES=2.
+    let said = |name: &str| std::env::var(name).ok();
+    let (near, off) = said("COVER_FAR").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((25.0, 60.0));
     for _ in 0..900 {
         let (kind, lo, hi, top) = wanted[b.dice(0.0, wanted.len() as f32 - 0.01) as usize];
         let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        let (way, far) = (b.dice(-3.1, 3.1), b.dice(25.0, 60.0));
+        let (way, far) = (b.dice(-3.1, 3.1), b.dice(near, off));
         let (t, right) = ([way.sin(), way.cos()], [way.cos(), -way.sin()]);
         let foot = b.land.height(middle[0], middle[1]);
         let place = if kind == 2 {
@@ -456,6 +483,9 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     // With what `BATTLE_TRY` says besides, as in a match.
     with_rules(&mut player, &b.config, &[how.words(), &std::env::var("BATTLE_TRY").unwrap_or_default()].join(","));
     player.behind.told = begins.told;
+    if player.has_a_follower() {
+        (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, super::drone::LASTS);
+    }
     let (far, way) = { let (a, c) = (&b.fighters[0], &b.fighters[1]); ((a.x - c.x).hypot(a.z - c.z), (c.x - a.x).atan2(c.z - a.z)) };
     player.has_heard_a_shot(way, far);
     let mut end = Fought { seed, kind: cover.kind, r: cover.place.r, far, ..Fought::default() };
@@ -469,6 +499,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     }
     let mut stood = None;
     let mut sides = (0, 0);
+    let mut grenades: u32 = std::env::var("COVER_GRENADES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     while b.step < comes + 30 * 60 && (b.fighters[1].alive || b.fighters[1].fell.is_none()) && b.player().alive {
         if begins.told {
             player.behind.is_told([b.player().x, b.player().z], cover.place);
@@ -485,7 +516,11 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
         }
         // An act at a time.
         let until = b.step + 1;
-        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, false)?;
+        // Something to throw only once he is there: at the beginning it is told of somebody who comes later.
+        if grenades > 0 && b.step > (begins.after_s * 30.0) as u64 + 45 {
+            b.fighters[0].grenades = std::mem::take(&mut grenades);
+        }
+        play_on(&mut b, &mut player, &mut super::senses::Numb, until, told, std::env::var_os("BATTLE_TRACE").is_some())?;
         if let Some((out, (clear, kind))) = player.behind.came_out.filter(|_| end.edge.is_none()).zip(stood) {
             (end.edge, end.true_edge, end.first_left) = (Some(out.edge), Some(clear[usize::from(!out.right)]), !out.right);
             (end.kept_kind, end.truly_kind) = (1 + u8::from(out.wall), kind);
@@ -498,6 +533,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     let (open, much) = b.lies_open.unwrap_or_default();
     (end.showed_s, end.showed) = (open as f32 / 30.0, much / open.max(1) as f32);
     (end.outs, end.came, end.pairs, end.ms, end.did) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32, did);
+    (end.given_away, end.drones_lost, end.glances) = (b.tally.given_away, b.tally.drones_lost, player.followed_did());
     (end.outs_left, end.first_shot, end.into_cover) = (did.outs_left, b.tally.first_shot, b.tally.into_cover);
     (end.sides, end.sides_n) = (sides.0 as f32 / sides.1.max(1) as f32, sides.1);
     Ok(end)

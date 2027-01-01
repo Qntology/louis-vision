@@ -55,6 +55,12 @@ impl Land {
         Land { size, n, heights: vec![1.0; n * n], cover: vec![Cover::Field; n * n], villages: Vec::new() }
     }
 
+    /// The same with nothing that grows: what a works stands on.
+    pub(super) fn paved(size: f32) -> Self {
+        let flat = Land::flat(size);
+        Land { cover: vec![Cover::Road; flat.cover.len()], ..flat }
+    }
+
     pub fn new(seed: u64, size: f32, rng: &mut Rng) -> Self {
         let mut land = Land::flat(size);
         let n = land.n;

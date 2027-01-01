@@ -125,11 +125,13 @@ pub fn duel(seed: u64, config: BattleConfig, level: Level) -> Result<DuelEnd, St
     }
     if b.config.parts {
         use super::kit::{Parts, Piece, KINDS};
-        let two = b.config.two_guns;
-        let mut some = |gun: u8| Parts(std::array::from_fn(|s| { let k = b.dice(-1.0 * f32::from(KINDS[s]), f32::from(KINDS[s]) + 0.99).max(0.0) as u8; if Parts::goes_on(gun, s, k) { k } else { 0 } }));
+        let (two, fit) = (b.config.two_guns, b.config.parts_fit);
+        let mut some = |gun: u8| Parts(std::array::from_fn(|s| { let k = b.dice(-1.0 * f32::from(KINDS[s]), f32::from(KINDS[s]) + 0.99).max(0.0) as u8; if Parts::may(gun, s, k, fit) { k } else { 0 } }));
         let (hand, back) = (some(gun), Piece { gun: (gun + 1) % 4, mag: real::GUNS[(gun as usize + 1) % 4].mag, parts: some((gun + 1) % 4) });
         for f in &mut b.fighters {
             (f.kit.parts, f.scope, f.kit.other) = (hand, hand.times() > 1.0, two.then_some(back));
+            // With rounds by calibre also for the one on the back.
+            f.kit.rounds = [if fit { 60 } else { 0 }; 4];
         }
     }
     let mut player = Survivor::of(&b.config);

@@ -9,19 +9,41 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
+pub mod air_drills;
+pub mod areas;
 pub mod armour;
 pub mod armour_drills;
+pub mod bag;
 pub mod arms;
 #[cfg(test)]
 mod at_his_feet;
+pub mod bodycam;
+mod bodycam_arms;
+pub mod armband;
+mod mosaic;
+pub mod bodycam_eyes;
+mod falling_light;
+mod fine_ground;
+mod fine_leaves;
 pub mod island_eyes;
 pub mod kicks;
+pub mod fitting;
+pub mod fly;
 pub mod kit;
 pub mod kit_signs;
 pub mod lamp;
 mod lamplight;
+pub mod drone;
+pub mod drone_depth;
+pub mod drone_follow;
+pub mod glare_sense;
+pub mod drone_signs;
+pub mod tripwire;
+pub mod night_drills;
 pub mod own_kit;
+pub mod body;
 pub mod bots;
+pub mod dazed;
 pub mod cars;
 pub mod cover_drills;
 pub mod cover_sense;
@@ -29,21 +51,38 @@ mod climb;
 pub mod doors;
 pub mod drills;
 pub mod figure;
+pub mod follow_sight;
+pub mod foundry;
+pub mod ear_wear_drills;
 pub mod ears;
+pub mod earwear;
 mod fall_in;
+pub mod from_air;
+pub mod night_sights;
 pub mod onsets;
 pub mod outdoors;
 pub mod soils;
 pub mod rooms;
+pub mod room_drills;
+pub mod rounds;
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod detail_is_only_a_look;
 pub mod green;
+pub mod crew;
+pub mod crossed_views;
 mod crowd;
+pub mod ear_drills;
 pub mod gun_drills;
 pub mod hearing;
+pub mod took;
+pub mod grade;
+pub mod house_lamps;
 pub mod houses;
 pub mod land;
 pub mod look;
+pub mod map_from_above;
 pub mod moves;
 pub mod lean;
 pub mod legs;
@@ -52,21 +91,32 @@ pub mod like;
 pub mod plants;
 pub mod player;
 pub mod quick_eye;
+pub mod raid;
+pub mod raid_player;
+pub mod raid_signs;
 mod second_look;
 pub mod real;
+pub mod seats;
 pub mod senses;
+pub mod shades;
 pub mod sound;
+pub mod squad;
 pub mod survivor;
 pub mod tactics;
 pub mod video;
 pub mod view;
+pub mod wares;
 pub mod way_in;
+pub mod ways;
+pub mod wear;
+pub mod wear_drills;
 pub mod world;
 
 use serde::{Deserialize, Serialize};
 
 pub use bots::{Habits, Level};
-pub use sound::{Heard, SoundKind, AUDIO_RATE};
+pub use raid::Mode;
+pub use sound::{Floor, Heard, SoundKind, AUDIO_RATE};
 pub use view::{FRAME_H, FRAME_W};
 pub use world::{Battle, BattleConfig, BattleTruth, DeathCause};
 
@@ -81,12 +131,15 @@ pub const MAX_DY: i32 = 128;
 /// 2,000 counts turn the view 90 degrees.
 pub const RAD_PER_COUNT: f32 = std::f32::consts::FRAC_PI_2 / 2000.0;
 
-/// The names a step may hold.
+/// The names a step may hold, as they are published.
 pub const KEYS: [&str; 45] = [
     "Space", "1", "2", "3", "4", "a", "d", "e", "f", "q", "w", "s", "z", "DownArrow", "UpArrow", "LeftArrow", "RightArrow", "LeftShift",
     "RightShift", "LeftControl", "LeftAlt", "c", "x", "r", "g", "v", "Tab", "5", "0", "6", "7", "8", "9", "m", "b", "t", "GraveAccent",
     "Semicolon", "Apostrophe", "Escape", "Minus", "Equal", "CapsLock", "i", "h",
 ];
+
+/// Two more, only where the rules know of drones (drone_follow.rs): never by the published rules, which have none.
+pub const FIELD_KEYS: [&str; 2] = [drone_follow::KEY, drone_follow::SHOWS];
 
 /// What is held for `repeat` steps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -136,12 +189,17 @@ fn twice(names: &[String]) -> bool {
 
 /// Refused as a whole, never clipped: a player must not learn a move the official benchmark would refuse.
 pub fn check_act(chunk: &[StepInput]) -> Result<u32, String> {
+    check_act_by(chunk, false)
+}
+
+/// The same by the rules of a match: with drones there are two keys more.
+pub fn check_act_by(chunk: &[StepInput], drones: bool) -> Result<u32, String> {
     if chunk.is_empty() || chunk.len() > MOST_ENTRIES {
         return Err(format!("an act has 1..{MOST_ENTRIES} entries, not {}", chunk.len()));
     }
     let mut steps = 0u64;
     for (i, e) in chunk.iter().enumerate() {
-        if let Some(key) = e.keys.iter().find(|k| !KEYS.contains(&k.as_str())) {
+        if let Some(key) = e.keys.iter().find(|k| !KEYS.contains(&k.as_str()) && !(drones && FIELD_KEYS.contains(&k.as_str()))) {
             return Err(format!("chunk[{i}]: unknown key '{key}'"));
         }
         if let Some(button) = e.buttons.iter().find(|b| !["0", "1", "2"].contains(&b.as_str())) {

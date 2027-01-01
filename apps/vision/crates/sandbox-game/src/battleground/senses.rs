@@ -55,11 +55,27 @@ pub struct Look {
     pub maybe: Vec<Sight>,
 }
 
+/// How the pictures of a match are drawn. An eye finds little in pictures of another kind than it was taught on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drawn {
+    #[default]
+    Flat,
+    /// With `close`.
+    Close,
+    /// With `close` and `graded`: with the shadows and colours of real play.
+    Graded,
+}
+
 pub trait Senses {
     fn name(&self) -> &str;
-    /// Whether the pictures that come now are drawn with `close`: some look at those with another eye.
-    fn painted(&mut self, _closer: bool) {}
+    /// How the pictures that come now are drawn: some look at each kind with another eye.
+    fn painted(&mut self, _drawn: Drawn) {}
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
+    /// The same of the picture of a drone he flies, straightened (bodycam_eyes.rs): how far right and up of the middle of that picture, as if its camera looked
+    /// level. Nothing until an eye is taught for it; the eye for what the chest sees is not asked instead, for it has never seen anybody from above.
+    fn look_from_above(&mut self, _frame: &GameFrame) -> Look {
+        Look::default()
+    }
     /// `audio`: at most a second, left and right in turn, heard with a still head.
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;
 }
@@ -90,8 +106,30 @@ pub fn turn_by(x: f32, y: f32, pitch: f32, focal: f32) -> (f32, f32) {
     (a.atan(), (b / (1.0 + a * a).sqrt()).atan() - pitch)
 }
 
+/// How far to the right and up of where he aims a point of the picture lies, whatever took the picture.
+pub fn turn_to(game: &Battle, x: f32, y: f32) -> (f32, f32) {
+    match game.worn_camera() {
+        Some(pose) => pose.turn_to(x, y, game.looks(), game.looks_up()),
+        None => turn_by(x, y, game.looks_up(), game.focal()),
+    }
+}
+
+/// From where the picture is taken: the camera on his chest, if it is that.
+fn seen_from(game: &Battle) -> [f32; 3] {
+    game.worn_camera().map_or_else(|| game.camera(), |pose| pose.at)
+}
+
 /// Where in the picture a place is, and how far; none when it is outside.
 pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
+    if let Some(hung) = super::from_air::Hung::of(game) {
+        return hung.point_of(at);
+    }
+    if let Some(cam) = super::from_air::AirCam::of(game) {
+        return super::from_air::point_of(&cam, at).filter(|p| (0.0..FRAME_W as f32).contains(&p.0) && (0.0..FRAME_H as f32).contains(&p.1));
+    }
+    if let Some(pose) = game.worn_camera() {
+        return pose.pixel_of(at).filter(|p| p.2 >= 0.3);
+    }
     let eye = game.camera();
     let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
     let (far, off) = (dx.hypot(dz), turn_between(game.looks(), dx.atan2(dz)));
@@ -107,7 +145,7 @@ pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
 
 /// Truth, for teaching and scoring: who and what is in the picture and not hidden.
 pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
-    let eye = game.camera();
+    let eye = seen_from(game);
     let mut there: Vec<(SightKind, f32, f32, f32)> = people_shown(game).into_iter().map(|p| (SightKind::Person, p.x, p.y, p.metres)).collect();
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
     let things = things.chain(game.lying.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.at[0], l.at[1] + 0.05, l.at[2]], THINGS_M)));
@@ -115,13 +153,14 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, at))).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).map(|(x, y, far)| (kind, x, y, far)));
     // What the player's own back or somebody else stands before cannot be seen either. The old rules look from the eye, and keep their counts.
     let covered = |x: f32, y: f32, far: f32| {
-        let (right, up) = turn_by(x, y, game.looks_up(), game.focal());
+        let (right, up) = turn_to(game, x, y);
         let (yaw, pitch) = (game.looks() + right, game.looks_up() + up);
         let d = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
-        let own = usize::from(eye == game.player().eye() || game.config.close && game.player().is_not_drawn_from(eye));
-        game.fighters.iter().skip(own).filter(|f| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < far + 1.5).any(|f| super::world::hits(eye, d, f).is_some_and(|(t, _)| t * pitch.cos() < far - 0.1))
+        let own = usize::from(game.worn_camera().is_some() || eye == game.player().eye() || game.config.close && game.player().is_not_drawn_from(eye));
+        game.fighters.iter().enumerate().filter(|(i, _)| own == 0 || *i != game.me).map(|(_, f)| f).filter(|f| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < far + 1.5).any(|f| super::world::hits(eye, d, f).is_some_and(|(t, _)| t * pitch.cos() < far - 0.1))
     };
-    there.extend(things.filter(|(_, x, y, far)| !game.config.official_screen || !covered(*x, *y, *far)));
+    let arms = game.worn_camera().and_then(|pose| game.arms_before(&pose));
+    there.extend(things.filter(|(_, x, y, far)| !(game.config.official_screen && covered(*x, *y, *far) || arms.as_ref().is_some_and(|a| a.covers(*x, *y)))));
     there
 }
 
@@ -143,31 +182,47 @@ const LEAST_POINTS: u32 = 10;
 
 /// Truth: who can be seen in the picture, by the points that are really his. A chest behind a wall hides nobody whose head looks over it.
 pub fn people_shown(game: &Battle) -> Vec<Shown> {
-    let eye = game.camera();
+    if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.map_open) {
+        if !game.sees_his_screen() {
+            return Vec::new();
+        }
+        // Himself as well: from there he is one of those on the ground.
+        let hung = super::from_air::Hung::of(game);
+        return hung.map_or_else(|| super::from_air::shown(game, &cam), |h| super::from_air::shown_through(game, &h)).into_iter().filter(|s| s.1 >= LEAST_POINTS).map(|(who, points, x, y, _, _)| {
+            let f = &game.fighters[who];
+            let metres = (0..3).map(|k| ([f.x, f.y + 0.9, f.z][k] - cam.at[k]).powi(2)).sum::<f32>().sqrt();
+            Shown { who, x, y, metres, points, part: 1.0 }
+        }).filter(|s| !under_map(s.x, s.y)).collect();
+    }
+    let eye = seen_from(game);
     let me = game.player();
-    if me.blind > 0 || game.map_open || game.config.official_screen && game.smoked(eye, eye) {
+    if me.blind > 0 || game.map_open || game.config.official_screen && game.smoke_hides(game.me, eye, eye) {
         return Vec::new();
     }
     let near = |f: &super::world::Fighter| f.alive && (f.x - eye[0]).hypot(f.z - eye[2]) < PEOPLE_M;
-    if !game.fighters.iter().skip(1).any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < if game.config.official_screen { 0.9 } else { 0.8 }) {
+    if !game.others().any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < if game.worn_camera().is_some() { 1.35 } else if game.config.official_screen { 0.9 } else { 0.8 }) {
         return Vec::new();
+    }
+    if game.config.rooms && game.signs_only {
+        return super::room_drills::shown_by_lines(game, eye);
     }
     let found = super::view::View::of(game).shown();
     let of = |(who, points, x, top, low): (usize, u32, f32, usize, usize)| {
         let f = &game.fighters[who];
         let metres = (f.x - eye[0]).hypot(f.z - eye[2]);
         let y = top as f32 + 0.33 * (low - top) as f32 + 0.5;
-        let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (game.focal() / metres.max(0.5)).powi(2)).max(1.0);
+        let focal = if game.worn_camera().is_some() { super::bodycam::Lens::WORN.focal() } else { game.focal() };
+        let whole = (1.1 * [1.7f32, 1.2, 0.5][f.stance] * 0.36 * (focal / metres.max(0.5)).powi(2)).max(1.0);
         Shown { who, x, y, metres, points, part: (points as f32 / whole).min(1.0) }
     };
-    found.into_iter().filter(|s| !game.is_lost_in_the_dark(0, s.0)).map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
+    found.into_iter().filter(|s| !game.is_lost_in_the_dark(game.me, s.0)).map(of).filter(|s| s.points >= LEAST_POINTS && s.metres < PEOPLE_M && !under_map(s.x, s.y)).collect()
 }
 
 /// Truth, for teaching and counting: bodies and boxes in the picture, which are nobody to shoot at.
 pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
-    let eye = game.camera();
+    let eye = seen_from(game);
     let lies = game.bodies().map(|(_, at)| at);
-    let boxes = game.fighters.iter().skip(1).filter(|f| f.fell.is_some()).map(|f| {
+    let boxes = game.others().filter(|f| f.fell.is_some()).map(|f| {
         let (x, z) = (f.x + 0.9 * f.yaw.cos(), f.z - 0.9 * f.yaw.sin());
         [x, game.lies_at(x, z, f.y + 0.1) + 0.23, z]
     });
@@ -176,8 +231,7 @@ pub fn dead_in_picture(game: &Battle) -> Vec<(f32, f32, f32)> {
 
 /// Diagnosis only: told what is there instead of sensing it. Never a score.
 pub fn told_sights(game: &Battle, kind: SightKind) -> Vec<Sight> {
-    let pitch = game.looks_up();
-    in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_by(x, y, pitch, game.focal()); Sight { kind, right, up } }).collect()
+    in_picture(game).into_iter().filter(|s| s.0 == kind).map(|(kind, x, y, _)| { let (right, up) = turn_to(game, x, y); Sight { kind, right, up } }).collect()
 }
 
 /// Truth: how far a body as wide as the player can go in each of the ways.
@@ -203,7 +257,7 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
         SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
         SoundKind::Reload => Some(NoiseKind::Reload),
         SoundKind::Pin => Some(NoiseKind::Pin),
-        SoundKind::Blast | SoundKind::Glass | SoundKind::Door | SoundKind::Kick | SoundKind::Crack => None,
+        SoundKind::Blast | SoundKind::Glass | SoundKind::Door | SoundKind::Kick | SoundKind::Crack | SoundKind::Search | SoundKind::Rotor => None,
     }
 }
 

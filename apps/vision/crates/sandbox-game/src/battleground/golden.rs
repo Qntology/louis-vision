@@ -58,3 +58,72 @@ fn and_the_bots_go_the_same_ways_on_them() {
     let now: Vec<[f64; 3]> = rules()[..2].iter().map(|(_, c)| went(&mut Battle::new(995_001, *c), 60)).collect();
     assert_eq!(now, WENT, "somebody goes another way");
 }
+
+/// All that a player is given by the closest rules, and what is really there, as one number: every sample of the sound, every point of two pictures, and
+/// where everybody is to the last bit.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn played(seed: u64) -> u64 {
+    let mut b = Battle::new(seed, BattleConfig { bots: 40, ..BattleConfig::official_close() });
+    let home = b.houses[7].clone();
+    let door = *home.openings.iter().find(|o| !o.window).expect("a door");
+    (b.phase_left, b.fighters[0].health) = (90, 100.0);
+    b.set_down(door.at[0] + door.out.sin() * 2.5, door.at[2] + door.out.cos() * 2.5, door.out + std::f32::consts::PI);
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    let mut takes = |v: u64| sum = (sum ^ v).wrapping_mul(0x100_0000_01b3);
+    for act in [StepInput::hold(&["w"], 20), StepInput::hold(&["f"], 1), StepInput::hold(&["w", "LeftShift"], 50), StepInput { dx: 60, ..StepInput::hold(&["f", "w"], 12) }, StepInput::hold(&["q", "c"], 40), StepInput::hold(&["Tab", "g", "i"], 9), StepInput { scroll: 1, ..StepInput::hold(&["m"], 1) }, StepInput::wait(90)] {
+        let shown = b.act(&[act]).unwrap();
+        shown.audio.iter().for_each(|s| takes(*s as u64));
+        if b.step > 200 {
+            shown.frame.rgb.iter().for_each(|p| takes(u64::from(*p)));
+        }
+    }
+    b.fighters.iter().for_each(|f| [f.x, f.y, f.z, f.yaw, f.health].iter().for_each(|v| takes(u64::from(v.to_bits()))));
+    sum
+}
+
+/// Written down on the island as it was before there was another kind of match (d1385b9, 2026-12-30).
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn a_match_by_the_closest_rules_is_the_same_to_the_last_point() {
+    assert_eq!([played(7), played(995_001)], [11_724_361_546_866_066_536, 13_473_956_614_451_015_673], "it is played, drawn or heard otherwise");
+}
+
+/// Everything of some matches in one number: where everybody is in every step, what the player hears, and pictures on the way.
+fn all_of(seed: u64, dark: f32) -> u64 {
+    let mut b = Battle::new(seed, BattleConfig { size_m: 400.0, bots: 24, bots_play: super::Level::High, like: false, two_guns: true, parts: true, lamps: true, dim_rooms: true, dark, lamps_draw_fire: false, ..BattleConfig::official_close() });
+    (b.config.like, b.goes_on) = (true, true);
+    for (i, f) in b.fighters.iter_mut().enumerate() {
+        (f.armed, f.mag, f.spare, f.stuns, f.smokes, f.medkits) = (i % 3 > 0, 30, 90, 2, 1, 1);
+        f.kit.parts = super::kit::Parts::default().with(super::kit::RAIL, super::kit::LAMP);
+    }
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    let mut eats = |v: u64| sum = (sum ^ v).wrapping_mul(0x0100_0000_01b3);
+    for k in 0..90u32 {
+        // He looks about, and throws what blinds before his own feet now and then.
+        let act = if k % 30 == 9 { StepInput::hold(&["8"], 10) } else { StepInput { dx: 40, ..StepInput::hold(if k % 4 == 0 { &["w"] } else { &[] }, 10) } };
+        if k % 30 == 9 {
+            b.fighters[0].blind = b.fighters[0].blind.max(75);
+        }
+        let Ok((_, audio, over)) = b.act_unseen(&[act]) else { break };
+        audio.iter().for_each(|v| eats(*v as u16 as u64));
+        for f in &b.fighters {
+            [f.x, f.y, f.z, f.yaw, f.pitch, f.health, f.kit.dazzled].iter().for_each(|v| eats(u64::from(v.to_bits())));
+            eats(u64::from(f.blind) << 32 | u64::from(f.mag));
+        }
+        if k % 30 == 10 || k % 30 == 29 {
+            b.frame().rgb.iter().for_each(|v| eats(u64::from(*v)));
+        }
+        if over {
+            break;
+        }
+    }
+    sum
+}
+
+/// Written down before eyes and ears could wear anything and before the lamps of houses: with all of that off nothing is another match.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn with_nothing_new_switched_on_a_match_goes_step_for_step_as_before() {
+    let now: Vec<u64> = [(985_900, 0.0), (985_901, 1.0), (985_902, 0.5)].map(|(seed, dark)| all_of(seed, dark)).to_vec();
+    assert_eq!(now, [4776038886572675998, 12157441974939688569, 6946922280945594023]);
+}

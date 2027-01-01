@@ -31,10 +31,32 @@ pub enum SoundKind {
     /// A door that is kicked in, and a helmet or a vest that breaks.
     Kick,
     Crack,
+    /// Somebody goes through what is in a crate or a locker, in a raid.
+    Search,
+    /// The four screws of a drone. Not among [`SoundKind::ALL`]: its voices come after all others, whose dice fall as they did.
+    Rotor,
+}
+
+/// What is under somebody's feet. Of soil and wood there were always voices; steel rings and is heard much farther.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Floor {
+    #[default]
+    Soil,
+    Wood,
+    Steel,
+    Concrete,
+}
+
+impl Floor {
+    /// How far steps on it carry, of what steps do. Assumed.
+    pub fn carries(self) -> f32 {
+        if self == Floor::Steel { 1.8 } else { 1.0 }
+    }
 }
 
 impl SoundKind {
-    pub const ALL: [SoundKind; 10] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass, SoundKind::Door, SoundKind::Kick, SoundKind::Crack];
+    pub const ALL: [SoundKind; 11] = [SoundKind::Shot, SoundKind::Run, SoundKind::Walk, SoundKind::Reload, SoundKind::Pin, SoundKind::Blast, SoundKind::Glass, SoundKind::Door, SoundKind::Kick, SoundKind::Crack, SoundKind::Search];
 
     /// Loudness at the source, the distance at which half is left, and the distance beyond which it is dropped.
     fn carries(self) -> (f32, f32, f32) {
@@ -49,6 +71,8 @@ impl SoundKind {
             SoundKind::Door => (0.17, 4.0, 28.0),
             SoundKind::Kick => (0.75, 14.0, 170.0),
             SoundKind::Crack => (0.3, 5.0, 40.0),
+            SoundKind::Search => (0.15, 4.0, 24.0),
+            SoundKind::Rotor => (0.11, 9.0, 95.0),
         }
     }
 }
@@ -109,14 +133,18 @@ pub struct Mixer {
     voices: std::sync::Arc<Vec<Voice>>,
     made: Vec<Made>,
     pub heard: Vec<Heard>,
+    /// Whose ears these are: his own sounds are in his head.
+    pub(super) own: usize,
     rng: Rng,
     wind: [f32; 2],
     gust: f32,
+    /// What the player has on his ears (earwear.rs).
+    pub(super) worn: super::earwear::Earpiece,
 }
 
 impl Default for Mixer {
     fn default() -> Self {
-        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), rng: Rng::new(0), wind: [0.0; 2], gust: 0.0 }
+        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), own: 0, rng: Rng::new(0), wind: [0.0; 2], gust: 0.0, worn: Default::default() }
     }
 }
 
@@ -130,7 +158,11 @@ impl Mixer {
         static MADE: [std::sync::OnceLock<std::sync::Arc<Vec<Voice>>>; 2] = [const { std::sync::OnceLock::new() }; 2];
         let voices = MADE[usize::from(family != 0)].get_or_init(|| {
             let mut rng = Rng::new(0x766f_6963_6573 ^ u64::from(family) << 32);
-            std::sync::Arc::new(SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |n| (*k, n))).map(|(k, n)| voice(k, n, family, &mut rng)).collect())
+            // Those of the later floors come last: the dice of all others fall as they did.
+            let first = SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |n| (*k, n, Floor::Soil)));
+            let floors = [Floor::Steel, Floor::Concrete].into_iter().flat_map(|f| [SoundKind::Run, SoundKind::Walk].into_iter().flat_map(move |k| (0..VARIANTS / 2).map(move |n| (k, n, f))));
+            let rotors = (0..VARIANTS).map(|n| (SoundKind::Rotor, n, Floor::Soil));
+            std::sync::Arc::new(first.chain(floors).chain(rotors).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
         });
         Mixer { voices: voices.clone(), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
@@ -142,20 +174,24 @@ impl Mixer {
     }
 
     pub fn make(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64) {
-        self.make_with(kind, by, at, step, 0, false);
+        self.make_with(kind, by, at, step, 0, Floor::Soil);
     }
 
-    /// `gun`: which rifle, `wood`: feet on a floor of planks. Somebody's rifle sounds the same with every round, and so do his feet.
-    pub fn make_with(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64, gun: u8, wood: bool) {
+    /// `gun`: which rifle, `floor`: what feet go on. Somebody's rifle sounds the same with every round, and so do his feet.
+    pub fn make_with(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64, gun: u8, floor: Floor) {
         let his = (by as u64).wrapping_mul(2_654_435_761).wrapping_add(u64::from(gun) * 40_503) >> 3;
         let any = self.rng.below(VARIANTS as u32) as usize;
         let which = match kind {
             SoundKind::Shot => his as usize % VARIANTS,
-            SoundKind::Run | SoundKind::Walk => his as usize % (VARIANTS / 2) + if wood { VARIANTS / 2 } else { 0 },
+            SoundKind::Run | SoundKind::Walk => his as usize % (VARIANTS / 2) + if floor == Floor::Wood { VARIANTS / 2 } else { 0 },
             _ => any,
         };
-        let voice = SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + which;
-        self.made.push(Made { kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default(), carries: 1.0 });
+        let voice = match (floor, kind) {
+            (_, SoundKind::Rotor) => SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + any,
+            (Floor::Steel | Floor::Concrete, SoundKind::Run | SoundKind::Walk) => SoundKind::ALL.len() * VARIANTS + (usize::from(floor == Floor::Concrete) * 2 + usize::from(kind == SoundKind::Walk)) * (VARIANTS / 2) + which,
+            _ => SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + which,
+        };
+        self.made.push(Made { kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default(), carries: floor.carries() });
     }
 
     /// The last one made is softer than others of its kind and not heard so far: a silenced shot.
@@ -180,11 +216,12 @@ impl Mixer {
         let (s0, s1) = (first_sample(step - 1), first_sample(step));
         let n = (s1 - s0) as usize;
         let mut mix = vec![[0.0f32; 2]; n];
-        let (voices, heard) = (&self.voices, &mut self.heard);
+        let (voices, heard, self_own, worn) = (&self.voices, &mut self.heard, self.own, self.worn.worn);
         self.made.retain_mut(|m| {
             let (loud, half, reach) = m.kind.carries();
-            let (loud, half, reach) = if m.carries < 1.0 { (loud * m.carries.sqrt(), half * m.carries.sqrt(), reach * m.carries) } else { (loud, half, reach) };
-            let own = m.by == 0;
+            let (loud, half, reach) = if m.carries != 1.0 { (loud * m.carries.sqrt(), half * m.carries.sqrt(), reach * m.carries) } else { (loud, half, reach) };
+            let reach = reach * super::earwear::farther(worn, m.kind);
+            let own = m.by == self_own;
             let to = |p: [f32; 3]| (p[0] - ear[0], p[1] - ear[1], p[2] - ear[2]);
             let long = |(x, y, z): (f32, f32, f32)| (x * x + y * y + z * z).sqrt();
             // Dropped before anybody asks which way it takes.
@@ -251,11 +288,15 @@ impl Mixer {
         self.gust = (self.gust + self.rng.range_f32(-0.06, 0.06)).clamp(-0.5, 0.8);
         out.reserve(n * 2);
         for both in mix {
-            for (ear, v) in both.into_iter().enumerate() {
+            let mut both = both;
+            for (ear, v) in both.iter_mut().enumerate() {
                 self.wind[ear] += (self.rng.range_f32(-1.0, 1.0) - self.wind[ear]) * 0.05;
-                let v = v + self.wind[ear] * 0.012 * (1.0 + self.gust);
-                out.push((v.tanh() * 32_000.0) as i16);
+                *v += self.wind[ear] * 0.012 * (1.0 + self.gust);
             }
+            if worn > 0 {
+                both = self.worn.pass(both);
+            }
+            out.extend(both.map(|v| (v.tanh() * 32_000.0) as i16));
         }
     }
 }
@@ -299,7 +340,7 @@ fn answers(clear: &[f32], rng: &mut Rng) -> Vec<f32> {
     low_pass(&out, 5200.0)
 }
 
-fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
+fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rng) -> Voice {
     let wood = matches!(kind, SoundKind::Run | SoundKind::Walk) && number >= VARIANTS / 2;
     let other = family != 0;
     // The other family is lower and longer, with other mixtures: another recording of the same thing.
@@ -308,7 +349,8 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
     let deep = if kind == SoundKind::Shot { deep * (0.8 + 0.4 * number as f32 / (VARIANTS - 1) as f32) } else { deep };
     let secs = match kind {
         SoundKind::Shot => 0.9,
-        SoundKind::Run | SoundKind::Walk => 0.16,
+        SoundKind::Run | SoundKind::Walk => if floor == Floor::Steel { 0.34 } else { 0.16 },
+        SoundKind::Search => 0.7,
         SoundKind::Reload => 0.7,
         SoundKind::Pin => 0.3,
         SoundKind::Blast => 1.6,
@@ -316,7 +358,8 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
         SoundKind::Door => 0.55,
         SoundKind::Kick => 0.6,
         SoundKind::Crack => 0.28,
-    } * long;
+        SoundKind::Rotor => 0.34,
+    } * if kind == SoundKind::Rotor { 1.0 } else { long };
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
     let clear: Vec<f32> = match kind {
@@ -331,6 +374,43 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
                 })
                 .collect()
         }
+        SoundKind::Run | SoundKind::Walk if floor == Floor::Steel => {
+            // A boot on a grating: a click, and the plate that rings on in tones that do not fit together.
+            let (thud, hz) = (low_pass(&noise, 500.0 * deep), rng.range_f32(480.0, 640.0) * deep);
+            let hard = if kind == SoundKind::Run { 1.0 } else { 0.7 };
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let ring: f32 = [(1.0, 0.5, 0.09), (2.76, 0.32, 0.06), (5.4, 0.2, 0.035)].iter().map(|(of, much, long)| much * (std::f32::consts::TAU * hz * of * t).sin() * (-t / long).exp()).sum();
+                    hard * ((t / 0.002).min(1.0) * ring + 3.6 * thud[i] * (-t / 0.025).exp() + 0.35 * noise[i] * (-t / 0.004).exp())
+                })
+                .collect()
+        }
+        SoundKind::Run | SoundKind::Walk if floor == Floor::Concrete => {
+            // Short and hard, heel and toe, with a little grit.
+            let (thud, slap) = (low_pass(&noise, 420.0 * deep), low_pass(&noise, 4200.0 * deep));
+            let (hard, toe) = (if kind == SoundKind::Run { 1.0 } else { 0.7 }, rng.range_f32(0.05, 0.075) * long);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let hit = |at: f32, wide: f32| if t < at { 0.0 } else { (-(t - at) / wide).exp() };
+                    hard * (5.0 * thud[i] * (hit(0.0, 0.02) + 0.6 * hit(toe, 0.016)) + 1.1 * slap[i] * (hit(0.0, 0.007) + 0.7 * hit(toe, 0.006)) + 0.12 * slap[i] * hit(toe, 0.04))
+                })
+                .collect()
+        }
+        SoundKind::Search => {
+            // Things pushed aside: dull rubs and a few small knocks of metal, never twice at the same moment.
+            let rub = low_pass(&noise, 1800.0 * deep);
+            let knocks: Vec<(f32, f32)> = (0..6).map(|_| (rng.range_f32(0.02, 0.6) * long, rng.range_f32(900.0, 2600.0) * deep)).collect();
+            let (a, b) = (rng.range_f32(5.0, 8.0), rng.range_f32(0.0, 3.0));
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let knock: f32 = knocks.iter().filter(|k| t >= k.0).map(|k| (std::f32::consts::TAU * k.1 * (t - k.0)).sin() * (-(t - k.0) / 0.012).exp()).sum();
+                    1.3 * rub[i] * (std::f32::consts::TAU * a * t + b).sin().max(0.0) + 0.6 * knock
+                })
+                .collect()
+        }
         SoundKind::Run | SoundKind::Walk => {
             let hard = if kind == SoundKind::Run { 1.0 } else { 0.7 };
             let (thud, grass) = (low_pass(&noise, 320.0 * deep * hard), low_pass(&noise, 2400.0 * deep));
@@ -341,6 +421,20 @@ fn voice(kind: SoundKind, number: usize, family: u32, rng: &mut Rng) -> Voice {
                     let hit = |at: f32, wide: f32| if t < at { 0.0 } else { ((t - at) / 0.003).min(1.0) * (-(t - at) / (wide * long)).exp() };
                     let plank = if wood { 0.55 * (std::f32::consts::TAU * 190.0 * deep * t).sin() * hit(0.0, 0.035) } else { 0.0 };
                     plank + 6.0 * thud[i] * (hit(0.0, 0.028) + 0.6 * hit(toe, 0.022)) + if wood { 0.3 } else { 1.0 } * if other { 0.35 } else { 0.7 } * grass[i] * hit(0.0, 0.05)
+                })
+                .collect()
+        }
+        SoundKind::Rotor => {
+            // Four motors a little apart, each a row of tones over the beat of its blades, and the air they throw. It comes and goes softly, so that one
+            // follows the other without a seam.
+            let hz: [f32; 4] = std::array::from_fn(|_| rng.range_f32(182.0, 214.0));
+            let air = low_pass(&noise, 3200.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let tones: f32 = hz.iter().map(|hz| [(1.0, 1.0), (2.0, 0.7), (3.0, 0.45), (4.0, 0.4), (6.0, 0.25), (9.0, 0.12)].iter().map(|(of, much)| much * (std::f32::consts::TAU * hz * of * t).sin()).sum::<f32>()).sum();
+                    let swells = (std::f32::consts::PI * i as f32 / n as f32).sin().powi(2);
+                    swells * (0.22 * tones + 1.1 * air[i])
                 })
                 .collect()
         }

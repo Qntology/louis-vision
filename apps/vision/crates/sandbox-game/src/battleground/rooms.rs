@@ -12,6 +12,17 @@ const STEPS: usize = 11;
 const TREAD: f32 = 0.32;
 const STAIR_WIDE: f32 = 1.2;
 
+/// A house of the island, or a part of a works (foundry.rs), where one stands within another and over it: a room that is dim, as it has no windows; one that is
+/// light; and what is about all of them, where a sound is as free as outside.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Works {
+    #[default]
+    No,
+    Dim,
+    Lit,
+    Hall,
+}
+
 #[derive(Clone, Debug)]
 pub struct House {
     pub lo: [f32; 2],
@@ -21,6 +32,7 @@ pub struct House {
     pub openings: Vec<Opening>,
     /// The foot and the head of the stairs, a step before and a step after them.
     pub stairs: Option<([f32; 3], [f32; 3])>,
+    pub works: Works,
 }
 
 /// A door or a window: its middle, the storey it belongs to, the way out through it, and the number of the pane in it, if there was one.
@@ -31,6 +43,13 @@ pub struct Opening {
     pub out: f32,
     pub window: bool,
     pub pane: Option<u32>,
+}
+
+impl Opening {
+    /// A hole over one's head, where stairs go up. `floor`: of its house.
+    pub fn is_well(&self, floor: f32) -> bool {
+        self.window && self.at[1] - floor - self.storey as f32 * STOREY > 2.5
+    }
 }
 
 /// A house and one of its storeys.
@@ -57,7 +76,7 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
         .collect();
     let mut dice = sandbox_world::rng::Rng::new(((x * 64.0) as u64) << 32 ^ (z * 64.0) as u64 ^ 0x7374_6f72_6579);
     let storeys = if floors && dice.next_f32() < 0.4 { 2 } else { 1 };
-    let mut home = House { lo: [x - w / 2.0, z - d / 2.0], hi: [x + w / 2.0, z + d / 2.0], floor, storeys, openings: Vec::new(), stairs: None };
+    let mut home = House { lo: [x - w / 2.0, z - d / 2.0], hi: [x + w / 2.0, z + d / 2.0], floor, storeys, openings: Vec::new(), stairs: None, works: Works::No };
     let mut panes: Vec<(usize, Block)> = Vec::new();
     for storey in 0..storeys {
         let base = floor + storey as f32 * STOREY;
@@ -168,6 +187,8 @@ fn exits(home: &House, storey: u32, at: [f32; 3], whole: &dyn Fn(u32) -> bool) -
 /// through the wall, whichever is louder at the ear.
 pub fn way(houses: &[House], source: Option<Room>, ear_room: Option<Room>, at: [f32; 3], ear: [f32; 3], half: f32, free: &dyn Fn([f32; 3], [f32; 3]) -> bool, whole: &dyn Fn(u32) -> bool) -> Way {
     let straight = apart(at, ear);
+    let in_a_room = |r: &Room| houses[r.0].works != Works::Hall;
+    let (source, ear_room) = (source.filter(in_a_room), ear_room.filter(in_a_room));
     let room = match (source, ear_room) {
         (Some(a), Some(b)) if a == b => 1.0,
         (Some(_), Some(_)) => 0.6,

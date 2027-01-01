@@ -7,12 +7,14 @@ use candle_core::{DType, Device, Tensor};
 use candle_nn::{Conv2d, Conv2dConfig, Linear, Module, VarBuilder};
 
 use super::island_eyes::{Said, COLS, PATCH, ROWS, SKY_ROWS};
-use super::senses::{WAYS, WAY_M};
+use super::senses::{Drawn, WAYS, WAY_M};
 use crate::render::GameFrame;
 
 const OWN: &[u8] = include_bytes!("../../assets/island_eye.safetensors");
 /// Taught on what `close` draws, as wide as the official screen shows it.
 const CLOSER: &[u8] = include_bytes!("../../assets/closer_eye.safetensors");
+/// Taught on what `close` and `graded` draw together: by day, at dusk, at night, and through dark glasses and sights for the night.
+const GRADED: &[u8] = include_bytes!("../../assets/graded_eye.safetensors");
 
 /// Which layers halve the picture. The others add to what comes in.
 const HALVES: [bool; 8] = [true, true, false, true, false, true, false, false];
@@ -30,15 +32,14 @@ pub struct QuickEye {
 }
 
 impl QuickEye {
-    /// `closer`: for pictures drawn with `close`.
-    pub fn own(device: &Device, closer: bool) -> Result<Self> {
+    pub fn own(device: &Device, drawn: Drawn) -> Result<Self> {
         // Another eye than its own, to set two beside each other before one goes into the program.
         match std::env::var_os("BATTLE_EYE") {
             Some(file) => {
                 eprintln!("[BATTLE EYE] not its own: {}", file.to_string_lossy());
                 Self::load(&std::fs::read(file)?, device)
             }
-            None => Self::load(if closer { CLOSER } else { OWN }, device),
+            None => Self::load(match drawn { Drawn::Flat => OWN, Drawn::Close => CLOSER, Drawn::Graded => GRADED }, device),
         }
     }
 
@@ -103,15 +104,18 @@ mod tests {
     /// The same of the eye for the closer look.
     const TAUGHT_CLOSER: [[f32; 6]; 3] = [[-4.953091, -1.625789, -0.143984, -0.161382, -0.167932, -0.390772], [-5.252926, -1.887118, -0.120616, -0.060046, 0.394402, -0.916507], [-6.086765, -2.057728, 0.051893, 0.137466, -0.630959, -1.790342]];
 
+    /// The same of the eye for graded pictures.
+    const TAUGHT_GRADED: [[f32; 6]; 3] = [[-6.052677, -1.750926, 0.000243, 0.01626, 0.070139, 0.298454], [-6.927229, -2.545006, 0.040845, 0.24666, -0.506754, -0.614472], [-7.8813, -3.154907, -0.075657, 0.019895, -0.399031, -0.370593]];
+
     #[test]
     fn it_says_what_the_net_said_that_was_taught() {
-        for (closer, answers) in [(false, TAUGHT), (true, TAUGHT_CLOSER)] {
-            the_eye_says(closer, answers);
+        for (drawn, answers) in [(Drawn::Flat, TAUGHT), (Drawn::Close, TAUGHT_CLOSER), (Drawn::Graded, TAUGHT_GRADED)] {
+            the_eye_says(drawn, answers);
         }
     }
 
-    fn the_eye_says(closer: bool, answers: [[f32; 6]; 3]) {
-        let eye = QuickEye::own(&Device::Cpu, closer).unwrap();
+    fn the_eye_says(drawn: Drawn, answers: [[f32; 6]; 3]) {
+        let eye = QuickEye::own(&Device::Cpu, drawn).unwrap();
         for (seed, taught) in answers.iter().enumerate() {
             let mut frame = GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![0; (FRAME_W * FRAME_H * 3) as usize] };
             for (i, v) in frame.rgb[SKY_ROWS * PATCH * FRAME_W as usize * 3..].iter_mut().enumerate() {

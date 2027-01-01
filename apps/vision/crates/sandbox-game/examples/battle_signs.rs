@@ -15,7 +15,7 @@ fn main() -> anyhow::Result<()> {
     let mut eyes = Learned::own(&lv_core::device::select_device()?)?;
     // The wide picture of the official screen, drawn closer: another eye, and its angles are those of a picture of 80 degrees.
     let close = std::env::args().nth(1).is_some_and(|rules| rules == "official_close");
-    eyes.painted(close);
+    eyes.painted(if close { sandbox_game::battleground::BattleConfig::official_close().drawn() } else { Default::default() });
     let part = if close { sandbox_game::battleground::view::focal() / sandbox_game::battleground::view::OFFICIAL_FOCAL } else { 1.0 };
     let (mut input, mut out) = (std::io::BufReader::with_capacity(1 << 22, std::io::stdin()), std::io::stdout());
     let mut how = [0u8];

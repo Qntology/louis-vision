@@ -19,7 +19,7 @@ impl Battle {
     pub fn crowd(&mut self, many: usize, rng: &mut Rng) -> Vec<Fighter> {
         let before = self.fighters.clone();
         let eye = self.camera();
-        let (mine, looks) = (self.fighters[0].y, self.looks());
+        let (mine, looks) = (self.fighters[self.me].y, self.looks());
         let mut left: Vec<usize> = (1..self.fighters.len()).filter(|&i| self.fighters[i].alive).collect();
         for _ in 0..many.min(left.len()) {
             let who = left.swap_remove(rng.below(left.len() as u32) as usize);
