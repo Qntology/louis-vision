@@ -2610,6 +2610,11 @@ impl Survivor {
             "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{} shooters {}/{} heading {}/1 compass {}/1",
             game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1, now.shooters.0, now.shooters.1, u32::from(said[0]), u32::from(compass.is_some_and(|h| turn_between(h, me.yaw).abs() < 0.02))
         );
+        if game.config.body_camera {
+            // What is on every gun that somebody carries, for a count outside that has rules of its own: gun:sight,muzzle,grip,magazine,rail.
+            let carried: std::collections::BTreeSet<String> = (0..game.fighters.len()).filter(|i| game.fighters[*i].alive).map(|i| game.holds(i)).flat_map(|h| h.hand.into_iter().chain(h.other)).map(|p| format!("{}:{}", p.gun, p.parts.0.map(|k| k.to_string()).join(","))).collect();
+            eprintln!("[BATTLE FIT] t{} {}", game.step, carried.into_iter().collect::<Vec<_>>().join(" "));
+        }
         if let Some((out, look)) = std::env::var_os("BATTLE_KEEPS").zip(looked) {
             if let Err(e) = self.keep(game, frame, look, &out.to_string_lossy()) {
                 eprintln!("[BATTLE KEEPS] {e:#}");

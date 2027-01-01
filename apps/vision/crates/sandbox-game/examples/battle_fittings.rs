@@ -28,7 +28,7 @@ fn main() {
         let (mut held, mut strong) = ([0u32; 4], [0u32; 4]);
         while !b.over() && b.step < until {
             let next = b.step + 30;
-            play_on(&mut b, &mut player, &mut Numb, next, Told { people: true, things: true, ways: true, sounds: true }, false).expect("lawful acts");
+            play_on(&mut b, &mut player, &mut Numb, next, Told { people: true, things: true, ways: true, sounds: true }, std::env::var_os("TRACE").is_some()).expect("lawful acts");
             let me = b.player();
             if me.alive && b.aloft().is_none() {
                 (armed, none) = (armed + u32::from(me.armed), none + u32::from(me.armed && has_none(&b, me)));
