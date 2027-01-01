@@ -55,7 +55,7 @@ impl BattleConfig {
     /// Our own rules for a field at any hour, and not those of the official game: everything that is worn, lamps of houses, sights for the night, and drones
     /// and wires. Nobody sees himself from outside for nothing: only a drone shows him that.
     pub fn field() -> Self {
-        BattleConfig { graded: true, lamps_draw_fire: true, drones: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, body_camera: true, ..Self::official_close() }
+        BattleConfig { graded: true, detailed: true, lamps_draw_fire: true, drones: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, body_camera: true, ..Self::official_close() }
     }
 }
 

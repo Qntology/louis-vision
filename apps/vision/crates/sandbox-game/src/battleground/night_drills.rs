@@ -96,17 +96,19 @@ pub struct Fought {
     pub blinded_s: f32,
 }
 
-/// The two of a duel at night, 12 to 45 m apart where the island has houses, trees and hills; both with a lamp on the rail. None: no place for them.
-pub fn set(seed: u64) -> Option<Battle> {
+/// The two of a duel at night, 12 to 45 m apart where the island has houses, trees and hills, or `near` 6 to 17 m; both with a lamp on the rail. None: no
+/// place for them.
+/// `facing`: each has the other before him from the first step, as round a corner or through a door.
+pub fn set(seed: u64, near: bool, facing: bool) -> Option<Battle> {
     let mut b = begins(seed, 1.0);
-    let far = 12.0 + 3.0 * (seed % 12) as f32;
+    let far = if near { 6.0 + (seed % 12) as f32 } else { 12.0 + 3.0 * (seed % 12) as f32 };
     let (one, other) = (0..4000).find_map(|_| {
         let (x, z, way) = (b.dice(60.0, 740.0), b.dice(60.0, 740.0), b.dice(-3.1, 3.1));
         let (p, q) = ((x, z), (x + way.sin() * far, z + way.cos() * far));
-        (b.free(p.0, p.1) && b.free(q.0, q.1) && b.land.height(p.0, p.1) > 0.8 && b.land.height(q.0, q.1) > 0.8).then_some((p, q))
+        (b.free(p.0, p.1) && b.free(q.0, q.1) && b.land.height(p.0, p.1) > 0.8 && b.land.height(q.0, q.1) > 0.8 && (!facing || !b.blocked([p.0, b.land.height(p.0, p.1) + 1.6, p.1], [q.0, b.land.height(q.0, q.1) + 1.3, q.1]))).then_some((p, q))
     })?;
     let to = (other.0 - one.0).atan2(other.1 - one.1);
-    let (mine, his) = [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize];
+    let (mine, his) = if facing { (0.05, 0.05) } else { [(0.2, 3.0), (3.0, 0.2), (1.6, 1.6)][(seed % 3) as usize] };
     b.set_down(one.0, one.1, to + mine);
     b.stand(1, other, 0);
     arms(&mut b, 0, true);

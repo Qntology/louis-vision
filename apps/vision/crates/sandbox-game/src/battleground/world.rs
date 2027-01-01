@@ -165,6 +165,10 @@ pub struct BattleConfig {
     /// With `lamps`: a lamp that is on is fired at by whoever sees it, and whoever it blinds fires on, wide of him who holds it.
     #[serde(default)]
     pub lamps_draw_fire: bool,
+    /// Guns, things, people, houses, ground and plants drawn with much more of what they are made of. Nothing stands elsewhere for it and nothing hides more
+    /// or less: it is the picture alone.
+    #[serde(default)]
+    pub detailed: bool,
     /// Drones with cameras and rolls of wire lie about (drone.rs, tripwire.rs). With `parts`.
     #[serde(default)]
     pub drones: bool,
@@ -218,7 +222,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, detailed: false, body_camera: false }
     }
 }
 
