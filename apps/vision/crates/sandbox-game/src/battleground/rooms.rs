@@ -281,6 +281,7 @@ mod tests {
 
     fn put(b: &mut Battle, i: usize, at: [f32; 3]) {
         (b.fighters[i].x, b.fighters[i].y, b.fighters[i].z) = (at[0], at[1], at[2]);
+        b.fighters[i].stays_put();
     }
 
     #[test]
@@ -321,9 +322,9 @@ mod tests {
                 assert!((foot[1] - h.floor - STOREY).abs() < 0.01 && (head[1] - h.floor - 2.0 * STOREY).abs() < 0.01 && h.storey_at(head) == Some(2));
                 put(&mut b, 0, foot);
                 let way = (head[0] - foot[0]).atan2(head[2] - foot[2]);
-                (0..90).for_each(|_| { b.walk(0, way, 3.0); });
+                (0..140).for_each(|_| { b.walk(0, way, 3.0); });
                 let up = b.fighters[0].y - foot[1];
-                (0..90).for_each(|_| { b.walk(0, way + std::f32::consts::PI, 3.0); });
+                (0..140).for_each(|_| { b.walk(0, way + std::f32::consts::PI, 3.0); });
                 climbed += u32::from((up - STOREY).abs() < 0.05 && b.fighters[0].y - foot[1] < 0.6);
             }
         }

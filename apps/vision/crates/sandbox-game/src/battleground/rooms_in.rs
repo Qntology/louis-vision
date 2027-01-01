@@ -638,8 +638,7 @@ impl Survivor {
         }
         // His chest lies under the eye.
         let mut act = self.aim(turn_between(yaw, way(eye, him)), self.rooms.his_up - self.pitch);
-        let pace = real::SPEED[0] / STEPS_PER_S as f32;
-        let steps = (step / pace).round() as u32;
+        let steps = self.behind.covers.legs.steps_for(step, real::SPEED[0], 0.0);
         let go = |dir: &str, n: u32, lean: bool, buttons: &[&str]| StepInput { keys: lean.then(|| keys.iter().map(|k| k.to_string())).into_iter().flatten().chain((!dir.is_empty()).then(|| dir.to_string())).collect(), buttons: buttons.iter().map(|b| b.to_string()).collect(), repeat: Repeat(n), ..Default::default() };
         let (there, back) = if side > 0.0 { ("d", "a") } else { ("a", "d") };
         // It leans while the wall still hides it, and then it takes the step.
@@ -853,7 +852,7 @@ impl Survivor {
         self.now_does(Stage::Sweeps(3));
         let side = if self.others.is_some() { task.to.signum() * task.to.abs().max(0.3) } else { task.to };
         let to = gap.place(-IN_M, side * (gap.half + ALONG_M));
-        let act = self.sidles(in_ + left * CORNER, to, in_ - left * CORNER, false, 5, &[]);
+        let act = self.sidles(in_ + left * CORNER, to, in_ - left * CORNER, false, if self.behind.covers.legs.gathers { 11 } else { 5 }, &[]);
         let first = turn_between(yaw, in_ + left * CORNER);
         Some(if first.abs() > 0.1 { self.aim(first, -self.pitch).into_iter().chain(act).collect() } else { act })
     }
@@ -957,7 +956,14 @@ impl Survivor {
         let up = if keys.is_empty() { self.carries(look) } else { -self.pitch };
         let mut act = self.aim(turn_between(yaw, look), up);
         let (pace, towards) = (if softly { real::WALK } else { real::SPEED[0] }, way(at, to));
-        let steps = if far < 0.1 { 0 } else { ((far / pace * STEPS_PER_S as f32).round() as u32).clamp(1, most) };
+        let legs = self.behind.covers.legs;
+        // What it still runs with counts: it goes the way from which it comes to stand there.
+        let (towards, steps, comes) = if legs.gathers {
+            let (way_, n, rests) = self.behind.covers.best_way_to(to, look, pace, most);
+            (way_, n, Some(rests))
+        } else {
+            (towards, if far < 0.1 { 0 } else { ((far / pace * STEPS_PER_S as f32).round() as u32).clamp(1, most) }, None)
+        };
         let go = |heading: f32| {
             let k = (turn_between(heading, towards) / (PI / 4.0)).round() as i32;
             WAYS8[k.rem_euclid(8) as usize].iter().map(|k| k.to_string()).chain(softly.then(|| "LeftControl".to_string())).collect::<Vec<_>>()
@@ -974,7 +980,10 @@ impl Survivor {
             act.push(StepInput { keys: go(look), repeat: Repeat(left), ..Default::default() });
         }
         act.iter_mut().for_each(|s| s.keys.extend(keys.iter().map(|k| k.to_string())));
-        self.goes_by_its_own_steps(towards, steps as f32 / STEPS_PER_S as f32 * pace);
+        match comes {
+            Some(rests) => self.goes_by_its_own_steps(way(at, rests), away(at, rests)),
+            None => self.goes_by_its_own_steps(towards, steps as f32 / STEPS_PER_S as f32 * pace),
+        }
         act
     }
 
@@ -1008,12 +1017,13 @@ impl Survivor {
             return act;
         }
         let (keys, pace): (&[&str], f32) = if softly { (&["w"], real::SPEED[0]) } else { (&["w", "LeftShift"], real::SPRINT_ARMED) };
-        let steps = ((metres / pace * STEPS_PER_S as f32).round() as u32).clamp(1, 24);
+        let (legs, fast) = (self.behind.covers.legs, self.behind.covers.fast_along(yaw + right));
+        let steps = legs.steps_for(metres, pace, fast).clamp(1, 24);
         // It lowers and raises the rifle as it goes.
         act.iter_mut().filter(|s| s.dx == 0).for_each(|s| s.keys.extend(keys.iter().map(|k| k.to_string())));
         let gone = act.iter().filter(|s| s.dx == 0).count() as u32;
         act.push(StepInput::hold(keys, steps.saturating_sub(gone).max(1)));
-        self.goes_by_its_own_steps(yaw + right, steps as f32 / STEPS_PER_S as f32 * pace);
+        self.goes_by_its_own_steps(yaw + right, legs.come(steps, pace, fast));
         act
     }
 }
@@ -1082,7 +1092,7 @@ mod tests {
                 assert!(turn_between(yaw, frame).abs() < 0.45, "it looks past the edge: {yaw} {frame}");
                 p.now += 6;
             }
-            assert!(alongs[0] > 1.0 && *alongs.last().unwrap() < 0.6 && alongs.len() > 5, "{alongs:?}");
+            assert!(alongs[0] > 1.0 && *alongs.last().unwrap() < 0.65 && alongs.len() > 5, "{alongs:?}");
         }
     }
 
@@ -1102,6 +1112,8 @@ mod tests {
             p.now += 4;
             assert!(steps < 60, "it is still in the doorway");
         }
+        // He runs out.
+        p.behind.covers.goes_for_a_test(&[StepInput::wait(15)], yaw);
         let (out, along) = DOOR.of(p.behind.stands_at());
         assert!(out < -0.5 && along > 0.55 && p.indoors, "{out} {along}");
     }

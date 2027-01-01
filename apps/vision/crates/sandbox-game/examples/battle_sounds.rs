@@ -1,5 +1,7 @@
 //! One-second pieces of what a player of the `battleground` hears, with what really sounded:
-//! `battle_sounds SEED PIECES VOICES OUT` writes `OUT.pcm` (32 kHz, 16 bit, left and right in turn) and `OUT.jsonl`.
+//! `battle_sounds SEED PIECES VOICES OUT [field]` writes `OUT.pcm` (32 kHz, 16 bit, left and right in turn) and `OUT.jsonl`.
+//!
+//! `field`: by the rules of the field, where steps sound after what one steps on; then half of what is put in are steps on every floor there is.
 //!
 //! The player walks about and cannot die, so that near and far, own and foreign sounds mix as they do in a match.
 
@@ -13,6 +15,8 @@ fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let number = |i: usize| args.get(i).and_then(|s| s.parse::<u64>().ok()).expect("SEED PIECES VOICES OUT");
     let (seed, pieces, voices, out) = (number(1), number(2), number(3) as u32, args.get(4).expect("OUT"));
+    let field = args.get(5).is_some_and(|a| a == "field");
+    let rules = || if field { BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, drones: false, like: false, ..BattleConfig::field() } } else { BattleConfig::default() };
     let mut sound = std::io::BufWriter::new(std::fs::File::create(format!("{out}.pcm"))?);
     let mut told = std::io::BufWriter::new(std::fs::File::create(format!("{out}.jsonl"))?);
     let mut rng = Rng::new(seed);
@@ -22,7 +26,7 @@ fn main() -> std::io::Result<()> {
         round += 1;
         // Two of three pieces come from the island matches are played on, where most shots are far away.
         let whole = rng.below(3) > 0;
-        let config = if whole { BattleConfig { voices, ..BattleConfig::default() } } else { BattleConfig { size_m: rng.range_f32(90.0, 260.0), bots: 24, first_wait_s: 40.0, voices, ..BattleConfig::default() } };
+        let config = if whole { BattleConfig { voices, ..rules() } } else { BattleConfig { size_m: rng.range_f32(90.0, 260.0), bots: 24, first_wait_s: 40.0, voices, ..rules() } };
         let mut game = Battle::new(seed * 10_007 + round, config);
         if whole {
             game.act(&[StepInput { repeat: Repeat(rng.below(300) + 1), ..Default::default() }]).expect("a lawful act");
@@ -72,6 +76,13 @@ fn main() -> std::io::Result<()> {
                 }
                 _ => {}
             }
+            if field && rng.below(2) == 0 {
+                use sandbox_game::battleground::Floor::{Asphalt, Concrete, Grass, Gravel, Leaves, Mud, Puddle, Sand, Soil, Steel, Tile, Wood};
+                let floor = [Soil, Wood, Steel, Concrete, Tile, Asphalt, Grass, Leaves, Gravel, Sand, Mud, Puddle][rng.below(12) as usize];
+                let (at, first, every) = (put(&mut rng, 46.0 * floor.carries().sqrt()), game.step + 1 + u64::from(rng.below(6)), 9 + u64::from(rng.below(5)));
+                let kind = if rng.below(3) > 0 { SoundKind::Run } else { SoundKind::Walk };
+                (0..3).for_each(|i| game.mixer.make_with(kind, who_ever + 40, at, first + i * every, 0, floor));
+            }
             // Several shoot at once, each with a rhythm of his own, and somebody walks: whoever hears one direction only is lost here.
             if rng.below(3) == 0 {
                 for who in 0..2 + rng.below(3) as usize {
@@ -84,13 +95,13 @@ fn main() -> std::io::Result<()> {
                     (0..3).for_each(|i| game.make_sound(SoundKind::Run, who_ever + 20 + who, at, first + i * 11));
                 }
             }
-            let shown = game.act(&[StepInput { dx: turn, repeat: Repeat(30), ..StepInput::hold(keys, 1) }]).expect("a lawful act");
-            if shown.over || written == pieces {
+            let (_, audio, over) = game.act_unseen(&[StepInput { dx: turn, repeat: Repeat(30), ..StepInput::hold(keys, 1) }]).expect("a lawful act");
+            if over || written == pieces {
                 break;
             }
             game.fighters[0].health = 100.0;
-            sound.write_all(&shown.audio.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
-            let heard: Vec<_> = game.mixer.heard[known..].iter().map(|h| serde_json::json!({"kind": h.kind, "own": h.own, "by": h.by, "at": h.sample as i64 - begun as i64, "bearing": h.bearing, "seems": h.seems, "rises": h.rises, "up": h.up, "far": h.distance_m, "level": h.level, "wall": h.behind_wall})).collect();
+            sound.write_all(&audio.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+            let heard: Vec<_> = game.mixer.heard[known..].iter().map(|h| serde_json::json!({"kind": h.kind, "own": h.own, "by": h.by, "at": h.sample as i64 - begun as i64, "bearing": h.bearing, "seems": h.seems, "rises": h.rises, "up": h.up, "far": h.distance_m, "level": h.level, "wall": h.behind_wall, "floor": h.floor})).collect();
             let me = &game.fighters[0];
             let room = game.room_of([me.x, me.y + 0.2, me.z]).map(|r| r.1);
             writeln!(told, "{}", serde_json::json!({"room": room, "match": round, "turn": turn, "heard": heard}))?;

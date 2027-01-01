@@ -4,7 +4,6 @@
 
 use std::sync::OnceLock;
 
-use rayon::prelude::*;
 use sandbox_world::rng::hash2;
 
 /// Points from side to side, and how many metres that is.
@@ -64,16 +63,22 @@ pub fn cloth(soil: Soil) -> &'static Cloth {
     ALL[soil as usize].get_or_init(|| Cloth::of(soil))
 }
 
+/// Each on a thread of its own, not by those that paint: a painter who waits for the others while he makes a table takes up a piece of somebody's picture, which
+/// asks for the same table, and everybody waits for ever.
+fn side_by_side(all: &[Soil]) {
+    std::thread::scope(|s| all.iter().for_each(|soil| { s.spawn(|| { cloth(*soil); }); }));
+}
+
 /// Makes all of them, side by side: the first picture would else wait for one after the other.
 pub fn weave() {
     static DONE: OnceLock<()> = OnceLock::new();
-    DONE.get_or_init(|| SOILS.par_iter().for_each(|soil| { cloth(*soil); }));
+    DONE.get_or_init(|| side_by_side(&SOILS));
 }
 
 /// The same for those of [`MORE`].
 pub fn weave_more() {
     static DONE: OnceLock<()> = OnceLock::new();
-    DONE.get_or_init(|| MORE.par_iter().for_each(|soil| { cloth(*soil); }));
+    DONE.get_or_init(|| side_by_side(&MORE));
 }
 
 impl Cloth {
@@ -471,6 +476,31 @@ impl Loom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table that all ask for must not be made by those that paint: every one of them may be waiting for it.
+    #[test]
+    fn no_table_is_made_by_those_who_wait_for_it() {
+        fn all(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if e.is_dir() {
+                    all(&e, found);
+                } else if e.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&e).unwrap();
+                    // What is between the brackets of `get_or_init`.
+                    for (at, _) in text.match_indices(concat!("get_or_", "init(")) {
+                        let mut deep = 0;
+                        let inside: String = text[at..].chars().skip_while(|c| *c != '(').take_while(|c| { deep += i32::from(*c == '(') - i32::from(*c == ')'); deep > 0 }).collect();
+                        if ["par_iter", "par_chunks", "rayon::"].iter().any(|w| inside.contains(w)) {
+                            found.push(format!("{}: {}", e.display(), inside.chars().take(80).collect::<String>()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        all(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut found);
+        assert!(found.is_empty(), "{found:?}");
+    }
 
     #[test]
     fn far_ground_is_the_mean_of_near_ground_and_has_no_seam() {

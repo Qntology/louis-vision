@@ -5,9 +5,10 @@ use super::senses::people_shown;
 use super::view::View;
 use super::{Battle, BattleConfig, StepInput};
 
+/// Without the voices of the floors: those are of the ground as it is painted, and a foot slips on it.
 fn both(seed: u64) -> [Battle; 2] {
     [false, true].map(|detailed| {
-        let mut b = Battle::new(seed, BattleConfig { size_m: 500.0, bots: 14, like: false, drones: false, body_camera: false, detailed, ..BattleConfig::field() });
+        let mut b = Battle::new(seed, BattleConfig { size_m: 500.0, bots: 14, like: false, drones: false, body_camera: false, treads: false, detailed, ..BattleConfig::field() });
         (b.config.like, b.third, b.air) = (true, false, None);
         b
     })

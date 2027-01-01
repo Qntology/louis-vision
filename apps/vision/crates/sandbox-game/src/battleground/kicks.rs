@@ -197,7 +197,7 @@ impl Battle {
             let aslant = turn_between(ax.atan2(az), (at[0] - to[0]).atan2(at[2] - to[1])).abs();
             let mut there = off < 0.07 || (0.86..1.08).contains(&ax.hypot(az)) && aslant < 0.32;
             if !there {
-                self.walk(i, dx.atan2(dz), COMES_M_PER_S.min(off / STEP_S));
+                self.sets_his_feet(i, dx.atan2(dz), COMES_M_PER_S.min(off / STEP_S));
                 let f = &self.fighters[i];
                 there = (f.x - here.0).hypot(f.z - here.1) < 0.02;
             }

@@ -607,6 +607,10 @@ pub struct Homes {
     rock_of: std::collections::HashMap<u32, u32>,
     /// The colour of what stands loose in a works, by the number of its block.
     pub(super) paint: std::collections::HashMap<u32, C>,
+    /// What people live with, box by box (furniture.rs).
+    pub(super) pieces: std::collections::HashMap<u32, super::furniture::Piece>,
+    /// Where furniture keeps the light from the floor, by house and storey.
+    pub(super) shades: std::collections::HashMap<(u32, u32), Vec<super::furniture::Shade>>,
     /// Which houses stand on a square of the grid.
     near: Vec<Vec<u32>>,
     cells: usize,
@@ -724,7 +728,7 @@ impl Homes {
                 }
             }
         }
-        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), near, cells }
+        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), pieces: Default::default(), shades: Default::default(), near, cells }
     }
 
     /// Slabs are not drawn themselves: the roof on them is.
@@ -739,6 +743,24 @@ impl Homes {
     /// Where a ray meets the rock with this number, in lengths of `d`: what one sees beside a stone one can also hit. Feet stay out of its box.
     pub fn meets_a_rock(&self, i: u32, o: [f32; 3], d: [f32; 3]) -> Option<f32> {
         self.rock(i)?.meets(o, d).map(|m| m.t)
+    }
+
+    /// What one steps on in a room, and on the flights between: as they are drawn.
+    pub(super) fn underfoot(&self, house: usize, storey: u32, stairs: bool, at: [f32; 2]) -> super::sound::Floor {
+        use super::sound::Floor as Under;
+        let d = &self.designs[house];
+        if stairs {
+            return if d.seed >> 5 & 1 == 0 { Under::Wood } else { Under::Concrete };
+        }
+        if d.pool((storey as usize).min(2), at[0] - d.lo[0], at[1] - d.lo[1], 0.01) > 0.5 {
+            return Under::Puddle;
+        }
+        match d.floors[(storey as usize).min(2)] { Floor::Tiles => Under::Tile, Floor::Planks => Under::Wood, Floor::Screed => Under::Concrete }
+    }
+
+    /// Whether water stands on the ground floor of a works there.
+    pub(super) fn is_wet(&self, at: [f32; 3]) -> bool {
+        self.all_over(at[0], at[2]).any(|d| d.within && (at[1] - d.floor).abs() < 0.4 && d.pool(0, at[0] - d.lo[0], at[2] - d.lo[1], 0.01) > 0.5)
     }
 
     /// The house a place is in, between its walls and under its roof.
@@ -805,6 +827,8 @@ impl Homes {
     }
 }
 
+/// Farther off nobody tells what stands in a room through its window.
+const PIECES_M: f32 = 45.0;
 /// The grey of unpainted concrete.
 const CONCRETE: C = [156.0, 151.0, 142.0];
 const RUST: C = [122.0, 70.0, 44.0];
@@ -1482,6 +1506,7 @@ impl View<'_> {
         let c = if self.game.config.detailed { home.fine_floor(storey, x, z, px, pz, lately) } else { home.ground(storey, x, z, px, pz) };
         let wall = x.min(z).min(home.hi[0] - p[0]).min(home.hi[1] - p[2]) - HALF_WALL;
         let sky = 1.0 - 0.34 * (1.0 - wall / 0.7).clamp(0.0, 1.0).powi(2);
+        let sky = sky * self.game.homes.as_ref().and_then(|h| h.shades.get(&(home.number, storey as u32))).map_or(1.0, |s| super::furniture::shaded(s, [p[0], p[2]]));
         let n = [0.0, 1.0, 0.0];
         let light = in_a_room(style, n, self.sun_on(style, Some(home), true, p, n), home.daylight(storey, p, n, self.game.shut_sides(home.number)));
         [0, 1, 2].map(|k| c[k] * light[k] * sky)
@@ -1506,6 +1531,10 @@ impl View<'_> {
         let n = [0.0, if above { 1.0 } else { -1.0 }, 0.0];
         let loose = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i));
         let mut air = Air::new();
+        let piece = self.game.homes.as_ref().and_then(|h| h.pieces.get(&i).map(|p| (p, &h.designs[p.house as usize])));
+        if piece.is_some() && near > PIECES_M {
+            return;
+        }
         let lately = Lately::new();
         for y in super::view::rows(row(far).min(row(near)), row(far).max(row(near))) {
             let at = (self.focal * (ey - high) / ((y as f32 + 0.5 - self.horizon) * line.square)).clamp(near, far);
@@ -1522,7 +1551,7 @@ impl View<'_> {
                         let light = in_a_room(style, n, self.sun_on(style, home, true, p, n), h.daylight(0, p, n, self.game.shut_sides(h.number)));
                         [0, 1, 2].map(|k| c[k] * light[k] * 0.92)
                     } else {
-                        self.on_the_floor(style, h, 1, p, at, ey - high, line, &lately)
+                        self.on_the_floor(style, h, h.storey(high + 0.2).max(1), p, at, ey - high, line, &lately)
                     }
                 }
                 (Some(h), Solid::Floor | Solid::Roof) if !above => {
@@ -1533,6 +1562,14 @@ impl View<'_> {
                     // Light comes in from the windows: it is darkest in the corners.
                     let sky = if wall < 0.0 { 1.0 } else { 1.0 - 0.32 * (1.0 - (wall - HALF_WALL) / 0.9).clamp(0.0, 1.0).powi(2) };
                     [0, 1, 2].map(|k| c[k] * light[k] * sky)
+                }
+                _ if piece.is_some() => {
+                    let (p_, h) = piece.unwrap();
+                    let ([s, long], [v, wide]) = ([p[0] - b.lo[0], b.hi[0] - b.lo[0]], [p[2] - b.lo[1], b.hi[1] - b.lo[1]]);
+                    let c = super::furniture::colour(p_, false, [s, long], [v, wide], [px, pz], i);
+                    let storey = h.storey(b.y[0]);
+                    let light = in_a_room(style, n, if above { self.sun_on(style, Some(h), true, p, n) } else { 0.0 }, h.daylight(storey, p, n, self.game.shut_sides(h.number)) * if above { 1.0 } else { 0.5 });
+                    [0, 1, 2].map(|k| c[k] * light[k])
                 }
                 _ if loose.is_some() => {
                     let c = loose.and_then(|h| h.painted(i, p[0], p[2], px.max(pz))).unwrap_or(CONCRETE);
@@ -1594,6 +1631,29 @@ impl View<'_> {
         let mut air = Air::new();
         let detailed = self.game.config.detailed;
         let Some(h) = home else {
+            if let Some((piece, h)) = self.game.homes.as_ref().and_then(|h| h.pieces.get(&i).map(|p| (p, &h.designs[p.house as usize]))) {
+                if near > PIECES_M {
+                    return;
+                }
+                let (s, long) = if facing_x { (hz - b.lo[1], b.hi[1] - b.lo[1]) } else { (hx - b.lo[0], b.hi[0] - b.lo[0]) };
+                let looks = if facing_x { u8::from(n[0] > 0.0) } else { 2 + u8::from(n[2] > 0.0) };
+                let (storey, shut) = (h.storey(b.y[0]), self.game.shut_sides(h.number));
+                let floor = h.floor + storey as f32 * STOREY;
+                let mut lit = (usize::MAX, [0.0f32; 3]);
+                for y in rows.filter(|y| to.depth[*y] >= near) {
+                    let up = up_at(y);
+                    if lit.0 != y / SUN_ROWS {
+                        let p = [hx, up, hz];
+                        lit = (y / SUN_ROWS, in_a_room(style, n, self.sun_on(style, Some(h), true, p, n), h.daylight(storey, p, n, shut)));
+                    }
+                    // Less light comes to what is near the floor.
+                    let low = 0.72 + 0.28 * rise(0.0, 0.45, up - floor);
+                    let c = super::furniture::colour(piece, looks == piece.front, [s, long], [up - b.y[0], b.y[1] - b.y[0]], [ps, pv], i);
+                    to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * lit.1[k] * low), near, curtain));
+                    to.whose[y] = 0;
+                }
+                return;
+            }
             if let Some(homes) = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i)) {
                 let (light, s, long) = (in_a_room(style, n, 0.0, 1.0), if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] });
                 let chest = self.game.chest_drawn(i, facing_x);

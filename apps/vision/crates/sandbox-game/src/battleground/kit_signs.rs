@@ -227,7 +227,8 @@ impl View<'_> {
         self.pack_signs();
         // Not over the open map, whose white ring it would look like.
         // In a raid the key takes what goes into the bag first.
-        let bagged = game.ware_at_his_feet().is_some_and(|w| w.room);
+        // On the island rounds keep the mark that says for which gun they are: they weigh, and for another gun they are of no use.
+        let bagged = game.ware_at_his_feet().is_some_and(|w| w.room && (game.in_works() || !matches!(w.stow, super::raid::Stow::Loot(_))));
         let shown = game.nearest_find().filter(|_| !bagged && !game.map_open && game.aloft().is_none());
         if let Some(make) = shown.and_then(|(near, _)| game.make_of(near)) {
             let rounds = matches!(shown, Some((_, None)));

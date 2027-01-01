@@ -39,7 +39,7 @@ const PRESS: [C; 3] = [[74.0, 104.0, 98.0], [92.0, 104.0, 122.0], [118.0, 112.0,
 const OVEN: C = [128.0, 70.0, 48.0];
 const BELT: C = [70.0, 72.0, 76.0];
 const RACK: C = [96.0, 110.0, 136.0];
-const TABLE: C = [156.0, 132.0, 98.0];
+pub(super) const TABLE: C = [156.0, 132.0, 98.0];
 const BOXES: [C; 3] = [[150.0, 122.0, 82.0], [116.0, 124.0, 92.0], [138.0, 104.0, 84.0]];
 /// The gate: seen from afar, and nothing else in the works has its green.
 pub const GATE: C = [58.0, 176.0, 92.0];

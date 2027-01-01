@@ -227,6 +227,9 @@ pub struct Covers {
     pub at: P,
     /// Metres it meant to go since what it saw last told it where it is.
     gone: f32,
+    /// How its legs take it there, and how fast they have it now.
+    pub legs: super::super::momentum::Legs,
+    v: P,
     /// Whether a wall is told by its shape, and not by its width alone.
     pub flat: bool,
 }
@@ -237,6 +240,7 @@ impl Covers {
     fn goes(&mut self, act: &[StepInput], heading: f32, stance: usize, steps: u32, runs: u32) {
         let (mut yaw, mut stance, mut left, mut runs) = (heading, stance, steps, runs);
         let mut held: &[String] = &[];
+        let legs = self.legs;
         for s in act {
             let n = s.repeat.0.min(left);
             if n == 0 {
@@ -254,6 +258,24 @@ impl Covers {
             }
             held = &s.keys;
             let (ahead, aside) = (f32::from(s.has("w")) - f32::from(s.has("s")), f32::from(s.has("d")) - f32::from(s.has("a")));
+            if legs.gathers {
+                for _ in 0..n {
+                    let pace = if ahead == 0.0 && aside == 0.0 {
+                        0.0
+                    } else if s.has("LeftControl") {
+                        real::WALK
+                    } else if s.has("LeftShift") && ahead > 0.0 && stance == 0 && !steadies && runs > 0 {
+                        runs -= 1;
+                        real::SPRINT_ARMED
+                    } else {
+                        real::SPEED[stance]
+                    };
+                    self.v = legs.next(self.v, along(yaw + aside.atan2(ahead)).map(|d| d * pace));
+                    self.at = on(self.at, self.v, 1.0 / STEPS_PER_S as f32);
+                    self.gone += far(self.v) / STEPS_PER_S as f32;
+                }
+                continue;
+            }
             if ahead == 0.0 && aside == 0.0 {
                 continue;
             }
@@ -269,6 +291,26 @@ impl Covers {
             self.at = on(self.at, along(yaw + aside.atan2(ahead)), metres / STEPS_PER_S as f32);
             self.gone += metres / STEPS_PER_S as f32;
         }
+    }
+
+    /// With legs that gather speed and run out: which of the eight ways to go, as an angle from `first`, and for how many steps, to stand nearest to a place.
+    pub(super) fn best_way_to(&self, to: P, first: f32, pace: f32, most: u32) -> (f32, u32, P) {
+        let ends = |way: f32, steps: u32| {
+            let (mut v, mut at) = (self.v, self.at);
+            for k in 0..steps + 40 {
+                v = self.legs.next(v, if k < steps { along(way).map(|d| d * pace) } else { [0.0; 2] });
+                at = on(at, v, 1.0 / STEPS_PER_S as f32);
+            }
+            at
+        };
+        let all = (0..8).flat_map(|k| (0..=most).map(move |n| (first + k as f32 * PI / 4.0, n)));
+        let costs = |(way, n): (f32, u32)| { let at = ends(way, n); (far(sub(at, to)) + 0.004 * n as f32, way, n, at) };
+        all.map(costs).min_by(|a, b| a.0.total_cmp(&b.0)).map_or((first, 0, self.at), |b| (b.1, b.2, b.3))
+    }
+
+    /// How fast its legs have it on a way already.
+    pub(super) fn fast_along(&self, way: f32) -> f32 {
+        if self.legs.gathers { dot(self.v, along(way)).max(0.0) } else { 0.0 }
     }
 
     /// Tests only: an act of somebody who stands.
@@ -630,7 +672,7 @@ impl Behind {
         }
         let fights = !has("no-leans-out");
         let out = if !fights { Out::Not } else if has("steps-out") || !config.leans { Out::Steps } else { Out::Leans };
-        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, covers: Covers { flat: !has("round-walls"), ..Covers::default() }, sides: !has("one-side"), ..Behind::default() }
+        Behind { settles: has("behind"), flees: has("to-cover"), mends: has("mends-behind"), rises: has("rises"), seeks: fights, out, covers: Covers { flat: !has("round-walls"), legs: super::super::momentum::Legs { gathers: config.inertia && !has("knows-no-legs") }, ..Covers::default() }, sides: !has("one-side"), ..Behind::default() }
     }
 
     pub fn any(&self) -> bool {
@@ -1093,10 +1135,17 @@ impl Survivor {
 
     /// One step aside, with the picture before it kept: the next look will know how far everything is.
     pub(super) fn steps_to_look(&mut self, frame: &GameFrame, yaw: f32, right: bool, steps: u32) -> Vec<StepInput> {
-        let pace = real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32;
-        self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Aside(pace * steps as f32 * if right { 1.0 } else { -1.0 }), people: self.people_shown(), feels: false });
+        // It looks again when it stands: a picture taken as it runs out is one of another place.
+        let (legs, fast) = (self.behind.covers.legs, real::SPEED[usize::from(self.low)]);
+        let steps = if legs.gathers { legs.steps_for(steps as f32 * fast / STEPS_PER_S as f32, fast, 0.0) } else { steps };
+        let came = legs.come(steps, fast, 0.0);
+        self.behind.glimpse = Some(Glimpse { frame: frame.clone(), yaw, stood: self.how_it_stood(), moved: Moved::Aside(came * if right { 1.0 } else { -1.0 }), people: self.people_shown(), feels: false });
         self.behind.needs_picture = true;
-        vec![StepInput::hold(&[if right { "d" } else { "a" }], steps)]
+        let mut act = vec![StepInput::hold(&[if right { "d" } else { "a" }], steps)];
+        if legs.gathers {
+            act.push(StepInput::wait(legs.runs_out(fast.min(steps as f32 * 0.2)) + 1));
+        }
+        act
     }
 
     /// The same without a step, where there is no room for one: down on its knees, or up again, and the eye is more than half a metre lower or higher.
@@ -1557,9 +1606,9 @@ impl Survivor {
         // To the spot with small steps, without turning from the danger.
         let (aside, ahead) = (dot(v, right_of(faces)), dot(v, along(faces)));
         for (by, keys) in [(aside, ["a", "d"]), (ahead, ["s", "w"])] {
-            let pace = real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32;
             if by.abs() > 0.13 {
-                act.push(StepInput::hold(&[keys[usize::from(by > 0.0)]], ((by.abs() / pace).round() as u32).clamp(1, 14)));
+                let steps = self.behind.covers.legs.steps_for(by.abs(), real::SPEED[usize::from(self.low)], 0.0);
+                act.push(StepInput::hold(&[keys[usize::from(by > 0.0)]], steps.clamp(1, 14)));
             }
         }
         self.ducks_if(low, &mut act);
@@ -1595,7 +1644,7 @@ impl Survivor {
         } else if !self.chest && act.is_empty() && kept.felt && self.behind.out != Out::Not && kept.waited % 5 == 4 && danger.is_some_and(|d| d.2 > 0.7) {
             // Nobody over its shoulder: a look past the edge, and at the next act it is back.
             self.behind.showed = true;
-            let steps = ((kept.wider + kept.peered) / (real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32)).round() as u32;
+            let steps = self.behind.covers.legs.steps_for(kept.wider + kept.peered, real::SPEED[usize::from(self.low)], 0.0);
             // Farther the next time, but not without end: he may be behind a hill.
             kept.peered = if kept.peered > 0.6 { 0.0 } else { kept.peered + 0.25 };
             if self.behind.out == Out::Leans {
@@ -1634,12 +1683,12 @@ impl Survivor {
         let clear = if self.behind.told { 0.16 } else { 0.24 } + kept.wider + kept.peered;
         let leans = self.behind.out == Out::Leans;
         let reach = if leans { lean::eye_goes(self.low)[0] } else { 0.0 };
-        let pace = real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32;
-        let steps = |to_edge: f32| ((to_edge + clear - reach) / pace).ceil().max(0.0) as u32;
+        let (legs, fast) = (self.behind.covers.legs, real::SPEED[usize::from(self.low)]);
+        let steps = |to_edge: f32| legs.steps_past(to_edge + clear - reach, fast, 0.0);
         let (by_right, by_left) = (steps(edge), steps(-left));
         let to_right = !(by_left <= by_right && by_left <= 1 && kept.outs % 3 == 2);
         let n = if to_right { by_right } else { by_left };
-        if n > 9 {
+        if n > legs.steps_for(9.0 * fast / STEPS_PER_S as f32, fast, 0.0) {
             return None;
         }
         let ready = if leans { LEANS.max(n) } else { n.max(1) };
@@ -1678,7 +1727,7 @@ impl Survivor {
     fn stands_out_there(&mut self, signs: &Signs, yaw: f32, foe: Option<Sight>, hit: bool, mut kept: Kept, n: u32, to_right: bool) -> Vec<StepInput> {
         let leans = self.behind.out == Out::Leans;
         let (back_key, lean_key) = if to_right { ("a", "e") } else { ("d", "q") };
-        let pace = real::SPEED[usize::from(self.low)] / STEPS_PER_S as f32;
+        let (legs, fast) = (self.behind.covers.legs, real::SPEED[usize::from(self.low)]);
         let mut act = Vec::new();
         let has_rounds = signs.mag.is_some_and(|m| m > 0);
         if let Some(foe) = foe.filter(|_| has_rounds) {
@@ -1719,7 +1768,7 @@ impl Survivor {
         kept.leaned = false;
         kept.waited = 0;
         let was_out = dot(sub(self.behind.covers.at, kept.spot), right_of(kept.way)) * if to_right { 1.0 } else { -1.0 };
-        let steps = (was_out / pace).round().clamp(if n > 0 { 1.0 } else { 0.0 }, 14.0) as u32;
+        let steps = legs.steps_for(was_out, fast, 0.0).clamp(u32::from(n > 0), if legs.gathers { 20 } else { 14 });
         if steps > 0 {
             act.push(StepInput::hold(&[back_key], steps));
         }
@@ -1756,17 +1805,17 @@ impl Survivor {
         let goes = lean::eye_goes(low)[0];
         let leans = self.behind.out == Out::Leans;
         let reach = if leans { goes } else { 0.0 };
-        let pace = real::SPEED[usize::from(low)] / STEPS_PER_S as f32;
-        let steps = |to_edge: f32| (((to_edge + clear - reach) / pace).ceil().max(0.0)) as u32;
+        let (legs, fast) = (self.behind.covers.legs, real::SPEED[usize::from(low)]);
+        let steps = |to_edge: f32| legs.steps_past(to_edge + clear - reach, fast, 0.0);
         // The other side of a narrow thing now and then; the camera stands on the right.
         let (by_right, by_left) = (steps(edge), steps(-left));
         let to_right = !(by_left <= by_right && by_left <= 1 && kept.outs % 3 == 2);
         let n = if to_right { by_right } else { by_left };
-        if n > 9 {
+        if n > legs.steps_for(9.0 * fast / STEPS_PER_S as f32, fast, 0.0) {
             return None;
         }
         // The camera goes along: with the steps, and with the head as it leans.
-        let shift = if to_right { n as f32 * pace + if leans { 0.3 } else { 0.0 } } else { -(n as f32 * pace) - if leans { 0.9 } else { 0.0 } } - if kept.leaned { 0.3 } else { 0.0 };
+        let shift = if to_right { legs.come(n, fast, 0.0) + if leans { 0.3 } else { 0.0 } } else { -legs.come(n, fast, 0.0) - if leans { 0.9 } else { 0.0 } } - if kept.leaned { 0.3 } else { 0.0 };
         (kept.waited, kept.leaned) = (0, false);
         self.behind.showed = true;
         let mut act = self.aim(right - (shift / away).atan(), up + self.hands.holds_over(away));
@@ -1789,7 +1838,7 @@ impl Survivor {
         act.extend(burst);
         // Back to where it is hidden, also if it had gone out farther before to look.
         let was_out = dot(sub(at, kept.spot), right_of(way)) * if to_right { 1.0 } else { -1.0 };
-        let n = ((n as f32 * pace + was_out) / pace).round().clamp(0.0, 12.0) as u32;
+        let n = legs.steps_for(legs.come(n, fast, 0.0) + was_out, fast, 0.0).min(if legs.gathers { 18 } else { 12 });
         if n > 0 {
             act.push(StepInput::hold(&[back_key], n));
         }

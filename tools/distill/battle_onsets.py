@@ -8,6 +8,7 @@
 The old ears name one direction for every kind of sound: of two who shoot at once they found 46 %, of four 23 %. A rule that takes the lag of
 every beginning finds 78 to 99 % and invents one or two in every second. The net chooses among those beginnings.
 Directions are those the sound seems to come from: out of a house it is the door. Since houses have two storeys it also says below, level or above.
+Taught on sounds of the field (battle_sounds ... field) it also says of a step what it was on, and how far is then what it is for that floor.
 """
 import json,sys,time,numpy as np,torch,torch.nn as nn,torch.nn.functional as F
 from safetensors.torch import save_file
@@ -15,6 +16,7 @@ SR=32000; HR=.0875/343*SR
 def load(n):
     rows=[json.loads(l) for l in open(n+'.jsonl')]; a=np.fromfile(n+'.pcm','<i2'); k=min(len(rows),len(a)//(2*SR)); return a[:k*2*SR].reshape(k,SR,2).astype('f4')/32768,rows[:k]
 fold=lambda b:np.arcsin(np.clip(np.sin(b),-1,1))
+FLOORS=['soil','wood','steel','concrete','tile','asphalt','grass','leaves','gravel','sand','mud','puddle']
 KIND={'shot':0,'run':1,'walk':1,'reload':2,'pin':3}
 def sources(row,kind,reach,merge=np.radians(12),least=.012):
     """who made this kind of sound: [folded angle, metres, sounds, level], those from nearly the same side as one"""
@@ -70,16 +72,16 @@ def label(row,i,tol=(-3,9)):
     for h in row['heard']:
         d=h['at']/SR*1000-t
         if tol[0]-5<d<tol[1] and h['level']>.004 and (best is None or h['level']>best['level']): best=h
-    if best is None: return 0,0.,1.,1
-    if best['own'] or best['kind'] not in KIND: return 5,0.,max(best['far'],1.),1
-    return KIND[best['kind']]+1,best['seems'],max(best['far'],1.),(0 if best['rises']<-.2 else 2 if best['rises']>.2 else 1)
+    if best is None: return 0,0.,1.,1,-1
+    if best['own'] or best['kind'] not in KIND: return 5,0.,max(best['far'],1.),1,-1
+    return KIND[best['kind']]+1,best['seems'],max(best['far'],1.),(0 if best['rises']<-.2 else 2 if best['rises']>.2 else 1),FLOORS.index(best['floor']) if KIND[best['kind']]==1 and 'floor' in best else -1
 def table(n):
     import os
-    if os.path.exists(n+'.npz'): z=np.load(n+'.npz'); return z['f'],z['p'],z['h'],z['k'],z['b'],z['d'],z['u']
-    x,rows=load(n); F,P,H,K_,Bb,D,U=[],[],[],[],[],[],[]
+    if os.path.exists(n+'.npz'): z=np.load(n+'.npz'); return [z[c] for c in 'fphkbdug'] if 'g' in z else [*[z[c] for c in 'fphkbdu'],np.full(len(z['k']),-1)]
+    x,rows=load(n); F,P,H,K_,Bb,D,U,G=[],[],[],[],[],[],[],[]
     for j,(s,r) in enumerate(zip(x,rows)):
-        for i in onsets(s): k,b,d,u=label(r,i); F.append(feature(s,i)); P.append(j); H.append(i); K_.append(k); Bb.append(b); D.append(d); U.append(u)
-    out=[np.array(v) for v in (F,P,H,K_,Bb,D,U)]; np.savez(n+'.npz',**dict(zip('fphkbdu',out))); return out
+        for i in onsets(s): k,b,d,u,g=label(r,i); F.append(feature(s,i)); P.append(j); H.append(i); K_.append(k); Bb.append(b); D.append(d); U.append(u); G.append(g)
+    out=[np.array(v) for v in (F,P,H,K_,Bb,D,U,G)]; np.savez(n+'.npz',**dict(zip('fphkbdug',out))); return out
 torch.manual_seed(0); torch.set_num_threads(5); mid=(np.arange(36)+.5)*2*np.pi/36-np.pi; mt=torch.tensor(mid,dtype=torch.float32); W=5*NB+2*(2*LAG+1)
 class Net(nn.Module):
     def __init__(s,h=128): super().__init__(); s.a=nn.Linear(W,h); s.b=nn.Linear(h,h); s.c=nn.Linear(h,6+1+36+3)
@@ -101,23 +103,35 @@ def pieces(p,r,n,limit,few=0.):
         for k in range(4):
             if q[k+1]>limit[k]: out[j][k].append((a,float(d),float(q[k+1])))
     return [{k:[(g[0],g[1]) for g in group(v)] for k,v in o.items()} for o in out]
+def under(x,g):
+    """what a step was on, from the loudness of the first moment alone: what comes after it says hardly more (.47 and .48 of 12, 2027-01-02)"""
+    x,g=x[g>=0][:,:3*NB],g[g>=0].long(); mu,sd=x.mean(0),x.std(0)+1e-3; h=96; net=nn.Sequential(nn.Linear(3*NB,h),nn.ReLU(),nn.Dropout(.2),nn.Linear(h,h),nn.ReLU(),nn.Dropout(.2),nn.Linear(h,len(FLOORS)))
+    E_,B_=25,256; opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.05); sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,total_steps=E_*(len(x)//B_+1)); w=1/torch.bincount(g,minlength=len(FLOORS)).clamp(min=50).float().sqrt(); w=w/w.mean()
+    for e in range(E_):
+        o=torch.randperm(len(x))
+        for i in range(0,len(x),B_): j=o[i:i+B_]; l=F.cross_entropy(net((x[j]+torch.randn(len(j),1)*.5-mu)/sd),g[j],weight=w,label_smoothing=.05); opt.zero_grad(); l.backward(); opt.step(); sch.step()
+    net.eval(); s=net.state_dict(); return (lambda f:net((torch.tensor(f[:,:3*NB])-mu)/sd).detach().numpy()),{**{f'on.{a}.{k}':s[f'{b}.{k}'].contiguous() for a,b in (('a',0),('b',3),('c',6)) for k in ('weight','bias')},'on.mu':mu.float(),'on.sd':sd.float()}
 def teach(out,names):
-    t0=time.time(); T=[table(n) for n in names]; x,k,b,d,u=[torch.tensor(np.concatenate([t[i] for t in T])) for i in (0,3,4,5,6)]; b,d=b.float(),d.float(); mu,sd=x.mean(0),x.std(0)+1e-3
-    mu[3*NB:]=0; net=Net(); E_,B_=14,128; opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.02); sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,total_steps=E_*(len(x)//B_+1)); cw=torch.tensor([1.,1.5,1.5,1.5,1.5,1.])
+    t0=time.time(); T=[table(n) for n in names]; x,k,b,d,u,g=[torch.tensor(np.concatenate([t[i] for t in T])) for i in (0,3,4,5,6,7)]; b,d=b.float(),d.float(); mu,sd=x.mean(0),x.std(0)+1e-3
+    mu[3*NB:]=0; floors=bool((g>=0).any()); net=Net(192 if floors else 128); E_,B_=14,128; opt=torch.optim.AdamW(net.parameters(),2e-3,weight_decay=.02); sch=torch.optim.lr_scheduler.OneCycleLR(opt,4e-3,total_steps=E_*(len(x)//B_+1)); cw=torch.tensor([1.,1.5,1.5,1.5,1.5,1.])
     for e in range(E_):
         o=torch.randperm(len(x)); net.train()
         for i in range(0,len(x),B_):
             j=o[i:i+B_]; xx,bb=x[j],b[j]; xf,bf=mirror(xx,bb); f=(torch.rand(len(j))<.5); xx=torch.where(f[:,None],xf,xx); bb=torch.where(f,bf,bb); xx=(xx-mu)/sd; xx[:,:3*NB]+=torch.randn(len(j),1)*.08; r=net(F.dropout(xx,.05)); kk=k[j]; y=((kk>0)&(kk<5)).float()
-            l=F.cross_entropy(r[:,:6],kk,weight=cw)-((soft(bb)*r[:,7:43].log_softmax(1)).sum(1)*y).mean()+(F.smooth_l1_loss(r[:,6],torch.log(d[j])/3,reduction='none')*y).mean()*2+(F.cross_entropy(r[:,43:],u[j].long(),weight=torch.tensor([1.5,1.,4.]),reduction='none')*y).mean()*.5
+            l=F.cross_entropy(r[:,:6],kk,weight=cw)-((soft(bb)*r[:,7:43].log_softmax(1)).sum(1)*y).mean()+(F.smooth_l1_loss(r[:,6],torch.log(d[j])/3,reduction='none')*y).mean()*2+(F.cross_entropy(r[:,43:46],u[j].long(),weight=torch.tensor([1.5,1.,4.]),reduction='none')*y).mean()*.5
             opt.zero_grad(); l.backward(); opt.step(); sch.step()
     net.eval(); say=lambda f:np.concatenate([net((torch.tensor(f[i:i+4096])-mu)/sd).detach().numpy() for i in range(0,len(f),4096)])
     z=table('dev'); r=say(z[0]); _,rows=load('dev'); lim=[]; import io,contextlib
     for kk,reach in ((0,150),(1,40),(2,40),(3,40)):
         with contextlib.redirect_stdout(io.StringIO()): s=[(score(rows,[q[kk] for q in pieces(z[1],r,len(rows),[c]*4)],kk,reach),c) for c in np.linspace(.2,.9,15)]
         lim.append(float(max(s)[1]))
-    save_file({**{k:v.contiguous() for k,v in net.state_dict().items()},'mu':mu.float(),'sd':sd.float(),'limits':torch.tensor(lim,dtype=torch.float32)},out); print(len(x),'beginnings, limits',np.round(lim,2),'kinds right on dev',round(float((r[:,:6].argmax(1)==z[3]).mean()),3),round(time.time()-t0),'s')
+    onto,more=under(x,g) if floors else (None,{})
+    save_file({**more,**{k:v.contiguous() for k,v in net.state_dict().items()},'mu':mu.float(),'sd':sd.float(),'limits':torch.tensor(lim,dtype=torch.float32)},out); print(len(x),'beginnings, limits',np.round(lim,2),'kinds right on dev',round(float((r[:,:6].argmax(1)==z[3]).mean()),3),round(time.time()-t0),'s')
     for n in ('test','other'):
-        z=table(n); r=say(z[0]); _,rows=load(n); m=(z[3]>0)&(z[3]<3); a=r[:,43:].argmax(1); print(n,'below, level, above: found',[round(float((a[m&(z[6]==c)]==c).mean()),2) for c in range(3)],'said rightly',[round(float((z[6][m&(a==c)]==c).mean()),2) for c in range(3)],[int((m&(z[6]==c)).sum()) for c in range(3)]); s=pieces(z[1],r,len(rows),lim)
+        z=table(n); r=say(z[0]); _,rows=load(n); m=(z[3]>0)&(z[3]<3); a=r[:,43:46].argmax(1); print(n,'below, level, above: found',[round(float((a[m&(z[6]==c)]==c).mean()),2) for c in range(3)],'said rightly',[round(float((z[6][m&(a==c)]==c).mean()),2) for c in range(3)],[int((m&(z[6]==c)).sum()) for c in range(3)]); s=pieces(z[1],r,len(rows),lim)
+        if floors:
+            s_=(z[7]>=0); said_,true_=onto(z[0][s_]).argmax(1),z[7][s_]; near=z[5][s_]<20; print(n,'floors right',round(float((said_==true_).mean()),3),'within 20 m',round(float((said_==true_)[near].mean()),3),{f:(round(float((said_==i)[true_==i].mean()),2),int((true_==i).sum())) for i,f in enumerate(FLOORS)}); e=np.abs(r[s_][:,6]*3-np.log(z[5][s_])); print('   how far, within half as much again',round(float((e<np.log(1.5)).mean()),3))
+            C=np.zeros((12,12),int); np.add.at(C,(true_,said_),1); print(C)
         for kk,kn,reach in ((0,'shots',150),(1,'steps',40),(2,'loading',40),(3,'pins',40)): print('both',round(score(rows,[q[kk] for q in s],kk,reach,name=f'{n} {kn} each beginning'),3))
 if __name__=='__main__':
     what,a=sys.argv[1],sys.argv[2:]

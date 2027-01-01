@@ -128,13 +128,15 @@ pub struct Learned {
     ears: Ears,
     /// Hears everybody who shoots or walks, each by himself.
     onsets: Onsets,
+    /// The same for the field, where every floor has a voice, and whether it plays there.
+    treads: (Onsets, bool),
 }
 
 impl Learned {
     /// The player's eyes and ears. They are inside the program.
     pub fn own(device: &Device) -> Result<Self> {
         let second = if super::survivor::on_trial("looks-once") { None } else { Some(SecondLook::own(device)?) };
-        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, Drawn::Flat)?, QuickEye::own(device, Drawn::Close)?, QuickEye::own(device, Drawn::Graded)?]), Drawn::Flat), second, ears: Ears::own()?, onsets: Onsets::own()? })
+        Ok(Learned { eyes: Eyes::Quick(Box::new([QuickEye::own(device, Drawn::Flat)?, QuickEye::own(device, Drawn::Close)?, QuickEye::own(device, Drawn::Graded)?]), Drawn::Flat), second, ears: Ears::own()?, onsets: Onsets::own()?, treads: (Onsets::field()?, false) })
     }
 
     /// `gemma`: the folder of `embeddinggemma-2`.
@@ -147,7 +149,7 @@ impl Learned {
             }
             None => Reader::load(OWN_READER)?,
         };
-        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), second: None, ears: Ears::own()?, onsets: Onsets::own()? })
+        Ok(Learned { eyes: Eyes::Patient(Box::new(tower(gemma, LAYERS, device)?), reader), second: None, ears: Ears::own()?, onsets: Onsets::own()?, treads: (Onsets::field()?, false) })
     }
 
     /// The same without making a dark picture lighter first.
@@ -229,6 +231,7 @@ impl Senses for Learned {
     }
 
     fn painted(&mut self, drawn: Drawn) {
+        self.treads.1 = drawn == Drawn::Graded && !super::survivor::on_trial("old-ears");
         if let Eyes::Quick(_, now) = &mut self.eyes {
             // To set the eye for graded pictures beside the one of before, second look and lifting with it.
             *now = if drawn == Drawn::Graded && super::survivor::on_trial("old-eye") { Drawn::Close } else { drawn };
@@ -241,7 +244,7 @@ impl Senses for Learned {
 
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise> {
         let both = || -> Result<Vec<Noise>> {
-            let mut noises = self.onsets.hear_piece(audio)?;
+            let mut noises = if self.treads.1 { &self.treads.0 } else { &self.onsets }.hear_piece(audio)?;
             noises.extend(self.ears.hear_piece(audio)?.into_iter().filter(|n| matches!(n.kind, NoiseKind::Reload | NoiseKind::Pin)));
             Ok(noises)
         };

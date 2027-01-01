@@ -335,7 +335,7 @@ mod tests {
     fn the_drone_goes_in_by_the_door_first_and_shows_who_is_there() {
         let scene = Scene { players: 1, inside: 1, dark: 0.0, drone: true, old_bots: false, above: false };
         let (mut all, mut in_the_room, mut shown, mut went_before) = (0, 0, 0, 0);
-        for seed in 980_501..980_509 {
+        for seed in 980_501..980_519 {
             let Some((b, house)) = set(seed, scene) else { continue };
             let (mut was_in, mut saw, mut early) = (false, false, false);
             let came = play_and(scene, b, house, true, &mut Numb, ALL, false, &mut |b, _| {

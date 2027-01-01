@@ -75,7 +75,7 @@ fn signs(frame: &GameFrame) -> Vec<[usize; 4]> {
     let (right, top, px) = HEADING_AT;
     let mut all = vec![
         [right - 16 * px - 4, top - 5, 16 * px + 6, 5 * px + 10], [W - 142, 8, 134, 32], RECORD, [MAP_AT.0 - 4, CLOCK_AT.1 - 6, MAP_PX + 10, MAP_PX + 42],
-        [18, 68, 70, 84], [STUNS_AT.0 - 28, STUNS_AT.1 - 6, 118, 40], [390, 538, 246, 36], [MAG_AT.0 - 82, MAG_AT.1 - 6, 156, 34], [kit_signs::PLATE_AT.0 - 2, kit_signs::PLATE_AT.1 - 54, 138, 96],
+        [18, 82, 70, 84], [STUNS_AT.0 - 28, STUNS_AT.1 - 6, 118, 40], [390, 538, 246, 36], [MAG_AT.0 - 82, MAG_AT.1 - 6, 156, 34], [kit_signs::PLATE_AT.0 - 2, kit_signs::PLATE_AT.1 - 54, 138, 96],
     ];
     // Some are there only now and then: a white plate says so.
     let white = |x: usize, y: usize| [(1, 1), (24, 1), (1, 24), (24, 24)].iter().all(|(a, b)| frame.pixel((x + a) as u32, (y + b) as u32).iter().all(|v| *v >= 236));
@@ -84,6 +84,7 @@ fn signs(frame: &GameFrame) -> Vec<[usize; 4]> {
             all.push([at.0 - 1, at.1 - 1, wide, 28]);
         }
     }
+    all.extend(super::raid_signs::places(frame));
     let [x, y] = [BIG_AT.0 - 3, BIG_AT.1 - 3];
     if frame.pixel(x as u32, y as u32).iter().all(|v| *v >= 250) && frame.pixel(x as u32 + 200, y as u32).iter().all(|v| *v >= 250) {
         return vec![[0, 0, W, H]];

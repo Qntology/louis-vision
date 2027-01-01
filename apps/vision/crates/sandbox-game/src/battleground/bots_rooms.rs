@@ -23,7 +23,8 @@ const GIVES_UP: u64 = 360;
 /// Where it waits and in which room, or how far it has come at a door.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::battleground) struct AtDoor {
-    waits: Option<(Room, (f32, f32), u64)>,
+    /// The place, and where it bends on the way there, if something stands in the straight way.
+    waits: Option<(Room, (f32, f32), Option<(f32, f32)>, u64)>,
     door: Option<(usize, f32, u64)>,
 }
 
@@ -50,18 +51,24 @@ impl Battle {
         if self.room_of([known.at.0, y + 0.1, known.at.1]) == Some(room) {
             return false;
         }
-        let spot = match f.mind.at_door.waits.filter(|w| w.0 == room && now < w.2 + 600) {
-            Some((_, spot, _)) => spot,
+        let spot = match f.mind.at_door.waits.filter(|w| w.0 == room && now < w.3 + 600) {
+            Some((_, spot, bend, _)) => (spot, bend),
             None => {
-                let Some(spot) = self.hidden_from_the_doors(i, room) else { return false };
-                self.fighters[i].mind.at_door.waits = Some((room, spot, now));
-                spot
+                let Some((spot, bend)) = self.hidden_from_the_doors(i, room) else { return false };
+                self.fighters[i].mind.at_door.waits = Some((room, spot, bend, now));
+                (spot, bend)
             }
         };
+        let (spot, bend) = spot;
         let off = (spot.0 - here.0).hypot(spot.1 - here.1);
-        if off > 0.45 && !self.fighters[i].mind.at_door.waits.is_some_and(|w| now > w.2 + 90) {
-            self.fighters[i].yaw += turn_between(self.fighters[i].yaw, (spot.0 - here.0).atan2(spot.1 - here.1)).clamp(-skill.turn, skill.turn);
-            return self.walk(i, (spot.0 - here.0).atan2(spot.1 - here.1), 4.0);
+        if off > 0.45 && !self.fighters[i].mind.at_door.waits.is_some_and(|w| now > w.3 + 90) {
+            let to = bend.unwrap_or(spot);
+            if bend.is_some() && (to.0 - here.0).hypot(to.1 - here.1) < 0.35 {
+                self.fighters[i].mind.at_door.waits = Some((room, spot, None, now));
+            }
+            let way = (to.0 - here.0).atan2(to.1 - here.1);
+            self.fighters[i].yaw += turn_between(self.fighters[i].yaw, way).clamp(-skill.turn, skill.turn);
+            return self.walk(i, way, 4.0);
         }
         self.settle(i);
         // At the door he is nearest to.
@@ -74,8 +81,9 @@ impl Battle {
         true
     }
 
-    /// Of the corners and the places beside the doors the one that the fewest looks from outside reach, and of those the nearest.
-    fn hidden_from_the_doors(&self, i: usize, room: Room) -> Option<(f32, f32)> {
+    /// Of the corners, the places beside the doors and all others that the furniture leaves free, the one that the fewest looks from outside reach, and of
+    /// those the nearest; and where to bend on the way.
+    fn hidden_from_the_doors(&self, i: usize, room: Room) -> Option<((f32, f32), Option<(f32, f32)>)> {
         let (f, h) = (&self.fighters[i], &self.houses[room.0]);
         let level = h.floor + room.1 as f32 * STOREY;
         let all: Vec<_> = h.openings.iter().filter(|o| o.storey == room.1 && !o.is_well(h.floor)).collect();
@@ -95,15 +103,29 @@ impl Battle {
         let seen = |p: (f32, f32)| all.len() * 3 - shown(p);
         let costs = |p: (f32, f32)| seen(p) as f32 * 2.5 + (p.0 - f.x).hypot(p.1 - f.z);
         let free = |p: &(f32, f32)| (self.support(p.0, p.1, level + 0.1) - level).abs() < 0.3 && self.room_for([p.0, level, p.1]);
-        corners.into_iter().chain(beside).filter(free).filter(|p| self.goes_straight_in(i, *p, level)).min_by(|a, b| costs(*a).total_cmp(&costs(*b)))
+        // Straight before a door one may pass and not wait.
+        let off_the_doors = |p: &(f32, f32)| all.iter().filter(|o| !o.window).all(|o| of(o.at, o.out, *p).1.abs() > 1.1);
+        let many = |k: usize| ((h.hi[k] - h.lo[k] - 2.0 * inset) / 0.7).max(0.0) as usize;
+        let about: Vec<(f32, f32)> = if self.config.furnished { (0..=many(0)).flat_map(|a| (0..=many(1)).map(move |b| (a, b))).map(|(a, b)| (h.lo[0] + inset + a as f32 * 0.7, h.lo[1] + inset + b as f32 * 0.7)).filter(free).collect() } else { Vec::new() };
+        let mut all: Vec<_> = corners.into_iter().chain(beside).filter(free).chain(about.iter().copied().filter(off_the_doors)).map(|p| (costs(p), p)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let here = (f.x, f.z);
+        let bends: Vec<(f32, f32)> = about.into_iter().filter(|p| self.goes_straight(here, *p, level)).collect();
+        let far = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        all.into_iter().find_map(|(_, p)| {
+            if self.goes_straight(here, p, level) {
+                return Some((p, None));
+            }
+            let by = bends.iter().filter(|b| self.goes_straight(**b, p, level)).min_by(|a, b| (far(here, **a) + far(**a, p)).total_cmp(&(far(here, **b) + far(**b, p))))?;
+            Some((p, Some(*by)))
+        })
     }
 
-    fn goes_straight_in(&self, i: usize, to: (f32, f32), level: f32) -> bool {
-        let f = &self.fighters[i];
-        let steps = ((f.x - to.0).hypot(f.z - to.1) / 0.4).ceil().max(1.0);
+    fn goes_straight(&self, from: (f32, f32), to: (f32, f32), level: f32) -> bool {
+        let steps = ((from.0 - to.0).hypot(from.1 - to.1) / 0.3).ceil().max(1.0);
         (1..=steps as u32).all(|k| {
             let t = k as f32 / steps;
-            self.room_for([f.x + (to.0 - f.x) * t, level, f.z + (to.1 - f.z) * t])
+            self.room_for([from.0 + (to.0 - from.0) * t, level, from.1 + (to.1 - from.1) * t])
         })
     }
 
@@ -140,7 +162,7 @@ impl Battle {
             b.turn_to(i, look, skill);
             b.fighters[i].pitch = 0.0;
             let off = (to.0 - here.0).hypot(to.1 - here.1);
-            if off > 0.08 { b.walk(i, (to.0 - here.0).atan2(to.1 - here.1), speed.min(off * 30.0)); } else { b.fighters[i].moving = false; }
+            if off > 0.08 { b.sets_his_feet(i, (to.0 - here.0).atan2(to.1 - here.1), speed.min(off * 30.0)); } else { b.fighters[i].moving = false; }
             off
         };
         let frame = place(at, out, 0.0, side * half);
@@ -202,6 +224,10 @@ mod tests {
             all += 1;
             hidden += u32::from(!seen && b.room_of([f.x, f.y + 0.1, f.z]).is_some());
             aims += u32::from(on_a_door);
+            if seen || !on_a_door {
+                println!("{seed}: seen {seen}, at a door {on_a_door}, {:?} from {:?}", f.mind.at_door.waits, (f.x, f.z));
+                println!("{:?} {:?} known {:?} moving {}", b.room_of([f.x, f.y + 0.1, f.z]), b.houses[house].lo, f.mind.known, f.moving);
+            }
         }
         println!("{hidden} hidden and {aims} at a door of {all}");
         assert!(all >= 6 && hidden * 10 >= all * 8 && aims * 10 >= all * 8);
@@ -230,9 +256,9 @@ mod tests {
         assert!(!b.goes_in_by_the_rules(1, known(he), skill) && b.fighters[1].mind.at_door.door.is_none());
         // And a place to wait in belongs to its room.
         let room = b.room_of([he.0, b.fighters[1].y + 0.1, he.1]).expect("it is in");
-        b.fighters[1].mind.at_door.waits = Some(((house + 1, 0), me, step));
+        b.fighters[1].mind.at_door.waits = Some(((house + 1, 0), me, None, step));
         b.waits_in_a_room(1, known(me), 12.0, skill);
-        let (of, spot, _) = b.fighters[1].mind.at_door.waits.unwrap();
+        let (of, spot, _, _) = b.fighters[1].mind.at_door.waits.unwrap();
         assert!(of == room && spot != me && b.room_of([spot.0, b.fighters[1].y + 0.1, spot.1]) == Some(room));
     }
 

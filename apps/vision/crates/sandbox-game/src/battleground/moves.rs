@@ -223,7 +223,7 @@ impl Battle {
         if landing.how == Lands::Rolls && (0.15..0.8).contains(&landing.part()) {
             self.fighters[i].lands = None;
             let gone = self.fighters[i].stride;
-            self.walk(i, landing.way, 3.6);
+            self.sets_his_feet(i, landing.way, 3.6);
             self.fighters[i].stride = gone;
         }
         self.fighters[i].lands = (landing.left > 1).then_some(Landing { left: landing.left - 1, ..landing });

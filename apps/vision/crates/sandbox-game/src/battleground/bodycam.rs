@@ -159,10 +159,10 @@ pub(super) fn between(rgb: &[u8], x: f32, y: f32) -> V {
     [0, 1, 2].map(|k| (at(i, j, k) * (1.0 - u) + at(i + 1, j, k) * u) * (1.0 - v) + (at(i, j + 1, k) * (1.0 - u) + at(i + 1, j + 1, k) * u) * v)
 }
 
-/// The ray of every point of the picture with the camera held level: they never change.
+/// The ray of every point of the picture with the camera held level: they never change. Made by one alone: see soils.rs for why not by those that paint.
 fn rays() -> &'static [V] {
     static ALL: OnceLock<Vec<V>> = OnceLock::new();
-    ALL.get_or_init(|| (0..W * H).into_par_iter().map(|i| Lens::WORN.pixel_to_ray((i % W) as f32 + 0.5, (i / W) as f32 + 0.5, 0.0)).collect())
+    ALL.get_or_init(|| (0..W * H).map(|i| Lens::WORN.pixel_to_ray((i % W) as f32 + 0.5, (i / W) as f32 + 0.5, 0.0)).collect())
 }
 
 // ---- Where the camera is and how it swings. ----

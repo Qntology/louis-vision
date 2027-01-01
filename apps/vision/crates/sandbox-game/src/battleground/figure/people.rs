@@ -146,6 +146,17 @@ pub(crate) struct Pose {
     pub gun: Option<(V, V, V)>,
 }
 
+#[cfg(test)]
+impl Pose {
+    pub(crate) fn neck(&self) -> V {
+        self.neck
+    }
+
+    pub(crate) fn head_at(&self) -> V {
+        self.head
+    }
+}
+
 /// The joint between two ends, bent towards `to`. Where the end is too far it is drawn nearer.
 pub fn bend(from: V, end: &mut V, first: f32, second: f32, to: V) -> V {
     let way = sub(*end, from);
@@ -176,6 +187,8 @@ struct Going {
     turn: f32,
     run: f32,
     gait: Gait,
+    /// The finer one (persons.rs): his hips come round farther at a run, and his rifle goes with the way he takes.
+    fine: bool,
 }
 
 /// Where his feet are when he stands or kneels, the left one before the right: to the right and before him. `low`: 0 upright, 1 crouched.
@@ -262,11 +275,12 @@ fn holds(f: &Fighter, stance: usize, aims: bool, going: Option<Going>, turn: f32
         toe[1] = [0.1, -0.8, 0.5];
     }
     let mut pelvis = None;
-    if let Some(Going { way, turn, run, gait }) = going {
+    if let Some(Going { way, turn, run, gait, fine }) = going {
         let (wx, wz) = way.sin_cos();
         // The hips come round to the way he goes, or to the way he comes from if that is nearer: about 30 degrees when he goes to a side.
         let faces = soft(-0.45, 0.2, wz) * 2.0 - 1.0;
-        let round = 0.58 * wx * faces;
+        // Nobody runs to a side with his hips square: the legs run forward there and the trunk is turned back to where he looks.
+        let round = (0.58 + if fine && !low { 0.50 * run } else { 0.0 }) * wx * faces;
         let full = turn * std::f32::consts::TAU;
         for (k, t) in [turn, turn + 0.5].into_iter().enumerate() {
             let (gone, high) = gait.foot(t);
@@ -318,7 +332,18 @@ fn holds(f: &Fighter, stance: usize, aims: bool, going: Option<Going>, turn: f32
         of_gun(add([0.085, high + 0.055, 0.05], mul(aim, 0.29)), aim, 0.25)
     } else if f.armed && runs && way.is_some() {
         let s = (turn * std::f32::consts::TAU).sin() * 0.05;
-        of_gun([0.17 + s, high - 0.36 + 0.3 * s.abs(), 0.17], unit([-0.75, 0.42, 0.42 + s]), 0.24)
+        let across = of_gun([0.17 + s, high - 0.36 + 0.3 * s.abs(), 0.17], unit([-0.75, 0.42, 0.42 + s]), 0.24);
+        // Before him it lies across his chest. To a side or back he runs with the muzzle low and ready, towards where he looks.
+        let ahead = soft(0.15, 0.75, way.map_or(1.0, f32::cos));
+        if going.is_some_and(|g| g.fine) && ahead < 1.0 {
+            let (bob, side) = (0.018 * (2.0 * turn * std::f32::consts::TAU).cos(), way.map_or(0.0, f32::sin));
+            let ready = of_gun([0.115 + 0.6 * s, high - 0.225 + bob, 0.205], unit([-0.16 - 0.18 * side, -0.34 - bob, 0.92]), 0.24);
+            let mix = |a: V, b: V| lerp(b, a, ahead);
+            let gun = across.0.zip(ready.0).map(|(a, b)| (mix(a.0, b.0), unit(mix(a.1, b.1)), up));
+            (gun, [mix(across.1[0], ready.1[0]), mix(across.1[1], ready.1[1])])
+        } else {
+            across
+        }
     } else if f.armed {
         // At ease: the muzzle down to the left, as low as each likes it.
         let drop = 0.35 + 0.75 * part(3);
@@ -1004,7 +1029,7 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
     let run = if l.set { l.run } else { f32::from(u8::from(runs)) };
     let gait = Gait::of(level.min(1.0), run, way);
     let turn = if l.set { l.turn } else { f.gone / if f.swims { 1.6 } else if f.stance == 2 { 0.9 } else { gait.double } + dice };
-    let going = Going { way, turn, run, gait };
+    let going = Going { way, turn, run, gait, fine: doing.detailed };
     let goes = if l.set { soft(0.0, 1.0, l.goes) } else { f32::from(u8::from(moving)) };
     let room = doing.room.unwrap_or(9.0);
     // From one stance to the next, from rest to going and from a lowered rifle to a raised one: always something between the two.
@@ -1021,6 +1046,9 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
             pose.foot[k] = [x, 0.09 + kneels + high + bed(x, z), z];
         }
     }
+    if doing.detailed && level < 1.5 && !f.swims {
+        pose = carried(pose, f, going, goes, soft(0.0, 1.0, raised), level.min(1.0));
+    }
     if level > 1.0 {
         let lies = up(2);
         pose = if level >= 2.0 { lies } else { between(&pose, &lies, soft(0.0, 1.0, level - 1.0)) };
@@ -1029,6 +1057,47 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
         pose = leans(pose, f.leaning(), f.hips());
     }
     if let Some(how) = doing.aloft { comes_down(pose, how) } else { moves(f, pose) }
+}
+
+/// What his speed and the rifle at his shoulder make of it. He leans into every push of his legs, before him, back or to a side, and into the way he runs; his
+/// head stays where a round meets it, so it is the hips that go the other way, and lower the harder he brakes. With the rifle up he stands behind it: half turned,
+/// elbows down and close, the weight on the fore foot, and as he goes his knees take the steps.
+fn carried(mut p: Pose, f: &Fighter, going: Going, goes: f32, raised: f32, low: f32) -> Pose {
+    let (s, c) = f.yaw.sin_cos();
+    let [px, pz] = f.momentum.pulls;
+    // To his right and before him.
+    let pulls = [px * c - pz * s, px * s + pz * c];
+    let (wx, wz) = going.way.sin_cos();
+    let fast = goes * going.run * (1.0 - 0.8 * low);
+    let leans = [pulls[0] / 9.8 + 0.06 * fast * wx, pulls[1] / 9.8 + 0.05 * fast * wz];
+    let much = leans[0].hypot(leans[1]);
+    let most = (0.36 / much.max(1e-3)).min(1.0);
+    let leans = leans.map(|v| v * most);
+    let high = (p.neck[1] - p.hips[1]).max(0.2);
+    // A little of it the neck takes, as far as its box lets it.
+    p.hips[0] -= leans[0] * high * 0.80;
+    p.hips[2] -= leans[1] * high * 0.80;
+    let brakes = (-(pulls[0] * wx + pulls[1] * wz) / 8.0).clamp(0.0, 1.0) * (1.0 - low);
+    p.hips[1] -= 0.075 * brakes + 0.05 * raised * goes * (1.0 - low);
+    for (k, l) in [(0, leans[0]), (2, leans[1])] {
+        p.neck[k] += (l * 0.13).clamp(-0.045, 0.045);
+        p.head[k] += (l * 0.15).clamp(-0.05, 0.05);
+    }
+    // His shoulders drop on the side he leans to.
+    let drops = (leans[0] * 0.55).clamp(-0.16, 0.16);
+    p.across[1] = unit(add(p.across[1], [0.0, -drops, 0.0]));
+    p.across[0] = unit(add(p.across[0], [0.0, 0.5 * drops + 0.05 * fast * (going.turn * std::f32::consts::TAU).sin(), 0.0]));
+    if f.armed && f.throw_left == 0 {
+        let to = |a: V, b: V, t: f32| lerp(a, b, t);
+        // Elbows: the right one under the stock, the left one under the fore end.
+        p.elbow_to = [to(p.elbow_to[0], [-0.34, -1.0, 0.10], raised), to(p.elbow_to[1], [0.50, -1.0, -0.22], raised)];
+        let blade = |v: V, by: f32| { let (s, c) = by.sin_cos(); [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s] };
+        p.across[1] = blade(p.across[1], 0.16 * raised);
+        p.across[0] = blade(p.across[0], 0.20 * raised * (1.0 - goes));
+        // The weight is before him.
+        p.hips[2] += 0.035 * raised * (1.0 - goes) * (1.0 - low);
+    }
+    p
 }
 
 /// The hips go aside, the trunk rolls over them with all that hangs on it, and the feet stay.

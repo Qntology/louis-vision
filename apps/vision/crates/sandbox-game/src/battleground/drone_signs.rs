@@ -26,10 +26,10 @@ const PLATE: [f32; 3] = [30.0; 3];
 const INK: [u8; 3] = [240; 3];
 /// Over the plate of what is worn: his drone by its camera, his wires, and whether something hangs under it, each one more than it is.
 const PACK_AT: (usize, usize, usize, usize) = (112, 482, 50, 22);
-/// Of the box: battery, metres to him, metres over the ground, one over the other.
-const BOX_AT: (usize, usize, usize, usize) = (20, 70, 66, 80);
+/// Of the box, under the plate of what is in the bag: battery, metres to him, metres over the ground, one over the other.
+const BOX_AT: (usize, usize, usize, usize) = (20, 84, 66, 80);
 /// And a mark while something hangs there.
-const LOAD_AT: (usize, usize, usize, usize) = (72, 128, 10, 14);
+const LOAD_AT: (usize, usize, usize, usize) = (72, 142, 10, 14);
 
 /// What the plate over the guns says he has with him.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,7 +135,7 @@ mod tests {
         let mut b = island();
         assert_eq!(read_box(&b.frame()), None);
         b.fighters[0].kit.pack.flies = true;
-        b.drones.push(Drone { follow: Default::default(), by: 0, camera: 0, at: [230.0, b.land.surface(230.0, 200.0) + 21.0, 200.0], speed: [0.0; 3], about: [230.0, 0.0, 210.0], round: 0.0, steep: 1.0, far: 20.0, left: LASTS / 2, health: 30.0, goes: Goes::Flies, load: Some(LootKind::Grenade) });
+        b.drones.push(Drone { pulls: [0.0; 3], follow: Default::default(), by: 0, camera: 0, at: [230.0, b.land.surface(230.0, 200.0) + 21.0, 200.0], speed: [0.0; 3], about: [230.0, 0.0, 210.0], round: 0.0, steep: 1.0, far: 20.0, left: LASTS / 2, health: 30.0, goes: Goes::Flies, load: Some(LootKind::Grenade) });
         assert_eq!(read_box(&b.frame()), Some(Says { left: 50, away: 30, high: 21, load: true }));
     }
 }

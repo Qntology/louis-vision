@@ -129,11 +129,13 @@ struct Carpet(Vec<[u8; 4]>);
 pub struct Wide {
     at: [f32; 2],
     hills: [f32; 8],
+    /// What the last point of earth was made of: turf, litter, stones, mud, sand, tar, bare earth; and whether water stood there.
+    made: [f32; 8],
 }
 
 impl Default for Wide {
     fn default() -> Self {
-        Wide { at: [f32::NEG_INFINITY; 2], hills: [0.0; 8] }
+        Wide { at: [f32::NEG_INFINITY; 2], hills: [0.0; 8], made: [0.0; 8] }
     }
 }
 
@@ -315,6 +317,23 @@ impl Outdoors {
         }
     }
 
+    /// What one steps on out there: the same that the picture shows, for it is the painter who is asked.
+    pub fn underfoot(&self, game: &Battle, x: f32, z: f32) -> super::sound::Floor {
+        use super::sound::Floor;
+        let high = game.land.height(x, z);
+        if high < 0.0 {
+            return Floor::Puddle;
+        }
+        let mut kept = Wide::default();
+        let _ = self.earth(game, &Style::of(game.seed, game.config.strange), [x + 0.3, high + 1.6, z + 0.3], 640.0, x, z, 0.0, true, &mut kept);
+        let [turf, litter, stones, mud, sand, tar, grit, wet] = kept.made;
+        if wet > 0.5 {
+            return Floor::Puddle;
+        }
+        let each = [(turf, Floor::Grass), (litter, Floor::Leaves), (stones, Floor::Gravel), (mud, Floor::Mud), (sand, Floor::Sand), (tar, Floor::Asphalt), (grit, Floor::Soil)];
+        each.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).filter(|m| m.0 > 0.0).map_or(Floor::Soil, |m| m.1)
+    }
+
     /// Land or water at a place on the ground and the light on it: the one times the other is what is seen without the haze. `focal`: points of the
     /// picture to a unit of tangent. `rise`: how far over the ground the look meets it, where woods are drawn as one skin.
     /// `bare`: whether one sees the ground itself; under grass its mean colour is enough.
@@ -366,7 +385,7 @@ impl Outdoors {
             if part <= 0.0 { 0.0 } else { hill(x, z, wave, lies) * part.min(1.0) }
         };
         if fine && (x - kept.at[0]).abs().max((z - kept.at[1]).abs()) > (2.5 * wide).clamp(0.06, 0.25) {
-            *kept = Wide { at: [x, z], hills: [hill(x, z, 38.0, 1.0), rough(7.0, 2.0), rough(6.0, 6.0), hill(x, z, 27.0, 4.0), hill(x, z, 17.0, 41.0), hill(x, z, 11.0, 42.0), hill(x, z, 14.0, 43.0), hill(x, z, 9.0, 44.0)] };
+            *kept = Wide { made: [0.0; 8], at: [x, z], hills: [hill(x, z, 38.0, 1.0), rough(7.0, 2.0), rough(6.0, 6.0), hill(x, z, 27.0, 4.0), hill(x, z, 17.0, 41.0), hill(x, z, 11.0, 42.0), hill(x, z, 14.0, 43.0), hill(x, z, 9.0, 44.0)] };
         }
         let wide_hill = |k: usize, make: &dyn Fn() -> f32| if fine { kept.hills[k] } else { make() };
         let (broad, patch, tuft) = (wide_hill(0, &|| hill(x, z, 38.0, 1.0)), wide_hill(1, &|| rough(7.0, 2.0)), rough(1.6, 3.0));
@@ -626,6 +645,7 @@ impl Outdoors {
             lean = lean.map(|l| l * (1.0 - 0.9 * wet));
         }
 
+        kept.made = [turf, litter, stones, muddy, sand, tarred, grit, wet];
         let long = (1.0 + lean[0] * lean[0] + lean[1] * lean[1]).sqrt();
         let normal = [-lean[0] / long, 1.0 / long, -lean[1] / long];
         let (sky, full) = (style.light(normal, 0.0), style.light(normal, 1.0));

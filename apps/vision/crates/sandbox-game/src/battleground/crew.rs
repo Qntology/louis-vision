@@ -65,6 +65,14 @@ pub(super) const HIS_SIDE: u8 = 4;
 /// So far about the house they go.
 const ABOUT_M: f32 = 6.0;
 
+impl Crew {
+    /// A player sits down where one of the others was.
+    pub(super) fn now_plays(&mut self, k: usize) {
+        if let Some(r) = self.roles.get_mut(k) { *r = Role::Player }
+        if let Some(c) = self.calm.get_mut(k) { *c = false }
+    }
+}
+
 impl Battle {
     /// Who the others on the island are: see above. Everybody else there finds his gun as ever.
     pub(super) fn musters_the_island(&mut self, dice: &mut Rng) -> (Crew, Vec<u8>) {
@@ -73,7 +81,8 @@ impl Battle {
         crew.roles[0] = Role::Player;
         let mut kinds = vec![PLAIN; n];
         for i in self.players()..n {
-            crew.calm[i] = dice.next_f32() < CALM_THERE;
+            // Among so few, as in a drill, everybody is there to fight.
+            crew.calm[i] = dice.next_f32() < CALM_THERE && n > ENOUGH;
             self.fighters[i].mind.peaceful |= crew.calm[i];
         }
         if n <= ENOUGH || super::survivor::on_trial("no-boss") {

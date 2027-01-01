@@ -399,7 +399,7 @@ mod tests {
             yaw += heads(&act).last().copied().unwrap_or(0.0);
             p.now += 10;
         }
-        assert!(nearest < 0.5, "{before} and then {nearest}");
+        assert!(nearest < 0.6, "{before} and then {nearest}");
         // And with something that blinds he takes one step out and throws, and does not go back and forth before the open door. But not under the eyes of him
         // who stands right behind it.
         let throws = |him: P| {

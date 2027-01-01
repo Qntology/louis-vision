@@ -36,6 +36,10 @@ pub struct Noise {
     pub up: f32,
     /// What it sounds like, apart from how loud: the loudness of the bands beside each other. Of nobody known when all are 0.
     pub tone: [f32; TONES],
+    /// What was stepped on, as logarithms of the chances in the order of [`super::Floor`]. Nobody knows when all are 0.
+    pub on: [f32; super::ground_sense::FLOORS],
+    /// How sure it is that he is in a house, by the map (ground_sense.rs).
+    pub within: f32,
 }
 
 pub const TONES: usize = 24;
@@ -48,7 +52,7 @@ impl Noise {
     /// Somebody who knows says where it was.
     pub fn known(kind: NoiseKind, right: f32, metres: f32) -> Self {
         let chances = std::array::from_fn(|i| -(turn_between(right, middle_of(i)) / 0.1).powi(2) / 2.0);
-        Noise { kind, sure: 1.0, chances, metres, up: 0.0, tone: [0.0; TONES] }
+        Noise { kind, sure: 1.0, chances, metres, up: 0.0, tone: [0.0; TONES], on: [0.0; super::ground_sense::FLOORS], within: 0.0 }
     }
 }
 
@@ -64,6 +68,8 @@ pub struct Belief {
     pub age: f32,
     /// Above or below, as in [`Noise`].
     pub up: f32,
+    /// How sure it is that he is in a house.
+    pub within: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +79,7 @@ struct Trace {
     step: u64,
     up: f32,
     tone: [f32; TONES],
+    within: f32,
 }
 
 /// Of each kind so many at once are kept apart.
@@ -137,7 +144,8 @@ impl SoundMap {
         let part = if old.is_some() { 0.5 } else { 1.0 };
         let up = old.map_or(0.0, |t| t.up) * (1.0 - part) + noise.up * part;
         let tone = std::array::from_fn(|i| old.map_or(0.0, |t| t.tone[i]) * (1.0 - part) + noise.tone[i] * part);
-        let new = Trace { chances, metres, step, up, tone };
+        let within = old.map_or(0.0, |t| t.within) * (1.0 - part) + noise.within * part;
+        let new = Trace { chances, metres, step, up, tone, within };
         match whose {
             Some(i) => slot[i] = new,
             None => {
@@ -186,7 +194,7 @@ fn believed(trace: &Trace, now: u64) -> Option<Belief> {
             x += chances[i] * middle_of(i).sin();
             y += chances[i] * middle_of(i).cos();
         }
-        Some(Belief { at: x.atan2(y), sure, metres: trace.metres, age: now.saturating_sub(trace.step) as f32 / STEPS_PER_S, up: trace.up })
+        Some(Belief { at: x.atan2(y), sure, metres: trace.metres, age: now.saturating_sub(trace.step) as f32 / STEPS_PER_S, up: trace.up, within: trace.within })
 }
 
 /// Stretches of an act in which the head was still, as `(first step, steps, turn still to come)`; at most a second each.

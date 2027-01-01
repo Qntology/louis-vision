@@ -229,6 +229,8 @@ struct Scan {
 
 #[derive(Clone, Debug)]
 pub struct Survivor {
+    /// It puts what it hears people walk on beside what its map shows.
+    reads_the_ground: bool,
     /// Rounds in its rifle and beside it as last read, and how many looks in a row said so.
     rifle: (u32, u32, u32),
     /// Its last act loaded; and for how many steps that act held the trigger.
@@ -550,6 +552,7 @@ pub(super) fn on_trial(rule: &str) -> bool {
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
+            reads_the_ground: false,
             chest: false, lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), body: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
@@ -583,7 +586,7 @@ impl Survivor {
         let views = if config.body_camera { 0 } else { views };
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { body: super::own_body::OwnBody::new(config.whole), above: (config.drones && on_trial("scouts")).then(Default::default), follower: by_his_drone::Follower::by_trial().filter(|_| config.drones), throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), rooms: rooms_in::Rooms::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen && !config.body_camera, chest: config.body_camera, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { reads_the_ground: config.treads && !on_trial("deaf-to-floors"), body: super::own_body::OwnBody::new(config.whole), above: (config.drones && on_trial("scouts")).then(Default::default), follower: by_his_drone::Follower::by_trial().filter(|_| config.drones), throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), rooms: rooms_in::Rooms::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen && !config.body_camera, chest: config.body_camera, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -2607,6 +2610,10 @@ impl Survivor {
                 if noise.kind == NoiseKind::Reload {
                     self.rounds.loaded();
                 }
+                let noise = match self.here().filter(|_| self.reads_the_ground) {
+                    Some(here) => super::ground_sense::narrowed(&noise, yaw, here, self.cell_m(), &|p| self.chart.land(p)),
+                    None => noise,
+                };
                 self.sounds.add(&noise, yaw, begun + (from + n) as u64);
             }
         }
@@ -2935,7 +2942,7 @@ mod tests {
         for (from, wall_left) in [(0.0f32, true), (0.0, false), (1.0, true), (-1.0, false)] {
             let mut player = Survivor { now: 500, covers: true, ..Survivor::default() };
             let i = ((from + PI) / TAU * super::super::hearing::WAYS_ROUND as f32) as usize;
-            heard(&mut player, Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|k| if k == i { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES] }, 1.0);
+            heard(&mut player, Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|k| if k == i { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES], on: [0.0; 12], within: 0.0 }, 1.0);
             let ways = (0..WAYS).map(|k| if (way_at(k) < 0.0) == wall_left { 0.3 } else { 10.0 }).collect();
             let act = player.decide(&blank, &signs, &Look { sights: Vec::new(), ways, ..Look::default() });
             assert!(act.iter().any(|s| s.has("LeftShift")));
@@ -3202,7 +3209,7 @@ mod tests {
     fn hurt_by_somebody_unseen_it_first_leaves_his_line() {
         let signs = Signs { heading: Some(1.0), health: 60.0, mag: Some(30), spare: 90, hurt: true, ..Signs::default() };
         let blank = GameFrame { width: 1024, height: 576, rgb: vec![0; 1024 * 576 * 3] };
-        let shot = Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|i| if i == 0 { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES] };
+        let shot = Noise { kind: NoiseKind::Shot, metres: 60.0, up: 0.0, sure: 1.0, chances: std::array::from_fn(|i| if i == 0 { 0.0 } else { -9.0 }), tone: [0.0; super::super::hearing::TONES], on: [0.0; 12], within: 0.0 };
         for (covers, runs) in [(false, false), (true, true)] {
             let mut player = Survivor { now: 500, covers, ..Survivor::default() };
             heard(&mut player, shot, 1.0);

@@ -46,12 +46,34 @@ pub enum Floor {
     Wood,
     Steel,
     Concrete,
+    Tile,
+    Asphalt,
+    Grass,
+    Leaves,
+    Gravel,
+    Sand,
+    Mud,
+    /// Water that stands on the ground or on a floor.
+    Puddle,
 }
+
+/// What the rules of the field know beside the four of before, in the order of their voices.
+pub const TREADS: [Floor; 8] = [Floor::Tile, Floor::Asphalt, Floor::Grass, Floor::Leaves, Floor::Gravel, Floor::Sand, Floor::Mud, Floor::Puddle];
 
 impl Floor {
     /// How far steps on it carry, of what steps do. Assumed.
     pub fn carries(self) -> f32 {
-        if self == Floor::Steel { 1.8 } else { 1.0 }
+        match self {
+            Floor::Steel => 1.8,
+            Floor::Puddle => 1.5,
+            Floor::Gravel => 1.45,
+            Floor::Leaves => 1.3,
+            Floor::Tile => 1.15,
+            Floor::Mud => 0.9,
+            Floor::Grass => 0.7,
+            Floor::Sand => 0.6,
+            _ => 1.0,
+        }
     }
 }
 
@@ -81,6 +103,8 @@ impl SoundKind {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Heard {
     pub kind: SoundKind,
+    /// What somebody stepped on, of steps.
+    pub floor: Floor,
     /// The player's own sound.
     pub own: bool,
     /// Who made it.
@@ -105,6 +129,7 @@ pub struct Heard {
 #[derive(Clone, Debug)]
 struct Made {
     kind: SoundKind,
+    floor: Floor,
     by: usize,
     at: [f32; 3],
     step: u64,
@@ -162,7 +187,8 @@ impl Mixer {
             let first = SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |n| (*k, n, Floor::Soil)));
             let floors = [Floor::Steel, Floor::Concrete].into_iter().flat_map(|f| [SoundKind::Run, SoundKind::Walk].into_iter().flat_map(move |k| (0..VARIANTS / 2).map(move |n| (k, n, f))));
             let rotors = (0..VARIANTS).map(|n| (SoundKind::Rotor, n, Floor::Soil));
-            std::sync::Arc::new(first.chain(floors).chain(rotors).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
+            let treads = TREADS.into_iter().flat_map(|f| [SoundKind::Run, SoundKind::Walk].into_iter().flat_map(move |k| (0..VARIANTS / 2).map(move |n| (k, n, f))));
+            std::sync::Arc::new(first.chain(floors).chain(rotors).chain(treads).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
         });
         Mixer { voices: voices.clone(), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
@@ -187,11 +213,15 @@ impl Mixer {
             _ => any,
         };
         let voice = match (floor, kind) {
+            (f, SoundKind::Run | SoundKind::Walk) if TREADS.contains(&f) => {
+                let k = TREADS.iter().position(|t| *t == f).expect("it is among them");
+                SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + VARIANTS + (2 * k + usize::from(kind == SoundKind::Walk)) * (VARIANTS / 2) + which % (VARIANTS / 2)
+            }
             (_, SoundKind::Rotor) => SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + any,
             (Floor::Steel | Floor::Concrete, SoundKind::Run | SoundKind::Walk) => SoundKind::ALL.len() * VARIANTS + (usize::from(floor == Floor::Concrete) * 2 + usize::from(kind == SoundKind::Walk)) * (VARIANTS / 2) + which,
             _ => SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + which,
         };
-        self.made.push(Made { kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default(), carries: floor.carries() });
+        self.made.push(Made { floor, kind, by, at, step, voice, was: None, told: false, way: None, outer: Default::default(), carries: floor.carries() });
     }
 
     /// The last one made is softer than others of its kind and not heard so far: a silenced shot.
@@ -262,7 +292,7 @@ impl Mixer {
                 if level > HEARD_LEVEL {
                     let (tx, ty, tz) = to(m.at);
                     let truly = if own { 0.0 } else { super::world::turn_between(yaw, tx.atan2(tz)) };
-                    heard.push(Heard { kind: m.kind, own, by: m.by, sample: (start + f64::from(delay)) as u64, bearing: truly, seems: bearing, up: ty, rises, world: truly + yaw, distance_m: long((tx, ty, tz)), level, behind_wall: taken.left < 1.0 });
+                    heard.push(Heard { kind: m.kind, floor: m.floor, own, by: m.by, sample: (start + f64::from(delay)) as u64, bearing: truly, seems: bearing, up: ty, rises, world: truly + yaw, distance_m: long((tx, ty, tz)), level, behind_wall: taken.left < 1.0 });
                 }
             }
             for (i, both) in mix.iter_mut().enumerate() {
@@ -340,6 +370,56 @@ fn answers(clear: &[f32], rng: &mut Rng) -> Vec<f32> {
     low_pass(&out, 5200.0)
 }
 
+/// A boot on one of [`TREADS`]. What gives way under it is heard longer than the blow: stalks that bend, stones that grind, water that is thrown aside.
+fn tread(floor: Floor, runs: bool, noise: &[f32], n: usize, deep: f32, long: f32, rng: &mut Rng) -> Vec<f32> {
+    use std::f32::consts::TAU;
+    let hard = if runs { 1.0 } else { 0.7 };
+    let at = |i: usize| i as f32 / AUDIO_RATE as f32;
+    let toe = rng.range_f32(0.05, 0.075) * long;
+    let hit = |t: f32, from: f32, wide: f32| if t < from { 0.0 } else { ((t - from) / 0.002).min(1.0) * (-(t - from) / (wide * long)).exp() };
+    let band = |lo: f32, hi: f32| -> Vec<f32> { let (a, b) = (low_pass(noise, hi), low_pass(noise, lo)); a.iter().zip(&b).map(|(a, b)| a - b).collect() };
+    let thud = low_pass(noise, 330.0 * deep);
+    // So many small things break or strike, each at its moment, each with a pitch of its own.
+    let mut grains = |many: usize, over: f32, lo: f32, hi: f32| -> Vec<(f32, f32, f32)> { (0..many).map(|_| (rng.next_f32().powf(1.5) * over * long, rng.range_f32(lo, hi) * deep, rng.range_f32(0.25, 1.0))).collect() };
+    match floor {
+        Floor::Tile => {
+            // Harder and brighter than concrete, and the heel clicks.
+            let (slap, hz) = (band(900.0 * deep, 6500.0 * deep), grains(2, 0.01, 1900.0, 2700.0));
+            (0..n).map(|i| { let t = at(i); hard * (3.6 * thud[i] * (hit(t, 0.0, 0.014) + 0.5 * hit(t, toe, 0.012)) + 1.5 * slap[i] * (hit(t, 0.0, 0.005) + 0.7 * hit(t, toe, 0.004)) + 0.30 * hz.iter().map(|g| (TAU * g.1 * t).sin() * hit(t, 0.0, 0.010)).sum::<f32>()) }).collect()
+        }
+        Floor::Asphalt => {
+            let slap = low_pass(noise, 2600.0 * deep);
+            (0..n).map(|i| { let t = at(i); hard * (5.2 * thud[i] * (hit(t, 0.0, 0.022) + 0.6 * hit(t, toe, 0.018)) + 0.75 * slap[i] * (hit(t, 0.0, 0.010) + 0.8 * hit(t, toe, 0.009)) + 0.16 * slap[i] * hit(t, toe, 0.03)) }).collect()
+        }
+        Floor::Grass => {
+            let swish = band(1700.0 * deep, 7000.0 * deep);
+            (0..n).map(|i| { let t = at(i); hard * (3.6 * thud[i] * (hit(t, 0.0, 0.03) + 0.5 * hit(t, toe, 0.025)) + 0.75 * swish[i] * ((t / 0.03).min(1.0) * hit(t, 0.0, 0.05) + 0.7 * hit(t, toe, 0.035))) }).collect()
+        }
+        Floor::Leaves => {
+            let (rustle, breaks) = (band(2200.0 * deep, 9500.0 * deep), grains(if runs { 26 } else { 18 }, 0.17, 2600.0, 7200.0));
+            (0..n).map(|i| { let t = at(i); let crackle: f32 = breaks.iter().filter(|g| t >= g.0).map(|g| g.2 * (-(t - g.0) / 0.0016).exp()).sum(); hard * (2.6 * thud[i] * hit(t, 0.0, 0.028) + 1.25 * rustle[i] * (0.35 * hit(t, 0.0, 0.09) + crackle.min(1.6))) }).collect()
+        }
+        Floor::Gravel => {
+            let (grind, stones) = (band(700.0 * deep, 5200.0 * deep), grains(if runs { 30 } else { 20 }, 0.16, 1100.0, 4200.0));
+            (0..n).map(|i| { let t = at(i); let knocks: f32 = stones.iter().filter(|g| t >= g.0).map(|g| g.2 * (TAU * g.1 * (t - g.0)).sin() * (-(t - g.0) / 0.0032).exp()).sum(); hard * (3.0 * thud[i] * hit(t, 0.0, 0.024) + 0.62 * knocks + 1.0 * grind[i] * (hit(t, 0.0, 0.05) + 0.8 * hit(t, toe, 0.04))) }).collect()
+        }
+        Floor::Sand => {
+            let soft = band(500.0 * deep, 2600.0 * deep);
+            (0..n).map(|i| { let t = at(i); hard * (2.4 * thud[i] * hit(t, 0.0, 0.035) + 0.85 * soft[i] * ((t / 0.02).min(1.0) * hit(t, 0.0, 0.045) + 0.5 * hit(t, toe, 0.04))) }).collect()
+        }
+        Floor::Mud => {
+            // It goes in with a slap and comes out with a smack: a tone that rises as the hole closes.
+            let (wet, out) = (low_pass(noise, 1500.0 * deep), 0.13 * long);
+            (0..n).map(|i| { let t = at(i); let s = (t - out).max(0.0); hard * (3.4 * thud[i] * hit(t, 0.0, 0.035) + 1.3 * wet[i] * hit(t, 0.0, 0.03) + 0.85 * (TAU * (230.0 + 2600.0 * s) * deep * s).sin() * hit(t, out, 0.028) + 1.2 * wet[i] * hit(t, out, 0.02)) }).collect()
+        }
+        _ => {
+            // Water: a slap, a sheet that is thrown aside, and drops that fall back, each with the rising tone of its bubble.
+            let (slap, spray, drops) = (low_pass(noise, 1900.0 * deep), band(1500.0 * deep, 8000.0 * deep), grains(if runs { 16 } else { 9 }, 0.30, 700.0, 2300.0));
+            (0..n).map(|i| { let t = at(i); let falls: f32 = drops.iter().filter(|g| t >= g.0 && g.0 > 0.02).map(|g| { let s = t - g.0; g.2 * (TAU * g.1 * (1.0 + 9.0 * s) * s).sin() * (-s / 0.014).exp() }).sum(); hard * (3.0 * slap[i] * hit(t, 0.0, 0.02) + 1.15 * spray[i] * (t / 0.02).min(1.0) * hit(t, 0.0, 0.07) + 0.42 * falls) }).collect()
+        }
+    }
+}
+
 fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rng) -> Voice {
     let wood = matches!(kind, SoundKind::Run | SoundKind::Walk) && number >= VARIANTS / 2;
     let other = family != 0;
@@ -349,7 +429,7 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
     let deep = if kind == SoundKind::Shot { deep * (0.8 + 0.4 * number as f32 / (VARIANTS - 1) as f32) } else { deep };
     let secs = match kind {
         SoundKind::Shot => 0.9,
-        SoundKind::Run | SoundKind::Walk => if floor == Floor::Steel { 0.34 } else { 0.16 },
+        SoundKind::Run | SoundKind::Walk => match floor { Floor::Steel => 0.34, Floor::Puddle => 0.36, Floor::Gravel | Floor::Leaves => 0.26, Floor::Mud => 0.28, Floor::Grass | Floor::Sand => 0.2, _ => 0.16 },
         SoundKind::Search => 0.7,
         SoundKind::Reload => 0.7,
         SoundKind::Pin => 0.3,
@@ -386,6 +466,7 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
                 })
                 .collect()
         }
+        SoundKind::Run | SoundKind::Walk if TREADS.contains(&floor) => tread(floor, kind == SoundKind::Run, &noise, n, deep, long, rng),
         SoundKind::Run | SoundKind::Walk if floor == Floor::Concrete => {
             // Short and hard, heel and toe, with a little grit.
             let (thud, slap) = (low_pass(&noise, 420.0 * deep), low_pass(&noise, 4200.0 * deep));
@@ -574,5 +655,83 @@ mod tests {
         let (walled, ..) = shot_from([0.0, 1.6, 10.0], true);
         let edges = |v: &[f32]| v.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / power(v);
         assert!(edges(&walled) < 0.5 * edges(&near));
+    }
+
+    /// Of a voice: where the middle of its loudness lies among the tones (in Hz, by how often it changes its sign), and how long it takes to die down.
+    fn of(v: &[f32]) -> (f32, f32) {
+        let all: f32 = v.iter().map(|v| v * v).sum::<f32>().max(1e-9);
+        let (mut crosses, mut gone, mut late) = (0.0f32, 0.0f32, 0.0f32);
+        for (i, w) in v.windows(2).enumerate() {
+            crosses += if w[0] * w[1] < 0.0 { w[0].abs() + w[1].abs() } else { 0.0 };
+            gone += w[0].abs();
+            late += w[0] * w[0] * i as f32;
+        }
+        (crosses / gone.max(1e-9) * AUDIO_RATE as f32 / 4.0, late / all / AUDIO_RATE as f32)
+    }
+
+    #[test]
+    fn every_floor_has_a_voice_of_its_own() {
+        let m = Mixer::new(1, 0);
+        let mut m2 = m.clone();
+        let kinds = [Floor::Soil, Floor::Wood, Floor::Steel, Floor::Concrete].into_iter().chain(TREADS).collect::<Vec<_>>();
+        let mut voices = Vec::new();
+        for (n, f) in kinds.iter().enumerate() {
+            m2.make_with(SoundKind::Run, 3, [0.0; 3], 1, 0, *f);
+            let k = m2.made[n].voice;
+            assert!(!voices.contains(&k), "{f:?} sounds as another does");
+            voices.push(k);
+        }
+        let about = |f: Floor| of(&m.voices[voices[kinds.iter().position(|k| *k == f).unwrap()]].clear);
+        // Dull and short, or bright, or long: as one knows them.
+        assert!(about(Floor::Leaves).0 > 1.5 * about(Floor::Sand).0 && about(Floor::Tile).0 > about(Floor::Soil).0, "{:?} {:?} {:?}", about(Floor::Leaves), about(Floor::Sand), about(Floor::Tile));
+        assert!(about(Floor::Puddle).1 > 1.5 * about(Floor::Asphalt).1 && about(Floor::Steel).1 > about(Floor::Concrete).1, "{:?} {:?}", about(Floor::Puddle), about(Floor::Asphalt));
+        // None is much louder than the others: how far each carries is said apart.
+        let loud: Vec<f32> = voices.iter().map(|k| m.voices[*k].clear.iter().fold(0.0f32, |a, v| a.max(v.abs()))).collect();
+        assert!(loud.iter().all(|l| (0.4..=1.6).contains(l)), "{loud:?}");
+        // For the ear: SHOW=FOLDER writes eight steps on each floor, one after the other.
+        if let Some(folder) = std::env::var_os("SHOW") {
+            for (f, k) in kinds.iter().zip(&voices) {
+                let mut out = vec![0.0f32; AUDIO_RATE as usize * 3];
+                for s in 0..8 {
+                    let v = &m.voices[*k + s % 2];
+                    let at = s * AUDIO_RATE as usize * 33 / 100;
+                    v.clear.iter().enumerate().for_each(|(i, v)| out[at + i] += v * 0.6);
+                }
+                let pcm: Vec<u8> = out.iter().flat_map(|v| ((v.tanh() * 30_000.0) as i16).to_le_bytes()).collect();
+                let mut wav = Vec::new();
+                wav.extend_from_slice(b"RIFF");
+                wav.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+                wav.extend_from_slice(b"WAVEfmt ");
+                wav.extend_from_slice(&16u32.to_le_bytes());
+                for v in [1u16, 1] { wav.extend_from_slice(&v.to_le_bytes()); }
+                wav.extend_from_slice(&AUDIO_RATE.to_le_bytes());
+                wav.extend_from_slice(&(AUDIO_RATE * 2).to_le_bytes());
+                for v in [2u16, 16] { wav.extend_from_slice(&v.to_le_bytes()); }
+                wav.extend_from_slice(b"data");
+                wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+                wav.extend_from_slice(&pcm);
+                std::fs::write(std::path::Path::new(&folder).join(format!("step_{f:?}.wav").to_lowercase()), wav).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_heard_under_somebody_is_what_is_painted_there() {
+        use super::super::{Battle, BattleConfig};
+        let b = Battle::new(5, BattleConfig { size_m: 800.0, bots: 1, like: false, drones: false, ..BattleConfig::field() });
+        let mut all = std::collections::BTreeMap::new();
+        for k in 0..4000u32 {
+            let (x, z) = (20.0 + (k % 63) as f32 * 12.1, 20.0 + (k / 63) as f32 * 11.9);
+            if b.room_of([x, b.land.height(x, z) + 0.3, z]).is_none() {
+                *all.entry(format!("{:?}", b.floor_for(SoundKind::Run, [x, b.land.height(x, z), z]))).or_insert(0) += 1;
+            }
+        }
+        assert!(["Grass", "Puddle", "Soil", "Leaves"].iter().all(|f| all.get(*f).is_some_and(|n| *n > 5)) && all.len() >= 6, "{all:?}");
+        // Under a roof it is what the room has on its floor.
+        let h = b.houses.iter().take(60).filter_map(|h| { let m = [(h.lo[0] + h.hi[0]) / 2.0, h.floor + 0.02, (h.lo[1] + h.hi[1]) / 2.0]; b.room_of([m[0], m[1] + 0.3, m[2]]).map(|_| b.floor_for(SoundKind::Walk, m)) }).collect::<Vec<_>>();
+        assert!([Floor::Wood, Floor::Tile, Floor::Concrete].iter().all(|f| h.contains(f)) && !h.contains(&Floor::Grass), "{h:?}");
+        // By the published rules steps are as they always were.
+        let old = Battle::new(5, BattleConfig { size_m: 800.0, bots: 1, ..BattleConfig::official_close() });
+        assert_eq!(old.floor_for(SoundKind::Run, [100.0, old.land.height(100.0, 100.0), 100.0]), Floor::Soil);
     }
 }

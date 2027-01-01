@@ -275,7 +275,12 @@ pub fn told_noises(heard: &[Heard], samples: std::ops::Range<u64>, yaw: f32) -> 
         let Some(kind) = kind_of(h.kind) else { continue };
         if !said.contains(&(kind, h.by)) && said.iter().filter(|s| s.0 == kind).count() < 4 {
             said.push((kind, h.by));
-            noises.push(Noise { up: if h.up.abs() < 1.8 { 0.0 } else { h.up.signum() }, ..Noise::known(kind, turn_between(yaw, h.world), h.distance_m) });
+            let mut on = [0.0; super::ground_sense::FLOORS];
+            if kind == NoiseKind::Steps && h.floor != super::Floor::Soil {
+                on = [-6.0; super::ground_sense::FLOORS];
+                on[h.floor as usize] = 0.0;
+            }
+            noises.push(Noise { on, up: if h.up.abs() < 1.8 { 0.0 } else { h.up.signum() }, ..Noise::known(kind, turn_between(yaw, h.world), h.distance_m) });
         }
     }
     noises

@@ -36,6 +36,8 @@ pub struct Seat {
     pub hurt_mark: u32,
     pub(super) under_fire: Vec<UnderFire>,
     pub mixer: Mixer,
+    /// His bag and his rounds, where the whole game is played.
+    pub(super) pack: super::raid::Pack,
 }
 
 macro_rules! change_places {
@@ -50,8 +52,12 @@ impl Battle {
             return;
         }
         let (at, air) = ([self.fighters[0].x, self.fighters[0].y, self.fighters[0].z], self.air);
+        let pack = self.raid.as_ref().map(|r| r.pack_of_the_first()).unwrap_or_default();
         for k in 1..players {
-            let seat = Seat { third: self.third, descent: self.descent.clone(), air, hit_mark: 999, hurt_mark: 999, mixer: Mixer::new(self.seed.wrapping_add(k as u64), self.config.voices), ..Seat::default() };
+            if let Some(r) = self.raid.as_mut() {
+                r.crew.now_plays(k);
+            }
+            let seat = Seat { pack: pack.clone(), third: self.third, descent: self.descent.clone(), air, hit_mark: 999, hurt_mark: 999, mixer: Mixer::new(self.seed.wrapping_add(k as u64), self.config.voices), ..Seat::default() };
             self.parked.push(Some(seat));
             let beside = (0..60).map(|n| (n as f32 * 1.9, 2.5 + n as f32 * 0.25)).map(|(a, far)| (at[0] + a.sin() * far, at[2] + a.cos() * far)).find(|p| self.free(p.0, p.1));
             let (x, z) = beside.filter(|_| air.is_none()).unwrap_or((at[0] + k as f32 * 1.5, at[2]));
@@ -80,8 +86,16 @@ impl Battle {
         }
         let mut seat = self.parked[k].take().expect("one of the players, and not the one who sits there");
         change_places!(self, seat, aiming, map_open, map_near, looks_aside, tilts_aside, descent, third, shouldered, sights, worn, right_for, picked, held, tally, air, drives, wheel, to_throw, pin_out, burnt, shot_held, aims_for, hit_mark, hurt_mark, under_fire, mixer);
+        if let Some(r) = self.raid.as_mut() {
+            r.changes_hands(&mut seat.pack);
+        }
         self.parked[self.me] = Some(seat);
         self.me = k;
+    }
+
+    /// What a player who does not sit there now has with him.
+    pub(super) fn pack_of(&self, i: usize) -> Option<&super::raid::Pack> {
+        self.parked.get(i)?.as_ref().map(|s| &s.pack)
     }
 
     /// Something that concerns the screen or the counts of `who`, if he is a player at all: done in his seat, and then everybody is where he was.

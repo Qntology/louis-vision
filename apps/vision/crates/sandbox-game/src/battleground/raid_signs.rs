@@ -128,10 +128,40 @@ fn near(p: [u8; 3], c: C, by: f32) -> bool {
     p.iter().zip(c).all(|(p, c)| (f32::from(*p) - c).abs() <= by)
 }
 
+/// A dark plate of these signs stands there.
+fn plate(frame: &GameFrame, (x, y, w, h): (usize, usize, usize, usize)) -> bool {
+    [(1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2)].iter().all(|(a, b)| near(frame.pixel((x + a) as u32, (y + b) as u32), DARK, 34.0))
+}
+
+/// The open bag lies over the picture.
+fn bag_is_open(frame: &GameFrame) -> bool {
+    let (wide, high) = (CELL * usize::from(ACROSS), CELL * usize::from(DOWN));
+    let rim = (0..12).flat_map(|k| { let (a, b) = ((2 * k + 1) * wide / 24, (2 * k + 1) * high / 24); [(BAG.0 + a, BAG.1 - 3), (BAG.0 + a, BAG.1 + high + 2), (BAG.0 - 3, BAG.1 + b), (BAG.0 + wide + 2, BAG.1 + b)] });
+    rim.filter(|(a, b)| near(frame.pixel(*a as u32, *b as u32), FRAME, 50.0)).count() >= 40
+}
+
+/// Where these signs stand in this picture: left, top, width, height. Who bends a picture leaves them as they are (bodycam_eyes.rs).
+pub(super) fn places(frame: &GameFrame) -> Vec<[usize; 4]> {
+    let (x, y, w, h) = BAR;
+    let plates = [PLATE, (x - 4, y - 4, w + 8, h + 8), ASKS, BODY, KINDS_AT, THING];
+    let mut all: Vec<[usize; 4]> = plates.into_iter().filter(|p| plate(frame, *p)).map(|(x, y, w, h)| [x, y, w, h]).collect();
+    if plate(frame, THING) {
+        // The dull square says that there is no room for it.
+        all.push([PICK_AT.0, PICK_AT.1, 58, 26]);
+    }
+    if says(frame, SEARCH_AT) {
+        all.push([SEARCH_AT.0, SEARCH_AT.1, 58, 26]);
+    }
+    if bag_is_open(frame) {
+        all.push([BAG.0 - 5, BAG.1 - 5, CELL * usize::from(ACROSS) + 10, CELL * usize::from(DOWN) + 36]);
+    }
+    all
+}
+
 pub fn read(frame: &GameFrame) -> RaidSigns {
     let at = |x: usize, y: usize| frame.pixel(x as u32, y as u32);
     let mut s = RaidSigns::default();
-    let plate = |(x, y, w, h): (usize, usize, usize, usize)| [(1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2)].iter().all(|(a, b)| near(at(x + a, y + b), DARK, 34.0));
+    let plate = |p: (usize, usize, usize, usize)| plate(frame, p);
     if plate(PLATE) {
         let row = |k: usize, ink| read_number(frame, (RIGHT, ROWS[k], DOT), ink);
         s.worth = row(0, INK);
@@ -179,9 +209,7 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
             s.thing = (ware >= FIRST && ware < FIRST + WARES.len() as u32).then(|| Thing { ware: (ware - FIRST) as u8, worth, cells: [(cells / 10) as u8, (cells % 10) as u8], kg, room: says(frame, PICK_AT) });
         }
     }
-    let (wide, high) = (CELL * usize::from(ACROSS), CELL * usize::from(DOWN));
-    let rim = (0..12).flat_map(|k| { let (a, b) = ((2 * k + 1) * wide / 24, (2 * k + 1) * high / 24); [(BAG.0 + a, BAG.1 - 3), (BAG.0 + a, BAG.1 + high + 2), (BAG.0 - 3, BAG.1 + b), (BAG.0 + wide + 2, BAG.1 + b)] });
-    if rim.filter(|(a, b)| near(at(*a, *b), FRAME, 50.0)).count() >= 40 {
+    if bag_is_open(frame) {
         let cells = (0..DOWN).flat_map(|y| (0..ACROSS).map(move |x| [x, y]));
         s.bag = Some(cells.filter_map(|c| {
             let (x, y) = corner(c);
@@ -442,6 +470,31 @@ mod tests {
         let r = b.raid.as_mut().unwrap();
         r.lying.clear();
         r.lying.push(Lies { ware, at, found: true, left: super::super::wares::whole(ware), taken: false });
+    }
+
+    /// By the camera on his chest the player reads them off the picture that is bent straight for its eye: there they have to stand as they stood.
+    #[test]
+    fn in_the_straight_picture_they_say_the_same() {
+        use super::super::bodycam_eyes::{for_the_eye, level_on};
+        let mut b = Battle::new(985_412, BattleConfig { size_m: 400.0, bots: 1, like: false, ..BattleConfig::field() });
+        (b.config.like, b.air, b.goes_on) = (true, None, true);
+        b.set_down(200.0, 200.0, 0.4);
+        (b.loot.clear(), b.lying.clear());
+        (b.fighters[0].armed, b.fighters[0].mag) = (true, 30);
+        let mut same = |b: &mut Battle, what: &str| {
+            let frame = b.frame();
+            let (bent, straight) = (read(&frame), read(&for_the_eye(&frame, &level_on(&frame).expect("the camera on his chest"), 0.0)));
+            assert_eq!(bent, straight, "{what}");
+            bent
+        };
+        b.raid.as_mut().unwrap().bodies[0].limbs[5].hp *= 0.4;
+        b.raid.as_mut().unwrap().bodies[0].limbs[5].bleeds = 2;
+        let s = same(&mut b, "hurt");
+        assert!(s.kg.is_some() && s.rounds.is_some() && s.body.is_some_and(|d| d.parts[5].bleeds == 2 && d.parts[5].left < 0.5), "{s:?}");
+        lay(&mut b, 12);
+        assert!(same(&mut b, "at his feet").thing.is_some());
+        b.raid.as_mut().unwrap().open = true;
+        assert!(same(&mut b, "the open bag").bag.is_some());
     }
 
     #[test]

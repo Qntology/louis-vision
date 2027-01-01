@@ -352,7 +352,7 @@ impl Battle {
 
     /// One step of all bodies: blood, pain, hunger and thirst.
     pub(super) fn bodies_go_on(&mut self) {
-        let me = self.seat();
+        let (me, players) = (self.seat(), self.players());
         let hungers = self.raid.as_ref().is_some_and(|r| !r.fed);
         let pace = if self.in_works() { 1.0 } else { super::raid::SLOWER };
         for i in 0..self.fighters.len() {
@@ -368,7 +368,7 @@ impl Battle {
             if b.limbs.iter().any(|l| l.broken || l.hp <= 0.0) {
                 b.pain = b.pain.max(STEPS_PER_S);
             }
-            if i == me {
+            if i == me || i < players {
                 let slow = f32::from(u8::from(hungers)) * pace;
                 let bled = FOOD_BLED[b.bleeds() as usize];
                 for (k, more) in [(0, bled), (1, 0.0)] {
@@ -560,7 +560,8 @@ mod tests {
     #[test]
     fn what_is_hurt_slows_unsettles_and_takes_the_breath() {
         let mut b = two(-10.0);
-        let goes = |b: &mut Battle, keys: &[&str]| { let was = b.truth().walked_m; b.act_unseen(&[StepInput::hold(keys, 20)]).unwrap(); b.truth().walked_m - was };
+        let goes = |b: &mut Battle, keys: &[&str]| { // Once he is under way.
+            b.act_unseen(&[StepInput::hold(keys, 45)]).unwrap(); let was = b.truth().walked_m; b.act_unseen(&[StepInput::hold(keys, 20)]).unwrap(); b.truth().walked_m - was };
         let (walk, run) = (goes(&mut b, &["w"]), goes(&mut b, &["w", "LeftShift"]));
         assert!(run > walk * 1.2 && b.has_breath(0) && b.wounds_stray(0) == 1.0 && b.wounds_load(0) == 1.0);
         mine(&mut b).limbs[LEGS[0]].broken = true;

@@ -728,6 +728,22 @@ impl Design {
     }
 
     /// What one walks on, as `ground` in houses.rs: `x` and `z` from the corner of the house.
+    /// Where rain came through the roof or a pipe has burst water stands on the floor: 0 to 1. Boards let it through. `p`: how large a point of the picture is.
+    pub(super) fn pool(&self, storey: usize, x: f32, z: f32, p: f32) -> f32 {
+        if self.floors[storey] == Floor::Planks || !self.within && self.die(storey, 130) > 0.45 {
+            return 0.0;
+        }
+        let (w, d) = (self.hi[0] - self.lo[0], self.hi[1] - self.lo[1]);
+        let many = if self.within { ((w * d / 40.0) as i32).clamp(1, 9) } else { 1 + i32::from(self.die(storey, 131) < 0.5) };
+        let wave = 0.34 * (cloud(x / 0.8 + 3.0, z / 0.8, p / 0.8) - 0.5) + 0.10 * (cloud(x / 0.19, z / 0.19, p / 0.19) - 0.5);
+        (0..many).map(|k| {
+            let of = |n: i32| self.die(storey, 132 + 4 * k + n);
+            let (r, long) = (0.45 + 0.75 * of(2), 0.7 + 0.6 * of(3));
+            let far = ((x - w * (0.1 + 0.8 * of(0))) / long).hypot((z - d * (0.1 + 0.8 * of(1))) * long);
+            rise(0.0, (0.05f32).max(p * 1.5), r + wave * r - far)
+        }).fold(0.0, f32::max)
+    }
+
     pub(super) fn fine_floor(&self, storey: usize, x: f32, z: f32, px: f32, pz: f32, lately: &Lately) -> C {
         // What lies there is looked for near by only.
         let close = px.max(pz) < 0.03;
@@ -801,6 +817,14 @@ impl Design {
             if let Some(l) = fine_ground::lies(self.seed ^ storey as u64, &made, x, z, p, [0.5, 0.3]) {
                 c = times(mix(c, times(l.c, lit(l.lean.map(|v| -v)) * 0.9), l.cover), 1.0 - 0.5 * l.shade);
             }
+        }
+        // Water that stands: the floor is darker through it, and it shows the walls and the windows, unsteadily.
+        let wet = self.pool(storey, x, z, p);
+        if wet > 0.0 {
+            let shown = 0.20 + 0.30 * rise(0.35, 0.75, cloud(x / 1.6 - 2.0, z / 1.6, p / 1.6)) + 0.05 * (cloud(x / 0.11, z / 0.06, p / 0.08) - 0.5);
+            let rim = (wet * (1.0 - wet) * 4.0).clamp(0.0, 1.0);
+            c = mix(c, mix(times(c, 0.46), [166.0, 174.0, 176.0], shown), wet);
+            c = times(c, 1.0 - 0.16 * rim);
         }
         c
     }
