@@ -1,8 +1,14 @@
-//! The four kinds of guns with all that one sees of them from an arm's length, with `detailed`: generic shapes of their class and nobody's mark on them. All
-//! of it is said in the frame of the gun: x to its right, y up, z the way it points, and its grip begins in the middle of that. Where the muzzle, the
-//! magazine and the fore end are is the same as in the plainer ones (people.rs), so that hands, parts and rounds find them.
+//! The four kinds of guns with all that one sees of them from an arm's length, with `detailed`: generic shapes of their class and nobody's mark on them, made of
+//! forms (gun_bodies.rs, gun_parts.rs) in the finish each has (finish.rs). All of it is said in the frame of the gun: x to its right, y up, z the way it points,
+//! and its grip begins in the middle of that. Where the muzzle, the magazine and the fore end are is the same as in the plainer ones (people.rs), so that
+//! hands, parts and rounds find them.
 
-use super::super::kit::{Parts, Piece, DOT, FOUR, GRIP, HOLO, LAMP, LONGER, MAGAZINE, MUZZLE as AT_MUZZLE, QUICK, RAIL, SIGHT, SIX, THREE, TWO};
+use std::sync::Arc;
+
+use super::super::kit::{Parts, Piece, FOUR, GRIP, LAMP, LONGER, MAGAZINE, MUZZLE as AT_MUZZLE, QUICK, RAIL, SIGHT};
+use super::form::Airs;
+use super::gun_bodies::{body, end_of_magazine, magazine, Body, Dress, Goes, When, MAGS};
+use super::gun_parts::{aside, beside, grip, muzzle, pull, sight, under};
 use super::people::MUZZLE;
 use super::solid::{add, frame, mul, paint, unit, Heap, Kind, Paint, V};
 
@@ -106,17 +112,6 @@ impl Bench<'_> {
         let at = self.at(o[0], o[1], o[2]);
         self.all.block(at, out, planes, [x - half, y0, z0], [x + half, y1, z1], c);
     }
-
-    /// A fore end: eight-sided, `half` wide and high, from one end to the other.
-    pub fn eight(&mut self, y: f32, z: [f32; 2], half: [f32; 2], bevel: f32, c: Paint) {
-        let mut planes = vec![([0.0, 0.0, 1.0], z[1]), ([0.0, 0.0, -1.0], -z[0]), ([1.0, 0.0, 0.0], half[0]), ([-1.0, 0.0, 0.0], half[0]), ([0.0, 1.0, 0.0], y + half[1]), ([0.0, -1.0, 0.0], half[1] - y)];
-        let cut = std::f32::consts::FRAC_1_SQRT_2;
-        for (s, t) in [(1.0f32, 1.0f32), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
-            planes.push(([s * cut, t * cut, 0.0], (half[0] + half[1] + t * y - bevel) * cut));
-        }
-        let o = self.o;
-        self.all.block(o, self.axes, planes, [-half[0], y - half[1], z[0]], [half[0], y + half[1], z[1]], c);
-    }
 }
 
 /// What a gun does just now.
@@ -126,90 +121,6 @@ pub struct Cycle {
     pub since: Option<u32>,
     /// The magazine is out of it.
     pub empty: bool,
-}
-
-/// Where the magazine of each gun goes: its middle above and below, how wide and how deep it is.
-struct Mag {
-    from: (f32, f32),
-    to: (f32, f32),
-    /// How much it bends.
-    bends: f32,
-    half: [f32; 2],
-    pieces: usize,
-}
-
-const MAGS: [Mag; 4] = [
-    Mag { from: (0.096, -0.034), to: (0.118, -0.172), bends: 0.012, half: [0.0115, 0.030], pieces: 4 },
-    Mag { from: (0.100, -0.026), to: (0.158, -0.186), bends: 0.026, half: [0.0130, 0.031], pieces: 5 },
-    Mag { from: (0.121, -0.030), to: (0.127, -0.212), bends: 0.000, half: [0.0135, 0.022], pieces: 2 },
-    Mag { from: (0.091, -0.030), to: (0.096, -0.112), bends: 0.000, half: [0.0120, 0.036], pieces: 2 },
-];
-
-/// The magazine of a gun in the frame of the bench. `longer`: one that holds more.
-fn magazine(b: &mut Bench, gun: usize, c: Paint, longer: bool) {
-    let m = &MAGS[gun];
-    let more = if longer { 1.32 } else { 1.0 };
-    let along = |t: f32| (m.from.0 + (m.to.0 - m.from.0) * t - m.bends * 4.0 * t * (1.0 - t), m.from.1 + (m.to.1 - m.from.1) * t);
-    let n = m.pieces;
-    for k in 0..n {
-        let (a, z) = (along(k as f32 / n as f32 * more), along((k + 1) as f32 / n as f32 * more));
-        let down = unit([0.0, z.1 - a.1, z.0 - a.0]);
-        let (mid, long) = ((0.5 * (a.0 + z.0), 0.5 * (a.1 + z.1)), (z.0 - a.0).hypot(z.1 - a.1));
-        b.cube_to([0.0, mid.1, mid.0], [m.half[0], m.half[1], long / 2.0 + 0.0025], down, [0.0, 0.0, 1.0], c);
-        if b.near(0.006) {
-            b.all.fine = true;
-            // Ribs pressed into its sides, and the seam at its back.
-            for s in [-0.5f32, 0.35] {
-                let at = [0.0, mid.1 - down[2] * m.half[1] * s, mid.0 + down[1].abs() * m.half[1] * s];
-                b.cube_to(at, [m.half[0] + 0.0011, 0.0032, long / 2.0 + 0.001], down, [0.0, 0.0, 1.0], Paint { c: mul(c.c, 1.12), ..c });
-            }
-            b.all.fine = false;
-        }
-    }
-    let (end, last) = (along(more), along(more * (1.0 - 1.0 / n as f32)));
-    let down = unit([0.0, end.1 - last.1, end.0 - last.0]);
-    b.all.fine = true;
-    b.cube_to([0.0, end.1, end.0], [m.half[0] + 0.002, m.half[1] + 0.003, 0.0045], down, [0.0, 0.0, 1.0], Paint { c: mul(c.c, 0.85), ..c });
-    b.all.fine = false;
-}
-
-/// The grip, the trigger and the guard before it.
-fn grip(b: &mut Bench, c: Paint, black: Paint, guard: f32) {
-    b.plate(0.0, &[(0.006, -0.022), (-0.036, -0.022), (-0.067, -0.106), (-0.061, -0.113), (-0.025, -0.113), (-0.013, -0.104)], 0.0135, 0.006, c);
-    b.all.fine = true;
-    if b.near(0.012) {
-        for (p, q) in [((-0.036, 0.004), (-0.061, 0.010)), ((-0.061, 0.010), (-0.062, guard - 0.012)), ((-0.062, guard - 0.012), (-0.034, guard))] {
-            b.limb([0.0, p.0, p.1], [0.0, q.0, q.1], 0.0034, 0.0034, black);
-        }
-        b.limb([0.0, -0.030, 0.021], [0.0, -0.043, 0.024], 0.0036, 0.0030, black);
-        b.limb([0.0, -0.043, 0.024], [0.0, -0.053, 0.030], 0.0030, 0.0024, black);
-    }
-    b.all.fine = false;
-}
-
-/// Pins and screws that go through it.
-fn pins(b: &mut Bench, half: f32, all: &[(f32, f32, f32)], c: Paint) {
-    if !b.near(0.0045) {
-        return;
-    }
-    b.all.fine = true;
-    for (z, y, r) in all {
-        b.drum([-half - 0.0008, *y, *z], [half + 0.0008, *y, *z], *r, c);
-        if b.near(0.0016) {
-            b.cube([half + 0.0008, *y, *z], [0.0003, r * 0.72, r * 0.16], of(Kind::Poly, [16.0; 3], 1));
-        }
-    }
-    b.all.fine = false;
-}
-
-/// The hole where the empty ones come out, and the bolt in it. `back`: 0 shut, 1 all the way back.
-fn port(b: &mut Bench, half: f32, y: f32, z: [f32; 2], high: f32, back: f32) {
-    b.all.fine = true;
-    b.cube([half, y, (z[0] + z[1]) / 2.0], [0.0006, high, (z[1] - z[0]) / 2.0], of(Kind::Poly, [15.0, 15.0, 16.0], 1));
-    let from = z[0] + 0.002;
-    let to = z[1] - 0.003 - back * (z[1] - z[0]) * 0.72;
-    b.cube([half + 0.0006, y, (from + to) / 2.0], [0.0006, high * 0.78, (to - from) / 2.0], Paint { c2: [196.0, 194.0, 188.0], ..steel([126.0, 125.0, 122.0], 4) });
-    b.all.fine = false;
 }
 
 /// A sling of webbing that hangs in a bow from behind to before, on its left.
@@ -243,311 +154,145 @@ fn cases(b: &mut Bench, half: f32, y: f32, z: f32, since: Option<u32>) {
     b.all.fine = false;
 }
 
-/// A rail with its teeth over the gun.
-fn rail(b: &mut Bench, y: f32, z: [f32; 2]) {
-    let c = Paint { c2: BARE, ..paint(Kind::Rail, [44.0, 45.0, 48.0]) };
-    b.cube([0.0, y, (z[0] + z[1]) / 2.0], [0.0105, 0.0035, (z[1] - z[0]) / 2.0], c);
-    if b.near(0.0022) {
-        b.all.fine = true;
-        let n = ((z[1] - z[0]) / 0.0204) as i32;
-        for k in 0..n {
-            b.cube([0.0, y + 0.0045, z[0] + 0.0076 + 0.0204 * k as f32], [0.0105, 0.0022, 0.0058], steel([46.0, 47.0, 50.0], 3));
+/// From nearer than this (a point of the picture, in metres) corners are darker than what is open to the sky, and the small parts are there.
+const CLOSE: f32 = 0.0075;
+
+/// What each part of this one gun looks like. `odd`: which of its kind it is.
+fn finish(gun: usize, odd: u64, dress: Dress) -> Paint {
+    let seed = odd as u32;
+    let of = |kind: Kind, c: V, c2: V, rubbed: f32, seed: u32| Paint { c2, c3: [rubbed * 255.0; 3], seed, ..paint(kind, c) };
+    let light: V = [168.0, 168.0, 166.0];
+    let shell: V = match gun {
+        0 => [[62.0, 63.0, 66.0], [134.0, 117.0, 89.0], [82.0, 86.0, 68.0]][(odd % 3) as usize],
+        2 => [[62.0, 63.0, 66.0], [55.0, 57.0, 59.0], [82.0, 84.0, 69.0]][(odd % 3) as usize],
+        _ => [62.0, 63.0, 66.0],
+    };
+    let wood: V = [[118.0, 74.0, 44.0], [102.0, 58.0, 36.0], [132.0, 88.0, 54.0]][(odd >> 4 & 255) as usize % 3];
+    match dress {
+        // The two halves of a gun come out of two baths: never quite the same black.
+        Dress::Upper => of(if gun == 3 { Kind::Phosphate } else { Kind::Anodised }, if gun == 3 { [76.0, 76.0, 76.0] } else { [72.0, 73.0, 77.0] }, if gun == 3 { BARE } else { light }, 1.0, seed),
+        Dress::Lower => match gun {
+            1 => of(Kind::Blued, [64.0, 65.0, 70.0], BARE, 1.0, seed ^ 7),
+            2 => of(Kind::Moulded, [58.0, 59.0, 62.0], light, 1.0, seed ^ 7),
+            3 => of(Kind::Phosphate, [71.0, 71.0, 71.0], BARE, 1.0, seed ^ 7),
+            _ => of(Kind::Anodised, [80.0, 79.0, 79.0], light, 1.0, seed ^ 7),
+        },
+        Dress::Steel => of(Kind::Phosphate, [74.0, 74.0, 75.0], BARE, 0.9, seed ^ 3),
+        Dress::Blued => of(Kind::Blued, if gun == 1 { [56.0, 57.0, 62.0] } else { [64.0, 65.0, 68.0] }, BARE, 0.6, seed ^ 5),
+        Dress::Bright => of(Kind::Bright, [138.0, 135.0, 128.0], BARE, 1.0, seed ^ 9),
+        Dress::Shell => of(Kind::Moulded, shell, light, 1.0, seed ^ 11),
+        Dress::Hold => match gun {
+            1 if odd >> 7 & 1 == 0 => of(Kind::Oiled, mul(wood, 0.94), [1.25, 0.0, 0.0], 1.0, seed ^ 2),
+            1 => of(Kind::Moulded, [92.0, 44.0, 30.0], light, 1.0, seed ^ 2),
+            3 => of(Kind::Stipple, [62.0, 63.0, 66.0], light, 1.0, seed ^ 2),
+            _ => of(Kind::Stipple, shell, light, 1.0, seed ^ 2),
+        },
+        Dress::Wood => match gun {
+            3 if odd % 2 == 1 => of(Kind::Moulded, [84.0, 88.0, 68.0], light, 1.0, seed ^ 1),
+            3 => of(Kind::Oiled, mul(wood, 0.88), [0.0; 3], 1.0, seed ^ 1),
+            _ => of(Kind::Oiled, wood, [0.0; 3], 1.0, seed ^ 1),
+        },
+        Dress::Pad => of(Kind::Pad, [34.0, 33.0, 32.0], light, 1.0, seed),
+        Dress::Hole => of(Kind::Hole, [9.0, 9.0, 10.0], light, 1.0, 1),
+        Dress::White => of(Kind::Moulded, [190.0, 188.0, 180.0], light, 1.0, 1),
+        Dress::Red => of(Kind::Moulded, [168.0, 40.0, 32.0], light, 1.0, 1),
+        Dress::Black => of(Kind::Anodised, [68.0, 69.0, 72.0], light, 0.7, 15),
+        Dress::Grey => of(Kind::Phosphate, [92.0, 92.0, 92.0], BARE, 0.8, 16),
+        Dress::Lens => of(Kind::Glassy, [150.0, 96.0, 74.0], light, 1.0, 1),
+    }
+}
+
+/// What a lens of each sight throws back: its coat.
+fn coat(kind: u8) -> V {
+    [[150.0, 96.0, 74.0], [176.0, 62.0, 52.0], [84.0, 118.0, 160.0], [150.0, 108.0, 60.0], [96.0, 92.0, 160.0], [158.0, 92.0, 62.0], [84.0, 96.0, 176.0]][kind as usize % 7]
+}
+
+/// Everything that is on a gun, and where.
+fn all_on(gun: usize, parts: Parts, scope: bool, empty: bool) -> Vec<(&'static Body, V, usize)> {
+    let p = parts.0;
+    let here = [0.0; 3];
+    let kind = if p[SIGHT] == 0 && scope { FOUR } else { p[SIGHT] };
+    let mag = (!empty).then(|| (magazine(gun, p[MAGAZINE] == LONGER), here, MAGAZINE));
+    let loop_ = (p[MAGAZINE] == QUICK && !empty).then(|| (pull(), end_of_magazine(gun, false), 9));
+    [mag, sight(kind).map(|b| (b, here, SIGHT)), muzzle(p[AT_MUZZLE], gun).map(|b| (b, here, AT_MUZZLE)), grip(p[GRIP]).map(|b| (b, under(gun), GRIP)), aside(p[RAIL]).map(|b| (b, beside(gun), RAIL)), loop_].into_iter().flatten().collect()
+}
+
+fn airs(gun: usize, parts: Parts, scope: bool, empty: bool, point: f32) -> Arc<Airs> {
+    if point > CLOSE {
+        return Arc::default();
+    }
+    let bare = parts.0[SIGHT] == 0 && !scope;
+    let own = body(gun);
+    Arc::new(Airs { all: [Some(own.air.clone()), if bare { own.bare.clone() } else { own.sighted.clone() }].into_iter().flatten().map(|a| (a, [0.0; 3])).chain(all_on(gun, parts, scope, empty).into_iter().map(|(b, at, _)| (b.air.clone(), at))).collect() })
+}
+
+/// Which of its parts are there, and how the gun stands.
+struct Sets<'a> {
+    bare: bool,
+    open: bool,
+    stock: bool,
+    back: f32,
+    airs: &'a Arc<Airs>,
+}
+
+fn puts(b: &mut Bench, body: &Body, at: V, sets: &Sets, dress: &dyn Fn(Dress) -> Paint) {
+    for p in &body.pieces {
+        let there = match p.when { When::Always => true, When::Bare => sets.bare, When::Sighted => !sets.bare, When::Open => sets.open, When::Closed => !sets.open, When::Stock => sets.stock };
+        if !there || b.point > p.until {
+            continue;
         }
-        b.all.fine = false;
+        let o = if p.goes == Goes::Bolt { add(at, [0.0, 0.0, -0.048 * sets.back]) } else { at };
+        let o = b.at(o[0], o[1], o[2]);
+        let small = b.all.fine;
+        b.all.fine = small || p.until < 1.0;
+        b.all.made(o, b.axes, &p.form, sets.airs, dress(p.dress));
+        b.all.fine = small;
     }
 }
 
-/// Slots cut into a fore end: dark, a hair proud of it.
-fn slots(b: &mut Bench, x: f32, y: &[f32], z: [f32; 2], each: f32, half: [f32; 2]) {
-    if !b.near(0.010) {
-        return;
-    }
-    b.all.fine = true;
-    let hole = of(Kind::Poly, [15.0, 15.0, 16.0], 1);
-    let n = ((z[1] - z[0]) / each) as i32;
-    for (k, y) in (0..n).flat_map(|k| y.iter().map(move |y| (k, *y))) {
-        let at = z[0] + (k as f32 + 0.5) * each;
-        b.cube([0.0, y, at], [x + 0.0005, half[0], half[1]], hole);
-    }
-    b.all.fine = false;
-}
-
-/// The end of the barrel: a cage with slots, and the hole in it.
-fn cage(b: &mut Bench, y: f32, end: f32, long: f32, r: f32, slots: usize, c: Paint) {
-    b.drum([0.0, y, end - long], [0.0, y, end], r, c);
-    b.all.fine = true;
-    if b.near(0.005) {
-        let dark = of(Kind::Poly, [14.0; 3], 1);
-        for k in 0..slots {
-            let (s, t) = (k as f32 * std::f32::consts::TAU / slots as f32 + 0.3).sin_cos();
-            let out = b.way([s, t, 0.0]);
-            let o = add(b.at(0.0, y, end - long * 0.45), mul(out, r));
-            let axes = frame(out, b.axes[2]);
-            b.all.cube(o, [0.0017, long * 0.34, 0.0006], axes, dark);
-        }
-        b.drum([0.0, y, end], [0.0, y, end + 0.0006], r * 0.5, dark);
-    }
-    b.all.fine = false;
-}
-
-/// A gun by its grip, the way it points and what is up for it, as [`super::people::rifle`] has it. `bare`: nothing is fixed to its rail for the eye.
+/// A gun by its grip, the way it points and what is up for it, as [`super::people::rifle`] has it. `scope`: there is a sight that makes larger on it, which
+/// is the one of its parts, or the four power one where they name none.
 #[allow(clippy::too_many_arguments)]
 pub fn rifle(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool, odd: u64, point: f32, does: Cycle, slung: bool) {
-    let g = gun as usize % 4;
-    let seed = odd as u32;
-    let small = all.fine;
-    all.fine = false;
-    let b = &mut Bench { all, o, axes: frame(dir, up), point };
-    let black = steel([STEEL, [56.0, 54.0, 52.0], [46.0, 47.0, 49.0], [60.0, 60.0, 57.0]][g], seed);
-    let back = match does.since { Some(0) => 1.0, Some(1) => 0.55, _ => 0.0 };
-    let bare = parts.0[SIGHT] == 0 && !scope;
-    let brown = |k: u64| [[136.0, 84.0, 48.0], [122.0, 70.0, 38.0], [150.0, 98.0, 58.0]][(odd >> k & 255) as usize % 3];
-    let straps = of(Kind::Nylon, [[58.0, 58.0, 56.0], [124.0, 108.0, 80.0], [76.0, 82.0, 60.0]][(odd >> 12) as usize % 3], seed);
-    let end = MUZZLE[g];
-    let bolt = Paint { c: mul(black.c, 1.1), ..black };
-    match g {
-        0 => {
-            let dress = [POLY, [136.0, 118.0, 88.0], [84.0, 88.0, 68.0]][(odd % 3) as usize];
-            let (shell, held) = (of(Kind::Poly, dress, seed), of(Kind::Grip, dress, seed));
-            // Two shells of light metal one over the other, and the well of the magazine.
-            b.plate(0.0, &[(-0.070, 0.002), (-0.070, 0.028), (-0.060, 0.0345), (0.166, 0.0345), (0.166, -0.002), (-0.040, -0.002)], 0.0155, 0.0045, black);
-            b.plate(0.0, &[(-0.070, 0.001), (0.128, 0.001), (0.126, -0.022), (-0.030, -0.028), (-0.058, -0.022), (-0.070, -0.012)], 0.0138, 0.003, black);
-            b.plate(0.0, &[(0.060, 0.0), (0.129, 0.0), (0.131, -0.043), (0.066, -0.040)], 0.0146, 0.003, black);
-            rail(b, 0.0375, [-0.062, 0.372]);
-            // The fore end stands free about the barrel.
-            b.eight(0.006, [0.169, 0.380], [0.0225, 0.0265], 0.0125, shell);
-            slots(b, 0.0225, &[0.006], [0.185, 0.372], 0.047, [0.0042, 0.0165]);
-            slots(b, 0.0172, &[0.0225, -0.0105], [0.185, 0.372], 0.047, [0.0016, 0.0165]);
-            b.drum([0.0, 0.006, 0.380], [0.0, 0.006, end - 0.055], 0.0088, black);
-            b.cube([0.0, 0.008, 0.402], [0.0105, 0.0125, 0.0120], black);
-            cage(b, 0.006, end, 0.052, 0.0112, 5, black);
-            // The tube of the spring, the stock that slides on it, and its rubber.
-            b.drum([0.0, 0.004, -0.235], [0.0, 0.004, -0.068], 0.0145, black);
-            b.plate(0.0, &[(-0.284, 0.030), (-0.158, 0.030), (-0.132, 0.019), (-0.128, -0.012), (-0.284, -0.034)], 0.0175, 0.008, shell);
-            b.plate(0.0, &[(-0.284, -0.018), (-0.196, -0.018), (-0.262, -0.082), (-0.284, -0.082)], 0.0125, 0.004, shell);
-            b.cube([0.0, -0.025, -0.290], [0.0155, 0.057, 0.0060], of(Kind::Tread, RUBBER, seed));
-            grip(b, held, black, 0.062);
-            port(b, 0.0156, 0.014, [0.030, 0.090], 0.0088, back);
-            b.all.fine = true;
-            if b.near(0.008) {
-                // The lid under the hole, the wedge behind it, the knob that shuts the bolt, the handle at the back and the levers.
-                b.cube([0.0172, 0.002, 0.060], [0.0012, 0.0032, 0.030], black);
-                b.plate(0.0160, &[(0.008, 0.006), (0.026, 0.006), (0.026, 0.022), (0.016, 0.022)], 0.0050, 0.0, black);
-                b.drum([0.014, 0.012, -0.030], [0.0245, 0.016, -0.041], 0.0052, black);
-                b.cube([0.0, 0.0305, -0.075 - 0.05 * back * 0.4], [0.0225, 0.0042, 0.0062], bolt);
-                b.limb([-0.0152, -0.012, -0.012], [-0.0162, -0.006, 0.004], 0.0032, 0.0026, bolt);
-                b.cube([0.0150, -0.016, 0.052], [0.0022, 0.0042, 0.0050], bolt);
-                b.cube([-0.0152, -0.012, 0.050], [0.0016, 0.0105, 0.0042], bolt);
-            }
-            b.all.fine = false;
-            pins(b, 0.0142, &[(-0.046, -0.008, 0.0036), (0.136, -0.002, 0.0036), (0.014, -0.014, 0.0021), (0.034, -0.014, 0.0021)], bolt);
-            if slung {
-                sling(b, [-0.018, 0.0, -0.215], [-0.0235, 0.004, 0.345], 0.105, straps);
-            }
-        }
-        1 => {
-            let wood = of(Kind::Timber, brown(4), seed ^ 1);
-            // A pressed shell with a ribbed lid.
-            b.plate(0.0, &[(-0.078, 0.012), (0.168, 0.012), (0.168, -0.029), (-0.050, -0.029), (-0.078, -0.022)], 0.0158, 0.0022, black);
-            let lid = b.all.all.len();
-            let (p, q, side) = (b.at(0.0, 0.012, -0.072), b.at(0.0, 0.012, 0.136), b.axes[0]);
-            b.all.flat_drum(p, q, 0.0155, side, 1.42, black);
-            b.all.with(lid, |_| ());
-            b.all.fine = true;
-            if b.near(0.006) {
-                for k in 0..4 {
-                    let z = -0.052 + 0.042 * k as f32;
-                    let (p, q, side) = (b.at(0.0, 0.012, z), b.at(0.0, 0.012, z + 0.006), b.axes[0]);
-                    b.all.flat_drum(p, q, 0.0163, side, 1.41, black);
-                }
-            }
-            b.all.fine = false;
-            // The block of the rear sight with its leaf.
-            b.plate(0.0, &[(0.134, 0.006), (0.180, 0.006), (0.176, 0.034), (0.140, 0.036)], 0.0125, 0.003, black);
-            b.all.fine = true;
-            b.cube_to([0.0, 0.040, 0.150], [0.0062, 0.0018, 0.026], [0.0, 0.10, -1.0], [0.0, 1.0, 0.0], bolt);
-            if bare {
-                for x in [-0.0050, 0.0050] {
-                    b.cube([x, 0.0455, 0.126], [0.0026, 0.0036, 0.0018], bolt);
-                }
-            }
-            b.all.fine = false;
-            // Two pieces of wood about the barrel and the tube over it, held by a band.
-            b.eight(-0.009, [0.180, 0.338], [0.0215, 0.0185], 0.0105, wood);
-            b.plate(0.0, &[(0.215, 0.0), (0.312, 0.0), (0.300, -0.0305), (0.232, -0.0305)], 0.0222, 0.009, wood);
-            b.drum([0.0, 0.026, 0.184], [0.0, 0.026, 0.306], 0.0142, wood);
-            b.drum([0.0, 0.026, 0.304], [0.0, 0.026, 0.362], 0.0098, black);
-            b.cube([0.0, 0.000, 0.342], [0.0200, 0.0220, 0.0050], black);
-            slots(b, 0.0138, &[0.026], [0.200, 0.298], 0.049, [0.0026, 0.0130]);
-            b.drum([0.0, 0.006, 0.338], [0.0, 0.006, end - 0.03], 0.0084, black);
-            b.plate(0.0, &[(0.352, -0.004), (0.384, -0.004), (0.384, 0.016), (0.366, 0.036), (0.352, 0.036)], 0.0095, 0.002, black);
-            // The front sight between its ears.
-            b.plate(0.0, &[(0.478, -0.004), (0.508, -0.004), (0.504, 0.030), (0.484, 0.030)], 0.0088, 0.002, black);
-            b.all.fine = true;
-            b.limb([0.0, 0.028, 0.494], [0.0, 0.056, 0.494], 0.0016, 0.0014, bolt);
-            for s in [-1.0f32, 1.0] {
-                b.limb([s * 0.0070, 0.028, 0.494], [s * 0.0092, 0.046, 0.494], 0.0024, 0.0022, black);
-                b.limb([s * 0.0092, 0.046, 0.494], [s * 0.0050, 0.060, 0.494], 0.0022, 0.0018, black);
-            }
-            // The rod under the barrel, the long lever at the side, the handle of the bolt.
-            b.drum([0.0, -0.012, 0.338], [0.0, -0.012, 0.505], 0.0026, bolt);
-            b.cube_to([0.0168, 0.002, 0.016], [0.0010, 0.0048, 0.044], [0.0, 0.13, 1.0], [0.0, 1.0, 0.0], bolt);
-            b.limb([0.0150, 0.0135, 0.082 - 0.060 * back], [0.0330, 0.0125, 0.082 - 0.060 * back], 0.0040, 0.0044, bolt);
-            b.all.fine = false;
-            port(b, 0.0150, 0.0165, [0.040, 0.112], 0.0060, back);
-            if !bare {
-                // A sight sits on a bridge from the left of the shell.
-                rail(b, 0.0380, [-0.060, 0.110]);
-                b.cube([-0.0160, 0.016, 0.022], [0.0022, 0.0200, 0.0340], black);
-                b.cube([-0.0080, 0.0345, 0.022], [0.0090, 0.0022, 0.0340], black);
-            }
-            b.drum([0.0, 0.006, end - 0.046], [0.0, 0.006, end - 0.010], 0.0108, black);
-            b.cube_to([0.0, 0.0015, end - 0.010], [0.0094, 0.0062, 0.0095], [0.0, -0.35, 1.0], [0.0, 1.0, 0.0], black);
-            // The stock falls to the back.
-            b.plate(0.0, &[(-0.074, 0.010), (-0.074, -0.026), (-0.283, -0.078), (-0.283, 0.006)], 0.0172, 0.0075, wood);
-            b.cube([0.0, -0.036, -0.2855], [0.0165, 0.0430, 0.0030], black);
-            grip(b, if odd >> 7 & 1 == 0 { Paint { c: mul(wood.c, 0.92), ..wood } } else { of(Kind::Grip, [88.0, 46.0, 34.0], seed) }, black, 0.066);
-            pins(b, 0.0160, &[(-0.060, -0.006, 0.0032), (-0.046, -0.018, 0.0032), (0.016, -0.008, 0.0024), (0.036, -0.010, 0.0024), (0.136, -0.016, 0.0034), (0.150, -0.004, 0.0034)], bolt);
-            if slung {
-                sling(b, [-0.019, -0.030, -0.235], [-0.0225, -0.006, 0.330], 0.100, straps);
-            }
-        }
-        2 => {
-            let dress = [POLY, [58.0, 60.0, 62.0], [84.0, 86.0, 70.0]][(odd % 3) as usize];
-            let (shell, held) = (of(Kind::Poly, dress, seed), of(Kind::Grip, dress, seed));
-            // A box of hard plastic, straight from end to end.
-            b.plate(0.0, &[(-0.082, 0.028), (-0.070, 0.0345), (0.150, 0.0345), (0.150, -0.010), (-0.082, -0.010)], 0.0190, 0.006, shell);
-            b.plate(0.0, &[(-0.078, -0.004), (0.150, -0.004), (0.148, -0.034), (-0.052, -0.034), (-0.078, -0.022)], 0.0170, 0.005, shell);
-            b.plate(0.0, &[(0.096, -0.010), (0.148, -0.010), (0.146, -0.058), (0.100, -0.058)], 0.0178, 0.004, shell);
-            b.plate(0.0, &[(0.148, 0.030), (0.262, 0.030), (0.268, 0.018), (0.258, -0.022), (0.148, -0.030)], 0.0205, 0.008, shell);
-            b.all.fine = true;
-            if b.near(0.008) {
-                // Ribs for the hand, a raised field, and the sling's eye.
-                for k in 0..6 {
-                    b.cube([0.0, -0.006, 0.166 + 0.016 * k as f32], [0.0213, 0.0150, 0.0030], Paint { c: mul(dress, 0.88), ..shell });
-                }
-                b.plate(0.0, &[(-0.060, 0.020), (0.020, 0.020), (0.030, 0.006), (-0.060, 0.002)], 0.0198, 0.0, Paint { c: mul(dress, 1.06), ..shell });
-                b.limb([-0.019, 0.022, 0.205 - 0.055 * back], [-0.034, 0.024, 0.205 - 0.055 * back], 0.0044, 0.0052, bolt);
-                b.cube([-0.0195, 0.022, 0.172], [0.0005, 0.0030, 0.040], of(Kind::Poly, [16.0; 3], 1));
-                b.limb([-0.0176, -0.012, -0.010], [-0.0186, -0.006, 0.006], 0.0036, 0.0030, bolt);
-            }
-            b.all.fine = false;
-            rail(b, 0.0375, [-0.060, 0.170]);
-            port(b, 0.0190, 0.016, [0.050, 0.100], 0.0085, back);
-            b.drum([0.0, 0.006, 0.262], [0.0, 0.006, end - 0.03], 0.0092, black);
-            cage(b, 0.006, end, 0.034, 0.0118, 6, black);
-            if bare {
-                // A ring about the front sight.
-                b.all.fine = true;
-                b.limb([0.0, 0.034, 0.244], [0.0, 0.055, 0.244], 0.0018, 0.0014, bolt);
-                for s in [-1.0f32, 1.0] {
-                    b.limb([s * 0.0100, 0.034, 0.244], [s * 0.0105, 0.055, 0.244], 0.0024, 0.0022, black);
-                }
-                b.limb([-0.0105, 0.055, 0.244], [0.0105, 0.055, 0.244], 0.0022, 0.0022, black);
-                b.all.fine = false;
-            }
-            // A stock of two bars that folds.
-            for y in [0.022, -0.012] {
-                b.limb([0.0, y, -0.080], [0.0, y - if y < 0.0 { 0.030 } else { 0.0 }, -0.272], 0.0068, 0.0064, black);
-            }
-            b.cube([0.0, 0.006, -0.088], [0.0130, 0.0230, 0.0095], shell);
-            b.cube([0.0, -0.016, -0.276], [0.0125, 0.0480, 0.0060], shell);
-            b.cube([0.0, -0.016, -0.285], [0.0130, 0.0490, 0.0040], of(Kind::Tread, RUBBER, seed));
-            grip(b, held, black, 0.072);
-            pins(b, 0.0172, &[(-0.050, -0.016, 0.0036), (0.020, -0.018, 0.0030), (0.140, -0.020, 0.0036)], bolt);
-            if slung {
-                sling(b, [-0.016, 0.010, -0.100], [-0.0215, 0.012, 0.240], 0.085, straps);
-            }
-        }
-        _ => {
-            let wood = if odd % 2 == 0 { of(Kind::Timber, mul(brown(4), 0.86), seed ^ 1) } else { of(Kind::Poly, [88.0, 92.0, 70.0], seed ^ 1) };
-            // A long milled body, hinged in its middle.
-            b.plate(0.0, &[(-0.084, 0.022), (-0.066, 0.0335), (0.172, 0.0335), (0.172, -0.006), (-0.084, -0.002)], 0.0150, 0.0035, black);
-            b.plate(0.0, &[(-0.080, 0.0), (0.150, 0.0), (0.146, -0.036), (-0.040, -0.030), (-0.080, -0.018)], 0.0142, 0.003, black);
-            b.plate(0.0, &[(0.048, -0.004), (0.140, -0.004), (0.138, -0.046), (0.052, -0.044)], 0.0150, 0.0025, black);
-            rail(b, 0.0375, [-0.060, 0.170]);
-            b.eight(0.000, [0.172, 0.436], [0.0215, 0.0275], 0.0135, wood);
-            slots(b, 0.0216, &[0.008], [0.200, 0.420], 0.037, [0.0032, 0.0120]);
-            b.cube([0.0, 0.0, 0.440], [0.0200, 0.0255, 0.0040], black);
-            b.drum([0.0, 0.006, 0.438], [0.0, 0.006, end - 0.08], 0.0092, black);
-            b.drum([0.0, 0.024, 0.438], [0.0, 0.024, 0.512], 0.0068, black);
-            b.plate(0.0, &[(0.500, -0.006), (0.530, -0.006), (0.526, 0.036), (0.508, 0.036)], 0.0092, 0.002, black);
-            b.all.fine = true;
-            b.limb([0.0, 0.032, 0.516], [0.0, 0.058, 0.516], 0.0016, 0.0013, bolt);
-            for s in [-1.0f32, 1.0] {
-                b.limb([s * 0.0078, 0.030, 0.516], [s * 0.0102, 0.060, 0.516], 0.0024, 0.0020, black);
-            }
-            if b.near(0.008) {
-                // The handle on its left, and the one to carry it, folded down on its right.
-                b.cube([-0.0155, 0.020, 0.130], [0.0006, 0.0028, 0.036], of(Kind::Poly, [16.0; 3], 1));
-                b.limb([-0.0150, 0.020, 0.150 - 0.060 * back], [-0.0320, 0.020, 0.146 - 0.060 * back], 0.0036, 0.0054, bolt);
-                b.limb([0.0160, 0.028, 0.150], [0.0200, 0.010, 0.140], 0.0026, 0.0026, bolt);
-                b.limb([0.0205, 0.010, 0.140], [0.0205, 0.006, 0.040], 0.0062, 0.0062, wood);
-                b.limb([-0.0148, -0.012, -0.012], [-0.0160, -0.004, 0.004], 0.0034, 0.0028, bolt);
-            }
-            b.all.fine = false;
-            port(b, 0.0151, 0.014, [0.026, 0.096], 0.0095, back);
-            cage(b, 0.006, end, 0.078, 0.0116, 4, black);
-            b.plate(0.0, &[(-0.078, 0.014), (-0.078, -0.022), (-0.277, -0.082), (-0.277, 0.018)], 0.0175, 0.0075, wood);
-            b.cube([0.0, -0.032, -0.282], [0.0165, 0.0510, 0.0070], of(Kind::Tread, RUBBER, seed));
-            grip(b, of(Kind::Grip, POLY, seed), black, 0.066);
-            pins(b, 0.0146, &[(-0.060, -0.008, 0.0034), (0.014, -0.012, 0.0026), (0.160, -0.012, 0.0062)], bolt);
-            if slung {
-                sling(b, [-0.019, -0.036, -0.240], [-0.0225, -0.010, 0.425], 0.115, straps);
-            }
-        }
-    }
-    if bare && matches!(g, 0 | 2 | 3) {
-        // The rear sight: a hole between two ears.
-        b.all.fine = true;
-        b.cube([0.0, 0.045, -0.040], [0.0110, 0.0045, 0.0070], black);
-        for x in [-0.0080, 0.0080] {
-            b.cube([x, 0.0545, -0.040], [0.0028, 0.0085, 0.0045], black);
-        }
-        if g == 0 {
-            b.plate(0.0, &[(0.344, 0.040), (0.364, 0.040), (0.357, 0.056), (0.351, 0.056)], 0.0060, 0.0, black);
-            b.limb([0.0, 0.050, 0.354], [0.0, 0.064, 0.354], 0.0014, 0.0012, bolt);
-            for s in [-1.0f32, 1.0] {
-                b.limb([s * 0.0070, 0.046, 0.354], [s * 0.0088, 0.064, 0.354], 0.0020, 0.0016, black);
-            }
-        }
-        b.all.fine = false;
-    }
-    if !does.empty {
-        let c = match g { 1 => steel([62.0, 60.0, 58.0], seed), 3 => steel([56.0, 56.0, 54.0], seed), _ if odd >> 9 & 1 == 0 => of(Kind::Poly, [58.0, 58.0, 58.0], seed), _ => of(Kind::Poly, [126.0, 110.0, 82.0], seed) };
-        magazine(b, g, c, parts.0[MAGAZINE] == LONGER);
-    }
-    cases(b, 0.016, 0.016, 0.066, does.since);
-    if scope {
-        tube(b, 4.0);
-    }
-    b.all.fine = small;
+    whole(all, o, dir, up, gun, parts, scope, odd, point, does, slung, true);
 }
 
-/// A sight with glass in it that makes things larger, in its rings.
-fn tube(b: &mut Bench, times: f32) {
-    let black = steel([44.0, 45.0, 48.0], 11);
-    let (from, to, wide, back) = if times > 5.0 { (-0.105, 0.215, 0.0290, 0.0215) } else { (-0.075, 0.155, 0.0225, 0.0190) };
-    let y = 0.072;
-    b.drum([0.0, y, from + 0.045], [0.0, y, to - 0.055], 0.0150, black);
-    b.drum([0.0, y, to - 0.060], [0.0, y, to], wide, black);
-    b.drum([0.0, y, from], [0.0, y, from + 0.052], back, black);
-    b.all.fine = true;
-    if b.near(0.010) {
-        // The two knobs in the middle, a ring to turn, and two clamps on the rail.
-        b.drum([0.0, y, 0.020], [0.0, y + 0.0300, 0.020], 0.0105, black);
-        b.drum([0.0, y, 0.020], [0.0285, y, 0.020], 0.0105, black);
-        b.drum([0.0, y, from + 0.052], [0.0, y, from + 0.066], back + 0.0016, of(Kind::Tread, RUBBER, 3));
-        b.drum([0.0, y, to - 0.064], [0.0, y, to - 0.058], wide * 0.86, black);
-        for z in [-0.012, 0.064] {
-            b.drum([0.0, y, z - 0.0070], [0.0, y, z + 0.0070], 0.0180, black);
-            b.cube([0.0, 0.0500, z], [0.0110, 0.0090, 0.0070], black);
-            b.cube([0.0150, 0.0420, z], [0.0040, 0.0042, 0.0045], steel([70.0, 71.0, 74.0], 2));
+/// The same before the camera on his chest: the butt is beside the glass and behind it.
+#[allow(clippy::too_many_arguments)]
+pub fn rifle_before_him(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool, odd: u64, point: f32, does: Cycle) {
+    whole(all, o, dir, up, gun, parts, scope, odd, point, does, false, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn whole(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool, odd: u64, point: f32, does: Cycle, slung: bool, stock: bool) {
+    let g = gun as usize % 4;
+    let small = std::mem::replace(&mut all.fine, false);
+    let b = &mut Bench { all, o, axes: frame(dir, up), point };
+    let airs = airs(g, parts, scope, does.empty, point);
+    let sets = Sets { bare: parts.0[SIGHT] == 0 && !scope, open: parts.0[AT_MUZZLE] == 0, stock, back: match does.since { Some(0) => 1.0, Some(1) => 0.55, _ => 0.0 }, airs: &airs };
+    let dress = |d: Dress| finish(g, odd, d);
+    puts(b, body(g), [0.0; 3], &sets, &dress);
+    if b.point > CLOSE {
+        // What is thinner than half of a point is drawn as if it were that: a barrel does not go out from afar.
+        let r = b.point * 0.42;
+        if r > 0.009 {
+            b.drum([0.0, 0.006, 0.20], [0.0, 0.006, MUZZLE[g]], r, steel(STEEL, 1));
         }
     }
-    b.drum([0.0, y, to - 0.0005], [0.0, y, to + 0.0006], wide * 0.84, Paint { c2: [70.0, 92.0, 190.0], ..paint(Kind::Lens, [22.0, 24.0, 36.0]) });
-    b.drum([0.0, y, from - 0.0006], [0.0, y, from + 0.0005], back * 0.82, Paint { c2: [120.0, 84.0, 150.0], ..paint(Kind::Lens, [20.0, 20.0, 28.0]) });
-    b.all.fine = false;
+    if !does.empty {
+        let c = match g { 1 => None, 3 => Some(Paint { kind: Kind::Phosphate, ..finish(g, odd, Dress::Steel) }), _ => Some(Paint { c: if odd >> 9 & 1 == 0 { [68.0, 68.0, 69.0] } else { [122.0, 106.0, 80.0] }, ..finish(g, odd, Dress::Shell) }) };
+        puts(b, magazine(g, parts.0[MAGAZINE] == LONGER), [0.0; 3], &sets, &|d| c.filter(|_| matches!(d, Dress::Shell | Dress::Blued)).unwrap_or_else(|| dress(d)));
+    }
+    if let Some(four) = sight(FOUR).filter(|_| scope && parts.0[SIGHT] == 0) {
+        puts(b, four, [0.0; 3], &sets, &|d| if d == Dress::Lens { Paint { c: coat(FOUR), ..dress(d) } } else { dress(d) });
+    }
+    if slung {
+        let straps = of(Kind::Nylon, [[58.0, 58.0, 56.0], [124.0, 108.0, 80.0], [76.0, 82.0, 60.0]][(odd >> 12) as usize % 3], odd as u32);
+        let (from, to, sag) = [([-0.0215, -0.008, -0.076], [-0.0235, 0.004, 0.345], 0.105), ([-0.0195, -0.054, -0.245], [-0.0160, -0.018, 0.370], 0.090), ([-0.0160, 0.010, -0.100], [-0.0215, 0.012, 0.240], 0.085), ([-0.0060, -0.083, -0.240], [-0.0150, -0.016, 0.508], 0.090)][g];
+        sling(b, from, to, sag, straps);
+    }
+    cases(b, 0.016, 0.016, 0.066, does.since);
+    b.all.fine = small;
 }
 
 /// What is fixed to a gun, each where the plainer one has it (fittings.rs).
@@ -557,130 +302,31 @@ pub fn fit(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: 
         return;
     }
     let g = gun as usize % 4;
-    let (hand, end) = ([0.38, 0.36, 0.26, 0.44][g], MUZZLE[g]);
-    let small = std::mem::replace(&mut all.fine, true);
+    let airs = airs(g, parts, parts.times() > 1.0, false, point);
+    let small = std::mem::replace(&mut all.fine, false);
     let b = &mut Bench { all, o, axes: frame(dir, up), point };
-    let (black, grey) = (steel([42.0, 43.0, 46.0], 5), steel([84.0, 85.0, 88.0], 6));
-    let (poly, rubber) = (of(Kind::Grip, [44.0, 45.0, 47.0], 7), of(Kind::Tread, RUBBER, 8));
-    let hole = of(Kind::Poly, [14.0; 3], 1);
-    match parts.0[AT_MUZZLE] {
-        1 => {
-            // A block with two chambers that lead the gas up and back.
-            b.drum([0.0, 0.006, end - 0.036], [0.0, 0.006, end + 0.046], 0.0165, grey);
-            b.cube([0.0, 0.006, end + 0.010], [0.0172, 0.0125, 0.0330], grey);
-            for z in [-0.010, 0.010, 0.030] {
-                b.cube([0.0, 0.0095, end + z], [0.0178, 0.0095, 0.0042], hole);
+    let sets = Sets { bare: false, open: false, stock: true, back: 0.0, airs: &airs };
+    for (body, at, slot) in all_on(g, parts, false, false).into_iter().filter(|p| p.2 != MAGAZINE) {
+        puts(b, body, at, &sets, &|d| {
+            let own = finish(0, 0, d);
+            match (slot, d) {
+                (SIGHT, Dress::Lens) => Paint { c: coat(parts.0[SIGHT]), ..own },
+                (RAIL, Dress::Lens) if parts.0[RAIL] == LAMP => if lamp_on { paint(Kind::Lamp, [255.0, 252.0, 236.0]) } else { Paint { c: [226.0, 230.0, 232.0], ..own } },
+                (RAIL, Dress::Lens) => Paint { c: [150.0, 60.0, 54.0], ..own },
+                (RAIL, Dress::Red) => paint(Kind::Lamp, [220.0, 40.0, 30.0]),
+                (RAIL, Dress::White) => Paint { c2: [40.0; 3], ..paint(Kind::Print, [196.0, 188.0, 130.0]) },
+                (RAIL, Dress::Shell) => Paint { c: [116.0, 101.0, 77.0], ..own },
+                (9, _) => of(Kind::Nylon, [112.0, 99.0, 74.0], 2),
+                (GRIP, Dress::Hold) => Paint { c: [62.0, 63.0, 66.0], ..own },
+                _ => own,
             }
-            b.drum([0.0, 0.006, end + 0.046], [0.0, 0.006, end + 0.0466], 0.0062, hole);
-        }
-        2 => {
-            b.drum([0.0, 0.006, end - 0.024], [0.0, 0.006, end], 0.0125, grey);
-            for (x, y) in [(0.011, 0.0), (-0.011, 0.0), (0.0, 0.011), (0.0, -0.011)] {
-                b.limb([x * 0.7, 0.006 + y * 0.7, end - 0.004], [x * 1.2, 0.006 + y * 1.2, end + 0.050], 0.0052, 0.0040, grey);
-            }
-        }
-        3 => {
-            b.all.fine = false;
-            b.drum([0.0, 0.006, end - 0.048], [0.0, 0.006, end + 0.150], 0.0228, black);
-            b.all.fine = true;
-            for z in [-0.046, 0.140] {
-                b.drum([0.0, 0.006, end + z], [0.0, 0.006, end + z + 0.010], 0.0238, black);
-            }
-            for z in [0.010, 0.030, 0.050, 0.070, 0.090] {
-                b.drum([0.0, 0.006, end + z], [0.0, 0.006, end + z + 0.0035], 0.0233, grey);
-            }
-            b.drum([0.0, 0.006, end + 0.150], [0.0, 0.006, end + 0.1506], 0.0062, hole);
-        }
-        _ => {}
-    }
-    let fore = hand - 0.075;
-    if parts.0[GRIP] > 0 {
-        b.cube([0.0, -0.0285, fore], [0.0130, 0.0060, 0.0250], black);
-    }
-    match parts.0[GRIP] {
-        1 => {
-            b.plate(0.0, &[(fore - 0.018, -0.030), (fore + 0.018, -0.030), (fore + 0.014, -0.128), (fore - 0.018, -0.128)], 0.0142, 0.007, poly);
-            for y in [-0.055, -0.078, -0.101] {
-                b.cube([0.0, y, fore - 0.001], [0.0147, 0.0030, 0.0185], of(Kind::Poly, [36.0; 3], 3));
-            }
-            b.cube([0.0, -0.1305, fore - 0.002], [0.0150, 0.0035, 0.0180], black);
-        }
-        2 => b.plate(0.0, &[(fore - 0.050, -0.030), (fore + 0.045, -0.030), (fore + 0.042, -0.052), (fore + 0.024, -0.064), (fore - 0.046, -0.036)], 0.0150, 0.006, poly),
-        0 => {}
-        _ => {
-            b.plate(0.0, &[(fore - 0.022, -0.030), (fore + 0.022, -0.030), (fore + 0.012, -0.070), (fore - 0.014, -0.070)], 0.0135, 0.006, poly);
-            b.cube([0.0, -0.0720, fore], [0.0140, 0.0030, 0.0140], black);
-        }
-    }
-    if parts.0[MAGAZINE] == QUICK {
-        // A loop to draw it by.
-        let m = &MAGS[g];
-        for (p, q) in [((-0.010, -0.002), (-0.012, -0.030)), ((-0.012, -0.030), (0.012, -0.030)), ((0.012, -0.030), (0.010, -0.002))] {
-            b.limb([0.0, m.to.1 + p.1, m.to.0 + p.0], [0.0, m.to.1 + q.1, m.to.0 + q.0], 0.0048, 0.0048, of(Kind::Nylon, [116.0, 102.0, 76.0], 2));
-        }
-    }
-    match parts.0[SIGHT] {
-        DOT => {
-            b.cube([0.0, 0.0475, 0.050], [0.0115, 0.0070, 0.0230], black);
-            b.cube([0.0145, 0.0440, 0.050], [0.0035, 0.0045, 0.0075], grey);
-            b.drum([0.0, 0.074, 0.016], [0.0, 0.074, 0.084], 0.0210, black);
-            b.drum([0.0, 0.074, 0.018], [0.0, 0.074, 0.026], 0.0226, rubber);
-            b.drum([0.0, 0.074, 0.074], [0.0, 0.074, 0.082], 0.0226, black);
-            b.drum([0.0, 0.090, 0.050], [0.0, 0.101, 0.050], 0.0070, black);
-            b.drum([0.016, 0.074, 0.050], [0.030, 0.074, 0.050], 0.0078, black);
-            b.drum([0.0, 0.074, 0.0155], [0.0, 0.074, 0.0845], 0.0172, Paint { c2: [196.0, 52.0, 44.0], ..paint(Kind::Lens, [34.0, 24.0, 26.0]) });
-        }
-        HOLO => {
-            b.cube([0.0, 0.0480, 0.045], [0.0190, 0.0110, 0.0480], black);
-            for x in [-0.0245, 0.0245] {
-                b.cube([x, 0.0785, 0.058], [0.0030, 0.0230, 0.0250], black);
-            }
-            b.cube([0.0, 0.1030, 0.058], [0.0275, 0.0028, 0.0250], black);
-            b.cube([0.0, 0.0605, 0.020], [0.0190, 0.0030, 0.0210], of(Kind::Poly, [40.0; 3], 2));
-            for x in [-0.007, 0.007] {
-                b.cube([x, 0.0490, -0.0035], [0.0045, 0.0045, 0.0015], rubber);
-            }
-            b.cube([0.0, 0.0800, 0.060], [0.0220, 0.0205, 0.0014], Paint { c2: [70.0, 110.0, 190.0], ..paint(Kind::Lens, [50.0, 58.0, 74.0]) });
-        }
-        TWO | THREE => {
-            let (long, y) = if parts.0[SIGHT] == TWO { (0.052, 0.070) } else { (0.070, 0.074) };
-            b.cube([0.0, 0.0480, 0.035], [0.0120, 0.0080, long * 0.6], black);
-            b.plate(0.0, &[(0.035 - long, y - 0.016), (0.035 - long, y + 0.012), (0.035 - long * 0.4, y + 0.018), (0.035 + long, y + 0.020), (0.035 + long, y - 0.020)], 0.0170, 0.006, black);
-            b.drum([0.0, y, 0.035 + long * 0.9], [0.0, y, 0.035 + long + 0.006], 0.0192, black);
-            b.drum([0.0, y, 0.030 - long], [0.0, y, 0.038 - long], 0.0165, rubber);
-            b.drum([0.0, y + 0.014, 0.030], [0.0, y + 0.0270, 0.030], 0.0075, black);
-            b.drum([0.0, y, 0.035 + long + 0.0055], [0.0, y, 0.035 + long + 0.0066], 0.0160, Paint { c2: [170.0, 116.0, 54.0], ..paint(Kind::Lens, [34.0, 28.0, 30.0]) });
-            b.drum([0.0, y, 0.0294 - long], [0.0, y, 0.0302 - long], 0.0130, Paint { c2: [90.0, 84.0, 150.0], ..paint(Kind::Lens, [20.0, 20.0, 28.0]) });
-        }
-        FOUR => {}
-        SIX => tube(b, 6.0),
-        _ => {}
-    }
-    b.all.fine = true;
-    match parts.0[RAIL] {
-        0 => {}
-        LAMP => {
-            b.cube([0.0240, 0.0050, hand - 0.075], [0.0070, 0.0080, 0.0180], black);
-            b.drum([0.034, 0.004, hand - 0.122], [0.034, 0.004, hand - 0.030], 0.0128, black);
-            b.drum([0.034, 0.004, hand - 0.130], [0.034, 0.004, hand - 0.119], 0.0108, rubber);
-            b.drum([0.034, 0.004, hand - 0.036], [0.034, 0.004, hand + 0.012], 0.0178, black);
-            for z in [-0.028, -0.020, -0.012] {
-                b.drum([0.034, 0.004, hand + z], [0.034, 0.004, hand + z + 0.0030], 0.0186, grey);
-            }
-            let lens = if lamp_on { paint(Kind::Lamp, [255.0, 252.0, 236.0]) } else { Paint { c2: [214.0, 220.0, 226.0], ..paint(Kind::Lens, [116.0, 120.0, 126.0]) } };
-            b.drum([0.034, 0.004, hand + 0.0115], [0.034, 0.004, hand + 0.0128], 0.0154, lens);
-        }
-        _ => {
-            b.cube([0.0315, 0.006, hand - 0.070], [0.0115, 0.0125, 0.0360], of(Kind::Poly, [118.0, 102.0, 76.0], 4));
-            b.cube([0.0435, 0.006, hand - 0.080], [0.0006, 0.0070, 0.0160], Paint { c2: [40.0; 3], ..paint(Kind::Print, [206.0, 196.0, 120.0]) });
-            b.drum([0.026, 0.010, hand - 0.036], [0.026, 0.010, hand - 0.0325], 0.0058, Paint { c2: [200.0, 40.0, 36.0], ..paint(Kind::Lens, [90.0, 22.0, 22.0]) });
-            b.drum([0.038, 0.002, hand - 0.036], [0.038, 0.002, hand - 0.0325], 0.0040, paint(Kind::Lamp, [220.0, 40.0, 30.0]));
-        }
+        });
     }
     b.all.fine = small;
 }
 
 /// The magazine of this gun by itself, as it is taken out: from its upper end down along `down`, its front towards `fore`.
+#[allow(clippy::too_many_arguments)]
 pub fn loose_magazine(all: &mut Heap, top: V, down: V, fore: V, gun: u8, odd: u64, longer: bool, point: f32) {
     let g = gun as usize % 4;
     let z = unit(super::solid::sub(fore, mul(down, super::solid::dot(fore, down))));
@@ -688,17 +334,19 @@ pub fn loose_magazine(all: &mut Heap, top: V, down: V, fore: V, gun: u8, odd: u6
     let axes = [super::solid::cross(y, z), y, z];
     let m = &MAGS[g];
     let o = add(top, add(mul(y, -m.from.1), mul(z, -m.from.0)));
-    let b = &mut Bench { all, o, axes, point };
-    let c = match g { 1 => steel([62.0, 60.0, 58.0], 3), 3 => steel([56.0, 56.0, 54.0], 3), _ if odd >> 9 & 1 == 0 => of(Kind::Poly, [58.0, 58.0, 58.0], 3), _ => of(Kind::Poly, [126.0, 110.0, 82.0], 3) };
-    magazine(b, g, c, longer);
+    let made = magazine(g, longer);
+    let airs = Arc::new(Airs { all: vec![(made.air.clone(), [0.0; 3])] });
+    let sets = Sets { bare: true, open: true, stock: true, back: 0.0, airs: &airs };
+    let c = match g { 1 => finish(1, 3, Dress::Blued), 3 => finish(3, 3, Dress::Steel), _ => Paint { c: if odd >> 9 & 1 == 0 { [68.0, 68.0, 69.0] } else { [122.0, 106.0, 80.0] }, ..finish(g, 0, Dress::Shell) } };
+    puts(&mut Bench { all, o, axes, point }, made, [0.0; 3], &sets, &|d| if d == Dress::Hole { finish(g, 0, d) } else { c });
     // The uppermost rounds look out of it.
-    let b = &mut Bench { all: b.all, o: top, axes, point };
-    b.all.fine = true;
+    let b = &mut Bench { all, o: top, axes, point };
+    let small = std::mem::replace(&mut b.all.fine, true);
     for (x, y) in [(0.0035, 0.003), (-0.0035, -0.002)] {
-        b.drum([x, y, -m.half[1] * 0.8], [x, y, m.half[1] * 0.35], 0.0055, of(Kind::Brass, [206.0, 158.0, 78.0], 2));
-        b.limb([x, y, m.half[1] * 0.35], [x, y, m.half[1] * 0.85], 0.0045, 0.0015, of(Kind::Brass, [176.0, 104.0, 66.0], 2));
+        b.drum([x, y, -m.half.1 * 0.8], [x, y, m.half.1 * 0.35], 0.0055, of(Kind::Brass, [206.0, 158.0, 78.0], 2));
+        b.limb([x, y, m.half.1 * 0.35], [x, y, m.half.1 * 0.85], 0.0045, 0.0015, of(Kind::Brass, [176.0, 104.0, 66.0], 2));
     }
-    b.all.fine = false;
+    b.all.fine = small;
 }
 
 /// The gun he carries on his back, across it, and its strap over his shoulder.
@@ -733,8 +381,9 @@ mod tests {
             let all = one(gun, Parts::default(), 0.0, Cycle::default());
             let end = all.all.iter().flat_map(|s| s.ends).map(|(p, _)| p[2]).fold(0.0, f32::max);
             assert!((end - MUZZLE[gun as usize]).abs() < 0.012, "gun {gun}: {end}");
-            // Each of them is met by a line through its own middle from one side or another: an outline that is not round all about would have none.
-            for (i, s) in all.all.iter().enumerate() {
+            // Each of them is met by a line through its own middle from one side or another: an outline that is not round all about would have none. What is
+            // made in the workshop may be open in its middle; of that form.rs asks every piece.
+            for (i, s) in all.all.iter().enumerate().filter(|(_, s)| s.air.is_none()) {
                 let mid = mul(add(s.ends[0].0, s.ends[1].0), 0.5);
                 let met = (0..26).any(|k| { let a = k as f32 * 0.77; let d = unit([a.sin(), (k as f32 * 1.3).cos() * 0.7, a.cos()]); s.meets(sub(mid, mul(d, 2.0)), d).is_some() });
                 assert!(met, "gun {gun}, solid {i}: {:?}", s.paint.kind);
@@ -746,7 +395,10 @@ mod tests {
     fn from_afar_there_is_less_of_it_and_it_is_as_long() {
         for gun in 0..4u8 {
             let count = |point: f32| one(gun, Parts::default(), point, Cycle::default()).all.len();
-            assert!(count(0.0008) > 60 && count(0.02) < count(0.0008) / 2, "gun {gun}: {} and {}", count(0.0008), count(0.02));
+            assert!(count(0.0008) > 18 && count(0.02) < count(0.0008) * 3 / 4, "gun {gun}: {} and {}", count(0.0008), count(0.02));
+            let long = |point: f32| one(gun, Parts::default(), point, Cycle::default()).all.iter().flat_map(|s| s.ends).map(|(p, _)| p[2]).fold((0.0f32, 0.0f32), |r, z| (r.0.min(z), r.1.max(z)));
+            let (near, far) = (long(0.0008), long(0.02));
+            assert!((near.0 - far.0).abs() < 0.012 && (near.1 - far.1).abs() < 0.012, "gun {gun}: {near:?} and {far:?}");
         }
     }
 
@@ -770,5 +422,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every form that is made for a gun: nothing of it is inside out, and no line comes into it by a seam.
+    #[test]
+    fn every_form_of_every_gun_is_shut_and_looks_out() {
+        use super::super::gun_bodies::body;
+        for gun in 0..4usize {
+            let mut all: Vec<&Body> = vec![body(gun), magazine(gun, false), magazine(gun, true)];
+            all.extend((1..=3).filter_map(|k| muzzle(k, gun)));
+            if gun == 0 {
+                all.extend((1..=6).filter_map(sight).chain((1..=3).filter_map(grip)).chain((1..=2).filter_map(aside)).chain([pull()]));
+            }
+            for (n, form) in all.iter().flat_map(|b| &b.pieces).map(|p| &p.form).enumerate() {
+                let (mut in_, mut out) = (0, 0);
+                // The sun of all pieces, each as large as it is and looking its own way, is nothing for a shut skin.
+                let sum = form.leans();
+                assert!(len(sum) < 1e-6 + 2e-3 * form.skin(), "gun {gun}, form {n}: {sum:?} of {}", form.skin());
+                for k in 0..form.pieces().min(400) {
+                    let (p, n) = form.some(k * 7);
+                    match form.meets(add(p, mul(n, 2e-4)), mul(n, -1.0), f32::INFINITY) { Some(h) if h.0 < 3e-4 => in_ += 1, _ => out += 1 }
+                }
+                assert!(out * 50 <= in_, "gun {gun}, form {n}: {in_} found and {out} not");
+            }
+        }
+    }
+
+    /// The tube of the four power scope is there only for who has that one, or a scope and no part that says which.
+    #[test]
+    fn one_gun_wears_one_sight() {
+        let lenses = |kind: u8, scope: bool| {
+            let mut all = Heap::default();
+            let parts = Parts::default().with(SIGHT, kind);
+            rifle(&mut all, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0, parts, scope, 5, 0.001, Cycle::default(), false);
+            fit(&mut all, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0, parts, false, 0.001);
+            all.all.iter().filter(|s| s.paint.kind == Kind::Glassy).count()
+        };
+        assert_eq!([lenses(0, false), lenses(0, true)], [0, 1]);
+        for kind in 1..=KINDS[SIGHT] {
+            assert_eq!(lenses(kind, parts_make_larger(kind)), 1, "sight {kind}");
+        }
+    }
+
+    fn parts_make_larger(kind: u8) -> bool {
+        Parts::default().with(SIGHT, kind).times() > 1.0
     }
 }

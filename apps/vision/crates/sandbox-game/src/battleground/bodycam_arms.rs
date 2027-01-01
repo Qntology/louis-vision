@@ -5,10 +5,13 @@
 //! Where hands and rifle are is assumed: low before the chest, a hand's breadth higher and nearer the middle at the shoulder, across the chest while he runs.
 //! He could not hold it so and see his sights as the lens does; what is seen is what matters here.
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use super::bodycam::{Lens, Pose, Worn, H, V, W};
 use super::figure::fittings;
+use super::figure::form::Airs;
 use super::figure::people::{self, bend};
 use super::figure::{persons, rifles};
 use super::figure::solid::{add, cross, dot, frame, len, lerp, lights, mul, paint, skin, sub, unit, Heap, Hit, Kind, Paint, Solid};
@@ -50,6 +53,8 @@ pub(super) struct Arms<'a> {
     /// Which of them may be met in each square of the picture.
     near: Vec<Vec<u16>>,
     flash: Option<V>,
+    /// How full of matter the room about his gun is, with the frame and the place of that (figure/form.rs).
+    held_at: Option<(Arc<Airs>, [V; 3], V)>,
     style: Style,
 }
 
@@ -188,7 +193,7 @@ impl Battle {
         let body = tilted(pose.axes(), pose.roll * 0.75);
         let shoulders = SHOULDERS.map(|p| place(&body, p));
         let down = [place(&body, [-0.55, -1.0, 0.1]), place(&body, [0.75, -1.0, -0.1])];
-        let mut flash = None;
+        let (mut flash, mut held_at) = (None, None);
         let clothes = persons::own_sleeve(self.seed, self.me);
         if self.air.is_some() || self.drives.is_some() || f.swims {
             return None;
@@ -203,15 +208,17 @@ impl Battle {
             let away = if f.reload_left > 0 { soft(0.25, 1.0, (f.reload_left as f32 * 0.16).sin().abs()) } else { 0.0 };
             let since = f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < rifles::THROWN_FOR);
             if detailed {
-                rifles::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.scope, odd, AT_HAND, rifles::Cycle { since, empty: away > 0.0 }, false);
+                rifles::rifle_before_him(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.scope, odd, AT_HAND, rifles::Cycle { since, empty: away > 0.0 });
             } else {
                 people::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.scope, odd);
             }
             let in_gun = |p: V| { let d = sub(p, h.grip); [0, 1, 2].map(|k| dot(axes[k], d)) };
             let middle = |s: &Solid| in_gun(lerp(s.ends[0].0, s.ends[1].0, 0.5));
             // So near the glass a whole stock would hide half of the world: a thin one, as it can be drawn out and in.
-            all.all.retain(|s| middle(s)[2] > -0.085 || middle(s)[1] < -0.05 && middle(s)[2] > -0.1);
-            all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, if detailed { rifles::steel([44.0, 45.0, 48.0], 3) } else { paint(Kind::Metal, [44.0, 45.0, 48.0]) });
+            if !detailed {
+                all.all.retain(|s| middle(s)[2] > -0.085 || middle(s)[1] < -0.05 && middle(s)[2] > -0.1);
+                all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, paint(Kind::Metal, [44.0, 45.0, 48.0]));
+            }
             let busy = soft(0.0, 1.0, w.loads);
             let holds = (busy == 0.0).then_some(FORE_HAND[gun]);
             if detailed {
@@ -227,7 +234,7 @@ impl Battle {
                 // At the magazine, down to the belt and up again with another, as others see him do it.
                 let away = (f.reload_left as f32 * 0.16).sin().abs();
                 let gone = if f.reload_left > 0 { soft(0.25, 1.0, away) } else { 0.0 };
-                if gone > 0.0 {
+                if gone > 0.0 && !detailed {
                     // What he has in his hand is not in the gun.
                     all.all.retain(|s| { let m = middle(s); !(m[1] < -0.055 && (0.06..0.20).contains(&m[2]) && m[0].abs() < 0.008) });
                 }
@@ -250,6 +257,7 @@ impl Battle {
                 forearm(&mut all, shoulders[0], left, down[0], 3);
                 forearm(&mut all, shoulders[1], right, down[1], 4);
             }
+            held_at = all.all.iter().find_map(|s| s.air.clone()).filter(|_| detailed).map(|air| (air, axes, h.grip));
             flash = f.kit.flashes(f.flash_left).then(|| at(0.0, 0.006, people::MUZZLE[gun] + 0.05));
         } else {
             // Empty hands go with his steps.
@@ -269,7 +277,16 @@ impl Battle {
         // The butt at his shoulder is beside the glass and behind it: no camera sees that.
         all.all.retain(|s| dot(lerp(s.ends[0].0, s.ends[1].0, 0.5), body[2]) > 0.075);
         let near = squares(&all.all, pose);
-        Some(Arms { game: self, pose: *pose, all: all.all, near, flash, style: Style::of(self.seed, self.config.strange) })
+        Some(Arms { game: self, pose: *pose, all: all.all, near, flash, held_at, style: Style::of(self.seed, self.config.strange) })
+    }
+
+    /// How many milliseconds his arms and his gun take by themselves, for who measures it (examples/battle_gunsmith.rs). None: none are seen.
+    pub fn his_arms_take(&self) -> Option<f32> {
+        let pose = self.worn_camera()?;
+        let (mut rgb, mut whose) = (vec![120u8; W * H * 3], vec![[0u16; H]; W]);
+        let from = std::time::Instant::now();
+        self.arms_before(&pose)?.paint(&mut rgb, &mut whose, true);
+        Some(from.elapsed().as_secs_f32() * 1000.0)
     }
 
     /// The muzzle before the camera and the way the rifle there points, in the world.
@@ -313,12 +330,82 @@ fn squares(all: &[Solid], pose: &Pose) -> Vec<Vec<u16>> {
             (mul(p, 1.0 / far), if r >= far { -2.0 } else { ((r / far).asin() + HALF_SQUARE).cos() })
         }).collect()
     }).collect();
+    let formed = all.iter().any(|s| s.air.is_some());
     (0..ACROSS * (H / TILE)).into_par_iter().map(|k| {
         let (x, y) = ((k % ACROSS * TILE) as f32, (k / ACROSS * TILE) as f32);
         let t = TILE as f32;
         let mid = pose.way(x + t / 2.0, y + t / 2.0);
-        (0..all.len() as u16).filter(|i| balls[*i as usize].iter().any(|(d, least)| dot(*d, mid) > *least)).collect()
+        let mut some: Vec<u16> = (0..all.len() as u16).filter(|i| balls[*i as usize].iter().any(|(d, least)| dot(*d, mid) > *least) && all[*i as usize].is_near([0.0; 3], mid, HALF_SQUARE * 1.05)).collect();
+        if formed {
+            // What begins nearer is asked first, so that what lies behind it need not be.
+            let mut far: Vec<(f32, u16)> = some.iter().map(|i| (all[*i as usize].begins([0.0; 3], mid), *i)).collect();
+            far.sort_by(|a, b| a.0.total_cmp(&b.0));
+            some = far.into_iter().map(|f| f.1).collect();
+        }
+        some
     }).collect()
+}
+
+/// What may stand before the sun of each place, by a net across its way.
+struct Casts {
+    right: V,
+    up: V,
+    from: [f32; 2],
+    n: [usize; 2],
+    cells: Vec<Vec<u16>>,
+}
+
+const NET: f32 = 0.014;
+
+impl Casts {
+    fn of(all: &[Solid], sun: V) -> Self {
+        let [right, up, _] = frame(sun, if sun[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
+        let large: Vec<(u16, [(f32, f32, f32); 2])> = all.iter().enumerate().filter(|(_, s)| s.thick() > 0.0045 && s.paint.kind != Kind::Glassy).map(|(i, s)| (i as u16, s.ends.map(|(p, r)| (dot(p, right), dot(p, up), r + NET)))).collect();
+        let range = |k: usize| large.iter().flat_map(|(_, e)| e).map(|e| ([e.0, e.1][k], e.2)).fold((f32::INFINITY, f32::NEG_INFINITY), |s, (v, r)| (s.0.min(v - r), s.1.max(v + r)));
+        let (a, b) = (range(0), range(1));
+        let n = [a, b].map(|r| (((r.1 - r.0) / NET).max(0.0) as usize + 1).min(160));
+        let mut cells = vec![Vec::new(); n[0] * n[1]];
+        for (i, [p, q]) in &large {
+            let wide = p.2.max(q.2);
+            let reach = |v: f32, w: f32, from: f32, n: usize| (((v.min(w) - wide - from) / NET).max(0.0) as usize, (((v.max(w) + wide - from) / NET).max(0.0) as usize).min(n - 1));
+            let ((x0, x1), (y0, y1)) = (reach(p.0, q.0, a.0, n[0]), reach(p.1, q.1, b.0, n[1]));
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+            for (x, y) in (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))) {
+                let (u, v) = (a.0 + (x as f32 + 0.5) * NET - p.0, b.0 + (y as f32 + 0.5) * NET - p.1);
+                let t = ((u * dx + v * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+                if (u - dx * t).hypot(v - dy * t) < wide {
+                    cells[y * n[0] + x].push(*i);
+                }
+            }
+        }
+        Casts { right, up, from: [a.0, b.0], n, cells }
+    }
+
+    fn shade(&self, all: &[Solid], from: V, sun: V) -> bool {
+        let at = [(dot(from, self.right) - self.from[0]) / NET, (dot(from, self.up) - self.from[1]) / NET];
+        if at[0] < 0.0 || at[1] < 0.0 || at[0] as usize >= self.n[0] || at[1] as usize >= self.n[1] {
+            return false;
+        }
+        self.cells[at[1] as usize * self.n[0] + at[0] as usize].iter().map(|i| &all[*i as usize]).any(|s| s.may_meet(from, sun) && !s.holds(from) && s.meets(from, sun).is_some())
+    }
+}
+
+/// What of his hands lies so close to a place of his gun that it keeps the sky from it: 1 nothing.
+fn touched(limbs: &[(V, V, f32, f32, f32)], at: V, n: V) -> f32 {
+    const REACH: f32 = 0.011;
+    let mut left = 1.0;
+    for (a, u, by, r, more) in limbs {
+        let v = sub(at, *a);
+        let t = (dot(*u, v) * by).clamp(0.0, 1.0);
+        let to = sub(mul(*u, t), v);
+        let (square, most) = (dot(to, to), r + more * t + REACH);
+        if square < most * most {
+            let far = square.sqrt().max(1e-4);
+            let gap = ((far - most + REACH) / REACH).clamp(0.0, 1.0);
+            left *= 1.0 - 0.62 * (1.0 - gap).powi(2) * (0.25 + 0.75 * (dot(to, n) / far).max(0.0));
+        }
+    }
+    left.max(0.25)
 }
 
 impl Arms<'_> {
@@ -333,18 +420,29 @@ impl Arms<'_> {
     }
 
     fn first(&self, some: &[u16], d: V) -> Option<(u16, Hit)> {
+        self.first_from(some, [0.0; 3], d)
+    }
+
+    fn first_from(&self, some: &[u16], o: V, d: V) -> Option<(u16, Hit)> {
         let mut best: Option<(u16, Hit)> = None;
         for &i in some {
             let s = &self.all[i as usize];
-            if s.may_meet([0.0; 3], d) {
-                if let Some(h) = s.meets([0.0; 3], d) {
-                    if best.as_ref().is_none_or(|b| h.t < b.1.t) {
-                        best = Some((i, h));
-                    }
+            if s.may_meet(o, d) {
+                if let Some(h) = s.meets_before(o, d, best.as_ref().map_or(f32::INFINITY, |b| b.1.t)) {
+                    best = Some((i, h));
                 }
             }
         }
         best
+    }
+
+    /// His hands and sleeves in this square: where each begins, which way it goes, one over the square of how long that is, and how thick it is at its ends.
+    fn limbs(&self, some: &[u16]) -> Vec<(V, V, f32, f32, f32)> {
+        some.iter().map(|i| &self.all[*i as usize]).filter(|s| s.air.is_none() && s.paint.kind != Kind::Lamp).map(|s| {
+            let [(a, ra), (b, rb)] = s.ends;
+            let u = sub(b, a);
+            (a, u, 1.0 / dot(u, u).max(1e-9), ra, rb - ra)
+        }).collect()
     }
 
     /// Into the picture as it comes through the lens, before the film has it. What was somebody's there is nobody's then.
@@ -366,8 +464,17 @@ impl Arms<'_> {
         let open = game.outdoors.sunny(game, &self.style, self.pose.at);
         // Of the many small ones a detailed gun is made of none throws a shadow that is missed.
         let least = if game.config.detailed { 0.026 } else { 0.018 };
+        let detailed = game.config.detailed;
+        let casts = (detailed && open > 0.0).then(|| Casts::of(&self.all, self.style.sun));
         let large: Vec<&Solid> = self.all.iter().filter(|s| !s.fine && s.thick() > least).collect();
-        let colour = |i: u16, h: &Hit, d: V| {
+        // Whether something of it stands before the sun there.
+        let in_shade = |i: u16, h: &Hit, d: V| -> bool {
+            let Some(casts) = &casts else { return false };
+            let s = &self.all[i as usize];
+            let bare = s.normal(h);
+            dot(bare, self.style.sun) > 0.0 && casts.shade(&self.all, add(mul(d, h.t), mul(bare, if s.air.is_some() { 0.0007 } else { 0.006 })), self.style.sun)
+        };
+        let colour = |limbs: &[(V, V, f32, f32, f32)], i: u16, h: &Hit, d: V, known: Option<bool>| {
             let s = &self.all[i as usize];
             let at = mul(d, h.t);
             let bare = s.normal(h);
@@ -376,12 +483,36 @@ impl Arms<'_> {
             let sun = self.style.sun;
             let faces = dot(bare, sun) > 0.0;
             let from = add(at, mul(bare, 0.006));
-            let shaded = open > 0.0 && faces && large.iter().any(|s| s.may_meet(from, sun) && !s.holds(from) && s.meets(from, sun).is_some());
+            let shaded = open > 0.0 && faces && if detailed { known.unwrap_or_else(|| in_shade(i, h, d)) } else { large.iter().any(|s| s.may_meet(from, sun) && !s.holds(from) && s.meets(from, sun).is_some()) };
             // What looks down before his chest gets little of the sky.
             let shut = 0.78 + 0.22 * bare[1];
+            // His gun and his hands keep it from each other.
+            let shut = match &self.held_at {
+                Some((air, axes, grip)) if s.air.is_none() => { let (p, n) = (sub(at, *grip), bare); let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; shut * (0.25 + 0.75 * air.at(own(p), own(n)).0) }
+                Some(_) => shut * touched(limbs, at, bare),
+                None => shut,
+            };
             let c = lights(&self.style, s.paint.kind, c, n, gloss, if shaded { 0.0 } else { open }, shut, mul(d, -1.0));
             // So near the glass what is dark is not as black as from afar.
             [0, 1, 2].map(|k| (c[k] * 1.35 + 9.0) * shine[k])
+        };
+        // One looks through the glass of a sight from behind: its coat lies over what is there. Gives how much of the point is filled.
+        let sees = |some: &[u16], limbs: &[(V, V, f32, f32, f32)], first: (u16, Hit), d: V, known: Option<bool>| -> (V, f32) {
+            let (mut c, mut left, mut next) = ([0.0; 3], 1.0f32, Some(first));
+            for k in 0..6 {
+                let Some((i, h)) = next else { break };
+                let own = colour(limbs, i, &h, d, known.filter(|_| k == 0));
+                let s = &self.all[i as usize];
+                if s.paint.kind != Kind::Glassy {
+                    (c, left) = (add(c, mul(own, left)), 0.0);
+                    break;
+                }
+                let much = 0.13 + 0.5 * (1.0 - dot(s.normal(&h), d).abs()).powi(3);
+                (c, left) = (add(c, mul(own, left * much)), left * (1.0 - much));
+                let from = h.t + 1e-4;
+                next = self.first_from(some, mul(d, from), d).map(|(i, h)| (i, h.after(from)));
+            }
+            (mul(c, 1.0 / (1.0 - left).max(1e-3)), 1.0 - left)
         };
         rgb.par_chunks_mut(W * 3 * TILE).enumerate().for_each(|(band, rows)| {
             for across in 0..ACROSS {
@@ -396,27 +527,87 @@ impl Arms<'_> {
                 let way = |x: f32, y: f32| { let (u, v) = (x / t, y / t); unit(lerp(lerp(corner[0], corner[1], u), lerp(corner[2], corner[3], u), v)) };
                 // One line of sight for every point and one row more; where neighbours meet something else four go through it.
                 let mut met: Vec<Option<(u16, Hit)>> = Vec::with_capacity((TILE + 1) * (TILE + 1));
-                for k in 0..(TILE + 1) * (TILE + 1) {
-                    met.push(self.first(some, way((k % (TILE + 1)) as f32 + 0.5, (k / (TILE + 1)) as f32 + 0.5)));
+                const ROW: usize = TILE + 1;
+                let limbs = if self.held_at.is_some() { self.limbs(some) } else { Vec::new() };
+                let middle = |k: usize| way((k % ROW) as f32 + 0.5, (k / ROW) as f32 + 0.5);
+                // In detail every second point is asked first. Where the four about one lie on the same even skin it does too, and has the mean of what they show.
+                let mut between = [false; ROW * ROW];
+                if detailed {
+                    met.extend((0..ROW * ROW).map(|k| if k % 2 == 0 { self.first(some, middle(k)) } else { None }));
+                    let ways: Vec<V> = met.iter().map(|m| m.as_ref().map_or([0.0; 3], |(i, h)| self.all[*i as usize].normal(h))).collect();
+                    let at: Vec<V> = met.iter().enumerate().map(|(k, m)| m.as_ref().map_or([0.0; 3], |(_, h)| mul(middle(k), h.t))).collect();
+                    for k in (1..ROW * ROW).step_by(2) {
+                        let (x, y) = (k % ROW, k / ROW);
+                        if (1..TILE - 1).contains(&x) && (1..TILE - 1).contains(&y) {
+                            let about = [k - 1, k + 1, k - ROW, k + ROW];
+                            if let [Some(a), Some(b), Some(c), Some(d)] = about.map(|j| met[j].as_ref()) {
+                                let even = a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[k - 1]) > 0.97 && dot(ways[k - 1], sub(at[*j], at[k - 1])).abs() < 0.0004);
+                                if even && self.all[a.0 as usize].paint.kind != Kind::Glassy {
+                                    (between[k], met[k]) = (true, met[k - 1]);
+                                    continue;
+                                }
+                            }
+                        }
+                        met[k] = self.first(some, middle(k));
+                    }
+                } else {
+                    met.extend((0..ROW * ROW).map(|k| self.first(some, middle(k))));
                 }
                 let who = |x: usize, y: usize| met[y * (TILE + 1) + x].as_ref().map(|m| m.0);
-                for (y, x) in (0..TILE).flat_map(|y| (0..TILE).map(move |x| (y, x))) {
+                // On a gun one skin has edges of its own: where it turns or steps back between two points.
+                let looks: Vec<(V, V)> = if detailed { met.iter().enumerate().map(|(k, m)| m.as_ref().map_or(([0.0; 3], [0.0; 3]), |(i, h)| { let s = &self.all[*i as usize]; if s.air.is_some() { (s.normal(h), mul(middle(if between[k] { k - 1 } else { k }), h.t)) } else { ([0.0; 3], [0.0; 3]) } })).collect() } else { Vec::new() };
+                let mut shade: Vec<bool> = if casts.is_some() { met.iter().enumerate().map(|(k, m)| !between[k] && m.as_ref().is_some_and(|(i, h)| in_shade(*i, h, middle(k)))).collect() } else { Vec::new() };
+                if casts.is_some() {
+                    (0..ROW * ROW).filter(|k| between[*k]).for_each(|k| shade[k] = shade[k - 1]);
+                }
+                let mut shown = [None::<(V, f32)>; ROW * ROW];
+                let turns = |x: usize, y: usize, u: usize, v: usize| { let (i, k) = (y * (TILE + 1) + x, v * (TILE + 1) + u); let (a, b) = (&looks[i], &looks[k]); !shade.is_empty() && shade[i] != shade[k] || a.1 != [0.0; 3] && b.1 != [0.0; 3] && (dot(a.0, b.0) < 0.91 || dot(a.0, sub(b.1, a.1)).abs() > 0.0004) };
+                // Those between others come after them.
+                for k in (0..ROW * ROW).filter(|k| !between[*k]).chain((0..ROW * ROW).filter(|k| between[*k])) {
+                    let (x, y) = (k % ROW, k / ROW);
+                    if x == TILE || y == TILE {
+                        continue;
+                    }
                     let own = who(x, y);
                     let edge = own != who(x + 1, y) || own != who(x, y + 1) || x > 0 && own != who(x - 1, y) || y > 0 && own != who(x, y - 1);
+                    let outer = edge;
+                    let edge = edge || detailed && own.is_some() && (turns(x, y, x + 1, y) || turns(x, y, x, y + 1) || x > 0 && turns(x, y, x - 1, y) || y > 0 && turns(x, y, x, y - 1));
                     if own.is_none() && !edge {
                         continue;
                     }
                     let i = (y * W + across * TILE + x) * 3;
                     let (mut sum, mut fills) = ([0.0f32; 3], 0.0f32);
                     if edge {
-                        for (a, b) in [(0.125, 0.375), (0.625, 0.125), (0.375, 0.875), (0.875, 0.625)] {
+                        // Where the sun falls alike on all about it, it does so within it.
+                        let here = (!shade.is_empty()).then(|| { let k = y * (TILE + 1) + x; [k, k + 1, k + TILE + 1].map(|k| met[k].as_ref().map(|_| shade[k])) }).and_then(|s| { let one = s.iter().flatten().next().copied()?; s.iter().flatten().all(|v| *v == one).then_some(one) });
+                        let mut painted: [Option<(u16, V, V, f32)>; 4] = [None; 4];
+                        // Within one skin two more beside that through its middle are enough.
+                        let places: &[(f32, f32, f32)] = if outer { &[(0.125, 0.375, 0.25), (0.625, 0.125, 0.25), (0.375, 0.875, 0.25), (0.875, 0.625, 0.25)] } else { &[(0.5, 0.5, 0.34), (0.17, 0.83, 0.33), (0.83, 0.17, 0.33)] };
+                        let own_hit = met[y * ROW + x];
+                        for (k, (a, b, much)) in places.iter().enumerate() {
                             let d = way(x as f32 + a, y as f32 + b);
-                            if let Some((i, h)) = self.first(some, d) {
-                                (sum, fills) = (add(sum, colour(i, &h, d)), fills + 0.25);
-                            }
+                            let Some(m) = (if k == 0 && !outer { own_hit } else { self.first(some, d) }) else { continue };
+                            // What looks the same way on the same skin is painted once.
+                            let n = if detailed { self.all[m.0 as usize].normal(&m.1) } else { [0.0; 3] };
+                            let (c, part) = match painted[..k].iter().flatten().find(|p| detailed && here.is_some() && p.0 == m.0 && dot(p.1, n) > 0.985) {
+                                Some(p) => (p.2, p.3),
+                                None => sees(some, &limbs, m, d, here),
+                            };
+                            painted[k] = Some((m.0, n, c, part));
+                            (sum, fills) = (add(sum, mul(if detailed { c.map(|v| v.min(255.0)) } else { c }, part * 4.0 * much)), fills + much * part);
                         }
-                    } else if let Some((i, h)) = &met[y * (TILE + 1) + x] {
-                        (sum, fills) = (mul(colour(*i, h, way(x as f32 + 0.5, y as f32 + 0.5)), 4.0), 1.0);
+                    } else if let Some((i, h)) = &met[k] {
+                        let about = if between[k] { [shown[k - 1], shown[k + 1], shown[k - ROW], shown[k + ROW]] } else { [None; 4] };
+                        let (c, part) = if let [Some(a), Some(b), Some(c), Some(d)] = about {
+                            (mul(add(add(a.0, b.0), add(c.0, d.0)), 0.25), 1.0)
+                        } else {
+                            let of_own = if between[k] { self.first(some, middle(k)) } else { None };
+                            sees(some, &limbs, of_own.unwrap_or((*i, *h)), middle(k), shade.get(k).copied())
+                        };
+                        if part == 1.0 {
+                            shown[k] = Some((c, part));
+                        }
+                        (sum, fills) = (mul(c, 4.0 * part), part);
                     }
                     if fills > 0.0 {
                         let c = tone.of(mul(sum, 0.25 / fills).map(|v| v.clamp(0.0, 255.0) as u8));

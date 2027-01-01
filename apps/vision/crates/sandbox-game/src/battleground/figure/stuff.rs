@@ -267,6 +267,9 @@ pub(super) fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
 /// against the light, and steel, oil and glass throw the sun back each in its own way.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lights(style: &Style, kind: Kind, c: V, n: V, gloss: f32, open: f32, shut: f32, to_eye: V) -> V {
+    if kind as u8 >= Kind::Phosphate as u8 {
+        return super::finish::lights(style, kind, c, n, gloss, open, shut, to_eye);
+    }
     let sunny = dot(style.sun, n);
     // Cloth is rough: the light goes a little round it.
     let wraps = if matches!(kind, Kind::Steel | Kind::Rail | Kind::Brass | Kind::Lens) { 0.0 } else { 0.12 };
