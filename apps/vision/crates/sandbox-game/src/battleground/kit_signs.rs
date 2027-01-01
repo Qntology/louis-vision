@@ -77,7 +77,7 @@ pub fn read(frame: &GameFrame) -> KitSigns {
         let first = read_number(frame, (FOUND_AT.0 + 30, FOUND_AT.1 + 5, DOT_PX), INK)?;
         if first >= 50 {
             let (slot, kind) = ((first / 10 - 5) as usize, (first % 10) as u8);
-            return (slot < SLOTS && kind > 0 && kind <= super::kit::KINDS[slot]).then_some(Find::Part { slot: slot as u8, kind }).or(super::wear::of_code(first).map(Find::Wear));
+            return (slot < SLOTS && kind > 0 && kind <= super::kit::KINDS[slot]).then_some(Find::Part { slot: slot as u8, kind }).or(super::wear::of_code(first).map(Find::Wear)).or(super::drone_signs::of_code(first));
         }
         let (gun, parts) = gun_of(first, read_number(frame, (FOUND_AT.0 + 84, FOUND_AT.1 + 5, DOT_PX), INK)?)?;
         Some(Find::Gun(Piece { gun, mag: magazine(frame, FOUND_AT.0 + 114, FOUND_AT.1 + 5)?, parts }))
@@ -208,6 +208,7 @@ impl View<'_> {
             }
         }
         self.wear_signs();
+        self.pack_signs();
         // Not over the open map, whose white ring it would look like.
         // In a raid the key takes what goes into the bag first.
         let bagged = game.ware_at_his_feet().is_some_and(|w| w.room);
@@ -223,6 +224,7 @@ impl View<'_> {
                 }
                 Find::Part { slot, kind } => self.number(left + 30, top + 5, (u32::from(slot) + 5) * 10 + u32::from(kind), DOT_PX, WHITE),
                 Find::Wear(item) => self.number(left + 30, top + 5, super::wear::code(item), DOT_PX, WHITE),
+                Find::Drone { .. } | Find::Wire => self.number(left + 30, top + 5, super::drone_signs::code(&found), DOT_PX, WHITE),
             }
         }
     }
@@ -256,6 +258,10 @@ impl View<'_> {
             Find::Wear(item) => {
                 self.fill(PICK_AT.0 + 32, PICK_AT.1, 52, 26, [196.0, 198.0, 200.0]);
                 self.draws(&|u, h| super::wear::icon(*item, u, h));
+            }
+            Find::Drone { .. } | Find::Wire => {
+                self.fill(PICK_AT.0 + 32, PICK_AT.1, 52, 26, [196.0, 198.0, 200.0]);
+                self.draws(&|u, h| super::drone_signs::icon(what, u, h));
             }
         }
     }

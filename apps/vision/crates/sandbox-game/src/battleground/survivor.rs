@@ -353,7 +353,7 @@ pub struct Survivor {
     /// On trial: shorter runs where it is dangerous, so that it looks more often.
     looks_out: bool,
     /// Points to a unit of tangent in its pictures. The eyes were taught at one width of view and speak of that.
-    focal: f32,
+    pub(super) focal: f32,
     /// Which ways to heal did nothing: the key of the first aid kit, of the med kit, of the bandage, the wheel; and what was tried at which health.
     no_use: [bool; 4],
     /// What, at which health, and when.
@@ -442,6 +442,10 @@ pub struct Survivor {
     towards: f32,
     /// What it has learned of its rifle, and how rested its legs are (arms.rs). It does nothing where the rules know of neither.
     pub own: super::arms::Own,
+    /// For the log: in how many pictures somebody's lamp shone at it.
+    pub lights_seen: u32,
+    /// When its picture was last that of a dark place.
+    pub(super) dark_at: u64,
     /// Its guns, parts, sights and lamp (own_kit.rs).
     pub hands: super::own_kit::Hands,
     /// Metres to the next zone at the last look at the map, and looks at the wheel without getting on.
@@ -517,7 +521,7 @@ pub(super) fn on_trial(rule: &str) -> bool {
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
-            own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
+            lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
@@ -2170,6 +2174,7 @@ impl Survivor {
         self.listen(None, senses, audio, step, 0, signs.heading);
         let ears = listens.elapsed().as_secs_f32() * 1000.0;
         if on_trial("no-doubts") { look.maybe.clear() } else { self.asks_ears_and_steps(frame, &signs, &mut look) }
+        self.sees_who_shines(frame, signs.map_open, &mut look);
         let chooses = Instant::now();
         let act = self.decide(frame, &signs, &look);
         self.keeps_still_picture(frame, &signs, &act);
@@ -2293,6 +2298,7 @@ impl Survivor {
                 }
             }
         }
+        self.sees_who_shines(frame, signs.map_open, &mut look);
         if trace {
             self.count(game, frame, &signs, compass, &look, known);
         }

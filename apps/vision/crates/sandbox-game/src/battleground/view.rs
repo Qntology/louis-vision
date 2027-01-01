@@ -185,6 +185,10 @@ enum What<'a> {
     /// How far open, how far down, and the way he looks who hangs under it.
     Canopy(f32, f32, f32),
     Car(&'a super::cars::Car),
+    /// One in the air or where it came down: its camera, its way, and whether its screws turn.
+    Drone(u8, f32, bool),
+    /// A wire over the ground, and what hangs at its end.
+    Trip(&'a super::tripwire::Trip),
 }
 
 pub struct View<'a> {
@@ -453,7 +457,10 @@ impl<'a> View<'a> {
         let canopy = (0..game.players()).filter_map(|k| game.canopy(k).map(|c| (&game.fighters[k], c))).map(|(f, (open, down))| Card { x: f.x, y: f.y, z: f.z, half: 7.0, what: What::Canopy(open, down, f.yaw), model: None });
         let lying = game.lying.iter().filter(|l| !l.taken && near(l.at[0], l.at[2], 60.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Find(l.what), model: None });
         let wares = game.raid.iter().flat_map(|r| r.lying.iter()).filter(|l| !l.taken && near(l.at[0], l.at[2], 40.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Ware(l.ware), model: None });
-        people.chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+        let drones = game.drones.iter().filter(|d| d.at != self.eye && near(d.at[0], d.at[2], 160.0)).map(|d| Card { x: d.at[0], y: d.at[1] - 0.07, z: d.at[2], half: 0.3, what: What::Drone(d.camera, d.round, d.is_whole()), model: None });
+        let wrecks = game.wrecks.iter().filter(|at| near(at[0], at[2], 60.0)).map(|at| Card { x: at[0], y: at[1] - 0.05, z: at[2], half: 0.3, what: What::Drone(0, at[0] * 7.0, false), model: None });
+        let trips = game.trips.iter().filter(|t| near(t.ends[0][0], t.ends[0][2], 30.0)).map(|t| Card { x: t.ends[0][0], y: t.ends[0][1], z: t.ends[0][2], half: 5.0, what: What::Trip(t), model: None });
+        people.chain(drones).chain(wrecks).chain(trips).chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
     }
 
     fn look(&self) -> Option<Look<'_>> {
@@ -487,6 +494,8 @@ impl<'a> View<'a> {
                 What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Bits(b) => figure::armour::bits(b, (game.step.saturating_sub(b.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
                 What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(game.me), point),
+                What::Drone(camera, way, turns) => figure::goods::drone(at, camera, way, turns, point),
+                What::Trip(t) => figure::goods::trip(t.ends, point),
                 What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
                 What::Find(what) => figure::goods::find(&what, at, game.seed, point),
                 What::Ware(ware) => figure::wares::ware(ware, at, game.seed, point),
@@ -994,7 +1003,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
-            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) => return,
+            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -1009,7 +1018,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
-                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) => None,
+                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };

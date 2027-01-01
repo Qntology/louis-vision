@@ -168,7 +168,7 @@ struct Light {
 /// So many steps after it went out it still fires at where the light was.
 const AFTER_IT: u64 = 10;
 /// How much wider of it the aim goes for one who is blind of it: no sights are to be seen before a glare, nor how he stands behind it.
-const GLARE_OFF: f32 = 5.0;
+const GLARE_OFF: f32 = 11.0;
 /// He who holds it stands under it.
 const UNDER_IT: f32 = 0.35;
 /// Out of the dark nobody knows at once what a light is.
@@ -195,6 +195,8 @@ pub(super) struct Mind {
     pushed: u64,
     /// A lamp that looks its way, seen while nobody was.
     light: Option<Light>,
+    /// Whose drone it is at, and when it saw that last.
+    drone: Option<(usize, u64)>,
     /// Which way it leans out just now, and until when it stays behind its cover.
     leans: f32,
     stays_in: u64,
@@ -223,6 +225,9 @@ impl Battle {
         let skill = self.fighters[i].mind.level.skill();
         if (self.step + i as u64) % 6 == 0 {
             self.perceive(i, skill);
+        }
+        if self.fighters[i].heal_left == 0 && self.fighters[i].throw_left == 0 && self.minds_a_drone(i, skill) {
+            return;
         }
         let f = &self.fighters[i];
         let (mind, here) = (f.mind, (f.x, f.z));
@@ -425,6 +430,56 @@ impl Battle {
             self.walk(i, yaw + mind.side * 1.57, mind.habits.sways);
         }
         self.fighters[i].mind = mind;
+    }
+
+    /// Somebody's drone is over it: those who know how shoot at it while nobody else is to be seen, and whoever sees it leave a hand or come back to one knows
+    /// where he stands. Of one it only hears it looks up for.
+    fn minds_a_drone(&mut self, i: usize, skill: &Skill) -> bool {
+        let f = &self.fighters[i];
+        if self.drones.is_empty() || !f.armed || skill.cover == 0.0 || f.mind.known.is_some_and(|k| k.seen || self.step < k.step + 60) {
+            return false;
+        }
+        let Some((k, far, sees)) = self.drone_over(i, 1.0) else { return false };
+        let (d, mut mind) = (self.drones[k], f.mind);
+        if sees {
+            if let Some(known) = self.drone_shows_its_owner(k) {
+                self.fighters[i].mind.known = Some(known);
+                return false;
+            }
+        }
+        let ([x, eye, z], can) = (f.eye(), f.mag > 5 && f.reload_left == 0 && f.heal_left == 0);
+        if !sees || !can {
+            // It listens for where it hums, for a moment, and goes its way again.
+            if far > 35.0 || self.step % 300 > 45 {
+                return false;
+            }
+            self.turn_to(i, (d.at[0] - x).atan2(d.at[2] - z), skill);
+            self.fighters[i].moving = false;
+            return true;
+        }
+        if !mind.drone.is_some_and(|(by, at)| by == d.by && self.step < at + 60) {
+            let (low, high) = skill.react;
+            (mind.react_left, mind.aim_size) = (2 * (low + self.rng.below(high - low + 1)), skill.aim.0);
+        }
+        mind.drone = Some((d.by, self.step));
+        mind.aim_size = skill.aim.1 + (mind.aim_size - skill.aim.1) * skill.aim.2;
+        if self.step % 9 == 0 {
+            let size = mind.aim_size * if self.config.handling { super::arms::BOTS_AIM } else { 1.0 };
+            mind.aim_off = (self.rng.range_f32(-1.0, 1.0) * size, self.rng.range_f32(-0.6, 0.6) * size);
+        }
+        // Before it by as much as it flies while the round does, as well as it can.
+        let flies = if self.config.real { real::flight_s(far) * skill.late.1 } else { 0.0 };
+        let to = [0, 1, 2].map(|n| d.at[n] + d.speed[n] * flies);
+        let flat = (to[0] - x).hypot(to[2] - z).max(0.3);
+        let off = self.turn_to(i, (to[0] - x).atan2(to[2] - z) + mind.aim_off.0, skill);
+        self.fighters[i].pitch = ((to[1] - eye) / flat).atan() + mind.aim_off.1;
+        self.fighters[i].moving = false;
+        mind.react_left = mind.react_left.saturating_sub(1);
+        if mind.react_left == 0 && off < 0.06 {
+            self.fires_in_bursts(i, &mut mind, far, false, skill);
+        }
+        self.fighters[i].mind = mind;
+        true
     }
 
     /// Somebody's lamp shines and he himself is not to be seen: it fires at the light. The nearer it is and the straighter into its eyes, the wider it goes.

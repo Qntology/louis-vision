@@ -190,6 +190,41 @@ pub fn car(at: V, yaw: f32, seed: u64, number: usize, steer: f32, lean: [f32; 2]
     m
 }
 
+/// A small drone about its own middle: a body with a camera under its nose, four arms, and the discs its screws are when they turn. Its eye says which one it is.
+pub(in super::super) fn quad(all: &mut Heap, camera: u8, turns: f32) {
+    let body = Paint { seed: 3, ..paint(Kind::Metal, [58.0, 60.0, 64.0]) };
+    all.flat_limb([0.0, 0.075, -0.09], [0.0, 0.075, 0.09], 0.045, 0.035, [1.0, 0.0, 0.0], 0.6, body);
+    let eye = [[60.0, 74.0, 110.0], [120.0, 60.0, 60.0], [60.0, 130.0, 70.0], [170.0, 190.0, 200.0], [90.0, 170.0, 190.0], [220.0, 120.0, 60.0], [240.0, 170.0, 70.0]][camera as usize % 7];
+    all.drum([0.0, 0.035, 0.07], [0.0, 0.035, 0.1], 0.026, body);
+    all.drum([0.0, 0.035, 0.1], [0.0, 0.035, 0.106], 0.019, paint(Kind::Glass, eye));
+    for (a, b) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+        let end = [a * 0.13, 0.09, b * 0.13];
+        all.limb([a * 0.03, 0.08, b * 0.05], end, 0.011, 0.009, body);
+        all.drum([end[0], 0.085, end[2]], [end[0], 0.112, end[2]], 0.016, body);
+        all.drum([end[0], 0.112, end[2]], [end[0], 0.115, end[2]], 0.02 + 0.045 * turns, paint(Kind::Metal, [112.0, 114.0, 118.0]));
+    }
+}
+
+/// One in the air, or lying where it came down.
+pub fn drone(at: V, camera: u8, way: f32, turns: bool, point: f32) -> Model {
+    let mut all = heap(point);
+    quad(&mut all, camera, if turns { 1.0 } else { 0.0 });
+    Model::new(at, way, all.all)
+}
+
+/// A wire from one end to the other, a peg at each, and the grenade tied to the first.
+pub fn trip([a, b]: [V; 2], point: f32) -> Model {
+    let mut all = heap(point);
+    let to = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    all.limb([0.0; 3], to, 0.0025, 0.0025, paint(Kind::Metal, [176.0, 178.0, 180.0]));
+    let wood = Paint { seed: 3, ..paint(Kind::Metal, [92.0, 74.0, 50.0]) };
+    for end in [[0.0; 3], to] {
+        all.limb([end[0], end[1] - 0.24, end[2]], [end[0], end[1] + 0.03, end[2]], 0.012, 0.01, wood);
+    }
+    all.ball([0.03, -0.03, 0.03], [0.034, 0.046, 0.034], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], Paint { seed: 3, ..paint(Kind::Metal, [62.0, 74.0, 46.0]) });
+    Model::new(a, 0.0, all.all)
+}
+
 /// A gun with what is on it, or a part by itself, twice as large as on the gun: small as they are nobody would find them.
 /// Something for the eyes or the ears as it lies there, twice as large as it is, as the parts are.
 fn worn(all: &mut Heap, item: super::super::wear::Item) {
@@ -274,6 +309,19 @@ pub fn find(what: &super::super::kit::Find, at: V, seed: u64, point: f32) -> Mod
         Find::Wear(item) => {
             worn(&mut all, *item);
             patch([0.0, -0.1], [0.0, 0.1], 0.13, 0.08, 0.5)
+        }
+        Find::Drone { camera, .. } => {
+            quad(&mut all, *camera, 1.0);
+            patch([0.0, -0.12], [0.0, 0.12], 0.17, 0.08, 0.5)
+        }
+        Find::Wire => {
+            // A spool on its side, and an end that has come loose.
+            all.drum([-0.03, 0.05, 0.0], [0.03, 0.05, 0.0], 0.034, paint(Kind::Metal, [150.0, 152.0, 156.0]));
+            for s in [-1.0f32, 1.0] {
+                all.drum([s * 0.034, 0.05, 0.0], [s * 0.042, 0.05, 0.0], 0.05, Paint { seed: 3, ..paint(Kind::Metal, [46.0, 60.0, 44.0]) });
+            }
+            all.limb([0.0, 0.02, 0.03], [0.05, 0.004, 0.16], 0.004, 0.004, paint(Kind::Metal, [170.0, 172.0, 176.0]));
+            patch([0.0, -0.05], [0.0, 0.05], 0.06, 0.06, 0.5)
         }
     };
     let mut m = Model::new(at, (odd >> 8 & 255) as f32 * 0.0246, all.all);

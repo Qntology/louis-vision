@@ -33,6 +33,8 @@ pub enum SoundKind {
     Crack,
     /// Somebody goes through what is in a crate or a locker, in a raid.
     Search,
+    /// The four screws of a drone. Not among [`SoundKind::ALL`]: its voices come after all others, whose dice fall as they did.
+    Rotor,
 }
 
 /// What is under somebody's feet. Of soil and wood there were always voices; steel rings and is heard much farther.
@@ -70,6 +72,7 @@ impl SoundKind {
             SoundKind::Kick => (0.75, 14.0, 170.0),
             SoundKind::Crack => (0.3, 5.0, 40.0),
             SoundKind::Search => (0.15, 4.0, 24.0),
+            SoundKind::Rotor => (0.11, 9.0, 95.0),
         }
     }
 }
@@ -158,7 +161,8 @@ impl Mixer {
             // Those of the later floors come last: the dice of all others fall as they did.
             let first = SoundKind::ALL.iter().flat_map(|k| (0..VARIANTS).map(move |n| (*k, n, Floor::Soil)));
             let floors = [Floor::Steel, Floor::Concrete].into_iter().flat_map(|f| [SoundKind::Run, SoundKind::Walk].into_iter().flat_map(move |k| (0..VARIANTS / 2).map(move |n| (k, n, f))));
-            std::sync::Arc::new(first.chain(floors).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
+            let rotors = (0..VARIANTS).map(|n| (SoundKind::Rotor, n, Floor::Soil));
+            std::sync::Arc::new(first.chain(floors).chain(rotors).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
         });
         Mixer { voices: voices.clone(), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
@@ -183,6 +187,7 @@ impl Mixer {
             _ => any,
         };
         let voice = match (floor, kind) {
+            (_, SoundKind::Rotor) => SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + any,
             (Floor::Steel | Floor::Concrete, SoundKind::Run | SoundKind::Walk) => SoundKind::ALL.len() * VARIANTS + (usize::from(floor == Floor::Concrete) * 2 + usize::from(kind == SoundKind::Walk)) * (VARIANTS / 2) + which,
             _ => SoundKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) * VARIANTS + which,
         };
@@ -353,7 +358,8 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
         SoundKind::Door => 0.55,
         SoundKind::Kick => 0.6,
         SoundKind::Crack => 0.28,
-    } * long;
+        SoundKind::Rotor => 0.34,
+    } * if kind == SoundKind::Rotor { 1.0 } else { long };
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
     let clear: Vec<f32> = match kind {
@@ -415,6 +421,20 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
                     let hit = |at: f32, wide: f32| if t < at { 0.0 } else { ((t - at) / 0.003).min(1.0) * (-(t - at) / (wide * long)).exp() };
                     let plank = if wood { 0.55 * (std::f32::consts::TAU * 190.0 * deep * t).sin() * hit(0.0, 0.035) } else { 0.0 };
                     plank + 6.0 * thud[i] * (hit(0.0, 0.028) + 0.6 * hit(toe, 0.022)) + if wood { 0.3 } else { 1.0 } * if other { 0.35 } else { 0.7 } * grass[i] * hit(0.0, 0.05)
+                })
+                .collect()
+        }
+        SoundKind::Rotor => {
+            // Four motors a little apart, each a row of tones over the beat of its blades, and the air they throw. It comes and goes softly, so that one
+            // follows the other without a seam.
+            let hz: [f32; 4] = std::array::from_fn(|_| rng.range_f32(182.0, 214.0));
+            let air = low_pass(&noise, 3200.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let tones: f32 = hz.iter().map(|hz| [(1.0, 1.0), (2.0, 0.7), (3.0, 0.45), (4.0, 0.4), (6.0, 0.25), (9.0, 0.12)].iter().map(|(of, much)| much * (std::f32::consts::TAU * hz * of * t).sin()).sum::<f32>()).sum();
+                    let swells = (std::f32::consts::PI * i as f32 / n as f32).sin().powi(2);
+                    swells * (0.22 * tones + 1.1 * air[i])
                 })
                 .collect()
         }

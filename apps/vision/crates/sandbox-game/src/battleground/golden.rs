@@ -90,7 +90,7 @@ fn a_match_by_the_closest_rules_is_the_same_to_the_last_point() {
 
 /// Everything of some matches in one number: where everybody is in every step, what the player hears, and pictures on the way.
 fn all_of(seed: u64, dark: f32) -> u64 {
-    let mut b = Battle::new(seed, BattleConfig { size_m: 400.0, bots: 24, bots_play: super::Level::High, like: false, two_guns: true, parts: true, lamps: true, dim_rooms: true, dark, ..BattleConfig::official_close() });
+    let mut b = Battle::new(seed, BattleConfig { size_m: 400.0, bots: 24, bots_play: super::Level::High, like: false, two_guns: true, parts: true, lamps: true, dim_rooms: true, dark, lamps_draw_fire: false, ..BattleConfig::official_close() });
     (b.config.like, b.goes_on) = (true, true);
     for (i, f) in b.fighters.iter_mut().enumerate() {
         (f.armed, f.mag, f.spare, f.stuns, f.smokes, f.medkits) = (i % 3 > 0, 30, 90, 2, 1, 1);

@@ -51,6 +51,14 @@ impl BattleConfig {
     }
 }
 
+impl BattleConfig {
+    /// Our own rules for a field at any hour, and not those of the official game: everything that is worn, lamps of houses, sights for the night, and drones
+    /// and wires. Nobody sees himself from outside for nothing: only a drone shows him that.
+    pub fn field() -> Self {
+        BattleConfig { graded: true, lamps_draw_fire: true, drones: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, ..Self::official_close() }
+    }
+}
+
 /// How far behind him and over him the picture is taken on the way down, with `close`: outside of the plane, in the free fall, under the canopy.
 /// Assumed: public videos show him whole and the ground about him, nobody publishes metres.
 const BEHIND: [(f32, f32); 3] = [(34.0, 8.0), (5.6, 1.1), (9.2, 1.7)];

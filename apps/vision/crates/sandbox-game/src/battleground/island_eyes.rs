@@ -108,6 +108,9 @@ impl Reader {
     }
 }
 
+/// So much less sure it may be of somebody whom the ear has heard there.
+const WITH_A_SOUND: f32 = 0.85;
+
 enum Eyes {
     /// Looks at the picture itself: a few steps of the game sooner, and needs no other model. One for every way of
     /// drawing, and which of them looks now.
@@ -182,7 +185,12 @@ impl Learned {
                 named.truncate(second_look::MOST);
                 second.people(lit, &named.into_iter().map(|i| (place(i), said.sure[0][i])).collect::<Vec<_>>())?
             }
-            None => peaks(&said.sure[0], limits[0]).into_iter().map(|i| (place(i), true)).collect(),
+            // What is a little under the limit is nobody by itself. With a sound from there it is: of people in the dark the eye alone finds 53 of a hundred, and
+            // with the ear 67, while of a hundred places where nobody is it then takes 6 for somebody (192 pictures at dusk and at night, 2027-01-01).
+            None => {
+                let less = if matches!(self.eyes, Eyes::Quick(_, Drawn::Graded)) { WITH_A_SOUND } else { 0.0 };
+                peaks(&said.sure[0], limits[0] - less).into_iter().map(|i| (place(i), said.sure[0][i] > limits[0])).collect()
+            }
         };
         let things: Vec<_> = peaks(&said.sure[1], limits[1]).into_iter().map(|i| (place(i), true)).collect();
         let mut maybe = Vec::new();
