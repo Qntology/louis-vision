@@ -217,6 +217,13 @@ impl Pose {
         ((0.0..W as f32).contains(&x) && (0.0..H as f32).contains(&y) && (x - MIDDLE.0).hypot(y - MIDDLE.1) < BLACK[0]).then(|| (x, y, d[0].hypot(d[2])))
     }
 
+    /// Points to a metre at a place, for what faces the camera: by how far off it is, and by how far from the middle of the view the glass shows it.
+    pub(super) fn points_to_a_metre(&self, at: V) -> f32 {
+        let d = [0, 1, 2].map(|k| at[k] - self.at[k]);
+        let far = dot(d, d).sqrt().max(0.05);
+        Lens::WORN.grows((dot(d, self.axes()[2]) / far).clamp(-1.0, 1.0).acos()) / far
+    }
+
     /// How far to the right and up of a way that is said by its yaw and pitch a place of the picture lies.
     pub fn turn_to(&self, x: f32, y: f32, yaw: f32, pitch: f32) -> (f32, f32) {
         let d = self.way(x, y);
@@ -814,9 +821,9 @@ pub(super) fn exposes(game: &Battle, rgb: &mut [u8], sky: &(dyn Fn(usize) -> boo
     sets.scene
 }
 
-/// And that light as the film has it, with what a turn smears.
-pub(super) fn developed(game: &Battle, rgb: Vec<u8>, scene: &Scene, turns: [f32; 2]) -> Vec<u8> {
-    Film::by_light(scene, 0.0).on(&smeared(rgb, turns), game.step)
+/// And that light as the film has it, with what a turn smears. `pitch`: how far up the camera looks.
+pub(super) fn developed(game: &Battle, rgb: Vec<u8>, scene: &Scene, turns: [f32; 2], pitch: f32) -> Vec<u8> {
+    Film::by_light(scene, 0.0).on(&smeared(rgb, turns, pitch), game.step)
 }
 
 /// Whether the glass shows something there: its corners are black.
@@ -872,7 +879,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
         over.glares(&mut rgb);
     }
     let w = game.worn_by(game.me);
-    let mut rgb = smeared(rgb, w.turns);
+    let mut rgb = smeared(rgb, w.turns, pose.pitch);
     if let Some(arms) = game.arms_before(&pose) {
         arms.paint(&mut rgb, &mut whose, scene.is_some());
     }
@@ -903,10 +910,11 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
 /// Seconds the film is open: what goes by meanwhile is drawn out along its way.
 const OPEN_S: f32 = 1.0 / 70.0;
 
-/// What a turn of the camera smears.
-fn smeared(rgb: Vec<u8>, turns: [f32; 2]) -> Vec<u8> {
+/// What a turn of the camera smears, which looks so far up. A turn about what is upright shifts the picture by less the steeper the camera looks; straight down
+/// it only turns the picture about its middle, and that is left out: near the middle it is nothing.
+fn smeared(rgb: Vec<u8>, turns: [f32; 2], pitch: f32) -> Vec<u8> {
     let focal = Lens::WORN.focal();
-    let (dx, dy) = (turns[0] * OPEN_S * focal, turns[1] * OPEN_S * focal);
+    let (dx, dy) = (turns[0] * pitch.cos() * OPEN_S * focal, turns[1] * OPEN_S * focal);
     let long = dx.hypot(dy).min(46.0);
     if long < 1.6 {
         return rgb;
@@ -1119,7 +1127,7 @@ fn recording(rgb: &mut [u8], game: &Battle) {
 /// For setting the film beside footage: what comes through the lens before the film has it.
 pub fn before_the_film(game: &Battle) -> Option<GameFrame> {
     let pose = game.worn_camera()?;
-    let mut rgb = smeared(gathered(game, pose, false, false).rgb, game.worn_by(game.me).turns);
+    let mut rgb = smeared(gathered(game, pose, false, false).rgb, game.worn_by(game.me).turns, pose.pitch);
     if let Some(arms) = game.arms_before(&pose) {
         arms.paint(&mut rgb, &mut Vec::new(), false);
     }
@@ -1333,6 +1341,36 @@ pub(super) mod tests {
             all.push((far, aside, right, up, said));
         }
         assert!(found * 10 >= all.len() * 8, "{found} of {}: {all:.2?}", all.len());
+    }
+
+    #[test]
+    fn a_turn_smears_by_how_level_the_camera_looks() {
+        // One light line, upright in the middle of a dark picture: how wide is it drawn out?
+        let wide = |pitch: f32| {
+            let mut rgb = vec![0u8; W * H * 3];
+            (0..H).for_each(|y| rgb[(y * W + 512) * 3..][..3].fill(250));
+            let out = smeared(rgb, [2.9, 0.0], pitch);
+            (0..W).filter(|x| out[(288 * W + x) * 3] > 0).count() as f32
+        };
+        let (level, chest, down) = (wide(0.0), wide(-0.74), wide(-std::f32::consts::FRAC_PI_2));
+        assert!(level > 6.0 && down == 1.0 && chest < level, "{level} {chest} {down}");
+    }
+
+    #[test]
+    fn a_thing_is_as_large_in_points_as_the_glass_shows_it() {
+        // A bulb a metre and more over the camera and half a metre before it, one beside the middle, one far off.
+        let pose = Pose { at: [0.0, 1.35, 0.0], yaw: 0.0, pitch: 0.7, roll: 0.0, skew: 0.0 };
+        for at in [[0.0, 2.7, 0.5], [0.0, 2.7, 0.25], [1.5, 2.2, 1.2], [0.4, 3.0, 9.0]] {
+            let d = [0, 1, 2].map(|k| at[k] - pose.at[k]);
+            let far = dot(d, d).sqrt();
+            // Two ways across the line to it, and how far apart a hundredth of a metre falls by each.
+            let a = unit([d[2], 0.0, -d[0]]);
+            let u = [d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]].map(|v| v / far);
+            let goes = |w: V| { let p = [-0.005f32, 0.005].map(|by| pose.falls_on([0, 1, 2].map(|k| d[k] + w[k] * by)).unwrap()); (p[0].0 - p[1].0).hypot(p[0].1 - p[1].1) * 100.0 };
+            let truly = (goes(a) * goes(u)).sqrt();
+            let said = pose.points_to_a_metre(at);
+            assert!((said / truly - 1.0).abs() < 0.03, "{at:?}: {said} and truly {truly}");
+        }
     }
 
     /// A drone over the plain, and one on the ground under it.

@@ -340,13 +340,23 @@ impl<'a> View<'a> {
         if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.signs_only) {
             // What the drone sees, torn where it is almost out of reach, and the signs of his own screen over it.
             let hung = super::from_air::Hung::of(game);
-            let mut frame = hung.map_or_else(|| super::from_air::picture(game, &cam), |h| super::from_air::filmed(game, &h, super::bodycam::air_turns(game)));
-            let torn = game.sees_from_above().map_or(0.0, |d| game.picture_tears(d));
-            tears(&mut frame.rgb, torn, game.step);
+            let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, rgb: Vec::new() };
+            // His eyes are the same that see everything else: white after a stun grenade, behind dark glasses, with a lamp in them.
+            let mut rgb = if game.player().blind > 0 { vec![250; W * H * 3] } else {
+                let mut rgb = hung.map_or_else(|| super::from_air::picture(game, &cam), |h| super::from_air::filmed(game, &h, super::bodycam::air_turns(game))).rgb;
+                let torn = game.sees_from_above().map_or(0.0, |d| game.picture_tears(d));
+                tears(&mut rgb, torn, game.step);
+                game.through_glasses(&mut rgb);
+                if view.style.is_some() {
+                    view.dazzles(&mut rgb);
+                }
+                rgb
+            };
+            super::dazed::veils(&mut rgb, game.player().kit.dazed.veil());
             if let Some(h) = &hung {
-                super::bodycam::air_signs(&mut frame.rgb, game, h);
+                super::bodycam::air_signs(&mut rgb, game, h);
             }
-            let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, rgb: frame.rgb };
+            view.rgb = rgb;
             view.signs();
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb };
         }
