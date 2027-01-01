@@ -458,7 +458,15 @@ impl<'a> View<'a> {
         // For who is seen nothing that grows behind the last of them matters.
         let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i != self.game.me)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
         let grows = self.growth(&|x| asked(x) && (!people || others(&by_column[x])), if people { last + 1.0 } else { f32::INFINITY });
-        by_column.par_iter().enumerate().map(|(x, seen)| if !asked(x) || people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
+        let beams = if people { Vec::new() } else { self.beams() };
+        by_column.par_iter().enumerate().map(|(x, seen)| if !asked(x) || people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref(), &beams) }).unzip()
+    }
+
+    /// The sun in the dust of the room he is in, by day and with more detail.
+    fn beams(&self) -> Vec<super::houses::Beam> {
+        let game = self.game;
+        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && game.raid.is_none())) else { return Vec::new() };
+        game.room_of(self.eye).map_or(Vec::new(), |(house, storey)| homes.beams(house, storey as usize, style.sun, &|at| self.sunny(at)))
     }
 
     /// Trees, bushes and tufts of this picture, with `close`.
@@ -469,7 +477,7 @@ impl<'a> View<'a> {
         }
         let (sunny, hazy) = (|at: [f32; 3]| self.sunny(at), |c: [f32; 3], far: f32| self.lit(c, far, f32::INFINITY));
         let before: Vec<u32> = std::iter::once(0).chain((0..W).scan(0, |n, x| { *n += u32::from(lines(x)); Some(*n) })).collect();
-        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach, tilted: None, detailed: self.game.config.detailed };
+        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach, tilted: None, detailed: self.game.config.detailed && reach.is_infinite(), wind: self.game.step as f32 * super::STEP_S };
         let mut grows = Growth::around(self.game, green, &eye, lines);
         // For who is seen only few lines are looked at.
         if reach.is_infinite() {
@@ -581,7 +589,7 @@ impl<'a> View<'a> {
     }
 
     /// One upright line of the picture, from the top.
-    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>) -> ([[u8; 3]; H], [u16; H]) {
+    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>, beams: &[super::houses::Beam]) -> ([[u8; 3]; H], [u16; H]) {
         let (mut out, mut whose) = ([[0u8; 3]; H], [0u16; H]);
         let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
@@ -683,7 +691,7 @@ impl<'a> View<'a> {
                 let at = before + part * ((rows.end - y) as f32 - 0.5);
                 let (x, z) = (ex + dx * at, ez + dz * at);
                 // Towards a border and on steep ground the earth takes over, and that is painted after.
-                let closed = rungs.closed(at) * if game.config.detailed { plants::step(11.0, 19.0, at) } else { 1.0 };
+                let closed = rungs.closed(at) * if game.config.detailed { rungs.whole(at) } else { 1.0 };
                 if closed < 0.05 {
                     continue;
                 }
@@ -927,6 +935,15 @@ impl<'a> View<'a> {
         }
         if let Some(g) = grows {
             g.paint(x, 0.0, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+        }
+        if let Some(style) = self.style.as_ref().filter(|_| !beams.is_empty()) {
+            for (y, c) in out.iter_mut().enumerate() {
+                let d = [dx, (horizon - y as f32 - 0.5) * square / focal, dz];
+                let dust: f32 = beams.iter().map(|b| b.crossed([ex, ey, ez], d)).sum();
+                if dust > 0.0 {
+                    *c = std::array::from_fn(|k| (f32::from(c[k]) + (255.0 - f32::from(c[k])) * (1.0 - (-0.055 * dust * style.sunlight[k] * 1.4).exp())) as u8);
+                }
+            }
         }
         if !built.is_empty() {
             (0..H).for_each(|y| built[y] = built[y].min(depth[y]).min(nearest[y]).min(leafy.far.get(y).copied().unwrap_or(f32::INFINITY)).min(smoky.get(y).copied().unwrap_or(f32::INFINITY)));

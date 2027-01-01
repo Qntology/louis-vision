@@ -152,7 +152,7 @@ fn pick(made: &Made, n: usize, whether: f32, what: f32) -> Option<Kind> {
         0.55 * made.stony + 0.40 * made.leafy + 0.07 * made.lived + 0.08 * made.bare,
         0.75 * made.stony + 0.45 * made.leafy + 0.16 * made.lived + 0.24 * made.bare,
     ][n];
-    if whether > much {
+    if whether >= much {
         return None;
     }
     let all = (made.stony + made.leafy + made.lived * 0.6 + made.bare).max(1e-3);

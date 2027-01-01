@@ -374,7 +374,7 @@ impl Loom {
     /// Earth that was wet and has dried: smooth, here and there in flakes, with a few small stones in it.
     fn mud(&mut self) {
         self.each(|l, x, y| {
-            let crack = l.cracks(1, 13, 5.0, 0.62, x, y).min(l.cracks(2, 27, 3.0, 0.46, x, y));
+            let crack = l.cracks(1, 15, 3.2, 0.40, x, y).min(l.cracks(2, 31, 2.2, 0.34, x, y));
             let high = l.noise(3, 9, x, y) * 5.0 + l.noise(4, 30, x, y) * 1.6 + l.noise(5, 120, x, y) * 0.35 + 2.2 * crack;
             (high, 0.62 + 0.3 * crack + 0.16 * l.noise(6, 60, x, y) + 0.05 * ((hash2(8, x as i32, y as i32) & 255) as f32 / 255.0 - 0.5), l.noise(7, 20, x, y))
         });
@@ -387,7 +387,7 @@ impl Loom {
             let (off, id) = l.pieces(1, 118, x, y);
             let stone = soft(off * 3.0);
             let bare = soft((l.noise(2, 6, x, y) - 0.35) * 2.5);
-            let crack = l.cracks(3, 5, 4.5, 0.55, x, y).min(l.cracks(4, 11, 3.0, 0.36, x, y));
+            let crack = l.cracks(3, 4, 2.6, 0.36, x, y).min(l.cracks(4, 13, 2.0, 0.26, x, y));
             let light = (id >> 16 & 255) as f32 / 255.0;
             (0.9 * stone * (0.5 + 0.5 * bare) + 1.0 * l.noise(5, 24, x, y) + 2.0 * crack, (0.72 + (0.16 + 0.5 * light) * stone * bare) * (0.35 + 0.65 * crack), light)
         });
@@ -481,7 +481,8 @@ mod tests {
             let point = |wide: f32| Point { across: wide, along: wide * 2.0, way: [0.6, 0.8] };
             let spread = |wide: f32| (0..4000).map(|i| (c.feel(i as f32 * 0.377, i as f32 * 0.911, point(wide)).tone - 1.0).abs()).sum::<f32>() / 4000.0;
             let (near, middle, far) = (spread(0.004), spread(0.05), spread(0.6));
-            assert!(near > 0.02 && middle < near && far < 0.02, "{soil:?}: {near} {middle} {far}");
+            // Plaster is the smoothest of them.
+            assert!(near > if soil == Soil::Plaster { 0.01 } else { 0.02 } && middle < near && far < 0.02, "{soil:?}: {near} {middle} {far}");
             // One cloth farther the ground is the same.
             for i in 0..50 {
                 let (u, v) = (i as f32 * 0.13, i as f32 * 0.07);

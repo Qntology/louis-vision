@@ -332,7 +332,7 @@ fn tuft(seed: u64, how: Tuft, fine: bool) -> Tile {
         // Some tips hang over.
         let hangs = if eared || flower { 0.0 } else { dice.next().powi(2) * 0.4 };
         // Seen from above a little, the feet of a tuft stand in a round and not in a row.
-        let stands = if fine { 0.16 * (0.13 - foot * foot).max(0.0).sqrt() * (1.0 - 2.0 * near.fract()) + 0.058 } else { 0.0 };
+        let stands = if fine { 0.10 * (0.13 - foot * foot).max(0.0).sqrt() * (1.0 - 2.0 * near.fract()) + 0.036 } else { 0.0 };
         let at = |t: f32| (n * (0.5 + foot + leans * t * t), n * (1.0 - stands * (1.0 - t) - high * (t - hangs * t * t * t)));
         let wide = how.wide * dice.within(0.7, 1.25) * if eared || flower { 0.55 } else { 1.0 };
         let shade = |t: f32| [light * (how.root + (1.0 - how.root) * t.sqrt()), dry, 0.0];
@@ -605,8 +605,11 @@ pub struct Eye<'a> {
     pub reach: f32,
     /// The ways of a picture that does not stand upright (from_air.rs). None: it does, and `yaw` and `horizon` say all.
     pub(super) tilted: Option<Tilted>,
-    /// With more detail (fine_leaves.rs): the same things in the same places.
+    /// With more detail (fine_leaves.rs): the same things in the same places. Who is seen is never asked with it: nobody is to gain or lose by how leaves
+    /// are painted.
     pub detailed: bool,
+    /// Seconds for the wind, which only moves what is painted with more detail.
+    pub wind: f32,
 }
 
 /// To the right in a picture, up in it and into it, each one long; and how high above the ground its eye is.
@@ -880,6 +883,16 @@ impl Eye<'_> {
         times(c, [1.0 + 0.20 * of(0) + 0.14 * of(8), 1.0 + 0.16 * of(8), 1.0 + 0.3 * of(16)])
     }
 
+    /// How far the wind has pushed something at a place just now, in metres: a slow wave that goes over the land and a quick one of each bough. So little
+    /// that whoever watches for what moves is not fooled (survivor/doubts.rs).
+    fn sways(&self, x: f32, z: f32) -> [f32; 2] {
+        if !self.detailed {
+            return [0.0; 2];
+        }
+        let (slow, quick) = ((self.wind * 1.3 + 0.31 * x + 0.17 * z).sin(), (self.wind * 3.7 + 1.9 * x - 2.3 * z).sin());
+        [0.007 * slow + 0.003 * quick, 0.005 * slow - 0.003 * quick]
+    }
+
     /// The number of a small picture, plain or fine, and how much lighter it is above.
     fn picture(&self, tile: usize, falls: f32) -> (usize, f32) {
         if self.detailed { (tile + FINE_ONES, falls) } else { (tile, 0.0) }
@@ -888,6 +901,8 @@ impl Eye<'_> {
     /// A cluster of leaves about a place. `open`: how much of the sun and of the sky reaches it.
     #[allow(clippy::too_many_arguments)]
     fn leaves(&self, sun: &Sun, tile: usize, turned: bool, at: [f32; 3], half: [f32; 2], base: [f32; 3], open: [f32; 2], cover: f32) -> Option<Grown> {
+        let sways = self.sways(at[0], at[2]);
+        let at = [at[0] + sways[0], at[1], at[2] + sways[1]];
         let ((x0, y0), (x1, y1), z, far) = if let Some(t) = &self.tilted {
             self.card_tilted(t, tile, at, half)?
         } else {
@@ -1243,7 +1258,7 @@ impl Eye<'_> {
         };
         let high = if short { 0.05 + 0.6 * g } else { g } * dice.within(0.8, 1.12);
         let half = if short { (1.7 * high).min(0.29) } else { 0.24 + 0.4 * high } * dice.within(0.85, 1.2) / part.sqrt() * if tile >= HERB { 0.85 } else { 1.0 };
-        let high = if tile >= HERB { high * 0.55 } else { high };
+        let high = if tile >= HERB { high * 0.55 } else { high } * (1.0 + 2.0 * self.sways(x, z)[0]);
         let ((x0, y0), (x1, y1)) = (self.place(right - half, bed + high, deep), self.place(right + half, bed - 0.02, deep));
         if y0 > self.high as f32 || y1 < 0.0 || !self.wanted(x0, x1) {
             return None;
@@ -1434,6 +1449,12 @@ impl<'a> Rungs<'a> {
     pub fn closed(&self, far: f32) -> f32 {
         let steep = self.turf[0].slope + (self.turf[1].slope - self.turf[0].slope) * self.between(far);
         step(0.08, 0.26, self.grown(far)) * (1.0 - step(0.34, 0.5, steep))
+    }
+
+    /// From how far on a meadow with more detail is painted as a whole: where the grass is high one hardly sees between its blades a few steps off.
+    pub fn whole(&self, far: f32) -> f32 {
+        let high = (self.grown(far) / 0.35).clamp(0.0, 1.0);
+        step(11.0 - 7.0 * high, 19.0 - 11.0 * high, far)
     }
 
     fn between(&self, far: f32) -> f32 {
@@ -2032,7 +2053,7 @@ mod tests {
         let (style, land) = (Style::of(5, false), Land::flat(160.0));
         let ground = land.height(80.0, 80.0);
         let (sunny, hazy, lines) = (|_: [f32; 3]| 1.0, |c: [f32; 3], _: f32| c, (0..=1024).collect::<Vec<u32>>());
-        let eye = Eye { at: [80.0, ground + 1.2, 70.0], yaw: 0.0, focal: 900.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: false };
+        let eye = Eye { at: [80.0, ground + 1.2, 70.0], yaw: 0.0, focal: 900.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: false, wind: 0.0 };
         let (mut same, mut all, mut inside, mut full) = (0, 0, 0, 0);
         for k in 0..12 {
             let p = Plant { x: 80.0 + 0.11 * k as f32, z: 80.0, y: ground, r: 0.8 + 0.05 * k as f32, high: 1.0 + 0.07 * k as f32 };
@@ -2104,7 +2125,7 @@ mod tests {
             }
             kinds += 1;
             let look = |far: f32| {
-                let eye = Eye { at: [(b.lo[0] + b.hi[0]) / 2.0, b.y[0], (b.lo[1] + b.hi[1]) / 2.0 - far], yaw: 0.0, focal: 512.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: false };
+                let eye = Eye { at: [(b.lo[0] + b.hi[0]) / 2.0, b.y[0], (b.lo[1] + b.hi[1]) / 2.0 - far], yaw: 0.0, focal: 512.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: false, wind: 0.0 };
                 let mut out = Vec::new();
                 eye.tree(&eye.sun(), &game.land, Some(&game.blocks[i - 1]), b, &mut out);
                 out.iter().filter_map(|g| if let Grown::Card(c) = g { Some((c.z - far, c.tile, c.turned, c.cover)) } else { None }).collect::<Vec<_>>()

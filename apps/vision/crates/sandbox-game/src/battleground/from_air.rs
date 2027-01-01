@@ -556,7 +556,7 @@ impl<'a> Scene<'a> {
         let (sunny, hazy) = (|at: [f32; 3]| view.sunny(at), |c: [f32; 3], far: f32| view.lit(c, far, f32::INFINITY));
         let lines: Vec<u32> = (0..=W as u32).collect();
         let over = (f.at[1] - game.land.surface(f.at[0], f.at[2])).max(0.0);
-        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over }), detailed: game.config.detailed };
+        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over }), detailed: game.config.detailed && !self.truth, wind: game.step as f32 * super::STEP_S };
         let sun = eye.sun();
         let wanted = |r: Option<Rect>| r.is_some_and(|r| !self.truth || squares(&r).any(|k| self.lists[k].wanted));
         let trees = blocks.par_iter().filter(|i| game.blocks[**i as usize].solid == Solid::Leaves).flat_map_iter(|i| {

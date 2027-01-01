@@ -14,6 +14,7 @@ use super::world::{Block, Solid, CELL};
 
 #[path = "fine_walls.rs"]
 mod fine_walls;
+pub(super) use fine_walls::Beam;
 
 type C = [f32; 3];
 
@@ -294,22 +295,24 @@ struct Spot<'a> {
     deep: f32,
     /// With more detail (fine_walls.rs).
     fine: bool,
-    /// What changes so slowly over a wall that some rows share it: which of them, and what.
-    slow: Option<&'a std::cell::Cell<(i32, [f32; 6])>>,
+    /// What changes slowly over a wall, at the two heights about the last row: which of them, and what.
+    slow: Option<&'a std::cell::Cell<(i32, [f32; 6], [f32; 6])>>,
 }
 
 impl Spot<'_> {
-    /// The same numbers for rows within a hand's breadth of each other: clouds as wide as a man are not asked for again and again.
-    fn slowly(&self, make: impl FnOnce() -> [f32; 6]) -> [f32; 6] {
-        let Some(kept) = self.slow.filter(|_| self.pv < 0.02) else { return make() };
-        let key = floor(self.up / 0.03);
-        let (was, last) = kept.get();
-        if was == key {
-            return last;
+    /// Clouds as wide as a man are not asked for at every row but every three centimetres up the wall, and between two of them it is something between.
+    fn slowly(&self, make: impl Fn(f32) -> [f32; 6]) -> [f32; 6] {
+        const APART: f32 = 0.03;
+        let Some(kept) = self.slow.filter(|_| self.pv < APART / 2.0) else { return make(self.up) };
+        let key = floor(self.up / APART);
+        let (was, mut low, mut high) = kept.get();
+        if was != key {
+            let at = |k: i32| make(k as f32 * APART);
+            (low, high) = (if was == key - 1 { high } else { at(key) }, if was == key + 1 { low } else { at(key + 1) });
+            kept.set((key, low, high));
         }
-        let now = make();
-        kept.set((key, now));
-        now
+        let t = self.up / APART - key as f32;
+        std::array::from_fn(|k| low[k] + (high[k] - low[k]) * t)
     }
 
     /// Looks at something that stands `out` metres out of the wall, from `r[0]` to `r[1]` along it and `r[2]` to `r[3]` above the floor.
@@ -1633,7 +1636,7 @@ impl View<'_> {
         let mut day = 1.0;
         let (shut, flat) = (self.game.shut_sides(h.number), self.game.open_sides(h.number, side));
         let (mut sun, mut asked) = (0.0, usize::MAX);
-        let slow = std::cell::Cell::new((i32::MIN, [0.0f32; 6]));
+        let slow = std::cell::Cell::new((i32::MIN / 2, [0.0f32; 6], [0.0f32; 6]));
         let mut plain: Option<C> = None;
         // Slabs lie edge to edge: what is hidden by the next one's underside must not shine through the joint.
         let joint = if b.solid == Solid::Wall { 0.0 } else { 0.03 };

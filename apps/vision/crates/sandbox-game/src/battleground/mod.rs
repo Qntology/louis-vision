@@ -58,6 +58,8 @@ pub mod rooms;
 pub mod rounds;
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod detail_is_only_a_look;
 pub mod green;
 pub mod crew;
 mod crowd;

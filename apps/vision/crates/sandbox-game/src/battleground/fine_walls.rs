@@ -19,12 +19,78 @@ fn stuff(soil: Soil, u: f32, v: f32, pu: f32, pv: f32) -> Feel {
     cloth(soil).feel(u, v, Point { across, along, way: if pu > pv { [1.0, 0.0] } else { [0.0, 1.0] } })
 }
 
+/// The sun that comes in by a window and lights the dust in the air of the room one stands in.
+pub(in super::super) struct Beam {
+    /// The wall it comes through: along which axis that looks out, where it is, and the window in it along the wall and above the sea.
+    axis: usize,
+    at: f32,
+    window: [f32; 4],
+    /// How far up the wall and along it a place in the beam lies from where its light came through, for every metre from the wall.
+    slides: [f32; 2],
+    /// The inside of the house on both axes, which way is out, and how strong it is.
+    room: [[f32; 2]; 2],
+    out: f32,
+    light: f32,
+}
+
+impl Homes {
+    pub(in super::super) fn beams(&self, house: usize, storey: usize, sun: [f32; 3], sunny: &dyn Fn([f32; 3]) -> f32) -> Vec<Beam> {
+        let d = &self.designs[house];
+        let base = d.floor + storey as f32 * STOREY;
+        let of = |side: usize| {
+            let g = d.gaps[storey.min(1)][side].filter(|g| !g.door && !d.within)?;
+            let (axis, out) = ([1, 0, 1, 0][side], if side < 2 { 1.0 } else { -1.0 });
+            let falls = sun[axis * 2] * out;
+            if falls < 0.08 {
+                return None;
+            }
+            let (at, along) = (if out > 0.0 { d.hi[axis] } else { d.lo[axis] }, 1 - axis);
+            let mut before = [0.0, base + (g.low + g.high) / 2.0, 0.0];
+            (before[axis * 2], before[along * 2]) = (at + out * 0.5, d.lo[along] + (g.a + g.b) / 2.0);
+            let light = sunny(before);
+            (light > 0.1).then(|| Beam { axis, at, window: [d.lo[along] + g.a, d.lo[along] + g.b, base + g.low, base + g.high], slides: [sun[1] / falls, sun[along * 2] / falls], room: [[d.lo[0], d.hi[0]], [d.lo[1], d.hi[1]]], out, light })
+        };
+        (0..4).filter_map(of).collect()
+    }
+}
+
+impl Beam {
+    /// How many metres of a look from `o` lie in it, and how thick the dust is there. `d`: its way, one long over the ground.
+    pub(in super::super) fn crossed(&self, o: [f32; 3], d: [f32; 3]) -> f32 {
+        let (k, l) = (self.axis * 2, 2 - self.axis * 2);
+        let (mut near, mut far) = (0.05f32, 30.0f32);
+        let mut within = |from: f32, way: f32, lo: f32, hi: f32| {
+            let way = if way.abs() < 1e-6 { 1e-6 } else { way };
+            let (a, b) = ((lo - from) / way, (hi - from) / way);
+            (near, far) = (near.max(a.min(b)), far.min(a.max(b)));
+        };
+        within(o[0], d[0], self.room[0][0], self.room[0][1]);
+        within(o[2], d[2], self.room[1][0], self.room[1][1]);
+        // Where the light of a place came through the wall goes evenly along the look.
+        let (deep, deeper) = ((self.at - o[k]) * self.out, -d[k] * self.out);
+        within(o[l] + self.slides[1] * deep, d[l] + self.slides[1] * deeper, self.window[0], self.window[1]);
+        within(o[1] + self.slides[0] * deep, d[1] + self.slides[0] * deeper, self.window[2], self.window[3]);
+        if far <= near {
+            return 0.0;
+        }
+        let mid = (near + far) / 2.0;
+        let (s, v) = (o[l] + d[l] * mid + self.slides[1] * (deep + deeper * mid), o[1] + d[1] * mid + self.slides[0] * (deep + deeper * mid));
+        (far - near) * (1.0 + d[1] * d[1]).sqrt() * self.light * (0.55 + 0.9 * cloud(s / 0.7, v / 0.7, 0.01))
+    }
+}
+
 /// How much lighter a place is for how it leans along the wall and up it: by the sun if that shines on this side, else by the sky, which is above.
 fn relief(at: &Spot, lean: [f32; 2]) -> f32 {
     match at.sun {
         Some(sun) => (1.0 - 0.8 * (lean[0] * sun[0].clamp(-2.0, 2.0) + lean[1] * sun[1].clamp(-2.0, 2.0))).clamp(0.5, 1.5),
         None => (1.0 - 0.32 * lean[1] + 0.12 * lean[0]).clamp(0.7, 1.3),
     }
+}
+
+/// About the same as `v` to the power of `by`, for numbers near 1: a real power is asked for too often here.
+#[inline]
+fn bent(v: f32, by: f32) -> f32 {
+    (v * (1.0 + (by - 1.0) * (v - 1.0))).max(0.0)
 }
 
 /// Five points wide and seven high, the first row in the highest bits.
@@ -68,7 +134,7 @@ impl Design {
     pub(super) fn fine_bare(&self, side: usize, at: &Spot) -> C {
         let p = at.ps.max(at.pv);
         let (s, u, v) = (at.s + side as f32 * 17.3, at.s + side as f32 * 17.3 + self.shift[0], at.up + self.shift[1]);
-        let [broad, mid, worked, flakes, falls, _] = at.slowly(|| [two(u, v, p, 6.1, 13.7), two(u, v, p, 1.9, 4.3), two(u + 31.0, v, p, 5.3, 12.1), two(u, v + 17.0, p, 3.3, 8.1), two(u, v, p, 4.3, 11.7), 0.0]);
+        let [broad, mid, worked, flakes, falls, _] = at.slowly(|up| { let v = up + self.shift[1]; [two(u, v, p, 6.1, 13.7), two(u, v, p, 1.9, 4.3), two(u + 31.0, v, p, 5.3, 12.1), two(u, v + 17.0, p, 3.3, 8.1), two(u, v, p, 4.3, 11.7), 0.0] });
         let fine = cloud(u / 0.6, v / 0.6, p / 0.6);
         match self.made {
             Made::Plaster => {
@@ -120,7 +186,7 @@ impl Design {
                 let c = stones(self.seed, self.wall, s, at.up, at.ps, at.pv);
                 let c = mix(c, times([172.0, 166.0, 152.0], 0.8 + 0.4 * fine), rise(0.62, 0.72, cloud(u / 0.5, v / 0.09, p / 0.2)) * lines(at.up + 0.02, 0.2, 0.05, at.pv) * 0.8 * near);
                 let c = mix(c, [120.0, 112.0, 98.0], corner * 0.7);
-                times(c, (0.84 + 0.26 * broad) * (1.0 - 0.22 * f32::from(one < 0.14) * near) * f.tone.powf(1.5) * relief(at, f.lean.map(|l| l * 1.3)) * (1.0 - 0.3 * corner))
+                times(c, (0.84 + 0.26 * broad) * (1.0 - 0.22 * f32::from(one < 0.14) * near) * bent(f.tone, 1.5) * relief(at, f.lean.map(|l| l * 1.3)) * (1.0 - 0.3 * corner))
             }
             Made::Timber(upright) => {
                 let (x, y, px, py, wide) = if upright { (s, at.up, at.ps, at.pv, 0.19) } else { (at.up, s, at.pv, at.ps, 0.17) };
@@ -210,8 +276,8 @@ impl Design {
         if storey == 0 && at.g < 1.3 && self.made != Made::Metal {
             let reach = 0.12 + 1.1 * two(u, 0.4, ps, 2.9, 7.3).powi(2);
             let n = cloud(u / 0.43, w / 0.43, p / 0.43) * 0.6 + 0.4 * cloud(u / 0.11, w / 0.11, p / 0.11);
-            let damp = rise(0.50, 0.66, n + 0.55 * (1.0 - at.g / reach).clamp(-1.0, 1.0) * 0.5);
-            it.c = mix(it.c, times(if n > 0.55 { [88.0, 98.0, 58.0] } else { [84.0, 80.0, 68.0] }, 0.8 + 0.4 * n), damp * (1.0 - at.g / 1.3) * 0.75);
+            let damp = rise(0.50, 0.78, n + 0.34 * (1.0 - at.g / reach).clamp(-1.0, 1.0));
+            it.c = mix(it.c, times(if n > 0.55 { [88.0, 98.0, 58.0] } else { [84.0, 80.0, 68.0] }, 0.8 + 0.4 * n), damp * (1.0 - at.g / 1.3) * 0.62);
             // And weeds before it.
             self.weeds(it, side, at);
         }
@@ -382,7 +448,7 @@ impl Design {
     pub(super) fn fine_inside(&self, side: usize, storey: usize, long: f32, at: &Spot) -> (C, f32) {
         let (ps, pv, p) = (at.ps, at.pv, at.ps.max(at.pv));
         let far = (at.s + side as f32 * 13.7 + 5.0 + self.shift[1], at.up + storey as f32 * 7.7 + self.shift[0]);
-        let [broad, mid, falls, low_damp, high_damp, _] = at.slowly(|| [cloud(far.0 / 5.0, far.1 / 5.0, p / 5.0), two(far.0, far.1, p, 1.3, 3.1), two(far.0, far.1, p, 3.7, 9.1), cloud(far.0 / 2.3 + 0.1, 0.3, ps / 2.3), cloud(far.0 / 2.3 + 0.8, 1.0, ps / 2.3), 0.0]);
+        let [broad, mid, falls, low_damp, high_damp, _] = at.slowly(|up| { let v = up + storey as f32 * 7.7 + self.shift[0]; [cloud(far.0 / 5.0, v / 5.0, p / 5.0), two(far.0, v, p, 1.3, 3.1), two(far.0, v, p, 3.7, 9.1), cloud(far.0 / 2.3 + 0.1, 0.3, ps / 2.3), cloud(far.0 / 2.3 + 0.8, 1.0, ps / 2.3), 0.0] });
         let fine = cloud(far.0 / 0.4, far.1 / 0.4, p / 0.4);
         let paint = self.rooms[storey];
         let gap = self.gaps[storey][side];
@@ -583,7 +649,7 @@ impl Design {
         let edge = x.min(z).min(w - x).min(d - z) - HALF_WALL;
         // The light in a room comes from the sides: what leans shows by it.
         let lit = |lean: [f32; 2]| (1.0 + 0.35 * (0.7 * lean[0] + 0.5 * lean[1])).clamp(0.72, 1.28);
-        let screed = || { let f = stuff(Soil::Concrete, x, z, px, pz); times(mix([150.0, 143.0, 132.0], [130.0, 121.0, 107.0], rise(0.4, 0.85, mid)), f.tone.powf(1.1) * lit(f.lean) * (0.94 + 0.12 * fine)) };
+        let screed = || { let f = stuff(Soil::Concrete, x, z, px, pz); times(mix([150.0, 143.0, 132.0], [130.0, 121.0, 107.0], rise(0.4, 0.85, mid)), bent(f.tone, 1.1) * lit(f.lean) * (0.94 + 0.12 * fine)) };
         let mut c = match self.floors[storey] {
             Floor::Tiles => {
                 let (i, j) = (floor(x / 0.34), floor(z / 0.34));
@@ -729,7 +795,7 @@ pub(super) fn fine_stone(rock: &Boulder, edge: f32, face: usize, n: [f32; 3], p:
     let n = n.map(|v| v / long);
     let tone = 0.88 + 0.24 * dice01(rock.key, face as i32, 21);
     let knocked = (1.0 - edge * rock.half[0] / 0.04).clamp(0.0, 1.0) * seen(0.04, px) * rise(0.4, 0.6, fine);
-    let mut c = times(mix(base, times([150.0, 124.0, 96.0], 1.0), 0.45 * rise(0.5, 0.8, broad)), tone * (0.84 + 0.3 * mid) * (0.9 + 0.2 * fine) * f.tone.powf(1.3) * (1.0 + 0.25 * knocked) * (0.92 + 0.16 * hard * steps) * (1.0 - 0.45 * band(part, 0.0, 0.07, px / 0.2) * steps));
+    let mut c = times(mix(base, times([150.0, 124.0, 96.0], 1.0), 0.45 * rise(0.5, 0.8, broad)), tone * (0.84 + 0.3 * mid) * (0.9 + 0.2 * fine) * bent(f.tone, 1.3) * (1.0 + 0.25 * knocked) * (0.92 + 0.16 * hard * steps) * (1.0 - 0.45 * band(part, 0.0, 0.07, px / 0.2) * steps));
     for (k, (way, off)) in rock.cracks.iter().enumerate() {
         let q: [f32; 3] = std::array::from_fn(|k| p[k] - rock.middle[k]);
         let lies = way[0] * q[0] + way[1] * q[1] + way[2] * q[2] - off * rock.half[0] + 0.22 * (mid - 0.5) + 0.05 * (fine - 0.5);
@@ -792,7 +858,7 @@ pub(super) fn fine_slab(seed: u64, x: f32, z: f32, px: f32, pz: f32, rim: f32) -
     let black = rise(0.52, 0.66, broad * 0.6 + mid * 0.25 + fine * 0.15 + 0.10 * (1.0 - (rim - 0.3).abs() / 0.5).clamp(0.0, 1.0));
     let c = mix(c, times([86.0, 84.0, 74.0], 0.8 + 0.4 * fine), black * 0.75);
     let c = mix(c, [98.0, 102.0, 62.0], rise(0.60, 0.70, mid * 0.6 + fine * 0.4) * rise(0.6, 0.1, rim) * 0.7);
-    times(c, f.tone.powf(1.3) * (1.0 + 0.3 * (f.lean[0] * 0.6 + f.lean[1] * 0.5)).clamp(0.7, 1.3) * (1.0 + 0.12 * band(rim, -1.0, 0.1, p)))
+    times(c, bent(f.tone, 1.3) * (1.0 + 0.3 * (f.lean[0] * 0.6 + f.lean[1] * 0.5)).clamp(0.7, 1.3) * (1.0 + 0.12 * band(rim, -1.0, 0.1, p)))
 }
 
 /// A point of a small picture of plants.rs laid on something flat: how much it covers, how light it is, its third number and its hue.
@@ -825,7 +891,7 @@ fn fine_bricks(seed: u64, s: f32, v: f32, at: &Spot) -> C {
     // Its upper edge has the light, and the mortar under it lies in its shadow.
     let rim = 1.0 + near * (0.16 * band(b, 0.060, 0.072, at.pv) - 0.14 * band(b, 0.008, 0.02, at.pv));
     let mortar = times([158.0, 148.0, 130.0], 0.55 + 0.35 * b / 0.08);
-    times(mix(mortar, times(fire, rim), inner), f.tone.powf(1.6) * relief(at, f.lean.map(|l| l * 1.4)))
+    times(mix(mortar, times(fire, rim), inner), bent(f.tone, 1.6) * relief(at, f.lean.map(|l| l * 1.4)))
 }
 
 /// A wall or a floor of boards: `x` across them, `y` along them. Its colour, and how it leans along them and across.

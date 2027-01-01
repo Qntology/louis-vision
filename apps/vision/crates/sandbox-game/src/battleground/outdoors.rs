@@ -441,7 +441,7 @@ impl Outdoors {
         if fine {
             let near = 1.0 - 0.6 * overgrown;
             pale = step(0.20, 0.36, kept.hills[4] + 0.28 * patch + 0.2 * tuft) * near * (1.0 - red);
-            scree = step(0.24, 0.38, kept.hills[5] + 0.2 * tuft + if kept.hills[5] > 0.08 { 0.16 * rough(0.6, 45.0) } else { 0.0 }) * near;
+            scree = step(0.27, 0.40, kept.hills[5] + 0.2 * tuft + if kept.hills[5] > 0.08 { 0.16 * rough(0.6, 45.0) } else { 0.0 }) * near;
             mud = step(0.27, 0.40, kept.hills[6] + 0.16 * patch + 0.1 * tuft) * step(0.16, 0.05, slope) * near;
             fallen = step(0.985, 0.80, above) * (1.0 - overgrown) * (0.45 + 0.9 * (tuft + 0.5)).min(1.0);
         }
@@ -481,7 +481,8 @@ impl Outdoors {
             parts[n] = (c.map(|v| v * f.tone), w, f, deep);
             n += 1;
         };
-        const SEEN: f32 = 0.012;
+        #[allow(non_snake_case)]
+        let SEEN: f32 = if fine { 0.04 } else { 0.012 };
         if turf > SEEN {
             let f = feel(Soil::Turf);
             // Some blades are dry, and in dry places most of them.
@@ -513,7 +514,7 @@ impl Outdoors {
         if stones > SEEN {
             let f = feel(Soil::Gravel);
             let c = mix(mix([150.0, 132.0, 108.0], [166.0, 158.0, 146.0], f.kind), [140.0, 98.0, 70.0], step(0.78, 0.95, f.kind) * 0.7);
-            add(stones, c, Feel { tone: 0.35 + 0.65 * f.tone, ..f }, 0.7);
+            add(stones, c, Feel { tone: 0.5 + 0.5 * f.tone, ..f }, 0.6);
         }
         if muddy > SEEN {
             let f = feel(Soil::Mud);

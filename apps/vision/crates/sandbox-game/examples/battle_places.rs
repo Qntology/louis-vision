@@ -1,6 +1,6 @@
 //! How the island looks, plain and with more detail (`detailed`): `battle_places SEED FOLDER [NAMES]` writes the same places with both, beside each other, and
 //! says of each in numbers what was measured on real pictures: how dark and how light the near ground is, how full its colours are, how much a point differs
-//! from the one beside it, and how much a picture changes when the eye moves by 3 cm. `battle_places time SEED TIMES` sets the time of both beside each other.
+//! from the one beside it, and how much a picture changes when the eye moves by 3 cm. `battle_places time SEED TIMES [NAMES]` sets the time of both beside each other.
 
 use std::io::Write;
 
@@ -196,7 +196,7 @@ impl Shoot {
 fn main() -> Result<(), Any> {
     let args: Vec<String> = std::env::args().collect();
     if args[1] == "time" {
-        return time(args[2].parse()?, args[3].parse()?);
+        return time(args[2].parse()?, args[3].parse()?, args.get(4));
     }
     let (seed, folder) = (args[1].parse::<u64>()?, std::path::PathBuf::from(&args[2]));
     std::fs::create_dir_all(&folder)?;
@@ -247,11 +247,11 @@ fn main() -> Result<(), Any> {
 }
 
 /// Both in turn from the same place, so that whatever else runs meets them alike; the quickest of some.
-fn time(seed: u64, times: usize) -> Result<(), Any> {
+fn time(seed: u64, times: usize, names: Option<&String>) -> Result<(), Any> {
     let mut g = island(seed, 0.0);
     let mut sums = [0.0f64; 2];
     let mut many = 0.0;
-    for (name, spot) in spots(&g) {
+    for (name, spot) in spots(&g).into_iter().filter(|s| names.is_none_or(|n| n.split(',').any(|n| s.0.starts_with(n)))) {
         stand(&mut g, spot);
         let both = [false, true].map(|d| { let mut g = g.clone(); g.config.detailed = d; g });
         both.iter().for_each(|g| { View::by_two_eyes(g, 0.03); });
