@@ -373,6 +373,11 @@ fn squares(all: &[Solid], pose: &Pose) -> Vec<Vec<u16>> {
     }).collect()
 }
 
+/// Cloth and leather have no edges but where they end: between two points of them there is nothing to be missed.
+fn is_soft(kind: Kind) -> bool {
+    matches!(kind, Kind::Woven | Kind::Glove)
+}
+
 /// What may stand before the sun of each place, by a net across its way.
 struct Casts {
     right: V,
@@ -577,7 +582,8 @@ impl Arms<'_> {
                         if (1..TILE - 1).contains(&x) && (1..TILE - 1).contains(&y) {
                             let about = [k - 1, k + 1, k - ROW, k + ROW];
                             if let [Some(a), Some(b), Some(c), Some(d)] = about.map(|j| met[j].as_ref()) {
-                                let even = a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[k - 1]) > 0.97 && dot(ways[k - 1], sub(at[*j], at[k - 1])).abs() < 0.0004);
+                                let (turns, steps) = if is_soft(self.all[a.0 as usize].paint.kind) { (0.91, 0.0015) } else { (0.97, 0.0004) };
+                                let even = a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[k - 1]) > turns && dot(ways[k - 1], sub(at[*j], at[k - 1])).abs() < steps);
                                 if even && self.all[a.0 as usize].paint.kind != Kind::Glassy {
                                     (between[k], met[k]) = (true, met[k - 1]);
                                     continue;
@@ -597,7 +603,7 @@ impl Arms<'_> {
                     (0..ROW * ROW).filter(|k| between[*k]).for_each(|k| shade[k] = shade[k - 1]);
                 }
                 let mut shown = [None::<(V, f32)>; ROW * ROW];
-                let turns = |x: usize, y: usize, u: usize, v: usize| { let (i, k) = (y * (TILE + 1) + x, v * (TILE + 1) + u); let (a, b) = (&looks[i], &looks[k]); !shade.is_empty() && shade[i] != shade[k] || a.1 != [0.0; 3] && b.1 != [0.0; 3] && (dot(a.0, b.0) < 0.91 || dot(a.0, sub(b.1, a.1)).abs() > 0.0004) };
+                let turns = |x: usize, y: usize, u: usize, v: usize| { let (i, k) = (y * (TILE + 1) + x, v * (TILE + 1) + u); let (a, b) = (&looks[i], &looks[k]); !shade.is_empty() && shade[i] != shade[k] || a.1 != [0.0; 3] && b.1 != [0.0; 3] && { let (least, steps) = if met[i].as_ref().is_some_and(|m| is_soft(self.all[m.0 as usize].paint.kind)) { (0.70, 0.0025) } else { (0.91, 0.0004) }; dot(a.0, b.0) < least || dot(a.0, sub(b.1, a.1)).abs() > steps } };
                 // Those between others come after them.
                 for k in (0..ROW * ROW).filter(|k| !between[*k]).chain((0..ROW * ROW).filter(|k| between[*k])) {
                     let (x, y) = (k % ROW, k / ROW);

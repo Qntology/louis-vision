@@ -43,11 +43,11 @@ impl Grade {
     /// By day with `detailed`, for the whole picture. What is painted in detail has its light and shade already, and the curve above, made to give flat paint
     /// some, took both away again: dark metal in the shade went to black, whatever stood before the sky got a bright ring eight to twenty points wide, thin
     /// bright edges broke into white dots, and dry ground turned yellow. Here every match still has its own taste, but less than half as much of it; the
-    /// dark end keeps four fifths of the light it had; a point is set off from what is about it only by little, however much they differ, so that no ring is
+    /// dark end keeps two thirds of the light it had and more; a point is set off from what is about it only by little, however much they differ, so that no ring is
     /// seen; and what is full of colour already is made fuller by less.
     pub(super) fn on_detail(&self, rgb: &mut [u8]) {
         const W: usize = FRAME_W as usize;
-        const MOST: f32 = 0.05;
+        const MOST: f32 = 0.035;
         let (darker, contrast, crisp) = (1.0 + (self.darker - 1.0) * 0.35, 1.0 + (self.contrast - 1.0) * 0.45, self.crisp * 0.45);
         let fuller = (self.full - 1.0) * 0.45;
         let light: Vec<f32> = rgb.par_chunks_exact(3).map(|p| (f32::from(p[0]) * 2.0 + f32::from(p[1]) * 5.0 + f32::from(p[2])) / (8.0 * 255.0)).collect();
@@ -146,7 +146,7 @@ mod tests {
         };
         let (one, two, ring) = made(&|g, rgb| g.on_detail(rgb));
         let (_, _, ring_was) = made(&|g, rgb| g.on(rgb));
-        assert!(one.min(two) > 24.0 && (one - two).abs() > 7.0, "{one} and {two}");
+        assert!(one.min(two) > 21.0 && (one - two).abs() > 7.0, "{one} and {two}");
         assert!(ring < 7.0 && ring_was > 2.0 * ring, "a ring of {ring}, was {ring_was}");
     }
 }

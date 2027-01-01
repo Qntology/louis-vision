@@ -69,7 +69,7 @@ impl Hand {
                 if k > 0 && square < 0.0005 {
                     let along = dot(d, unit(add(unit(sub(b.b, b.a)), unit(sub(f[k - 1].b, f[k - 1].a)))));
                     own = melt(own, square.sqrt() - b.ra - 0.0003, 0.003);
-                    own += 0.00050 * (along * 1500.0).cos() * (-(along / 0.0050).powi(2)).exp();
+                    own += 0.00050 * (along * 1120.0).cos() * (-(along / 0.0050).powi(2)).exp();
                 }
             }
             // Flesh runs into the palm, not into the next finger.
@@ -130,8 +130,8 @@ impl Hand {
             }
         }
         let (mut skin, mut pads) = (Work::default(), Work::default());
-        skin.grown(lo, hi, 0.00145, &|p| self.far(p), &|p| self.seam(p));
-        pads.grown(lo, hi, 0.0013, &|p| self.pads(p, self.far(p)), &|_| 0.0);
+        skin.grown(lo, hi, 0.0027, &|p| self.far(p), &|p| self.seam(p));
+        pads.grown(lo, hi, 0.0023, &|p| self.pads(p, self.far(p)), &|_| 0.0);
         Soft::of(vec![skin.done(), pads.done()])
     }
 }
@@ -250,14 +250,14 @@ pub fn sleeve() -> &'static Soft {
         };
         let (lo, hi) = ([-0.072, -0.066, -0.072], [0.072, 0.276, 0.072]);
         let mut all = [Work::default(), Work::default(), Work::default(), Work::default()];
-        all[0].grown(lo, hi, 0.0022, &open, &seam);
+        all[0].grown(lo, hi, 0.0042, &open, &seam);
         // The tab that draws the cuff together, with its stitched end.
-        all[1].grown([-0.056, 0.222, -0.056], [0.056, 0.268, 0.056], 0.0016, &|p| {
+        all[1].grown([-0.056, 0.222, -0.056], [0.056, 0.268, 0.056], 0.0020, &|p| {
             let round = p[0].atan2(p[2]);
             (cloth(p) - 0.0024).max((p[1] - 0.2440).abs() - 0.0090).max((round - 0.9).abs() * 0.045 - 0.052).max(-(cloth(p) + 0.001))
         }, &|p| step(0.0016, 0.0004, ((p[1] - 0.2440).abs() - 0.0070).abs()));
-        all[2].grown([-0.045, 0.205, -0.045], [0.045, FOREARM + 0.040, 0.045], 0.0016, &glove, &|p| step(0.0018, 0.0005, p[0].abs()) * if p[2] > 0.0 { 1.0 } else { 0.0 });
-        all[3].grown([-0.045, 0.265, -0.045], [0.045, 0.300, 0.045], 0.0015, &|p| (glove(p) - 0.0024).max((p[1] - 0.2840).abs() - 0.0095).max(-(glove(p) + 0.001)), &|_| 0.0);
+        all[2].grown([-0.045, 0.180, -0.045], [0.045, FOREARM + 0.040, 0.045], 0.0032, &glove, &|p| step(0.0018, 0.0005, p[0].abs()) * if p[2] > 0.0 { 1.0 } else { 0.0 });
+        all[3].grown([-0.045, 0.265, -0.045], [0.045, 0.300, 0.045], 0.0020, &|p| (glove(p) - 0.0024).max((p[1] - 0.2840).abs() - 0.0095).max(-(glove(p) + 0.001)), &|_| 0.0);
         Soft::of(all.into_iter().map(Work::done).collect())
     })
 }

@@ -76,7 +76,7 @@ pub(super) fn skin(s: &Solid, h: &Hit, point: f32) -> (V, V, f32) {
             let (mut c, mut smooth, mut n) = (mul(paint.c, 0.95 + 0.08 * soft + 0.05 * (patch - 0.5)), 0.42, n);
             if shows(0.0013) > 0.25 {
                 // The skin of the mould, like fine sand.
-                let (w, bent) = leant(7, [1050.0; 3], 0.10 * shows(0.0013));
+                let (w, bent) = leant(7, [1050.0; 3], 0.06 * shows(0.0013));
                 (c, n) = (mul(c, 1.0 + 0.10 * (w - 0.5)), bent);
             }
             if paint.kind == Kind::Stipple && own[0].abs() > 0.35 {
@@ -127,7 +127,7 @@ pub(super) fn skin(s: &Solid, h: &Hit, point: f32) -> (V, V, f32) {
                 c = mul(lerp(lerp(c, paint.c2, part(5, 8.5, 0.52)), paint.c3, part(9, 15.0, 0.6)), 1.0 - 0.45 * part(21, 27.0, 0.69));
             }
             let (along, round) = (p[1], p[0].atan2(p[2]) * 0.046);
-            let (line, thread) = (shows(0.0030), shows(0.0011));
+            let (line, thread) = (shows(0.0020), shows(0.0006));
             let rib = |v: f32| step(0.00085, 0.00025, ((v / 0.0052).rem_euclid(1.0) - 0.5).abs() * 0.0052);
             let weave = ((along * 7400.0).sin() * (round * 7400.0).sin()) * thread;
             let k = 0.84 + 0.055 * line * rib(along).max(rib(round)) + 0.10 * weave + 0.16 * (soft - 0.5) + 0.10 * (patch - 0.5);
@@ -137,7 +137,7 @@ pub(super) fn skin(s: &Solid, h: &Hit, point: f32) -> (V, V, f32) {
             (lerp(c, DUST, dusty * 0.9), n, sheen(0.0, 0.10, sky))
         }
         Kind::Glove => {
-            let (fine, n) = if shows(0.0030) > 0.05 { leant(3, [520.0; 3], 0.05 * shows(0.0030)) } else { (0.5, n) };
+            let (fine, n) = if shows(0.0017) > 0.20 { leant(3, [520.0; 3], 0.05 * shows(0.0017)) } else { (0.5, n) };
             let stitch = h.worn * shows(0.005);
             let dash = 0.5 + 0.5 * step(0.3, 0.5, ((p[0] + p[1] + p[2]) * 380.0).rem_euclid(1.0));
             let worn = step(0.20, 0.75, out) * (0.35 + 0.65 * patch);
