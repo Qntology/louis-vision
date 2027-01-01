@@ -7,6 +7,7 @@ pub mod finish;
 pub mod fittings;
 pub mod flight;
 pub mod form;
+pub mod gloves;
 pub mod goods;
 pub mod gun_bodies;
 pub mod gun_parts;

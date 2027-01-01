@@ -13,11 +13,12 @@ use super::bodycam::{Lens, Pose, Worn, H, V, W};
 use super::figure::fittings;
 use super::figure::form::Airs;
 use super::figure::people::{self, bend};
-use super::figure::{persons, rifles};
+use super::figure::{gloves, persons, rifles};
 use super::figure::solid::{add, cross, dot, frame, len, lerp, lights, mul, paint, skin, sub, unit, Heap, Hit, Kind, Paint, Solid};
 use super::look::Style;
 use super::moves::soft;
 use super::outdoors::Tone;
+use super::took;
 use super::world::{heading, Battle, Fighter};
 
 /// The picture is asked in squares of so many points which solids may be there at all.
@@ -105,16 +106,20 @@ fn forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, seed: u32) {
 }
 
 /// The same in his own clothes, with `detailed`.
-fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, _): (Paint, Paint, Paint, Paint)) {
+fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, strap): (Paint, Paint, Paint, Paint)) {
     let elbow = bend(shoulder, &mut wrist, ARM, ARM, down);
     let out = cross(unit(sub(wrist, elbow)), down);
-    all.sleeve(elbow, lerp(elbow, wrist, 0.55), 0.0580, 0.0500, out, 0.0, [1.0, 0.0], sleeve);
-    all.sleeve(lerp(elbow, wrist, 0.53), lerp(elbow, wrist, 0.86), 0.0495, 0.0415, out, 0.33, [0.0, 1.0], sleeve);
-    all.fine = true;
-    all.sleeve(lerp(elbow, wrist, 0.82), lerp(elbow, wrist, 0.885), 0.0440, 0.0430, out, 0.50, [0.0; 2], cuff);
-    all.sleeve(lerp(elbow, wrist, 0.875), lerp(elbow, wrist, 0.945), 0.0375, 0.0365, out, 0.0, [0.0; 2], Paint { c: mul(glove.c, 0.8), ..glove });
+    let y = unit(sub(wrist, elbow));
+    let x = unit(sub(out, mul(y, dot(out, y))));
+    let axes = [x, y, cross(x, y)];
+    let made = gloves::sleeve();
+    let airs = made.airs();
+    let kinds = [Paint { kind: Kind::Woven, ..sleeve }, Paint { kind: Kind::Woven, ..cuff }, Paint { kind: Kind::Glove, ..glove }, Paint { kind: Kind::Pad, ..strap }];
+    for (form, c) in made.forms.iter().zip(kinds) {
+        all.made(elbow, axes, form, &airs, c);
+        all.fine = true;
+    }
     all.fine = false;
-    all.limb(lerp(elbow, wrist, 0.86), wrist, 0.0330, 0.0300, glove);
 }
 
 /// How wide a point of the picture is at his hands.
@@ -184,6 +189,11 @@ impl Worn {
 impl Battle {
     /// His arms and what they hold, before the camera on his chest. None: nothing is drawn of them, or he sees nothing.
     pub(super) fn arms_before<'a>(&'a self, pose: &Pose) -> Option<Arms<'a>> {
+        self.arms_moved(pose, [0.0; 3])
+    }
+
+    /// The same, all of it set off by so much.
+    fn arms_moved<'a>(&'a self, pose: &Pose, by: V) -> Option<Arms<'a>> {
         let f = self.player();
         if self.signs_only || f.blind > 0 || f.is_kicking() {
             return None;
@@ -224,6 +234,12 @@ impl Battle {
             if detailed {
                 rifles::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
                 persons::hands(&mut rifles::Bench { all: &mut all, o: h.grip, axes, point: AT_HAND }, holds, clothes.2, clothes.3);
+                // All of it lies in one frame, and each part keeps the sky from the others.
+                let mut airs = all.all.first().and_then(|s| s.air.clone()).map_or_else(Airs::default, |a| (*a).clone());
+                airs.all.push((gloves::at_the_grip().air.clone(), [0.0; 3]));
+                airs.all.extend(holds.map(|z| (gloves::at_the_fore_end().air.clone(), [0.0, 0.0, z])));
+                let airs = Arc::new(airs);
+                all.all.iter_mut().filter(|s| s.air.is_some()).for_each(|s| s.air = Some(airs.clone()));
             } else {
                 fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
                 close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
@@ -276,6 +292,10 @@ impl Battle {
         }
         // The butt at his shoulder is beside the glass and behind it: no camera sees that.
         all.all.retain(|s| dot(lerp(s.ends[0].0, s.ends[1].0, 0.5), body[2]) > 0.075);
+        if by != [0.0; 3] {
+            all.all.iter_mut().for_each(|s| s.shift(by));
+            held_at = held_at.map(|(air, axes, grip)| (air, axes, add(grip, by)));
+        }
         let near = squares(&all.all, pose);
         Some(Arms { game: self, pose: *pose, all: all.all, near, flash, held_at, style: Style::of(self.seed, self.config.strange) })
     }
@@ -287,6 +307,14 @@ impl Battle {
         let from = std::time::Instant::now();
         self.arms_before(&pose)?.paint(&mut rgb, &mut whose, true);
         Some(from.elapsed().as_secs_f32() * 1000.0)
+    }
+
+    /// His arms and his gun before a grey wall, set off by so many metres to his right, up and ahead: for who measures how still they stay while they move.
+    pub fn his_arms_set_off(&self, by: V) -> Option<Vec<u8>> {
+        let pose = self.worn_camera()?;
+        let (mut rgb, mut whose) = (vec![120u8; W * H * 3], vec![[0u16; H]; W]);
+        self.arms_moved(&pose, place(&pose.axes(), by))?.paint(&mut rgb, &mut whose, true);
+        Some(rgb)
     }
 
     /// The muzzle before the camera and the way the rifle there points, in the world.
@@ -344,6 +372,11 @@ fn squares(all: &[Solid], pose: &Pose) -> Vec<Vec<u16>> {
         }
         some
     }).collect()
+}
+
+/// Cloth and leather have no edges but where they end: between two points of them there is nothing to be missed.
+fn is_soft(kind: Kind) -> bool {
+    matches!(kind, Kind::Woven | Kind::Glove)
 }
 
 /// What may stand before the sun of each place, by a net across its way.
@@ -413,6 +446,20 @@ impl Arms<'_> {
         &self.near[(y.clamp(0.0, H as f32 - 1.0) as usize / TILE) * ACROSS + x.clamp(0.0, W as f32 - 1.0) as usize / TILE]
     }
 
+    /// Which squares of so many points they hide wholly, row by row: asked at every fourth point. Glass hides nothing.
+    pub fn hides(&self, cell: usize) -> Vec<bool> {
+        const EACH: usize = 4;
+        let (wide, high) = (W / EACH + 1, H / EACH + 1);
+        let met: Vec<bool> = (0..wide * high).into_par_iter().map(|k| {
+            let (x, y) = ((k % wide * EACH) as f32, (k / wide * EACH) as f32);
+            // A little inside of its square, so that the same solids are asked as for the square itself.
+            let some = self.at_square(x.min(W as f32 - 0.5), y.min(H as f32 - 0.5));
+            !some.is_empty() && self.first(some, self.pose.way(x.min(W as f32 - 0.5), y.min(H as f32 - 0.5))).is_some_and(|(i, _)| self.all[i as usize].paint.kind != Kind::Glassy)
+        }).collect();
+        let n = cell / EACH;
+        (0..W / cell * (H / cell)).map(|k| { let (x, y) = (k % (W / cell) * n, k / (W / cell) * n); (0..=n).all(|b| (0..=n).all(|a| met[(y + b) * wide + x + a])) }).collect()
+    }
+
     /// Whether they stand before a place of the picture.
     pub fn covers(&self, x: f32, y: f32) -> bool {
         let some = self.at_square(x, y);
@@ -465,7 +512,9 @@ impl Arms<'_> {
         // Of the many small ones a detailed gun is made of none throws a shadow that is missed.
         let least = if game.config.detailed { 0.026 } else { 0.018 };
         let detailed = game.config.detailed;
-        let casts = (detailed && open > 0.0).then(|| Casts::of(&self.all, self.style.sun));
+        // On a grey day the sky is one large lamp: what it throws has no edges, and is read off the matter about a place.
+        let grey = detailed && super::bodycam::is_overcast(game);
+        let casts = (detailed && open > 0.0 && !grey).then(|| Casts::of(&self.all, self.style.sun));
         let large: Vec<&Solid> = self.all.iter().filter(|s| !s.fine && s.thick() > least).collect();
         // Whether something of it stands before the sun there.
         let in_shade = |i: u16, h: &Hit, d: V| -> bool {
@@ -488,11 +537,18 @@ impl Arms<'_> {
             let shut = 0.78 + 0.22 * bare[1];
             // His gun and his hands keep it from each other.
             let shut = match &self.held_at {
-                Some((air, axes, grip)) if s.air.is_none() => { let (p, n) = (sub(at, *grip), bare); let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; shut * (0.25 + 0.75 * air.at(own(p), own(n)).0) }
+                Some((air, axes, grip)) if s.air.as_ref().is_none_or(|own| !Arc::ptr_eq(own, air)) => { let (p, n) = (sub(at, *grip), bare); let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; shut * (0.25 + 0.75 * air.at(own(p), own(n)).0) }
                 Some(_) => shut * touched(limbs, at, bare),
                 None => shut,
             };
-            let c = lights(&self.style, s.paint.kind, c, n, gloss, if shaded { 0.0 } else { open }, shut, mul(d, -1.0));
+            let soft = if grey && open > 0.0 && faces {
+                let own = s.air.as_ref().map_or(1.0, |a| a.towards(s.within(at), s.within_way(sun)));
+                let held = self.held_at.as_ref().filter(|(air, ..)| s.air.as_ref().is_none_or(|own| !Arc::ptr_eq(own, air))).map_or(1.0, |(air, axes, grip)| { let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; air.towards(own(sub(at, *grip)), own(sun)) });
+                own * held
+            } else {
+                1.0
+            };
+            let c = lights(&self.style, s.paint.kind, c, n, gloss, if shaded { 0.0 } else { open * soft }, shut, mul(d, -1.0));
             // So near the glass what is dark is not as black as from afar.
             [0, 1, 2].map(|k| (c[k] * 1.35 + 9.0) * shine[k])
         };
@@ -515,6 +571,7 @@ impl Arms<'_> {
             (mul(c, 1.0 / (1.0 - left).max(1e-3)), 1.0 - left)
         };
         rgb.par_chunks_mut(W * 3 * TILE).enumerate().for_each(|(band, rows)| {
+            let t = took::now();
             for across in 0..ACROSS {
                 let some = &self.near[band * ACROSS + across];
                 if some.is_empty() {
@@ -531,39 +588,50 @@ impl Arms<'_> {
                 let limbs = if self.held_at.is_some() { self.limbs(some) } else { Vec::new() };
                 let middle = |k: usize| way((k % ROW) as f32 + 0.5, (k / ROW) as f32 + 0.5);
                 // In detail every second point is asked first. Where the four about one lie on the same even skin it does too, and has the mean of what they show.
-                let mut between = [false; ROW * ROW];
+                // Of cloth and leather, which are even, so has every second of those that lie aslant between four: 2 such a one, 1 one of the others.
+                let mut between = [0u8; ROW * ROW];
                 if detailed {
-                    met.extend((0..ROW * ROW).map(|k| if k % 2 == 0 { self.first(some, middle(k)) } else { None }));
-                    let ways: Vec<V> = met.iter().map(|m| m.as_ref().map_or([0.0; 3], |(i, h)| self.all[*i as usize].normal(h))).collect();
-                    let at: Vec<V> = met.iter().enumerate().map(|(k, m)| m.as_ref().map_or([0.0; 3], |(_, h)| mul(middle(k), h.t))).collect();
-                    for k in (1..ROW * ROW).step_by(2) {
-                        let (x, y) = (k % ROW, k / ROW);
-                        if (1..TILE - 1).contains(&x) && (1..TILE - 1).contains(&y) {
-                            let about = [k - 1, k + 1, k - ROW, k + ROW];
-                            if let [Some(a), Some(b), Some(c), Some(d)] = about.map(|j| met[j].as_ref()) {
-                                let even = a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[k - 1]) > 0.97 && dot(ways[k - 1], sub(at[*j], at[k - 1])).abs() < 0.0004);
-                                if even && self.all[a.0 as usize].paint.kind != Kind::Glassy {
-                                    (between[k], met[k]) = (true, met[k - 1]);
-                                    continue;
+                    met.extend((0..ROW * ROW).map(|k| if k % ROW % 2 == 0 && k / ROW % 2 == 0 { self.first(some, middle(k)) } else { None }));
+                    let looks_out = |m: &Option<(u16, Hit)>| m.as_ref().map_or([0.0; 3], |(i, h)| self.all[*i as usize].normal(h));
+                    let place = |k: usize, m: &Option<(u16, Hit)>| m.as_ref().map_or([0.0; 3], |(_, h)| mul(middle(k), h.t));
+                    let mut ways: Vec<V> = met.iter().map(looks_out).collect();
+                    let mut at: Vec<V> = met.iter().enumerate().map(|(k, m)| place(k, m)).collect();
+                    for (odd, kind) in [(1, 2u8), (0, 1)] {
+                        for k in (1..ROW * ROW).filter(|k| if odd == 1 { k % ROW % 2 == 1 && k / ROW % 2 == 1 } else { k % 2 == 1 }) {
+                            let (x, y) = (k % ROW, k / ROW);
+                            if (1..TILE - 1).contains(&x) && (1..TILE - 1).contains(&y) {
+                                let about = if odd == 1 { [k - ROW - 1, k - ROW + 1, k + ROW - 1, k + ROW + 1] } else { [k - 1, k + 1, k - ROW, k + ROW] };
+                                if let [Some(a), Some(b), Some(c), Some(d)] = about.map(|j| met[j].as_ref()) {
+                                    let soft = is_soft(self.all[a.0 as usize].paint.kind);
+                                    let (turns, steps) = if soft { (0.91, 0.0015) } else { (0.97, 0.0004) };
+                                    let first = about[0];
+                                    let even = (soft || odd == 0) && a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[first]) > turns && dot(ways[first], sub(at[*j], at[first])).abs() < steps);
+                                    if even && self.all[a.0 as usize].paint.kind != Kind::Glassy {
+                                        (between[k], met[k], ways[k], at[k]) = (kind, met[first], ways[first], at[first]);
+                                        continue;
+                                    }
                                 }
                             }
+                            met[k] = self.first(some, middle(k));
+                            (ways[k], at[k]) = (looks_out(&met[k]), place(k, &met[k]));
                         }
-                        met[k] = self.first(some, middle(k));
                     }
                 } else {
                     met.extend((0..ROW * ROW).map(|k| self.first(some, middle(k))));
                 }
                 let who = |x: usize, y: usize| met[y * (TILE + 1) + x].as_ref().map(|m| m.0);
+                // Where that was met which one between others has for its own.
+                let near_to = |k: usize| { let mut k = k; while between[k] > 0 { k -= if between[k] == 2 { ROW + 1 } else { 1 }; } k };
                 // On a gun one skin has edges of its own: where it turns or steps back between two points.
-                let looks: Vec<(V, V)> = if detailed { met.iter().enumerate().map(|(k, m)| m.as_ref().map_or(([0.0; 3], [0.0; 3]), |(i, h)| { let s = &self.all[*i as usize]; if s.air.is_some() { (s.normal(h), mul(middle(if between[k] { k - 1 } else { k }), h.t)) } else { ([0.0; 3], [0.0; 3]) } })).collect() } else { Vec::new() };
-                let mut shade: Vec<bool> = if casts.is_some() { met.iter().enumerate().map(|(k, m)| !between[k] && m.as_ref().is_some_and(|(i, h)| in_shade(*i, h, middle(k)))).collect() } else { Vec::new() };
+                let looks: Vec<(V, V)> = if detailed { met.iter().enumerate().map(|(k, m)| m.as_ref().map_or(([0.0; 3], [0.0; 3]), |(i, h)| { let s = &self.all[*i as usize]; if s.air.is_some() { (s.normal(h), mul(middle(near_to(k)), h.t)) } else { ([0.0; 3], [0.0; 3]) } })).collect() } else { Vec::new() };
+                let mut shade: Vec<bool> = if casts.is_some() { met.iter().enumerate().map(|(k, m)| between[k] == 0 && m.as_ref().is_some_and(|(i, h)| in_shade(*i, h, middle(k)))).collect() } else { Vec::new() };
                 if casts.is_some() {
-                    (0..ROW * ROW).filter(|k| between[*k]).for_each(|k| shade[k] = shade[k - 1]);
+                    (0..ROW * ROW).filter(|k| between[*k] > 0).for_each(|k| shade[k] = shade[near_to(k)]);
                 }
                 let mut shown = [None::<(V, f32)>; ROW * ROW];
-                let turns = |x: usize, y: usize, u: usize, v: usize| { let (i, k) = (y * (TILE + 1) + x, v * (TILE + 1) + u); let (a, b) = (&looks[i], &looks[k]); !shade.is_empty() && shade[i] != shade[k] || a.1 != [0.0; 3] && b.1 != [0.0; 3] && (dot(a.0, b.0) < 0.91 || dot(a.0, sub(b.1, a.1)).abs() > 0.0004) };
+                let turns = |x: usize, y: usize, u: usize, v: usize| { let (i, k) = (y * (TILE + 1) + x, v * (TILE + 1) + u); let (a, b) = (&looks[i], &looks[k]); !shade.is_empty() && shade[i] != shade[k] || a.1 != [0.0; 3] && b.1 != [0.0; 3] && { let (least, steps) = if met[i].as_ref().is_some_and(|m| is_soft(self.all[m.0 as usize].paint.kind)) { (0.70, 0.0025) } else { (0.91, 0.0004) }; dot(a.0, b.0) < least || dot(a.0, sub(b.1, a.1)).abs() > steps } };
                 // Those between others come after them.
-                for k in (0..ROW * ROW).filter(|k| !between[*k]).chain((0..ROW * ROW).filter(|k| between[*k])) {
+                for k in [0u8, 2, 1].into_iter().flat_map(|kind| (0..ROW * ROW).filter(move |k| between[*k] == kind)) {
                     let (x, y) = (k % ROW, k / ROW);
                     if x == TILE || y == TILE {
                         continue;
@@ -597,11 +665,11 @@ impl Arms<'_> {
                             (sum, fills) = (add(sum, mul(if detailed { c.map(|v| v.min(255.0)) } else { c }, part * 4.0 * much)), fills + much * part);
                         }
                     } else if let Some((i, h)) = &met[k] {
-                        let about = if between[k] { [shown[k - 1], shown[k + 1], shown[k - ROW], shown[k + ROW]] } else { [None; 4] };
+                        let about = match between[k] { 1 => [shown[k - 1], shown[k + 1], shown[k - ROW], shown[k + ROW]], 2 => [shown[k - ROW - 1], shown[k - ROW + 1], shown[k + ROW - 1], shown[k + ROW + 1]], _ => [None; 4] };
                         let (c, part) = if let [Some(a), Some(b), Some(c), Some(d)] = about {
                             (mul(add(add(a.0, b.0), add(c.0, d.0)), 0.25), 1.0)
                         } else {
-                            let of_own = if between[k] { self.first(some, middle(k)) } else { None };
+                            let of_own = if between[k] > 0 { self.first(some, middle(k)) } else { None };
                             sees(some, &limbs, of_own.unwrap_or((*i, *h)), middle(k), shade.get(k).copied())
                         };
                         if part == 1.0 {
@@ -616,6 +684,7 @@ impl Arms<'_> {
                     }
                 }
             }
+            took::add(15, t);
         });
         whose.par_iter_mut().enumerate().for_each(|(x, line)| line.iter_mut().enumerate().filter(|(_, who)| **who > 0).for_each(|(y, who)| {
             if self.covers(x as f32 + 0.5, y as f32 + 0.5) {

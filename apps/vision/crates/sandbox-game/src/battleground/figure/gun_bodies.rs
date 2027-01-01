@@ -54,6 +54,9 @@ pub enum When {
     Open,
     /// Something is, and under it goes on what its own end hides.
     Closed,
+    /// A lamp burns, or does not.
+    Lit,
+    Unlit,
     /// What lies behind his hand: the camera on his own chest has it too near the glass.
     Stock,
 }

@@ -6,6 +6,7 @@ use sandbox_world::rng::hash2;
 
 use super::houses::Canvas;
 use super::figure::{self, Look, Model};
+use super::took;
 use super::land::Cover;
 use super::look::Style;
 use super::outdoors;
@@ -210,6 +211,19 @@ pub struct View<'a> {
     pub(super) worn: Option<super::bodycam::Pose>,
     /// Where somebody asks how far away every point is, line by line (bodycam.rs).
     pub(super) fars: Option<std::sync::Arc<Vec<std::sync::OnceLock<Box<[f32; H]>>>>>,
+    /// Where only a part of it is ever looked at, which rows of every line: what nobody sees is not painted, only filled with what is beside it (bodycam.rs).
+    pub(super) wants: Option<Wanted>,
+}
+
+/// A bit for every row, line by line.
+pub(super) type Wanted = Vec<[u64; H.div_ceil(64)]>;
+/// Of a painting wider than this, which is seen only where the glass is out of focus, the ground is painted in every second row.
+const SHARP_FOCAL: f32 = 300.0;
+
+/// Whether a row of a line is wanted. None: all are.
+#[inline]
+pub(super) fn wanted(line: Option<&[u64; H.div_ceil(64)]>, y: usize) -> bool {
+    line.is_none_or(|l| l[y / 64] >> (y % 64) & 1 == 1)
 }
 
 /// A line of sight over the ground, one long, and the cosine between it and the middle of the picture.
@@ -255,7 +269,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
-        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)), gloom: None, worn: None, fars: None }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)), gloom: None, worn: None, fars: None, wants: None }
     }
 
     /// What the camera on his chest looks at, as a pinhole of this focal length would have it, or for what is laid over its picture. `dark`: whether it is
@@ -317,7 +331,7 @@ impl<'a> View<'a> {
         let mut out = near.scene();
         let (times, wide) = game.scope_view();
         let far = game.focal() * times;
-        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3], style, gloom: None, worn: None, fars: None }.scene();
+        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3], style, gloom: None, worn: None, fars: None, wants: None }.scene();
         let r = H as f32 * wide;
         for y in 0..H {
             for x in 0..W {
@@ -330,7 +344,7 @@ impl<'a> View<'a> {
                 out.rgb[(y * W + x) * 3..][..3].copy_from_slice(&c);
             }
         }
-        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb, style, gloom: None, worn: None, fars: None };
+        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb, style, gloom: None, worn: None, fars: None, wants: None };
         over.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: over.rgb }
     }
@@ -340,7 +354,7 @@ impl<'a> View<'a> {
         if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.signs_only) {
             // What the drone sees, torn where it is almost out of reach, and the signs of his own screen over it.
             let hung = super::from_air::Hung::of(game);
-            let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, rgb: Vec::new() };
+            let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, wants: None, rgb: Vec::new() };
             // His eyes are the same that see everything else: white after a stun grenade, behind dark glasses, with a lamp in them.
             let mut rgb = if game.player().blind > 0 { vec![250; W * H * 3] } else {
                 let mut rgb = hung.map_or_else(|| super::from_air::picture(game, &cam), |h| super::from_air::filmed(game, &h, super::bodycam::air_turns(game))).rgb;
@@ -366,7 +380,7 @@ impl<'a> View<'a> {
         if let Some(pose) = game.worn_camera() {
             return super::bodycam::draw(game, pose);
         }
-        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, rgb: self.scene().rgb };
+        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, wants: None, rgb: self.scene().rgb };
         view.open_sight();
         view.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb }
@@ -417,7 +431,7 @@ impl<'a> View<'a> {
         }
         if self.game.config.graded && self.style.is_some() {
             let grade = super::grade::Grade::of(self.game.seed);
-            if self.game.config.detailed { grade.on_people(&mut rgb, &|x, y| whose[x][y] > 0) } else { grade.on(&mut rgb) }
+            if self.game.config.detailed && self.game.config.dark == 0.0 { grade.on_detail(&mut rgb) } else if self.game.config.detailed { grade.on_people(&mut rgb, &|x, y| whose[x][y] > 0) } else { grade.on(&mut rgb) }
         }
         self.game.through_glasses(&mut rgb);
         if self.style.is_some() {
@@ -448,8 +462,10 @@ impl<'a> View<'a> {
     /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody, and so do those that are not `asked` for.
     pub(super) fn columns(&self, people: bool, asked: &(dyn Fn(usize) -> bool + Sync)) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
         let blurs = self.game.config.faces_blurred && !people;
+        let t = took::now();
         let mut cards = self.cards();
         self.shapes(&mut cards);
+        let t = took::add(0, t);
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
         for (i, card) in cards.iter().enumerate() {
             let (dx, dz) = (card.x - self.eye[0], card.z - self.eye[2]);
@@ -477,6 +493,7 @@ impl<'a> View<'a> {
         // For who is seen nothing that grows behind the last of them matters.
         let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i != self.game.me)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
         let grows = self.growth(&|x| asked(x) && (!people || others(&by_column[x])), if people { last + 1.0 } else { f32::INFINITY });
+        took::add(1, t);
         let beams = if people { Vec::new() } else { self.beams() };
         if !blurs {
             return by_column.par_iter().enumerate().map(|(x, seen)| if !asked(x) || people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref(), &beams, None) }).unzip();
@@ -642,6 +659,7 @@ impl<'a> View<'a> {
     fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>, beams: &[super::houses::Beam], skin: Option<&mut Vec<super::mosaic::Skin>>) -> ([[u8; 3]; H], [u16; H]) {
         // Of each point of a face: whose card it is of and what was painted there.
         let mut faces: Option<Box<[(u32, [u8; 3]); H]>> = skin.is_some().then(|| Box::new([(u32::MAX, [0; 3]); H]));
+        let t = took::now();
         let (mut out, mut whose) = ([[0u8; 3]; H], [0u16; H]);
         let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
@@ -658,6 +676,7 @@ impl<'a> View<'a> {
             let d = b * b - c;
             if c > 0.0 { 0.0 } else { -b + d.max(0.0).sqrt() }
         };
+        let wants = self.wants.as_ref().map(|w| &w[x]);
         let (horizon, focal) = (self.horizon, self.focal);
         let row_of = |h: f32, far: f32| horizon - focal * (h - ey) / (far * square);
         // What this line of sight meets, from near to far. A wall that stands on the ground and rises out of the picture shuts off
@@ -717,6 +736,7 @@ impl<'a> View<'a> {
         }
         hits.retain(|h| h.0 <= shut);
         let front = self.nearest_walls(&hits, line);
+        let t = took::add(2, t);
         // The ground from the feet to the horizon: every step fills the rows it rises above the ones before.
         let mut depth = [f32::INFINITY; H];
         let mut grassy = [false; H];
@@ -740,7 +760,13 @@ impl<'a> View<'a> {
             let part = (far - before) / rows.len() as f32;
             let grain = rungs.grain(far, (far / focal * part).sqrt(), game.config.detailed);
             rungs.paint(sod_at);
+            let mut last: Option<[u8; 3]> = None;
             for y in rows.clone().step_by(grain.every) {
+                let to = (y + grain.every).min(rows.end);
+                if let Some(c) = last.filter(|_| !(y..to).any(|y| wanted(wants, y))) {
+                    (over[y..to].fill(1.0), out[y..to].fill(c));
+                    continue;
+                }
                 let at = before + part * ((rows.end - y) as f32 - 0.5);
                 let (x, z) = (ex + dx * at, ez + dz * at);
                 // Towards a border and on steep ground the earth takes over, and that is painted after.
@@ -749,7 +775,9 @@ impl<'a> View<'a> {
                     continue;
                 }
                 over[y..(y + grain.every).min(rows.end)].fill(if closed > 0.95 { 1.0 } else { closed });
-                out[y..(y + grain.every).min(rows.end)].fill(ink(rungs.at(&grain, at, x, z, game.outdoors.open(game, self.style.as_ref().expect("with `close`"), x, z, at), g.shade(x, z))));
+                let c = ink(rungs.at(&grain, at, x, z, game.outdoors.open(game, self.style.as_ref().expect("with `close`"), x, z, at), g.shade(x, z)));
+                out[y..(y + grain.every).min(rows.end)].fill(c);
+                last = wants.map(|_| c);
             }
         };
         // With `close` every row finds its own place between two steps, so they may be longer.
@@ -825,10 +853,21 @@ impl<'a> View<'a> {
             before = far;
             far += (0.03 + on) * longer;
         }
+        let t = took::add(3, t);
         // The steps only say what hides. Every point of the ground is painted where its own look meets it, or the steps would show as bands.
         if let Some(style) = &self.style {
             let mut kept = outdoors::Wide::default();
+            let mut last = [0u8; 3];
+            let loose = wants.is_some() && focal < SHARP_FOCAL;
             for y in (filled..H).filter(|y| over[*y] < 1.0) {
+                if loose && y % 2 == 1 && y > filled + 1 && y + 1 < H && over[y - 1] == 0.0 && over[y] == 0.0 && over[y + 1] == 0.0 {
+                    continue;
+                }
+                // Neither what nobody looks at, nor what a wall stands before.
+                if y > filled && (!wanted(wants, y) || game.config.detailed && front[y] < since[y] - 0.05) {
+                    out[y] = last;
+                    continue;
+                }
                 let (before, after, falls) = (since[y], depth[y], (horizon - y as f32 - 0.5) * square / focal);
                 let above = |t: f32| ey + falls * t - game.land.surface(ex + dx * t, ez + dz * t);
                 let (a, b) = (above(before).max(0.0), above(after));
@@ -840,10 +879,21 @@ impl<'a> View<'a> {
                 let light = if let Some(g) = grows.filter(|_| game.config.detailed) { let by = plants::kept(g.shade(x, z)); light.map(|v| v * by) } else { light };
                 let c = self.lit([0, 1, 2].map(|k| c[k] * light[k]), at, curtain);
                 out[y] = ink(if over[y] > 0.0 { mix(c, out[y].map(f32::from), over[y]) } else { c });
+                last = out[y];
             }
         }
+        if wants.is_some() && focal < SHARP_FOCAL && self.style.is_some() {
+            for y in (filled + 2..H.saturating_sub(1)).filter(|y| y % 2 == 1 && over[*y - 1] == 0.0 && over[*y] == 0.0 && over[*y + 1] == 0.0) {
+                out[y] = std::array::from_fn(|k| ((u16::from(out[y - 1][k]) + u16::from(out[y + 1][k])) / 2) as u8);
+            }
+        }
+        let t = took::add(4, t);
         for y in 0..if game.raid.is_some() { 0 } else { filled } {
             if let Some(style) = &self.style {
+                if y > 0 && y + 1 < filled && !wanted(wants, y) {
+                    out[y] = out[y - 1];
+                    continue;
+                }
                 let up = (horizon - y as f32 - 0.5) * square / focal;
                 let long = (1.0 + up * up).sqrt();
                 let mut sky = game.outdoors.sky(style, [dx / long, up / long, dz / long], game.config.detailed);
@@ -860,6 +910,7 @@ impl<'a> View<'a> {
             let sky = mix(SKY, [96.0, 140.0, 200.0], (-below / H as f32).clamp(0.0, 1.0));
             out[y] = ink(if (y as f32) > row_of(ey + 60.0, curtain.max(1.0)) { mix(sky, BLUE, 0.4) } else { sky });
         }
+        let t = took::add(5, t);
         hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
         hits.dedup_by_key(|h| h.2);
         // First what lies flat, seen from above or from below, by how far every point of it is: on a floor stand walls and people.
@@ -883,7 +934,7 @@ impl<'a> View<'a> {
                 continue;
             }
             if self.style.is_some() && b.solid != Solid::Trunk {
-                self.built_flat(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front }, line, near, far, i, curtain);
+                self.built_flat(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front, wants }, line, near, far, i, curtain);
                 continue;
             }
             let flat = if b.solid == Solid::Glass { None } else if ey > b.y[1] { Some((row_of(b.y[1], far), row_of(b.y[1], near), b.y[1], 1.08)) } else if ey < b.y[0] { Some((row_of(b.y[0], near), row_of(b.y[0], far), b.y[0], 0.55)) } else { None };
@@ -898,7 +949,9 @@ impl<'a> View<'a> {
                 }
             }
         }
+        let t = took::add(6, t);
         self.shadows(&mut out, &depth, &grassy, x, cards, seen);
+        let mut t = took::add(7, t);
         let mut nearest = [f32::INFINITY; H];
         // At dusk and at night how far away the smoke is that covers a point.
         let mut smoky = if game.config.dark > 0.0 && self.gloom.is_some() { vec![f32::INFINITY; H] } else { Vec::new() };
@@ -916,8 +969,10 @@ impl<'a> View<'a> {
             while let Some((at, c)) = cards_left.next_if(|(at, _)| *at >= near) {
                 if let Some(g) = grows {
                     g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+                    t = took::add(9, t);
                 }
                 self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy, faces.as_deref_mut().map(|f| (f, *c)));
+            t = took::add(10, t);
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -934,6 +989,7 @@ impl<'a> View<'a> {
                     continue;
                 }
                 g.paint(x, near, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+                t = took::add(9, t);
             }
             if rich && b.solid == Solid::Leaves {
                 let r = (b.hi[0] - b.lo[0]) / 2.0;
@@ -949,10 +1005,11 @@ impl<'a> View<'a> {
             }
             if self.style.is_some() && b.solid != Solid::Trunk {
                 let before = ((self.gloom.is_some() || self.fars.is_some()) && b.solid != Solid::Glass).then(|| Box::new(out));
-                self.built(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front }, line, near, far, i, curtain);
+                self.built(&mut Canvas { out: &mut out, whose: &mut whose, depth: &mut depth, front: &front, wants }, line, near, far, i, curtain);
                 if let Some(before) = before {
                     (0..H).filter(|y| before[*y] != out[*y]).for_each(|y| built[y] = near);
                 }
+                t = took::add(8, t);
                 continue;
             }
             let (hx, hz) = (ex + dx * near, ez + dz * near);
@@ -983,11 +1040,14 @@ impl<'a> View<'a> {
         for (at, c) in cards_left {
             if let Some(g) = grows {
                 g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+                t = took::add(9, t);
             }
             self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy, faces.as_deref_mut().map(|f| (f, *c)));
+            t = took::add(10, t);
         }
         if let Some(g) = grows {
             g.paint(x, 0.0, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+            t = took::add(9, t);
         }
         if let (Some(skin), Some(faces)) = (skin, faces.as_deref()) {
             // What grass, leaves or a wall have covered since is no face any more. Of who fell nobody keeps count, so there the paint has to be untouched.
@@ -1019,6 +1079,7 @@ impl<'a> View<'a> {
                 }
             }
         }
+        took::add(11, t);
         (out, whose)
     }
 

@@ -1352,6 +1352,8 @@ pub(super) struct Canvas<'c> {
     pub depth: &'c mut [f32; H],
     /// How far the nearest wall is that will be drawn over a row: what lies behind it need not be painted first.
     pub front: &'c [f32; H],
+    /// Which rows anybody looks at; none: all.
+    pub wants: Option<&'c [u64; H.div_ceil(64)]>,
 }
 
 /// The haze at a distance as one factor and one addition: rows that are about as far share it.
@@ -1644,6 +1646,10 @@ impl View<'_> {
         let joint = if b.solid == Solid::Wall { 0.0 } else { 0.03 };
         for y in rows {
             if to.depth[y] < near + joint || to.front[y] < near {
+                continue;
+            }
+            if !super::view::wanted(to.wants, y) {
+                (to.out[y], to.whose[y]) = ([91, 90, 88], 0);
                 continue;
             }
             let up = up_at(y);

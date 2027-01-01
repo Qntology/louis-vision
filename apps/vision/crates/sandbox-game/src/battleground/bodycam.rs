@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
+use super::took;
 use super::moves::soft;
 use super::falling_light::Falling;
 use super::look::Style;
@@ -473,6 +474,11 @@ struct Gathers<'a> {
     asked: Vec<bool>,
 }
 
+/// Squares of the finished picture by which it is said what of it the arms hide.
+const CELL: usize = 8;
+/// One point in so many is asked how light it is, to set the film by.
+const SETS_BY: usize = 91;
+
 /// Where a line of sight goes through a pinhole that looks along the yaw of the camera: aside and up, as tangents.
 fn tangents(d: V) -> Option<(f32, f32)> {
     (d[2] > 0.06).then(|| (d[0] / d[2], d[1] / d[2]))
@@ -514,6 +520,80 @@ impl<'a> Gathers<'a> {
             }
         }
         all
+    }
+
+    /// Tells both paintings which of their points the lens will ask for: none for the black corners, none for what the arms hide, and of each only where the
+    /// other has nothing better. Gives which squares of the picture the arms hide.
+    fn wants_only_what_is_seen(&mut self, pose: &Pose, arms: Option<&super::bodycam_arms::Arms>, turns: [f32; 2]) -> Vec<bool> {
+        let (wide, high) = (W / CELL, H / CELL);
+        let mut hidden = arms.map_or_else(|| vec![false; wide * high], |a| a.hides(CELL));
+        // What a turn smears is taken from beside each point.
+        let focal = Lens::WORN.focal();
+        let long = (turns[0] * OPEN_S * focal).hypot(turns[1] * OPEN_S * focal).min(46.0);
+        for _ in 0..if long < 1.6 { 0 } else { (long / 2.0 / CELL as f32).ceil() as usize } {
+            let was = hidden.clone();
+            hidden.iter_mut().enumerate().filter(|(_, h)| **h).for_each(|(k, h)| {
+                let (x, y) = ((k % wide) as i32, (k / wide) as i32);
+                *h = (-1..=1).all(|b| (-1..=1).all(|a| { let (x, y) = ((x + a).clamp(0, wide as i32 - 1), (y + b).clamp(0, high as i32 - 1)); was[y as usize * wide + x as usize] }));
+            });
+        }
+        let turned = Turned::of(pose);
+        let mut wants = [vec![[0u64; H.div_ceil(64)]; W], vec![[0u64; H.div_ceil(64)]; W]];
+        let (near, far) = ((NARROW, self.narrow.horizon), (self.wide.focal, self.wide.horizon));
+        // All points of a painting between these tangents, and some about them: lines and rows are mixed with their neighbours.
+        let mut marks = |which: usize, u: [f32; 2], v: [f32; 2], alone: bool| {
+            let (focal, horizon) = [near, far][which];
+            // How light a place is is known for every third row, and the wide one has not all its lines.
+            let (by, over) = if alone { ([1.0, 4.0][which], 1.0) } else { ([3.0, 6.0][which], 5.0) };
+            let (x0, x1) = (MIDDLE.0 + focal * u[0] - by, MIDDLE.0 + focal * u[1] + by);
+            let (y0, y1) = (horizon - focal * v[1] - over, horizon - focal * v[0] + over);
+            if x1 < 0.0 || y1 < 0.0 || x0 >= W as f32 || y0 >= H as f32 {
+                return;
+            }
+            let (x0, x1, y0, y1) = (x0.max(0.0) as usize, (x1 as usize).min(W - 1), y0.max(0.0) as usize, (y1 as usize).min(H - 1));
+            let mut bits = [0u64; H.div_ceil(64)];
+            (y0..=y1).for_each(|y| bits[y / 64] |= 1 << (y % 64));
+            wants[which][x0..=x1].iter_mut().for_each(|line| line.iter_mut().zip(bits).for_each(|(a, b)| *a |= b));
+        };
+        let asks = |x: [usize; 2], y: [usize; 2], marks: &mut dyn FnMut(usize, [f32; 2], [f32; 2], bool)| {
+            let alone = x[0] == x[1];
+            let ends: Vec<Option<(f32, f32)>> = y.iter().flat_map(|y| x.iter().map(|x| tangents(turned.way((*x).min(W - 1), (*y).min(H - 1))))).collect();
+            let some: Vec<(f32, f32)> = ends.iter().flatten().copied().collect();
+            if some.is_empty() {
+                return;
+            }
+            let range = |of: &dyn Fn(&(f32, f32)) -> f32| some.iter().map(of).fold([f32::INFINITY, f32::NEG_INFINITY], |r, v| [r[0].min(v), r[1].max(v)]);
+            // Where a corner has no place at all, the square goes on to the side without an end.
+            let (mut u, mut v) = (range(&|p| p.0), range(&|p| p.1));
+            if some.len() < 4 {
+                (u, v) = ([u[0] - 9.0, u[1] + 9.0], [v[0] - 9.0, v[1] + 9.0]);
+            }
+            let parts = [(u[0], v[0]), (u[0], v[1]), (u[1], v[0]), (u[1], v[1])].map(|(u, v)| self.of_the_narrow(u, v));
+            if parts.iter().any(|p| *p > 0.0) || some.len() < 4 || u[0] < 0.0 && u[1] > 0.0 {
+                marks(0, u, v, alone);
+            }
+            if parts.iter().any(|p| *p < 1.0) || some.len() < 4 {
+                marks(1, u, v, alone);
+            }
+        };
+        let from_middle = |x: usize, y: usize| (x as f32 + 0.5 - MIDDLE.0).hypot(y as f32 + 0.5 - MIDDLE.1);
+        for (k, hidden) in hidden.iter().enumerate() {
+            let (x, y) = (k % wide * CELL, k / wide * CELL);
+            let nearest = [(x, y), (x + CELL, y), (x, y + CELL), (x + CELL, y + CELL)].map(|(x, y)| from_middle(x, y)).into_iter().fold(f32::INFINITY, f32::min);
+            if !hidden && nearest < BLACK[0] + 32.0 {
+                asks([x, x + CELL], [y, y + CELL], &mut marks);
+            }
+        }
+        // By these the film is set, whoever stands before them.
+        for i in (0..W * H / SETS_BY).map(|i| i * SETS_BY) {
+            let (x, y) = (i % W, i / W);
+            if hidden[y / CELL * wide + x / CELL] && from_middle(x, y) < 470.0 {
+                asks([x, x], [y, y], &mut marks);
+            }
+        }
+        let [a, b] = wants;
+        (self.narrow.wants, self.wide.wants) = (Some(a), Some(b));
+        hidden
     }
 
     /// 1 where the narrow painting has a place, 0 where the wide one is needed.
@@ -598,6 +678,7 @@ fn lights(view: &View, light: &Falling) -> Lit {
     let Some(fars) = &view.fars else { return Vec::new() };
     let (asks, one) = (light.asks(), in_steps(1.0));
     fars.par_iter().enumerate().map(|(x, far)| {
+        let t = took::now();
         let mut out = [[one, 0u8]; H];
         let Some(far) = far.get() else { return out };
         let u = (x as f32 + 0.5 - MIDDLE.0) / view.focal;
@@ -624,6 +705,7 @@ fn lights(view: &View, light: &Falling) -> Lit {
                 y += 1;
             }
         }
+        took::add(12, t);
         out
     }).collect()
 }
@@ -643,8 +725,11 @@ struct Gathered {
 }
 
 /// `film`: it is for the film, by how light every place is; else the paint as it is.
-fn gathered(game: &Battle, pose: Pose, people: bool, film: bool) -> Gathered {
-    let g = Gathers::new(game, pose, people);
+/// `arms`: what stands before all of it and is painted over it.
+fn gathered(game: &Battle, pose: Pose, people: bool, film: bool, arms: Option<&super::bodycam_arms::Arms>) -> Gathered {
+    let mut g = Gathers::new(game, pose, people);
+    let hidden = if people || !game.config.detailed { Vec::new() } else { g.wants_only_what_is_seen(&pose, arms, game.worn_by(game.me).turns) };
+    let g = g;
     let painted = sparse(&g.asked, g.wide.focal, people);
     let ((narrow, near_lit), (wide, far_lit)) = rayon::join(
         || {
@@ -680,17 +765,32 @@ fn gathered(game: &Battle, pose: Pose, people: bool, film: bool) -> Gathered {
         let same = one == from[p][q + 1] && one == from[p + 1][q] && one == from[p + 1][q + 1];
         Some((c, if same { one } else { found_in(from, i, j).map(|v| (v + 0.5) as u8) }))
     };
+    let t = took::now();
     let sets = (film && !people).then(|| Exposes::new(game, &pose, &falls));
+    took::add(17, t);
     let mut rgb = vec![0u8; if people { 0 } else { W * H * 3 }];
     // The paintings lie line by line from the left: some rows at a time and down in each, what follows lies near at hand.
     const BAND: usize = 16;
     rgb.par_chunks_mut(W * 3 * BAND).enumerate().for_each(|(band, rows)| {
+        let t = took::now();
         let high = rows.len() / (W * 3);
+        // Squares that the arms hide have one colour.
+        let mut flat = [[0u8; 3]; W / CELL];
         for (x, y) in (0..W).flat_map(|x| (0..high).map(move |y| (x, y))) {
+            let (i, row) = (x / CELL, band * BAND + y);
+            if hidden.get(row / CELL * (W / CELL) + i) == Some(&true) && (x % CELL, y % CELL) != (0, 0) {
+                rows[(y * W + x) * 3..][..3].copy_from_slice(&flat[i]);
+                continue;
+            }
             if let Some((c, lit)) = falls(x, band * BAND + y) {
-                rows[(y * W + x) * 3..][..3].copy_from_slice(&sets.as_ref().map_or(c, |s| s.on(c, lit)));
+                let c = sets.as_ref().map_or(c, |s| s.on(c, lit));
+                if (x % CELL, y % CELL) == (0, 0) {
+                    flat[i] = c;
+                }
+                rows[(y * W + x) * 3..][..3].copy_from_slice(&c);
             }
         }
+        took::add(13, t);
     });
     let scene = sets.map(|s| s.scene);
     if !people && game.player().looks_through().is_none() {
@@ -707,7 +807,7 @@ fn gathered(game: &Battle, pose: Pose, people: bool, film: bool) -> Gathered {
 
 /// As [`View::shown`] says it, in the bent picture and behind his own arms: who, how many points, the middle of them across, the highest and the lowest row.
 pub(super) fn shown(game: &Battle, pose: Pose) -> Vec<(usize, u32, f32, usize, usize)> {
-    let whose = gathered(game, pose, true, false).whose;
+    let whose = gathered(game, pose, true, false, None).whose;
     let arms = game.arms_before(&pose);
     let mut found: std::collections::BTreeMap<u16, (u32, f32, usize, usize)> = Default::default();
     for (x, line) in whose.iter().enumerate() {
@@ -782,7 +882,7 @@ impl Exposes {
         let much: Vec<f32> = (0..256).map(|k| DARKEST * (k as f32 / 255.0 * STEPS).exp()).collect();
         let day = game.config.dark < 0.25;
         // Set by what is not sky, off some points and not near the corners.
-        let some = (0..W * H / 91).into_par_iter().map(|i| i * 91).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
+        let some = (0..W * H / SETS_BY).into_par_iter().map(|i| i * SETS_BY).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
         let mut some: Vec<f32> = some.filter(|(_, lit)| !day || lit[1] < 128).map(|(c, lit)| light(&c) * much[lit[0] as usize]).collect();
         some.sort_by(f32::total_cmp);
         let usual = some.get(some.len() / 2).copied().unwrap_or(100.0).max(1.5);
@@ -864,13 +964,16 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     }
     let smoke = game.clouds.iter().any(|c| (0..3).map(|k| (c.at[k] - pose.at[k]).powi(2)).sum::<f32>().sqrt() < c.radius() * 0.85 * game.smoke_part(game.me));
     let film = me.looks_through().map(|t| t.on_film());
+    let t = took::now();
+    let arms = game.arms_before(&pose);
+    took::add(14, t);
     // A tube has made its own light of it.
     let Gathered { mut rgb, mut whose, scene } = if smoke {
         let shade = 196.0 * over.gloom.as_ref().map_or(1.0, |g| g.in_smoke());
         let scene = film.is_none().then(|| Scene { usual: shade.max(1.5), roofed: false, lamp: false, overcast: true });
         Gathered { rgb: vec![if scene.is_some() { kept(shade) } else { shade } as u8; W * H * 3], whose: Vec::new(), scene }
     } else {
-        gathered(game, pose, false, film.is_none())
+        gathered(game, pose, false, film.is_none(), arms.as_ref())
     };
     if over.style.is_some() && !smoke {
         if game.homes.is_some() {
@@ -880,7 +983,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     }
     let w = game.worn_by(game.me);
     let mut rgb = smeared(rgb, w.turns, pose.pitch);
-    if let Some(arms) = game.arms_before(&pose) {
+    if let Some(arms) = arms {
         arms.paint(&mut rgb, &mut whose, scene.is_some());
     }
     if film.is_some() {
@@ -1028,6 +1131,7 @@ impl Film {
         let glow = (self.burns < 255.0).then(|| Halo::of(&|i| curve[light(&rgb[i * 3..i * 3 + 3]) as usize], self.burns));
         let mut out = vec![0u8; W * H * 3];
         out.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| {
+            let t = took::now();
             let mut dice = (step as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32 + 1).wrapping_mul(0x85eb_ca6b) | 1;
             for (x, p) in row.chunks_exact_mut(3).enumerate() {
                 let (dx, dy) = (x as f32 + 0.5 - MIDDLE.0, y as f32 + 0.5 - MIDDLE.1);
@@ -1057,6 +1161,7 @@ impl Film {
                     p[k] = ((v + more * (1.0 - v / 262.0).max(0.0) + noise) * open).clamp(0.0, 255.0) as u8;
                 }
             }
+            took::add(16, t);
         });
         out
     }
@@ -1127,7 +1232,7 @@ fn recording(rgb: &mut [u8], game: &Battle) {
 /// For setting the film beside footage: what comes through the lens before the film has it.
 pub fn before_the_film(game: &Battle) -> Option<GameFrame> {
     let pose = game.worn_camera()?;
-    let mut rgb = smeared(gathered(game, pose, false, false).rgb, game.worn_by(game.me).turns, pose.pitch);
+    let mut rgb = smeared(gathered(game, pose, false, false, None).rgb, game.worn_by(game.me).turns, pose.pitch);
     if let Some(arms) = game.arms_before(&pose) {
         arms.paint(&mut rgb, &mut Vec::new(), false);
     }
