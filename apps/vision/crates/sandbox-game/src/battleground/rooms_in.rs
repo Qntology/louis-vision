@@ -477,7 +477,7 @@ impl Survivor {
             return Some(vec![StepInput::wait(1)]);
         }
         let (feet, lean) = (self.behind.stands_at(), self.rooms.leaned * super::super::lean::eye_goes(false)[0]);
-        if !self.line_is_clear([feet[0] + yaw.cos() * lean, feet[1] - yaw.sin() * lean], yaw + foe.right) {
+        if !self.line_is_clear([feet[0] + yaw.cos() * lean, feet[1] - yaw.sin() * lean], yaw + foe.right, 10.0) {
             return None;
         }
         self.rooms.did.bursts += 1;
@@ -608,7 +608,12 @@ impl Survivor {
         self.rooms.did.peeks += 1;
         let keys: Vec<&str> = self.leans_over(&task).into_iter().collect();
         let eye = on(step + lean);
-        if !self.line_is_clear(eye, way(eye, him)) {
+        if self.somebody_passes(&gap) {
+            // This act is a long one and fires where he is not seen yet: not while another goes through the door.
+            self.rooms.task.as_mut()?.backs += 1;
+            return (task.backs < 12).then(|| vec![StepInput::wait(5)]);
+        }
+        if !self.line_is_clear(eye, way(eye, him), 16.0) {
             return Some(vec![StepInput::wait(4)]);
         }
         // His chest lies under the eye.

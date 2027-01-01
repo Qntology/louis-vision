@@ -241,7 +241,7 @@ impl Survivor {
                 eprintln!("[BATTLE AIMS] t{now} by {} mates {all:?} may {}", o.squad.me, o.squad.may_fire(me, way, far, now));
             }
         }
-        let strict = self.rooms.on && !self.rooms.is_busy() && { self.minds_who_goes(); !self.line_is_clear(self.behind.stands_at(), way) };
+        let strict = self.rooms.on && !self.rooms.is_busy() && { self.minds_who_goes(); !self.line_is_clear(self.behind.stands_at(), way, 10.0) };
         if self.rooms.on && !strict {
             self.fires_short_near_the_others(act, way);
         }

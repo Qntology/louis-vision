@@ -23,6 +23,8 @@ const TOGETHER: f32 = 45.0;
 const BODY: f32 = 0.5;
 const STRAYS: f32 = 0.02;
 const BESIDE: f32 = 2.5;
+/// He who is near may step aside while a burst lasts, and so far that brings him.
+const A_STEP: f32 = 0.85;
 const STRETCHED: f32 = 1.9;
 /// A round that has missed is dangerous so much farther on.
 const GOES_ON: f32 = 110.0;
@@ -226,7 +228,8 @@ impl Squad {
             let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
             let (off, away) = (turn_between(way, dx.atan2(dz)), dx.hypot(dz));
             let goes = if m.doing == Doing::Goes { 0.35 } else { 0.1 };
-            away > 45.0 || off.abs() > 1.35 || away > 0.9 && (off.sin() * away).abs() > BODY + 0.15 + goes + 2.0 * STRAYS * away + if away < 2.5 { 0.3 } else { 0.0 }
+            // Shoulder to shoulder one of the two has only to lean (980544).
+            away > 45.0 || off.abs() > if away < 1.3 { 2.0 } else { 1.35 } || away > 1.3 && (off.sin() * away).abs() > BODY + 0.15 + goes + 2.0 * STRAYS * away + if away < 4.0 { A_STEP } else { 0.0 }
         })
     }
 
@@ -345,9 +348,9 @@ mod tests {
         let near = told(0, &[(1, [0.8, 5.0], Doing::Holds)]);
         assert!(near.may_fire([0.0, 0.0], 0.0, 40.0, 110) || !near.may_fire_in_a_room([0.0, 0.0], 0.0, 110));
         assert!(!near.may_fire_in_a_room([0.0, 0.0], 0.0, 110) && near.may_fire_in_a_room([0.0, 0.0], 2.0, 110));
-        // Shoulder to shoulder with one who looks the same way.
+        // Shoulder to shoulder with one who may lean out the next moment: only away from him.
         let beside = told(0, &[(1, [0.8, 0.0], Doing::Holds)]);
-        assert!(beside.may_fire_in_a_room([0.0, 0.0], 0.0, 110) && !beside.may_fire_in_a_room([0.0, 0.0], 1.0, 110));
+        assert!(beside.may_fire_in_a_room([0.0, 0.0], -1.0, 110) && !beside.may_fire_in_a_room([0.0, 0.0], 0.0, 110));
     }
 
     #[test]

@@ -274,6 +274,11 @@ impl Survivor {
         }
     }
 
+    /// One of them is in the doorway or right before it.
+    pub(super) fn somebody_passes(&self, gap: &Gap) -> bool {
+        self.mates_about().iter().any(|(_, _, p)| { let (out, along) = gap.of(*p); (-1.2..2.4).contains(&out) && along.abs() < gap.half + 1.0 })
+    }
+
     pub(super) fn a_mate_is_inside(&self, gap: &Gap) -> bool {
         self.mates_about().iter().any(|(_, _, p)| { let (out, along) = gap.of(*p); (-14.0..0.3).contains(&out) && along.abs() < 11.0 })
     }
@@ -361,26 +366,27 @@ impl Survivor {
     /// Nobody of its side near the line, neither before nor behind whom it is meant for.
     #[cfg(test)]
     fn may_fire_here(&mut self, towards: f32) -> bool {
-        self.line_is_clear(self.behind.stands_at(), towards)
+        self.line_is_clear(self.behind.stands_at(), towards, 10.0)
     }
 
-    /// The same from where its eye is, and for as long as a burst lasts: one of them may go into the line meanwhile.
-    pub(super) fn line_is_clear(&mut self, eye: P, towards: f32) -> bool {
+    /// The same from where its eye is, and for so many steps as the burst lasts: one of them may go into the line meanwhile.
+    pub(super) fn line_is_clear(&mut self, eye: P, towards: f32, steps: f32) -> bool {
         let (me, at, now) = (self.own_place(), self.behind.stands_at(), self.now);
         let tracks = self.rooms.says.tracks;
         let Some(o) = &mut self.others else { return true };
         let from = [eye[0] - at[0] + me[0], eye[1] - at[1] + me[1]];
         // One of whom it does not know yet whether he stands or runs may be in the line with his next steps.
         let new = o.squad.known(now).any(|(k, m)| tracks[k].is_none_or(|t| t.first + 4 > now) && { let d = [m.at[0] - from[0], m.at[1] - from[1]]; d[0].hypot(d[1]) < 5.0 && turn_between(towards, d[0].atan2(d[1])).abs() < 1.3 });
-        let ahead: &[f32] = if on_trial("no-ahead") { &[0.0] } else { &[0.0, 5.0, 10.0] };
-        let may = !new && ahead.iter().all(|later| {
+        let may = !new && [0.0, steps / 2.0, steps].iter().all(|later| {
             let mut then = o.squad.clone();
             for (m, t) in then.mates.iter_mut().zip(tracks) {
                 if let (Some(m), Some(t)) = (m.as_mut(), t) {
                     m.at = [m.at[0] + t.goes[0] * later, m.at[1] + t.goes[1] * later];
                 }
             }
-            then.may_fire_in_a_room(from, towards, now)
+            // Nor from where its head comes to be right beside one of them: he is before the muzzle with the next step.
+            let beside = then.known(now).any(|(_, m)| m.when + 30 >= now && m.doing != Doing::Down && away(m.at, from) < 0.9);
+            !beside && then.may_fire_in_a_room(from, towards, now) && then.may_fire_in_a_room(me, towards, now)
         });
         o.did[2] += u32::from(!may);
         may
