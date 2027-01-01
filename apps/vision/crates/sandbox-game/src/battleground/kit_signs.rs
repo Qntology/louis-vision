@@ -30,6 +30,8 @@ const FOUND_AT: (usize, usize) = (PICK_AT.0 + 92, PICK_AT.1);
 /// Behind that, on a plate of its own: one figure, 1 to 4 the gun it is for, 5 whatever has a rail. So far off that no figure of the other runs into it.
 const MAKE_AT: (usize, usize, usize, usize) = (FOUND_AT.0 + 54, FOUND_AT.1, 20, 26);
 const MAKE_END: (usize, usize, usize) = (MAKE_AT.0 + 14, MAKE_AT.1 + 5, DOT_PX);
+/// Rounds have no number of their own: there it stands close to their picture, where that number would be.
+const ROUNDS_MAKE_LEFT: usize = FOUND_AT.0;
 
 /// What these signs say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -90,8 +92,11 @@ pub fn read(frame: &GameFrame) -> KitSigns {
     };
     let found = found();
     // Beside a gun nothing of the kind stands: its number says it.
-    let framed = [(1, 1), (MAKE_AT.2 - 2, 1), (1, MAKE_AT.3 - 2), (MAKE_AT.2 - 2, MAKE_AT.3 - 2)].iter().all(|(a, b)| close_to(frame.pixel((MAKE_AT.0 + a) as u32, (MAKE_AT.1 + b) as u32), PLATE, 34.0));
-    let make = (framed && !matches!(found, Some(Find::Gun(_)))).then(|| read_number(frame, MAKE_END, INK)).flatten().filter(|n| (1..=5).contains(n)).map(|n| n as u8 - 1);
+    let figure = |left: usize, most: u32| {
+        let framed = [(1, 1), (MAKE_AT.2 - 2, 1), (1, MAKE_AT.3 - 2), (MAKE_AT.2 - 2, MAKE_AT.3 - 2)].iter().all(|(a, b)| close_to(frame.pixel((left + a) as u32, (MAKE_AT.1 + b) as u32), PLATE, 34.0));
+        framed.then(|| read_number(frame, (left + MAKE_END.0 - MAKE_AT.0, MAKE_END.1, MAKE_END.2), INK)).flatten().filter(|n| (1..=most).contains(n)).map(|n| n as u8 - 1)
+    };
+    let make = match found { Some(Find::Gun(_)) => None, Some(_) => figure(MAKE_AT.0, 5), None => figure(ROUNDS_MAKE_LEFT, 4) };
     if !plate {
         return KitSigns { found, make, ..KitSigns::default() };
     }
@@ -225,8 +230,18 @@ impl View<'_> {
         let bagged = game.ware_at_his_feet().is_some_and(|w| w.room);
         let shown = game.nearest_find().filter(|_| !bagged && !game.map_open && game.aloft().is_none());
         if let Some(make) = shown.and_then(|(near, _)| game.make_of(near)) {
-            self.fill(MAKE_AT.0, MAKE_AT.1, MAKE_AT.2, MAKE_AT.3, PLATE);
-            self.number(MAKE_END.0, MAKE_END.1, u32::from(make) + 1, MAKE_END.2, WHITE);
+            let rounds = matches!(shown, Some((_, None)));
+            let left = if rounds { ROUNDS_MAKE_LEFT } else { MAKE_AT.0 };
+            self.fill(left, MAKE_AT.1, MAKE_AT.2, MAKE_AT.3, PLATE);
+            self.number(left + MAKE_END.0 - MAKE_AT.0, MAKE_END.1, u32::from(make) + 1, MAKE_END.2, WHITE);
+            if rounds {
+                // On a light ground as parts are, and beside the box one of the rounds that are in it, as long and as thick as it is beside the others.
+                self.fill(PICK_AT.0 + 32, PICK_AT.1, 52, 26, [196.0, 198.0, 200.0]);
+                let (case, whole, thick) = [(13, 17, 3), (11, 16, 4), (7, 10, 5), (16, 22, 4)][make as usize % 4];
+                let (x, foot) = (PICK_AT.0 + 72, PICK_AT.1 + 24);
+                self.fill(x, foot - whole, thick.max(3) - 2, whole - case, [176.0, 96.0, 58.0]);
+                self.fill(x - 1, foot - case, thick, case, [190.0, 140.0, 40.0]);
+            }
         }
         if let Some((_, Some(found))) = shown {
             let (left, top) = FOUND_AT;

@@ -401,6 +401,12 @@ mod tests {
             (all, wrong) = (all + 1, wrong + u32::from(blurred.make != Some(make)));
         }
         assert!(wrong * 20 <= all, "{wrong} of {all} read wrong through a stream");
+        // A part whose mark is not known has none, and its own number is not taken for one.
+        let mut b = plain();
+        let at = [b.fighters[0].x, b.fighters[0].y, b.fighters[0].z + 0.3];
+        b.lays(Find::Part { slot: RAIL as u8, kind: LAMP }, None, at);
+        let said = kit_signs::read(&b.frame());
+        assert!(said.make.is_none() && said.found.is_some(), "{said:?}");
         let mut bare = plain();
         assert_eq!(kit_signs::read(&bare.frame()).make, None);
         bare.fighters[0].armed = false;
