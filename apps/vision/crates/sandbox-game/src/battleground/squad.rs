@@ -47,8 +47,19 @@ pub enum Word {
     Areas(Vec<Report>),
     /// A sound: from where he heard it, and the way.
     Hears { from: P, way: f32, metres: f32 },
+    /// Whether he has the box of a drone in his hands, how far he is from cover, and whom the drone has shown.
+    Above { flies: bool, cover: f32, seen: Vec<Spot> },
     /// Himself: where, what he does, where he wants to go, how well he is and how many rounds he has.
     Me { at: P, doing: Doing, to: Option<P>, health: f32, rounds: u32 },
+}
+
+/// Somebody seen from above: where on the island, by how many metres that may be wrong, how he goes, and when that was.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Spot {
+    pub at: P,
+    pub wrong: f32,
+    pub goes: P,
+    pub when: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -112,6 +123,9 @@ pub struct Mate {
     pub when: u64,
     /// When he last said something of himself.
     pub told: u64,
+    /// He flies, and how many metres he has to cover.
+    pub flies: bool,
+    pub cover: f32,
 }
 
 /// What a member keeps in mind of the others.
@@ -121,6 +135,8 @@ pub struct Squad {
     pub mates: [Option<Mate>; MOST],
     /// Sounds the others heard, for a moment.
     heard: Vec<(P, f32, f32, u64)>,
+    /// Whom the drone of another has shown, till it is asked for.
+    pub spots: Vec<Spot>,
 }
 
 fn far(a: P, b: P) -> f32 {
@@ -137,12 +153,18 @@ impl Squad {
         match &said.word {
             Word::Areas(all) => return Some(all.clone()),
             Word::Hears { from, way, metres } => self.heard.push((*from, *way, *metres, said.when)),
+            Word::Above { flies, cover, seen } => {
+                if let Some(m) = self.mates[said.by].as_mut() {
+                    (m.flies, m.cover) = (*flies, *cover);
+                }
+                self.spots.extend(seen);
+            }
             Word::Me { at, doing, to, health, rounds } => {
                 let old = self.mates[said.by];
                 if old.is_none_or(|m| m.told <= said.when) {
                     // The mark over him is newer than his word.
                     let (at, when) = old.filter(|m| m.when > said.when).map_or((*at, said.when), |m| (m.at, m.when));
-                    self.mates[said.by] = Some(Mate { at, doing: *doing, to: *to, health: *health, rounds: *rounds, when, told: said.when });
+                    self.mates[said.by] = Some(Mate { at, doing: *doing, to: *to, health: *health, rounds: *rounds, when, told: said.when, flies: old.is_some_and(|m| m.flies), cover: old.map_or(40.0, |m| m.cover) });
                 }
             }
         }
@@ -154,7 +176,7 @@ impl Squad {
         let old = self.mates[who].filter(|m| m.told > 0 && now.saturating_sub(m.told) as f32 / 30.0 < OLD_S);
         self.mates[who] = Some(match old {
             Some(m) => Mate { at, when: now, ..m },
-            None => Mate { at, doing: Doing::Holds, to: None, health: 100.0, rounds: 0, when: now, told: 0 },
+            None => Mate { at, doing: Doing::Holds, to: None, health: 100.0, rounds: 0, when: now, told: 0, flies: false, cover: 40.0 },
         });
     }
 

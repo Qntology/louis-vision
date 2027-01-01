@@ -243,7 +243,7 @@ impl View<'_> {
         // Half of the light is left where the tube ends by its table; from well inside of that it fades, as at the edge of a lens (measured on the picture
         // of the game this is modelled on: whole to 0.5 of half the height, a fifth at 0.8, nothing at 0.95).
         let round = (self.focal.min(game.focal()) * t.wide.tan()).max(1.0);
-        Held { game, eye: self.eye, t, by_day, round, lamps, warm, whose: &|x, y| whose[x][y], sky: &|_, y, p| (y as f32) < self.horizon && i16::from(p[2]) + 2 >= i16::from(p[1]) }.shows(rgb);
+        Held { game, eye: self.eye, t, salt: 0, by_day, round, lamps, warm, whose: &|x, y| whose[x][y], sky: &|_, y, p| (y as f32) < self.horizon && i16::from(p[2]) + 2 >= i16::from(p[1]) }.shows(rgb);
     }
 }
 
@@ -252,6 +252,8 @@ pub(super) struct Held<'h> {
     pub game: &'h Battle,
     pub eye: [f32; 3],
     pub t: &'h Tube,
+    /// For its grain: other numbers, another grain.
+    pub salt: u64,
     /// How much lighter the tube makes a picture that nothing has made lighter yet.
     pub by_day: f32,
     /// Points from the middle of the picture to the edge of the tube.
@@ -271,7 +273,7 @@ impl Held<'_> {
         use rayon::prelude::*;
         const W: usize = FRAME_W as usize;
         const H: usize = FRAME_H as usize;
-        let Held { game, eye, t, by_day, round, lamps, warm, whose, sky: is_sky } = self;
+        let Held { game, eye, t, salt, by_day, round, lamps, warm, whose, sky: is_sky } = self;
         let (game, t, by_day, round) = (*game, *t, *by_day, *round);
         let is_warm = |x: usize, y: usize| { let who = whose(x, y); who > 0 && warm.get(who as usize - 1).copied().unwrap_or(false) };
         let sun = super::lamp::soft(0.3, 0.9, super::lamp::outside(game.config.dark));
@@ -296,7 +298,7 @@ impl Held<'_> {
                     p.fill(2);
                     continue;
                 }
-                let dice = hash2(game.step ^ 0x6772_6169, x as i32, y as i32);
+                let dice = hash2(game.step ^ 0x6772_6169 ^ salt, x as i32, y as i32);
                 let noise = ((dice & 255) as f32 / 127.5 - 1.0) * t.grain;
                 let here = light[y * W + x];
                 let detail = here - about.at(x, y);

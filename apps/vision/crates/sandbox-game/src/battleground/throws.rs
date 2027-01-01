@@ -155,6 +155,11 @@ impl Survivor {
         let way = turn_between(yaw, at) + (aside / metres).atan();
         self.thrown = Thrown { times: self.thrown.times + 1, smoked: self.thrown.smoked, last: Some(self.now), at: [metres * (yaw + way).sin(), metres * (yaw + way).cos()] };
         self.holds = [signs.grenades > 0, signs.smokes > 0, signs.stuns > 0];
+        Some(self.throws_so(way, up, flight))
+    }
+
+    /// So far to the right, looking so far up, and let go when only the flight is left of the fuse.
+    pub(super) fn throws_so(&mut self, way: f32, up: f32, flight: u32) -> Vec<StepInput> {
         let holds = |keys: &[&str], steps: u32| StepInput { buttons: vec!["0".into()], ..StepInput::hold(keys, steps) };
         let mut act = Vec::new();
         self.stand(&mut act);
@@ -172,7 +177,7 @@ impl Survivor {
         act.push(StepInput::wait(THROWN_IN + 2));
         act.extend(press("1", 2));
         act.extend(self.aim(0.0, -self.pitch));
-        Some(act)
+        act
     }
 }
 

@@ -26,6 +26,9 @@ pub mod behind;
 mod caught;
 #[path = "doubts.rs"]
 mod doubts;
+/// What it does with a drone.
+#[path = "from_above.rs"]
+pub mod from_above;
 #[path = "knows_areas.rs"]
 mod knows_areas;
 #[path = "with_others.rs"]
@@ -469,6 +472,11 @@ pub struct Survivor {
     /// The things it knows to stand about, and what it does behind them; and the way to the middle of the next zone by the last map.
     pub behind: behind::Behind,
     middle_way: Option<f32>,
+    /// What a drone has shown it, where the rules know of drones.
+    above: Option<Box<from_above::Scout>>,
+    /// Who is told all may be told where his feet stand too, only to know whether they have moved at all: his pictures are not painted then, two pictures of
+    /// nothing are alike, and by those he would take himself to be caught at every step.
+    pub feet: Option<[f32; 2]>,
 }
 
 /// Steps a way to heal takes with the longest of them.
@@ -524,7 +532,7 @@ impl Default for Survivor {
             lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None,
+            caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), middle_way: None, above: None, feet: None,
         }
     }
 }
@@ -553,7 +561,7 @@ impl Survivor {
         let views = std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(if config.official_screen { 4 } else { 0 });
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { above: (config.drones && !on_trial("no-drone")).then(Default::default), throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -1611,6 +1619,11 @@ impl Survivor {
             look
         };
         self.learns_of_cover(frame, signs);
+        if let Some(act) = self.minds_the_box(signs, look) {
+            // His feet stand still, and the mouse turns the drone and not him.
+            self.tells_the_others(signs, &act);
+            return act;
+        }
         let free = self.comes_free(frame, signs, look);
         let stance = if self.lies { 2 } else { usize::from(self.low) };
         self.risk = self.risk_of(signs, look);
@@ -1621,6 +1634,10 @@ impl Survivor {
             }
         }
         self.learns_of_areas(signs, look);
+        if let Some(yaw) = signs.heading.filter(|_| !signs.map_open) {
+            self.crosses_with_the_eye(look, yaw);
+        }
+        let free = free.or_else(|| self.acts_on_what_it_showed(signs, look));
         let free = free.or_else(|| self.throws_over(signs, look));
         let free = free.or_else(|| self.smokes_between(signs));
         let free = free.or_else(|| self.stands_still_to_see(signs, look));
@@ -1689,6 +1706,10 @@ impl Survivor {
 
     /// How far off the ear has somebody in this direction, if it heard him just now.
     fn heard_at(&self, at: f32) -> Option<f32> {
+        // Whom a drone has seen there it knows better.
+        if let Some(metres) = self.is_so_far_off(at) {
+            return Some(metres);
+        }
         [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp)
     }
 
@@ -1816,7 +1837,7 @@ impl Survivor {
         // Closer than some fifteen metres he stands below the horizon by more than a tenth.
         let foe = foe.filter(|f| {
             let heard = || [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).any(|b| b.age < 4.0 && b.metres < 60.0 && turn_between(b.at, yaw + f.right).abs() < 0.5);
-            !(self.quiet && armed) || self.hurt_at.is_some_and(|when| self.now < when + 90) || self.pitch + f.up < -0.1 || heard()
+            (self.told_all || !self.is_behind_a_wall_there(yaw + f.right)) && !(self.quiet && armed) || self.hurt_at.is_some_and(|when| self.now < when + 90) || self.pitch + f.up < -0.1 || heard()
         });
         let hears = |player: &Self, kind: NoiseKind, reach: f32, age: f32| {
             let near = |b: &super::hearing::Belief| b.metres < reach && b.age < age;
@@ -1917,6 +1938,9 @@ impl Survivor {
             }
         }
         if armed && foe.is_none() && !signs.hurt && !self.hurry && !self.indoors {
+            if let Some(act) = self.guards_who_flies(yaw) {
+                return act;
+            }
             if let Some(way) = self.wants_to_his_side() {
                 return self.go(yaw.rem_euclid(TAU), way.rem_euclid(TAU), &look.ways);
             }
@@ -2313,6 +2337,8 @@ impl Survivor {
         let (houses, turned) = ((self.searched.len(), self.not_in.len()), (self.round_it.0, self.round_it.1));
         self.behind.moved = false;
         self.behind.fresh.clear();
+        self.feet = self.feet.map(|_| [game.player().x, game.player().z]);
+        self.looks_from_above(game, told.people);
         let mut act = self.decide(frame, &signs, &look);
         if trace && !self.behind.fresh.is_empty() {
             // What it takes for cover, and how much of that would stop a round.
@@ -2358,7 +2384,7 @@ impl Survivor {
         if self.thinks > 0 {
             act.insert(0, StepInput::wait(self.thinks));
         }
-        self.went = heads(&act);
+        self.went = if self.holds_the_box() { vec![0.0; act.iter().map(|s| s.repeat.0 as usize).sum()] } else { heads(&act) };
         if trace && self.knew.is_some() {
             eprintln!("[BATTLE ADVICE] t{} {:?}", game.step, self.chose);
         }

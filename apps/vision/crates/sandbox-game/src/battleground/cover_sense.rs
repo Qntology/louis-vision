@@ -164,7 +164,7 @@ pub const DEPTH_W: usize = W;
 pub const DEPTH_H: usize = H;
 
 /// A picture at half its size, only how light it is.
-fn half(frame: &GameFrame) -> Vec<f32> {
+pub(super) fn half(frame: &GameFrame) -> Vec<f32> {
     let (w, rgb) = (FRAME_W as usize, &frame.rgb);
     let mut out = vec![0.0; W * H];
     out.par_chunks_mut(W).enumerate().for_each(|(y, row)| {
@@ -180,7 +180,7 @@ fn half(frame: &GameFrame) -> Vec<f32> {
     out
 }
 
-fn between(img: &[f32], x: f32, y: f32) -> f32 {
+pub(super) fn between(img: &[f32], x: f32, y: f32) -> f32 {
     let (x, y) = (x.clamp(0.0, W as f32 - 1.001), y.clamp(0.0, H as f32 - 1.001));
     let (i, j) = (x as usize, y as usize);
     let (a, b, k) = (x - i as f32, y - j as f32, j * W + i);

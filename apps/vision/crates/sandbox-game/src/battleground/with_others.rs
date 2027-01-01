@@ -39,6 +39,8 @@ pub struct Together {
     /// The count of its waits when it last went on.
     waits: u32,
     said: [u64; 3],
+    /// It has told them that it flies.
+    flew: bool,
     /// Sights that were mates, sounds that were theirs, bursts held back for one who stood in the way, and shots that two ears placed together.
     /// How often it let another go ahead, and how often it went to the side of one.
     pub did: [u32; 6],
@@ -70,6 +72,22 @@ impl Survivor {
             }
         }
         o.squad.forgets(now);
+        let spots = std::mem::take(&mut o.squad.spots);
+        if !spots.is_empty() {
+            self.is_told_from_above(&spots);
+        }
+    }
+
+    /// One of them has the box in his hands near by and sees nothing of what comes: the others stay and look to their sides till he has put it away.
+    pub(super) fn guards_who_flies(&mut self, yaw: f32) -> Option<Vec<StepInput>> {
+        const NEAR_HIM_M: f32 = 40.0;
+        let me = self.own_place();
+        let o = self.others.as_ref()?;
+        o.squad.known(self.now).find(|(_, m)| m.flies && (m.at[0] - me[0]).hypot(m.at[1] - me[1]) < NEAR_HIM_M)?;
+        let mut act = self.aim(self.watches_its_side(yaw)?, -self.pitch);
+        act.push(StepInput::wait(10));
+        self.meant = 0.0;
+        Some(act)
     }
 
     pub fn has_said(&mut self) -> Vec<Word> {
@@ -247,7 +265,13 @@ impl Survivor {
         let doing = if act.iter().any(|s| s.has("r")) || self.loads { Doing::Busy } else if act.iter().any(|s| s.presses("0")) || self.risk == Risk::Fight && !act.iter().any(|s| s.has("w")) { Doing::Covers } else if act.iter().any(|s| s.has("w")) { Doing::Goes } else { Doing::Holds };
         let cell = self.cell_m();
         let to = self.wants_house.map(|h| [h.0 * cell, h.1 * cell]);
+        let (flies, cover, seen) = if self.above.is_some() { (self.holds_the_box(), self.nearest_cover_m(), self.says_from_above()) } else { (false, 40.0, Vec::new()) };
+        let has = self.above.is_some();
         let Some(o) = &mut self.others else { return };
+        if has && (now >= o.said[0] + ME_EVERY || !seen.is_empty() || flies != o.flew) {
+            o.flew = flies;
+            o.says.push(Word::Above { flies, cover, seen });
+        }
         if now >= o.said[0] + ME_EVERY {
             o.said[0] = now;
             o.says.push(Word::Me { at: me, doing, to, health: signs.health, rounds: signs.mag.unwrap_or(0) });

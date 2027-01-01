@@ -19,6 +19,8 @@ const LATER: u64 = 10 * STEPS_PER_S as u64;
 #[derive(Clone, Debug)]
 struct Seen {
     frame: GameFrame,
+    /// Where it stood, if it is told that.
+    feet: Option<[f32; 2]>,
     heading: f32,
     at: [f32; 2],
     stood: Stood,
@@ -75,11 +77,11 @@ impl Survivor {
         let (heading, at, stood) = (self.faces.or(signs.heading)?.rem_euclid(std::f32::consts::TAU), self.passed.stands_at(), self.how_it_stood());
         let apart = |a: [f32; 2]| (a[0] - at[0]).hypot(a[1] - at[1]);
         let same = |s: &Seen| turn_between(s.heading, heading).abs() < 0.02 && (s.stood.pitch - stood.pitch).abs() < 0.01 && (s.stood.third, s.stood.stance) == (stood.third, stood.stance);
-        let before = self.caught.seen.iter().rev().find(|s| same(s)).filter(|s| apart(s.at) > MEANT_M && still_there(&s.frame, frame, &stood)).map(|s| (s.at, s.beside, s.since, s.house_m, s.mapped));
+        let before = self.caught.seen.iter().rev().find(|s| same(s)).filter(|s| apart(s.at) > MEANT_M && s.feet.zip(self.feet).map_or_else(|| still_there(&s.frame, frame, &stood), |(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.2)).map(|s| (s.at, s.beside, s.since, s.house_m, s.mapped));
         let Some((was, beside, since, house_m, mapped)) = before else {
             self.caught.seen.retain(|s| !same(s) || apart(s.at) < 0.05);
             if !self.caught.seen.iter().any(same) {
-                self.caught.seen.push(Seen { frame: frame.clone(), heading, at, stood, beside: self.behind.stands_at(), since: self.since, house_m: self.house_m, mapped: false });
+                self.caught.seen.push(Seen { frame: frame.clone(), feet: self.feet, heading, at, stood, beside: self.behind.stands_at(), since: self.since, house_m: self.house_m, mapped: false });
             }
             let more = self.caught.seen.len().saturating_sub(KEPT);
             self.caught.seen.drain(..more);

@@ -214,6 +214,11 @@ pub fn shown(game: &Battle, cam: &AirCam) -> Vec<(usize, u32, f32, f32, usize, u
     found.into_iter().map(|(who, (n, x, y, top, low))| (who as usize - 1, n, x / n as f32 + 0.5, y / n as f32 + 0.5, top, low)).collect()
 }
 
+/// How far from the middle of the picture a tube reaches, in tangents for a lens of 90 degrees.
+pub(super) fn half_of_a_tube(t: &night_sights::Tube) -> f32 {
+    t.wide.tan() * WIDER
+}
+
 /// The light of day says little of how warm a thing is, and from above somebody is a few dark points on light ground: for the sight for warmth the
 /// world is made flatter, and whoever lives is set apart from it by nothing but his folds and where he is bare.
 fn lukewarm(rgb: &mut [u8], whose: &[u16]) {
@@ -224,15 +229,26 @@ fn lukewarm(rgb: &mut [u8], whose: &[u16]) {
     });
 }
 
+/// Truth: how many metres of its line of sight go by until something stands in the way of every second point of every second row, 512 to a row; not finite
+/// where that is the sky. For measuring, and for drills that are to go faster than pictures can be painted.
+pub fn metres_to_all(game: &Battle, cam: &AirCam) -> Vec<f32> {
+    let style = Style::of(game.seed, game.config.strange);
+    let scene = Scene::made(game, cam, &style, For::Metres);
+    let done = scene.parts();
+    (0..W / 2 * (H / 2)).map(|i| (i % (W / 2) * 2 + 1, i / (W / 2) * 2 + 1)).map(|(x, y)| done[y / PART * PARTS.0 + x / PART].as_ref().map_or(f32::INFINITY, |p| p.far[y % PART * PART + x % PART])).collect()
+}
+
 fn through_the_tube(game: &Battle, cam: &AirCam, frame: &Frame, at: &dyn Fn(V) -> Option<(f32, f32, f32)>, whose: &[u16], rgb: &mut [u8]) {
     let t = tube(cam.tube);
     // By daylight nothing has made it lighter yet.
     let by_day = if game.config.dark <= 0.0 && t.floods { t.gain } else { 1.0 };
     let warm = game.fighters.iter().map(|f| f.alive && game.warmth_shows(t, frame.at, f.chest())).collect();
     let lamps = if t.gain <= 1.0 { Vec::new() } else { (0..game.fighters.len()).filter_map(|j| game.own_lamp(j)).filter(|l| night_sights::shows(l, frame.at) && !game.blocked(frame.at, l.at) && !game.smoked(frame.at, l.at)).filter_map(|l| at(l.at)).filter(|p| p.2 < night_sights::OWN_LAMP_SEEN_M).collect() };
-    let round = 512.0 * t.wide.tan() * WIDER;
+    let round = 512.0 * half_of_a_tube(t);
     let sky = |x: usize, y: usize| whose[y * W + x] == SKY;
-    Held { game, eye: frame.at, t, by_day, round, lamps, warm, whose: &|x, y| if sky(x, y) { 0 } else { whose[y * W + x] }, sky: &|x, y, _| sky(x, y) }.shows(rgb);
+    // Two cameras beside each other have each a grain of its own.
+    let salt = frame.at.iter().fold(0u64, |s, v| s.rotate_left(21) ^ u64::from(v.to_bits()));
+    Held { game, eye: frame.at, t, salt, by_day, round, lamps, warm, whose: &|x, y| if sky(x, y) { 0 } else { whose[y * W + x] }, sky: &|x, y, _| sky(x, y) }.shows(rgb);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -359,14 +375,24 @@ struct Scene<'a> {
     high: f32,
     /// Whether the wall of the zone may be in the picture.
     walled: bool,
-    /// Only who is seen matters: no point has to be smooth.
+    /// Only who is seen matters, or how far everything is: no point has to be smooth, and for the second none has a colour.
     truth: bool,
+    blind: bool,
+}
+
+/// What a scene is made for.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    Picture,
+    Who,
+    Metres,
 }
 
 /// One finished square.
 struct Done {
     rgb: Vec<[u8; 3]>,
     whose: Vec<u16>,
+    far: Vec<f32>,
 }
 
 /// A point of the ground, of something built or of the sky.
@@ -417,11 +443,16 @@ fn squares(r: &Rect) -> impl Iterator<Item = usize> {
 
 impl<'a> Scene<'a> {
     fn of(game: &'a Battle, cam: &AirCam, style: &'a Style, truth: bool) -> Self {
+        Scene::made(game, cam, style, if truth { For::Who } else { For::Picture })
+    }
+
+    fn made(game: &'a Battle, cam: &AirCam, style: &'a Style, what: For) -> Self {
+        let (truth, people) = (what != For::Picture, what == For::Who);
         game.outdoors.prepare(style);
         let frame = cam.frame();
-        let mut s = Scene { game, style, frame, yaw: cam.yaw, solids: Vec::new(), figures: Vec::new(), things: Vec::new(), smoke: Vec::new(), lists: vec![List { wanted: !truth, ..List::default() }; PARTS.0 * PARTS.1], net: Vec::new(), night: None, tone: Tone::new(), high: 0.0, walled: false, truth };
-        s.figures = s.people_and_things(truth);
-        if truth {
+        let mut s = Scene { game, style, frame, yaw: cam.yaw, solids: Vec::new(), figures: Vec::new(), things: Vec::new(), smoke: Vec::new(), lists: vec![List { wanted: !people, ..List::default() }; PARTS.0 * PARTS.1], net: Vec::new(), night: None, tone: Tone::new(), high: 0.0, walled: false, truth, blind: what == For::Metres };
+        s.figures = s.people_and_things(people);
+        if people {
             for f in &s.figures {
                 squares(&f.rect).for_each(|k| s.lists[k].wanted = true);
             }
@@ -751,7 +782,7 @@ impl<'a> Scene<'a> {
 
     fn node(&self, view: &View, d: V, t: f32) -> Node {
         let p = add(self.frame.at, mul(d, t));
-        let Some(green) = &self.game.green else { return Node { t, turf: Turf::default(), sod: Sod::default() } };
+        let Some(green) = self.game.green.as_ref().filter(|_| !self.blind) else { return Node { t, turf: Turf::default(), sod: Sod::default() } };
         let turf = Turf::at(green, &self.game.land, self.style, p[0], p[2], t);
         Node { t, turf, sod: view.sod(&turf, p[0], p[2], t, f32::INFINITY) }
     }
@@ -837,12 +868,12 @@ impl<'a> Scene<'a> {
             return *p;
         }
         let mut point = match (land, best) {
-            (Some(t), _) => Point { c: self.ground(brush, d, t, x, y, !list.solids.is_empty()), t, key: 0 },
-            (None, Some(met)) => Point { c: self.built(brush, &met, d, [0; 3]), t: met.t, key: met.key() },
-            _ => Point { c: ink(self.game.outdoors.sky(self.style, d)), t: f32::INFINITY, key: 1 },
+            (Some(t), _) => Point { c: if self.blind { [0; 3] } else { self.ground(brush, d, t, x, y, !list.solids.is_empty()) }, t, key: 0 },
+            (None, Some(met)) => Point { c: if self.blind { [0; 3] } else { self.built(brush, &met, d, [0; 3]) }, t: met.t, key: met.key() },
+            _ => Point { c: if self.blind { [0; 3] } else { ink(self.game.outdoors.sky(self.style, d)) }, t: f32::INFINITY, key: 1 },
         };
         panes[..n].sort_by(|a, b| b.map_or(0.0, |m| m.t).total_cmp(&a.map_or(0.0, |m| m.t)));
-        for met in panes[..n].iter().flatten().filter(|m| m.t < point.t) {
+        for met in panes[..n].iter().flatten().filter(|m| !self.blind && m.t < point.t) {
             point.c = self.built(brush, met, d, point.c);
             point.key ^= met.i << 5;
         }
@@ -1291,7 +1322,7 @@ impl Scene<'_> {
         self.grow_there(list, (x0, y0), &rays, &given, &mut rgb, &mut far, &mut whose);
         self.smoke_there((x0, y0), &rays, &mut rgb, &mut far, &mut whose);
         let rgb = if self.truth { Vec::new() } else { self.in_its_light(list, (x0, y0), &rays, rgb, &far) };
-        Done { rgb, whose }
+        Done { rgb, whose, far }
     }
 
     /// The dark at the feet of everybody and everything, and their shadows.

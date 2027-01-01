@@ -50,6 +50,8 @@ pub struct Place {
     missed: u32,
     /// Its right end was not in the picture: it goes on.
     cut: bool,
+    /// It is known from above only.
+    above: bool,
     /// Taken for a wall because it is flat, and of each of its ends whether it is known to be one: only there it can be left to fire.
     flat: bool,
     open: [bool; 2],
@@ -58,7 +60,12 @@ pub struct Place {
 impl Place {
     /// What truly stands there, for a drill that tells.
     pub fn told(middle: P, r: f32, wall: Option<[P; 2]>, high: f32) -> Self {
-        Place { middle, r, wall, high, seen: 0, from: 0.0, times: 9, missed: 0, cut: false, flat: false, open: [true; 2] }
+        Place { middle, r, wall, high, seen: 0, from: 0.0, times: 9, missed: 0, cut: false, above: false, flat: false, open: [true; 2] }
+    }
+
+    /// What a drone saw there, its middle known by so many metres: nobody has looked at it from the ground yet, and its edge is for him to find who goes there.
+    pub fn from_above(middle: P, r: f32, wall: Option<[P; 2]>, high: f32, wrong: f32, now: u64) -> Self {
+        Place { middle, r, wall, high, seen: now, from: (wrong / 0.06).clamp(4.0, 20.0), times: 1, missed: 0, cut: false, above: true, flat: wall.is_some(), open: [true; 2] }
     }
 
     /// Which of the ends of a wall is the right one for somebody who looks that way.
@@ -273,13 +280,13 @@ impl Covers {
         let wall = wide > 3.8;
         let r = (wide / 2.0).max(0.13);
         let middle = if wall { m } else { on(m, [v[0] / away, v[1] / away], r.min(1.8) * 0.9) };
-        Place { middle, r, wall: wall.then_some(ends), high: u.high, seen: now, from: away, times: 1, missed: 0, cut: u.looks.shown[2] > DEPTH_W - 14, flat: false, open: [true; 2] }
+        Place { middle, r, wall: wall.then_some(ends), high: u.high, seen: now, from: away, times: 1, missed: 0, cut: u.looks.shown[2] > DEPTH_W - 14, above: false, flat: false, open: [true; 2] }
     }
 
     fn place_of_wall(&self, w: &Wall, yaw: f32, now: u64) -> Place {
         let ends = w.thing.ends.map(|p| on(on(self.at, right_of(yaw), p[0]), along(yaw), p[1]));
         let open = w.ends_are.map(|e| e == End::Open);
-        let mut p = Place { middle: [(ends[0][0] + ends[1][0]) / 2.0, (ends[0][1] + ends[1][1]) / 2.0], r: w.thing.wide() / 2.0, wall: Some(ends), high: w.thing.high, seen: now, from: 0.0, times: 1, missed: 0, cut: !open[1], flat: true, open };
+        let mut p = Place { middle: [(ends[0][0] + ends[1][0]) / 2.0, (ends[0][1] + ends[1][1]) / 2.0], r: w.thing.wide() / 2.0, wall: Some(ends), high: w.thing.high, seen: now, from: 0.0, times: 1, missed: 0, cut: !open[1], above: false, flat: true, open };
         p.from = p.metres(self.at).max(0.1);
         p
     }
@@ -347,6 +354,15 @@ impl Covers {
 }
 
 impl Covers {
+    /// What a drone saw to stand about, within reach of his feet: but for what he has seen himself, for that he knows better.
+    pub(super) fn learns_from_above(&mut self, news: Vec<Place>, at: P) {
+        self.places.retain(|p| !p.above);
+        let mut news: Vec<Place> = news.into_iter().filter(|n| n.metres(at) < 45.0 && !self.places.iter().any(|p| same(n, p))).collect();
+        news.sort_by(|a, b| a.metres(at).total_cmp(&b.metres(at)));
+        news.truncate(60);
+        self.places.extend(news);
+    }
+
     /// By how much what was seen just now stands beside what it knows, if several say the same or the one right before it does.
     fn is_beside(&self, news: &[Place]) -> Option<P> {
         // It cannot be farther off than it went since it last knew: else that is another trunk like the one it knows.
@@ -412,7 +428,7 @@ pub enum Out {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Why {
+pub(super) enum Why {
     Settles,
     Hurt,
     Mends,
@@ -640,7 +656,7 @@ impl Behind {
     }
 
     /// Another way than the one on which it ran against something.
-    fn sets_out(&mut self, place: Place, way: f32, why: Why) {
+    pub(super) fn sets_out(&mut self, place: Place, way: f32, why: Why) {
         (self.held, self.stepped) = (0, 0);
         self.task = Some(Task::Goes { place, way, tries: 0, why });
     }
@@ -653,6 +669,25 @@ impl Behind {
     /// The map lies open: so far from where it stands is the middle of the next zone.
     pub fn knows_the_zone(&mut self, off: P, r: f32) {
         self.zone = Some((on(self.covers.at, off, 1.0), r));
+    }
+
+    /// Somebody was seen there from above.
+    pub(super) fn foe_is_at(&mut self, at: P, when: u64) {
+        if self.foe.is_none_or(|f| f.2 <= when) {
+            self.foe = Some((at, far(sub(at, self.covers.at)), when, true));
+        }
+    }
+
+    /// It stands elsewhere than it took itself to, and everything it has measured from there by itself is elsewhere as much.
+    pub(super) fn is_moved_by(&mut self, by: P) {
+        self.covers.at = on(self.covers.at, by, 1.0);
+        for p in self.covers.places.iter_mut().filter(|p| !p.above) {
+            p.middle = on(p.middle, by, 1.0);
+            p.wall = p.wall.map(|e| e.map(|e| on(e, by, 1.0)));
+        }
+        if let Some(f) = self.foe.as_mut() {
+            f.0 = on(f.0, by, 1.0);
+        }
     }
 
     /// From which way it hides behind something.
@@ -750,6 +785,7 @@ impl Survivor {
                 }
                 let foe = self.behind.foe.filter(|f| f.3 && self.now < f.2 + 120).map(|f| f.0);
                 self.behind.covers.looked(&seen, g.yaw, &stood, self.now, &people, foe);
+                self.finds_itself_on_the_map(&seen, g.yaw);
                 self.behind.fresh.clone_from(&seen.uprights);
                 self.behind.refused = None;
                 if let Some(mut kept) = self.behind.kept.filter(|_| g.feels) {
@@ -1101,6 +1137,7 @@ impl Survivor {
         let fights = self.behind.seeks && has_rounds && self.near_danger().is_some_and(|d| d.2 < 6.0);
         // Who lies in wait and has not been hit is mostly not known to be there: to rise and to look about shows it to whoever only walks by.
         let fights = fights && (!self.lies || hit || self.behind.rises);
+        let fights = fights && !self.has_him_first(foe, signs);
         let flees = self.behind.flees && signs.hurt && foe.is_none();
         let mends = self.behind.mends && danger.is_some_and(|d| d.2 < 10.0) && (signs.mag.is_some_and(|m| m < 12) && signs.spare > 0 || signs.health < 75.0 && signs.medkits > 0);
         if self.behind.task.is_none() && (fights || flees || mends) {

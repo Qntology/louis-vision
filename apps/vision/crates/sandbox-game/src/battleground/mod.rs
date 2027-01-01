@@ -9,6 +9,7 @@
 //! connect to one. It leaves out the flight and the parachute, vehicles, and upper floors.
 
 pub mod advice;
+pub mod air_drills;
 pub mod areas;
 pub mod armour;
 pub mod armour_drills;
@@ -23,6 +24,7 @@ pub mod kit_signs;
 pub mod lamp;
 mod lamplight;
 pub mod drone;
+pub mod drone_depth;
 pub mod glare_sense;
 pub mod drone_signs;
 pub mod tripwire;
@@ -54,6 +56,7 @@ pub mod rounds;
 mod golden;
 pub mod green;
 pub mod crew;
+pub mod crossed_views;
 mod crowd;
 pub mod ear_drills;
 pub mod gun_drills;
@@ -63,6 +66,7 @@ pub mod house_lamps;
 pub mod houses;
 pub mod land;
 pub mod look;
+pub mod map_from_above;
 pub mod moves;
 pub mod lean;
 pub mod legs;
