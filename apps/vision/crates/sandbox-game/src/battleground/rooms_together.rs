@@ -19,8 +19,8 @@ const OLD: u64 = 5 * STEPS_PER_S as u64;
 /// So near the muzzle does not go across one of them.
 const SWEEP_M: f32 = 8.0;
 const BODY: f32 = 0.42;
-/// So low it carries its rifle behind the back of another: in the picture stands still who is before it.
-const LOW_READY: f32 = -0.5;
+/// No lower than this it carries its rifle behind the back of another: in the picture stands still who is before it.
+const LOW_READY: f32 = 0.9;
 /// The safety man keeps his watch so long after they said that it is clear.
 const STAYS_ON: u64 = 8 * STEPS_PER_S as u64;
 
@@ -187,7 +187,16 @@ impl Survivor {
     }
 
     pub(super) fn says_it_goes(&mut self) {
-        self.says_how_far(RoomState::Goes);
+        if self.rooms.says.said.is_none_or(|s| s.0 != RoomState::Goes) {
+            self.says_how_far(RoomState::Goes);
+        }
+    }
+
+    /// It meant to go and fires from the edge again.
+    pub(super) fn says_it_stays(&mut self) {
+        if self.rooms.says.said.is_some_and(|s| s.0 == RoomState::Goes) {
+            self.says_how_far(RoomState::Open);
+        }
     }
 
     pub(super) fn says_it_is_clear(&mut self) {
@@ -385,10 +394,24 @@ impl Survivor {
         self.mates_about().iter().map(|(_, _, p)| (way(at, *p), away(at, *p))).filter(|m| m.1 < SWEEP_M).map(|(w, far)| (w, (BODY / far.max(0.4)).atan())).collect()
     }
 
+    /// The ways as far as nobody of its own stands in them: two do not pass through each other, and one stood for half a minute behind another who was to go in
+    /// after him (980503).
+    pub(super) fn ways_round_the_others(&self, yaw: f32, ways: &[f32]) -> Vec<f32> {
+        const SHOULDERS: f32 = 0.8;
+        let at = self.behind.stands_at();
+        let near: Vec<(f32, f32)> = self.mates_about().iter().map(|(_, _, p)| (way(at, *p), away(at, *p))).filter(|m| m.1 < 4.0).collect();
+        ways.iter().enumerate().map(|(i, open)| {
+            let to = yaw + self.way_at(i);
+            near.iter().filter(|(w, far)| { let off = turn_between(to, *w); off.abs() < PI / 2.0 && (off.sin() * far).abs() < SHOULDERS }).map(|(_, far)| (far - SHOULDERS).max(0.0)).fold(*open, f32::min)
+        }).collect()
+    }
+
     /// How far to raise or lower the rifle for a look that way when nobody is there to fire at: level, and low where one of them is before it.
     pub(super) fn carries(&self, look: f32) -> f32 {
-        let over = self.near_ones().iter().any(|(w, wide)| turn_between(look, *w).abs() < wide + 0.08);
-        if over && !on_trial("no-low") { LOW_READY - self.pitch } else { -self.pitch }
+        let at = self.behind.stands_at();
+        let before = self.mates_about().iter().map(|(_, _, p)| (way(at, *p), away(at, *p))).filter(|(w, far)| *far < SWEEP_M && turn_between(look, *w).abs() < (BODY / far.max(0.4)).atan() + 0.12).map(|m| m.1).min_by(f32::total_cmp);
+        // At the ground before his feet.
+        before.map_or(-self.pitch, |far| -(1.7 / (far - 0.5).max(1.0)).atan().clamp(0.35, LOW_READY) - self.pitch)
     }
 
     /// The way nearest to this one in which none of them stands.

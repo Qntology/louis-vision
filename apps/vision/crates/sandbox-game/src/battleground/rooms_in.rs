@@ -348,6 +348,9 @@ impl Survivor {
 
     fn gives_it_up(&mut self, task: Task) {
         self.rooms.did.given_up += 1;
+        if std::env::var_os("BATTLE_MATES").is_some() {
+            eprintln!("[BATTLE GIVES UP] t{} {:?} held {} since {} hurry {} rank {}", self.now, task.stage, task.held, self.now - task.since, self.hurry, self.my_rank());
+        }
         self.rooms.left.push((task.gap.at, self.now));
         self.rooms.task = None;
     }
@@ -503,6 +506,10 @@ impl Survivor {
             self.now_does(Stage::Opens);
             let t = self.rooms.task.as_mut()?;
             (t.peeks, t.backs, t.angle) = (t.peeks + 1, 0, 1.0);
+        }
+        if edge {
+            // Nobody follows one who has not gone.
+            self.says_it_stays();
         }
         let edge = edge || self.rooms.task?.stage == Stage::Opens;
         // It has had its burst and been found: back behind the edge, and out again.
@@ -754,6 +761,10 @@ impl Survivor {
             self.rooms.task.as_mut()?.to = self.which_corner(&task);
             return self.goes_through(yaw, &Look::default());
         }
+        if task.angle > ENDS - 0.35 && task.peeks == 0 {
+            // The word takes half a second to the next one's ear, and his feet take as long.
+            self.says_it_goes();
+        }
         let edge = task.gap.half;
         let to = task.gap.place(0.1 + ARC_M * task.angle.sin(), task.side * (edge + ARC_M * task.angle.cos()));
         task.angle += PIECE;
@@ -790,7 +801,7 @@ impl Survivor {
         // Looking in, what lies to the right of who comes out is on the left.
         let (in_, left) = (gap.out + PI, -task.to);
         let free = (gap.half - 0.38).max(0.0);
-        if out > 0.15 && along.abs() > free {
+        if out > 0.15 && along.abs() > free + 0.07 {
             // Square before it first, or the frame holds the shoulder: one stood so at the post of a door and was shot there (980503).
             return Some(self.sidles(yaw, gap.place(out.clamp(0.45, 0.6), along.clamp(-free * 0.6, free * 0.6)), in_ + left * 0.5, false, 8, &[]));
         }
@@ -912,6 +923,8 @@ impl Survivor {
     /// On its feet to a place, looking where it goes, round what stands in the way.
     pub(super) fn goes_to(&mut self, yaw: f32, to: P, ways: &[f32], softly: bool) -> Vec<StepInput> {
         let at = self.behind.stands_at();
+        let round = self.ways_round_the_others(yaw, ways);
+        let ways = round.as_slice();
         let (off, far) = (turn_between(yaw, way(at, to)), away(at, to));
         if off.abs() > 0.6 && !ways.is_empty() {
             let up = self.carries(yaw + off);
@@ -934,7 +947,10 @@ impl Survivor {
         }
         let (keys, pace): (&[&str], f32) = if softly { (&["w"], real::SPEED[0]) } else { (&["w", "LeftShift"], real::SPRINT_ARMED) };
         let steps = ((metres / pace * STEPS_PER_S as f32).round() as u32).clamp(1, 24);
-        act.push(StepInput::hold(keys, steps));
+        // It lowers and raises the rifle as it goes.
+        act.iter_mut().filter(|s| s.dx == 0).for_each(|s| s.keys.extend(keys.iter().map(|k| k.to_string())));
+        let gone = act.iter().filter(|s| s.dx == 0).count() as u32;
+        act.push(StepInput::hold(keys, steps.saturating_sub(gone).max(1)));
         self.goes_by_its_own_steps(yaw + right, steps as f32 / STEPS_PER_S as f32 * pace);
         act
     }
