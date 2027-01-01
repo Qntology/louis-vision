@@ -55,7 +55,7 @@ impl BattleConfig {
     /// Our own rules for a field at any hour, and not those of the official game: everything that is worn, lamps of houses, sights for the night, and drones
     /// and wires. Nobody sees himself from outside for nothing: only a drone shows him that.
     pub fn field() -> Self {
-        BattleConfig { graded: true, lamps_draw_fire: true, drones: true, rooms: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, ..Self::official_close() }
+        BattleConfig { graded: true, detailed: true, faces_blurred: true, armbands: true, lamps_draw_fire: true, drones: true, rooms: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, body_camera: true, ..Self::official_close() }
     }
 }
 
@@ -115,7 +115,8 @@ impl Battle {
     /// Where the picture is taken from on the way down: behind and over him, wherever he looks, also with his head turned aside. For some steps after he
     /// came down it is still on its way to its place behind his shoulder.
     pub(super) fn camera_aloft(&self, on_foot: impl Fn(&Self) -> [f32; 3]) -> Option<[f32; 3]> {
-        if !self.config.close {
+        // With a camera on his chest nobody sees himself from outside, here neither.
+        if !self.config.close || self.config.body_camera {
             return None;
         }
         let mix = |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);

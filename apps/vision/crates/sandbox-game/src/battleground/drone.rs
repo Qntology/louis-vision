@@ -41,6 +41,8 @@ const IN_A_ROOM: (f32, f32) = (0.35, 1.0);
 /// The point goes as slowly as from so far when the camera is nearer: with the pace of before it overshot a door by more than the door is wide.
 pub const SLOWEST_AS_FROM: f32 = 2.5;
 const FAR_M: f32 = 60.0;
+/// And so near it comes by itself when something would stand between.
+const NEAREST_M: f32 = 1.4;
 const BEGINS: (f32, f32) = (9.0, 0.6);
 /// From level to straight down.
 const LEVEL: f32 = 0.09;
@@ -371,7 +373,15 @@ impl Battle {
                 // High over everything until it is there.
                 if away > 4.0 { [home[0], self.land.surface(d.at[0], d.at[2]).max(home[1]) + if away > 25.0 { 16.0 } else { 4.0 }, home[2]] } else { home }
             }
-            _ => d.wanted(),
+            _ => {
+                // What stands between the point and the camera would hide it: then it comes nearer, before that.
+                let to = d.wanted();
+                let way = [0, 1, 2].map(|k| to[k] - d.about[k]);
+                let long = way.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
+                let way = way.map(|v| v / long);
+                let free = (self.first_solid(d.about, way, long + STANDS_OFF) - STANDS_OFF).clamp(NEAREST_M.min(long), long);
+                [0, 1, 2].map(|k| d.about[k] + way[k] * free)
+            }
         };
         self.flies_to_there(d, to);
         if (self.step + d.by as u64) % HUMS == 0 {
@@ -584,6 +594,19 @@ mod tests {
         b.act_unseen(&[StepInput { scroll: -1, ..StepInput::wait(12) }, StepInput::hold(&["w"], 60), StepInput::wait(150)]).unwrap();
         let on = *b.sees_from_above().unwrap();
         assert!(on.at[1] > d.at[1] + 5.0 && (on.at[0] - 300.0).hypot(on.at[2] - 300.0) > 8.0, "{:?}", on.at);
+    }
+
+    #[test]
+    fn a_house_at_his_back_does_not_come_between_him_and_his_picture() {
+        let mut b = plain();
+        b.sets_up(vec![super::super::world::Block { lo: [290.0, 290.0], hi: [310.0, 296.0], y: [-1.0, 7.0], solid: super::super::world::Solid::Wall }]);
+        (b.fighters[0].y, b.fighters[1].alive) = (b.land.height(300.0, 300.0), false);
+        up(&mut b);
+        for _ in 0..6 {
+            b.act_unseen(&[StepInput { dx: 20, ..StepInput::wait(20) }, StepInput::wait(70)]).unwrap();
+            let d = b.sees_from_above().unwrap();
+            assert!(!b.blocked(d.at, d.about), "{:?} looks at {:?}", d.at, d.about);
+        }
     }
 
     #[test]

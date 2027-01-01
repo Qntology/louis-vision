@@ -12,7 +12,7 @@ use super::player::{read_map, read_place, read_place_by, read_signs, read_zone, 
 use super::advice::{Advice, Order, FACTS};
 use super::hearing::{held, NoiseKind, Rounds, SoundMap};
 use super::island_eyes::{PATCH, SKY_ROWS};
-use super::senses::{dead_in_picture, in_picture, kind_of, matched, people_shown, same_sight, same_way, told_noises, told_sights, told_ways, turn_by, way_by, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
+use super::senses::{dead_in_picture, in_picture, kind_of, matched, people_shown, same_sight, same_way, told_noises, told_sights, told_ways, way_by, Look, Senses, Sight, SightKind, SAME_SIDE, SHOTS_M, WAYS};
 use super::sound::AUDIO_RATE;
 use super::way_in::{ways_in, WayIn};
 use super::world::{turn_between, Battle, MAP_NEAR_M};
@@ -363,6 +363,8 @@ pub struct Survivor {
     looks_out: bool,
     /// Points to a unit of tangent in its pictures. The eyes were taught at one width of view and speak of that.
     pub(super) focal: f32,
+    /// By the rules of this match a camera on its chest takes the pictures (bodycam_eyes.rs).
+    pub(super) chest: bool,
     /// Which ways to heal did nothing: the key of the first aid kit, of the med kit, of the bandage, the wheel; and what was tried at which health.
     no_use: [bool; 4],
     /// What, at which health, and when.
@@ -531,7 +533,7 @@ pub(super) fn on_trial(rule: &str) -> bool {
 impl Default for Survivor {
     fn default() -> Self {
         Survivor {
-            lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
+            chest: false, lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
             caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), rooms: Default::default(), middle_way: None,
@@ -561,9 +563,10 @@ impl Survivor {
     /// The player that knows the rules of this match.
     pub fn of(config: &super::BattleConfig) -> Self {
         let views = std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(if config.official_screen { 4 } else { 0 });
+        let views = if config.body_camera { 0 } else { views };
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), rooms: rooms_in::Rooms::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), rooms: rooms_in::Rooms::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen && !config.body_camera, chest: config.body_camera, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -1481,6 +1484,17 @@ impl Survivor {
         way_by(i, self.focal)
     }
 
+    /// The picture as it was taught to see it: of a camera on its chest straight again and looking where it aims, by what that camera writes on it. None: it is
+    /// that already.
+    fn straight(&self, frame: &GameFrame, signs: &Signs) -> Option<GameFrame> {
+        if !self.chest || signs.map_open {
+            return None;
+        }
+        // With the box in its hands it is the picture of its drone.
+        let flies = super::drone_signs::read_box(frame).is_some();
+        super::bodycam_eyes::level_on(frame).map(|level| if flies { super::bodycam_eyes::for_the_eye_in_the_air(frame, &level) } else { super::bodycam_eyes::for_the_eye(frame, &level, self.pitch) })
+    }
+
     /// What the eyes say in a picture of another width of view than they were taught at.
     pub fn as_wide(&self, look: &mut Look) {
         let part = super::view::focal() / self.focal;
@@ -1625,6 +1639,15 @@ impl Survivor {
         let look = if self.third && !signs.map_open && !(self.vaults && signs.aloft.is_some()) {
             self.shown.extend(&look.sights);
             seen = from_the_eye(look);
+            &seen
+        } else if self.chest && !signs.map_open && signs.aloft.is_none() && signs.speed.is_none() {
+            // As far off as the ear has him, or as the one it knows of there; else some distance in the middle of all.
+            let yaw = self.faces.or(signs.heading);
+            let far = |right: f32| {
+                let way = yaw? + right;
+                self.heard_at(way).or_else(|| self.danger().filter(|d| d.2 < 4.0 && turn_between(d.0, way).abs() < 0.25).map(|d| d.1))
+            };
+            seen = from_his_chest(look, &far);
             &seen
         } else {
             look
@@ -1867,13 +1890,15 @@ impl Survivor {
         }
         // It shot at somebody from behind the shoulder and the eye does not see him: its own cover stands between them. Out to the side the
         // camera looks past, and there he is before the rifle as well. He may also have fallen: the step costs a quarter of a second.
-        if let Some((at, _)) = self.shot_at.take_if(|_| !self.third).filter(|(_, when)| foe.is_none() && self.now < when + 60) {
+        if let Some((at, _)) = self.shot_at.take_if(|_| !self.third && !(self.chest && self.behind.is_behind_a_wall().is_some())).filter(|(_, when)| foe.is_none() && self.now < when + 60) {
             self.by_eye = 0;
             let mut act = self.aim(turn_between(yaw, at), 0.0);
             act.push(StepInput::hold(&["d"], 8));
             self.meant = 0.0;
             return act;
         }
+        self.behind.free = look.ways.get(WAYS / 2 - 3..WAYS / 2 + 3).map(|w| w.iter().copied().fold(f32::INFINITY, f32::min));
+        self.behind.ways = (0..look.ways.len().min(WAYS)).map(|i| (self.way_at(i), look.ways[i])).collect();
         if let Some(act) = self.from_behind(frame, signs, foe, yaw) {
             self.behind.moved = true;
             return act;
@@ -2176,6 +2201,8 @@ impl Survivor {
     pub fn answer(&mut self, senses: &mut dyn Senses, frame: &GameFrame, audio: &[i16], step: u64, gone: usize) -> Vec<StepInput> {
         let begun = Instant::now();
         let mut signs = read_signs(frame);
+        let straight = self.straight(frame, &signs);
+        let frame = straight.as_ref().unwrap_or(frame);
         self.keeps_its_rifle(&mut signs);
         let read = begun.elapsed().as_secs_f32() * 1000.0;
         let looks = Instant::now();
@@ -2275,6 +2302,8 @@ impl Survivor {
         let begun = Instant::now();
         let since = |at: Instant| at.elapsed().as_secs_f32() * 1000.0;
         let mut signs = read_signs(frame);
+        let straight = self.straight(frame, &signs);
+        let frame = straight.as_ref().unwrap_or(frame);
         self.keeps_its_rifle(&mut signs);
         let compass = signs.heading;
         self.keeps_its_heading(&mut signs);
@@ -2326,6 +2355,9 @@ impl Survivor {
             }
         }
         self.sees_who_shines(frame, signs.map_open, &mut look);
+        if game.config.armbands && !signs.map_open {
+            self.reads_bands(game, frame, &look);
+        }
         if trace {
             self.count(game, frame, &signs, compass, &look, known);
         }
@@ -2340,6 +2372,7 @@ impl Survivor {
         let (houses, turned) = ((self.searched.len(), self.not_in.len()), (self.round_it.0, self.round_it.1));
         self.behind.moved = false;
         self.behind.fresh.clear();
+        let held = self.leans_meanwhile();
         let mut act = self.decide(frame, &signs, &look);
         if trace && !self.behind.fresh.is_empty() {
             // What it takes for cover, and how much of that would stop a round.
@@ -2348,7 +2381,7 @@ impl Survivor {
         }
         if trace && self.behind.moved {
             // Whether anybody is where it believes somebody to be, as the island knows it.
-            let there: Vec<_> = in_picture(game).iter().filter(|s| s.0 == SightKind::Person).map(|s| format!("{:.0} deg {:.0} m", turn_by(s.1, s.2, game.looks_up(), game.focal()).0.to_degrees(), s.3)).collect();
+            let there: Vec<_> = in_picture(game).iter().filter(|s| s.0 == SightKind::Person).map(|s| format!("{:.0} deg {:.0} m", super::senses::turn_to(game, s.1, s.2).0.to_degrees(), s.3)).collect();
             let said: Vec<_> = self.shown.iter().filter(|s| s.kind == SightKind::Person).map(|s| format!("{:.0} deg", s.right.to_degrees())).collect();
             let keys: Vec<_> = act.iter().flat_map(|s| s.keys.iter().map(String::as_str).chain(s.buttons.iter().map(|b| if b == "0" { "FIRE" } else { "aim" }))).fold(Vec::new(), |mut all, k| { if all.last() != Some(&k) { all.push(k) } all });
             eprintln!("[BATTLE COVER] t{} health {:.0} sees {said:?} there {there:?} {} -> {keys:?}", game.step, game.player().health, self.behind.says());
@@ -2383,7 +2416,7 @@ impl Survivor {
         }
         self.spent.push([eyes, ears, read + since(chooses)]);
         if self.thinks > 0 {
-            act.insert(0, StepInput::wait(self.thinks));
+            act.insert(0, StepInput { repeat: Repeat(self.thinks), ..held });
         }
         self.went = if self.flies_now() { vec![0.0; act.iter().map(|s| s.repeat.0 as usize).sum()] } else { heads(&act) };
         if trace && self.knew.is_some() {
@@ -2407,7 +2440,7 @@ impl Survivor {
             // From behind the shoulder the turn that meets him is another than the angle he is seen at.
             let (pitch, behind) = (game.looks_up(), game.third && self.third);
             let meets = |s: &(SightKind, f32, f32, f32)| {
-                let (r, u) = turn_by(s.1, s.2, pitch, game.focal());
+                let (r, u) = super::senses::turn_to(game, s.1, s.2);
                 if behind { super::tactics::round_the_shoulder(r, u, pitch, s.3) } else { (r, u) }
             };
             let near = in_picture(game).iter().filter(|s| s.0 == SightKind::Person).map(meets).map(|(r, u)| (r - right as f32 * RAD_PER_COUNT).hypot(u - up as f32 * RAD_PER_COUNT)).min_by(f32::total_cmp);
@@ -2618,6 +2651,20 @@ fn from_the_eye(look: &Look) -> Look {
         let (ahead, aside, over) = (far * s.right.cos() - BACK, far * s.right.sin() + 0.3, far * s.up.tan() + 0.4);
         let right = aside.atan2(ahead);
         Sight { kind: s.kind, right, up: (over / ahead.hypot(aside)).atan() }
+    };
+    Look { sights: look.sights.iter().map(of).collect(), ways: look.ways.clone(), maybe: look.maybe.iter().map(of).collect() }
+}
+
+/// What the camera on his chest saw as the eye over it would, from where the rounds begin. Of people of whom it does not know how far off they are sixteen
+/// metres are taken: nearer he is so large that a hand's breadth too high still meets him.
+fn from_his_chest(look: &Look, away: &dyn Fn(f32) -> Option<f32>) -> Look {
+    const UNDER: f32 = super::world::EYE[0] - super::bodycam::STANDS_HIGH;
+    let of = |s: &Sight| {
+        let far = match s.kind {
+            SightKind::Thing => (super::bodycam::STANDS_HIGH / (-s.up).max(0.05).tan()).clamp(1.0, 28.0),
+            SightKind::Person => away(s.right).unwrap_or(16.0).clamp(3.0, 90.0),
+        };
+        Sight { up: (s.up.tan() - UNDER / far).atan(), ..*s }
     };
     Look { sights: look.sights.iter().map(of).collect(), ways: look.ways.clone(), maybe: look.maybe.iter().map(of).collect() }
 }

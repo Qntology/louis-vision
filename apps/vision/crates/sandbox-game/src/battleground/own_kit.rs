@@ -221,9 +221,14 @@ impl Hands {
         wants != on
     }
 
-    /// There are lamps on guns by these rules.
+    /// Its own lamp is on, as its screen says.
+    pub(super) fn shines(&self) -> bool {
+        self.said.lamp == Some(true)
+    }
+
+    /// There are lamps on guns by these rules, and it is not day: from a dim room the open door is as white as a lamp.
     pub(super) fn minds_lamps(&self) -> bool {
-        self.lamps
+        self.lamps && !self.day
     }
 
     /// Whether what lies there is something of the kind it has to think about.

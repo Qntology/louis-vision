@@ -7,6 +7,10 @@ pub mod fittings;
 pub mod flight;
 pub mod goods;
 pub mod people;
+pub mod persons;
+pub mod rifles;
+pub mod stuff;
+pub mod things;
 pub mod solid;
 pub mod wares;
 
@@ -102,7 +106,7 @@ pub struct Model {
     pub open: [f32; 3],
     /// Nothing of it is seen below this height: the water.
     pub from_y: f32,
-    tall: f32,
+    pub(super) tall: f32,
     /// A ball about all of it: its middle and the square of its size.
     round: (V, f32),
     /// Towards the sun, as it is in the model, and from its foot to the end of its shadow.
@@ -130,6 +134,11 @@ pub struct Model {
     shade: V,
     /// The sine and cosine of its yaw.
     turned: (f32, f32),
+    /// It is drawn in detail (stuff.rs), and these balls of it keep the light of the sky from what is near them.
+    detailed: bool,
+    shades: Vec<(V, f32)>,
+    /// The middle of his head and its right, up and fore, if it has a face.
+    pub(super) face: Option<(V, [V; 3])>,
 }
 
 /// What one point of the picture shows of a model.
@@ -139,6 +148,8 @@ pub struct Dot {
     pub fills: f32,
     /// How far away, over the ground.
     pub far: f32,
+    /// All of it is somebody's face.
+    pub face: bool,
 }
 
 impl Model {
@@ -154,7 +165,27 @@ impl Model {
             let r = ends().map(|(p, r)| solid::len(sub(p, mid)) + r).fold(0.0, f32::max);
             ((mid, r * r), some.to_vec())
         }).collect();
-        Model { rows: (0, 0), casts, cast: std::sync::OnceLock::new(), net: (0.0, 0.0), shade: [1.0; 3], turned: yaw.sin_cos(), round: (mid, round * round), sun: [0.0, 1.0, 0.0], shadow: [0.0; 3], reach: 0.0, strip: [0.0; 3], at, yaw, lean: [0.0; 2], ground: [0.0; 2], all, dark: Vec::new(), flash: None, stands: true, open: [1.0; 3], from_y: f32::NEG_INFINITY, tall, seen: Vec::new(), order: Vec::new(), columns: None }
+        Model { rows: (0, 0), casts, cast: std::sync::OnceLock::new(), net: (0.0, 0.0), shade: [1.0; 3], turned: yaw.sin_cos(), detailed: false, shades: Vec::new(), face: None, round: (mid, round * round), sun: [0.0, 1.0, 0.0], shadow: [0.0; 3], reach: 0.0, strip: [0.0; 3], at, yaw, lean: [0.0; 2], ground: [0.0; 2], all, dark: Vec::new(), flash: None, stands: true, open: [1.0; 3], from_y: f32::NEG_INFINITY, tall, seen: Vec::new(), order: Vec::new(), columns: None }
+    }
+
+    /// From now on its light is that of stuff.rs.
+    pub(super) fn in_detail(&mut self, shades: Vec<(V, f32)>) {
+        (self.detailed, self.shades) = (true, shades);
+    }
+
+    pub(super) fn is_detailed(&self) -> bool {
+        self.detailed
+    }
+
+    /// Whether a place on this solid is skin of a face: what is bare between helmet and collar, and before the ears.
+    pub(super) fn is_face(&self, i: u32, at: V) -> bool {
+        let Some((o, axes)) = &self.face else { return false };
+        let v = sub(at, *o);
+        match self.all[i as usize].paint.kind {
+            Kind::Face => dot(v, axes[2]) > -0.045,
+            Kind::Skin => dot(v, v) < 0.17 * 0.17 && dot(v, axes[2]) > -0.05,
+            _ => false,
+        }
     }
 
     pub fn world(&self, p: V) -> V {
@@ -163,7 +194,7 @@ impl Model {
     }
 
     /// A way in the world as it is in the model.
-    fn turn(&self, d: V) -> V {
+    pub(super) fn turn(&self, d: V) -> V {
         let (s, c) = self.turned;
         let (x, z) = (d[0] * c - d[2] * s, d[0] * s + d[2] * c);
         [x, d[1] - x * self.lean[0] - z * self.lean[1], z]
@@ -473,7 +504,7 @@ impl Model {
             if hidden(y, far * wide) {
                 continue;
             }
-            let (mut c, mut n) = ([0.0; 3], 0.0);
+            let (mut c, mut n, mut faces) = ([0.0; 3], 0.0, self.face.is_some() && hits == asked);
             // Samples that say the same are painted once.
             let mut painted: [Option<(u32, V, V)>; 8] = [None; 8];
             for (k, (i, h, at, d)) in met[..asked].iter().flatten().enumerate() {
@@ -482,11 +513,12 @@ impl Model {
                     Some(p) => p.2,
                     None => self.colour(look, *i, h, *at, *d, far, bare),
                 };
+                faces = faces && self.is_face(*i, *at);
                 painted[k] = Some((*i, bare, own));
                 c = add(c, own);
                 n += 1.0;
             }
-            put(y, Dot { c: mul(c, 1.0 / n), fills: hits as f32 / asked as f32, far: far * wide });
+            put(y, Dot { c: mul(c, 1.0 / n), fills: hits as f32 / asked as f32, far: far * wide, face: faces });
         }
         if let Some(f) = self.flash {
             self.star(look, x, look.before(self.world(f)), hidden, put);
@@ -494,7 +526,7 @@ impl Model {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn colour(&self, look: &Look, i: u32, h: &Hit, at: V, d: V, far: f32, bare: V) -> V {
+    pub(super) fn colour(&self, look: &Look, i: u32, h: &Hit, at: V, d: V, far: f32, bare: V) -> V {
         let s = &self.all[i as usize];
         let (c, n, gloss) = solid::skin(s, h, at, far / look.focal, dot(bare, unit(self.turn(d))).abs());
         // How much of the sun reaches this part of it: read off a line of three places.
@@ -521,6 +553,19 @@ impl Model {
         // The ground leans, and what stands on it with it.
         let up = [n[0] - n[1] * self.lean[0], n[1], n[2] - n[1] * self.lean[1]];
         let n = unit([up[0] * cy + up[2] * sy, up[1], up[2] * cy - up[0] * sy]);
+        if self.detailed {
+            // What is near him takes some of the sky from each place: under the chin, between arm and trunk, between the legs.
+            let mut sky = 1.0;
+            for (o, r) in &self.shades {
+                let v = sub(*o, at);
+                let (d2, r2) = (dot(v, v), r * r);
+                if d2 > r2 * 1.08 {
+                    sky *= 1.0 - 0.85 * (r2 / d2) * (dot(v, bare) / d2.sqrt()).max(0.0);
+                }
+            }
+            let near_ground = if self.stands { 0.80 + 0.20 * (at[1] / 0.30).clamp(0.0, 1.0).max(bare[1]) } else { 0.86 + 0.14 * bare[1].max(0.0) };
+            return stuff::lights(look.style, s.paint.kind, c, n, gloss, open, sky.max(0.25) * near_ground, unit(mul(d, -1.0)));
+        }
         lights(look.style, s.paint.kind, c, n, gloss, open, shut, unit(mul(d, -1.0)))
     }
 
@@ -541,7 +586,7 @@ impl Model {
             let glow = (1.0 - r / 1.6).clamp(0.0, 1.0).powi(2) * 0.45;
             let fills = (core * 2.2).min(1.0).max(glow);
             if fills > 0.02 && !hidden(y, at[0]) {
-                put(y, Dot { c: solid::lerp([255.0, 170.0, 70.0], [255.0, 246.0, 206.0], (core * 2.0).min(1.0)), fills, far: f32::NAN });
+                put(y, Dot { c: solid::lerp([255.0, 170.0, 70.0], [255.0, 246.0, 206.0], (core * 2.0).min(1.0)), fills, far: f32::NAN, face: false });
             }
         }
     }
