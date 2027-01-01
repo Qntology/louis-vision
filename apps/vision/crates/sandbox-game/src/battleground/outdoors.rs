@@ -11,6 +11,7 @@ use sandbox_world::rng::{fbm, hash2, value_noise};
 
 use super::land::Cover;
 use super::look::Style;
+use super::fine_ground::{self, Made};
 use super::soils::{cloth, Feel, Point, Soil};
 use super::world::{Battle, Block, Solid, CELL};
 
@@ -100,13 +101,34 @@ struct Casts {
     roads: Vec<[f32; 4]>,
     /// The floors of the houses: their corners.
     floors: Vec<[f32; 4]>,
+    /// Where people go from door to door, end to end. Only looked at with `detailed`.
+    paths: Vec<[f32; 4]>,
 }
 
 /// The ground of a square, point by point: how much of the sun and of the sky reaches it, and how it rises to the east and to the north.
 struct Carpet(Vec<[u8; 4]>);
 
+/// What of the ground changes slowly: where it was asked for, and its wide hills. Who goes down a line of the picture keeps it from one point to the next,
+/// for they lie a few centimetres apart. Only with `detailed`.
+#[derive(Clone, Copy)]
+pub struct Wide {
+    at: [f32; 2],
+    hills: [f32; 8],
+}
+
+impl Default for Wide {
+    fn default() -> Self {
+        Wide { at: [f32::NEG_INFINITY; 2], hills: [0.0; 8] }
+    }
+}
+
 /// The sky all around, looked up by direction.
-struct Sky(Vec<[f32; 3]>);
+struct Sky {
+    all: Vec<[f32; 3]>,
+    /// Points around and up.
+    round: usize,
+    high: usize,
+}
 const SKY_ROUND: usize = 1536;
 const SKY_UP: usize = 144;
 
@@ -114,7 +136,8 @@ const SKY_UP: usize = 144;
 pub struct Outdoors {
     casts: OnceLock<Vec<OnceLock<Casts>>>,
     carpets: [OnceLock<Vec<OnceLock<Carpet>>>; 2],
-    sky: OnceLock<Sky>,
+    /// Plain, and with more detail.
+    skies: [OnceLock<Sky>; 2],
 }
 
 fn squares(size: f32, side: f32) -> usize {
@@ -257,28 +280,31 @@ impl Outdoors {
     }
 
     /// The sky in a direction, one long.
-    pub fn sky(&self, style: &Style, d: [f32; 3]) -> [f32; 3] {
-        let sky = &self.sky.get_or_init(|| Sky::of(style)).0;
-        let u = (d[0].atan2(d[2]) / std::f32::consts::TAU).rem_euclid(1.0) * SKY_ROUND as f32;
-        let v = (d[1].max(0.0).sqrt() * (SKY_UP - 1) as f32).min(SKY_UP as f32 - 1.001);
+    pub fn sky(&self, style: &Style, d: [f32; 3], detailed: bool) -> [f32; 3] {
+        let sky = self.skies[usize::from(detailed)].get_or_init(|| Sky::of(style, detailed));
+        let u = (d[0].atan2(d[2]) / std::f32::consts::TAU).rem_euclid(1.0) * sky.round as f32;
+        let v = (d[1].max(0.0).sqrt() * (sky.high - 1) as f32).min(sky.high as f32 - 1.001);
         let (i, j) = (u as usize, v as usize);
         let (fu, fv) = (u - i as f32, v - j as f32);
-        let at = |a: usize, b: usize| sky[(j + b) * SKY_ROUND + (i + a) % SKY_ROUND];
+        let at = |a: usize, b: usize| sky.all[(j + b) * sky.round + (i + a) % sky.round];
         mix(mix(at(0, 0), at(1, 0), fu), mix(at(0, 1), at(1, 1), fu), fv)
     }
 
     /// The sky must not be made for the first time by many at once.
-    pub fn prepare(&self, style: &Style) {
-        self.sky.get_or_init(|| Sky::of(style));
+    pub fn prepare(&self, style: &Style, detailed: bool) {
+        self.skies[usize::from(detailed)].get_or_init(|| Sky::of(style, detailed));
         sheet();
         super::soils::weave();
+        if detailed {
+            super::soils::weave_more();
+        }
     }
 
     /// Land or water at a place on the ground and the light on it: the one times the other is what is seen without the haze. `focal`: points of the
     /// picture to a unit of tangent. `rise`: how far over the ground the look meets it, where woods are drawn as one skin.
     /// `bare`: whether one sees the ground itself; under grass its mean colour is enough.
     #[allow(clippy::too_many_arguments)]
-    pub fn earth(&self, game: &Battle, style: &Style, eye: [f32; 3], focal: f32, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
+    pub fn earth(&self, game: &Battle, style: &Style, eye: [f32; 3], focal: f32, x: f32, z: f32, rise: f32, bare: bool, kept: &mut Wide) -> [[f32; 3]; 2] {
         let bed = game.land.height(x, z);
         let to = [x - eye[0], bed.max(0.0) - eye[1], z - eye[2]];
         let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
@@ -298,13 +324,13 @@ impl Outdoors {
             }
         };
         if bed < 0.0 {
-            return [self.water(style, to, far, focal, x, z, -bed, lie), [1.0; 3]];
+            return [self.water(style, game.config.detailed, to, far, focal, x, z, -bed, lie), [1.0; 3]];
         }
-        self.land(game, style, to, far, focal, [x, bed, z], lie, rise, bare)
+        self.land(game, style, to, far, focal, [x, bed, z], lie, rise, bare, kept)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn land(&self, game: &Battle, style: &Style, to: [f32; 3], far: f32, focal: f32, [x, bed, z]: [f32; 3], [open, above, east, north]: [f32; 4], rise: f32, seen: bool) -> [[f32; 3]; 2] {
+    fn land(&self, game: &Battle, style: &Style, to: [f32; 3], far: f32, focal: f32, [x, bed, z]: [f32; 3], [open, above, east, north]: [f32; 4], rise: f32, seen: bool, kept: &mut Wide) -> [[f32; 3]; 2] {
         let casts = if far < CARPET_M { self.casts(game, style, x, z) } else { None };
         if let Some(f) = casts.and_then(|c| c.floors.iter().find(|f| x > f[0] && x < f[2] && z > f[1] && z < f[3])) {
             return floor(style, f, x, z, far / focal, open, above);
@@ -317,14 +343,19 @@ impl Outdoors {
         let point = Point { across, along: across / faces, way: [to[0] / flat, to[2] / flat] };
         let wide = across / faces.powf(0.6);
         let s = sheet();
+        let fine = game.config.detailed;
         // Hills of the sheet that are smaller than some points are left out.
         let rough = |wave: f32, lies: f32| {
             let part = 1.5 - 4.2 * wide / wave;
             if part <= 0.0 { 0.0 } else { hills(s, x, z, wave, lies) * part.min(1.0) }
         };
-        let (broad, patch, tuft) = (hills(s, x, z, 38.0, 1.0), rough(7.0, 2.0), rough(1.6, 3.0));
+        if fine && (x - kept.at[0]).abs().max((z - kept.at[1]).abs()) > 0.06 {
+            *kept = Wide { at: [x, z], hills: [hills(s, x, z, 38.0, 1.0), rough(7.0, 2.0), rough(6.0, 6.0), hills(s, x, z, 27.0, 4.0), hills(s, x, z, 17.0, 41.0), hills(s, x, z, 11.0, 42.0), hills(s, x, z, 14.0, 43.0), hills(s, x, z, 9.0, 44.0)] };
+        }
+        let wide_hill = |k: usize, make: &dyn Fn() -> f32| if fine { kept.hills[k] } else { make() };
+        let (broad, patch, tuft) = (wide_hill(0, &|| hills(s, x, z, 38.0, 1.0)), wide_hill(1, &|| rough(7.0, 2.0)), rough(1.6, 3.0));
         // What covers it: the four nearest corners, their borders bent and broken up.
-        let (wx, wz) = (x + 2.6 * patch + 1.1 * tuft, z + 2.6 * rough(6.0, 6.0) + 1.1 * rough(1.5, 7.0));
+        let (wx, wz) = (x + 2.6 * patch + 1.1 * tuft, z + 2.6 * wide_hill(2, &|| rough(6.0, 6.0)) + 1.1 * rough(1.5, 7.0));
         let mut is = [0.0f32; 5];
         {
             let (u, v) = (wx / PART_M, wz / PART_M);
@@ -335,6 +366,8 @@ impl Outdoors {
             }
         }
         let [mut field, mut forest, mut sand, beside, mut village] = is;
+        // With more detail: tar on the road, how far along it one is, and where people walk from door to door.
+        let (mut tar, mut along, mut aside, mut walked) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         // Off the road what was marked as road is grass again.
         field += beside;
         // Steep ground is bare rock and earth, and low ground at the water is sand whatever grows behind it.
@@ -360,6 +393,12 @@ impl Outdoors {
                 let torn = off.abs() + 0.5 * tuft;
                 let on = step(2.35, 1.95, torn);
                 if on >= road {
+                    if fine {
+                        // Some roads are tarred where they come to a village, and the tar is broken at its edges and where it ends.
+                        let ends = t.min(1.0 - t) * whole;
+                        tar = if hash2(91, r[0] as i32, r[2] as i32) & 1 == 0 { step(74.0, 62.0, ends + 14.0 * patch) * step(2.15, 2.0, off.abs() + 0.45 * tuft + 0.3 * patch) } else { 0.0 };
+                        (along, aside) = (t * whole, off);
+                    }
                     road = on;
                     edge = (step(2.9, 2.4, torn) - on) * step(-0.35, 0.2, patch + tuft) * step(0.6, 0.3, slope);
                     let track = (off.abs() - 0.82) / 0.24;
@@ -371,7 +410,15 @@ impl Outdoors {
                 }
             }
         }
-        let paved = 1.0 - 0.4 * village;
+        if fine && village > 0.02 {
+            for p in casts.iter().flat_map(|c| &c.paths) {
+                let (dx, dz) = (p[2] - p[0], p[3] - p[1]);
+                let t = (((x - p[0]) * dx + (z - p[1]) * dz) / (dx * dx + dz * dz).max(0.01)).clamp(0.0, 1.0);
+                let off = (x - p[0] - dx * t).hypot(z - p[1] - dz * t) + 0.7 * kept.hills[7] + 0.35 * tuft;
+                walked = walked.max(step(0.85, 0.25, off));
+            }
+        }
+        let paved = 1.0 - 0.4 * village * (1.0 - tar);
         (road, edge) = (road * paved * (1.0 - beach * 0.7), edge * paved * (1.0 - beach) * (1.0 - village));
         let left = 1.0 - road - edge;
         for w in [&mut field, &mut forest, &mut village] {
@@ -384,13 +431,29 @@ impl Outdoors {
         let overgrown = step(35.0, 90.0, far);
         let bare = step(0.05, 0.60, 0.9 * tuft + 0.45 * patch) * (1.0 - overgrown);
         let moss = step(-0.25, 0.45, patch + 0.6 * tuft);
-        let weedy = step(0.0, 0.5, 0.7 * patch + 0.6 * tuft + 0.3 * broad) * step(0.55, 0.8, above);
-        let grows = middle * step(-0.45, 0.4, tuft + 0.5 * patch) * road * 0.75;
+        let weedy = step(0.0, 0.5, 0.7 * patch + 0.6 * tuft + 0.3 * broad) * step(0.55, 0.8, above) * (1.0 - walked);
+        let grows = middle * step(-0.45, 0.4, tuft + 0.5 * patch) * road * 0.75 * (1.0 - tar);
         // Red earth in patches as wide as a house, where nothing grows (docs/battleground_graphics_gap.md): the meadow of real play is no one cloth.
-        let red = if game.config.graded { step(0.10, 0.30, hills(s, x, z, 27.0, 4.0) + 0.30 * patch + 0.22 * tuft) * (1.0 - 0.45 * overgrown) } else { 0.0 };
+        let red = if game.config.graded { step(0.10, 0.30, wide_hill(3, &|| hills(s, x, z, 27.0, 4.0)) + 0.30 * patch + 0.22 * tuft) * (1.0 - 0.45 * overgrown) } else { 0.0 };
         let bare = bare.max(red);
-        let turf = field * (1.0 - bare) + forest * moss + village * weedy * 0.85 + grows;
+        // With more detail other kinds of earth come through as well, each in patches of its own size, and trees throw their leaves on the meadow too.
+        let (mut pale, mut scree, mut mud, mut fallen) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        if fine {
+            let near = 1.0 - 0.6 * overgrown;
+            pale = step(0.20, 0.36, kept.hills[4] + 0.28 * patch + 0.2 * tuft) * near * (1.0 - red);
+            scree = step(0.24, 0.38, kept.hills[5] + 0.2 * tuft + if kept.hills[5] > 0.08 { 0.16 * rough(0.6, 45.0) } else { 0.0 }) * near;
+            mud = step(0.27, 0.40, kept.hills[6] + 0.16 * patch + 0.1 * tuft) * step(0.16, 0.05, slope) * near;
+            fallen = step(0.985, 0.80, above) * (1.0 - overgrown) * (0.45 + 0.9 * (tuft + 0.5)).min(1.0);
+        }
+        let bare = bare.max(pale * 0.7).max(scree * 0.9).max(mud);
+        let moss = moss * (1.0 - 0.4 * fallen);
+        let turf = field * (1.0 - bare) * (1.0 - 0.75 * fallen) + forest * moss + village * weedy * 0.85 + grows;
+        let (litter, tarred) = (forest * (1.0 - moss) + field * (1.0 - bare) * 0.75 * fallen, tar * road);
+        let bare_field = field * bare;
+        let kinds = scree + mud + pale + 1e-3;
+        let (stones, muddy) = (bare_field * scree * scree / kinds + village * (1.0 - weedy) * scree * 0.8 * (1.0 - walked), (bare_field * mud * mud / kinds + village * (1.0 - weedy) * mud * 0.9) * (1.0 - tar) + road * mud * rut * 0.8 * (1.0 - tar));
         let grit = field * bare + village * (1.0 - weedy * 0.85) + road - grows + steep * 0.25;
+        let grit = if fine { (grit - stones - muddy - tarred).max(0.0) } else { grit };
 
         // Every cloth is taken from one of two places, by patches, so that one does not see it repeat.
         let other = step(-0.03, 0.03, hills(s, x, z, 5.0, 15.0));
@@ -412,7 +475,7 @@ impl Outdoors {
         let green = || mix(tint([92.0, 113.0, 50.0]), tint([118.0, 126.0, 62.0]), (0.5 + broad + 0.5 * patch).clamp(0.0, 1.0));
         let straw = (0.24 + 0.8 * broad + 0.7 * patch + 0.4 * tuft).clamp(0.05, 0.75);
 
-        let mut parts = [([0.0f32; 3], 0.0f32, Feel { tone: 1.0, kind: 0.5, lean: [0.0; 2] }, 0.0f32); 6];
+        let mut parts = [([0.0f32; 3], 0.0f32, Feel { tone: 1.0, kind: 0.5, lean: [0.0; 2] }, 0.0f32); 9];
         let mut n = 0;
         let mut add = |w: f32, c: [f32; 3], f: Feel, deep: f32| {
             parts[n] = (c.map(|v| v * f.tone), w, f, deep);
@@ -429,17 +492,42 @@ impl Outdoors {
             let f = feel(Soil::Grit);
             let trodden = (road + village).min(1.0);
             let earth = mix(mix([122.0, 98.0, 72.0], [140.0, 116.0, 86.0], 0.5 + 0.6 * patch), [176.0, 112.0, 66.0], red * 0.8);
+            let earth = if fine { mix(earth, [190.0, 166.0, 124.0], pale * 0.75 * (1.0 - scree)) } else { earth };
             let c = mix(earth, mix([166.0, 144.0, 110.0], [178.0, 158.0, 124.0], 0.5 + 0.6 * patch), trodden);
             // Where wheels go it is smooth and paler, and its stones are pressed in.
             let pressed = rut * road;
             let c = mix(c, [c[0] * 1.08, c[1] * 1.08, c[2] * 1.09], pressed).map(|v| v * (1.0 + 0.1 * tuft + 0.06 * broad));
             let c = mix(c, [150.0, 142.0, 130.0], step(0.55, 0.9, f.kind) * 0.5);
+            // Many feet have made it smooth and light.
+            let c = if fine { mix(c, [186.0, 164.0, 128.0], walked * 0.6) } else { c };
+            let pressed = pressed.max(walked);
             add(grit, c, Feel { tone: 1.0 + (f.tone - 1.0) * (1.0 - 0.45 * pressed), ..f }, 0.6 * (1.0 - 0.5 * pressed));
         }
-        if forest * (1.0 - moss) > SEEN {
+        if litter > SEEN {
             let f = feel(Soil::Litter);
             let c = mix(mix([92.0, 70.0, 48.0], [138.0, 108.0, 70.0], f.kind * 1.6), [172.0, 142.0, 88.0], step(0.62, 0.95, f.kind));
-            add(forest * (1.0 - moss), c, f, 0.6);
+            // Some have fallen red and some green.
+            let c = if fine { mix(mix(c, [158.0, 88.0, 46.0], step(0.10, 0.16, f.kind) * step(0.30, 0.24, f.kind) * 0.8), [112.0, 118.0, 56.0], step(0.44, 0.48, f.kind) * step(0.56, 0.52, f.kind) * 0.75) } else { c };
+            add(litter, c, f, 0.6);
+        }
+        if stones > SEEN {
+            let f = feel(Soil::Gravel);
+            let c = mix(mix([150.0, 132.0, 108.0], [166.0, 158.0, 146.0], f.kind), [140.0, 98.0, 70.0], step(0.78, 0.95, f.kind) * 0.7);
+            add(stones, c, Feel { tone: 0.35 + 0.65 * f.tone, ..f }, 0.7);
+        }
+        if muddy > SEEN {
+            let f = feel(Soil::Mud);
+            add(muddy, mix([104.0, 80.0, 58.0], [126.0, 100.0, 74.0], f.kind), f, 0.55);
+        }
+        if tarred > SEEN {
+            let f = feel(Soil::Asphalt);
+            let c = mix([96.0, 95.0, 94.0], [118.0, 114.0, 108.0], (0.5 + broad + 0.6 * patch).clamp(0.0, 1.0));
+            // Somebody has mended it with darker squares, and sand lies over its sides.
+            let (i, j) = ((along / 5.3).floor(), i32::from(aside > 0.0));
+            let mended = hash2(92, i as i32, j) % 5 == 0 && (along / 5.3 - i) > 0.22 && (along / 5.3 - i) < 0.71;
+            let c = if mended { c.map(|v| v * 0.66) } else { c };
+            let sandy = (step(1.0, 1.9, aside.abs()) * 0.75 + 0.5 * step(0.1, 0.4, patch + tuft)).min(0.85);
+            add(tarred, mix(c, [170.0, 150.0, 118.0], sandy * (0.55 + 0.45 * (1.5 - f.tone).clamp(0.0, 1.0))), f, 0.6);
         }
         if sand > SEEN {
             let f = feel(Soil::Sand);
@@ -485,16 +573,58 @@ impl Outdoors {
         tone /= sum;
         // A meadow far off has the mean colour of its blades.
         let meadow = ((field + forest) / all).min(1.0) * overgrown;
-        let c = mix(c, sward(style, c), meadow);
+        let mut c = mix(c, sward(style, c), meadow);
+
+        let (mut open, mut dim) = (open, 1.0f32);
+        let mut wet = 0.0f32;
+        if fine && seen {
+            // Between the leaves of a crown the sun comes through in spots, and the shadow of an edge is not a mist.
+            if open > 0.02 && open < 0.98 {
+                let holes = 0.9 * rough(0.55, 46.0) + 0.7 * rough(0.19, 47.0);
+                open += (step(0.24, 0.76, open + holes * (4.0 * open * (1.0 - open)).sqrt()) - open) * 0.85;
+            }
+            // The ground is nowhere even: humps as wide as a step and as a hand.
+            for (wave, high, lies) in [(1.7f32, 0.075f32, 48.0f32), (0.5, 0.026, 49.0)] {
+                let high = high * (1.5 - 9.0 * wide / wave).clamp(0.0, 1.0) * (1.0 - 0.7 * tarred.max(walked));
+                if high > 0.0 {
+                    let d = wave * 0.10;
+                    let here = hills(s, x, z, wave, lies);
+                    lean[0] += (hills(s, x + d, z, wave, lies) - here) / d * high;
+                    lean[1] += (hills(s, x, z + d, wave, lies) - here) / d * high;
+                }
+            }
+            let made = Made { stony: (edge + 0.5 * steep + 0.8 * stones) / all, leafy: (litter + 0.25 * fallen * turf) / all, lived: (0.6 * village * (1.0 - 0.6 * walked) + 0.1 * road) / all, bare: (0.7 * grit + 0.4 * muddy + 0.12 * sand) / all };
+            let slant = [style.sun[0], style.sun[2]].map(|v| (v / style.sun[1]).clamp(-2.5, 2.5));
+            if let Some(l) = fine_ground::lies(style.seed, &made, x, z, wide, slant) {
+                c = mix(c, l.c, l.cover);
+                lean = [0, 1].map(|k| lean[k] + (l.lean[k] + [east, north][k] - lean[k]) * l.cover);
+                open *= 1.0 - 0.75 * l.shade;
+                dim = 1.0 - 0.35 * l.shade;
+            }
+            // Where mud lies level water stands in it after the rain.
+            let stands = step(0.2, 0.55, muddy / all) * step(0.13, 0.05, slope);
+            let low = if stands > 0.0 { hills(s, x, z, 3.4, 50.0) + 0.3 * hills(s, x, z, 0.9, 51.0) } else { -1.0 };
+            wet = step(0.13, 0.16 + 0.5 * wide.min(0.1), low) * stands;
+            c = mix(c, c.map(|v| v * 0.62), step(-0.06, 0.13, low) * stands * (1.0 - wet));
+            lean = lean.map(|l| l * (1.0 - 0.9 * wet));
+        }
 
         let long = (1.0 + lean[0] * lean[0] + lean[1] * lean[1]).sqrt();
         let normal = [-lean[0] / long, 1.0 / long, -lean[1] / long];
         let (sky, full) = (style.light(normal, 0.0), style.light(normal, 1.0));
         // Hollows see less of the sky, but it is never night in them: the lit ground about throws warm light into every shadow.
-        let hollow = (above * (0.55 + 0.45 * tone.min(1.0))).max(0.6);
+        let hollow = (above * (0.55 + 0.45 * tone.min(1.0))).max(if fine { 0.42 } else { 0.6 }) * dim;
         let turned = 1.0 - (0..3).map(|k| style.sun[k] * normal[k]).sum::<f32>().max(0.0) * open;
         let mut light = [0, 1, 2].map(|k| sky[k] * hollow + style.sunlight[k] * [0.17, 0.14, 0.10][k] * turned * above + (full[k] - sky[k]) * open);
         // Woods far off: their tops, for the trees are not drawn one by one there.
+        if wet > 0.0 {
+            // Brown water that shows the sky, the more the flatter one looks at it.
+            let (down, ripple) = ((-to[1] / far).clamp(0.0, 1.0), 0.05 * rough(0.3, 52.0));
+            let up = [to[0] / far + ripple, down + 0.04, to[2] / far - ripple];
+            let long = up.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let (sky, shows) = (self.sky(style, up.map(|v| v / long), true), 0.10 + 0.85 * (1.0 - down).powi(4));
+            c = [0, 1, 2].map(|k| { let stuff = [84.0, 70.0, 50.0][k] * light[k]; (c[k] * light[k] * (1.0 - wet) + (stuff * (1.0 - shows) + sky[k] * shows * (0.35 + 0.65 * above)) * wet) / light[k].max(0.02) });
+        }
         let wood = if flat > CANOPY_M[0] { step(CANOPY_M[0], CANOPY_M[1], flat) * step(0.1, 0.5, wooded(game, x, z)) } else { 0.0 };
         if wood > 0.0 && bed > 0.5 {
             let single = 1.0 - step(700.0, 1300.0, flat);
@@ -509,14 +639,14 @@ impl Outdoors {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn water(&self, style: &Style, to: [f32; 3], far: f32, focal: f32, x: f32, z: f32, deep: f32, [open, _, _, _]: [f32; 4]) -> [f32; 3] {
+    fn water(&self, style: &Style, detailed: bool, to: [f32; 3], far: f32, focal: f32, x: f32, z: f32, deep: f32, [open, _, _, _]: [f32; 4]) -> [f32; 3] {
         let s = sheet();
         let v = to.map(|t| -t / far);
         let point = far / focal / v[1].max(0.02).powf(0.7);
         // Slopes of the waves: long ones across the wind and small ones over them.
         let mut lean = [0.0f32; 2];
         let mut lost = 0.0;
-        for (wave, high, lies) in [(6.5f32, 0.15f32, 21.0f32), (1.9, 0.17, 22.0), (0.5, 0.15, 23.0)] {
+        for (wave, high, lies) in [(6.5f32, 0.15f32, 21.0f32), (1.9, 0.17, 22.0), (0.5, 0.15, 23.0), (0.17, 0.10, 28.0)].into_iter().take(if detailed { 4 } else { 3 }) {
             let part = (1.3 - 18.0 * point / wave).clamp(0.0, 1.0);
             lost += high * (1.0 - part);
             if part > 0.0 {
@@ -538,12 +668,23 @@ impl Outdoors {
         let back = [0, 1, 2].map(|k| 2.0 * faces * n[k] - v[k]);
         let up = [back[0], back[1].abs() + 0.25 * lost + 0.03, back[2]];
         let long = up.iter().map(|k| k * k).sum::<f32>().sqrt();
-        let sky = self.sky(style, up.map(|k| k / long));
+        let sky = self.sky(style, up.map(|k| k / long), detailed);
         let light = style.light([0.0, 1.0, 0.0], open);
         // Sand shines through where it is shallow; red goes first.
         let way = deep * (1.0 + 0.35 / (0.35 + v[1]));
         let through = [1.5f32, 0.52, 0.46].map(|k| (-k * way).exp());
         let sand = [134.0 * (1.0 + 0.12 * hills(s, x, z, 2.0, 24.0)), 124.0, 100.0];
+        // On the bottom the light lies in a net that the waves draw, and there are stones and weed.
+        let sand = if detailed {
+            let fades = (1.3 - 9.0 * point).clamp(0.0, 1.0) * step(1.6, 0.2, deep);
+            // Where the lines of two nets cross it is brightest: one alone would look like the heights on a map.
+            let line = |wave: f32, lies: f32| 1.0 - (hills(s, x + 0.2 * hills(s, x, z, 0.8, 29.0), z, wave, lies).abs() * 4.0).min(1.0);
+            let net = (line(0.55, 30.0) * line(0.42, 37.0)).sqrt();
+            let weed = step(0.25, 0.42, hills(s, x, z, 4.3, 32.0) + 0.3 * hills(s, x, z, 0.6, 33.0));
+            sand.map(|v| v * (0.9 + 0.7 * net * net * open * fades) * (1.0 - 0.4 * weed))
+        } else {
+            sand
+        };
         let body = mix([40.0, 104.0, 108.0], [16.0, 58.0, 84.0], step(0.6, 3.6, deep));
         let below = [0, 1, 2].map(|k| (sand[k] * through[k] + body[k] * (1.0 - through[k])) * light[k]);
         let mut c = mix(below, sky, mirror);
@@ -557,6 +698,15 @@ impl Outdoors {
         let lace = 0.55 * hills(s, x, z, 2.6, 26.0) + 0.45 * hills(s, x, z, 0.7, 27.0);
         let line = |at: f32, wide: f32| step(wide, wide * 0.3, (deep - at - 0.22 * lace).abs());
         let foam = (line(0.03, 0.05) * 0.8).max(line(0.30, 0.05) * step(-0.05, 0.25, lace) * 0.55) * (1.0 - step(0.08, 0.6, point));
+        // Close by it is made of bubbles, and where the last wave ran out it lies as a thin lace.
+        let foam = if detailed {
+            let holes = (1.3 - 14.0 * point).clamp(0.0, 1.0);
+            let bubbles = step(-0.22, 0.12, hills(s, x, z, 0.19, 34.0) + 0.7 * hills(s, x, z, 0.07, 35.0) + 0.25 * lace);
+            let thin = step(0.22, 0.03, deep) * step(0.16, 0.0, hills(s, x, z, 0.33, 36.0).abs()) * step(0.0, 0.25, hills(s, x, z, 0.21, 38.0)) * 0.5 * holes;
+            (foam * (1.0 - holes * 0.75 * (1.0 - bubbles))).max(thin * step(-0.1, 0.2, lace))
+        } else {
+            foam
+        };
         mix(c, [228.0, 232.0, 230.0].map(|k: f32| k * light[1].min(1.0)), foam)
     }
 }
@@ -725,7 +875,7 @@ impl Casts {
             (r[0] + dx * t - middle.0).hypot(r[1] + dz * t - middle.1) < CAST_M * 0.71 + 6.0
         });
         let floors = game.houses.iter().map(|h| [h.lo[0], h.lo[1], h.hi[0], h.hi[1]]).filter(|h| h[0] < x0 + CAST_M && h[2] > x0 && h[1] < z0 + CAST_M && h[3] > z0);
-        Casts { from, ids, hill, roads: roads.collect(), floors: floors.collect() }
+        Casts { from, ids, hill, roads: roads.collect(), floors: floors.collect(), paths: paths(game, x0, z0) }
     }
 }
 
@@ -734,6 +884,16 @@ fn roads(game: &Battle) -> Vec<[f32; 4]> {
     let all = &game.land.villages;
     let far = |a: usize, b: usize| (all[a].x - all[b].x).hypot(all[a].z - all[b].z);
     (1..all.len()).filter_map(|i| (0..i).min_by(|a, b| far(*a, i).total_cmp(&far(*b, i))).map(|to| [all[i].x, all[i].z, all[to].x, all[to].z])).collect()
+}
+
+/// From every door to the next one of another house, if that is near: there nothing grows.
+fn paths(game: &Battle, x0: f32, z0: f32) -> Vec<[f32; 4]> {
+    let near = |x: f32, z: f32| (x - x0 - CAST_M / 2.0).abs() < CAST_M && (z - z0 - CAST_M / 2.0).abs() < CAST_M;
+    let doors: Vec<(usize, [f32; 2], [f32; 2])> = game.houses.iter().enumerate().flat_map(|(i, h)| h.openings.iter().filter(|o| !o.window && o.storey == 0).map(move |o| (i, [o.at[0], o.at[2]], [o.at[0] + o.out.sin() * 1.7, o.at[2] + o.out.cos() * 1.7]))).filter(|d| near(d.1[0], d.1[1])).collect();
+    let far = |a: &[f32; 2], b: &[f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let to = |d: &(usize, [f32; 2], [f32; 2])| doors.iter().filter(|e| e.0 != d.0).min_by(|a, b| far(&a.2, &d.2).total_cmp(&far(&b.2, &d.2))).filter(|e| far(&e.2, &d.2) < 32.0).map(|e| [d.2[0], d.2[1], e.2[0], e.2[1]]);
+    let all = doors.iter().flat_map(|d| [Some([d.1[0], d.1[1], d.2[0], d.2[1]]), to(d)]).flatten();
+    all.filter(|p| p[0].min(p[2]) < x0 + CAST_M + 1.5 && p[0].max(p[2]) > x0 - 1.5 && p[1].min(p[3]) < z0 + CAST_M + 1.5 && p[1].max(p[3]) > z0 - 1.5).collect()
 }
 
 fn cells(game: &Battle, lo: [f32; 2], hi: [f32; 2]) -> impl Iterator<Item = (usize, usize)> {
@@ -809,7 +969,10 @@ impl Carpet {
 }
 
 impl Sky {
-    fn of(style: &Style) -> Self {
+    fn of(style: &Style, detailed: bool) -> Self {
+        if detailed {
+            return Sky::fine(style);
+        }
         let seed = style.seed ^ 0x736b_79;
         // How much of it is clouded, how large the clouds are, and which way they are drawn out.
         let dice = |k: i32| (hash2(seed, k, 3) >> 40) as f32 / 16_777_216.0;
@@ -852,7 +1015,72 @@ impl Sky {
                 all.push(mix(c, [255.0, 252.0, 240.0], disc));
             }
         }
-        Sky(all)
+        Sky { all, round: SKY_ROUND, high: SKY_UP }
+    }
+}
+
+impl Sky {
+    /// The same sky in twice as many points each way, whose clouds are heaps: bright where the sun meets them, grey where they lie in their own shadow,
+    /// and frayed at their edges.
+    fn fine(style: &Style) -> Self {
+        let seed = style.seed ^ 0x736b_79;
+        let dice = |k: i32| (hash2(seed, k, 3) >> 40) as f32 / 16_777_216.0;
+        let grey = ((0.70 - style.sunlight[0]) / 0.55).clamp(0.0, 1.0);
+        let (cover, wide, way) = (0.30 + 0.2 * dice(1) + 0.24 * grey, 0.9 + 0.7 * dice(2), dice(3) * 6.28);
+        let (wc, ws) = (way.cos(), way.sin());
+        // How thick the cloud is over a place, 0 where there is none.
+        let thick = |x: f32, z: f32, fine: u32| {
+            let (u, v) = ((x * wc + z * ws) * wide, (z * wc - x * ws) * wide * 1.2);
+            let base = fbm(seed, u, v, 4) * 1.25 - 0.06 - (1.0 - cover);
+            if base < -0.16 {
+                return 0.0;
+            }
+            // Heaps upon heaps: every one round above its neighbours.
+            let heaps = (0..fine).map(|k| { let by = 5.3 * 2.1f32.powi(k as i32); (value_noise(seed ^ (40 + u64::from(k)), u * by + 3.1, v * by) * 2.0 - 1.0).abs() * 0.56f32.powi(k as i32) }).sum::<f32>();
+            (base + 0.20 * (0.62 - heaps)).max(0.0)
+        };
+        let glow = [1.0f32, 0.93, 0.8];
+        let (round, high) = (SKY_ROUND * 2, SKY_UP * 2);
+        let row = |j: usize| -> Vec<[f32; 3]> {
+            let up = (j as f32 / (high - 1) as f32).powi(2);
+            let flat = (1.0 - up * up).max(0.0).sqrt();
+            (0..round).map(|i| {
+                let turn = i as f32 / round as f32 * std::f32::consts::TAU;
+                let d = [turn.sin() * flat, up, turn.cos() * flat];
+                let near = (0..3).map(|k| d[k] * style.sun[k]).sum::<f32>().max(0.0);
+                let mut c = mix(style.haze, mix(style.sky[1], style.sky[0], step(-0.1, 0.75, up).powf(0.8)), step(0.0, 0.16, up));
+                let warm = (near.powi(6) * 0.20 + near.powi(40) * 0.25 + near.powi(400) * 0.35) * (1.0 - 0.6 * grey);
+                c = [0, 1, 2].map(|k| c[k] + (255.0 * glow[k] - c[k]).max(0.0) * warm);
+                if up > 0.004 {
+                    let away = 1.0 / (up + 0.13);
+                    let (x, z) = (d[0] * away, d[2] * away);
+                    let veil = step(0.45, 0.9, value_noise(seed ^ 5, (x * wc + z * ws) * 0.5, (z * wc - x * ws) * 2.6)) * fbm(seed ^ 6, (x * wc + z * ws) * 1.4, (z * wc - x * ws) * 9.0, 4);
+                    c = mix(c, [236.0, 238.0, 240.0], veil * 0.30 * step(0.05, 0.3, up));
+                    let here = thick(x, z, 5);
+                    if here > 0.0 {
+                        // What lies between this place and the sun takes its light, the nearest of it most.
+                        let before: f32 = [(0.05f32, 1.0f32), (0.13, 0.8), (0.27, 0.6)].iter().map(|(t, by)| by * thick(x + style.sun[0] * t, z + style.sun[2] * t, 3)).sum();
+                        let lit = (-5.5 * before - 1.2 * here).exp();
+                        let edge = (1.0 - here / 0.12).clamp(0.0, 1.0);
+                        let (dark, bright) = ([146.0, 156.0, 174.0].map(|v: f32| v * (1.0 - 0.14 * grey)), [255.0, 251.0, 243.0].map(|v: f32| v * (1.0 - 0.16 * grey)));
+                        let white = mix(dark, bright, (0.16 + 0.95 * lit + 0.35 * edge * near.powi(4)).min(1.0));
+                        // Low ones lie behind more air.
+                        c = mix(c, mix(white, style.haze, 0.35 * step(0.30, 0.03, up)), (here / 0.085).min(1.0).powf(0.8) * 0.96 * step(0.0, 0.10, up));
+                    }
+                }
+                let disc = step(0.99955, 0.9998, near) * (1.0 - 0.7 * grey);
+                mix(c, [255.0, 252.0, 240.0], disc)
+            }).collect()
+        };
+        // On threads of their own, as the pictures of leaves are: whoever draws may be waiting for this sky.
+        let many = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
+        let mut rows: Vec<(usize, Vec<[f32; 3]>)> = std::thread::scope(|s| {
+            let row = &row;
+            let hands: Vec<_> = (0..many).map(|k| s.spawn(move || (k..high).step_by(many).map(|j| (j, row(j))).collect::<Vec<_>>())).collect();
+            hands.into_iter().flat_map(|h| h.join().expect("a sky is painted")).collect()
+        });
+        rows.sort_by_key(|r| r.0);
+        Sky { all: rows.into_iter().flat_map(|r| r.1).collect(), round, high }
     }
 }
 

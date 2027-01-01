@@ -417,7 +417,7 @@ fn squares(r: &Rect) -> impl Iterator<Item = usize> {
 
 impl<'a> Scene<'a> {
     fn of(game: &'a Battle, cam: &AirCam, style: &'a Style, truth: bool) -> Self {
-        game.outdoors.prepare(style);
+        game.outdoors.prepare(style, game.config.detailed);
         let frame = cam.frame();
         let mut s = Scene { game, style, frame, yaw: cam.yaw, solids: Vec::new(), figures: Vec::new(), things: Vec::new(), smoke: Vec::new(), lists: vec![List { wanted: !truth, ..List::default() }; PARTS.0 * PARTS.1], net: Vec::new(), night: None, tone: Tone::new(), high: 0.0, walled: false, truth };
         s.figures = s.people_and_things(truth);
@@ -556,7 +556,7 @@ impl<'a> Scene<'a> {
         let (sunny, hazy) = (|at: [f32; 3]| view.sunny(at), |c: [f32; 3], far: f32| view.lit(c, far, f32::INFINITY));
         let lines: Vec<u32> = (0..=W as u32).collect();
         let over = (f.at[1] - game.land.surface(f.at[0], f.at[2])).max(0.0);
-        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over }) };
+        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over }), detailed: game.config.detailed };
         let sun = eye.sun();
         let wanted = |r: Option<Rect>| r.is_some_and(|r| !self.truth || squares(&r).any(|k| self.lists[k].wanted));
         let trees = blocks.par_iter().filter(|i| game.blocks[**i as usize].solid == Solid::Leaves).flat_map_iter(|i| {
@@ -839,7 +839,7 @@ impl<'a> Scene<'a> {
         let mut point = match (land, best) {
             (Some(t), _) => Point { c: self.ground(brush, d, t, x, y, !list.solids.is_empty()), t, key: 0 },
             (None, Some(met)) => Point { c: self.built(brush, &met, d, [0; 3]), t: met.t, key: met.key() },
-            _ => Point { c: ink(self.game.outdoors.sky(self.style, d)), t: f32::INFINITY, key: 1 },
+            _ => Point { c: ink(self.game.outdoors.sky(self.style, d, self.game.config.detailed)), t: f32::INFINITY, key: 1 },
         };
         panes[..n].sort_by(|a, b| b.map_or(0.0, |m| m.t).total_cmp(&a.map_or(0.0, |m| m.t)));
         for met in panes[..n].iter().flatten().filter(|m| m.t < point.t) {
@@ -967,7 +967,7 @@ impl<'a> Scene<'a> {
         // The cloth of bare rock hangs along its height: seen whole from above it would show as stripes, so there it is taken from farther off.
         let steep = node.as_ref().map_or(0.0, |n| plants::step(0.28, 0.5, n.turf.slope));
         brush.view.focal *= 1.0 - 0.75 * steep;
-        let [c, light] = brush.view.earth(style, p[0], p[2], rise, true);
+        let [c, light] = brush.view.earth(style, p[0], p[2], rise, true, &mut Default::default());
         // What is rough on it is told by hills of its own instead.
         let c = if steep > 0.0 {
             let wide = t / self.frame.focal;
@@ -998,6 +998,7 @@ impl<'a> Scene<'a> {
         let [b0, b1, b2, r0, r1, r2, k0, k1, k2, h0, h1, h2, closed, _, tone, _] = sod.is;
         let (blades, mut root) = ([b0, b1, b2], [r0, r1, r2]);
         let [open, above, east, north] = self.game.outdoors.carpet(self.game, self.style, usize::from(flat > 38.0), p[0], p[2]);
+        let game_detailed = self.game.config.detailed;
         // Metres of ground in a point of the picture.
         let wide = t / self.frame.focal / falls.max(0.05).sqrt();
         let (x, z) = (p[0], p[2]);
@@ -1008,7 +1009,10 @@ impl<'a> Scene<'a> {
         let cloth = super::soils::cloth(super::soils::Soil::Turf).feel(x * 0.8 + z * 0.6, z * 0.8 - x * 0.6, point);
         let tuft = self.tuft(x, z, wide);
         let gaps = plants::step(0.1, 0.9, -0.5 * tiny - 0.6 * small) * (1.0 - tuft[0]);
-        let light = (tone + 0.12 * tiny + 0.12 * small - 0.22 * gaps).max(0.35) * (1.0 + (cloth.tone - 1.0) * 1.1);
+        // With more detail a meadow is no lawn: it stands high in one place and is trodden in the next, by patches as wide as a man and as a room.
+        let patchy = if game_detailed { 0.34 * rough(51, 0.5) + 0.34 * rough(52, 1.9) + 0.26 * rough(53, 6.3) } else { 0.0 };
+        let light = (tone + 0.12 * tiny + 0.12 * small - 0.22 * gaps + patchy * 0.8).max(0.35) * (1.0 + (cloth.tone - 1.0) * 1.1);
+        let blades = if patchy != 0.0 { let t = (0.9 * (rough(54, 3.1) + patchy)).clamp(0.0, 0.7); [0, 1, 2].map(|k| blades[k] + (sod.earth[1][k] * 0.72 - blades[k]) * t) } else { blades };
         let litter = &plants::tiles()[plants::LITTER].sizes;
         let points = (wide * litter[0].w as f32 / plants::LITTER_M).max(1.0) as u32;
         let size = &litter[(points.ilog2() as usize).min(litter.len() - 1)];
@@ -1017,6 +1021,7 @@ impl<'a> Scene<'a> {
         let (l, rest) = (l * tone * 1.55, (1.0 - dry - green).max(0.0));
         root = [0, 1, 2].map(|k| root[k] * 0.3 + 0.7 * l * (sod.earth[0][k] * rest + sod.earth[1][k] * dry + blades[k] * 1.5 * green));
         // One looks down between the blades: the steeper, the more of the ground one sees.
+        let closed = if game_detailed { closed * (1.0 - 0.45 * plants::step(0.1, 0.5, -patchy)) } else { closed };
         let closed = closed.min(0.88) * (1.0 - 0.3 * falls.max(0.0) - 0.25 * gaps);
         // Slopes towards the sun are lighter.
         let s = self.style.sun;

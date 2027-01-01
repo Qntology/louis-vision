@@ -260,7 +260,7 @@ impl<'a> View<'a> {
     pub(super) fn from_the_chest(game: &'a Battle, pose: super::bodycam::Pose, dark: bool, focal: f32, horizon: f32) -> Self {
         let mut view = View { eye: pose.at, yaw: pose.yaw, focal, horizon, rgb: Vec::new(), worn: Some(pose), ..View::of(game) };
         if let Some(style) = &view.style {
-            game.outdoors.prepare(style);
+            game.outdoors.prepare(style, game.config.detailed);
             view.gloom = if !dark || view.is_of_warmth() { None } else { super::lamplight::Gloom::of(game, view.eye, view.yaw) };
         }
         view
@@ -301,8 +301,8 @@ impl<'a> View<'a> {
     }
 
     /// Land or water at a place and the light on it, with `close`. `rise`: how far over the ground, among the tops of a far wood.
-    pub(super) fn earth(&self, style: &Style, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
-        self.game.outdoors.earth(self.game, style, self.eye, self.focal, x, z, rise, bare)
+    pub(super) fn earth(&self, style: &Style, x: f32, z: f32, rise: f32, bare: bool, kept: &mut outdoors::Wide) -> [[f32; 3]; 2] {
+        self.game.outdoors.earth(self.game, style, self.eye, self.focal, x, z, rise, bare, kept)
     }
 
     /// Through a scope: the picture as before, and in the lens in the middle what lies far.
@@ -379,7 +379,7 @@ impl<'a> View<'a> {
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: self.rgb };
         }
         if let Some(style) = &self.style {
-            self.game.outdoors.prepare(style);
+            self.game.outdoors.prepare(style, self.game.config.detailed);
             self.gloom = if self.is_of_warmth() { None } else { super::lamplight::Gloom::of(self.game, self.eye, self.yaw) };
         }
         let (columns, whose) = self.columns(false, &|_| true);
@@ -469,7 +469,7 @@ impl<'a> View<'a> {
         }
         let (sunny, hazy) = (|at: [f32; 3]| self.sunny(at), |c: [f32; 3], far: f32| self.lit(c, far, f32::INFINITY));
         let before: Vec<u32> = std::iter::once(0).chain((0..W).scan(0, |n, x| { *n += u32::from(lines(x)); Some(*n) })).collect();
-        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach, tilted: None };
+        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach, tilted: None, detailed: self.game.config.detailed };
         let mut grows = Growth::around(self.game, green, &eye, lines);
         // For who is seen only few lines are looked at.
         if reach.is_infinite() {
@@ -683,7 +683,7 @@ impl<'a> View<'a> {
                 let at = before + part * ((rows.end - y) as f32 - 0.5);
                 let (x, z) = (ex + dx * at, ez + dz * at);
                 // Towards a border and on steep ground the earth takes over, and that is painted after.
-                let closed = rungs.closed(at);
+                let closed = rungs.closed(at) * if game.config.detailed { plants::step(11.0, 19.0, at) } else { 1.0 };
                 if closed < 0.05 {
                     continue;
                 }
@@ -766,6 +766,7 @@ impl<'a> View<'a> {
         }
         // The steps only say what hides. Every point of the ground is painted where its own look meets it, or the steps would show as bands.
         if let Some(style) = &self.style {
+            let mut kept = outdoors::Wide::default();
             for y in (filled..H).filter(|y| over[*y] < 1.0) {
                 let (before, after, falls) = (since[y], depth[y], (horizon - y as f32 - 0.5) * square / focal);
                 let above = |t: f32| ey + falls * t - game.land.surface(ex + dx * t, ez + dz * t);
@@ -773,7 +774,9 @@ impl<'a> View<'a> {
                 let at = if b < a { (before + (after - before) * a / (a - b)).clamp(before, after) } else { after };
                 let (x, z) = (ex + dx * at, ez + dz * at);
                 let rise = if at > FAR * 0.9 { (ey + falls * at - game.land.surface(x, z)).max(0.0) } else { 0.0 };
-                let [c, light] = self.earth(style, x, z, rise, true);
+                let [c, light] = self.earth(style, x, z, rise, true, &mut kept);
+                // With more detail the ground near by is seen between the blades, and it is dark under what stands there.
+                let light = if let Some(g) = grows.filter(|_| game.config.detailed) { let by = plants::kept(g.shade(x, z)); light.map(|v| v * by) } else { light };
                 let c = self.lit([0, 1, 2].map(|k| c[k] * light[k]), at, curtain);
                 out[y] = ink(if over[y] > 0.0 { mix(c, out[y].map(f32::from), over[y]) } else { c });
             }
@@ -782,7 +785,7 @@ impl<'a> View<'a> {
             if let Some(style) = &self.style {
                 let up = (horizon - y as f32 - 0.5) * square / focal;
                 let long = (1.0 + up * up).sqrt();
-                let mut sky = game.outdoors.sky(style, [dx / long, up / long, dz / long]);
+                let mut sky = game.outdoors.sky(style, [dx / long, up / long, dz / long], game.config.detailed);
                 if up * curtain < 75.0 {
                     let round = (ex + dx * curtain - game.zone.x).atan2(ez + dz * curtain - game.zone.z) * game.zone.r;
                     sky = mix(sky, BLUE, outdoors::wall_in_the_sky(style, curtain, up.max(0.0) * curtain, round));
@@ -950,7 +953,7 @@ impl<'a> View<'a> {
         let style = self.style.as_ref().expect("grass of its own is there only with `close`");
         let (none, some) = (self.lit([0.0; 3], far, curtain), self.lit([100.0; 3], far, curtain));
         let haze = [[0, 1, 2].map(|k| (some[k] - none[k]) / 100.0), none];
-        let ([c, _], light) = (self.earth(style, x, z, 0.0, false), style.light([0.0, 1.0, 0.0], 1.0));
+        let ([c, _], light) = (self.earth(style, x, z, 0.0, false, &mut Default::default()), style.light([0.0, 1.0, 0.0], 1.0));
         turf.sod(style, [0, 1, 2].map(|k| c[k] * light[k]), x, z, far, haze)
     }
 

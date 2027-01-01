@@ -20,6 +20,8 @@ pub mod bodycam;
 mod bodycam_arms;
 pub mod bodycam_eyes;
 mod falling_light;
+mod fine_ground;
+mod fine_leaves;
 pub mod island_eyes;
 pub mod kicks;
 pub mod kit;
