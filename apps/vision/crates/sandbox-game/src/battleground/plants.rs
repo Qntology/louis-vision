@@ -1256,15 +1256,19 @@ impl Eye<'_> {
         } else {
             pick(TUFTS, 4, tone)
         };
+        // With more detail some of the dry ones carry heavy heads, and close to water reeds stand among the grass, as high as that.
+        let tile = if !self.detailed || short { tile } else if bed < 1.7 && g > 0.3 && tone < 0.4 && tile < FERN { super::fine_leaves::REED } else if (TUFTS + 4..TUFTS + 8).contains(&tile) && tone > 0.5 && g > 0.25 { super::fine_leaves::HEADS + usize::from(tone > 0.7) } else { tile };
         let high = if short { 0.05 + 0.6 * g } else { g } * dice.within(0.8, 1.12);
-        let half = if short { (1.7 * high).min(0.29) } else { 0.24 + 0.4 * high } * dice.within(0.85, 1.2) / part.sqrt() * if tile >= HERB { 0.85 } else { 1.0 };
-        let high = if tile >= HERB { high * 0.55 } else { high } * (1.0 + 2.0 * self.sways(x, z)[0]);
+        let half = if short { (1.7 * high).min(0.29) } else { 0.24 + 0.4 * high } * dice.within(0.85, 1.2) / part.sqrt() * if (HERB..CLUMP).contains(&tile) { 0.85 } else { 1.0 };
+        // These pictures are as high as they are wide.
+        let half = if tile >= super::fine_leaves::REED { high * 0.62 } else { half };
+        let high = if (HERB..CLUMP).contains(&tile) { high * 0.55 } else { high } * (1.0 + 2.0 * self.sways(x, z)[0]);
         let ((x0, y0), (x1, y1)) = (self.place(right - half, bed + high, deep), self.place(right + half, bed - 0.02, deep));
         if y0 > self.high as f32 || y1 < 0.0 || !self.wanted(x0, x1) {
             return None;
         }
         let some = dice.within(0.86, 1.14);
-        let (paint, haze) = self.grass_paint(x, bed, z, far, cover == Cover::Forest, shade.at(x, z), some, if tile >= FERN { [0.92, 1.0, 0.84] } else { [1.0; 3] });
+        let (paint, haze) = self.grass_paint(x, bed, z, far, cover == Cover::Forest, shade.at(x, z), some, if (FERN..CLUMP).contains(&tile) { [0.92, 1.0, 0.84] } else { [1.0; 3] });
         let (tile, _) = self.picture(tile, 0.0);
         let cover = ((far - 0.7) / 0.9).clamp(0.0, 1.0) * (1.0 - step(SKIN_M[1] * 0.8, SKIN_M[1], far)) * up;
         Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover, falls: 0.0 }))
@@ -1350,6 +1354,8 @@ pub struct Grain {
     small: f32,
     /// Where tufts stand close, two rows of the ground between them may look alike.
     pub every: usize,
+    /// With more detail no point of it is seen as a square.
+    pub soft: bool,
 }
 
 #[inline]
@@ -1453,8 +1459,8 @@ impl<'a> Rungs<'a> {
 
     /// From how far on a meadow with more detail is painted as a whole: where the grass is high one hardly sees between its blades a few steps off.
     pub fn whole(&self, far: f32) -> f32 {
-        let high = (self.grown(far) / 0.35).clamp(0.0, 1.0);
-        step(11.0 - 7.0 * high, 19.0 - 11.0 * high, far)
+        let high = ((self.grown(far) - 0.08) / 0.24).clamp(0.0, 1.0);
+        step(11.0 - 9.0 * high, 19.0 - 16.0 * high, far)
     }
 
     fn between(&self, far: f32) -> f32 {
@@ -1486,10 +1492,10 @@ impl<'a> Rungs<'a> {
 
     /// `wide`: metres of ground in a point of the picture.
     #[inline]
-    pub fn grain(&self, far: f32, wide: f32) -> Grain {
+    pub fn grain(&self, far: f32, wide: f32, soft: bool) -> Grain {
         let litter = &tiles()[LITTER].sizes;
         let points = (wide * litter[0].w as f32 / LITTER_M * 1.23).max(1.0) as u32;
-        Grain { size: (points.ilog2() as usize).min(litter.len() - 1), tiny: 2.0 * part_of(wide, 0.24), small: 2.0 * part_of(wide, 0.8), every: if far > SKIN_M[0] || self.grown(far) < 0.16 { 1 } else if far > 5.0 { 2 } else { 3 } }
+        Grain { size: (points.ilog2() as usize).min(litter.len() - 1), tiny: 2.0 * part_of(wide, 0.24), small: 2.0 * part_of(wide, 0.8), soft, every: if soft || far > SKIN_M[0] || self.grown(far) < 0.16 { 1 } else if far > 5.0 { 2 } else { 3 } }
     }
 
     /// The colour of a place `far` away. `open`: how much of the sun reaches it, `shade`: how much of the sky.
@@ -1509,7 +1515,18 @@ impl<'a> Rungs<'a> {
             let size = &tiles()[LITTER].sizes[grain.size];
             // Its sides are powers of two.
             let at = |v: f32, n: usize| below(v * (n as f32 / LITTER_M)) as usize & (n - 1);
-            let [_, l, dry, green] = size.points[at(x, size.w) * size.h + at(z, size.h)].map(|v| f32::from(v) / 255.0);
+            let [_, l, dry, green] = if grain.soft && grain.size == 0 {
+                // With more detail its points are not seen as squares from near.
+                let by = size.w as f32 / LITTER_M;
+                let (u, v) = (x * by - 0.5, z * by - 0.5);
+                let (i, j) = (below(u), below(v));
+                let (tu, tv) = (u - i as f32, v - j as f32);
+                let of = |a: i32, b: i32| size.points[((i + a) as usize & (size.w - 1)) * size.h + ((j + b) as usize & (size.h - 1))];
+                let (a, b, c, d) = (of(0, 0), of(1, 0), of(0, 1), of(1, 1));
+                std::array::from_fn(|k| ((f32::from(a[k]) * (1.0 - tu) + f32::from(b[k]) * tu) * (1.0 - tv) + (f32::from(c[k]) * (1.0 - tu) + f32::from(d[k]) * tu) * tv) / 255.0)
+            } else {
+                size.points[at(x, size.w) * size.h + at(z, size.h)].map(|v| f32::from(v) / 255.0)
+            };
             let l = l * litter * tone * 1.55;
             let rest = (1.0 - dry - green).max(0.0);
             root = [0, 1, 2].map(|k| root[k] * (1.0 - litter) + l * (a.earth[0][k] * rest + a.earth[1][k] * dry + blades[k] * 1.5 * green));
@@ -1821,7 +1838,7 @@ pub(super) fn paint_card<const H: usize>(c: &Card, at: f32, over: &mut [[f32; 4]
     let a = c.cover * thin;
     let hued = !size.hues.is_empty();
     // The blades of a tuft grow from a round of ground and not from one line: each goes down as far as its own foot.
-    let far = if hued && (TUFTS + FINE_ONES..SHOOT + FINE_ONES).contains(&c.tile) { far - 0.34 * (hash2(91, (u * 46.0) as i32, c.tile as i32) & 255) as f32 / 255.0 } else { far };
+    let far = if hued && (TUFTS + FINE_ONES..SHOOT + FINE_ONES).contains(&c.tile) || hued && c.tile >= super::fine_leaves::REED + FINE_ONES { far - 0.34 * (hash2(91, (u * 46.0) as i32, c.tile as i32) & 255) as f32 / 255.0 } else { far };
     for y in from..to {
         let v = (y as f32 + 0.5 - c.y[0]) * per;
         if v < 0.0 || v >= h || over[y][3] > CLOSED || depth[y] < far {

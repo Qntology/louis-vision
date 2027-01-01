@@ -14,7 +14,7 @@ use super::world::{Block, Solid, CELL};
 
 #[path = "fine_walls.rs"]
 mod fine_walls;
-pub(super) use fine_walls::Beam;
+pub(super) use fine_walls::{Beam, Lately};
 
 type C = [f32; 3];
 
@@ -1430,7 +1430,7 @@ impl View<'_> {
 
     /// The floor of a house over the earth, on those of the rows from `from` to `to` that lie in it. Every row looks at a place of its own, not
     /// all at that of the step, so that the edge at a door is straight.
-    pub(super) fn floor_on_earth(&self, out: &mut [[u8; 3]; H], over: &mut [f32; H], line: Line, bed: f32, far: f32, rows: std::ops::Range<usize>, front: &[f32; H], curtain: f32) {
+    pub(super) fn floor_on_earth(&self, out: &mut [[u8; 3]; H], over: &mut [f32; H], line: Line, bed: f32, far: f32, rows: std::ops::Range<usize>, front: &[f32; H], curtain: f32, lately: &Lately) {
         let (Some(style), Some(homes)) = (&self.style, &self.game.homes) else { return };
         let place = |at: f32| [self.eye[0] + line.dx * at, bed, self.eye[2] + line.dz * at];
         // The step before this one may still have been inside.
@@ -1451,7 +1451,7 @@ impl View<'_> {
             }
             let deep = (p[0] - home.lo[0]).min(home.hi[0] - p[0]).min(p[2] - home.lo[1]).min(home.hi[1] - p[2]);
             if deep > HALF_WALL {
-                out[y] = point(air.through(self, self.on_the_floor(style, home, 0, p, at, up, line), at, curtain));
+                out[y] = point(air.through(self, self.on_the_floor(style, home, 0, p, at, up, line, lately), at, curtain));
             } else if deep > -HALF_WALL {
                 let n = [0.0, 1.0, 0.0];
                 let light = in_a_room(style, n, 0.4 * self.sun_on(style, None, false, p, n), 1.2);
@@ -1468,10 +1468,10 @@ impl View<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn on_the_floor(&self, style: &Style, home: &Design, storey: usize, p: [f32; 3], at: f32, up: f32, line: Line) -> C {
+    fn on_the_floor(&self, style: &Style, home: &Design, storey: usize, p: [f32; 3], at: f32, up: f32, line: Line, lately: &Lately) -> C {
         let (px, pz) = self.spreads(at, up, line);
         let (x, z) = (p[0] - home.lo[0], p[2] - home.lo[1]);
-        let c = if self.game.config.detailed { home.fine_floor(storey, x, z, px, pz) } else { home.ground(storey, x, z, px, pz) };
+        let c = if self.game.config.detailed { home.fine_floor(storey, x, z, px, pz, lately) } else { home.ground(storey, x, z, px, pz) };
         let wall = x.min(z).min(home.hi[0] - p[0]).min(home.hi[1] - p[2]) - HALF_WALL;
         let sky = 1.0 - 0.34 * (1.0 - wall / 0.7).clamp(0.0, 1.0).powi(2);
         let n = [0.0, 1.0, 0.0];
@@ -1498,6 +1498,7 @@ impl View<'_> {
         let n = [0.0, if above { 1.0 } else { -1.0 }, 0.0];
         let loose = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i));
         let mut air = Air::new();
+        let lately = Lately::new();
         for y in super::view::rows(row(far).min(row(near)), row(far).max(row(near))) {
             let at = (self.focal * (ey - high) / ((y as f32 + 0.5 - self.horizon) * line.square)).clamp(near, far);
             if to.depth[y] < at || to.front[y] < at {
@@ -1513,13 +1514,13 @@ impl View<'_> {
                         let light = in_a_room(style, n, self.sun_on(style, home, true, p, n), h.daylight(0, p, n, self.game.shut_sides(h.number)));
                         [0, 1, 2].map(|k| c[k] * light[k] * 0.92)
                     } else {
-                        self.on_the_floor(style, h, 1, p, at, ey - high, line)
+                        self.on_the_floor(style, h, 1, p, at, ey - high, line, &lately)
                     }
                 }
                 (Some(h), Solid::Floor | Solid::Roof) if !above => {
                     let (x, z) = (p[0] - h.lo[0], p[2] - h.lo[1]);
                     let wall = x.min(z).min(h.hi[0] - p[0]).min(h.hi[1] - p[2]);
-                    let c = if self.game.config.detailed && wall >= 0.0 { h.fine_ceiling(x, z, px, pz) } else { h.overhead(x, z, px, pz, wall < 0.0) };
+                    let c = if self.game.config.detailed && wall >= 0.0 { h.fine_ceiling(x, z, px, pz, &lately) } else { h.overhead(x, z, px, pz, wall < 0.0) };
                     let light = if wall < 0.0 { outdoors(style, n, 0.0) } else { in_a_room(style, n, 0.0, h.daylight(h.storey(high - 0.1), p, n, self.game.shut_sides(h.number))) };
                     // Light comes in from the windows: it is darkest in the corners.
                     let sky = if wall < 0.0 { 1.0 } else { 1.0 - 0.32 * (1.0 - (wall - HALF_WALL) / 0.9).clamp(0.0, 1.0).powi(2) };
@@ -1638,6 +1639,7 @@ impl View<'_> {
         let (mut sun, mut asked) = (0.0, usize::MAX);
         let slow = std::cell::Cell::new((i32::MIN / 2, [0.0f32; 6], [0.0f32; 6]));
         let mut plain: Option<C> = None;
+        let mut hung = None;
         // Slabs lie edge to edge: what is hidden by the next one's underside must not shine through the joint.
         let joint = if b.solid == Solid::Wall { 0.0 } else { 0.03 };
         for y in rows {
@@ -1663,7 +1665,7 @@ impl View<'_> {
                     } else {
                         let mut it = h.outside(side, storey, long, &spot, style.worn, flat);
                         if detailed && it.face == 0 {
-                            h.fine_outside(&mut it, side, storey, long, &spot, near);
+                            h.fine_outside(&mut it, side, storey, long, &spot, near, hung.get_or_insert_with(|| h.hung(side, storey, long, s)));
                         }
                         face = it.face;
                         (it.c, it.sky, sun * under * it.open)

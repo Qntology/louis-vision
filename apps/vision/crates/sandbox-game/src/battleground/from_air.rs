@@ -951,7 +951,7 @@ impl<'a> Scene<'a> {
             (brush.view.focal, brush.view.horizon) = (self.frame.focal * far, 0.5 + d[1] * self.frame.focal);
             let (mut over, front) = ([0.0f32; H], &brush.front);
             let line = if far < 2e-5 { Line { dx: self.yaw.sin(), dz: self.yaw.cos(), square: 1.0 } } else { Line { dx: d[0] / far, dz: d[2] / far, square: 1.0 } };
-            brush.view.floor_on_earth(&mut brush.out, &mut over, line, p[1], t * far, 0..1, front, f32::INFINITY);
+            brush.view.floor_on_earth(&mut brush.out, &mut over, line, p[1], t * far, 0..1, front, f32::INFINITY, &super::houses::Lately::new());
             if over[0] > 0.0 {
                 return brush.out[0];
             }

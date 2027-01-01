@@ -90,6 +90,21 @@ fn hills(sheet: &[f32], x: f32, z: f32, wave: f32, lies: f32) -> f32 {
     top * (1.0 - fv) + low * fv - 0.5
 }
 
+/// The same from a sheet of bytes, a quarter as large: with `detailed` a point of the ground asks for some twenty hills.
+#[inline]
+fn hills_of(x: f32, z: f32, wave: f32, lies: f32) -> f32 {
+    static SMALL: OnceLock<Vec<u8>> = OnceLock::new();
+    let sheet = SMALL.get_or_init(|| sheet().iter().map(|v| (v * 255.0 + 0.5) as u8).collect());
+    let by = 24.0 / wave;
+    let (u, v) = ((x * 0.8 + z * 0.6) * by + lies * 37.3, (z * 0.8 - x * 0.6) * by + lies * 91.7);
+    let (fu, fv) = (below(u), below(v));
+    let (iu, iv) = (fu as i32 as usize, fv as i32 as usize);
+    let (fu, fv) = (u - fu, v - fv);
+    let at = |a: usize, b: usize| f32::from(sheet[(iv.wrapping_add(b) & 255) << 8 | iu.wrapping_add(a) & 255]);
+    let (top, low) = (at(0, 0) * (1.0 - fu) + at(1, 0) * fu, at(0, 1) * (1.0 - fu) + at(1, 1) * fu);
+    (top * (1.0 - fv) + low * fv) / 255.0 - 0.5
+}
+
 /// What may stand between a square of 64 m and the sun.
 struct Casts {
     /// Where the list of every part begins.
@@ -344,16 +359,17 @@ impl Outdoors {
         let wide = across / faces.powf(0.6);
         let s = sheet();
         let fine = game.config.detailed;
+        let hill = |x: f32, z: f32, wave: f32, lies: f32| if fine { hills_of(x, z, wave, lies) } else { hills(s, x, z, wave, lies) };
         // Hills of the sheet that are smaller than some points are left out.
         let rough = |wave: f32, lies: f32| {
             let part = 1.5 - 4.2 * wide / wave;
-            if part <= 0.0 { 0.0 } else { hills(s, x, z, wave, lies) * part.min(1.0) }
+            if part <= 0.0 { 0.0 } else { hill(x, z, wave, lies) * part.min(1.0) }
         };
         if fine && (x - kept.at[0]).abs().max((z - kept.at[1]).abs()) > 0.06 {
-            *kept = Wide { at: [x, z], hills: [hills(s, x, z, 38.0, 1.0), rough(7.0, 2.0), rough(6.0, 6.0), hills(s, x, z, 27.0, 4.0), hills(s, x, z, 17.0, 41.0), hills(s, x, z, 11.0, 42.0), hills(s, x, z, 14.0, 43.0), hills(s, x, z, 9.0, 44.0)] };
+            *kept = Wide { at: [x, z], hills: [hill(x, z, 38.0, 1.0), rough(7.0, 2.0), rough(6.0, 6.0), hill(x, z, 27.0, 4.0), hill(x, z, 17.0, 41.0), hill(x, z, 11.0, 42.0), hill(x, z, 14.0, 43.0), hill(x, z, 9.0, 44.0)] };
         }
         let wide_hill = |k: usize, make: &dyn Fn() -> f32| if fine { kept.hills[k] } else { make() };
-        let (broad, patch, tuft) = (wide_hill(0, &|| hills(s, x, z, 38.0, 1.0)), wide_hill(1, &|| rough(7.0, 2.0)), rough(1.6, 3.0));
+        let (broad, patch, tuft) = (wide_hill(0, &|| hill(x, z, 38.0, 1.0)), wide_hill(1, &|| rough(7.0, 2.0)), rough(1.6, 3.0));
         // What covers it: the four nearest corners, their borders bent and broken up.
         let (wx, wz) = (x + 2.6 * patch + 1.1 * tuft, z + 2.6 * wide_hill(2, &|| rough(6.0, 6.0)) + 1.1 * rough(1.5, 7.0));
         let mut is = [0.0f32; 5];
@@ -389,7 +405,7 @@ impl Outdoors {
                     continue;
                 }
                 // It winds a little.
-                let off = off + 0.35 * hills(s, x, z, 30.0, 8.0);
+                let off = off + 0.35 * hill(x, z, 30.0, 8.0);
                 let torn = off.abs() + 0.5 * tuft;
                 let on = step(2.35, 1.95, torn);
                 if on >= road {
@@ -434,7 +450,7 @@ impl Outdoors {
         let weedy = step(0.0, 0.5, 0.7 * patch + 0.6 * tuft + 0.3 * broad) * step(0.55, 0.8, above) * (1.0 - walked);
         let grows = middle * step(-0.45, 0.4, tuft + 0.5 * patch) * road * 0.75 * (1.0 - tar);
         // Red earth in patches as wide as a house, where nothing grows (docs/battleground_graphics_gap.md): the meadow of real play is no one cloth.
-        let red = if game.config.graded { step(0.10, 0.30, wide_hill(3, &|| hills(s, x, z, 27.0, 4.0)) + 0.30 * patch + 0.22 * tuft) * (1.0 - 0.45 * overgrown) } else { 0.0 };
+        let red = if game.config.graded { step(0.10, 0.30, wide_hill(3, &|| hill(x, z, 27.0, 4.0)) + 0.30 * patch + 0.22 * tuft) * (1.0 - 0.45 * overgrown) } else { 0.0 };
         let bare = bare.max(red);
         // With more detail other kinds of earth come through as well, each in patches of its own size, and trees throw their leaves on the meadow too.
         let (mut pale, mut scree, mut mud, mut fallen) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -456,7 +472,7 @@ impl Outdoors {
         let grit = if fine { (grit - stones - muddy - tarred).max(0.0) } else { grit };
 
         // Every cloth is taken from one of two places, by patches, so that one does not see it repeat.
-        let other = step(-0.03, 0.03, hills(s, x, z, 5.0, 15.0));
+        let other = step(-0.03, 0.03, hill(x, z, 5.0, 15.0));
         let feel = |soil: Soil| -> Feel {
             let c = cloth(soil);
             if !seen {
@@ -589,9 +605,9 @@ impl Outdoors {
                 let high = high * (1.5 - 9.0 * wide / wave).clamp(0.0, 1.0) * (1.0 - 0.7 * tarred.max(walked));
                 if high > 0.0 {
                     let d = wave * 0.10;
-                    let here = hills(s, x, z, wave, lies);
-                    lean[0] += (hills(s, x + d, z, wave, lies) - here) / d * high;
-                    lean[1] += (hills(s, x, z + d, wave, lies) - here) / d * high;
+                    let here = hill(x, z, wave, lies);
+                    lean[0] += (hill(x + d, z, wave, lies) - here) / d * high;
+                    lean[1] += (hill(x, z + d, wave, lies) - here) / d * high;
                 }
             }
             let made = Made { stony: (edge + 0.5 * steep + 0.8 * stones) / all, leafy: (litter + 0.25 * fallen * turf) / all, lived: (0.6 * village * (1.0 - 0.6 * walked) + 0.1 * road) / all, bare: (0.7 * grit + 0.4 * muddy + 0.12 * sand) / all };
@@ -604,7 +620,7 @@ impl Outdoors {
             }
             // Where mud lies level water stands in it after the rain.
             let stands = step(0.2, 0.55, muddy / all) * step(0.13, 0.05, slope);
-            let low = if stands > 0.0 { hills(s, x, z, 3.4, 50.0) + 0.3 * hills(s, x, z, 0.9, 51.0) } else { -1.0 };
+            let low = if stands > 0.0 { hill(x, z, 3.4, 50.0) + 0.3 * hill(x, z, 0.9, 51.0) } else { -1.0 };
             wet = step(0.13, 0.16 + 0.5 * wide.min(0.1), low) * stands;
             c = mix(c, c.map(|v| v * 0.62), step(-0.06, 0.13, low) * stands * (1.0 - wet));
             lean = lean.map(|l| l * (1.0 - 0.9 * wet));
@@ -631,7 +647,7 @@ impl Outdoors {
             let single = 1.0 - step(700.0, 1300.0, flat);
             // The side towards the sun is lighter, and low between the trees it is dark.
             let faces = if single > 0.0 { (dome(x, z) - dome(x + style.sun[0] * 2.2, z + style.sun[2] * 2.2)) * single } else { 0.0 };
-            let tops = 0.62 + 0.42 * (rise / 7.0).min(1.0) + 0.5 * faces.clamp(-0.6, 0.6) + 0.3 * hills(s, x, z, 60.0, 12.0) + 0.25 * hills(s, x + z, bed + rise, 9.0, 16.0) * single;
+            let tops = 0.62 + 0.42 * (rise / 7.0).min(1.0) + 0.5 * faces.clamp(-0.6, 0.6) + 0.3 * hill(x, z, 60.0, 12.0) + 0.25 * hills(s, x + z, bed + rise, 9.0, 16.0) * single;
             let leaf = [0, 1, 2].map(|k| [74.0, 92.0, 46.0][k] * style.leaf[k] * tops);
             light = [0, 1, 2].map(|k| light[k] + (full[k] - light[k]) * wood);
             return [mix(c, leaf, wood), light];

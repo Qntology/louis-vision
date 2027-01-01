@@ -224,12 +224,13 @@ fn creeper() -> Tile {
 fn reeds() -> Tile {
     let (mut c, mut dice) = (sheet(192, 192), Dice::at(162, 1.0, 1.0));
     for k in 0..38 {
-        let (foot, high, leans) = (dice.within(50.0, 142.0), dice.within(90.0, 184.0), dice.within(-26.0, 26.0));
-        let at = |t: f32| (foot + leans * t * t, 191.0 - high * t);
-        let (l, dry) = (0.5 + 0.2 * k as f32 / 38.0 + dice.within(-0.1, 0.1), if dice.next() < 0.3 { 0.8 } else { 0.15 });
+        let (foot, high, leans) = (96.0 + (dice.next() + dice.next() - 1.0) * 52.0, dice.within(80.0, 180.0), dice.within(-40.0, 40.0));
+        let low = 191.0 - 14.0 * dice.next();
+        let at = |t: f32| (foot + leans * t * t, low - high * t);
+        let (l, dry) = (0.62 + 0.2 * k as f32 / 38.0 + dice.within(-0.1, 0.1), if dice.next() < 0.3 { 0.8 } else { 0.15 });
         for i in 0..8 {
             let (a, b) = (i as f32 / 8.0, (i + 1) as f32 / 8.0);
-            c.stroke(at(a), at(b), [1.7 - 1.2 * a, 1.7 - 1.2 * b], [l * (0.5 + 0.5 * a), dry, 0.0], [l * (0.5 + 0.5 * b), dry, 0.0]);
+            c.stroke(at(a), at(b), [1.7 - 1.2 * a, 1.7 - 1.2 * b], [l * (0.6 + 0.4 * a), dry, 0.0], [l * (0.6 + 0.4 * b), dry, 0.0]);
         }
         if k % 5 == 0 {
             c.stroke(at(0.86), at(0.98), [2.7, 2.5], [0.34, 1.0, 0.0], [0.38, 1.0, 0.0]);

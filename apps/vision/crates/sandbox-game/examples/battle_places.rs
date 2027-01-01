@@ -267,6 +267,20 @@ fn time(seed: u64, times: usize, names: Option<&String>) -> Result<(), Any> {
         (0..2).for_each(|k| sums[k] += best[k]);
         many += 1.0;
     }
+    let village = spots(&g).into_iter().find(|s| s.0 == "village").ok_or("no village")?.1.0;
+    for (name, high, tilt) in [("air_down", 20.0f32, -89.9f32), ("air_steep", 35.0, -50.0)] {
+        let cam = AirCam { at: [village[0], village[1] + high, village[2] - high / tilt.to_radians().tan().abs()], yaw: 0.0, tilt: tilt.to_radians(), focal: 512.0, tube: 0 };
+        let both = [false, true].map(|d| { let mut g = g.clone(); g.config.detailed = d; picture(&g, &cam); g });
+        let mut best = [f64::INFINITY; 2];
+        for _ in 0..times {
+            for (k, g) in both.iter().enumerate() {
+                let from = std::time::Instant::now();
+                std::hint::black_box(picture(g, &cam));
+                best[k] = best[k].min(from.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        println!("{name:<12} plain {:.1} ms, detailed {:.1} ms, {:+.1}", best[0], best[1], best[1] - best[0]);
+    }
     println!("mean of {many}: {:.1} and {:.1} ms on {} threads", sums[0] / many, sums[1] / many, rayon::current_num_threads());
     Ok(())
 }

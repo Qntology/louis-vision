@@ -678,6 +678,7 @@ impl<'a> View<'a> {
         let mut since = [0.35f32; H];
         // The highest the ground rises in the picture, to a part of a row.
         let mut crest = H as f32;
+        let lately = super::houses::Lately::new();
         // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them.
         let ends = if game.raid.is_some() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
@@ -685,7 +686,7 @@ impl<'a> View<'a> {
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
         let meadow = |out: &mut [[u8; 3]; H], over: &mut [f32; H], rungs: &mut plants::Rungs, g: &Growth, rows: std::ops::Range<usize>, before: f32, far: f32| {
             let part = (far - before) / rows.len() as f32;
-            let grain = rungs.grain(far, (far / focal * part).sqrt());
+            let grain = rungs.grain(far, (far / focal * part).sqrt(), game.config.detailed);
             rungs.paint(sod_at);
             for y in rows.clone().step_by(grain.every) {
                 let at = before + part * ((rows.end - y) as f32 - 0.5);
@@ -766,7 +767,7 @@ impl<'a> View<'a> {
                 if let Some(g) = grows.filter(|_| bed > 0.0 && far < FAR * 0.9 && !rungs.bare()) {
                     meadow(&mut out, &mut over, &mut rungs, g, row..filled, before, far);
                 }
-                self.floor_on_earth(&mut out, &mut over, line, bed, far, row..filled, &front, curtain);
+                self.floor_on_earth(&mut out, &mut over, line, bed, far, row..filled, &front, curtain, &lately);
                 filled = row;
             }
             before = far;
