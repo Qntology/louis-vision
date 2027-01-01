@@ -55,7 +55,7 @@ pub const CLOCK_AT: (usize, usize, usize) = (MAP_AT.0 + MAP_PX, MAP_AT.1 - 24, 3
 pub const HEALTH_BAR: (usize, usize, usize, usize) = (392, 544, 240, 10);
 
 /// Three by five dots each, the first row in the highest bits.
-const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf];
+pub(super) const DIGITS: [u16; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf];
 /// Where a number ends on the right, its top and the size of its dots.
 pub const HEADING_AT: (usize, usize, usize) = (W / 2 + 24, 12, 4);
 pub const ALIVE_AT: (usize, usize, usize) = (W - 14, 14, 4);
@@ -199,6 +199,8 @@ pub struct View<'a> {
     pub(super) style: Option<Style>,
     /// The darkness of this picture, if there is any (lamplight.rs).
     pub(super) gloom: Option<super::lamplight::Gloom<'a>>,
+    /// The picture is that of the camera on his chest, or a part it is put together from (bodycam.rs).
+    pub(super) worn: Option<super::bodycam::Pose>,
 }
 
 /// A line of sight over the ground, one long, and the cosine between it and the middle of the picture.
@@ -226,7 +228,25 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
-        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)), gloom: None }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)), gloom: None, worn: None }
+    }
+
+    /// What the camera on his chest looks at, as a pinhole of this focal length would have it, or for what is laid over its picture. `dark`: whether it is
+    /// asked how dark it is.
+    pub(super) fn from_the_chest(game: &'a Battle, pose: super::bodycam::Pose, dark: bool, focal: f32, horizon: f32) -> Self {
+        let mut view = View { eye: pose.at, yaw: pose.yaw, focal, horizon, rgb: Vec::new(), worn: Some(pose), ..View::of(game) };
+        if let Some(style) = &view.style {
+            game.outdoors.prepare(style);
+            view.gloom = if !dark || view.is_of_warmth() { None } else { super::lamplight::Gloom::of(game, view.eye, view.yaw) };
+        }
+        view
+    }
+
+    /// The signs of the screen over a finished picture.
+    pub(super) fn signs_over(&mut self, rgb: Vec<u8>) -> Vec<u8> {
+        self.rgb = rgb;
+        self.signs();
+        std::mem::take(&mut self.rgb)
     }
 
     fn put(&mut self, x: usize, y: usize, c: [f32; 3]) {
@@ -270,7 +290,7 @@ impl<'a> View<'a> {
         let mut out = near.scene();
         let (times, wide) = game.scope_view();
         let far = game.focal() * times;
-        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3], style, gloom: None }.scene();
+        let lens = View { game, eye, yaw, focal: far, horizon: H as f32 / 2.0 + far * pitch.tan(), rgb: vec![0; W * H * 3], style, gloom: None, worn: None }.scene();
         let r = H as f32 * wide;
         for y in 0..H {
             for x in 0..W {
@@ -283,7 +303,7 @@ impl<'a> View<'a> {
                 out.rgb[(y * W + x) * 3..][..3].copy_from_slice(&c);
             }
         }
-        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb, style, gloom: None };
+        let mut over = View { game, eye, yaw, focal: far, horizon: 0.0, rgb: out.rgb, style, gloom: None, worn: None };
         over.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: over.rgb }
     }
@@ -293,7 +313,10 @@ impl<'a> View<'a> {
         if game.aiming && game.player().scope && !game.signs_only && game.player().blind == 0 {
             return self.through_scope(game.aims_for <= super::real::SCOPE_BLACK || game.player().looks_through().is_some());
         }
-        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, rgb: self.scene().rgb };
+        if let Some(pose) = game.worn_camera() {
+            return super::bodycam::draw(game, pose);
+        }
+        let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, rgb: self.scene().rgb };
         view.open_sight();
         view.signs();
         GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb }
@@ -326,7 +349,7 @@ impl<'a> View<'a> {
             self.game.outdoors.prepare(style);
             self.gloom = if self.is_of_warmth() { None } else { super::lamplight::Gloom::of(self.game, self.eye, self.yaw) };
         }
-        let (columns, whose) = self.columns(false);
+        let (columns, whose) = self.columns(false, &|_| true);
         let tone = self.style.map(|_| outdoors::Tone::new());
         // A few rows at a time, so that the lines stay near at hand; it took a quarter of the drawing one point after the other.
         const BAND: usize = 16;
@@ -356,7 +379,10 @@ impl<'a> View<'a> {
 
     /// Every other fighter of whom something can be seen: who, how many points, the middle of them across, and the highest and lowest row.
     pub fn shown(&self) -> Vec<(usize, u32, f32, usize, usize)> {
-        let (_, owners) = self.columns(true);
+        if let Some(pose) = self.game.worn_camera() {
+            return super::bodycam::shown(self.game, pose);
+        }
+        let (_, owners) = self.columns(true, &|_| true);
         let mut found: std::collections::BTreeMap<u16, (u32, f32, usize, usize)> = Default::default();
         for (x, owner) in owners.iter().enumerate() {
             for (y, who) in owner.iter().enumerate().filter(|(_, who)| **who > 1) {
@@ -368,8 +394,8 @@ impl<'a> View<'a> {
     }
 
     /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
-    /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody.
-    fn columns(&self, people: bool) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
+    /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody, and so do those that are not `asked` for.
+    pub(super) fn columns(&self, people: bool, asked: &(dyn Fn(usize) -> bool + Sync)) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
         let mut cards = self.cards();
         self.shapes(&mut cards);
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
@@ -398,8 +424,8 @@ impl<'a> View<'a> {
         let others = |seen: &[(f32, u32)]| seen.iter().any(|(far, c)| *far < 110.0 && matches!(cards[*c as usize].what, What::Person(_, i) if i != self.game.me));
         // For who is seen nothing that grows behind the last of them matters.
         let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i != self.game.me)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
-        let grows = self.growth(&|x| !people || others(&by_column[x]), if people { last + 1.0 } else { f32::INFINITY });
-        by_column.par_iter().enumerate().map(|(x, seen)| if people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
+        let grows = self.growth(&|x| asked(x) && (!people || others(&by_column[x])), if people { last + 1.0 } else { f32::INFINITY });
+        by_column.par_iter().enumerate().map(|(x, seen)| if !asked(x) || people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref()) }).unzip()
     }
 
     /// Trees, bushes and tufts of this picture, with `close`.
@@ -432,7 +458,7 @@ impl<'a> View<'a> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         // Behind its own shoulder it sees itself.
-        let own = usize::from(self.eye == game.player().eye() || game.is_in_the_plane(game.me));
+        let own = usize::from(self.worn.is_some() || self.eye == game.player().eye() || game.is_in_the_plane(game.me));
         let people = game.fighters.iter().enumerate().filter(|(i, f)| (own == 0 || *i != game.me) && !game.is_in_the_plane(*i) && f.alive && near(f.x, f.z, FAR));
         let people = people.map(|(i, f)| Card { x: f.x, y: f.y, z: f.z, half: if f.stance == 2 && f.stretched { 1.55 } else if f.stance == 2 { 0.85 } else if f.lean != 0.0 { 1.0 } else { 0.55 }, what: What::Person(f, i), model: None });
         let things = game.loot.iter().filter(|l| !l.taken && near(l.x, l.z, 60.0));
@@ -448,7 +474,7 @@ impl<'a> View<'a> {
         let shards = shards.filter(|(_, at, _)| near(at[0], at[1], 30.0)).map(|(s, at, y)| Card { x: at[0], y: game.lies_at(at[0], at[1], y), z: at[1], half: 2.0, what: What::Shards(s), model: None });
         let me = game.player();
         let bits = game.bits.iter().filter(|b| game.step < b.step + super::armour::BITS_LIE && near(b.at[0], b.at[2], 40.0)).map(|b| Card { x: b.at[0], y: b.at[1], z: b.at[2], half: 2.0, what: What::Bits(b), model: None });
-        let kicks = (own == 1 && self.style.is_some() && me.alive && me.is_kicking() && self.eye == me.eye()).then(|| Card { x: me.x, y: me.y, z: me.z, half: 1.2, what: What::Kicks(me), model: None });
+        let kicks = (own == 1 && self.style.is_some() && me.alive && me.is_kicking() && (self.worn.is_some() || self.eye == me.eye())).then(|| Card { x: me.x, y: me.y, z: me.z, half: 1.2, what: What::Kicks(me), model: None });
         let plane = game.flies_there().filter(|(at, _)| near(at[0], at[2], 900.0)).map(|(at, way)| Card { x: at[0], y: at[1], z: at[2], half: 20.0, what: What::Plane(way), model: None });
         let canopy = (0..game.players()).filter_map(|k| game.canopy(k).map(|c| (&game.fighters[k], c))).map(|(f, (open, down))| Card { x: f.x, y: f.y, z: f.z, half: 7.0, what: What::Canopy(open, down, f.yaw), model: None });
         let lying = game.lying.iter().filter(|l| !l.taken && near(l.at[0], l.at[2], 60.0)).map(|l| Card { x: l.at[0], y: l.at[1], z: l.at[2], half: 0.45, what: What::Find(l.what), model: None });
@@ -1035,9 +1061,11 @@ impl<'a> View<'a> {
         let game = self.game;
         let me = game.player();
         let white = [240.0; 3];
+        let bare = self.worn.is_none();
         // The cross in the middle, a red one over it when a shot told, red edges when hurt.
         for k in 5..13 {
-            for (x, y) in [(W / 2 + k, H / 2), (W / 2 - k, H / 2), (W / 2, H / 2 + k), (W / 2, H / 2 - k)] {
+            // On the camera on his chest nothing says where he aims but his rifle.
+            for (x, y) in [(W / 2 + k, H / 2), (W / 2 - k, H / 2), (W / 2, H / 2 + k), (W / 2, H / 2 - k)].into_iter().filter(|_| bare) {
                 self.put(x, y, white);
             }
             if game.hit_mark < 6 {

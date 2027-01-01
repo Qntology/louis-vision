@@ -292,7 +292,7 @@ impl View<'_> {
             let to = [l.at[0] - self.eye[0], l.at[1] - self.eye[1], l.at[2] - self.eye[2]];
             let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
             let d = to.map(|v| v / far);
-            if game.blocked(self.eye, l.at) || game.smoked(self.eye, l.at) || game.fighters.iter().enumerate().any(|(i, f)| (i != game.me || self.eye != game.player().eye()) && f.alive && hits(self.eye, d, f).is_some_and(|(t, _)| t < far)) {
+            if game.blocked(self.eye, l.at) || game.smoked(self.eye, l.at) || game.fighters.iter().enumerate().any(|(i, f)| (i != game.me || self.worn.is_none() && self.eye != game.player().eye()) && f.alive && hits(self.eye, d, f).is_some_and(|(t, _)| t < far)) {
                 continue;
             }
             let much = l.glows(game.step);

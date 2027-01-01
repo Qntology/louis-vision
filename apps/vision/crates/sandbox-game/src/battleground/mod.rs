@@ -16,6 +16,8 @@ pub mod bag;
 pub mod arms;
 #[cfg(test)]
 mod at_his_feet;
+pub mod bodycam;
+mod bodycam_arms;
 pub mod island_eyes;
 pub mod kicks;
 pub mod kit;

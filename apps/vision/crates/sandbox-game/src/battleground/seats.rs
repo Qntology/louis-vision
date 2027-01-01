@@ -19,6 +19,7 @@ pub struct Seat {
     pub third: bool,
     pub shouldered: bool,
     pub(super) sights: bool,
+    pub(super) worn: super::bodycam::Worn,
     pub(super) right_for: u32,
     pub(super) picked: bool,
     pub(super) held: Vec<String>,
@@ -78,7 +79,7 @@ impl Battle {
             return;
         }
         let mut seat = self.parked[k].take().expect("one of the players, and not the one who sits there");
-        change_places!(self, seat, aiming, map_open, map_near, looks_aside, tilts_aside, descent, third, shouldered, sights, right_for, picked, held, tally, air, drives, wheel, to_throw, pin_out, burnt, shot_held, aims_for, hit_mark, hurt_mark, under_fire, mixer);
+        change_places!(self, seat, aiming, map_open, map_near, looks_aside, tilts_aside, descent, third, shouldered, sights, worn, right_for, picked, held, tally, air, drives, wheel, to_throw, pin_out, burnt, shot_held, aims_for, hit_mark, hurt_mark, under_fire, mixer);
         self.parked[self.me] = Some(seat);
         self.me = k;
     }

@@ -87,6 +87,13 @@ pub fn lasts(kind: u8) -> u32 {
     if kind == 0 { 0 } else { tube(kind).lasts_s * STEPS_PER_S }
 }
 
+impl Tube {
+    /// The colour of its screen on a film, if it makes light stronger: through a green one the mean is 80/134/86, measured on footage.
+    pub(super) fn on_film(&self) -> Option<[f32; 3]> {
+        (self.gain > 1.0).then(|| if self.ink[2] < 0.5 { [0.60, 1.0, 0.64] } else { self.ink })
+    }
+}
+
 impl Fighter {
     /// What he looks through, if he does.
     pub fn looks_through(&self) -> Option<&'static Tube> {
@@ -264,7 +271,8 @@ impl View<'_> {
             for (x, p) in row.chunks_exact_mut(3).enumerate() {
                 // Wider than high when there are four of them.
                 let off = (x as f32 - W as f32 / 2.0).hypot((y as f32 - H as f32 / 2.0) * (round / (H as f32 * 0.5)).max(1.0)) / round;
-                let opens = 1.0 - super::lamp::soft(0.70, 1.28, off);
+                // A camera that looks through it has nothing but its picture.
+                let opens = if self.worn.is_some() { 1.0 } else { 1.0 - super::lamp::soft(0.70, 1.28, off) };
                 if opens <= 0.004 {
                     p.fill(2);
                     continue;

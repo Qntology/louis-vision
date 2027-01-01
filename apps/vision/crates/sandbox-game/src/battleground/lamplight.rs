@@ -171,6 +171,9 @@ impl View<'_> {
 
     /// Where something is in the picture, and how far before the eye.
     pub(super) fn point_of(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+        if let Some(pose) = &self.worn {
+            return pose.pixel_of(p).filter(|p| p.2 > 0.2);
+        }
         let (dx, dz) = (p[0] - self.eye[0], p[2] - self.eye[2]);
         let off = turn_between(self.yaw, dx.atan2(dz));
         let ahead = dx.hypot(dz) * off.cos();

@@ -889,7 +889,7 @@ fn head(all: &mut Heap, w: &Wear, p: &Pose, f: &Fighter) {
 }
 
 /// How far before its grip a rifle ends, by its number.
-pub(super) const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
+pub const MUZZLE: [f32; 4] = [0.56, 0.56, 0.38, 0.7];
 
 /// A rifle by its grip, the way it points and what is up for it. Every number is another make.
 pub fn rifle(all: &mut Heap, grip: V, dir: V, up: V, gun: u8, scope: bool, odd: u64) {
