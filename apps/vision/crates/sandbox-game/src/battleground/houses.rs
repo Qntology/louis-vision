@@ -8,7 +8,7 @@ use sandbox_world::rng::{hash2, value_noise, Rng};
 
 use super::doors::{Door, Leaf, HALF_GAP, HALF_SINGLE};
 use super::look::Style;
-use super::rooms::{House, Works, HIGH, STOREY};
+use super::rooms::{House, Works, HIGH, SLAB, STOREY};
 use super::view::{Line, View, H};
 use super::world::{Block, Solid, CELL};
 
@@ -244,16 +244,16 @@ pub(super) struct Design {
     /// The top of the walls, and of the roof.
     pub(super) eaves: f32,
     pub(super) top: f32,
-    rooms: [C; 2],
+    rooms: [C; 3],
     below: Option<C>,
     ceiling: C,
     boards_above: bool,
-    floors: [Floor; 2],
+    floors: [Floor; 3],
     floor_paint: C,
     pipe: bool,
     cable: bool,
     /// By storey and side: 0 to z, 1 to x, 2 and 3 the other way.
-    gaps: [[Option<Gap>; 4]; 2],
+    gaps: [[Option<Gap>; 4]; 3],
     /// Where its clouds begin: no two houses are stained alike.
     shift: [f32; 2],
     /// Whether the plaster has come off in places.
@@ -265,9 +265,10 @@ pub(super) struct Design {
     /// Half of how wide its doorways are: one leaf or two hang in them.
     doorway: f32,
     /// The middles of the openings of each storey, how large they are, and the way out through them.
-    lights: [Vec<([f32; 3], f32, [f32; 3])>; 2],
+    lights: [Vec<([f32; 3], f32, [f32; 3])>; 3],
+    storeys: usize,
     /// Along which axis the stairs run, where they begin, how far they go and which way.
-    stairs: Option<(usize, f32, f32, f32)>,
+    stairs: [Option<(usize, f32, f32, f32)>; 2],
 }
 
 /// How much light a window lets in.
@@ -427,7 +428,7 @@ impl Design {
         let below = (!rough && dice.next_f32() < 0.45).then(|| { let c = [[122.0, 142.0, 132.0], [146.0, 112.0, 88.0], [112.0, 128.0, 142.0], [152.0, 146.0, 132.0]][dice.below(4) as usize]; tint(&mut dice, c, 0.1) });
         let lies = |dice: &mut Rng| match dice.below(5) { 0 | 1 => Floor::Tiles, 2 | 3 => Floor::Planks, _ => Floor::Screed };
         let floors = [if made == Made::Metal { Floor::Screed } else { lies(&mut dice) }, if dice.next_f32() < 0.7 { Floor::Planks } else { Floor::Tiles }];
-        let mut gaps = [[None; 4]; 2];
+        let mut gaps = [[None; 4]; 3];
         let doors: Vec<usize> = home.openings.iter().filter(|o| !o.window).map(|o| side_of(o.out)).collect();
         // People live in houses of plaster and in those with two storeys; of what is built of sheets, bare blocks or boards most only keeps things.
         let stores = match made { Made::Metal => 1.0, Made::Blocks => 0.9, Made::Timber(_) => 0.8, Made::Plaster => 0.0 };
@@ -441,18 +442,18 @@ impl Design {
             let k = side_of(o.out);
             let half = if !o.window { doorway } else if !works && doors.contains(&k) { 1.1 } else { 0.9 };
             let s = if k % 2 == 0 { o.at[0] - home.lo[0] } else { o.at[2] - home.lo[1] };
-            gaps[(o.storey as usize).min(1)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
+            gaps[(o.storey as usize).min(2)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
         }
-        let mut lights = [Vec::new(), Vec::new()];
+        let mut lights = [Vec::new(), Vec::new(), Vec::new()];
         for o in open() {
-            lights[(o.storey as usize).min(1)].push((o.at, if o.window { WINDOW_LIGHT } else { 2.18 * 2.0 * doorway }, [o.out.sin(), 0.0, o.out.cos()]));
+            lights[(o.storey as usize).min(2)].push((o.at, if o.window { WINDOW_LIGHT } else { 2.18 * 2.0 * doorway }, [o.out.sin(), 0.0, o.out.cos()]));
         }
-        let stairs = home.stairs.map(|(foot, head)| {
+        let stairs = [home.stairs, home.upper].map(|flight| flight.map(|(foot, head)| {
             let axis = usize::from((head[2] - foot[2]).abs() > (head[0] - foot[0]).abs());
             let run = head[axis * 2] - foot[axis * 2];
             // Foot and head lie a step before and behind them.
             (axis, foot[axis * 2] + 0.6 * run.signum(), run.abs() - 1.2, run.signum())
-        });
+        }));
         let look = Design {
             shift: [dice01(place, 1, 90) * 47.0, dice01(place, 2, 90) * 31.0],
             bricks: dice01(place, 3, 90) < 0.5,
@@ -460,6 +461,7 @@ impl Design {
             within: works,
             doorway,
             lights,
+            storeys: home.storeys as usize,
             stairs,
             seed: place,
             number,
@@ -480,11 +482,12 @@ impl Design {
             planes,
             eaves,
             top,
-            rooms,
+            // The third storey, where there is one, has dice of its own: nobody else's room is of another colour for it.
+            rooms: [rooms[0], rooms[1], mix(rooms[1], [[196.0, 186.0, 164.0], [168.0, 184.0, 188.0], [190.0, 170.0, 150.0]][(dice01(place, 9, 90) * 2.99) as usize], 0.6)],
             below,
             ceiling: if rough { [138.0, 114.0, 86.0] } else { [196.0, 192.0, 182.0] },
             boards_above: rough || dice.next_f32() < 0.4,
-            floors,
+            floors: [floors[0], floors[1], if dice01(place, 10, 90) < 0.8 { Floor::Planks } else { Floor::Tiles }],
             floor_paint: { let c = [[176.0, 150.0, 122.0], [150.0, 158.0, 156.0], [170.0, 112.0, 86.0], [190.0, 184.0, 170.0]][dice.below(4) as usize]; tint(&mut dice, c, 0.1) },
             pipe: made != Made::Metal && dice.next_f32() < 0.6,
             cable: dice.next_f32() < 0.6,
@@ -497,7 +500,7 @@ impl Design {
     fn of_a_works(self, home: &House) -> Self {
         let made = if home.works == Works::Hall { Made::Metal } else { [Made::Plaster, Made::Blocks, Made::Plaster, Made::Metal][(self.seed >> 17) as usize % 4] };
         let wall = match made { Made::Metal => [138.0, 146.0, 150.0], Made::Blocks => [170.0, 164.0, 152.0], _ => [[178.0, 184.0, 172.0], [190.0, 178.0, 152.0], [160.0, 174.0, 184.0]][(self.seed >> 21) as usize % 3] };
-        Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 2], ..self }
+        Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 3], ..self }
     }
 
     /// The slabs that stop looks and rounds under the slopes: each as broad as the roof is at half its height.
@@ -525,7 +528,7 @@ impl Design {
     }
 
     fn storey(&self, y: f32) -> usize {
-        usize::from(y - self.floor > HIGH + 0.1)
+        usize::from(y - self.floor > HIGH + 0.1) + usize::from(self.storeys > 2 && y - self.floor > HIGH + STOREY + 0.1)
     }
 
     /// How light it is at a place inside that looks along `n`: 1 on the whole, more near a door or a window that it faces, less at the back.
@@ -680,8 +683,8 @@ impl Homes {
             }
         }
         for (i, h) in houses.iter().enumerate().filter(|(_, h)| h.storeys > 1) {
-            let y = [h.floor + HIGH, h.floor + STOREY];
-            for (k, at) in [(0, h.lo[0]), (0, h.hi[0]), (1, h.lo[1]), (1, h.hi[1])] {
+            for (level, k, at) in (1..h.storeys).flat_map(|l| [(0, h.lo[0]), (0, h.hi[0]), (1, h.lo[1]), (1, h.hi[1])].map(|(k, at)| (l as f32, k, at))) {
+                let y = [h.floor + (level * STOREY - SLAB), h.floor + level * STOREY];
                 let mut b = Block { lo: h.lo, hi: h.hi, y, solid: Solid::Wall };
                 (b.lo[k], b.hi[k]) = (at - HALF_WALL, at + HALF_WALL);
                 blocks.push(b);
@@ -692,7 +695,7 @@ impl Homes {
             let floor = h.floor;
             for o in h.openings.iter_mut().filter(|o| o.window && o.pane.is_none() && !o.is_well(floor)) {
                 let k = side_of(o.out);
-                let Some(g) = designs[i].gaps[(o.storey as usize).min(1)][k] else { continue };
+                let Some(g) = designs[i].gaps[(o.storey as usize).min(2)][k] else { continue };
                 let (base, along) = (o.at[1] - 1.6, k % 2);
                 let mut b = Block { lo: [o.at[0] - 0.02, o.at[2] - 0.02], hi: [o.at[0] + 0.02, o.at[2] + 0.02], y: [base + g.low, base + g.high], solid: Solid::Glass };
                 (b.lo[along], b.hi[along]) = (h.lo[along] + g.a, h.lo[along] + g.b);
@@ -926,15 +929,18 @@ impl Design {
             c = times(c, 1.0 + 0.16 * band(at.g, high - 0.03, high, pv) - 0.22 * band(at.g, high - 0.07, high - 0.03, pv));
         }
         if two_storeys {
-            let ring = band(at.up, HIGH, STOREY, pv);
+            // The rings of all storeys but the last.
+            let above = ((at.up + SLAB) / STOREY - 1.0).round().clamp(0.0, self.storeys.max(2) as f32 - 2.0) * STOREY;
+            let (high, next) = (HIGH + above, STOREY + above);
+            let ring = band(at.up, high, next, pv);
             c = mix(c, times(mix(self.trim, CONCRETE, 0.6), 0.88 + 0.24 * cloud(u / 3.0, w / 1.2, p / 1.2)), ring);
-            c = times(c, (1.0 + 0.1 * band(at.up, STOREY - 0.03, STOREY, pv)) * (1.0 - 0.3 * band(at.up, HIGH - 0.05, HIGH, pv)));
+            c = times(c, (1.0 + 0.1 * band(at.up, next - 0.03, next, pv)) * (1.0 - 0.3 * band(at.up, high - 0.05, high, pv)));
         }
         // Rain draws dirt down from the roof and from under every sill.
         let dirty = 0.35 + 0.65 * (0.5 * self.worn + 0.5 * worn);
         let gap = self.gaps[storey][side];
         let under = |g: Gap, below: f32| { let down = g.low + below - at.v; !g.door && down > 0.0 && down < 1.5 && at.s > g.a - 0.3 && at.s < g.b + 0.3 };
-        let above = if storey == 0 && two_storeys { self.gaps[1][side] } else { None };
+        let above = if storey + 1 < self.storeys.max(if two_storeys { 2 } else { 1 }) { self.gaps[storey + 1][side] } else { None };
         let runs = to_eaves < 1.9 || gap.is_some_and(|g| under(g, 0.0)) || above.is_some_and(|g| under(g, STOREY));
         let streak = if !runs { 0.0 } else { 0.5 + 0.72 * (cloud(u / 1.7, w / 19.0, (ps / 1.7).max(pv / 19.0)) + cloud(u / 4.9 + 0.3, w / 27.0, (ps / 4.9).max(pv / 27.0)) - 1.0) };
         let mut stain = rise(0.42, 0.85, streak) * (1.0 - to_eaves / 1.9).clamp(0.0, 1.0);
@@ -1696,11 +1702,11 @@ impl View<'_> {
                     let c = if wood { boards(h.seed ^ 13, [146.0, 114.0, 80.0], up, s, pv, ps, 0.3, false) } else { times(CONCRETE, 0.8 + 0.3 * cloud(s / 1.7, up / 1.7, pv)) };
                     // Every step has a lip with a shadow under it.
                     let c = times(c, 1.0 + 0.16 * band(down, 0.0, 0.035, pv) - 0.35 * band(down, 0.035, 0.07, pv));
-                    match h.stairs {
+                    match h.stairs[storey.min(1)] {
                         // From the side: a slanting board that carries the steps, and what closes the room under them.
                         Some((axis, begin, run, way)) if usize::from(!facing_x) != axis => {
                             let line = (if axis == 0 { hx } else { hz } - begin) * way / run * STOREY;
-                            let v = up - h.floor;
+                            let v = up - h.floor - storey.min(1) as f32 * STOREY;
                             let below = if wood { boards(h.seed ^ 21, times(h.trim, 0.9), s, up, ps, pv, 0.16, false) } else if detailed { times(h.rooms[0], h.worn_plaster(s, up, ps, pv)) } else { times(h.rooms[0], 0.92 + 0.12 * cloud(s / 2.7, up / 2.7, pv)) };
                             let below = times(mix(below, times(h.trim, 0.85), band(v, -2.0, 0.13, pv)), 1.0 - 0.3 * (1.0 - (line - 0.3 - v) / 0.35).clamp(0.0, 1.0));
                             let carries = times(if wood { h.trim } else { CONCRETE }, 0.95 + 0.15 * cloud(s / 1.9, up / 1.9, pv));

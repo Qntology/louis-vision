@@ -104,7 +104,7 @@ impl Homes {
         let d = &self.designs[house];
         let base = d.floor + storey as f32 * STOREY;
         let of = |side: usize| {
-            let g = d.gaps[storey.min(1)][side].filter(|g| !g.door && !d.within)?;
+            let g = d.gaps[storey.min(2)][side].filter(|g| !g.door && !d.within)?;
             let (axis, out) = ([1, 0, 1, 0][side], if side < 2 { 1.0 } else { -1.0 });
             let falls = sun[axis * 2] * out;
             if falls < 0.08 {

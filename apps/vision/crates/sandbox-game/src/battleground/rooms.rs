@@ -11,6 +11,8 @@ const THICK: f32 = 0.2;
 const STEPS: usize = 11;
 const TREAD: f32 = 0.32;
 const STAIR_WIDE: f32 = 1.2;
+/// Of the houses with two storeys so many have a third, where the whole game is played.
+const TALL: f32 = 0.4;
 
 /// A house of the island, or a part of a works (foundry.rs), where one stands within another and over it: a room that is dim, as it has no windows; one that is
 /// light; and what is about all of them, where a sound is as free as outside.
@@ -32,6 +34,8 @@ pub struct House {
     pub openings: Vec<Opening>,
     /// The foot and the head of the stairs, a step before and a step after them.
     pub stairs: Option<([f32; 3], [f32; 3])>,
+    /// The same of the flight from the second storey to the third, if there is one.
+    pub upper: Option<([f32; 3], [f32; 3])>,
     pub works: Works,
 }
 
@@ -56,6 +60,25 @@ impl Opening {
 pub type Room = (usize, u32);
 
 impl House {
+    /// The flight that begins on a storey: its foot there and its head on the next.
+    pub fn flight(&self, from: u32) -> Option<([f32; 3], [f32; 3])> {
+        match from { 0 => self.stairs, 1 => self.upper, _ => None }
+    }
+
+    /// From one storey to another: where one leaves the first, where one comes onto the other, and how far it is between the two.
+    fn between(&self, a: u32, b: u32) -> Option<([f32; 3], [f32; 3], f32)> {
+        let up = b > a;
+        let (mut far, mut first, mut last): (f32, Option<[f32; 3]>, Option<[f32; 3]>) = (0.0, None, None);
+        for k in 0..a.abs_diff(b) {
+            let (foot, head) = self.flight(if up { a + k } else { a - 1 - k })?;
+            let (here, there) = if up { (foot, head) } else { (head, foot) };
+            far += last.map_or(0.0, |l| apart(l, here)) + apart(here, there);
+            first = first.or(Some(here));
+            last = Some(there);
+        }
+        Some((first?, last?, far))
+    }
+
     pub fn storey_at(&self, at: [f32; 3]) -> Option<u32> {
         let inside = (0..2).all(|k| { let v = at[k * 2]; v > self.lo[k] && v < self.hi[k] });
         let up = at[1] - self.floor;
@@ -65,7 +88,7 @@ impl House {
 
 /// Four walls with doors and windows, a roof, and sometimes a second storey with stairs along a wall that has no door.
 /// `rng` lays the ground floor as it always did; whether there is a storey above has dice of its own.
-pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, at: [f32; 2], floor: f32, size: [f32; 2], floors: bool) -> House {
+pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, at: [f32; 2], floor: f32, size: [f32; 2], floors: bool, tall: bool) -> House {
     let ([x, z], [w, d]) = (at, size);
     let first_door = rng.below(4);
     let places: Vec<f32> = (0..4u32)
@@ -76,7 +99,10 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
         .collect();
     let mut dice = sandbox_world::rng::Rng::new(((x * 64.0) as u64) << 32 ^ (z * 64.0) as u64 ^ 0x7374_6f72_6579);
     let storeys = if floors && dice.next_f32() < 0.4 { 2 } else { 1 };
-    let mut home = House { lo: [x - w / 2.0, z - d / 2.0], hi: [x + w / 2.0, z + d / 2.0], floor, storeys, openings: Vec::new(), stairs: None, works: Works::No };
+    // Whether there is one more has dice of its own again, and is asked only where there may be.
+    let more = tall && storeys == 2 && w.min(d) > 8.5 && sandbox_world::rng::Rng::new(((z * 64.0) as u64) << 32 ^ (x * 64.0) as u64 ^ 0x7468_6972_64).next_f32() < TALL;
+    let storeys = storeys + u32::from(more);
+    let mut home = House { lo: [x - w / 2.0, z - d / 2.0], hi: [x + w / 2.0, z + d / 2.0], floor, storeys, openings: Vec::new(), stairs: None, upper: None, works: Works::No };
     let mut panes: Vec<(usize, Block)> = Vec::new();
     for storey in 0..storeys {
         let base = floor + storey as f32 * STOREY;
@@ -112,9 +138,13 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
             }
         }
     }
-    if storeys == 2 {
-        // Along a wall with a window, so that no door is shut by them.
-        let side = (first_door + 1 + 2 * dice.below(2)) % 4;
+    // Along a wall with a window, so that no door is shut by them; the second flight along the wall across from the first.
+    let wall = if storeys > 1 { (first_door + 1 + 2 * dice.below(2)) % 4 } else { 0 };
+    for from in 0..storeys - 1 {
+        let side = (wall + 2 * from) % 4;
+        let floor = floor + from as f32 * STOREY;
+        // Under the first there is earth, under the second the ceiling of a room.
+        let under = if from == 0 { -0.5 } else { -SLAB };
         let alongx = side % 2 == 0;
         let (long, off) = if alongx { (w, d / 2.0) } else { (d, w / 2.0) };
         let inner = off - THICK / 2.0;
@@ -128,7 +158,7 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
         };
         for k in 0..STEPS {
             let k_at = if up { k } else { STEPS - 1 - k } as f32;
-            put(begin + k_at * TREAD, begin + (k_at + 1.0) * TREAD, near, far, [-0.5, (k + 1) as f32 * STOREY / STEPS as f32]);
+            put(begin + k_at * TREAD, begin + (k_at + 1.0) * TREAD, near, far, [under, (k + 1) as f32 * STOREY / STEPS as f32]);
         }
         // The floor above, but for the hole over the stairs.
         let (l, o) = (long / 2.0, off);
@@ -139,7 +169,7 @@ pub(super) fn build(blocks: &mut Vec<Block>, rng: &mut sandbox_world::rng::Rng, 
         let across = (near + far) / 2.0;
         let place = |a: f32, up: f32| if alongx { [x + a, floor + up, z + across] } else { [x + across, floor + up, z + a] };
         let (foot, head) = if up { (begin - 0.6, begin + run + 0.6) } else { (begin + run + 0.6, begin - 0.6) };
-        home.stairs = Some((place(foot, 0.0), place(head, STOREY)));
+        *(if from == 0 { &mut home.stairs } else { &mut home.upper }) = Some((place(foot, 0.0), place(head, STOREY)));
     }
     for (opening, pane) in panes {
         home.openings[opening].pane = Some(blocks.len() as u32);
@@ -175,10 +205,10 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn exits(home: &House, storey: u32, at: [f32; 3], whole: &dyn Fn(u32) -> bool) -> Vec<([f32; 3], f32, u32)> {
     let open = |o: &&Opening| !o.pane.is_some_and(whole);
     let mut out: Vec<_> = home.openings.iter().filter(open).filter(|o| o.storey == storey).map(|o| (o.at, apart(at, o.at), 1)).collect();
-    if let Some((foot, head)) = home.stairs {
-        let (here, there) = if storey == 0 { (foot, head) } else { (head, foot) };
-        let far = apart(at, here) + apart(here, there);
-        out.extend(home.openings.iter().filter(open).filter(|o| o.storey != storey).map(|o| (o.at, far + apart(there, o.at), 2)));
+    for other in (0..home.storeys).filter(|s| *s != storey) {
+        let Some((here, there, long)) = home.between(storey, other) else { continue };
+        let far = apart(at, here) + long;
+        out.extend(home.openings.iter().filter(open).filter(|o| o.storey == other).map(|o| (o.at, far + apart(there, o.at), 1 + storey.abs_diff(other))));
     }
     out
 }
@@ -213,15 +243,14 @@ pub fn way(houses: &[House], source: Option<Room>, ear_room: Option<Room>, at: [
     let clear = |a: [f32; 3], b: [f32; 3]| { let far = apart(a, b).max(0.1); let t = (0.35 / far).min(0.5); free(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t), std::array::from_fn(|k| b[k] + (a[k] - b[k]) * t)) };
     match (source, ear_room) {
         (Some(a), Some(b)) if a.0 == b.0 => {
-            if let (Some((foot, head)), true) = (houses[a.0].stairs, a.1 != b.1) {
-                let (here, there) = if a.1 == 0 { (foot, head) } else { (head, foot) };
-                may(there, apart(at, here) + apart(here, there) + apart(there, ear), 1);
+            if let Some((here, there, long)) = houses[a.0].between(a.1, b.1).filter(|_| a.1 != b.1) {
+                may(there, apart(at, here) + long + apart(there, ear), a.1.abs_diff(b.1));
             }
         }
         (Some(a), None) => out(a, at).into_iter().filter(|o| clear(o.0, ear)).for_each(|(o, far, n)| may(o, far + apart(o, ear), n)),
         (None, Some(b)) => out(b, ear).into_iter().filter(|o| clear(o.0, at)).for_each(|(o, far, n)| {
             // It comes in through the opening of this room, or up and down the stairs.
-            let seems = if n == 1 { o } else { houses[b.0].stairs.map_or(o, |(foot, head)| if b.1 == 0 { foot } else { head }) };
+            let seems = if n == 1 { o } else { houses[b.0].flight(b.1.saturating_sub(1)).map_or(o, |(foot, head)| if b.1 == 0 { foot } else { head }) };
             may(seems, far + apart(o, at), n);
         }),
         (Some(a), Some(b)) => {
@@ -271,6 +300,103 @@ mod tests {
             }
         }
         assert!(all > 30 && climbed * 100 >= all * 95, "{climbed} of {all}");
+    }
+
+    fn tall(seed: u64, bots: u32) -> Battle {
+        let mut b = super::super::raid::tests::on_an_island(seed, 800.0, bots);
+        (b.goes_on, b.third, b.config.body_camera) = (true, false, false);
+        b
+    }
+
+    #[test]
+    fn some_houses_have_a_third_storey_and_one_gets_there_and_back() {
+        let (mut climbed, mut all, mut two) = (0u32, 0u32, 0u32);
+        for seed in 0..4 {
+            let mut b = tall(seed, 1);
+            let homes = b.houses.clone();
+            two += homes.iter().filter(|h| h.storeys == 2).count() as u32;
+            for h in homes.iter().filter(|h| h.storeys == 3) {
+                all += 1;
+                let (foot, head) = h.upper.expect("the second flight");
+                assert!((foot[1] - h.floor - STOREY).abs() < 0.01 && (head[1] - h.floor - 2.0 * STOREY).abs() < 0.01 && h.storey_at(head) == Some(2));
+                put(&mut b, 0, foot);
+                let way = (head[0] - foot[0]).atan2(head[2] - foot[2]);
+                (0..90).for_each(|_| { b.walk(0, way, 3.0); });
+                let up = b.fighters[0].y - foot[1];
+                (0..90).for_each(|_| { b.walk(0, way + std::f32::consts::PI, 3.0); });
+                climbed += u32::from((up - STOREY).abs() < 0.05 && b.fighters[0].y - foot[1] < 0.6);
+            }
+        }
+        assert!(all >= 10 && two > all && climbed * 100 >= all * 95, "{climbed} of {all}, {two} with two");
+        // The other rules know nothing of it.
+        assert!(island(1).houses.iter().all(|h| h.storeys < 3 && h.upper.is_none()));
+    }
+
+    #[test]
+    fn a_bot_finds_its_way_from_the_door_to_the_third_storey_and_down_again() {
+        let (mut up, mut down, mut all) = (0, 0, 0);
+        for seed in 0..3 {
+            let mut b = tall(seed, 1);
+            b.loot.clear();
+            b.lying.clear();
+            let homes = b.houses.clone();
+            let locked = b.locked_houses();
+            for (_, h) in homes.iter().enumerate().filter(|(n, h)| h.storeys == 3 && !locked.contains(n)).take(4) {
+                let door = h.openings.iter().find(|o| !o.window).unwrap();
+                // Just within the door: to find a door from outside is another matter than stairs.
+                let out = [door.at[0] - 1.2 * door.out.sin(), h.floor, door.at[2] - 1.2 * door.out.cos()];
+                // A free place up there, away from the hole.
+                let top = h.floor + 2.0 * STOREY;
+                let Some(goal) = (0..40).map(|k| { let (a, c) = ((k % 8) as f32 / 8.0, (k / 8) as f32 / 5.0); [h.lo[0] + 1.0 + a * (h.hi[0] - h.lo[0] - 2.0), top, h.lo[1] + 1.0 + c * (h.hi[1] - h.lo[1] - 2.0)] }).find(|p| (b.support(p[0], p[2], top + 0.1) - top).abs() < 0.02) else { continue };
+                all += 1;
+                put(&mut b, 1, out);
+                b.stand(0, (2.0, 2.0), 0);
+                let comes = |b: &mut Battle, to: [f32; 3], there: &dyn Fn(&Battle) -> bool| (0..1500).any(|k| {
+                    if k % 100 == 0 && std::env::var_os("TRACE").is_some() {
+                        let f = &b.fighters[1];
+                        eprintln!("seed {seed} k {k} at {:.1},{:.2},{:.1} up {:.2} to {:.1},{:.1},{:.1} via {:?} stairs {:.1?} upper {:.1?} house {:.1?} {:.1?}", f.x, f.y, f.z, f.y - h.floor, to[0], to[1], to[2], b.next_on_the_way(1, to), h.stairs, h.upper, h.lo, h.hi);
+                    }
+                    (b.fighters[1].goal, b.fighters[1].goal_y, b.fighters[1].mind.known) = ((to[0], to[2]), to[1], None);
+                    b.wander(1);
+                    b.swing_doors();
+                    there(b)
+                });
+                let there = comes(&mut b, goal, &|b| b.fighters[1].y > top - 0.1);
+                up += u32::from(there);
+                down += u32::from(there && comes(&mut b, out, &|b| b.fighters[1].y < h.floor + 0.1));
+            }
+        }
+        assert!(all >= 6 && up * 10 >= all * 8 && down * 10 >= up * 8, "{up} up and {down} down of {all}");
+    }
+
+    /// For the eye: SHOW=FOLDER writes one from outside and its stairs from within.
+    #[test]
+    fn a_house_with_three_storeys_is_drawn_with_three_rows_of_windows() {
+        let mut b = tall(1, 0);
+        let (n, h) = b.houses.iter().enumerate().find(|(_, h)| h.storeys == 3).map(|(n, h)| (n, h.clone())).unwrap();
+        let mid = [(h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0];
+        let mut views = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4 + 0.3;
+            let p = [mid[0] + 17.0 * a.sin(), 0.0, mid[1] + 17.0 * a.cos()];
+            let y = b.land.height(p[0], p[2]);
+            if b.room_for([p[0], y + 0.02, p[2]]) && !b.blocked([p[0], y + 1.6, p[2]], [mid[0] + 8.0 * a.sin(), h.floor + 5.0, mid[1] + 8.0 * a.cos()]) { views.push(([p[0], y, p[2]], a + std::f32::consts::PI, 0.12)); }
+        }
+        let (foot, head) = h.upper.unwrap();
+        let way = (head[0] - foot[0]).atan2(head[2] - foot[2]);
+        views.truncate(3);
+        views.push(([foot[0] - 0.3 * way.sin(), foot[1], foot[2] - 0.3 * way.cos()], way, 0.25));
+        views.push((head, way + std::f32::consts::PI, -0.4));
+        for (k, (at, yaw, pitch)) in views.iter().enumerate() {
+            put(&mut b, 0, *at);
+            (b.fighters[0].yaw, b.fighters[0].pitch) = (*yaw, *pitch);
+            b.fighters[0].stays_put();
+            let f = b.frame();
+            if let Some(folder) = std::env::var_os("SHOW") {
+                std::fs::write(std::path::Path::new(&folder).join(format!("tall{k}.ppm")), [format!("P6 {} {} 255\n", f.width, f.height).into_bytes(), f.rgb.clone()].concat()).unwrap();
+            }
+        }
+        assert!(views.len() >= 3 && h.openings.iter().filter(|o| o.storey == 2 && o.window).count() == 4, "house {n}, {} views", views.len());
     }
 
     #[test]

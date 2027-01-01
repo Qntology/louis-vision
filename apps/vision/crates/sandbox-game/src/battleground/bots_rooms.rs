@@ -67,7 +67,7 @@ impl Battle {
         // At the door he is nearest to.
         let doors: Vec<[f32; 3]> = self.houses[room.0].openings.iter().filter(|o| !o.window && o.storey == room.1).map(|o| o.at).collect();
         let to = doors.into_iter().min_by(|a, b| { let d = |p: &[f32; 3]| (p[0] - known.at.0).hypot(p[2] - known.at.1); d(a).total_cmp(&d(b)) });
-        let to = to.or_else(|| self.houses[room.0].stairs.map(|s| if room.1 == 0 { s.0 } else { s.1 }));
+        let to = to.or_else(|| self.houses[room.0].flight(room.1.saturating_sub(1)).map(|s| if room.1 == 0 { s.0 } else { s.1 }));
         let Some(to) = to else { return true };
         self.turn_to(i, (to[0] - here.0).atan2(to[2] - here.1), skill);
         self.fighters[i].pitch = 0.0;

@@ -836,7 +836,7 @@ impl Battle {
         let land = if plan.is_some() { Land::paved(size) } else { Land::new(seed, size, &mut rng) };
         let (mut blocks, mut loot, mut houses) = match &mut plan {
             Some(p) => (std::mem::take(&mut p.blocks), Vec::new(), p.houses.clone()),
-            None => lay_out(&land, &mut rng, config.floors),
+            None => lay_out(&land, &mut rng, config.floors, config.whole),
         };
         if config.throwables {
             // With dice of their own: the island itself and what lay on it stay as they were.
@@ -2704,7 +2704,7 @@ pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)>
 }
 
 /// Houses in the villages and a few alone, trees thick in the forests and thin elsewhere, rocks on the slopes.
-fn lay_out(land: &Land, rng: &mut Rng, floors: bool) -> (Vec<Block>, Vec<Loot>, Vec<House>) {
+fn lay_out(land: &Land, rng: &mut Rng, floors: bool, tall: bool) -> (Vec<Block>, Vec<Loot>, Vec<House>) {
     let mut houses = Vec::new();
     let size = land.size;
     let (mut blocks, mut loot, mut taken) = (Vec::new(), Vec::new(), Vec::<([f32; 2], f32)>::new());
@@ -2736,14 +2736,14 @@ fn lay_out(land: &Land, rng: &mut Rng, floors: bool) -> (Vec<Block>, Vec<Loot>, 
     }
     for (at, w, d) in homes {
         taken.push((at, w.hypot(d) / 2.0));
-        let home = super::rooms::build(&mut blocks, rng, at, land.height(at[0], at[1]), [w, d], floors);
+        let home = super::rooms::build(&mut blocks, rng, at, land.height(at[0], at[1]), [w, d], floors, tall);
         for _ in 0..4 + rng.below(4) {
             let kind = LootKind::ALL[[0, 0, 0, 1, 1, 1, 2, 3, 4, 5][rng.below(10) as usize]];
             let (x, z) = (at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9));
             // Of a house with two storeys every other thing lies above, unless there is the hole over the stairs.
-            let above = home.floor + super::rooms::STOREY;
+            let above = home.floor + super::rooms::STOREY * if home.storeys > 2 && loot.len() % 4 == 0 { 2.0 } else { 1.0 };
             let lies = |b: &&Block| b.solid == Solid::Floor && (b.y[1] - above).abs() < 0.01 && x > b.lo[0] && x < b.hi[0] && z > b.lo[1] && z < b.hi[1];
-            let y = if home.storeys > 1 && loot.len() % 2 == 0 && blocks.iter().rev().take(40).any(|b| lies(&b)) { above } else { land.surface(x, z) };
+            let y = if home.storeys > 1 && loot.len() % 2 == 0 && blocks.iter().rev().take(if home.storeys > 2 { 80 } else { 40 }).any(|b| lies(&b)) { above } else { land.surface(x, z) };
             loot.push(Loot { kind, x, y, z, taken: false, gun: 0 });
         }
         houses.push(home);

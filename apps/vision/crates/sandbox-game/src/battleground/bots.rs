@@ -739,7 +739,7 @@ impl Battle {
     pub(super) fn next_on_the_way(&self, i: usize, to: [f32; 3]) -> (f32, f32) {
         let f = &self.fighters[i];
         let (here, there) = (self.room_of([f.x, f.y + 0.1, f.z]), self.room_of([to[0], to[1] + 0.1, to[2]]));
-        let stairs = |house: usize| self.houses[house].stairs;
+        let stairs = |house: usize, from: u32| self.houses[house].flight(from);
         // Whether it is on the line of the stairs, from the one end to the part `until` of the way to the other. Being near an end alone is
         // forgotten with the first step away from it.
         let begun = |a: [f32; 3], b: [f32; 3], until: f32| {
@@ -749,36 +749,45 @@ impl Battle {
             let (along, aside) = ((px * dx + pz * dz) / long, (px * dz - pz * dx).abs() / long);
             aside < 0.5 && along > -0.45 && along < long * until
         };
-        // On the stairs it goes on as it meant to.
-        let rises = |house: usize| { let up = f.y - self.houses[house].floor; up > 0.25 && up < super::rooms::STOREY - 0.05 };
+        let flat = |p: [f32; 3]| (p[0], p[2]);
+        // On the stairs it goes on as it meant to: the storey from which this flight goes up.
+        let climbs = |house: usize| { let up = f.y - self.houses[house].floor; let from = (up / super::rooms::STOREY).max(0.0).floor(); let over = up - from * super::rooms::STOREY; (over > 0.25 && over < super::rooms::STOREY - 0.05).then_some(from as u32) };
+        // Above, round the hole over the stairs that come up to this storey.
+        let round = |house: usize, storey: u32, to: (f32, f32)| {
+            let hole = (1..20).any(|k| { let t = k as f32 / 20.0; self.support(f.x + (to.0 - f.x) * t, f.z + (to.1 - f.z) * t, f.y) < f.y - 0.6 });
+            match storey.checked_sub(1).and_then(|s| stairs(house, s)).filter(|_| hole) {
+                Some((foot, head)) => {
+                    let home = &self.houses[house];
+                    let middle = ((foot[0] + head[0]) / 2.0, (foot[2] + head[2]) / 2.0);
+                    let (cx, cz) = ((home.lo[0] + home.hi[0]) / 2.0 - middle.0, (home.lo[1] + home.hi[1]) / 2.0 - middle.1);
+                    let long_x = (head[0] - foot[0]).abs() > (head[2] - foot[2]).abs();
+                    if long_x { (middle.0, middle.1 + cz.signum() * 1.3) } else { (middle.0 + cx.signum() * 1.3, middle.1) }
+                }
+                None => to,
+            }
+        };
         match (here, there) {
-            (Some((a, _)), Some((b, 1))) if a == b && rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.1[0], s.1[2])),
-            (Some((a, _)), _) if rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.0[0], s.0[2])),
-            (Some((a, 1)), t) if t != Some((a, 1)) => match stairs(a) {
-                Some((foot, head)) if begun(head, foot, 0.9) => (foot[0], foot[2]),
-                Some((_, head)) => (head[0], head[2]),
-                None => (to[0], to[2]),
+            (Some((a, _)), t) if climbs(a).is_some() => {
+                let from = climbs(a).expect("it was asked");
+                let up = t.is_some_and(|t| t.0 == a && t.1 > from);
+                stairs(a, from).map_or(flat(to), |s| flat(if up { s.1 } else { s.0 }))
+            }
+            // Down, towards a lower storey or out of the house.
+            (Some((a, s)), t) if s > 0 && !t.is_some_and(|t| t.0 == a && t.1 >= s) => match stairs(a, s - 1) {
+                Some((foot, head)) if begun(head, foot, 0.9) => flat(foot),
+                Some((_, head)) => flat(head),
+                None => flat(to),
             },
-            // Above, round the hole over the stairs.
-            (Some((a, 1)), Some((b, 1))) if a == b => {
-                let hole = (1..20).any(|k| { let t = k as f32 / 20.0; self.support(f.x + (to[0] - f.x) * t, f.z + (to[2] - f.z) * t, f.y) < f.y - 0.6 });
-                match stairs(a).filter(|_| hole) {
-                    Some((foot, head)) => {
-                        let home = &self.houses[a];
-                        let middle = ((foot[0] + head[0]) / 2.0, (foot[2] + head[2]) / 2.0);
-                        let (cx, cz) = ((home.lo[0] + home.hi[0]) / 2.0 - middle.0, (home.lo[1] + home.hi[1]) / 2.0 - middle.1);
-                        let long_x = (head[0] - foot[0]).abs() > (head[2] - foot[2]).abs();
-                        if long_x { (middle.0, middle.1 + cz.signum() * 1.3) } else { (middle.0 + cx.signum() * 1.3, middle.1) }
-                    }
-                    None => (to[0], to[2]),
+            (Some((a, s)), Some((b, t))) if a == b && s == t && s > 0 => round(a, s, flat(to)),
+            (h, Some((b, t))) if t > 0 => {
+                let s = h.filter(|h| h.0 == b).map_or(0, |h| h.1);
+                match stairs(b, s) {
+                    Some((foot, head)) if h.is_some_and(|h| h.0 == b) && begun(foot, head, 0.3) => flat(head),
+                    Some((foot, _)) => if s > 0 { round(b, s, flat(foot)) } else { flat(foot) },
+                    None => flat(to),
                 }
             }
-            (h, Some((b, 1))) => match stairs(b) {
-                Some((foot, head)) if h.is_some_and(|h| h.0 == b) && begun(foot, head, 0.3) => (head[0], head[2]),
-                Some((foot, _)) => (foot[0], foot[2]),
-                None => (to[0], to[2]),
-            },
-            _ => (to[0], to[2]),
+            _ => flat(to),
         }
     }
 

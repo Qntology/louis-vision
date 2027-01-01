@@ -160,7 +160,7 @@ impl Plan {
     }
 
     fn walls(&mut self, r: &Room) -> House {
-        let mut home = House { lo: r.lo, hi: r.hi, floor: r.floor, storeys: r.storeys, openings: Vec::new(), stairs: None, works: r.works };
+        let mut home = House { lo: r.lo, hi: r.hi, floor: r.floor, storeys: r.storeys, openings: Vec::new(), stairs: None, upper: None, works: r.works };
         for (storey, side) in (0..r.storeys).flat_map(|s| (0..4).map(move |k| (s, k))) {
             let base = r.floor + storey as f32 * STOREY;
             // Along which axis it runs, and where it stands on the other.

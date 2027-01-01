@@ -209,7 +209,7 @@ mod tests {
         assert!(r.chests[n].searched && r.lying.len() + b.lying.len() + b.loot.len() == has, "{} things of {has}", r.lying.len() + b.lying.len() + b.loot.len());
         // The same island without the whole game has none of it, and all else as it was.
         let plain = Battle::new(3, BattleConfig { whole: false, ..b.config });
-        assert!(plain.raid.is_none() && plain.blocks.len() + all == b.blocks.len());
+        assert!(plain.raid.is_none() && plain.homes.as_ref().unwrap().paint.is_empty() && plain.houses.iter().all(|h| h.storeys < 3));
     }
 
     #[test]
