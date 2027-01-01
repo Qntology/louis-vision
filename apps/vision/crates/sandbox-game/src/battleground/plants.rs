@@ -19,6 +19,8 @@ use super::world::{Battle, Block, Solid, CELL};
 const SKIN_M: [f32; 2] = [14.0, 27.0];
 /// Cells of the ground with a tuft each.
 const TUFT_M: f32 = 0.43;
+/// A camera higher over the ground than this sees no single blades any more.
+const GRASS_TO_M: f32 = 10.0;
 /// Behind the tufts stand clumps, small ones and then wide ones: the side of a cell with a clump each, and where they come up and go again.
 const CLUMPS: [(f32, [f32; 4]); 2] = [(1.2, [12.0, 24.0, 42.0, 54.0]), (2.4, [40.0, 54.0, 84.0, 99.0])];
 /// Farther than this a tree has no branches and fewer, bigger clusters.
@@ -1230,6 +1232,35 @@ impl Eye<'_> {
         ([a, less(b), less(c)], haze)
     }
 
+    /// Where a card that stands on one foot lies in the picture, how deep, and how much of it is there: from high up one looks down between the blades, and the
+    /// ground alone is painted as a meadow (from_air.rs).
+    fn stands_on(&self, tile: usize, foot: [f32; 3], half: f32, top: f32, right: f32, deep: f32) -> Option<((f32, f32), (f32, f32), f32, f32)> {
+        if let Some(t) = &self.tilted {
+            let high = top - foot[1];
+            let (a, b, z, _) = self.card_tilted(t, tile, [foot[0], foot[1] + high / 2.0, foot[2]], [half, high / 2.0])?;
+            return Some((a, b, z, 1.0 - step(GRASS_TO_M * 0.7, GRASS_TO_M, t.over)));
+        }
+        let (a, b) = (self.place(right - half, top, deep), self.place(right + half, foot[1], deep));
+        (a.1 <= self.high as f32 && b.1 >= 0.0 && self.wanted(a.0, b.0)).then_some((a, b, deep, 1.0))
+    }
+
+    /// The grass about a camera in the air that flies low: every tuft and clump that stands there for him who walks, in the same place, as high and of the same
+    /// kind, for they come from the same dice.
+    pub(super) fn grass_from_the_air(&self, green: &Green, land: &Land) -> Vec<Grown> {
+        if self.tilted.as_ref().is_none_or(|t| t.over >= GRASS_TO_M) {
+            return Vec::new();
+        }
+        let shade = Shade::of(self, &[]);
+        let net = |side: f32, reach: f32| {
+            let near = (reach / side) as i32 + 1;
+            let (tx, tz) = ((self.at[0] / side).floor() as i32, (self.at[2] / side).floor() as i32);
+            (tz - near..=tz + near).into_par_iter().flat_map_iter(move |cz| (tx - near..=tx + near).map(move |cx| (cx, cz)))
+        };
+        let tufts = net(TUFT_M, SKIN_M[1]).filter_map(|(cx, cz)| self.tuft(green, land, &shade, cx, cz));
+        let clumps = (0..2usize).into_par_iter().flat_map(|k| net(CLUMPS[k].0, CLUMPS[k].1[3]).filter_map({ let shade = &shade; move |(cx, cz)| self.clump(green, land, shade, k, cx, cz) }));
+        tufts.chain(clumps).collect()
+    }
+
     /// One tuft of a cell of the ground.
     fn tuft(&self, green: &Green, land: &Land, shade: &Shade, cx: i32, cz: i32) -> Option<Grown> {
         let mut dice = Dice::at(self.style.seed ^ 29, cx as f32, cz as f32);
@@ -1277,14 +1308,11 @@ impl Eye<'_> {
         // These pictures are as high as they are wide.
         let half = if tile >= super::fine_leaves::REED { high * 0.62 } else { half };
         let high = if (HERB..CLUMP).contains(&tile) { high * 0.55 } else { high } * (1.0 + 2.0 * self.sways(x, z)[0]);
-        let ((x0, y0), (x1, y1)) = (self.place(right - half, bed + high, deep), self.place(right + half, bed - 0.02, deep));
-        if y0 > self.high as f32 || y1 < 0.0 || !self.wanted(x0, x1) {
-            return None;
-        }
+        let ((x0, y0), (x1, y1), deep, seen) = self.stands_on(tile, [x, bed - 0.02, z], half, bed + high, right, deep)?;
         let some = dice.within(0.86, 1.14);
         let (paint, haze) = self.grass_paint(x, bed, z, far, cover == Cover::Forest, shade.at(x, z), some, if (FERN..CLUMP).contains(&tile) { [0.92, 1.0, 0.84] } else { [1.0; 3] });
         let (tile, _) = self.picture(tile, 0.0);
-        let cover = ((far - 0.7) / 0.9).clamp(0.0, 1.0) * (1.0 - step(SKIN_M[1] * 0.8, SKIN_M[1], far)) * up;
+        let cover = ((far - 0.7) / 0.9).clamp(0.0, 1.0) * (1.0 - step(SKIN_M[1] * 0.8, SKIN_M[1], far)) * up * seen;
         Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover, falls: 0.0 }))
     }
 
@@ -1305,16 +1333,13 @@ impl Eye<'_> {
         }
         let high = g * dice.within(0.85, 1.2);
         let half = (side * dice.within(0.6, 0.95)).min(high * 2.4);
-        let ((x0, y0), (x1, y1)) = (self.place(right - half, bed + high, deep), self.place(right + half, bed + 0.05 * g, deep));
-        if y0 > self.high as f32 || y1 < 0.0 || !self.wanted(x0, x1) {
-            return None;
-        }
+        let ((x0, y0), (x1, y1), deep, seen) = self.stands_on(CLUMP, [x, bed + 0.05 * g, z], half, bed + high, right, deep)?;
         // Drier and greener ones, lighter and darker ones.
         let dry = dice.within(-1.0, 1.0) + dryness(x, z) - 0.4;
         let (mut paint, haze) = self.grass_paint(x, bed, z, far, land.cover(x, z) == Cover::Forest, shade.at(x, z), dice.within(0.74, 1.14), [1.0; 3]);
         paint[0] = [0, 1, 2].map(|c| paint[0][c] + paint[1][c] * (0.3 * dry).clamp(0.0, 0.5));
         let (tile, _) = self.picture(CLUMP + (dice.next() * 2.99) as usize, 0.0);
-        Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover: cover * 0.92, falls: 0.0 }))
+        Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover: cover * 0.92 * seen, falls: 0.0 }))
     }
 }
 
@@ -2202,6 +2227,38 @@ mod tests {
             assert!((0..4).all(|c| (first[c] - small[c]).abs() < 2.5), "{k}: {first:?} {small:?}");
             assert!(first[0] > 12.0, "{k} is nearly empty");
         }
+    }
+
+    /// What he sees of a meadow and what a low camera in the air sees of it is one meadow: looking the same level way from one place, every tuft is there for both.
+    #[test]
+    fn a_camera_in_the_air_sees_the_same_tufts_as_he_who_stands_there() {
+        let b = Battle::new(981_107, BattleConfig { size_m: 500.0, bots: 1, ..BattleConfig::field() });
+        let green = b.green.as_ref().unwrap();
+        let style = Style::of(b.seed, b.config.strange);
+        let (x, z) = (0..4000).map(|k| ((k * 37 % 400 + 50) as f32, (k * 71 % 400 + 50) as f32)).find(|(x, z)| (0..9).all(|k| green.grass(&b.land, x + (k % 3) as f32 * 4.0 - 4.0, z + (k / 3) as f32 * 6.0) > 0.3)).expect("a meadow");
+        let (sunny, hazy) = (|_: [f32; 3]| 1.0, |c: [f32; 3], _: f32| c);
+        let lines: Vec<u32> = (0..=1024).collect();
+        let over = 2.5;
+        let on_foot = Eye { at: [x, b.land.height(x, z) + over, z], yaw: 0.0, focal: 512.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: true, wind: 0.0 };
+        let level = Tilted { right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], ahead: [0.0, 0.0, 1.0], over, bent: None };
+        let in_the_air = Eye { tilted: Some(level), ..on_foot };
+        let shade = Shade::of(&on_foot, &[]);
+        let (mut both, mut one) = (0, 0);
+        for (cx, cz) in (-30..30).flat_map(|a| (4..50).map(move |b| (a, b))) {
+            let cell = ((x / TUFT_M) as i32 + cx, (z / TUFT_M) as i32 + cz);
+            let Some(Grown::Card(a)) = on_foot.tuft(green, &b.land, &shade, cell.0, cell.1) else { continue };
+            // How many stand there grows thinner with the distance, and that is a little longer for who is asked from higher up.
+            match in_the_air.tuft(green, &b.land, &shade, cell.0, cell.1) {
+                Some(Grown::Card(c)) => {
+                    both += 1;
+                    assert!((a.x[0] - c.x[0]).abs() < 1.5 && (a.y[0] - c.y[0]).abs() < 3.0 && (a.y[1] - c.y[1]).abs() < 3.0 && a.tile == c.tile && a.turned == c.turned, "{:?} {:?} {:?} {:?}", a.x, c.x, a.y, c.y);
+                }
+                _ => one += 1,
+            }
+        }
+        assert!(both > 300 && one * 20 < both, "{both} for both, {one} only for him");
+        let high = Eye { tilted: Some(Tilted { over: 20.0, ..level }), ..in_the_air };
+        assert!(high.grass_from_the_air(green, &b.land).is_empty(), "from high up the ground itself is painted as a meadow");
     }
 
     #[test]

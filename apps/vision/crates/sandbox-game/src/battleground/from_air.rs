@@ -777,7 +777,8 @@ impl<'a> Scene<'a> {
             }
             out.into_iter().map(Thing::Grown)
         });
-        trees.chain(bushes).collect()
+        let grass = if self.truth || !game.config.close { Vec::new() } else { eye.grass_from_the_air(green, &game.land) };
+        trees.chain(bushes).chain(grass.into_par_iter().map(Thing::Grown)).collect()
     }
 
     /// The fronds of a palm, coloured by the same dice as from the side.
