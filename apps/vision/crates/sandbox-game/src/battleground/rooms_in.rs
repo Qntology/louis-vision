@@ -321,7 +321,7 @@ impl Survivor {
             return None;
         }
         let act = match foe {
-            Some(f) if task.stage != Stage::Comes || f.up > -0.3 => self.answers(signs, task, f, yaw),
+            Some(f) if task.stage != Stage::Comes || f.up > -0.3 => self.answers(signs, task, f, yaw).or_else(|| self.keeps_him_before_it(signs, f, yaw)),
             _ => None,
         };
         let act = act.or_else(|| self.goes_on_with_the_room(signs, look, yaw))?;
@@ -539,6 +539,22 @@ impl Survivor {
                 owed -= now * s.repeat.0 as f32;
             }
         }
+        Some(act)
+    }
+
+    /// In the room with somebody before it, and one of its own in the line: it does not look on round the room as if nobody were there, but keeps the rifle on him
+    /// and takes a step to where the line is free.
+    fn keeps_him_before_it(&mut self, signs: &Signs, foe: Sight, yaw: f32) -> Option<Vec<StepInput>> {
+        if signs.mag == Some(0) || !self.rooms.task.is_some_and(|t| matches!(t.stage, Stage::Sweeps(_))) {
+            return None;
+        }
+        let way = yaw + foe.right;
+        let mut act = self.aim(foe.right, foe.up);
+        match self.free_side(way, if self.rooms.did.bursts / 2 % 2 == 0 { "d" } else { "a" }) {
+            Some(key) => act.push(StepInput::hold(&[key], 4)),
+            None => act.push(StepInput::wait(3)),
+        }
+        self.meant = 0.0;
         Some(act)
     }
 

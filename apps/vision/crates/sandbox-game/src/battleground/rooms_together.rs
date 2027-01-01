@@ -409,7 +409,7 @@ impl Survivor {
         let Some(o) = &mut self.others else { return true };
         let from = [eye[0] - at[0] + me[0], eye[1] - at[1] + me[1]];
         // One of whom it does not know yet whether he stands or runs may be in the line with his next steps.
-        let new = o.squad.known(now).any(|(k, m)| tracks[k].is_none_or(|t| t.first + 4 > now) && { let d = [m.at[0] - from[0], m.at[1] - from[1]]; d[0].hypot(d[1]) < 5.0 && turn_between(towards, d[0].atan2(d[1])).abs() < 1.3 });
+        let new = o.squad.known(now).any(|(k, m)| m.doing != Doing::Down && tracks[k].is_none_or(|t| t.first + 4 > now) && { let d = [m.at[0] - from[0], m.at[1] - from[1]]; d[0].hypot(d[1]) < 5.0 && turn_between(towards, d[0].atan2(d[1])).abs() < 1.3 });
         let may = !new && [0.0, steps / 2.0, steps].iter().all(|later| {
             let mut then = o.squad.clone();
             for (m, t) in then.mates.iter_mut().zip(tracks) {
@@ -715,6 +715,34 @@ mod tests {
         let goes = |p: &mut Survivor, by: f32| { let mut act = turn(by, &[]); p.turns_past_the_others(&mut act); heads(&act).last().copied().unwrap() };
         assert!((goes(&mut p, 2.5) - (2.5 - TAU)).abs() < 0.01, "to the left, and round");
         assert!((goes(&mut p, -2.5) + 2.5).abs() < 0.01 && (goes(&mut p, 1.0) - 1.0).abs() < 0.01, "nobody there");
+    }
+
+    #[test]
+    fn who_steps_over_one_who_fell_fires_at_him_who_did_it() {
+        let mut p = second(&[(0, [0.2, 0.3])]);
+        p.minds_who_goes();
+        p.now += 6;
+        p.sees_marks(&[(0, [0.2, 0.3])], p.now);
+        p.minds_who_goes();
+        assert!(!p.may_fire_here(0.0));
+        p.now += 6;
+        p.sees_marks(&[], p.now);
+        assert!(p.may_fire_here(0.0));
+    }
+
+    #[test]
+    fn with_one_of_them_in_the_line_it_keeps_its_eyes_on_the_other_in_the_room() {
+        // He stands half to the left, and one of its own walks between them.
+        let mut p = second(&[(0, [-1.2, 1.2])]);
+        p.sets_out_for(Gap { at: [0.0, 0.5], out: PI, half: 0.55, window: false, shut: false, seen: 300 }, false);
+        p.now_does(Stage::Sweeps(2));
+        p.hurt_at = Some(300);
+        let look = Look { sights: vec![Sight { kind: SightKind::Person, right: -0.8, up: 0.0 }], ..Look::default() };
+        let signs = Signs { mag: Some(30), spare: 90, health: 76.0, heading: Some(0.0), ..Signs::default() };
+        p.began_at = Some([0.0; 2]);
+        let frame = GameFrame { width: 1024, height: 576, rgb: vec![90; 1024 * 576 * 3] };
+        let act = p.goes_into_rooms(&frame, &signs, &look).unwrap();
+        assert!((heads(&act).last().unwrap() + 0.8).abs() < 0.05 && !act.iter().any(|s| s.presses("0")) && p.rooms.task.unwrap().stage == Stage::Sweeps(2), "{act:?}");
     }
 
     #[test]
