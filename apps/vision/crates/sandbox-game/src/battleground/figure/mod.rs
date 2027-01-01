@@ -3,9 +3,13 @@
 //! fills the boxes that a round meets.
 
 pub mod armour;
+pub mod finish;
 pub mod fittings;
 pub mod flight;
+pub mod form;
 pub mod goods;
+pub mod gun_bodies;
+pub mod gun_parts;
 pub mod people;
 pub mod persons;
 pub mod rifles;
