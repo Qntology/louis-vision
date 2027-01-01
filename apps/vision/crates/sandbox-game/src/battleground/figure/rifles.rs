@@ -220,6 +220,7 @@ fn make_all() {
     super::gloves::at_the_grip();
     super::gloves::at_the_fore_end();
     super::gloves::sleeve();
+    super::gloves::upper_sleeve();
     for gun in 0..4 {
         (body(gun), magazine(gun, false), magazine(gun, true));
         (1..=3).for_each(|k| { muzzle(k, gun); });
@@ -325,11 +326,21 @@ fn whole(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool
 /// What is fixed to a gun, each where the plainer one has it (fittings.rs).
 #[allow(clippy::too_many_arguments)]
 pub fn fit(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: bool, point: f32) {
+    fixed(all, o, dir, up, gun, parts, lamp_on, point, false);
+}
+
+/// The same by itself: no gun is there to keep the sky from it.
+pub fn loose_part(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, point: f32) {
+    fixed(all, o, dir, up, gun, parts, false, point, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fixed(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: bool, point: f32, alone: bool) {
     if parts == Parts::default() {
         return;
     }
     let g = gun as usize % 4;
-    let airs = airs(g, parts, parts.times() > 1.0, false, point);
+    let airs = if alone { Arc::new(Airs { all: all_on(g, parts, false, false).into_iter().filter(|p| p.2 != MAGAZINE).map(|(b, at, _)| (b.air.clone(), at)).collect() }) } else { airs(g, parts, parts.times() > 1.0, false, point) };
     let small = std::mem::replace(&mut all.fine, false);
     let b = &mut Bench { all, o, axes: frame(dir, up), point };
     let sets = Sets { bare: false, open: false, stock: true, lit: lamp_on, back: 0.0, airs: &airs };

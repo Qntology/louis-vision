@@ -112,6 +112,7 @@ fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff
     let y = unit(sub(wrist, elbow));
     let x = unit(sub(out, mul(y, dot(out, y))));
     let axes = [x, y, cross(x, y)];
+    // The upper arm is left out: with his shoulder where it is assumed to be it would fill the left sixth of the picture.
     let made = gloves::sleeve();
     let airs = made.airs();
     let kinds = [Paint { kind: Kind::Woven, ..sleeve }, Paint { kind: Kind::Woven, ..cuff }, Paint { kind: Kind::Glove, ..glove }, Paint { kind: Kind::Pad, ..strap }];
@@ -121,6 +122,9 @@ fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff
     }
     all.fine = false;
 }
+
+/// What is nearer than this to the glass is out of its focus: nothing finer is seen on it than on what is so far off.
+const NEAR_FOCUS: f32 = 0.42;
 
 /// How wide a point of the picture is at his hands.
 const AT_HAND: f32 = 0.0009;
@@ -528,7 +532,7 @@ impl Arms<'_> {
             let at = mul(d, h.t);
             let bare = s.normal(h);
             // Dust lies on what is near the ground, and he carries this before his chest.
-            let (c, n, gloss) = skin(s, h, if game.config.detailed { add(at, [0.0, 1.3, 0.0]) } else { at }, h.t / Lens::WORN.focal(), dot(bare, d).abs());
+            let (c, n, gloss) = skin(s, h, if game.config.detailed { add(at, [0.0, 1.3, 0.0]) } else { at }, if game.config.detailed { h.t.max(NEAR_FOCUS) } else { h.t } / Lens::WORN.focal(), dot(bare, d).abs());
             let sun = self.style.sun;
             let faces = dot(bare, sun) > 0.0;
             let from = add(at, mul(bare, 0.006));
@@ -648,9 +652,10 @@ impl Arms<'_> {
                     if edge {
                         // Where the sun falls alike on all about it, it does so within it.
                         let here = (!shade.is_empty()).then(|| { let k = y * (TILE + 1) + x; [k, k + 1, k + TILE + 1].map(|k| met[k].as_ref().map(|_| shade[k])) }).and_then(|s| { let one = s.iter().flatten().next().copied()?; s.iter().flatten().all(|v| *v == one).then_some(one) });
-                        let mut painted: [Option<(u16, V, V, f32)>; 4] = [None; 4];
+                        let mut painted: [Option<(u16, V, V, f32)>; 8] = [None; 8];
                         // Within one skin two more beside that through its middle are enough.
-                        let places: &[(f32, f32, f32)] = if outer { &[(0.125, 0.375, 0.25), (0.625, 0.125, 0.25), (0.375, 0.875, 0.25), (0.875, 0.625, 0.25)] } else { &[(0.5, 0.5, 0.34), (0.17, 0.83, 0.33), (0.83, 0.17, 0.33)] };
+                        const EIGHT: [(f32, f32, f32); 8] = [(0.0625, 0.4375, 0.125), (0.1875, 0.8125, 0.125), (0.3125, 0.1875, 0.125), (0.4375, 0.5625, 0.125), (0.5625, 0.9375, 0.125), (0.6875, 0.3125, 0.125), (0.8125, 0.6875, 0.125), (0.9375, 0.0625, 0.125)];
+                        let places: &[(f32, f32, f32)] = if outer && detailed { &EIGHT } else if outer { &[(0.125, 0.375, 0.25), (0.625, 0.125, 0.25), (0.375, 0.875, 0.25), (0.875, 0.625, 0.25)] } else { &[(0.5, 0.5, 0.34), (0.17, 0.83, 0.33), (0.83, 0.17, 0.33)] };
                         let own_hit = met[y * ROW + x];
                         for (k, (a, b, much)) in places.iter().enumerate() {
                             let d = way(x as f32 + a, y as f32 + b);

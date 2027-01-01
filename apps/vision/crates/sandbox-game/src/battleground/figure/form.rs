@@ -50,6 +50,8 @@ pub struct Form {
     /// How each piece looks at its corners, and how worn it is.
     looks: Vec<([V; 3], V)>,
     nodes: Vec<Node>,
+    /// The places of it that stand out farthest, some hundred ways round.
+    pub tips: Vec<V>,
     pub lo: V,
     pub hi: V,
 }
@@ -68,7 +70,15 @@ impl Form {
         let n = all.len();
         split(&mut all, 0, n, 0, &mut nodes);
         let (lo, hi) = (nodes[0].lo, nodes[0].hi);
+        let mut tips: Vec<V> = (0..160).filter_map(|k| {
+            // Evenly over a ball, and straight down, up and to the sides, where most things have a flat side.
+            let d = if k < 6 { let mut d = [0.0; 3]; d[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 }; d } else { let (y, a) = (1.0 - 2.0 * (k as f32 - 5.5) / 154.0, k as f32 * 2.399_963); let r = (1.0 - y * y).max(0.0).sqrt(); [r * a.cos(), y, r * a.sin()] };
+            all.iter().flat_map(|t| t.v).max_by(|a, b| dot(*a, d).total_cmp(&dot(*b, d)))
+        }).collect();
+        tips.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+        tips.dedup();
         Form {
+            tips,
             flats: all.iter().map(|t| Flat { a: t.v[0], u: sub(t.v[1], t.v[0]), v: sub(t.v[2], t.v[0]) }).collect(),
             looks: all.iter().map(|t| (t.n, t.worn)).collect(),
             nodes,

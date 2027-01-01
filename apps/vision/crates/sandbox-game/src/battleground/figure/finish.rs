@@ -57,7 +57,7 @@ pub(super) fn skin(s: &Solid, h: &Hit, point: f32) -> (V, V, f32) {
             if coat > 0.0 {
                 // The coat has gone on broken edges in flakes, and thinned on whatever stands out.
                 let (flake, _) = if h.worn > 0.0 || out > 0.5 { noise(paint.seed ^ 5, [p[0] * 420.0, p[1] * 420.0, p[2] * 170.0]) } else { (0.5, [0.0; 3]) };
-                let rubbed = h.worn * step(0.30, 0.72, 0.55 * flake + 0.45 * soft + 0.10) * shows(0.005) * 0.72;
+                let rubbed = h.worn * step(0.30, 0.72, 0.55 * flake + 0.45 * soft + 0.10) * shows(0.0016) * 0.72;
                 let thin = step(0.50, 0.95, out) * step(0.45, 0.80, 0.5 * patch + 0.5 * flake) * 0.26;
                 // Long fine scratches, few and along it.
                 let scratch = if shows(0.0022) > 0.05 && soft > 0.5 { let (w, _) = noise(paint.seed ^ 13, [p[0] * 900.0 + p[2] * 60.0, p[1] * 900.0 + p[2] * 90.0, p[2] * 26.0]); step(0.90, 0.97, w) * step(0.50, 0.72, soft) * 0.34 * shows(0.0022) } else { 0.0 };
