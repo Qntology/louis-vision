@@ -687,11 +687,24 @@ fn heap(point: f32) -> Heap {
     Heap { all: Vec::with_capacity(320), least: (point * LEAST).min(0.035), ..Heap::default() }
 }
 
+/// With the rifle up its butt sits before the shoulder and not in the neck: gun and hands come down and to the right, and the head goes to the stock with a cheek on it.
+fn shouldered(mut p: Pose, f: &Fighter, raised: f32) -> Pose {
+    let much = if f.armed && !f.swims && f.throw_left == 0 { raised.clamp(0.0, 1.0) * (2.0 - f.level()).clamp(0.0, 1.0) } else { 0.0 };
+    if let Some((grip, _, _)) = p.gun.as_mut().filter(|_| much > 0.0) {
+        let by = mul([0.037, -0.058, 0.018], much);
+        *grip = add(*grip, by);
+        p.hand = p.hand.map(|h| add(h, by));
+        p.head = add(p.head, mul([0.014, -0.006, 0.010], much));
+        p.crown = unit(add(p.crown, [0.12 * much, 0.0, 0.0]));
+    }
+    p
+}
+
 /// As [`super::people::somebody`], who is the plainer one.
 pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2], point: f32) -> Model {
     let mut wear = Wear::of(seed, who);
     let more = More::of(seed, who, &wear);
-    let (level, pose) = (f.level(), pose_of(seed, f, who, doing, lean));
+    let (level, pose) = (f.level(), shouldered(pose_of(seed, f, who, doing, lean), f, doing.raised));
     let mut all = heap(point);
     if f.stance == 2 {
         wear.pack = wear.pack.map(|(big, c)| (big * 0.62, c));

@@ -1149,7 +1149,8 @@ mod tests {
     }
 
     /// Of the lines that a round could take into the head and into the body, how many meet the figure and how many the flat one, from all sides.
-    fn filled(stance: usize, detailed: bool) -> [f32; 4] {
+    /// `raised`: who holds the rifle up, of those with an odd number and those with an even one.
+    fn filled(stance: usize, detailed: bool, raised: [f32; 2]) -> [f32; 4] {
         let (mut head, mut body) = ([0u32; 3], [0u32; 3]);
         for who in 0..24 {
             let mut f = one(stance);
@@ -1157,7 +1158,7 @@ mod tests {
             f.moving = who % 3 == 0;
             f.gone = who as f32 * 0.37;
             (f.vest, f.helmet) = (who % 2 == 0, who % 4 == 0);
-            let m = somebody(5, &f, who, Doing { raised: (who % 2) as f32, detailed, side: 1, ..Doing::default() }, [0.0; 2], 0.0);
+            let m = somebody(5, &f, who, Doing { raised: raised[who % 2], detailed, side: 1, ..Doing::default() }, [0.0; 2], 0.0);
             for side in 0..6 {
                 let a = side as f32 * 1.047;
                 let (dx, dz) = (a.sin(), a.cos());
@@ -1182,11 +1183,17 @@ mod tests {
     fn a_figure_fills_what_a_round_meets() {
         // About as well as the flat picture of before did.
         for (stance, detailed) in (0..3).flat_map(|s| [(s, false), (s, true)]) {
-            let [head, flat_head, body, flat_body] = filled(stance, detailed);
+            let [head, flat_head, body, flat_body] = filled(stance, detailed, if detailed { [0.0; 2] } else { [0.0, 1.0] });
             println!("stance {stance}, detailed {detailed}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
-            // The detailed helmet has no brim, and a real stock hides less of a cheek.
-            let least = if detailed { 0.80 } else { 0.85 };
-            assert!(head > least * flat_head && body > 0.85 * flat_body, "stance {stance}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
+            // The plainer one with the rifle down, for the detailed one: with it up his stock goes through his neck and counts as head.
+            let wants = if detailed { let bare = filled(stance, false, [0.0; 2])[0]; println!("stance {stance}, plain, rifle down: head {bare:.2}"); 0.95 * bare } else { 0.85 * flat_head };
+            assert!(head > wants && body > 0.85 * flat_body, "stance {stance}: head {head:.2} (flat {flat_head:.2}), body {body:.2} (flat {flat_body:.2})");
+            if detailed {
+                // With the rifle up the head goes to the stock by a finger's breadth and fills its place as well as before. The plainer one's stock goes through his neck and counts as head there.
+                let [up, _, body_up, _] = filled(stance, true, [1.0; 2]);
+                println!("stance {stance}, rifle up: head {up:.2}, body {body_up:.2}");
+                assert!(up > 0.95 * head && body_up > 0.95 * body, "stance {stance}: with the rifle up head {up:.2} against {head:.2}, body {body_up:.2} against {body:.2}");
+            }
         }
     }
 
