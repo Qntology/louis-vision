@@ -103,6 +103,9 @@ pub fn turn_by(x: f32, y: f32, pitch: f32, focal: f32) -> (f32, f32) {
 
 /// Where in the picture a place is, and how far; none when it is outside.
 pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
+    if let Some(cam) = super::from_air::AirCam::of(game) {
+        return super::from_air::point_of(&cam, at).filter(|p| (0.0..FRAME_W as f32).contains(&p.0) && (0.0..FRAME_H as f32).contains(&p.1));
+    }
     let eye = game.camera();
     let (dx, dz) = (at[0] - eye[0], at[2] - eye[2]);
     let (far, off) = (dx.hypot(dz), turn_between(game.looks(), dx.atan2(dz)));
@@ -154,6 +157,14 @@ const LEAST_POINTS: u32 = 10;
 
 /// Truth: who can be seen in the picture, by the points that are really his. A chest behind a wall hides nobody whose head looks over it.
 pub fn people_shown(game: &Battle) -> Vec<Shown> {
+    if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.map_open) {
+        // Himself as well: from there he is one of those on the ground.
+        return super::from_air::shown(game, &cam).into_iter().filter(|s| s.1 >= LEAST_POINTS).map(|(who, points, x, y, _, _)| {
+            let f = &game.fighters[who];
+            let metres = (0..3).map(|k| ([f.x, f.y + 0.9, f.z][k] - cam.at[k]).powi(2)).sum::<f32>().sqrt();
+            Shown { who, x, y, metres, points, part: 1.0 }
+        }).filter(|s| !under_map(s.x, s.y)).collect();
+    }
     let eye = game.camera();
     let me = game.player();
     if me.blind > 0 || game.map_open || game.config.official_screen && game.smoke_hides(game.me, eye, eye) {

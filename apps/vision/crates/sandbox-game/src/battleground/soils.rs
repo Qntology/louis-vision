@@ -94,7 +94,7 @@ impl Cloth {
     fn at(&self, level: usize, u: f32, v: f32) -> [f32; 4] {
         let n = N >> level;
         let (u, v) = (u * (n as f32 / SIDE_M) - 0.5, v * (n as f32 / SIDE_M) - 0.5);
-        let (fu, fv) = (u.floor(), v.floor());
+        let (fu, fv) = (super::outdoors::below(u), super::outdoors::below(v));
         let (iu, iv) = (fu as i32 as usize, fv as i32 as usize);
         let (fu, fv) = (u - fu, v - fv);
         let kept = &self.levels[level];

@@ -102,7 +102,7 @@ pub struct Model {
     pub open: [f32; 3],
     /// Nothing of it is seen below this height: the water.
     pub from_y: f32,
-    tall: f32,
+    pub(super) tall: f32,
     /// A ball about all of it: its middle and the square of its size.
     round: (V, f32),
     /// Towards the sun, as it is in the model, and from its foot to the end of its shadow.
@@ -163,7 +163,7 @@ impl Model {
     }
 
     /// A way in the world as it is in the model.
-    fn turn(&self, d: V) -> V {
+    pub(super) fn turn(&self, d: V) -> V {
         let (s, c) = self.turned;
         let (x, z) = (d[0] * c - d[2] * s, d[0] * s + d[2] * c);
         [x, d[1] - x * self.lean[0] - z * self.lean[1], z]
@@ -494,7 +494,7 @@ impl Model {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn colour(&self, look: &Look, i: u32, h: &Hit, at: V, d: V, far: f32, bare: V) -> V {
+    pub(super) fn colour(&self, look: &Look, i: u32, h: &Hit, at: V, d: V, far: f32, bare: V) -> V {
         let s = &self.all[i as usize];
         let (c, n, gloss) = solid::skin(s, h, at, far / look.focal, dot(bare, unit(self.turn(d))).abs());
         // How much of the sun reaches this part of it: read off a line of three places.

@@ -26,16 +26,16 @@ pub const FUSED: u8 = 6;
 #[derive(Clone, Copy, Debug)]
 pub struct Tube {
     /// So many times as light; and by daylight it is flooded.
-    gain: f32,
-    floods: bool,
+    pub(super) gain: f32,
+    pub(super) floods: bool,
     /// Half of what it shows from side to side (radians), and how far.
-    wide: f32,
+    pub(super) wide: f32,
     reach_m: f32,
     /// How much harder a lamp and a stun grenade strike the eyes behind it.
     glares: f32,
     stuns: f32,
     /// What is warm is seen by its warmth as far as this.
-    warm_m: f32,
+    pub(super) warm_m: f32,
     /// With a tube before the eye the sights are not where the eye is: so many times as far his rounds go astray. Who aims at a bright spot aims worst.
     strays: f32,
     grain: f32,
@@ -63,11 +63,11 @@ const NEAR_M: f32 = 3.5;
 /// whoever looks through an intensifier sees it from this far.
 const OWN_LAMP_BELOW: f32 = 0.13;
 const OWN_LAMP: f32 = 0.30;
-const OWN_LAMP_SEEN_M: f32 = 90.0;
+pub(super) const OWN_LAMP_SEEN_M: f32 = 90.0;
 /// Under the sun the ground is as warm as he who stands on it: then only so much is left of how far warmth shows somebody.
 const IN_THE_SUN: f32 = 0.28;
 /// Warmth comes through the thin of a cloud: of its radius so much still hides.
-const SMOKE_HIDES: f32 = 0.75;
+pub(super) const SMOKE_HIDES: f32 = 0.75;
 /// Who stands out is known for what he is so much sooner.
 const STANDS_OUT: f32 = 0.9;
 /// And so far off so much longer.
@@ -119,7 +119,7 @@ fn stronger(t: &Tube, light: f32) -> f32 {
 }
 
 /// Whether it points about there.
-fn shows(l: &Lamp, p: [f32; 3]) -> bool {
+pub(super) fn shows(l: &Lamp, p: [f32; 3]) -> bool {
     let to = [0, 1, 2].map(|k| p[k] - l.at[k]);
     (0..3).map(|k| to[k] * l.way[k]).sum::<f32>() > 0.6 * to.iter().map(|v| v * v).sum::<f32>().sqrt()
 }
@@ -131,7 +131,7 @@ pub(super) fn made_lighter(light: f32, gain: Option<f32>) -> f32 {
 
 impl Battle {
     /// The weak lamp of somebody's digital sight, while it is on.
-    fn own_lamp(&self, i: usize) -> Option<Lamp> {
+    pub(super) fn own_lamp(&self, i: usize) -> Option<Lamp> {
         let f = &self.fighters[i];
         (f.alive && f.kit.gear.before == Before::Night && f.kit.gear.has[NIGHT] == DIGITAL && self.light_at(f.eye()) < OWN_LAMP_BELOW).then(|| {
             let gaze = self.gaze(i);
@@ -161,7 +161,7 @@ impl Battle {
     }
 
     /// Whether warmth shows somebody at a place through this tube, by how far he is, what glass is between, and how warm the sun has made all about him.
-    fn warmth_shows(&self, t: &Tube, eye: [f32; 3], at: [f32; 3]) -> bool {
+    pub(super) fn warmth_shows(&self, t: &Tube, eye: [f32; 3], at: [f32; 3]) -> bool {
         let far = (at[0] - eye[0]).hypot(at[2] - eye[2]);
         let sun = if self.room_of(at).is_some() { 0.0 } else { super::lamp::soft(0.3, 0.9, super::lamp::outside(self.config.dark)) };
         far < t.warm_m * (1.0 - (1.0 - IN_THE_SUN) * sun) && !self.glass_between(eye, at)
@@ -234,20 +234,47 @@ impl View<'_> {
 
     /// The finished picture as the tube shows it. `whose`: line by line whose every point is, as the painter knows it; warmth is drawn by it.
     pub(super) fn through_the_tube(&self, rgb: &mut [u8], whose: &[[u16; FRAME_H as usize]]) {
-        use rayon::prelude::*;
-        const W: usize = FRAME_W as usize;
-        const H: usize = FRAME_H as usize;
         let game = self.game;
         let Some(t) = game.player().looks_through() else { return };
         // By daylight nothing has made it lighter yet.
         let by_day = if self.gloom.is_none() && t.floods { t.gain } else { 1.0 };
         let warm: Vec<bool> = game.fighters.iter().enumerate().map(|(i, f)| i == game.me && t.gain <= 1.0 || i != game.me && f.alive && game.warmth_shows(t, self.eye, f.chest())).collect();
-        let is_warm = |x: usize, y: usize| { let who = whose[x][y]; who > 0 && warm.get(who as usize - 1).copied().unwrap_or(false) };
         let lamps: Vec<(f32, f32, f32)> = if t.gain <= 1.0 { Vec::new() } else { (1..game.fighters.len()).filter_map(|j| game.own_lamp(j)).filter(|l| shows(l, self.eye) && !game.blocked(self.eye, l.at) && !game.smoked(self.eye, l.at)).filter_map(|l| self.point_of(l.at)).filter(|p| p.2 < OWN_LAMP_SEEN_M).collect() };
-        let sun = super::lamp::soft(0.3, 0.9, super::lamp::outside(game.config.dark));
         // Half of the light is left where the tube ends by its table; from well inside of that it fades, as at the edge of a lens (measured on the picture
         // of the game this is modelled on: whole to 0.5 of half the height, a fifth at 0.8, nothing at 0.95).
         let round = (self.focal.min(game.focal()) * t.wide.tan()).max(1.0);
+        Held { game, eye: self.eye, t, by_day, round, lamps, warm, whose: &|x, y| whose[x][y], sky: &|_, y, p| (y as f32) < self.horizon && i16::from(p[2]) + 2 >= i16::from(p[1]) }.shows(rgb);
+    }
+}
+
+/// A finished picture before a tube, whoever painted it.
+pub(super) struct Held<'h> {
+    pub game: &'h Battle,
+    pub eye: [f32; 3],
+    pub t: &'h Tube,
+    /// How much lighter the tube makes a picture that nothing has made lighter yet.
+    pub by_day: f32,
+    /// Points from the middle of the picture to the edge of the tube.
+    pub round: f32,
+    /// Weak lamps that shine into it: where in the picture, and how far.
+    pub lamps: Vec<(f32, f32, f32)>,
+    /// Whose warmth it shows, by his number.
+    pub warm: Vec<bool>,
+    /// To whom a point belongs: 0 to nobody, else his number and one.
+    pub whose: &'h (dyn Fn(usize, usize) -> u16 + Sync),
+    /// Whether a point of this colour is sky.
+    pub sky: &'h (dyn Fn(usize, usize, &[u8]) -> bool + Sync),
+}
+
+impl Held<'_> {
+    pub fn shows(&self, rgb: &mut [u8]) {
+        use rayon::prelude::*;
+        const W: usize = FRAME_W as usize;
+        const H: usize = FRAME_H as usize;
+        let Held { game, eye, t, by_day, round, lamps, warm, whose, sky: is_sky } = self;
+        let (game, t, by_day, round) = (*game, *t, *by_day, *round);
+        let is_warm = |x: usize, y: usize| { let who = whose(x, y); who > 0 && warm.get(who as usize - 1).copied().unwrap_or(false) };
+        let sun = super::lamp::soft(0.3, 0.9, super::lamp::outside(game.config.dark));
         let light: Vec<f32> = rgb.par_chunks_exact(3).map(|p| (f32::from(p[0]) * 2.0 + f32::from(p[1]) * 5.0 + f32::from(p[2])) / 8.0 * by_day).collect();
         // Every eighth point, smoothed: what is round about a point.
         let about = Coarse::of(&light, |v| v);
@@ -259,7 +286,7 @@ impl View<'_> {
         let exposed = if t.floods { (118.0 / usual).clamp(1.0, 2.3) } else { (90.0 / usual).clamp(1.0, 1.6) };
         // What is much lighter than the rest runs over into what is about it.
         let glow = Coarse::of(&light, |v| (v * exposed - 170.0).max(0.0));
-        let far_off: Vec<f32> = game.fighters.iter().map(|f| ((f.x - self.eye[0]).hypot(f.z - self.eye[2]) / t.warm_m.max(1.0)).min(1.0)).collect();
+        let far_off: Vec<f32> = game.fighters.iter().map(|f| ((f.x - eye[0]).hypot(f.z - eye[2]) / t.warm_m.max(1.0)).min(1.0)).collect();
         rgb.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| {
             for (x, p) in row.chunks_exact_mut(3).enumerate() {
                 // Wider than high when there are four of them.
@@ -276,11 +303,11 @@ impl View<'_> {
                 let ink = if warmth {
                     // The world is lukewarm: only its edges and its grain are seen, the sky is colder. What lives is bright where it is bare and less so where it is
                     // clothed, rounded and not flat, and sinks into the rest far off.
-                    let sky = (y as f32) < self.horizon && i16::from(p[2]) + 2 >= i16::from(p[1]);
+                    let sky = is_sky(x, y, p);
                     let edges = if sky { -20.0 } else { (detail * 1.3).clamp(-24.0, 42.0) };
                     let world = 80.0 + 34.0 * sun + edges;
                     let sparkles = if dice >> 8 & 1023 < 2 { 60.0 } else { 0.0 };
-                    let who = whose[x][y];
+                    let who = whose(x, y);
                     let lives = if is_warm(x, y) {
                         let reds = f32::from(p[0]) - f32::from(p[2]);
                         let bare = super::lamp::soft(18.0, 60.0, reds) * 34.0;

@@ -15,7 +15,7 @@ use super::world::{Block, Solid, CELL};
 type C = [f32; 3];
 
 /// How thick a slab of a pitched roof is: what is drawn as one slope is that much finer than what blocks.
-const LAYER: f32 = 0.25;
+pub(super) const LAYER: f32 = 0.25;
 /// Half a wall, and how far a roof stands out over the middle of it.
 pub(super) const HALF_WALL: f32 = 0.1;
 /// Farther than this a wall is only its colour, its openings and its light.
@@ -208,15 +208,15 @@ struct Gap {
 
 /// One side of a pitched roof: what lies behind it is roof. `slope`: it is covered, else it is a wall.
 #[derive(Clone, Copy, Debug)]
-struct Plane {
-    n: [f32; 3],
-    c: f32,
-    slope: bool,
+pub(super) struct Plane {
+    pub(super) n: [f32; 3],
+    pub(super) c: f32,
+    pub(super) slope: bool,
 }
 
 /// Everything about how one house looks.
 #[derive(Clone, Debug)]
-struct Design {
+pub(super) struct Design {
     seed: u64,
     /// Its number among the houses.
     number: u32,
@@ -236,10 +236,10 @@ struct Design {
     roof: C,
     /// How much of the roof is rust or moss.
     rust: f32,
-    planes: Vec<Plane>,
+    pub(super) planes: Vec<Plane>,
     /// The top of the walls, and of the roof.
-    eaves: f32,
-    top: f32,
+    pub(super) eaves: f32,
+    pub(super) top: f32,
     rooms: [C; 2],
     below: Option<C>,
     ceiling: C,
@@ -683,7 +683,7 @@ impl Homes {
         i >= self.first_slab
     }
 
-    fn rock(&self, i: u32) -> Option<&Boulder> {
+    pub(super) fn rock(&self, i: u32) -> Option<&Boulder> {
         self.rock_of.get(&i).map(|k| &self.rocks[*k as usize])
     }
 
@@ -736,7 +736,7 @@ impl Homes {
         y > d.floor - 0.3 && y < d.ends_at()
     }
 
-    fn design(&self, i: u32) -> Option<&Design> {
+    pub(super) fn design(&self, i: u32) -> Option<&Design> {
         self.of.get(i as usize).or_else(|| self.rims.get(i.checked_sub(self.first_rim)? as usize)).map(|h| &self.designs[*h as usize])
     }
 
@@ -1171,7 +1171,7 @@ impl Design {
 
 /// A rock as a body with flat faces, a little worn at the edges: planes about a middle, in halves of its box.
 #[derive(Debug)]
-struct Boulder {
+pub(super) struct Boulder {
     middle: [f32; 3],
     half: [f32; 3],
     planes: [([f32; 3], f32); 22],
@@ -1182,11 +1182,11 @@ struct Boulder {
 
 /// Where a look meets a rock: how far, which way the stone looks there, which of its faces it is, and how far off the next one begins, in halves
 /// of its box.
-struct Met {
-    t: f32,
-    n: [f32; 3],
-    face: usize,
-    edge: f32,
+pub(super) struct Met {
+    pub t: f32,
+    pub n: [f32; 3],
+    pub face: usize,
+    pub edge: f32,
 }
 
 /// What is rough on a stone, about 0: the small half of a large cloud. A small cloud would come back every hand and look like dots.
@@ -1240,7 +1240,7 @@ impl Boulder {
     }
 
     /// Where a look from `o` along `d` meets it, in lengths of `d`.
-    fn meets(&self, o: [f32; 3], d: [f32; 3]) -> Option<Met> {
+    pub(super) fn meets(&self, o: [f32; 3], d: [f32; 3]) -> Option<Met> {
         let (o, d): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| (o[k] - self.middle[k]) / self.half[k]), std::array::from_fn(|k| d[k] / self.half[k]));
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         // The round first: most looks that miss, miss this.
@@ -1362,7 +1362,7 @@ impl View<'_> {
         front
     }
 
-    fn sun_on(&self, style: &Style, home: Option<&Design>, inside: bool, p: [f32; 3], n: [f32; 3]) -> f32 {
+    pub(super) fn sun_on(&self, style: &Style, home: Option<&Design>, inside: bool, p: [f32; 3], n: [f32; 3]) -> f32 {
         if n[0] * style.sun[0] + n[1] * style.sun[1] + n[2] * style.sun[2] <= 0.0 || inside && !home.is_some_and(|h| h.let_in(p, style.sun, self.game.shut_sides(h.number))) {
             return 0.0;
         }
@@ -1839,41 +1839,48 @@ impl View<'_> {
                 // The slabs under it are steps: asked a step higher, they throw no stripes on it.
                 sun = self.sun_on(style, None, false, [p[0], p[1] + if plane.slope { LAYER } else { 0.0 }, p[2]], plane.n);
             }
-            let light = outdoors(style, plane.n, sun);
-            let wide = at / self.focal;
-            let axis = usize::from(plane.n[2] != 0.0);
-            let u = p[2 - axis * 2] - if axis == 0 { h.lo[1] } else { h.lo[0] };
-            let level = 1.0 / (line.dx * line.dx + line.dz * line.dz + rises * rises).sqrt();
-            let meets = ((plane.n[0] * line.dx + plane.n[1] * rises + plane.n[2] * line.dz) * level).abs().max(0.05);
-            // How a point is stretched on the slope: along the look, not across it.
-            let away = [line.dx, line.dz][1 - axis].abs();
-            let (pu, pw) = (wide * (1.0 + away * (1.0 / meets - 1.0)), wide * (1.0 + (1.0 - away) * (1.0 / meets - 1.0)));
-            let c = if plane.slope {
-                let up = p[1] - h.eaves;
-                let steep = plane.n[axis * 2].abs();
-                let w = (h.top - p[1]) / steep;
-                let mut c = if at > PLAIN_M * 1.5 { h.covered(u, w, pu.max(0.5), pw.max(0.5), up / steep) } else { h.covered(u, w, pu, pw, up / steep) };
-                // The cap on the ridge, and along the edges where two slopes meet or one ends.
-                let edge = h.planes.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, q)| q.c - q.n[0] * p[0] - q.n[1] * p[1] - q.n[2] * p[2]).fold(f32::INFINITY, f32::min);
-                let cap = band(edge, -1.0, 0.09, pu.min(pw));
-                c = times(mix(c, times(h.roof, 1.08), cap * 0.8), 1.0 - 0.3 * band(edge, 0.09, 0.13, pu.min(pw)));
-                c
-            } else {
-                // A gable: the wall goes on behind the boards that end the roof.
-                let to_slope = h.planes.iter().filter(|q| q.slope).map(|q| q.c - q.n[0] * p[0] - q.n[1] * p[1] - q.n[2] * p[2]).fold(f32::INFINITY, f32::min);
-                // The numbers of the sides: 0 to z, 1 to x, 2 and 3 the other way.
-                let side = 1 - axis + if plane.n[axis * 2] > 0.0 { 0 } else { 2 };
-                let spot = Spot { s: u, up: p[1] - h.floor, v: 1.5, g: 9.0, ps: pu, pv: wide, lean: [0.0; 2], sun: None, deep: 0.0 };
-                let c = h.bare(side, &spot);
-                let rake = band(to_slope, -1.0, 0.17, wide);
-                let shade = 1.0 - 0.45 * (1.0 - (to_slope - 0.17).max(0.0) / 0.35).clamp(0.0, 1.0);
-                let middle = u - (if axis == 0 { h.hi[1] - h.lo[1] } else { h.hi[0] - h.lo[0] }) / 2.0;
-                let vent = if h.top - h.eaves > 1.5 { band(middle, -0.3, 0.3, pu) * band(p[1] - h.eaves, 0.45, 0.95, wide) } else { 0.0 };
-                let c = mix(times(c, shade), times(h.trim, 0.8 - 0.55 * lines(p[1], 0.1, 0.05, wide)), vent);
-                mix(c, times(mix(h.trim, [118.0, 94.0, 70.0], 0.35), 0.95), rake)
-            };
-            [0, 1, 2].map(|k| c[k] * light[k])
+            self.roof_at(style, line, h, k, p, (at, rises), sun)
         }, curtain);
+    }
+
+    /// One place `at` metres off on side `k` of a pitched roof, met by a look that rises so much a metre, in its light and without the haze.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn roof_at(&self, style: &Style, line: Line, h: &Design, k: usize, p: [f32; 3], (at, rises): (f32, f32), sun: f32) -> C {
+        let plane = &h.planes[k];
+        let light = outdoors(style, plane.n, sun);
+        let wide = at / self.focal;
+        let axis = usize::from(plane.n[2] != 0.0);
+        let u = p[2 - axis * 2] - if axis == 0 { h.lo[1] } else { h.lo[0] };
+        let level = 1.0 / (line.dx * line.dx + line.dz * line.dz + rises * rises).sqrt();
+        let meets = ((plane.n[0] * line.dx + plane.n[1] * rises + plane.n[2] * line.dz) * level).abs().max(0.05);
+        // How a point is stretched on the slope: along the look, not across it.
+        let away = [line.dx, line.dz][1 - axis].abs();
+        let (pu, pw) = (wide * (1.0 + away * (1.0 / meets - 1.0)), wide * (1.0 + (1.0 - away) * (1.0 / meets - 1.0)));
+        let c = if plane.slope {
+            let up = p[1] - h.eaves;
+            let steep = plane.n[axis * 2].abs();
+            let w = (h.top - p[1]) / steep;
+            let mut c = if at > PLAIN_M * 1.5 { h.covered(u, w, pu.max(0.5), pw.max(0.5), up / steep) } else { h.covered(u, w, pu, pw, up / steep) };
+            // The cap on the ridge, and along the edges where two slopes meet or one ends.
+            let edge = h.planes.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, q)| q.c - q.n[0] * p[0] - q.n[1] * p[1] - q.n[2] * p[2]).fold(f32::INFINITY, f32::min);
+            let cap = band(edge, -1.0, 0.09, pu.min(pw));
+            c = times(mix(c, times(h.roof, 1.08), cap * 0.8), 1.0 - 0.3 * band(edge, 0.09, 0.13, pu.min(pw)));
+            c
+        } else {
+            // A gable: the wall goes on behind the boards that end the roof.
+            let to_slope = h.planes.iter().filter(|q| q.slope).map(|q| q.c - q.n[0] * p[0] - q.n[1] * p[1] - q.n[2] * p[2]).fold(f32::INFINITY, f32::min);
+            // The numbers of the sides: 0 to z, 1 to x, 2 and 3 the other way.
+            let side = 1 - axis + if plane.n[axis * 2] > 0.0 { 0 } else { 2 };
+            let spot = Spot { s: u, up: p[1] - h.floor, v: 1.5, g: 9.0, ps: pu, pv: wide, lean: [0.0; 2], sun: None, deep: 0.0 };
+            let c = h.bare(side, &spot);
+            let rake = band(to_slope, -1.0, 0.17, wide);
+            let shade = 1.0 - 0.45 * (1.0 - (to_slope - 0.17).max(0.0) / 0.35).clamp(0.0, 1.0);
+            let middle = u - (if axis == 0 { h.hi[1] - h.lo[1] } else { h.hi[0] - h.lo[0] }) / 2.0;
+            let vent = if h.top - h.eaves > 1.5 { band(middle, -0.3, 0.3, pu) * band(p[1] - h.eaves, 0.45, 0.95, wide) } else { 0.0 };
+            let c = mix(times(c, shade), times(h.trim, 0.8 - 0.55 * lines(p[1], 0.1, 0.05, wide)), vent);
+            mix(c, times(mix(h.trim, [118.0, 94.0, 70.0], 0.35), 0.95), rake)
+        };
+        [0, 1, 2].map(|k| c[k] * light[k])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1885,10 +1892,6 @@ impl View<'_> {
             return;
         }
         let Some(rock) = self.game.homes.as_ref().and_then(|h| h.rock(i)) else { return };
-        let one = |k: i32| dice01(rock.key, k, 9);
-        let base = times(mix(mix([176.0, 171.0, 161.0], [186.0, 168.0, 142.0], one(1)), [160.0, 160.0, 158.0], one(2) * 0.7), 0.96 + 0.18 * one(3));
-        let shift = one(4) * 47.0;
-        let land = self.game.land.height(rock.middle[0], rock.middle[2]);
         let (mut sun, mut rows) = (0.0, 0usize);
         self.body(to, line, near, top, bottom, &|r| rock.meets(e, [line.dx, r, line.dz]).map(|v| v.t), &mut |at, rises| {
             // On the rim the middle of the point may miss it: it looks towards the eye there.
@@ -1899,41 +1902,51 @@ impl View<'_> {
                 sun = self.sun_on(style, None, false, p, n);
             }
             rows += 1;
-            let px = at / self.focal * 1.4;
-            let (u, v) = if n[1] > 0.7 { (p[0] + shift, p[2]) } else if n[0].abs() > n[2].abs() { (p[2] + shift, p[1] + 0.3 * p[0]) } else { (p[0] + shift + 3.0, p[1] + 0.3 * p[2]) };
-            let (broad, fine, grit) = (two(u, v, px, 2.9, 7.1), cloud(u / 0.83, v / 0.83, px / 0.83), 0.5 + 1.6 * grain_of_stone(u + 7.0, v, px));
-            // Small steps in the stone, and what is rough on it: the light falls on both.
-            let bed = (v + 0.25 * u + 0.5 * (broad - 0.5) + 0.2 * (fine - 0.5)) / 0.31;
-            let (layer, part) = (floor(bed), bed - floor(bed) as f32);
-            let steps = seen(0.31, px) * (1.0 - n[1].abs()).max(0.0) * rise(0.4, 0.6, broad);
-            let rough = |a: f32, b: f32| (grain_of_stone(u + a, v + b, px) - grain_of_stone(u, v, px)) * 4.2 * seen(0.1, px);
-            let (lean, aside) = ((dice01(rock.key, layer, floor(u / 0.9 + 0.7 * dice01(rock.key, layer, 3))) - 0.5) * 0.4 * steps + rough(0.0, 0.035), rough(0.035, 0.0));
-            let n = { let n = [n[0] - aside * n[2].abs(), n[1] - lean * (1.0 - n[1].abs()), n[2] - aside * n[0].abs() - lean * n[1].abs()]; let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(); n.map(|v| v / long) };
-            // Every face weathers in a tone of its own, and its edge is pale where it was knocked.
-            let tone = 0.9 + 0.2 * dice01(rock.key, met.face as i32, 21);
-            let half = rock.half[0];
-            let pale = (1.0 - met.edge * half / 0.05).clamp(0.0, 1.0) * seen(0.05, px) * rise(0.35, 0.65, fine);
-            let mut c = times(base, tone * (0.92 + 0.16 * broad) * (0.88 + 0.24 * fine) * (0.82 + 0.36 * grit) * (1.0 + 0.16 * pale) * (1.0 - 0.16 * band(part, 0.0, 0.1, px / 0.31) * steps));
-            // Cracks go straight through it, wide here and closed there: dark, with a light lip above.
-            for (k, (way, off)) in rock.cracks.iter().enumerate() {
-                let q: [f32; 3] = std::array::from_fn(|k| p[k] - rock.middle[k]);
-                let lies = way[0] * q[0] + way[1] * q[1] + way[2] * q[2] - off * half + 0.16 * (fine - 0.5) + 0.05 * (grit - 0.5);
-                let wide = 0.045 * rise(0.4, 0.62, cloud(u / 2.3 + 0.31 * k as f32, v / 2.3, px / 2.3));
-                if wide > 0.0 && lies.abs() < 0.12 + px {
-                    c = times(c, (1.0 - 0.62 * band(lies, -wide / 2.0, wide / 2.0, px)) * (1.0 + 0.14 * band(lies, wide / 2.0, wide / 2.0 + 0.03, px)));
-                }
-            }
-            // Lichen in pale and in yellow specks, moss on what looks up.
-            let grows = two(u + 5.0, v, px, 1.9, 4.3) * 0.7 + 0.3 * (0.5 + 1.8 * grain_of_stone(u, v + 5.0, px));
-            c = mix(c, [198.0, 197.0, 184.0], rise(0.62, 0.7, grows) * 0.5);
-            c = mix(c, [176.0, 158.0, 106.0], rise(0.68, 0.76, two(u, v + 9.0, px, 0.7, 2.9)) * 0.4);
-            c = mix(c, [104.0, 112.0, 70.0], rise(0.55, 0.75, broad * 0.5 + fine * 0.5) * rise(0.45, 0.8, n[1]) * 0.55);
-            let g = p[1] - land;
-            c = mix(c, DIRT, 0.5 * (1.0 - g / 0.35).clamp(0.0, 1.0));
-            let sky = 1.0 - 0.35 * (1.0 - g / 0.5).clamp(0.0, 1.0).powi(2);
-            let light = outdoors(style, n, sun);
-            [0, 1, 2].map(|k| c[k] * light[k] * sky)
+            self.stone_at(style, rock, met.face, met.edge, n, p, at, sun)
         }, curtain);
+    }
+
+    /// One place on a rock, whose skin looks along `n` there, in its light and without the haze. `face` and `edge` as in [`Met`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn stone_at(&self, style: &Style, rock: &Boulder, face: usize, edge: f32, n: [f32; 3], p: [f32; 3], at: f32, sun: f32) -> C {
+        let one = |k: i32| dice01(rock.key, k, 9);
+        let base = times(mix(mix([176.0, 171.0, 161.0], [186.0, 168.0, 142.0], one(1)), [160.0, 160.0, 158.0], one(2) * 0.7), 0.96 + 0.18 * one(3));
+        let shift = one(4) * 47.0;
+        let land = self.game.land.height(rock.middle[0], rock.middle[2]);
+        let px = at / self.focal * 1.4;
+        let (u, v) = if n[1] > 0.7 { (p[0] + shift, p[2]) } else if n[0].abs() > n[2].abs() { (p[2] + shift, p[1] + 0.3 * p[0]) } else { (p[0] + shift + 3.0, p[1] + 0.3 * p[2]) };
+        let (broad, fine, grit) = (two(u, v, px, 2.9, 7.1), cloud(u / 0.83, v / 0.83, px / 0.83), 0.5 + 1.6 * grain_of_stone(u + 7.0, v, px));
+        // Small steps in the stone, and what is rough on it: the light falls on both.
+        let bed = (v + 0.25 * u + 0.5 * (broad - 0.5) + 0.2 * (fine - 0.5)) / 0.31;
+        let (layer, part) = (floor(bed), bed - floor(bed) as f32);
+        let steps = seen(0.31, px) * (1.0 - n[1].abs()).max(0.0) * rise(0.4, 0.6, broad);
+        let rough = |a: f32, b: f32| (grain_of_stone(u + a, v + b, px) - grain_of_stone(u, v, px)) * 4.2 * seen(0.1, px);
+        let (lean, aside) = ((dice01(rock.key, layer, floor(u / 0.9 + 0.7 * dice01(rock.key, layer, 3))) - 0.5) * 0.4 * steps + rough(0.0, 0.035), rough(0.035, 0.0));
+        let n = { let n = [n[0] - aside * n[2].abs(), n[1] - lean * (1.0 - n[1].abs()), n[2] - aside * n[0].abs() - lean * n[1].abs()]; let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(); n.map(|v| v / long) };
+        // Every face weathers in a tone of its own, and its edge is pale where it was knocked.
+        let tone = 0.9 + 0.2 * dice01(rock.key, face as i32, 21);
+        let half = rock.half[0];
+        let pale = (1.0 - edge * half / 0.05).clamp(0.0, 1.0) * seen(0.05, px) * rise(0.35, 0.65, fine);
+        let mut c = times(base, tone * (0.92 + 0.16 * broad) * (0.88 + 0.24 * fine) * (0.82 + 0.36 * grit) * (1.0 + 0.16 * pale) * (1.0 - 0.16 * band(part, 0.0, 0.1, px / 0.31) * steps));
+        // Cracks go straight through it, wide here and closed there: dark, with a light lip above.
+        for (k, (way, off)) in rock.cracks.iter().enumerate() {
+            let q: [f32; 3] = std::array::from_fn(|k| p[k] - rock.middle[k]);
+            let lies = way[0] * q[0] + way[1] * q[1] + way[2] * q[2] - off * half + 0.16 * (fine - 0.5) + 0.05 * (grit - 0.5);
+            let wide = 0.045 * rise(0.4, 0.62, cloud(u / 2.3 + 0.31 * k as f32, v / 2.3, px / 2.3));
+            if wide > 0.0 && lies.abs() < 0.12 + px {
+                c = times(c, (1.0 - 0.62 * band(lies, -wide / 2.0, wide / 2.0, px)) * (1.0 + 0.14 * band(lies, wide / 2.0, wide / 2.0 + 0.03, px)));
+            }
+        }
+        // Lichen in pale and in yellow specks, moss on what looks up.
+        let grows = two(u + 5.0, v, px, 1.9, 4.3) * 0.7 + 0.3 * (0.5 + 1.8 * grain_of_stone(u, v + 5.0, px));
+        c = mix(c, [198.0, 197.0, 184.0], rise(0.62, 0.7, grows) * 0.5);
+        c = mix(c, [176.0, 158.0, 106.0], rise(0.68, 0.76, two(u, v + 9.0, px, 0.7, 2.9)) * 0.4);
+        c = mix(c, [104.0, 112.0, 70.0], rise(0.55, 0.75, broad * 0.5 + fine * 0.5) * rise(0.45, 0.8, n[1]) * 0.55);
+        let g = p[1] - land;
+        c = mix(c, DIRT, 0.5 * (1.0 - g / 0.35).clamp(0.0, 1.0));
+        let sky = 1.0 - 0.35 * (1.0 - g / 0.5).clamp(0.0, 1.0).powi(2);
+        let light = outdoors(style, n, sun);
+        [0, 1, 2].map(|k| c[k] * light[k] * sky)
     }
 }
 
