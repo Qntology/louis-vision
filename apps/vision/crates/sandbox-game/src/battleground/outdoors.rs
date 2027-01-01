@@ -365,7 +365,7 @@ impl Outdoors {
             let part = 1.5 - 4.2 * wide / wave;
             if part <= 0.0 { 0.0 } else { hill(x, z, wave, lies) * part.min(1.0) }
         };
-        if fine && (x - kept.at[0]).abs().max((z - kept.at[1]).abs()) > 0.06 {
+        if fine && (x - kept.at[0]).abs().max((z - kept.at[1]).abs()) > (2.5 * wide).clamp(0.06, 0.25) {
             *kept = Wide { at: [x, z], hills: [hill(x, z, 38.0, 1.0), rough(7.0, 2.0), rough(6.0, 6.0), hill(x, z, 27.0, 4.0), hill(x, z, 17.0, 41.0), hill(x, z, 11.0, 42.0), hill(x, z, 14.0, 43.0), hill(x, z, 9.0, 44.0)] };
         }
         let wide_hill = |k: usize, make: &dyn Fn() -> f32| if fine { kept.hills[k] } else { make() };

@@ -44,7 +44,7 @@ fn two(u: f32, v: f32, px: f32, a: f32, b: f32) -> f32 {
 }
 
 /// Farther than this a wall has none of what is glued, nailed or grown on it.
-const DECALS_M: f32 = 60.0;
+const DECALS_M: f32 = 42.0;
 
 /// The widest clouds of a floor or a ceiling where they were last asked for: who goes along a line of the picture finds them nearly the same a little farther.
 pub(in super::super) struct Lately(std::cell::Cell<([f32; 2], [f32; 4])>);
@@ -78,6 +78,10 @@ pub(super) struct Hung {
 /// The stuff of a wall at a place: `u` along its grain and `v` across it.
 fn stuff(soil: Soil, u: f32, v: f32, pu: f32, pv: f32) -> Feel {
     let (across, along) = (pu.min(pv), pu.max(pv));
+    // So far off nothing of it is left but its mean.
+    if across > 0.06 {
+        return cloth(soil).mean;
+    }
     cloth(soil).feel(u, v, Point { across, along, way: if pu > pv { [1.0, 0.0] } else { [0.0, 1.0] } })
 }
 
@@ -227,7 +231,7 @@ impl Design {
                 // The last coat of paint has come off in flakes and shows the one below.
                 let from = 0.90 - 0.15 * self.worn;
                 let n = cloud(u / 1.15 + 0.31, v / 1.15, p / 1.15) * 0.62 + 0.10 * (1.0 - at.g / 1.4).clamp(0.0, 1.0) + 0.22 * (flakes - 0.5);
-                let n = if n + 0.38 < from - 0.01 { n } else { n + 0.38 * cloud(u / 0.27, v / 0.27, p / 0.27) };
+                let n = if p > 0.06 { n + 0.19 } else if n + 0.38 < from - 0.01 { n } else { n + 0.38 * cloud(u / 0.27, v / 0.27, p / 0.27) };
                 let off = rise(from, from + 0.018 + p, n);
                 let c = mix(c, times([190.0, 181.0, 164.0], 0.92 + 0.16 * fine), off * 0.8);
                 // The edge of what is left stands over it: light on one side and dark on the other.
@@ -292,9 +296,12 @@ impl Design {
         let gap = self.gaps[storey][side];
         let (u, w) = (at.s + self.shift[0] + side as f32 * 9.7, at.up + self.shift[1]);
         let clear = |s: f32, half: f32| gap.is_none_or(|g| s + half < g.a - 1.1 || s - half > g.b + 1.1) && s - half > 0.5 && s + half < long - 0.5;
+        // They fade out, or a poster would come and go at once.
         if near > DECALS_M {
             return;
         }
+        let before = (it.c, it.open, it.sky);
+        let fades = rise(DECALS_M * 0.75, DECALS_M, near);
         // Beams, posts and the foot are cast of something, too.
         let cast = (storey == 0 && at.v > HIGH && self.made != Made::Metal) || self.corners && at.s.min(long - at.s) < 0.32 || storey == 0 && self.foot.is_some() && at.g < 0.55;
         if cast {
@@ -359,6 +366,9 @@ impl Design {
         }
         if hung.ivy {
             self.ivy(it, side, long, at, gap, storey);
+        }
+        if fades > 0.0 {
+            (it.c, it.open, it.sky) = (mix(it.c, before.0, fades), it.open + (before.1 - it.open) * fades, it.sky + (before.2 - it.sky) * fades);
         }
     }
 
@@ -539,8 +549,8 @@ impl Design {
                 (c, relief(at, [lean[1], lean[0]]))
             };
             let post = lines(at.s + 0.05, 1.45, 0.1, ps).max(band(at.v, 1.5, 1.6, pv));
-            let f = stuff(Soil::Wood, at.v, at.s, pv, ps);
-            c = mix(times(c, light), times([128.0, 102.0, 74.0], (0.8 + 0.3 * mid) * f.tone), post);
+            let grain = if post > 0.0 { stuff(Soil::Wood, at.v, at.s, pv, ps).tone } else { 1.0 };
+            c = mix(times(c, light), times([128.0, 102.0, 74.0], (0.8 + 0.3 * mid) * grain), post);
             c = times(c, 1.0 - 0.35 * lines(at.s - 0.05, 1.45, 0.05, ps) - 0.3 * band(at.v, 1.44, 1.5, pv));
         } else {
             let f = stuff(Soil::Plaster, far.0, far.1, ps, pv);
@@ -605,10 +615,10 @@ impl Design {
         if let Some(g) = gap.filter(|g| at.s > g.a - 0.15 && at.s < g.b + 0.7) {
             let frame = band(at.s, g.a - 0.09, g.b + 0.09, ps) * band(at.v, if g.door { -1.0 } else { g.low - 0.05 }, g.high + 0.09, pv);
             let upright = at.s < g.a || at.s > g.b;
-            let f = if upright { stuff(Soil::Wood, at.v, at.s, pv, ps) } else { stuff(Soil::Wood, at.s, at.v, ps, pv) };
+            let grain = if frame <= 0.0 { 1.0 } else if upright { stuff(Soil::Wood, at.v, at.s, pv, ps).tone } else { stuff(Soil::Wood, at.s, at.v, ps, pv).tone };
             let edge = 1.0 - 0.35 * (frame - band(at.s, g.a - 0.08, g.b + 0.08, ps) * band(at.v, if g.door { -1.0 } else { g.low - 0.04 }, g.high + 0.08, pv));
             sky *= 1.0 - 0.25 * (band(at.s, g.a - 0.12, g.b + 0.11, ps) * band(at.v, if g.door { -1.0 } else { g.low - 0.09 }, g.high + 0.10, pv) - frame).max(0.0);
-            c = mix(c, times(self.trim, (0.8 + 0.25 * mid) * f.tone * edge), frame);
+            c = mix(c, times(self.trim, (0.8 + 0.25 * mid) * grain * edge), frame);
             if g.door && !plain {
                 // A switch in its plate, the pipe its wire runs in, and the dark of many hands.
                 let wire = band(at.s, g.b + 0.255, g.b + 0.275, ps) * band(at.v, 1.25, HIGH, pv);
@@ -912,9 +922,9 @@ impl Design {
             let (a, b, pa, pb) = if along_x { (z, x, pz, px) } else { (x, z, px, pz) };
             let (c, lean) = plank(self.seed ^ 11, [140.0, 112.0, 84.0], 0.1, a, b, pa, pb, 0.16, false);
             let beam = lines(b, 1.15, 0.16, pb);
-            let f = stuff(Soil::Wood, a, b, pa, pb);
+            let grain = if beam > 0.0 { stuff(Soil::Wood, a, b, pa, pb).tone } else { 1.0 };
             let shade = lines(b - 0.16, 1.15, 0.14, pb) + lines(b + 0.10, 1.15, 0.10, pb);
-            return times(mix(times(c, 0.86 * (1.0 + 0.25 * (lean[0] + lean[1])).clamp(0.7, 1.3)), times([116.0, 88.0, 62.0], (0.75 + 0.3 * mid) * f.tone), beam), 1.0 - 0.3 * shade.min(1.0));
+            return times(mix(times(c, 0.86 * (1.0 + 0.25 * (lean[0] + lean[1])).clamp(0.7, 1.3)), times([116.0, 88.0, 62.0], (0.75 + 0.3 * mid) * grain), beam), 1.0 - 0.3 * shade.min(1.0));
         }
         let f = stuff(Soil::Plaster, x, z, px, pz);
         let worked = rise(0.5, 0.7, mid);

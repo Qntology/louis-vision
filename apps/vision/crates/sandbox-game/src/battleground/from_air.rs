@@ -967,7 +967,7 @@ impl<'a> Scene<'a> {
         // The cloth of bare rock hangs along its height: seen whole from above it would show as stripes, so there it is taken from farther off.
         let steep = node.as_ref().map_or(0.0, |n| plants::step(0.28, 0.5, n.turf.slope));
         brush.view.focal *= 1.0 - 0.75 * steep;
-        let [c, light] = brush.view.earth(style, p[0], p[2], rise, true, &mut Default::default());
+        let [c, light] = brush.view.earth(style, p[0], p[2], rise, true, &mut brush.kept);
         // What is rough on it is told by hills of its own instead.
         let c = if steep > 0.0 {
             let wide = t / self.frame.focal;
@@ -1106,13 +1106,15 @@ struct Brush<'a> {
     /// Only the first row is ever painted: whatever is asked for the others lies behind something.
     depth: [f32; H],
     front: [f32; H],
+    /// What of the ground changes slowly, from one point to the next.
+    kept: outdoors::Wide,
 }
 
 impl<'a> Brush<'a> {
     fn new(view: View<'a>) -> Self {
         let mut front = [-1.0; H];
         front[0] = f32::INFINITY;
-        Brush { view, out: [[0; 3]; H], whose: [0; H], depth: [-1.0; H], front }
+        Brush { view, out: [[0; 3]; H], whose: [0; H], depth: [-1.0; H], front, kept: Default::default() }
     }
 }
 
