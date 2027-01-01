@@ -41,16 +41,18 @@ pub(super) struct Flight {
     ends: bool,
 }
 
-/// Diagnosis only: whom the camera of his drone shows, from where he himself stands: nothing between, in its picture, and light enough for its kind.
+/// Diagnosis only: whom the camera of his drone shows, from where he himself stands: in its picture, with neither walls nor smoke nor leaves between, and light
+/// enough for its kind. And he has to have eyes for that picture just now.
 pub fn told_from_above(game: &Battle) -> Option<Vec<P>> {
     let d = game.sees_from_above()?;
-    let (me, (gaze, _)) = (game.player(), d.gaze());
-    let shows = |f: &super::super::world::Fighter| {
-        let to = [f.x - d.at[0], f.z - d.at[2]];
-        let far = to[0].hypot(to[1]);
-        far < 30.0 && (far < 0.6 || turn_between(gaze, to[0].atan2(to[1])).abs() < 0.75) && (d.camera > 0 || game.light_at(f.chest()) > 0.12) && (!game.blocked(d.at, f.chest()) || !game.blocked(d.at, f.eye()))
-    };
-    Some(game.fighters.iter().enumerate().filter(|(i, f)| f.alive && game.is_foe(game.me, *i) && shows(f)).map(|(_, f)| [f.x - me.x, f.z - me.z]).collect())
+    if !game.sees_his_screen() {
+        return Some(Vec::new());
+    }
+    let me = game.player();
+    let thin = if d.camera == super::super::night_sights::THERMAL { super::super::night_sights::SMOKE_HIDES } else { 1.0 };
+    let clear = |at: [f32; 3]| super::super::senses::pixel_of(game, at).is_some() && !game.blocked(d.at, at) && !game.smoked_by(d.at, at, thin);
+    let shows = |f: &super::super::world::Fighter| (f.x - d.at[0]).hypot(f.z - d.at[2]) < 30.0 && (d.camera > 0 || game.light_at(f.chest()) > 0.12) && (clear(f.chest()) || clear(f.eye())) && !game.in_the_green(d.at, f);
+    Some(game.fighters.iter().enumerate().filter(|(i, f)| *i != game.me && f.alive && game.is_foe(game.me, *i) && shows(f)).map(|(_, f)| [f.x - me.x, f.z - me.z]).collect())
 }
 
 impl Survivor {
@@ -62,6 +64,12 @@ impl Survivor {
     /// The box is in its hands: nothing it presses moves its feet or its head.
     pub(super) fn flies_now(&self) -> bool {
         self.rooms.flight.is_some()
+    }
+
+    /// What is before its eyes now is the picture of its drone, or may be: that says nothing of what lies about itself. When the box goes away only the picture
+    /// counts.
+    pub(super) fn looks_from_above(&self, frame: &GameFrame) -> bool {
+        self.rooms.flight.is_some_and(|f| !f.ends) || read_box(frame).is_some()
     }
 
     pub(super) fn sends_the_drone(&mut self, yaw: f32) -> Vec<StepInput> {
@@ -76,16 +84,22 @@ impl Survivor {
     pub(super) fn flies_on(&mut self, frame: &GameFrame, signs: &Signs) -> Option<Vec<StepInput>> {
         let mut f = self.rooms.flight?;
         let from_above = self.rooms.from_above.take();
+        self.meant = 0.0;
         if f.ends || self.rooms.task.is_none() {
-            self.rooms.flight = None;
+            self.lands();
             return None;
         }
         // The plate of the box is there as long as there is a picture from it.
         f.missed = if read_box(frame).is_some() { 0 } else { f.missed + 1 };
         if f.missed > 2 {
-            self.rooms.flight = None;
+            self.lands();
             self.says_how_far(RoomState::Ready);
             return Some(vec![StepInput::wait(HANDS_FULL)]);
+        }
+        if f.missed > 0 {
+            // Misread, shot down, or never in the air: without the box the same keys and the same mouse would turn and move itself.
+            self.rooms.flight = Some(f);
+            return Some(vec![StepInput::wait(5)]);
         }
         self.sees_from_above(from_above);
         let gap = self.rooms.task?.gap;
@@ -138,8 +152,15 @@ impl Survivor {
             act.push(StepInput::wait(1));
         }
         self.rooms.flight = Some(f);
-        self.meant = 0.0;
         Some(act)
+    }
+
+    /// It has its rifle again. What it does at the door begins now and not when the drone was sent: it still stands some metres along the wall.
+    fn lands(&mut self) {
+        self.rooms.flight = None;
+        if let Some(t) = &mut self.rooms.task {
+            t.stage_since = self.now;
+        }
     }
 
     fn sees_from_above(&mut self, seen: Option<Vec<P>>) {
@@ -164,5 +185,153 @@ impl Survivor {
         }
         self.now_does(if self.is_to_keep_out() { Stage::Keeps } else { Stage::Beside });
         Some(self.sends_the_drone(yaw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::drone::LASTS;
+    use super::super::super::senses::Numb;
+    use super::super::super::world::Cloud;
+    use super::super::super::BattleConfig;
+    use super::super::rooms_in::Gap;
+    use super::*;
+
+    const DOOR: Gap = Gap { at: [0.0, 0.0], out: 0.0, half: 0.55, window: false, shut: false, seen: 0 };
+
+    /// He flies, looking along z on a plain: his drone hangs some metres behind him, and a foe stands six metres before him.
+    fn flies() -> Battle {
+        let mut b = Battle::new(5, BattleConfig { size_m: 400.0, bots: 1, like: false, ..BattleConfig::field() });
+        (b.config.like, b.goes_on, b.green, b.air) = (true, true, None, None);
+        b.clear_field();
+        b.loot.clear();
+        b.lying.clear();
+        for (i, z) in [(0, 200.0), (1, 206.0)] {
+            b.stand(i, (200.0, z), 0);
+            let f = &mut b.fighters[i];
+            (f.armed, f.mag, f.spare, f.yaw) = (true, 30, 90, 0.0);
+            f.stays_put();
+        }
+        b.fighters[1].mag = 0;
+        (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, LASTS);
+        b.takes_the_box(0);
+        b.fighters[0].kit.change = 0;
+        let (at, d) = (b.fighters[0].eye(), &mut b.drones[0]);
+        (d.about, d.at, d.far, d.steep) = ([at[0], at[1], at[2] + 1.0], [at[0], at[1] + 2.0, at[2] - 5.0], 6.3, 0.32);
+        b
+    }
+
+    /// The player of that match at his place beside a door, with the box in his hands.
+    fn pilot(b: &Battle) -> Survivor {
+        let mut p = Survivor::of(&b.config);
+        (p.now, p.third, p.began_at, p.faces) = (300, false, Some([200.0, 200.0]), Some(0.0));
+        p.sets_out_for(DOOR, false);
+        p.now_does(Stage::Beside);
+        p.behind.is_back_at(DOOR.place(0.6, 0.55 + STANDS_M));
+        p.sends_the_drone(0.0);
+        p
+    }
+
+    fn looks(p: &mut Survivor, b: &mut Battle, told: Told) {
+        let frame = b.frame();
+        p.meets(b, &mut Numb, &frame, &[], 0, told, false).unwrap();
+    }
+
+    #[test]
+    fn what_the_drone_shows_is_not_what_lies_before_himself() {
+        let mut b = flies();
+        assert!(super::super::super::senses::people_shown(&b).len() == 2, "himself and the other");
+        let mut p = pilot(&b);
+        looks(&mut p, &mut b, Told { people: true, things: true, ways: true, sounds: false });
+        // Nobody is on his chart, nothing about him is known to be empty, and he is in no fight.
+        assert!(p.areas.worst(p.now).is_empty() && p.areas.empty(p.now).is_empty() && p.risk == Risk::Calm, "{:?} {:?}", p.areas.worst(p.now), p.risk);
+        // By the one way there is he knows where the other stands.
+        let at = p.behind.stands_at();
+        assert!(p.rooms.him.len() == 1 && away(p.rooms.him[0].0, [at[0], at[1] + 6.0]) < 0.1, "{:?}", p.rooms.him);
+    }
+
+    #[test]
+    fn who_is_told_of_ways_alone_is_told_of_nobody_under_the_drone() {
+        let mut b = flies();
+        let mut p = pilot(&b);
+        looks(&mut p, &mut b, Told { people: false, things: false, ways: true, sounds: false });
+        assert!(p.flies_now() && p.rooms.him.is_empty() && p.rooms.from_above.is_none());
+    }
+
+    #[test]
+    fn nobody_is_told_of_whom_the_picture_does_not_show() {
+        let mut b = flies();
+        assert!(told_from_above(&b).unwrap().len() == 1);
+        // Smoke between them.
+        let (a, c) = (b.drones[0].at, b.fighters[1].chest());
+        b.clouds = vec![Cloud { at: [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * 0.6), age: 300 }];
+        assert!(b.smoked(a, c) && told_from_above(&b).unwrap().is_empty());
+        b.clouds.clear();
+        // Right under a camera that looks level.
+        b.drones[0].at = [c[0], c[1] + 6.0, c[2]];
+        b.drones[0].about = [c[0], c[1] + 5.5, c[2] + 5.0];
+        assert!(told_from_above(&b).unwrap().is_empty());
+        assert!(super::super::super::senses::people_shown(&b).iter().all(|s| s.who != 1));
+    }
+
+    #[test]
+    fn without_the_plate_of_the_box_he_touches_neither_keys_nor_mouse() {
+        let mut b = flies();
+        let mut p = pilot(&b);
+        b.drones.clear();
+        b.fighters[0].kit.pack.flies = false;
+        let (frame, signs) = (b.frame(), Signs { mag: Some(30), heading: Some(0.0), health: 100.0, ..Signs::default() });
+        for _ in 0..3 {
+            p.now += 5;
+            let act = p.flies_on(&frame, &signs).expect("he waits");
+            assert!(act.iter().all(|s| s.keys.is_empty() && s.buttons.is_empty() && s.dx == 0 && s.dy == 0 && s.scroll == 0), "{act:?}");
+        }
+        assert!(!p.flies_now());
+    }
+
+    #[test]
+    fn after_the_flight_he_goes_back_to_the_frame() {
+        let mut b = flies();
+        let mut p = pilot(&b);
+        // A whole flight later the box goes away.
+        p.now += 400;
+        p.rooms.flight.as_mut().unwrap().ends = true;
+        b.drones.clear();
+        b.fighters[0].kit.pack.flies = false;
+        let spot = p.beside(&p.rooms.task.unwrap());
+        let before = away(p.behind.stands_at(), spot);
+        assert!(before > 2.0);
+        let signs = Signs { mag: Some(30), spare: 90, heading: Some(0.0), health: 100.0, ..Signs::default() };
+        let (frame, mut yaw, mut nearest) = (b.frame(), 0.0, before);
+        while p.rooms.task.is_some_and(|t| t.stage == Stage::Beside) && p.now < 800 {
+            let act = p.goes_into_rooms(&frame, &Signs { heading: Some(yaw), ..signs.clone() }, &Look::default()).expect("it is at the door");
+            p.behind.covers.goes_for_a_test(&act, yaw);
+            nearest = nearest.min(away(p.behind.stands_at(), spot));
+            yaw += heads(&act).last().copied().unwrap_or(0.0);
+            p.now += 10;
+        }
+        assert!(nearest < 0.5, "{before} and then {nearest}");
+        // And with something that blinds he takes one step out and throws, and does not go back and forth before the open door. But not under the eyes of him
+        // who stands right behind it.
+        let throws = |him: P| {
+            let mut p = pilot(&b);
+            p.rooms.flight = None;
+            p.rooms.him.push((him, p.now));
+            let signs = Signs { stuns: 1, ..signs };
+            let mut yaw = 0.0;
+            for k in 0..12 {
+                let act = p.goes_into_rooms(&frame, &Signs { heading: Some(yaw), ..signs }, &Look::default()).expect("it is at the door");
+                if p.rooms.did.stuns > 0 {
+                    return Some((k, p.behind.stands_at()));
+                }
+                p.behind.covers.goes_for_a_test(&act, yaw);
+                yaw += heads(&act).last().copied().unwrap_or(0.0);
+                p.now += 10;
+            }
+            None
+        };
+        let (looks, from) = throws([2.5, -3.0]).expect("it throws");
+        assert!(looks <= 5 && DOOR.of(from).1 < 1.2, "after {looks} looks from {from:?}");
+        assert!(throws([0.0, -3.0]).is_none());
     }
 }
