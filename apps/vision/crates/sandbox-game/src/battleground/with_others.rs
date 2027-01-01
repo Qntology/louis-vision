@@ -66,8 +66,20 @@ impl Survivor {
     /// Where the marks of the others are, from itself.
     pub fn sees_marks(&mut self, marks: &[(usize, P)], now: u64) {
         let me = self.own_place();
+        if self.rooms.places {
+            self.rooms.marks = marks.to_vec();
+        }
         if let Some(o) = &mut self.others {
             marks.iter().for_each(|(k, at)| o.squad.marked(*k, [me[0] + at[0], me[1] + at[1]], now));
+        }
+    }
+
+    /// Its last act has been reckoned with: now it stands elsewhere than when it saw the marks, by as much as that act carried it. Without this it had the others
+    /// up to two metres beside where they stood, and fired into them (980535, rooms).
+    pub(super) fn sees_marks_from_where_it_is(&mut self) {
+        let marks = std::mem::take(&mut self.rooms.marks);
+        if !marks.is_empty() {
+            self.sees_marks(&marks, self.now);
         }
     }
 
@@ -225,7 +237,8 @@ impl Survivor {
                 eprintln!("[BATTLE AIMS] t{now} by {} mates {all:?} may {}", o.squad.me, o.squad.may_fire(me, way, far, now));
             }
         }
-        let Some(o) = self.others.as_mut().filter(|o| !o.squad.may_fire(me, way, far, now)) else { return };
+        let strict = self.rooms.on && !self.rooms.is_busy() && { self.minds_who_goes(); !self.line_is_clear(self.behind.stands_at(), way) };
+        let Some(o) = self.others.as_mut().filter(|o| strict || !o.squad.may_fire(me, way, far, now)) else { return };
         o.did[2] += 1;
         let nearest = o.squad.known(now).map(|(_, m)| turn_between(way, (m.at[0] - me[0]).atan2(m.at[1] - me[1]))).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
         if self.rooms.places {

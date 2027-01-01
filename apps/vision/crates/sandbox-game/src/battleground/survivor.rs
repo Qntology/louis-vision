@@ -1630,6 +1630,7 @@ impl Survivor {
             look
         };
         self.learns_of_cover(frame, signs);
+        self.sees_marks_from_where_it_is();
         let free = self.comes_free(frame, signs, look);
         let stance = if self.lies { 2 } else { usize::from(self.low) };
         self.risk = self.risk_of(signs, look);

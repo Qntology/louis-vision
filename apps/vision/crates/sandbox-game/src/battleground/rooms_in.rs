@@ -159,6 +159,8 @@ pub struct Rooms {
     pub(super) told_stairs: Option<(P, P, f32)>,
     pub(super) stairs: Option<((P, P), f32, u64)>,
     pub(super) climb: Option<super::rooms_stairs::Climb>,
+    /// The marks of the others, from where it stood before its last act was reckoned with.
+    pub(super) marks: Vec<(usize, P)>,
     /// Where somebody was last seen, by itself, by a drone or by another of its side.
     pub(super) him: Vec<(P, u64)>,
     pub did: Did,
@@ -203,7 +205,7 @@ impl Rooms {
 
     /// What the last look showed, from where it stands. A door it knows says where it stands itself: its steps alone go wrong along a wall.
     fn learns(&mut self, seen: Vec<Gap>, at: P, now: u64) -> P {
-        let world = |g: &Gap| Gap { at: [g.at[0] + at[0], g.at[1] + at[1]], seen: now, ..*g };
+        let world = |g: &Gap| Gap { at: [g.at[0] + at[0], g.at[1] + at[1]], seen: now.max(1), ..*g };
         let new: Vec<Gap> = seen.iter().map(world).collect();
         // A second leaf that opens moves the middle and not the wall: along the way out it is always right.
         let off = new.iter().filter_map(|n| self.gaps.iter().find(|g| g.is(n)).map(|g| [n.at[0] - g.at[0], n.at[1] - g.at[1]])).min_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
@@ -221,7 +223,9 @@ impl Rooms {
         self.left.retain(|l| now < l.1 + AGAIN);
         if let Some(t) = &mut self.task {
             let flat = if t.leaves { t.gap.other_way() } else { t.gap };
-            if let Some(g) = self.gaps.iter().filter(|g| g.seen == now).find(|g| g.is(&flat)) {
+            // Of a door it only heard of it knows the place by two maps, each wrong by a metre or two: the first it sees in a wall that looks the same way is it.
+            let only_heard = |g: &&Gap| t.gap.seen == 0 && !g.window && turn_between(g.out, flat.out).abs() < 0.5 && away(g.at, flat.at) < 5.0;
+            if let Some(g) = self.gaps.iter().filter(|g| g.seen == now.max(1)).find(|g| g.is(&flat) || only_heard(g)) {
                 t.gap = if t.leaves { g.other_way() } else { *g };
             } else if let Some(off) = off {
                 t.gap.at = [t.gap.at[0] + off[0], t.gap.at[1] + off[1]];
@@ -276,6 +280,7 @@ impl Survivor {
         }
         let fit = !signs.map_open && signs.aloft.is_none() && signs.speed.is_none() && signs.mag.is_some();
         let yaw = signs.heading.filter(|_| fit)?;
+        self.minds_who_goes();
         let told = self.rooms.told.take();
         self.rooms.was_told.clone_from(&told);
         let seen = told.unwrap_or_else(|| {
@@ -468,7 +473,8 @@ impl Survivor {
         if self.third {
             return Some(vec![StepInput::wait(1)]);
         }
-        if !self.may_fire_here(yaw + foe.right) {
+        let (feet, lean) = (self.behind.stands_at(), self.rooms.leaned * super::super::lean::eye_goes(false)[0]);
+        if !self.line_is_clear([feet[0] + yaw.cos() * lean, feet[1] - yaw.sin() * lean], yaw + foe.right) {
             return None;
         }
         self.rooms.did.bursts += 1;
@@ -492,6 +498,13 @@ impl Survivor {
             return None;
         }
         let edge = matches!(task.stage, Stage::Opens | Stage::Beside);
+        // Before it is through the door it does not stand and fire in it: back to the edge, and from there.
+        if task.stage == Stage::GoesIn && task.peeks < 3 && self.my_rank() == 1 && self.may_go_back(&task) && !on_trial("fires-in-the-door") {
+            self.now_does(Stage::Opens);
+            let t = self.rooms.task.as_mut()?;
+            (t.peeks, t.backs, t.angle) = (t.peeks + 1, 0, 1.0);
+        }
+        let edge = edge || self.rooms.task?.stage == Stage::Opens;
         // It has had its burst and been found: back behind the edge, and out again.
         if edge && (signs.hurt || task.peeks > 0) && signs.mag.is_some() && !on_trial("no-peeks") {
             if let Some(act) = self.comes_out_at(signs, yaw) {
@@ -515,6 +528,12 @@ impl Survivor {
             }
         }
         Some(act)
+    }
+
+    /// It is outside still, and nobody of its own stands at the edge behind it.
+    fn may_go_back(&self, task: &Task) -> bool {
+        let edge = self.beside(task);
+        task.gap.of(self.behind.stands_at()).0 > 0.25 && self.mates_about().iter().all(|(_, _, p)| away(*p, edge) > 1.2)
     }
 
     /// To one side for two bursts and then to the other, and how far he wanders out of its sights by that in a step.
@@ -564,13 +583,14 @@ impl Survivor {
             return Some(self.sidles(yaw, self.beside(&task), look, false, 10, &[]));
         }
         let lean = if self.behind.out == behind::Out::Leans { super::super::lean::eye_goes(false)[0] } else { 0.0 };
-        let step = (0..36).map(|k| 0.05 * k as f32).find(|by| Self::past_the_edge(&gap, side, on(by + lean), him) < -SEES_M)?;
+        // A longer step shows it to the whole room for one of them: then the angle is opened on.
+        let step = (0..15).map(|k| 0.05 * k as f32).find(|by| Self::past_the_edge(&gap, side, on(by + lean), him) < -SEES_M)?;
         let t = self.rooms.task.as_mut()?;
         (t.peeks, t.backs) = (t.peeks + 1, 0);
         self.rooms.did.peeks += 1;
         let keys: Vec<&str> = self.leans_over(&task).into_iter().collect();
         let eye = on(step + lean);
-        if !self.may_fire_here(way(eye, him)) {
+        if !self.line_is_clear(eye, way(eye, him)) {
             return Some(vec![StepInput::wait(4)]);
         }
         // His chest lies under the eye.
@@ -660,7 +680,8 @@ impl Survivor {
         }
         if task.gap.shut && !self.the_others_are_ready() {
             // While it is shut the others go past it unseen.
-            let mut act = self.aim(off, -self.pitch);
+            let up = self.carries(yaw + off);
+            let mut act = self.aim(off, up);
             act.push(StepInput::wait(8));
             return Some(act);
         }
@@ -769,9 +790,9 @@ impl Survivor {
         // Looking in, what lies to the right of who comes out is on the left.
         let (in_, left) = (gap.out + PI, -task.to);
         let free = (gap.half - 0.38).max(0.0);
-        if out > 0.5 && along.abs() > free {
-            // Square before it first, or the frame holds the shoulder.
-            return Some(self.sidles(yaw, gap.place(0.45, along.clamp(-free, free)), in_ + left * 0.5, false, 8, &[]));
+        if out > 0.15 && along.abs() > free {
+            // Square before it first, or the frame holds the shoulder: one stood so at the post of a door and was shot there (980503).
+            return Some(self.sidles(yaw, gap.place(out.clamp(0.45, 0.6), along.clamp(-free * 0.6, free * 0.6)), in_ + left * 0.5, false, 8, &[]));
         }
         if out > -0.35 {
             // Sideways in, with the rifle on the first corner as the wall goes by.
@@ -860,7 +881,8 @@ impl Survivor {
         const WAYS8: [&[&str]; 8] = [&["w"], &["w", "d"], &["d"], &["s", "d"], &["s"], &["s", "a"], &["a"], &["w", "a"]];
         let at = self.behind.stands_at();
         let far = away(at, to);
-        let mut act = self.aim(turn_between(yaw, look), -self.pitch);
+        let up = if keys.is_empty() { self.carries(look) } else { -self.pitch };
+        let mut act = self.aim(turn_between(yaw, look), up);
         let (pace, towards) = (if softly { real::WALK } else { real::SPEED[0] }, way(at, to));
         let steps = if far < 0.1 { 0 } else { ((far / pace * STEPS_PER_S as f32).round() as u32).clamp(1, most) };
         let go = |heading: f32| {
@@ -892,7 +914,8 @@ impl Survivor {
         let at = self.behind.stands_at();
         let (off, far) = (turn_between(yaw, way(at, to)), away(at, to));
         if off.abs() > 0.6 && !ways.is_empty() {
-            return self.aim(off, -self.pitch);
+            let up = self.carries(yaw + off);
+            return self.aim(off, up);
         }
         let reach = far.min(5.0);
         let costs = |i: usize| (self.way_at(i) - off).abs() * 2.5 + (reach - ways[i]).max(0.0) * 2.0;
@@ -903,7 +926,8 @@ impl Survivor {
             t.held = if away(at, t.from) < 0.08 && !ways.is_empty() { t.held + 1 } else { t.held.min(4) };
             t.from = at;
         }
-        let mut act = self.aim(right, -self.pitch);
+        let up = self.carries(yaw + right);
+        let mut act = self.aim(right, up);
         if metres < 0.15 {
             act.extend([StepInput::hold(&[if right > 0.0 { "a" } else { "d" }, "s"], 6)]);
             return act;

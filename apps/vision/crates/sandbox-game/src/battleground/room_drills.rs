@@ -140,6 +140,12 @@ pub fn set(seed: u64, scene: Scene) -> Option<(Battle, usize)> {
     let me = (b.fighters[0].x, b.fighters[0].z);
     arms(&mut b, 0, 50);
     b.seats_for(n);
+    // Each a place of his own: they are set down beside the first without a look at each other.
+    for i in 1..n {
+        let spot = (0..200).map(|k| (k as f32 * 2.4, 1.6 + k as f32 * 0.05)).map(|(a, far)| (me.0 + a.sin() * far, me.1 + a.cos() * far)).find(|p| b.free(p.0, p.1) && (b.land.height(p.0, p.1) - b.land.height(me.0, me.1)).abs() < 1.0 && (0..i).all(|j| (b.fighters[j].x - p.0).hypot(b.fighters[j].z - p.1) > 1.5))?;
+        b.stand(i, spot, 0);
+        b.fighters[i].stays_put();
+    }
     for i in 0..n {
         (b.fighters[i].stuns, b.fighters[i].side) = (u32::from(seed % 2 == 0 && i == 0), u8::from(n > 1));
     }
@@ -223,6 +229,9 @@ impl Counter {
             // Where his rifle points, unless he has the box in his hands.
             let d = heading(f.yaw, f.pitch);
             let over = !f.kit.pack.flies && others.iter().any(|j| hits(eye, d, &b.fighters[*j]).is_some_and(|(t, _)| t < SWEPT_M && b.first_solid(eye, d, t) >= t - 0.01));
+            if over && !self.was_over[k] && std::env::var_os("BATTLE_MATES").is_some() {
+                eprintln!("[BATTLE SWEEPS] seed {} t{} {k} {}", b.seed ^ 0x726f_6f6d, b.step, all[k].rooms.says());
+            }
             self.came.swept += u32::from(over && !self.was_over[k]);
             self.was_over[k] = over;
             if blind && (b.step + k as u64) % 6 == 0 {
@@ -287,6 +296,9 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
     for k in 0..n {
         b.sits(k);
         let by_mates: Vec<_> = b.truth().under_fire.into_iter().filter(|u| u.who < n && u.who != k).collect();
+        if std::env::var_os("BATTLE_MATES").is_some() {
+            by_mates.iter().filter(|u| u.what == "hit" || u.misses < 0.5).for_each(|u| eprintln!("[BATTLE MATES] seed {} t{} {} {} {k}, {:.1} m off, {:.2} beside", b.seed ^ 0x726f_6f6d, u.step, u.who, u.what, u.far, u.misses));
+        }
         came.mates_hit += by_mates.iter().filter(|u| u.what == "hit").count() as u32;
         came.mates_passed += by_mates.iter().filter(|u| u.what == "by" && u.misses < 0.5).count() as u32;
         let did = all[k].rooms.did;

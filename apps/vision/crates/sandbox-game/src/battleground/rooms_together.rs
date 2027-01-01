@@ -19,8 +19,19 @@ const OLD: u64 = 5 * STEPS_PER_S as u64;
 /// So near the muzzle does not go across one of them.
 const SWEEP_M: f32 = 8.0;
 const BODY: f32 = 0.42;
+/// So low it carries its rifle behind the back of another: in the picture stands still who is before it.
+const LOW_READY: f32 = -0.5;
 /// The safety man keeps his watch so long after they said that it is clear.
 const STAYS_ON: u64 = 8 * STEPS_PER_S as u64;
+
+/// One of the others: where he was at the last look, when, how he goes, metres a step, and since when it has looked at him.
+#[derive(Clone, Copy, Debug)]
+struct Track {
+    at: P,
+    when: u64,
+    goes: P,
+    first: u64,
+}
 
 /// What it has of the plan, and what it has said.
 #[derive(Clone, Debug, Default)]
@@ -34,6 +45,7 @@ pub(super) struct Says {
     /// Somebody in the part of the room that another watches, and since when it sees him.
     his: Option<u64>,
     clear: Option<u64>,
+    tracks: [Option<Track>; MOST],
     /// The drone of one of them has been in the room.
     looks: bool,
 }
@@ -98,7 +110,7 @@ impl Survivor {
         all.iter().enumerate().for_each(|(n, (k, _))| parts[*k] = n as u8 + 1);
         let g = task.gap;
         let door = [g.at[0] - at[0] + me[0], g.at[1] - at[1] + me[1]];
-        self.rooms.says = Says { plan: Some(RoomWord { by: self.my_number(), since: self.now, door, out: g.out, half: g.half, storey: 0, side: task.side, parts, state: RoomState::Gathers, drone: false }), done: std::mem::take(&mut self.rooms.says.done), ..Says::default() };
+        self.rooms.says = Says { plan: Some(RoomWord { by: self.my_number(), since: self.now, door, out: g.out, half: g.half, storey: 0, side: task.side, parts, state: RoomState::Gathers, drone: false }), done: std::mem::take(&mut self.rooms.says.done), tracks: self.rooms.says.tracks, ..Says::default() };
         self.stands_on_its_side();
         self.says_how_far(RoomState::Gathers);
     }
@@ -143,7 +155,7 @@ impl Survivor {
         let seen = self.rooms.gaps.iter().filter(|g| !g.window && turn_between(g.out, word.out).abs() < 0.5 && away(g.at, door) < 5.0).min_by(|a, b| away(a.at, door).total_cmp(&away(b.at, door))).copied();
         let gap = seen.unwrap_or(Gap { at: door, out: word.out, half: word.half, window: false, shut: true, seen: 0 });
         self.sets_out_for(gap, false);
-        self.rooms.says = Says { plan: Some(word), done: std::mem::take(&mut self.rooms.says.done), ..Says::default() };
+        self.rooms.says = Says { plan: Some(word), done: std::mem::take(&mut self.rooms.says.done), tracks: self.rooms.says.tracks, ..Says::default() };
         self.stands_on_its_side();
         self.says_how_far(RoomState::Gathers);
     }
@@ -270,8 +282,10 @@ impl Survivor {
             self.now_does(Stage::Flies);
             return self.goes_back_to_fly(yaw);
         }
-        let goes_ahead = before.map(|(_, _, p)| gap.of(p)).filter(|(out, along)| *out < 0.0 || *out < 0.75 && along.abs() < gap.half + 0.1).count() + 1 >= rank;
-        if goes_ahead && self.goes_in(rank) && !(signs.mag.is_some_and(|m| m < 6)) {
+        // He says that he goes, or his mark is well behind the wall: its own reckoning of where the wall is may be off by a metre.
+        let goes = |k: usize| self.others.as_ref().and_then(|o| o.squad.rooms[k]).is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && matches!(w.state, RoomState::Goes | RoomState::Clear));
+        let goes_ahead = before.filter(|(k, _, p)| { let (out, along) = gap.of(*p); goes(*k) || out < -0.4 && along.abs() < 11.0 }).count() + 1 >= rank;
+        if goes_ahead && gap.seen > 0 && self.goes_in(rank) && !(signs.mag.is_some_and(|m| m < 6)) {
             self.rooms.did.went_in += 1;
             self.now_does(Stage::GoesIn);
             self.says_it_goes();
@@ -296,7 +310,9 @@ impl Survivor {
         if away(at, to) > 0.5 {
             return Some(self.sidles(yaw, to, look, false, 10, &[]));
         }
-        let mut act = self.aim(turn_between(yaw, look), -self.pitch);
+        let look = self.off_the_others(look);
+        let up = self.carries(look);
+        let mut act = self.aim(turn_between(yaw, look), up);
         act.push(StepInput::wait(if rank == 2 { 6 } else { 10 }));
         Some(act)
     }
@@ -320,19 +336,71 @@ impl Survivor {
     }
 
     /// Nobody of its side near the line, neither before nor behind whom it is meant for.
-    pub(super) fn may_fire_here(&mut self, towards: f32) -> bool {
-        let (me, now) = (self.own_place(), self.now);
+    #[cfg(test)]
+    fn may_fire_here(&mut self, towards: f32) -> bool {
+        self.line_is_clear(self.behind.stands_at(), towards)
+    }
+
+    /// The same from where its eye is, and for as long as a burst lasts: one of them may go into the line meanwhile.
+    pub(super) fn line_is_clear(&mut self, eye: P, towards: f32) -> bool {
+        let (me, at, now) = (self.own_place(), self.behind.stands_at(), self.now);
+        let tracks = self.rooms.says.tracks;
         let Some(o) = &mut self.others else { return true };
-        let may = o.squad.may_fire_in_a_room(me, towards, now);
+        let from = [eye[0] - at[0] + me[0], eye[1] - at[1] + me[1]];
+        // One of whom it does not know yet whether he stands or runs may be in the line with his next steps.
+        let new = o.squad.known(now).any(|(k, m)| tracks[k].is_none_or(|t| t.first + 4 > now) && { let d = [m.at[0] - from[0], m.at[1] - from[1]]; d[0].hypot(d[1]) < 5.0 && turn_between(towards, d[0].atan2(d[1])).abs() < 1.3 });
+        let ahead: &[f32] = if on_trial("no-ahead") { &[0.0] } else { &[0.0, 5.0, 10.0] };
+        let may = !new && ahead.iter().all(|later| {
+            let mut then = o.squad.clone();
+            for (m, t) in then.mates.iter_mut().zip(tracks) {
+                if let (Some(m), Some(t)) = (m.as_mut(), t) {
+                    m.at = [m.at[0] + t.goes[0] * later, m.at[1] + t.goes[1] * later];
+                }
+            }
+            then.may_fire_in_a_room(from, towards, now)
+        });
         o.did[2] += u32::from(!may);
         may
+    }
+
+    /// How each of them goes, by where his mark was before.
+    pub(super) fn minds_who_goes(&mut self) {
+        let now = self.now;
+        for (k, _, p) in self.mates_about() {
+            let old = self.rooms.says.tracks[k].filter(|t| now < t.when + 45);
+            let Some(old) = old else {
+                self.rooms.says.tracks[k] = Some(Track { at: p, when: now, goes: [0.0; 2], first: now });
+                continue;
+            };
+            let n = now.saturating_sub(old.when) as f32;
+            if n > 2.0 {
+                self.rooms.says.tracks[k] = Some(Track { at: p, when: now, goes: [(p[0] - old.at[0]) / n, (p[1] - old.at[1]) / n], ..old });
+            }
+        }
+    }
+
+    /// Those nearer than a muzzle may go across: the way to each and how wide he is.
+    fn near_ones(&self) -> Vec<(f32, f32)> {
+        let at = self.behind.stands_at();
+        self.mates_about().iter().map(|(_, _, p)| (way(at, *p), away(at, *p))).filter(|m| m.1 < SWEEP_M).map(|(w, far)| (w, (BODY / far.max(0.4)).atan())).collect()
+    }
+
+    /// How far to raise or lower the rifle for a look that way when nobody is there to fire at: level, and low where one of them is before it.
+    pub(super) fn carries(&self, look: f32) -> f32 {
+        let over = self.near_ones().iter().any(|(w, wide)| turn_between(look, *w).abs() < wide + 0.08);
+        if over && !on_trial("no-low") { LOW_READY - self.pitch } else { -self.pitch }
+    }
+
+    /// The way nearest to this one in which none of them stands.
+    fn off_the_others(&self, look: f32) -> f32 {
+        let near = self.near_ones();
+        (0..20).flat_map(|k| [look + 0.1 * k as f32, look - 0.1 * k as f32]).find(|l| near.iter().all(|(w, wide)| turn_between(*l, *w).abs() > wide + 0.1)).unwrap_or(look)
     }
 
     /// A turn that would carry the muzzle across one of them goes the other way round.
     pub(super) fn turns_past_the_others(&mut self, act: &mut Vec<StepInput>) {
         let Some(yaw) = self.faces.filter(|_| self.others.is_some()) else { return };
-        let at = self.behind.stands_at();
-        let near: Vec<(f32, f32)> = self.mates_about().iter().map(|(_, _, p)| (way(at, *p), away(at, *p))).filter(|m| m.1 < SWEEP_M).map(|(w, far)| (turn_between(yaw, w), (BODY / far.max(0.4)).atan())).collect();
+        let near: Vec<(f32, f32)> = self.near_ones().into_iter().map(|(w, wide)| (turn_between(yaw, w), wide)).collect();
         // The first steps of an act turn; what comes after them walks or fires.
         let n = act.iter().take_while(|s| s.dx != 0 && s.buttons.is_empty() && s.repeat.0 == 1).count();
         let by: f32 = act[..n].iter().map(|s| s.dx as f32 * RAD_PER_COUNT).sum();
