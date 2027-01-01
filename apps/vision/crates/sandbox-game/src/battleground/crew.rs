@@ -107,7 +107,7 @@ impl Battle {
 
     /// The player hurt somebody, with a round, a blast or a door. In a raid who was hurt knows it at once, and if he had wanted no quarrel all of them do.
     pub(super) fn is_wronged(&mut self, j: usize, by: usize) {
-        if by != self.seat() || j == by || self.raid.is_none() {
+        if by != self.seat() || j == by || !self.in_works() {
             return;
         }
         self.fighters[j].mind.hit_at = Some(self.step);

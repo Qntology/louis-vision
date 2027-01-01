@@ -522,7 +522,7 @@ impl<'a> View<'a> {
     /// The sun in the dust of the room he is in, by day and with more detail.
     fn beams(&self) -> Vec<super::houses::Beam> {
         let game = self.game;
-        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && game.raid.is_none())) else { return Vec::new() };
+        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && !game.in_works())) else { return Vec::new() };
         game.room_of(self.eye).map_or(Vec::new(), |(house, storey)| homes.beams(house, storey as usize, style.sun, &|at| self.sunny(at)))
     }
 
@@ -752,7 +752,7 @@ impl<'a> View<'a> {
         let mut crest = H as f32;
         let lately = super::houses::Lately::new();
         // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them.
-        let ends = if game.raid.is_some() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        let ends = if game.in_works() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
         // Every row of a step gets the look of its own place, else the steps would show as bands.
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
@@ -888,7 +888,7 @@ impl<'a> View<'a> {
             }
         }
         let t = took::add(4, t);
-        for y in 0..if game.raid.is_some() { 0 } else { filled } {
+        for y in 0..if game.in_works() { 0 } else { filled } {
             if let Some(style) = &self.style {
                 if y > 0 && y + 1 < filled && !wanted(wants, y) {
                     out[y] = out[y - 1];
@@ -1395,7 +1395,7 @@ impl<'a> View<'a> {
         let game = self.game;
         let me = game.player();
         let size = game.config.size_m;
-        let shows = if game.raid.is_some() { super::raid_signs::MAP_M } else { MAP_SHOWS_M };
+        let shows = if game.in_works() { super::raid_signs::MAP_M } else { MAP_SHOWS_M };
         self.chart(MAP_AT, MAP_PX, (me.x, me.z), shows / MAP_PX as f32);
         let (shrinking, left) = game.zone_clock_s();
         if game.config.like || game.config.streamed {
@@ -1481,7 +1481,7 @@ fn plan_px(size: f32) -> usize {
 /// The whole island on [`plan_px`] by as many points, the far side first.
 fn from_above(game: &Battle) -> Vec<[f32; 3]> {
     let across = plan_px(game.config.size_m);
-    if game.raid.is_some() {
+    if game.in_works() {
         return super::raid_signs::floor_plan(game, across);
     }
     let scale = game.config.size_m / across as f32;

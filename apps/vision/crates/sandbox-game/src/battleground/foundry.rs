@@ -724,7 +724,8 @@ mod tests {
         let (hall, under) = ([hall[0], GROUND + 1.2, hall[2]], [plan.rooms[0].1.middle()[0], UNDER + 1.2, plan.rooms[0].1.middle()[2]]);
         // On the floor of the hall right over the passage it is as light as beside it.
         let over = [under[0], GROUND - 0.005, under[2]];
-        assert!(day.light_at(hall) > 0.95 && day.light_at(over) > 0.95 && day.light_at(under) < 0.3, "{} {} {}", day.light_at(hall), day.light_at(over), day.light_at(under));
+        // Inside it is never as light as under the sky, but one sees by it.
+        assert!(day.light_at(hall) > 0.4 && (day.light_at(over) - day.light_at(hall)).abs() < 0.1 && day.light_at(under) < 0.3, "{} {} {}", day.light_at(hall), day.light_at(over), day.light_at(under));
         assert!(night.light_at(hall) < 0.2 && night.light_at(under) < 0.2);
         let mut b = night;
         b.set_down(hall[0], hall[2], 0.0);
@@ -740,7 +741,8 @@ mod tests {
         let nothing = super::super::outdoors::Tone::new().of([0, 0, 0]);
         for seed in 0..3 {
             let mut b = works(seed);
-            b.third = false;
+            // By the eye: a camera has black corners of its own.
+            (b.third, b.config.body_camera) = (false, false);
             let stage = b.raid.as_ref().unwrap().stage.clone();
             for level in [UNDER, GROUND, ABOVE] {
                 let there: Vec<[f32; 3]> = stage.ways.places.iter().filter(|p| p[1] == level).copied().collect();
@@ -750,7 +752,8 @@ mod tests {
                     (f.x, f.y, f.z, f.yaw, f.pitch) = (at[0], at[1], at[2], k as f32 * 1.7, [0.0, -0.4, 0.4, -0.2][k]);
                     let frame = b.frame();
                     let black = frame.rgb.chunks(3).filter(|p| **p == nothing).count();
-                    assert!(black < 60, "seed {seed} at {at:?}: {black} points");
+                    // The grade lets a few creases go as dark; a gap is hundreds of points.
+                    assert!(black < 200, "seed {seed} at {at:?}: {black} points");
                 }
             }
         }

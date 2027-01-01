@@ -264,6 +264,10 @@ impl View<'_> {
             }
         }
         let Some(AtFeet { ware, room, stow, .. }) = game.ware_at_his_feet() else { return false };
+        // On the island what everybody takes up has the signs that it always had.
+        if !game.in_works() && matches!(stow, Stow::Loot(_)) {
+            return false;
+        }
         if !room && matches!(stow, Stow::Lies(_)) && (game.nearest_find().is_some() || game.loot.iter().any(|l| l.in_reach_of(game.player()))) {
             return false;
         }

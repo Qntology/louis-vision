@@ -354,6 +354,7 @@ impl Battle {
     pub(super) fn bodies_go_on(&mut self) {
         let me = self.seat();
         let hungers = self.raid.as_ref().is_some_and(|r| !r.fed);
+        let pace = if self.in_works() { 1.0 } else { super::raid::SLOWER };
         for i in 0..self.fighters.len() {
             let (alive, heals) = (self.fighters[i].alive, self.fighters[i].heal_left > 0);
             let Some(b) = self.body_mut(i).filter(|_| alive) else { continue };
@@ -368,7 +369,7 @@ impl Battle {
                 b.pain = b.pain.max(STEPS_PER_S);
             }
             if i == me {
-                let slow = f32::from(u8::from(hungers));
+                let slow = f32::from(u8::from(hungers)) * pace;
                 let bled = FOOD_BLED[b.bleeds() as usize];
                 for (k, more) in [(0, bled), (1, 0.0)] {
                     b.meters[k] = (b.meters[k] - slow * (A_MINUTE[k] + more) / 60.0 * STEP_S).max(0.0);

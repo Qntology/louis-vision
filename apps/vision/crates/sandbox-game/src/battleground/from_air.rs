@@ -662,7 +662,7 @@ impl<'a> Scene<'a> {
                 }
                 // Whatever stands there is no higher than this; a works has storeys below its ground.
                 let y = game.land.surface(x, z);
-                let low = if game.raid.is_some() { 30.0 } else { 6.0 };
+                let low = if game.in_works() { 30.0 } else { 6.0 };
                 if self.frame.holds([x - CELL, y - low, z - CELL], [x + CELL, y + 24.0, z + CELL]).is_none() {
                     continue;
                 }
@@ -1030,7 +1030,7 @@ impl<'a> Scene<'a> {
         if let Some(b) = between.filter(|b| n == 0 && best.as_ref().is_none_or(|met| b.t < met.t * 0.98)) {
             return b;
         }
-        let land = if self.game.raid.is_some() && best.is_some() {
+        let land = if self.game.in_works() && best.is_some() {
             None
         } else {
             let most = best.map_or(f32::INFINITY, |b| b.t);

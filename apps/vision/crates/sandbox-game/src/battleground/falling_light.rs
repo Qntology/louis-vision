@@ -47,7 +47,7 @@ pub(super) struct Falling<'a> {
 
 impl<'a> Falling<'a> {
     pub fn about(game: &'a Battle, eye: V, sun: V, overcast: bool) -> Self {
-        let day = game.config.dark < 0.25 && game.raid.is_none() && game.homes.is_some();
+        let day = game.config.dark < 0.25 && !game.in_works() && game.homes.is_some();
         let room = game.room_of(eye).filter(|_| day);
         let mut holes = Vec::new();
         if let Some((house, storey)) = room {

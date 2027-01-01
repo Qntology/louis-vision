@@ -25,7 +25,7 @@ use super::wares::{self, of, Sort, CARTON, MEDKIT};
 use super::ways::Ways;
 use super::sound::Floor;
 use super::survivor::on_trial;
-use super::world::{turn_between, Battle, BattleConfig, Fighter, LootKind, Solid};
+use super::world::{turn_between, Battle, BattleConfig, Fighter, Loot, LootKind, Solid};
 use super::{Level, SoundKind, StepInput, STEPS_PER_S};
 
 /// What a match is about.
@@ -117,7 +117,7 @@ pub struct Holds {
 }
 
 /// The works, and the ways through them. It never changes.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Stage {
     pub plan: Plan,
     pub ways: Ways,
@@ -194,9 +194,9 @@ pub struct RaidTruth {
 }
 
 impl BattleConfig {
-    /// A raid through Foundry by the closest rules. `dark`: 0 for the day, 1 for the same works at night.
+    /// A raid through Foundry: the game of the field, won by carrying something out. `dark`: 0 for the day, 1 for the same works at night.
     pub fn raid(dark: f32) -> Self {
-        BattleConfig { mode: Mode::Raid, size_m: foundry::SIZE, bots: BOTS, bots_play: Level::Low, dark, lamps: true, parts: true, parts_fit: !on_trial("official-parts"), dim_rooms: true, throwables: false, ..BattleConfig::official_close() }
+        BattleConfig { mode: Mode::Raid, whole: true, size_m: foundry::SIZE, bots: BOTS, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, throwables: false, ..BattleConfig::field() }
     }
 }
 
@@ -208,7 +208,55 @@ impl Raid {
     }
 }
 
+/// On the island a match lasts four times as long as a raid, and hunger and thirst come half as fast. Assumed.
+pub const SLOWER: f32 = 0.5;
+/// What lies in the houses of the island beside guns and rounds: of a hundred roofs so many have one more such thing, drawn so often.
+const PANTRIES: u32 = 55;
+const MOST_IN_A_HOUSE: u32 = 3;
+
 impl Battle {
+    /// He is in the works of a raid, and not on the island: a place with a plan, ways through it and gates.
+    pub(super) fn in_works(&self) -> bool {
+        self.raid.is_some() && !self.config.mode.is_zone()
+    }
+
+    /// His rounds are counted by gun in his kit (fitting.rs). Those of the player with a bag are counted there by their kind as well (rounds.rs).
+    pub(super) fn counts_calibres(&self, i: usize) -> bool {
+        self.config.calibres() && !(i == self.seat() && self.raid.is_some())
+    }
+
+    /// The whole game on the island: everybody has a body of seven parts, the player a bag and kinds of rounds, and food and dressings lie in the houses.
+    /// The zone, the plane and all that lay there stay as they are.
+    pub(super) fn begins_whole(&mut self) {
+        // With dice of their own: nothing else lies elsewhere for it.
+        let mut dice = Rng::new(self.seed ^ 0x7768_6f6c);
+        let mut lying = Vec::new();
+        for b in self.blocks.iter().filter(|b| b.solid == super::world::Solid::Roof) {
+            for _ in 0..MOST_IN_A_HOUSE {
+                if dice.below(100) >= PANTRIES || b.hi[0] - b.lo[0] < 3.0 || b.hi[1] - b.lo[1] < 3.0 {
+                    continue;
+                }
+                let (x, z) = (dice.range_f32(b.lo[0] + 1.2, b.hi[0] - 1.2), dice.range_f32(b.lo[1] + 1.2, b.hi[1] - 1.2));
+                let room = [wares::Use::Canteen, wares::Use::Canteen, wares::Use::FirstAid, wares::Use::Lockers][dice.below(4) as usize];
+                let gun = [0, 0, 0, 1, 1, 2, 2, 3][dice.below(8) as usize];
+                let dealt = room.deals(&mut dice);
+                let ware = match of(dealt).sort {
+                    Sort::Rounds(kind) => wares::carton(kind, if self.config.parts_fit { gun } else { 0 }),
+                    // Nothing is locked here yet.
+                    Sort::Key => continue,
+                    _ => dealt,
+                };
+                lying.push(Lies { ware, at: [x, self.lies_at(x, z, self.land.height(x, z) + 0.4), z], found: true, left: wares::whole(ware), taken: false });
+            }
+        }
+        let n = self.fighters.len();
+        self.raid = Some(Box::new(Raid {
+            stage: Arc::default(), bag: Bag::default(), open: false, chosen: 0, lying, chests: Vec::new(), search: None, locks: Vec::new(), leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds: vec![super::rounds::PLAIN; n],
+            origins: HashMap::new(), own_loot: HashSet::new(), own_guns: [false; 2], own_worn: [false; 2], crew: Crew::default(), bodies: if on_trial("one-health") { Vec::new() } else { vec![Body::default(); n] },
+            treated: 0, quiet: false, fed: on_trial("no-hunger"), walks: vec![Walk::default(); n], searched: 0, dropped: 0,
+        }));
+    }
+
     /// Puts everybody into the works: called once, when the match has been made as every other is.
     pub(super) fn begins_raid(&mut self, plan: Plan) {
         // None of what belongs to the island: no plane, no cars, nothing under its roofs, and a zone that holds all and stays.
@@ -364,7 +412,7 @@ impl Battle {
 
     /// The four are of one mind: they neither look for nor shoot at each other. In every other match all are against all.
     pub(super) fn is_foe(&self, i: usize, j: usize) -> bool {
-        self.are_foes(i, j) && (self.raid.is_none() || self.is_a_player(i) != self.is_a_player(j))
+        self.are_foes(i, j) && (!self.in_works() || self.is_a_player(i) != self.is_a_player(j))
     }
 
     /// What the key takes up where he stands, and whether it goes into the bag. What has room comes before what has not.
@@ -381,10 +429,25 @@ impl Battle {
     /// A gun, a part, a helmet or a vest at his feet that he has no use for himself: that is goods. None while there is one he would put on or take in hand.
     fn stows(&self) -> Option<AtFeet> {
         let (me, all) = (self.player(), self.at_his_feet(self.seat()));
-        if all.iter().any(|a| a.2 != Want::Leave) {
+        // A gun, a part or what is worn comes first. On the island rounds and the like are among it as well, and those are for the bag.
+        if all.iter().any(|a| a.2 != Want::Leave && (a.1.is_some() || self.in_works())) {
             return None;
         }
         let found = AtFeet { stow: Stow::Lying(0), ware: 0, found: true, left: 100, room: false };
+        if !self.in_works() {
+            // On the island rounds, medkits and what is thrown lie there for everybody, and go into his bag as well. Guns and parts are no goods there.
+            let goods = |l: &Loot| Some(match l.kind {
+                LootKind::Ammo => wares::carton(super::rounds::PLAIN, if self.rounds_have_a_gun() { l.gun } else { 0 }),
+                LootKind::Medkit => MEDKIT,
+                LootKind::Grenade => wares::GRENADE,
+                LootKind::Smoke => wares::SMOKE,
+                LootKind::Stun => wares::STUN,
+                _ => return None,
+            });
+            let far = |l: &Loot| (l.x - me.x).hypot(l.z - me.z);
+            let near = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(me)).filter_map(|(n, l)| Some((n, goods(l)?, far(l))));
+            return near.min_by(|a, b| a.2.total_cmp(&b.2)).map(|(n, ware, _)| AtFeet { stow: Stow::Loot(n), ware, left: wares::whole(ware), ..found });
+        }
         if let Some((near, Some(what), _)) = all.first() {
             let ware = ware_of(what)?;
             return match near { Near::Lying(n) => Some(AtFeet { stow: Stow::Lying(*n), ware, found: !self.origin_of(*near).own, ..found }), Near::Loot(n) => Some(AtFeet { stow: Stow::Loot(*n), ware, ..found }) };
@@ -543,8 +606,9 @@ impl Battle {
         self.bodies_go_on();
         self.crew_goes_on();
         let Some(mut r) = self.raid.take() else { return false };
-        // What somebody who fell had with him of these kinds lies there as things for the bag.
-        for l in self.loot.iter_mut().filter(|l| !l.taken) {
+        let works = !self.config.mode.is_zone();
+        // What somebody who fell had with him of these kinds lies there as things for the bag. On the island others have a use for it too.
+        for l in self.loot.iter_mut().filter(|l| works && !l.taken) {
             let mut in_it = None;
             let ware = match l.kind {
                 // Of the kind he fired himself.
@@ -601,7 +665,7 @@ impl Battle {
         let gate = r.stage.plan.exits.iter().position(|e| me.alive && e.area.holds([me.x, me.y, me.z]));
         let opens = gate.is_some_and(|g| r.stage.plan.exits[g].asks.is_none_or(|key| r.bag.count(key) > 0));
         (r.leaving, r.at_gate) = (if opens { r.leaving + 1 } else { 0 }, gate);
-        let end = if !me.alive { Some(End::Dead) } else if r.leaving >= LEAVES { Some(End::Out) } else if self.step >= LASTS { Some(End::Late) } else { None };
+        let end = if !works { None } else if !me.alive { Some(End::Dead) } else if r.leaving >= LEAVES { Some(End::Out) } else if self.step >= LASTS { Some(End::Late) } else { None };
         r.end = r.end.or(end);
         let over = r.end.is_some();
         self.raid = Some(r);
@@ -679,7 +743,7 @@ impl Battle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::player::read_signs;
     use super::super::Repeat;
     use super::*;
@@ -731,6 +795,75 @@ mod tests {
         assert!(b.raid.is_none() && b.raid_truth().is_none() && b.is_foe(1, 2) && b.burden(0) == 1.0);
         let raid = BattleConfig::raid(0.0);
         assert_eq!(serde_json::from_str::<BattleConfig>(&serde_json::to_string(&raid).unwrap()).unwrap(), raid);
+    }
+
+    /// What the two kinds of match may differ in: how one is won, where, against how many, and at what hour. Everything else is one game (2027-01-01).
+    const OWN: [&str; 6] = ["mode", "size_m", "bots", "bots_play", "first_wait_s", "dark"];
+    /// Still to be joined. This list only gets shorter: a raid has no throwing yet, and the field has the rest on trial until its player can live with it.
+    const APART: [&str; 2] = ["whole", "throwables"];
+
+    #[test]
+    fn a_raid_and_a_match_in_the_field_are_one_game_with_two_endings() {
+        let of = |c: BattleConfig| serde_json::to_value(c).unwrap().as_object().unwrap().clone();
+        let (raid, field) = (of(BattleConfig::raid(0.0)), of(BattleConfig::field()));
+        let apart: Vec<&String> = raid.keys().chain(field.keys()).filter(|k| raid.get(*k) != field.get(*k) && !OWN.contains(&k.as_str()) && !APART.contains(&k.as_str())).collect();
+        assert!(apart.is_empty(), "in the one and not in the other: {apart:?}");
+    }
+
+    pub fn on_the_island(bots: u32) -> Battle {
+        let mut b = Battle::new(5, BattleConfig { whole: true, size_m: 400.0, bots, like: false, drones: false, ..BattleConfig::field() });
+        (b.config.like, b.goes_on, b.green) = (true, true, None);
+        b
+    }
+
+    #[test]
+    fn the_island_has_bodies_hunger_a_bag_and_kinds_of_rounds_too() {
+        let mut b = on_the_island(3);
+        assert!(b.raid.is_some() && !b.in_works() && b.raid_truth().is_some());
+        assert!(b.is_foe(1, 2), "on the island all are against all");
+        let lying = &b.raid.as_ref().unwrap().lying;
+        assert!(lying.iter().any(|l| matches!(of(l.ware).sort, Sort::Meal { .. })) && lying.iter().all(|l| of(l.ware).sort != Sort::Key), "{} things", lying.len());
+        // Somebody hit in the leg has a leg that is hurt, and the whole of him is what his parts are.
+        let (at, whole) = ([b.fighters[1].x, b.fighters[1].y + 0.3, b.fighters[1].z], b.fighters[1].health);
+        let harm = b.body_takes(1, at, None, 30.0, None);
+        assert!(harm > 0.0 && harm < whole);
+        // Hunger comes, and half as fast as in a raid.
+        let began = b.raid.as_ref().unwrap().bodies[0].meters;
+        (0..3).for_each(|i| b.fighters[i + 1].alive = false);
+        b.clear_field();
+        b.loot.clear();
+        b.raid.as_mut().unwrap().lying.clear();
+        b.stand(0, (200.0, 200.0), 0);
+        b.fighters[0].stays_put();
+        (0..6).for_each(|_| { b.act_unseen(&[StepInput::wait(10 * STEPS_PER_S)]).unwrap(); });
+        let now = b.raid.as_ref().unwrap().bodies[0].meters;
+        assert!((began[0] - now[0] - 2.4 * SLOWER).abs() < 0.1 && !b.over(), "{began:?} {now:?}");
+        // Rounds that lie there for everybody go into his bag, by their gun, and from there into the magazine.
+        let me = b.player().clone();
+        b.loot.push(Loot { kind: LootKind::Ammo, x: me.x, y: me.y, z: me.z, taken: false, gun: 1 });
+        b.act_unseen(&[StepInput::hold(&["f"], 1)]).unwrap();
+        let carton = wares::carton(super::super::rounds::PLAIN, 1);
+        assert!(b.loot[0].taken && b.raid.as_ref().unwrap().bag.count(carton) == 1 && b.rounds_for_each() == Some([0, 30, 0, 0]), "{:?}", b.rounds_for_each());
+        b.lying.push(Lying { what: Find::Gun(Piece { gun: 1, mag: 0, parts: Parts::default() }), at: [me.x, me.y, me.z], taken: false });
+        b.act_unseen(&[StepInput::wait(1), StepInput::hold(&["f"], 1), StepInput::wait(40), StepInput::hold(&["r"], 1), StepInput::wait(150)]).unwrap();
+        assert_eq!((b.player().armed, b.player().gun, b.player().mag, b.player().spare), (true, 1, 30, 0));
+        assert_eq!(b.raid.as_ref().unwrap().bag.count(carton), 0, "an empty carton is thrown away");
+    }
+
+    #[test]
+    fn who_bleeds_on_the_island_dresses_it_with_what_he_found() {
+        let mut b = on_the_island(1);
+        b.clear_field();
+        b.stand(0, (200.0, 200.0), 0);
+        b.raid.as_mut().unwrap().bodies[0].limbs[2].bleeds = 1;
+        b.raid.as_mut().unwrap().bag.takes(wares::DRESSING, true, 0.0);
+        b.act_unseen(&[StepInput::wait(60)]).unwrap();
+        let bled = b.player().health;
+        assert!(bled < 100.0);
+        b.act_unseen(&[StepInput::hold(&["7"], 1), StepInput::wait(250)]).unwrap();
+        b.act_unseen(&[StepInput::wait(250)]).unwrap();
+        let r = b.raid.as_ref().unwrap();
+        assert!(r.bodies[0].limbs[2].bleeds == 0 && r.treated == 1, "{:?} treated {}", r.bodies[0].limbs[2], r.treated);
     }
 
     #[test]

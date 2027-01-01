@@ -634,7 +634,7 @@ impl Battle {
     fn take_cover(&mut self, i: usize, from: (f32, f32), skill: &Skill) -> bool {
         let here = (self.fighters[i].x, self.fighters[i].z);
         // Above, a floor and four walls are cover enough, for as long as there is something to do there.
-        if self.raid.is_none() && self.upstairs(i).is_some() {
+        if !self.in_works() && self.upstairs(i).is_some() {
             let f = &self.fighters[i];
             let busy = f.reload_left > 0 || f.heal_left > 0 || f.mag < 20 && f.spare > 0 || f.health < 60.0 && f.medkits > 0;
             if busy {
@@ -663,12 +663,12 @@ impl Battle {
 
     /// How high somebody stands at a place who comes there from this level: in a works on the floor of that level, on the island on the land.
     pub(super) fn stands_at(&self, at: (f32, f32), level: f32) -> f32 {
-        if self.raid.is_some() { self.support(at.0, at.1, level + 0.1) } else { self.land.surface(at.0, at.1) }
+        if self.in_works() { self.support(at.0, at.1, level + 0.1) } else { self.land.surface(at.0, at.1) }
     }
 
     /// Whether he could stand there, on that level.
     fn free_on(&self, at: (f32, f32), level: f32) -> bool {
-        if self.raid.is_some() { let y = self.stands_at(at, level); (y - level).abs() < 0.6 && self.room_for([at.0, y, at.1]) } else { self.free(at.0, at.1) }
+        if self.in_works() { let y = self.stands_at(at, level); (y - level).abs() < 0.6 && self.room_for([at.0, y, at.1]) } else { self.free(at.0, at.1) }
     }
 
     pub(super) fn nearest_cover(&self, here: (f32, f32), from: (f32, f32), reach: f32) -> Option<(f32, f32)> {
@@ -679,7 +679,7 @@ impl Battle {
     pub(super) fn nearest_cover_on(&self, here: (f32, f32), from: (f32, f32), level: f32, reach: f32) -> Option<(f32, f32)> {
         let mut best: Option<(f32, (f32, f32))> = None;
         self.around(here.0, here.1, reach, |b| {
-            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.stands_at((b.lo[0], b.lo[1]), level) + 1.3 || self.raid.is_some() && b.y[0] > level + 0.5 {
+            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.stands_at((b.lo[0], b.lo[1]), level) + 1.3 || self.in_works() && b.y[0] > level + 0.5 {
                 return;
             }
             // Behind its middle, as seen from the other.
@@ -786,7 +786,7 @@ impl Battle {
         // From above it comes down by the stairs, whatever it goes for.
         let f = &self.fighters[i];
         let (x, y, z) = (f.x, f.y, f.z);
-        let way = if self.raid.is_none() && self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
+        let way = if !self.in_works() && self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
             let (tx, tz) = self.next_on_the_way(i, [x + way.sin() * 40.0, 0.0, z + way.cos() * 40.0]);
             (tx - x).atan2(tz - z)
         } else {

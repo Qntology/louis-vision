@@ -191,6 +191,10 @@ pub struct BattleConfig {
     /// What the match is about. A raid has a map, an end and a bag of its own (raid.rs); best made by [`BattleConfig::raid`].
     #[serde(default, skip_serializing_if = "super::raid::Mode::is_zone")]
     pub mode: super::raid::Mode,
+    /// All of the game in every mode: a bag and what it weighs, seven parts of a body, hunger and thirst, kinds of rounds. Only how a match is won is the
+    /// matter of `mode`. A raid always has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// After a stun grenade eyes come back bit by bit (dazed.rs).
     #[serde(default)]
     pub eyes_come_back: bool,
@@ -236,7 +240,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, whole: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -912,6 +916,8 @@ impl Battle {
         }
         if let Some(plan) = plan {
             battle.begins_raid(plan);
+        } else if battle.config.whole {
+            battle.begins_whole();
         }
         battle
     }
@@ -1726,7 +1732,7 @@ impl Battle {
         } else if armed {
             self.loot.push(Loot { kind: LootKind::Rifle, x, y, z, taken: false, gun });
         }
-        if self.config.calibres() {
+        if self.counts_calibres(i) {
             for (k, _) in sorts.into_iter().enumerate().filter(|s| s.1 > 0) {
                 self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, y, z: z + 0.25 * k as f32, taken: false, gun: k as u8 });
             }
@@ -2248,7 +2254,7 @@ impl Battle {
             self.notes_armour(i, n);
             self.swaps_armour(i, self.loot[n]);
         }
-        let calibres = self.config.calibres();
+        let calibres = self.counts_calibres(i);
         let f = &mut self.fighters[i];
         match self.loot[n].kind {
             LootKind::Ammo if calibres => f.gets_calibre(self.loot[n].gun, MAG),
@@ -2552,7 +2558,7 @@ impl Battle {
 
     /// Goes for what it wants: a rifle, things, the zone.
     pub(super) fn wander(&mut self, i: usize) {
-        if self.raid.is_some() {
+        if self.in_works() {
             return self.keeps_to_his_part(i);
         }
         if self.fighters[i].mind.level != Level::Old && (self.step + i as u64) % 45 == 0 {

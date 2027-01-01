@@ -40,6 +40,7 @@ pub mod glare_sense;
 pub mod drone_signs;
 pub mod tripwire;
 pub mod night_drills;
+pub(crate) mod own_body;
 pub mod own_kit;
 pub mod body;
 pub mod bots;

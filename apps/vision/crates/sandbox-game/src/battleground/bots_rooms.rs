@@ -41,7 +41,7 @@ fn place(at: [f32; 3], out: f32, far: f32, along: f32) -> (f32, f32) {
 impl Battle {
     /// Whom it knows of is outside of the room it is in and not to be seen: it waits for him where the door does not show it.
     pub(super) fn waits_in_a_room(&mut self, i: usize, known: Known, far: f32, skill: &Skill) -> bool {
-        if !self.config.rooms || skill.cover == 0.0 || self.raid.is_some() || far > COMES_M {
+        if !self.config.rooms || skill.cover == 0.0 || self.in_works() || far > COMES_M {
             return false;
         }
         let f = &self.fighters[i];
@@ -109,7 +109,7 @@ impl Battle {
 
     /// It wants to somebody who is in a house, and is outside itself: by the door nearest to it, along the wall and round the edge. True: it is at that.
     pub(super) fn goes_in_by_the_rules(&mut self, i: usize, known: Known, skill: &Skill) -> bool {
-        if !self.config.rooms || self.raid.is_some() {
+        if !self.config.rooms || self.in_works() {
             return false;
         }
         let f = &self.fighters[i];

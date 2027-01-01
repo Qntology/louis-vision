@@ -147,6 +147,10 @@ impl Battle {
         let mut hung = HouseLamps::default();
         for (n, h) in self.houses.iter().enumerate() {
             hung.first.push(hung.all.len() as u32);
+            // The passage under the works has none: whoever goes there takes a lamp along.
+            if !self.config.mode.is_zone() && h.floor < super::foundry::GROUND - 0.5 {
+                continue;
+            }
             let mut hangs = |storey: u32, kind: Fixture, at: [f32; 3], out: f32, dice: &mut Rng| {
                 let (burns, flickers) = (dice.next_f32() < BURN[kind as usize], dice.next_f32() < 0.3);
                 hung.all.push(HouseLamp { house: n as u32, storey, kind, at, along_x: h.hi[0] - h.lo[0] > h.hi[1] - h.lo[1], out, burns, broke: None, flickers: if flickers && kind == Fixture::Tube { FLICKERS } else { 0 } });
