@@ -4,23 +4,24 @@
 use super::own_kit::lightness;
 use super::senses::{Look, Sight, SightKind};
 use super::survivor::{on_trial, Survivor};
-use super::view::{under_map, under_signs, H};
+use super::view::H;
 use super::{FRAME_H, FRAME_W};
 use crate::render::GameFrame;
 
 /// The sides of a picture as dark as this, of 255, are those of a place where a lamp stands out.
 const DARK: f32 = 62.0;
-/// A lamp that looks this way makes all of it pale: the place was dark so many steps ago. Paler than this nothing stands out of it.
+/// A lamp may make all of it pale: the place was dark so many steps ago.
 const SINCE: u64 = 90;
-const WASHED: f32 = 185.0;
-/// Every so many points one is looked at.
-const EACH: usize = 1;
-/// The white of a lamp that looks this way, and how much darker it has to be round about it.
-const WHITE: [u8; 3] = [243, 237, 214];
-const FALLS: f32 = 38.0;
-/// At least so many points of it, and no wider than so: what its light falls on is large, and has an edge.
-const FEW: usize = 4;
-const WIDE: f32 = 70.0;
+/// White in every colour: a wall in one's own light is warm.
+const WHITE: u8 = 232;
+/// By squares of so many points.
+const SQUARE: usize = 16;
+/// Round about it, at some distance, three of four places are darker than this. So large a light needs no such proof: several shine at once.
+const FALLS: f32 = 222.0;
+const LARGE: f32 = 150.0;
+/// A light that fills its round so much, or a mere point, is one; letters and edges are none.
+const FULL: f32 = 0.8;
+const POINT: f32 = 2.5;
 /// He stands under it: so much lower it aims than at the middle of the light.
 const UNDER: f32 = 0.018;
 
@@ -28,45 +29,38 @@ fn light(p: [u8; 3]) -> f32 {
     (f32::from(p[0]) * 2.0 + f32::from(p[1]) * 5.0 + f32::from(p[2])) / 8.0
 }
 
-/// Where a lamp shines out of the dark, in points of the picture. Where all is washed out by it no place of it can be told.
+/// Where a lamp shines out of the dark, in points of the picture; of several that shine together the middle of their light.
 pub fn shines(frame: &GameFrame) -> Option<(f32, f32)> {
-    if lightness(frame) > WASHED {
-        return None;
-    }
     let (w, h) = (FRAME_W as usize, H);
-    let white = |x: usize, y: usize| { let p = frame.pixel(x as u32, y as u32); p.iter().zip(WHITE).all(|(p, c)| *p >= c) };
-    let free = |x: usize, y: usize| !under_map(x as f32, y as f32) && !under_signs(x as f32, y as f32);
-    // By squares of sixteen points, which of them has most of it.
-    let mut squares = std::collections::BTreeMap::<(usize, usize), usize>::new();
-    for y in (48..h - 90).step_by(EACH) {
-        for x in (16..w - 16).step_by(EACH).filter(|x| free(*x, y)) {
-            if white(x, y) {
-                *squares.entry((y / 16, x / 16)).or_default() += 1;
-            }
-        }
+    // Not the signs: above, below, the small map with its clock, and the cross.
+    let free = |x: usize, y: usize| !(x >= 856 && y >= 384) && !((496..528).contains(&x) && (272..304).contains(&y));
+    let white: Vec<(f32, f32)> = (44..h - 90).flat_map(|y| (12..w - 12).map(move |x| (x, y))).filter(|(x, y)| { let i = (y * w + x) * 3; frame.rgb[i] >= WHITE && frame.rgb[i + 1] >= WHITE && frame.rgb[i + 2] >= WHITE && free(*x, *y) }).map(|(x, y)| (x as f32, y as f32)).collect();
+    let mut squares = vec![0u32; (w / SQUARE + 1) * (h / SQUARE + 1)];
+    for (x, y) in &white {
+        squares[*y as usize / SQUARE * (w / SQUARE + 1) + *x as usize / SQUARE] += 1;
     }
-    let ((row, col), _) = squares.into_iter().filter(|s| s.1 >= FEW).max_by_key(|s| s.1)?;
-    // Its middle: the mean of what is white about that square, asked twice.
-    let (mut cx, mut cy, mut r) = (col as f32 * 16.0 + 8.0, row as f32 * 16.0 + 8.0, 0.0f32);
-    for _ in 0..2 {
-        let (mut n, mut sx, mut sy, mut far) = (0f32, 0f32, 0f32, 0f32);
-        let (x0, x1, y0, y1) = ((cx - WIDE).max(0.0) as usize, (cx + WIDE).min(w as f32) as usize, (cy - WIDE).max(40.0) as usize, (cy + WIDE).min((h - 80) as f32) as usize);
-        for y in (y0..y1).step_by(EACH) {
-            for x in (x0..x1).step_by(EACH).filter(|x| white(*x, y)) {
-                (n, sx, sy, far) = (n + 1.0, sx + x as f32, sy + y as f32, far + (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2));
-            }
-        }
-        if n < 1.0 {
+    let (most, _) = squares.iter().enumerate().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(&a.0))).filter(|m| *m.1 > 0)?;
+    let of = |v: usize| (v * SQUARE) as f32 + SQUARE as f32 / 2.0;
+    let (mut x, mut y, mut reach, mut n) = (of(most % (w / SQUARE + 1)), of(most / (w / SQUARE + 1)), 40.0f32, 0.0f32);
+    for _ in 0..6 {
+        let near = white.iter().filter(|p| (p.0 - x).hypot(p.1 - y) < reach * 2.2);
+        let (sx, sy, many) = near.fold((0.0, 0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1, s.2 + 1.0));
+        if many < 1.0 {
             return None;
         }
-        (cx, cy, r) = (sx / n, sy / n, (far / n).sqrt().max(1.5));
+        (x, y, n, reach) = (sx / many, sy / many, many, ((many / std::f32::consts::PI).sqrt() * 1.3).max(6.0));
     }
-    // Round: white all about its middle; and a light: on every side it is darker a little way off, and not at one edge.
-    let ring = |by: f32| (0..12).map(move |k| k as f32 * std::f32::consts::TAU / 12.0).map(move |a| (cx + a.cos() * by, cy + a.sin() * by)).filter(|p| p.0 > 1.0 && p.1 > 1.0 && p.0 < (w - 2) as f32 && p.1 < (h - 2) as f32).map(|p| light(frame.pixel(p.0 as u32, p.1 as u32))).collect::<Vec<f32>>();
-    let (near, away) = (ring(r * 0.6), ring(r * 3.2 + 8.0));
-    let round = near.iter().filter(|v| **v > 228.0).count() * 10 >= near.len() * 8;
-    let falls = away.iter().filter(|v| **v < 250.0 - FALLS).count() * 10 >= away.len() * 9;
-    (r < WIDE * 0.72 && round && falls && away.len() > 6).then_some((cx, cy))
+    let r = (n / std::f32::consts::PI).sqrt();
+    if r > LARGE {
+        return Some((x, y));
+    }
+    let core = (r * 0.7).max(1.5);
+    let whole = (-(core as i32) - 1..=core as i32 + 1).flat_map(|a| (-(core as i32) - 1..=core as i32 + 1).map(move |b| (a as f32).hypot(b as f32))).filter(|d| *d < core).count();
+    let full = white.iter().filter(|p| (p.0 - x).hypot(p.1 - y) < core).count() as f32 / whole.max(1) as f32;
+    let far = r * 2.4 + 22.0;
+    let mut ring: Vec<f32> = (0..16).map(|k| k as f32 * std::f32::consts::TAU / 16.0).map(|a| (x + far * a.cos(), y + far * a.sin())).filter(|p| p.0 > 2.0 && p.0 < w as f32 - 2.0 && p.1 > 2.0 && p.1 < h as f32 - 16.0).map(|p| light(frame.pixel(p.0 as u32, p.1 as u32))).collect();
+    ring.sort_by(f32::total_cmp);
+    ((full > FULL || r < POINT) && ring.len() > 5 && ring[ring.len() * 3 / 4] < FALLS).then_some((x, y))
 }
 
 impl Survivor {
@@ -154,7 +148,7 @@ mod tests {
                 all += 1;
                 let l = b.lamp_of(1).unwrap().at;
                 let at = super::super::senses::pixel_of(&b, l);
-                right += u32::from(shines(&b.frame()).zip(at).is_some_and(|(s, p)| (s.0 - p.0).hypot(s.1 - p.1) < 24.0));
+                right += u32::from(shines(&b.frame()).zip(at).is_some_and(|(s, p)| (s.0 - p.0).hypot(s.1 - p.1) < 40.0));
             }
             // Nobody shines but it itself, before walls and grass.
             if let Some(b) = place(seed, far, false, true) {

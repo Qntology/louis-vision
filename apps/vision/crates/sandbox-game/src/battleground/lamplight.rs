@@ -218,9 +218,9 @@ impl View<'_> {
                     whose = whose.max(of_it);
                 }
                 // Where more than one lights it the film is burnt: the sum climbs to white at once, and its rim is warm.
-                let burnt = soft(0.12, 0.6, shine - whose);
+                let burnt = soft(0.04, 0.42, shine - whose);
                 let (light, edge) = ((shine * (1.0 + 1.6 * burnt)).min(1.6), 1.0 - soft(0.5, 1.05, shine));
-                let (cool, warm) = ([0.84, 0.94, 1.06], [1.02, 0.92, 0.58]);
+                let (cool, warm) = ([0.84, 0.94, 1.06], [1.04, 0.90, 0.46]);
                 for k in 0..3 {
                     let tint = 1.0 + (cool[k] - 1.0 + (warm[k] - cool[k]) * burnt) * edge;
                     p[k] = (f32::from(p[k]) * dimmed * (1.0 - 0.9 * shine.min(1.0)) + 255.0 * light * tint).min(255.0) as u8;
