@@ -145,7 +145,10 @@ pub fn worth_by(gun: u8, parts: Parts, metres: f32, fit: bool) -> f32 {
     // An eye sees half as wrong through four powers.
     let eye = 0.0042 / parts.times().sqrt();
     // The slower the round, the more he has moved, and the more it falls.
-    let (leads, drops) = (0.35 / g.speed, 1.5 * metres / (g.speed * g.speed));
+    let fast = if fit { metres / super::fly::Flies::of(gun).time(metres) } else { g.speed };
+    // Of how he goes some is misjudged. By the rules of fitting.rs, where rounds may need half a second, as much as a quarter of a run: assumed.
+    let wrong = if fit { 1.2 } else { 0.35 };
+    let (leads, drops) = (wrong / fast, 1.5 * metres / (fast * fast));
     let off = metres * (strays * strays + climbs * climbs + aside * aside + sways * sways + eye * eye + leads * leads + drops * drops).sqrt();
     let hits = 1.0 - (-(0.30 / off.max(0.01)).powi(2)).exp();
     let every = g.every * if g.auto { 1.0 } else { 1.35 };
