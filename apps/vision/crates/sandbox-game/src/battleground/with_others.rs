@@ -105,12 +105,14 @@ impl Survivor {
         let (eye, (sin, cos)) = (self.own_place(), yaw.sin_cos());
         let camera = [eye[0] - BEHIND[0] * sin + BEHIND[1] * cos, eye[1] - BEHIND[0] * cos - BEHIND[1] * sin];
         // One of them is one person: of all who are seen on his side the nearest to where he is. The others are foes, though they stand close beside him.
+        // Side by side before a door nobody knows to a foot where the picture is taken from, and one took the other for a foe (980501, rooms).
+        let close = if self.rooms.places { 0.4 } else { 0.0 };
         for (_, m) in self.others.as_ref()?.squad.known(self.now) {
             let beside = |from: P, right: f32| {
                 let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
                 let far = dx.hypot(dz).max(0.5);
                 let off = turn_between(yaw + right, dx.atan2(dz)).abs();
-                (far < SEEN_M && off < (1.2 / far).atan() + 0.03).then_some(off)
+                (far < SEEN_M && off < (1.2 / far).atan() + 0.03 + if far < 4.0 { close } else { 0.0 }).then_some(off)
             };
             let him = |s: &Sight| if s.kind != SightKind::Person { None } else { [Some(eye), self.third.then_some(camera)].into_iter().flatten().filter_map(|from| beside(from, s.right)).min_by(f32::total_cmp) };
             let nearest = |all: &[Sight]| all.iter().enumerate().filter_map(|(i, s)| him(s).map(|off| (i, off))).min_by(|a, b| a.1.total_cmp(&b.1));
@@ -226,6 +228,10 @@ impl Survivor {
         let Some(o) = self.others.as_mut().filter(|o| !o.squad.may_fire(me, way, far, now)) else { return };
         o.did[2] += 1;
         let nearest = o.squad.known(now).map(|(_, m)| turn_between(way, (m.at[0] - me[0]).atan2(m.at[1] - me[1]))).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
+        if self.rooms.places {
+            // The turn that is not made does not count. It did, and from then on it looked over everybody's head (980501, rooms).
+            self.pitch += act[..at].iter().map(|s| s.dy * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT;
+        }
         *act = vec![StepInput::hold(&[if nearest > 0.0 { "a" } else { "d" }], 10)];
         self.meant = 0.0;
     }

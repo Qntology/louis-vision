@@ -1734,6 +1734,8 @@ impl Survivor {
         }
         // At its door it goes on before it is in.
         let room = self.indoors || self.house_m.is_some_and(|m| m < AT_THE_DOOR_M);
+        // By the rules for rooms it is off as long as it waits outside, and goes on with the first step in.
+        let room = self.rooms.wants_light().unwrap_or(room);
         let sees = look.sights.iter().any(|s| s.kind == SightKind::Person).then(|| self.own.away());
         let yaw = signs.heading.unwrap_or(0.0);
         let heard: Vec<super::own_kit::Heard> = [NoiseKind::Shot, NoiseKind::Steps, NoiseKind::Reload].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.5 && b.sure > 0.5 && signs.heading.is_some()).map(|b| (turn_between(yaw, b.at), b.metres)).collect();

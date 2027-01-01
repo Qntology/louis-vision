@@ -29,6 +29,8 @@ const SHOOTS: u32 = 8;
 /// So far past the edge the eye has to be to see him, and so far behind it the shoulder to be hidden.
 const SEES_M: f32 = 0.14;
 const HIDDEN_M: f32 = 0.6;
+/// How far down it looks to throw something over the doorstep.
+const LOW: f32 = -0.55;
 /// Where it stands inside: so far off the wall, and so far past the frame.
 const IN_M: f32 = 0.85;
 const ALONG_M: f32 = 1.5;
@@ -182,6 +184,11 @@ impl Rooms {
         self.task.is_some()
     }
 
+    /// Before the door a lamp only says where it stands; inside it shows the corners and blinds who sits there.
+    pub(super) fn wants_light(&self) -> Option<bool> {
+        self.task.map(|t| matches!(t.stage, Stage::GoesIn | Stage::Sweeps(_)) && !t.leaves)
+    }
+
     /// For a log.
     pub fn says(&self) -> String {
         self.task.map_or("no room".into(), |t| format!("{:?} side {} to {} angle {:.2} gap {:.1?} out {:.2} half {:.2} shut {}", t.stage, t.side, t.to, t.angle, t.gap.at, t.gap.out, t.gap.half, t.gap.shut))
@@ -271,6 +278,10 @@ impl Survivor {
         });
         self.rooms.learns(seen, self.behind.stands_at(), self.now);
         let foe = self.whom_to_fire_at(look, yaw);
+        if self.others.is_some() && self.on_the_island().is_none() && foe.is_none() && !signs.hurt && self.asked < 6 {
+            // Words about places are of no use to who has not looked at the map.
+            return Some(self.ask_map());
+        }
         self.minds_the_plan(yaw);
         if self.rooms.task.is_none() {
             self.begins_a_room(signs, yaw, foe);
@@ -348,7 +359,9 @@ impl Survivor {
             let at = self.behind.stands_at();
             eprintln!("[BATTLE ROOMS] t{} at {at:.1?} indoors {} hurry {} house {:?} wants {:?} yaw {:.0} gaps {:?}", self.now, self.indoors, self.hurry, self.house_m, self.wants_into, yaw.to_degrees(), self.rooms.gaps.iter().map(|g| (away(g.at, at), g.of(at), g.window, g.shut, self.is_wanted(g), self.now - g.seen)).collect::<Vec<_>>());
         }
-        if self.indoors || self.hurry || signs.health < 35.0 || foe.is_some_and(|f| f.up > -0.05) {
+        // Who does not know yet where on the map he is can tell the others of no door.
+        let lost = self.others.is_some() && self.on_the_island().is_none();
+        if lost || self.indoors || self.hurry || signs.health < 35.0 || foe.is_some_and(|f| f.up > -0.05) {
             return;
         }
         let at = self.behind.stands_at();
@@ -776,7 +789,7 @@ impl Survivor {
     /// Something that blinds, over the doorstep, when somebody is known to be in there.
     fn throws_it_in(&mut self, signs: &Signs, yaw: f32, task: &Task) -> Option<Vec<StepInput>> {
         let him = self.him_behind(&task.gap).or_else(|| self.heard_behind(&task.gap))?;
-        if signs.stuns == 0 || !self.like || !self.real || task.leaves || self.a_mate_is_inside(&task.gap) {
+        if signs.stuns + signs.grenades == 0 || !self.like || !self.real || task.leaves || self.a_mate_is_inside(&task.gap) {
             return None;
         }
         // From beside the frame across the doorway into the room: at a place on the floor two to four metres behind the door.
@@ -794,7 +807,19 @@ impl Survivor {
         }
         self.holds = [signs.grenades > 0, signs.smokes > 0, true];
         self.rooms.did.stuns += 1;
-        let mut act = self.throw("8", turn_between(yaw, aside), -0.55);
+        let mut act = if signs.stuns > 0 {
+            self.throw("8", turn_between(yaw, aside), LOW)
+        } else {
+            // What breaks bones burns in the hand till only the flight is left: on the floor for three seconds he would run from it.
+            let holds = |keys: &[&str], steps: u32| StepInput { buttons: vec!["0".into()], ..StepInput::hold(keys, steps) };
+            let mut act = self.aim(turn_between(yaw, aside), LOW - self.pitch);
+            (0..self.presses_for("5")).for_each(|_| act.extend(press("5", 3)));
+            act.extend([StepInput::wait(8), holds(&[], 2), holds(&["r"], 1)]);
+            act.extend([holds(&[], 40), holds(&[], 40), holds(&[], 30), StepInput::wait(super::super::world::THROWN_IN + 2)]);
+            act.extend(press("1", 2));
+            act.extend(self.aim(0.0, -self.pitch));
+            act
+        };
         // Back behind the wall before it bursts, with the eyes away from it.
         let back = way(at, self.beside(task));
         act.extend(turn(turn_between(aside, back), &["w"]));

@@ -120,7 +120,10 @@ impl Survivor {
         }
         let new = words.into_iter().filter(|w| w.parts[me] > 0 && w.state != RoomState::Clear && !self.rooms.says.done.contains(&(w.by, w.since))).min_by_key(|w| (w.by, u64::MAX - w.since));
         let mine = self.rooms.says.plan.filter(|_| self.rooms.task.is_some());
-        if let Some(word) = new.filter(|w| !self.indoors && mine.is_none_or(|m| (w.by, u64::MAX - w.since) < (m.by, u64::MAX - m.since))) {
+        if std::env::var_os("BATTLE_ROOMS").is_some() {
+            eprintln!("[BATTLE PLAN] t{now} {me} island {:?} indoors {} rank {} of {} plan {:?} new {new:?}", self.on_the_island(), self.indoors, self.my_rank(), self.how_many(), self.rooms.says.plan.map(|p| (p.by, p.since, p.parts)));
+        }
+        if let Some(word) = new.filter(|w| !self.indoors && self.on_the_island().is_some() && mine.is_none_or(|m| (w.by, u64::MAX - w.since) < (m.by, u64::MAX - m.since))) {
             self.takes_part(word);
         }
         if self.rooms.task.is_none() {
