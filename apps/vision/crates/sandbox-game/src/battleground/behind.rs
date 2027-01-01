@@ -1731,6 +1731,52 @@ mod tests {
     use super::super::super::{BattleConfig, Level};
     use super::*;
 
+    /// How far somebody as wide as he is could walk towards `a` before whom a thing stands from `left` to `right`, so deep before his feet.
+    fn walks(a: f32, deep: f32, [left, right]: [f32; 2]) -> f32 {
+        let hits = |beside: f32| { let (x, z) = (beside * a.cos(), -beside * a.sin()); let t = (deep - z) / a.cos(); (t > 0.0 && (left..right).contains(&(x + t * a.sin()))).then_some(t) };
+        [-0.34f32, 0.0, 0.34].into_iter().filter_map(hits).fold(10.0, f32::min)
+    }
+
+    #[test]
+    fn by_the_camera_on_its_chest_it_knows_what_it_stands_right_before_and_where_that_ends() {
+        // So near that its left edge is in no look past the right one, and so far that both are in the first.
+        for (deep, sides, both) in [(0.6, [-0.25, 0.22], false), (1.5, [-0.25, 0.22], true), (0.9, [-5.0, 0.3], false), (0.7, [-0.4, 1.8], false)] {
+            let mut p = Survivor::of(&BattleConfig { ..BattleConfig::field() });
+            p.now = 100;
+            let looks = |p: &mut Survivor, yaw: f32| p.behind.ways = (0..super::super::super::senses::WAYS).map(|i| super::super::super::senses::way_by(i, 512.0)).map(|a| (a, walks(a + yaw, deep, sides))).collect();
+            looks(&mut p, 0.0);
+            let mut act = p.takes_what_stands_before_it(0.0, 0.0).expect("something stands there");
+            if !act.is_empty() {
+                // Its end is not in the picture: it turns there.
+                let turned = act.iter().map(|s| s.dx).sum::<i32>() as f32 * RAD_PER_COUNT;
+                assert!(turned > 0.5);
+                looks(&mut p, turned);
+                act = p.takes_what_stands_before_it(turned, 0.0).expect("and there it ends");
+            }
+            assert!(act.is_empty());
+            let kept = p.behind.kept.expect("it keeps behind it");
+            let (left, right, ahead) = kept.place.across([0.0; 2], 0.0);
+            assert!((right - sides[1]).abs() < 0.12 + 0.1 * sides[1].abs() && ahead < 1.9, "{sides:?}: {right} {ahead}");
+            // The left one it has right, or it says that it does not know it.
+            assert_eq!(kept.place.open[0], both, "{deep} {sides:?}");
+            assert!(!both || (left - sides[0]).abs() < 0.15 && kept.place.wall.is_none(), "{left}");
+        }
+        // Nothing stands there.
+        let mut p = Survivor::of(&BattleConfig::field());
+        p.behind.ways = (0..32).map(|i| (super::super::super::senses::way_by(i, 512.0), 10.0)).collect();
+        assert!(p.takes_what_stands_before_it(0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn by_the_camera_on_its_chest_it_comes_out_looks_fires_and_goes_back() {
+        let (mut won, mut outs, mut n) = (0, 0, 0);
+        for seed in 986_101..986_107 {
+            let Ok(f) = at_cover(seed, BattleConfig::field(), Level::High, How::Leans, Begins { beside: 0.0, told: true, after_s: 0.0 }, |_, _| {}) else { continue };
+            (won, outs, n) = (won + u32::from(f.won), outs + f.outs, n + 1);
+        }
+        assert!(n >= 5 && outs >= n && won * 2 >= n, "{won} of {n}, {outs} times out");
+    }
+
     #[test]
     fn a_spot_behind_a_thing_is_hidden_and_close_to_its_right_edge() {
         let wall = |way: f32| Place::told([0.0, 0.0], 5.0, Some([on([0.0; 2], right_of(way), -5.0), on([0.0; 2], right_of(way), 5.0)]), 2.6);
