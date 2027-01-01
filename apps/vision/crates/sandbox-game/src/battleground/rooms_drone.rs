@@ -311,5 +311,27 @@ mod tests {
             p.now += 10;
         }
         assert!(nearest < 0.5, "{before} and then {nearest}");
+        // And with something that blinds he takes one step out and throws, and does not go back and forth before the open door. But not under the eyes of him
+        // who stands right behind it.
+        let throws = |him: P| {
+            let mut p = pilot(&b);
+            p.rooms.flight = None;
+            p.rooms.him.push((him, p.now));
+            let signs = Signs { stuns: 1, ..signs };
+            let mut yaw = 0.0;
+            for k in 0..12 {
+                let act = p.goes_into_rooms(&frame, &Signs { heading: Some(yaw), ..signs }, &Look::default()).expect("it is at the door");
+                if p.rooms.did.stuns > 0 {
+                    return Some((k, p.behind.stands_at()));
+                }
+                p.behind.covers.goes_for_a_test(&act, yaw);
+                yaw += heads(&act).last().copied().unwrap_or(0.0);
+                p.now += 10;
+            }
+            None
+        };
+        let (looks, from) = throws([2.5, -3.0]).expect("it throws");
+        assert!(looks <= 5 && DOOR.of(from).1 < 1.2, "after {looks} looks from {from:?}");
+        assert!(throws([0.0, -3.0]).is_none());
     }
 }

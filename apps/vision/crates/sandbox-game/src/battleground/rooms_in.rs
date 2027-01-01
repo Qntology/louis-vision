@@ -29,6 +29,8 @@ const SHOOTS: u32 = 8;
 /// So far past the edge the eye has to be to see him, and so far behind it the shoulder to be hidden.
 const SEES_M: f32 = 0.14;
 const HIDDEN_M: f32 = 0.6;
+/// So far behind the line past the edge nothing of it is in the open.
+const SHOULDER_M: f32 = 0.25;
 /// How far down it looks to throw something over the doorstep.
 const LOW: f32 = -0.55;
 /// Where it stands inside: so far off the wall, and so far past the frame.
@@ -728,7 +730,9 @@ impl Survivor {
             self.now_does(Stage::Flies);
             return self.goes_back_to_fly(yaw);
         }
-        if self.rooms.scouted && away(at, self.beside(&task)) > 0.5 && self.now < task.stage_since + 60 {
+        // Back along the wall from where it flew. Nearer to the door than the frame it stands to throw, and does not go back and forth between the two places.
+        let past_the_frame = task.gap.of(at).1 * task.side - task.gap.half - PAST_IT;
+        if self.rooms.scouted && past_the_frame > 0.5 && self.now < task.stage_since + 60 {
             return Some(self.sidles(yaw, self.beside(&task), way(self.beside(&task), leaf), false, 10, &[]));
         }
         if let Some(act) = self.throws_it_in(signs, yaw, &task) {
@@ -893,8 +897,13 @@ impl Survivor {
         let edge = way(at, gap.place(0.1, task.side * (gap.half - 0.2)));
         // The frame stands between: a step out first.
         let wide = turn_between(edge, aside) * task.side;
-        if wide < 0.0 && task.angle <= BEGINS {
-            let spot = gap.place(1.25, task.side * (gap.half + 0.15));
+        let spot = gap.place(1.25, task.side * (gap.half + 0.15));
+        let steps_out = wide < 0.0 && task.angle <= BEGINS;
+        // Both its hands are full for two seconds: not where he whom it knows of has it before his rifle. Then it comes out at him round the edge instead.
+        if self.him_behind(&gap).is_some_and(|him| Self::past_the_edge(&gap, task.side, if steps_out { spot } else { at }, him) < SHOULDER_M) {
+            return None;
+        }
+        if steps_out {
             if away(spot, at) > 0.3 && self.now < task.stage_since + 120 {
                 return Some(self.sidles(yaw, spot, way(spot, to), false, 10, &[]));
             }
