@@ -342,10 +342,11 @@ mod tests {
 
     #[test]
     fn a_raid_can_be_won_and_searching_pays() {
-        let ends = raids(BOTS, 30, Runner::default);
+        let ends = raids(BOTS, 60, Runner::default);
         let out = ends.iter().filter(|e| e.0 == End::Out).count();
-        // About four of ten come out (80 seeds of the drill): fewer than seven of thirty would be another game.
-        assert!(out >= 7 && ends.iter().filter(|e| e.1 > 1500).count() >= 5, "{ends:?}");
+        // About four of ten come out (140 seeds of the drill, 52 with the guns fitted by their class and 52 without): fewer than fourteen of sixty would be
+        // another game. Of the first thirty alone 6 come out with them and 8 without: too few to say anything.
+        assert!(out >= 14 && ends.iter().filter(|e| e.1 > 1500).count() >= 10, "{ends:?}");
         let straight = raids(BOTS, 12, Runner::straight);
         assert!(straight.iter().filter(|e| e.0 == End::Out).count() >= 7 && straight.iter().all(|e| e.1 == 0), "{straight:?}");
     }

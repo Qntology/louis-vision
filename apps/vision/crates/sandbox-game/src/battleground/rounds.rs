@@ -108,10 +108,11 @@ impl Battle {
     pub(super) fn notes_drop(&mut self, i: usize, what: &Find) {
         let (seat, n) = (self.seat(), self.lying.len());
         let hand = usize::from(self.fighters[i].kit.second);
+        let began = self.config.begins_with(0).with(RAIL, LAMP);
         let Some(r) = self.raid.as_mut().filter(|_| i == seat) else { return };
         let origin = match what {
             Find::Gun(_) => Origin { kind: r.pouch.loaded[hand], own: r.own_guns[hand] },
-            Find::Part { slot, kind } => Origin { own: (r.own_guns[0] || r.own_guns[1]) && (*slot as usize, *kind) == (RAIL, LAMP), ..Origin::default() },
+            Find::Part { slot, kind } => Origin { own: (r.own_guns[0] || r.own_guns[1]) && began.0[*slot as usize] == *kind, ..Origin::default() },
             Find::Wear(_) | Find::Drone { .. } | Find::Wire => return,
         };
         r.origins.insert(n, origin);

@@ -196,7 +196,7 @@ pub struct RaidTruth {
 impl BattleConfig {
     /// A raid through Foundry by the closest rules. `dark`: 0 for the day, 1 for the same works at night.
     pub fn raid(dark: f32) -> Self {
-        BattleConfig { mode: Mode::Raid, size_m: foundry::SIZE, bots: BOTS, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, throwables: false, ..BattleConfig::official_close() }
+        BattleConfig { mode: Mode::Raid, size_m: foundry::SIZE, bots: BOTS, bots_play: Level::Low, dark, lamps: true, parts: true, parts_fit: !on_trial("official-parts"), dim_rooms: true, throwables: false, ..BattleConfig::official_close() }
     }
 }
 
@@ -216,6 +216,7 @@ impl Battle {
         self.cars.clear();
         self.loot.clear();
         self.lying.clear();
+        self.makes.clear();
         self.zone.r = 8.0 * self.config.size_m;
         self.next_zone = self.zone;
         // The clock of the zone is that of the raid.
@@ -265,7 +266,7 @@ impl Battle {
             (f.x, f.y, f.z, f.yaw, f.goal, f.goal_y) = (at[0], at[1], at[2], yaw, (at[0], at[2]), at[1]);
             f.stays_put();
             let gun = if i == 0 { 0 } else { 2 };
-            f.takes_in_hand(Piece { gun, mag: Parts::default().holds(gun), parts: Parts::default().with(RAIL, LAMP) });
+            f.takes_in_hand(Piece { gun, mag: Parts::default().holds(gun), parts: self.config.begins_with(gun).with(RAIL, LAMP) });
             f.spare = 2 * wares::CARTON_HOLDS;
             if i == 0 {
                 f.medkits = 1;

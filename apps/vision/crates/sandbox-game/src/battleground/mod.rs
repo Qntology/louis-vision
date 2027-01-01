@@ -26,6 +26,7 @@ mod fine_ground;
 mod fine_leaves;
 pub mod island_eyes;
 pub mod kicks;
+pub mod fitting;
 pub mod kit;
 pub mod kit_signs;
 pub mod lamp;
