@@ -7,7 +7,7 @@
 //! turns it about that point. Whom the camera sees it is told here ([`told_from_above`]); the learned eye that looks at the drone's own pictures is to answer
 //! in the same place, [`super::rooms_in::Rooms::from_above`], when there is one. How long and how far everything is, is assumed.
 
-use super::super::drone::{HANDS_FULL, KEY};
+use super::super::drone::{CARRIED, FAST, HANDS_FULL, KEY, SLOWEST_AS_FROM};
 use super::super::drone_signs::read_box;
 use super::super::squad::{RoomState, Word};
 use super::rooms_in::{away, Stage, P};
@@ -17,8 +17,6 @@ use super::*;
 pub(super) const STANDS_M: f32 = 3.4;
 /// How far from the point the camera hangs in a room, and how far over the floor the point is.
 const NEAR_M: f32 = 1.05;
-/// The point goes so far over the ground in a step, by the published way the box flies it (drone.rs).
-const CARRIES_M: f32 = 1.1 * 8.0 / STEPS_PER_S as f32;
 /// Steps the drone is behind the hand.
 const LATE: u32 = 20;
 /// Once round in so many steps.
@@ -104,6 +102,8 @@ impl Survivor {
         let inward = gap.out + PI;
         let (out, along) = places[f.place];
         let to = gap.place(out - if f.place == 0 { NEAR_M } else { 0.0 }, along);
+        // The point goes so far over the ground in a step, as the box flies it (drone.rs).
+        let carries = (CARRIED * f.far.max(SLOWEST_AS_FROM)).min(FAST) / STEPS_PER_S as f32;
         let mut act: Vec<StepInput> = Vec::new();
         let off = turn_between(f.round, inward);
         if f.place == 0 && (off.abs() > 0.1 || f.far > NEAR_M * 1.1 || f.steep > 0.2) {
@@ -116,15 +116,15 @@ impl Survivor {
             if f.far > NEAR_M * 1.1 {
                 f.far = (f.far / 1.08f32.powi(n as i32)).max(1.0);
             }
-        } else if away(f.about, to) > CARRIES_M * 0.7 {
+        } else if away(f.about, to) > carries * 0.8 {
             // The keys carry the point by where the camera looks: one of eight ways each time.
             const WAYS8: [&[&str]; 8] = [&["w"], &["w", "d"], &["d"], &["s", "d"], &["s"], &["s", "a"], &["a"], &["w", "a"]];
             let way = super::rooms_in::way(f.about, to);
             let k = (turn_between(f.round, way) / (PI / 4.0)).round() as i32;
             let heading = f.round + k as f32 * PI / 4.0;
-            let n = ((away(f.about, to) * turn_between(heading, way).cos() / CARRIES_M).round() as u32).clamp(1, 6);
+            let n = ((away(f.about, to) * turn_between(heading, way).cos() / carries).round() as u32).clamp(1, 10);
             act.push(StepInput::hold(WAYS8[k.rem_euclid(8) as usize], n));
-            f.about = [f.about[0] + heading.sin() * CARRIES_M * n as f32, f.about[1] + heading.cos() * CARRIES_M * n as f32];
+            f.about = [f.about[0] + heading.sin() * carries * n as f32, f.about[1] + heading.cos() * carries * n as f32];
             f.settles = 0;
         } else if f.settles < LATE {
             act.push(StepInput::wait(5));

@@ -377,7 +377,7 @@ impl Survivor {
     fn begins_a_room(&mut self, signs: &Signs, yaw: f32, foe: Option<Sight>) {
         if std::env::var_os("BATTLE_ROOMS").is_some() {
             let at = self.behind.stands_at();
-            eprintln!("[BATTLE ROOMS] t{} at {at:.1?} indoors {} hurry {} house {:?} wants {:?} yaw {:.0} gaps {:?}", self.now, self.indoors, self.hurry, self.house_m, self.wants_into, yaw.to_degrees(), self.rooms.gaps.iter().map(|g| (away(g.at, at), g.of(at), g.window, g.shut, self.is_wanted(g), self.now - g.seen)).collect::<Vec<_>>());
+            eprintln!("[BATTLE ROOMS] t{} at {at:.1?} indoors {} hurry {} house {:?} wants {:?} yaw {:.0} gaps {:?}", self.now, self.indoors, self.hurry, self.house_m, self.wants_into, yaw.to_degrees(), self.rooms.gaps.iter().map(|g| (away(g.at, at), g.of(at), g.window, g.shut, self.is_wanted(g), self.now.saturating_sub(g.seen))).collect::<Vec<_>>());
         }
         // Who does not know yet where on the map he is can tell the others of no door.
         let lost = self.others.is_some() && self.on_the_island().is_none();
@@ -487,6 +487,7 @@ impl Survivor {
         } else {
             act.push(StepInput { buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
         }
+        self.fires_short_near_the_others(&mut act, yaw + foe.right);
         act.iter_mut().for_each(|s| s.keys.extend(keys.iter().map(|k| k.to_string())));
         self.meant = 0.0;
         Some(act)
@@ -575,6 +576,16 @@ impl Survivor {
         // Towards the open: to the right of who looks in from the right of who comes out.
         let open = [look.cos() * side, -look.sin() * side];
         let on = |by: f32| [at[0] + open[0] * by, at[1] + open[1] * by];
+        // Farther behind the edge than it need be: along the arc to where one step shows him, with the rifle on him all the way.
+        if shown > HIDDEN_M + 0.25 && task.backs < 3 && !on_trial("no-arc") {
+            let on_the_arc = |a: f32| gap.place(0.1 + ARC_M * a.sin(), side * (gap.half + ARC_M * a.cos()));
+            let (angle, spot) = (0..24).map(|k| BEGINS + 0.06 * k as f32).map(|a| (a, on_the_arc(a))).find(|(_, p)| Self::past_the_edge(&gap, side, *p, him) < HIDDEN_M + 0.15)?;
+            if away(spot, at) > 0.15 {
+                let t = self.rooms.task.as_mut()?;
+                (t.peeks, t.backs, t.angle) = (t.peeks.max(1), t.backs + 1, angle);
+                return Some(self.sidles(yaw, spot, way(spot, him), false, 12, &[]));
+            }
+        }
         // Somebody of its own or a leaf of the door may stand where it wants to go back to.
         if shown < HIDDEN_M && task.backs < 3 {
             let back = (1..30).map(|k| -0.05 * k as f32).find(|by| Self::past_the_edge(&gap, side, on(*by), him) >= HIDDEN_M)?;
@@ -613,6 +624,7 @@ impl Survivor {
         }
         act.push(go("", SHOOTS, true, &["0", "1"]));
         act.push(go(back, steps.max(1), false, &[]));
+        self.fires_short_near_the_others(&mut act, way(eye, him));
         self.rooms.did.bursts += 1;
         self.meant = 0.0;
         Some(act)
@@ -832,7 +844,11 @@ impl Survivor {
         // Looking in, what lies on the side it went to is on its left when that is the right of who comes out.
         let corner = -task.to;
         let ways = [corner * 1.1, corner * 0.2, -corner * 0.6];
-        if left == 0 || signs.mag == Some(0) {
+        // Its own part is clear: it says so, and looks on until the others have said it of theirs. Before that nobody searches for things.
+        let waits = left == 0 && self.another_still_looks(&task);
+        if waits {
+            self.says_mine_is_clear();
+        } else if left == 0 || signs.mag == Some(0) {
             self.rooms.did.cleared += 1;
             self.rooms.clear_at = Some(self.now);
             self.rooms.left.push((gap.at, self.now));
@@ -840,9 +856,12 @@ impl Survivor {
             self.says_it_is_clear();
             return vec![StepInput::wait(1)];
         }
-        self.now_does(Stage::Sweeps(left - 1));
-        let mut act = self.aim(turn_between(yaw, in_ + ways[left as usize - 1]), -self.pitch);
-        act.push(StepInput::wait(3));
+        if !waits {
+            self.now_does(Stage::Sweeps(left - 1));
+        }
+        let look = self.off_the_others(in_ + ways[if waits { (self.now / 12 % 2) as usize } else { left as usize - 1 }]);
+        let mut act = self.aim(turn_between(yaw, look), -self.pitch);
+        act.push(StepInput::wait(if waits { 8 } else { 3 }));
         act
     }
 
@@ -867,6 +886,9 @@ impl Survivor {
         }
         self.holds = [signs.grenades > 0, signs.smokes > 0, true];
         self.rooms.did.stuns += 1;
+        if std::env::var_os("BATTLE_MATES").is_some() {
+            eprintln!("[BATTLE ROOM THROWS] t{} stuns {} frags {} at {:?} to {:?} aside {:.2}", self.now, signs.stuns, signs.grenades, gap.of(at), gap.of(to), turn_between(yaw, aside));
+        }
         let mut act = if signs.stuns > 0 {
             self.throw("8", turn_between(yaw, aside), LOW)
         } else {

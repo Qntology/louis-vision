@@ -1,5 +1,6 @@
 //! Up the stairs to somebody who was heard above: first beside their foot with the rifle on the edge of the floor above, then up along the wall, slowly, with
-//! the rifle on that edge as it comes nearer, and at the head a look to every side before anything else. Which way stairs go the player is told here
+//! the rifle on that edge as it comes nearer, and at the head a look to every side before anything else. On trial by the word `climbs`: whoever waits above has
+//! his rifle on the head of the stairs, and it lost (one against one, 40 houses, 2027-01-01: won .10 and lived .62 with it, .22 and .85 without). Which way stairs go the player is told here
 //! ([`told_stairs`]): no eye names them yet, and without that it stays below as it always did.
 
 use super::super::rooms::STOREY;
@@ -12,6 +13,7 @@ const BESIDE_M: f32 = 0.9;
 const LOOKS: u32 = 12;
 const PIECE: u32 = 5;
 const HEARD_M: f32 = 16.0;
+const NEAR_M: f32 = 8.5;
 const LASTS: u64 = 25 * STEPS_PER_S as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,8 +48,11 @@ pub fn told_stairs(game: &Battle) -> Option<(P, P, f32)> {
 }
 
 impl Survivor {
-    /// None: nobody is heard above, or it knows of no stairs.
+    /// None: nobody is heard above, or it knows of no stairs, or the word is not among those tried.
     pub(super) fn goes_up(&mut self, signs: &Signs, foe: Option<Sight>, yaw: f32) -> Option<Vec<StepInput>> {
+        if !on_trial("climbs") {
+            return None;
+        }
         let at = self.behind.stands_at();
         if let Some((foot, head, side)) = self.rooms.told_stairs.take() {
             let on = |p: P| [p[0] + at[0], p[1] + at[1]];
@@ -55,7 +60,11 @@ impl Survivor {
             self.rooms.stairs = Some((stairs, side, self.now));
             if let Some(c) = &mut self.rooms.climb { c.stairs = stairs; }
         }
-        let above = || [NoiseKind::Steps, NoiseKind::Reload, NoiseKind::Shot].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).any(|b| b.up > 0.4 && b.age < 8.0 && b.metres < HEARD_M);
+        // The ear says so itself; or somebody is heard close by, it looks there, and nobody is there: steps on the floor above sound hardly higher than level.
+        let above = || [NoiseKind::Steps, NoiseKind::Reload, NoiseKind::Shot].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).any(|b| b.age < 8.0 && (b.up > 0.4 && b.metres < HEARD_M || foe.is_none() && b.metres < NEAR_M && turn_between(yaw, b.at).abs() < 0.6));
+        if std::env::var_os("BATTLE_ROOMS").is_some() {
+            eprintln!("[BATTLE STAIRS] t{} indoors {} stairs {} steps {:?}", self.now, self.indoors, self.rooms.stairs.is_some(), self.sounds.beliefs(NoiseKind::Steps, self.now).iter().map(|b| (b.up, b.age, b.metres)).collect::<Vec<_>>());
+        }
         if self.rooms.climb.is_none() && self.indoors && !self.hurry && signs.health > 50.0 && above() {
             let (stairs, side, _) = self.rooms.stairs.filter(|s| self.now < s.2 + 30 * STEPS_PER_S as u64)?;
             self.rooms.climb = Some(Climb { stairs, side, stage: Up::Comes, since: self.now });

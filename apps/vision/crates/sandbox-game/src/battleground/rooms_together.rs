@@ -16,6 +16,8 @@ const LOOKS: u64 = 18 * STEPS_PER_S as u64;
 /// Steps between two words about the same, and how old a plan may be.
 const SAYS_EVERY: u64 = 24;
 const OLD: u64 = 5 * STEPS_PER_S as u64;
+/// So long it waits for the word of the last one in the room.
+const LOOKS_ON: u64 = 4 * STEPS_PER_S as u64;
 /// So near the muzzle does not go across one of them.
 const SWEEP_M: f32 = 8.0;
 const BODY: f32 = 0.42;
@@ -260,6 +262,18 @@ impl Survivor {
         !self.waits_for_the_drone(since)
     }
 
+    /// One of them who went in has not said yet that his part of the room is clear. He is not waited for for ever.
+    pub(super) fn another_still_looks(&self, task: &Task) -> bool {
+        let (Some(plan), Some(o)) = (self.rooms.says.plan, &self.others) else { return false };
+        self.now < task.stage_since + LOOKS_ON && self.mates_about().iter().any(|(k, _, p)| task.gap.of(*p).0 < 0.0 && o.squad.rooms[*k].is_some_and(|(w, when)| (w.by, w.since) == (plan.by, plan.since) && w.state == RoomState::Goes && self.now < when + 60))
+    }
+
+    pub(super) fn says_mine_is_clear(&mut self) {
+        if self.rooms.says.said.is_none_or(|s| s.0 != RoomState::Clear) {
+            self.says_how_far(RoomState::Clear);
+        }
+    }
+
     pub(super) fn a_mate_is_inside(&self, gap: &Gap) -> bool {
         self.mates_about().iter().any(|(_, _, p)| { let (out, along) = gap.of(*p); (-14.0..0.3).contains(&out) && along.abs() < 11.0 })
     }
@@ -372,6 +386,47 @@ impl Survivor {
         may
     }
 
+    /// The side to step to out of the line of one of them, and not into the line of another: one stepped before the rifle of a third who was firing (980538).
+    pub(super) fn free_side(&self, yaw: f32, first: &'static str) -> Option<&'static str> {
+        let at = self.behind.stands_at();
+        let free = |key: &&str| {
+            let by = if *key == "d" { 1.0 } else { -1.0 };
+            [0.8f32, 1.6].iter().all(|m| { let to = [at[0] + yaw.cos() * by * m, at[1] - yaw.sin() * by * m]; self.mates_about().iter().all(|(_, _, p)| away(to, *p) > 1.5 || away(to, *p) > away(at, *p) + 0.2) })
+        };
+        [first, if first == "a" { "d" } else { "a" }].into_iter().find(free)
+    }
+
+    /// With one of them near and not behind it a burst is a short one: he may turn into the line after it has begun (980538).
+    pub(super) fn fires_short_near_the_others(&self, act: &mut Vec<StepInput>, towards: f32) {
+        let at = self.behind.stands_at();
+        let goes = |k: usize| self.rooms.says.tracks[k].is_some_and(|t| t.goes[0].hypot(t.goes[1]) > 0.04);
+        if on_trial("no-short") || !self.mates_about().iter().any(|(k, _, p)| { let far = away(at, *p); far < if goes(*k) { 4.5 } else { 2.0 } && turn_between(towards, way(at, *p)).abs() < 1.6 }) {
+            return;
+        }
+        // The button for the shoulder stays down as long as before: held for six steps and less it would be a tap, and that takes the sights.
+        let (mut left, mut holds) = (4, 3);
+        let mut short = Vec::new();
+        for s in act.drain(..) {
+            if !s.presses("0") {
+                short.push(s);
+                continue;
+            }
+            let n = s.repeat.0.min(left);
+            left -= n;
+            if n > 0 {
+                short.push(StepInput { repeat: Repeat(n), ..s.clone() });
+            }
+            let more = (s.repeat.0 - n).min(holds);
+            if more > 0 {
+                holds -= more;
+                let mut held = StepInput { repeat: Repeat(more), dy: 0, ..s };
+                held.buttons.retain(|b| b != "0");
+                short.push(held);
+            }
+        }
+        *act = short;
+    }
+
     /// How each of them goes, by where his mark was before.
     pub(super) fn minds_who_goes(&mut self) {
         let now = self.now;
@@ -415,7 +470,7 @@ impl Survivor {
     }
 
     /// The way nearest to this one in which none of them stands.
-    fn off_the_others(&self, look: f32) -> f32 {
+    pub(super) fn off_the_others(&self, look: f32) -> f32 {
         let near = self.near_ones();
         (0..20).flat_map(|k| [look + 0.1 * k as f32, look - 0.1 * k as f32]).find(|l| near.iter().all(|(w, wide)| turn_between(*l, *w).abs() > wide + 0.1)).unwrap_or(look)
     }
@@ -432,8 +487,24 @@ impl Survivor {
         }
         let crosses = |by: f32| near.iter().any(|(off, wide)| [0.0, TAU, -TAU].iter().any(|k| { let o = off + k; o > by.min(0.0) - wide && o < by.max(0.0) + wide && o.abs() > *wide }));
         let round = by - TAU * by.signum();
+        if crosses(by) && crosses(round) && !act.iter().any(|s| s.presses("0")) && !on_trial("no-low") {
+            // They stand on both sides: the rifle goes down first, and comes up again when the way is free ([`Survivor::carries`]).
+            let down = -(LOW_READY + self.pitch + act.iter().map(|s| s.dy * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT);
+            if down < -0.1 {
+                let counts = (-down / RAD_PER_COUNT) as i32;
+                let steps = counts / MAX_DY + 1;
+                let feet: Vec<String> = act[0].keys.iter().filter(|k| ["e", "q"].contains(&k.as_str())).cloned().collect();
+                act.iter_mut().for_each(|s| s.dy = 0);
+                let low = (0..steps).map(|i| StepInput { keys: feet.clone(), dy: counts * (i + 1) / steps - counts * i / steps, ..Default::default() });
+                self.pitch = -LOW_READY;
+                act.splice(0..0, low);
+            }
+            return;
+        }
         if crosses(by) && !crosses(round) {
-            let (dy, keys): (i32, Vec<String>) = (act[..n].iter().map(|s| s.dy).sum(), act[0].keys.clone());
+            // Its feet wait for the longer turn: the keys of the shorter one would carry it elsewhere.
+            let dy: i32 = act[..n].iter().map(|s| s.dy).sum();
+            let keys: Vec<String> = act[0].keys.iter().filter(|k| ["e", "q"].contains(&k.as_str())).cloned().collect();
             let mut new = turn(round, &[]);
             let m = new.len() as i32;
             new.iter_mut().enumerate().for_each(|(i, s)| { s.keys = keys.clone(); s.dy = dy * (i as i32 + 1) / m - dy * i as i32 / m; });
@@ -509,10 +580,19 @@ mod tests {
 
     #[test]
     fn nobody_fires_past_one_of_them_in_a_room() {
-        let mut p = second(&[(0, [0.5, 4.0])]);
+        let seen = |at: [f32; 2]| {
+            // Looked at twice: of whom it sees first it does not know yet whether he runs.
+            let mut p = second(&[(0, at)]);
+            p.minds_who_goes();
+            p.now += 6;
+            p.sees_marks(&[(0, at)], p.now);
+            p.minds_who_goes();
+            p
+        };
+        let mut p = seen([0.5, 4.0]);
         assert!(!p.may_fire_here(0.0) && !p.may_fire_here(0.2) && p.may_fire_here(-0.6) && p.may_fire_here(2.0));
         // Behind whom it is meant for as well: the line is asked, not the distance.
-        let mut q = second(&[(0, [0.0, 14.0])]);
+        let mut q = seen([0.0, 14.0]);
         assert!(!q.may_fire_here(0.05));
     }
 }

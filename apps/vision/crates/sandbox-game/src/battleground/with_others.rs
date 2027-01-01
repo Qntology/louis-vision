@@ -229,6 +229,10 @@ impl Survivor {
     /// A burst that would go through one of them is not fired: a step aside instead, away from him.
     pub(super) fn holds_for_a_mate(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
         let (Some(yaw), Some(at)) = (signs.heading, act.iter().position(|s| s.presses("0"))) else { return };
+        if self.rooms.places && act.iter().any(|s| s.has("5")) {
+            // It throws: one stood before a door for five seconds and never let go, for a mate who was in no line of his (980506, rooms).
+            return;
+        }
         let way = yaw + heads(&act[..at]).last().copied().unwrap_or(0.0);
         let (me, now, far) = (self.own_place(), self.now, self.heard_at(way).unwrap_or(40.0));
         if std::env::var_os("SAY").is_some() {
@@ -238,6 +242,9 @@ impl Survivor {
             }
         }
         let strict = self.rooms.on && !self.rooms.is_busy() && { self.minds_who_goes(); !self.line_is_clear(self.behind.stands_at(), way) };
+        if self.rooms.on && !strict {
+            self.fires_short_near_the_others(act, way);
+        }
         let Some(o) = self.others.as_mut().filter(|o| strict || !o.squad.may_fire(me, way, far, now)) else { return };
         o.did[2] += 1;
         let nearest = o.squad.known(now).map(|(_, m)| turn_between(way, (m.at[0] - me[0]).atan2(m.at[1] - me[1]))).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
@@ -245,7 +252,11 @@ impl Survivor {
             // The turn that is not made does not count. It did, and from then on it looked over everybody's head (980501, rooms).
             self.pitch += act[..at].iter().map(|s| s.dy * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT;
         }
-        *act = vec![StepInput::hold(&[if nearest > 0.0 { "a" } else { "d" }], 10)];
+        let aside = if nearest > 0.0 { "a" } else { "d" };
+        *act = match if self.rooms.on { self.free_side(yaw, aside) } else { Some(aside) } {
+            Some(key) => vec![StepInput::hold(&[key], 10)],
+            None => vec![StepInput::wait(5)],
+        };
         self.meant = 0.0;
     }
 

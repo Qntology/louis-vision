@@ -28,7 +28,7 @@ pub const KEY: &str = "4";
 /// Steps the hands need for that.
 pub const HANDS_FULL: u32 = 24;
 /// Metres a second over the ground, up and down; with something under it; how fast it gets there; home by itself.
-const FAST: f32 = 13.0;
+pub const FAST: f32 = 13.0;
 const CLIMBS: f32 = 5.0;
 const LOADED: f32 = 0.7;
 const GATHERS: f32 = 9.0;
@@ -38,12 +38,14 @@ const STANDS_OFF: f32 = 0.45;
 const NEAR_M: f32 = 4.0;
 /// In rooms, where the rules have them ([`BattleConfig::rooms`]): through a door and from corner to corner.
 const IN_A_ROOM: (f32, f32) = (0.35, 1.0);
+/// The point goes as slowly as from so far when the camera is nearer: with the pace of before it overshot a door by more than the door is wide.
+pub const SLOWEST_AS_FROM: f32 = 2.5;
 const FAR_M: f32 = 60.0;
 const BEGINS: (f32, f32) = (9.0, 0.6);
 /// From level to straight down.
 const LEVEL: f32 = 0.09;
 /// The point goes over the ground so fast, by how far the camera is from it.
-const CARRIED: f32 = 1.1;
+pub const CARRIED: f32 = 1.1;
 /// Farther from him than this its picture tears, and farther than the second it comes back by itself.
 const FAINT_M: f32 = 220.0;
 const REACH_M: f32 = 280.0;
@@ -291,7 +293,7 @@ impl Battle {
         let aside = f32::from(input.has("d")) - f32::from(input.has("a"));
         if along != 0.0 || aside != 0.0 {
             // Farther off the ground goes by more slowly in the picture.
-            let much = (CARRIED * d.far.max(8.0) * if input.has("LeftShift") { 1.6 } else { 1.0 }).min(FAST) * STEP_S / along.hypot(aside);
+            let much = (CARRIED * d.far.max(if self.config.rooms { SLOWEST_AS_FROM } else { 8.0 }) * if input.has("LeftShift") { 1.6 } else { 1.0 }).min(FAST) * STEP_S / along.hypot(aside);
             let (s, c) = d.round.sin_cos();
             d.about[0] = (d.about[0] + (s * along + c * aside) * much).clamp(1.0, size - 1.0);
             d.about[2] = (d.about[2] + (c * along - s * aside) * much).clamp(1.0, size - 1.0);

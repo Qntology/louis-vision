@@ -226,7 +226,7 @@ impl Squad {
             let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
             let (off, away) = (turn_between(way, dx.atan2(dz)), dx.hypot(dz));
             let goes = if m.doing == Doing::Goes { 0.35 } else { 0.1 };
-            away > 45.0 || off.abs() > 1.35 || away > 0.9 && (off.sin() * away).abs() > BODY + 0.15 + goes + 2.0 * STRAYS * away
+            away > 45.0 || off.abs() > 1.35 || away > 0.9 && (off.sin() * away).abs() > BODY + 0.15 + goes + 2.0 * STRAYS * away + if away < 2.5 { 0.3 } else { 0.0 }
         })
     }
 

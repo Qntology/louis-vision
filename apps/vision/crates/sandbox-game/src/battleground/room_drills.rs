@@ -184,6 +184,7 @@ struct Counter {
     health: Vec<f32>,
     inside: Vec<bool>,
     was_over: Vec<bool>,
+    yaws: Vec<f32>,
     in_for: u32,
     goals: Vec<(f32, f32)>,
 }
@@ -230,10 +231,12 @@ impl Counter {
             let d = heading(f.yaw, f.pitch);
             let over = !f.kit.pack.flies && others.iter().any(|j| hits(eye, d, &b.fighters[*j]).is_some_and(|(t, _)| t < SWEPT_M && b.first_solid(eye, d, t) >= t - 0.01));
             if over && !self.was_over[k] && std::env::var_os("BATTLE_MATES").is_some() {
-                eprintln!("[BATTLE SWEEPS] seed {} t{} {k} {}", b.seed ^ 0x726f_6f6d, b.step, all[k].rooms.says());
+                let far = others.iter().filter_map(|j| hits(eye, d, &b.fighters[*j])).map(|h| h.0).fold(99.0, f32::min);
+                eprintln!("[BATTLE SWEEPS] seed {} t{} {k} {} far {far:.1} up {:.2} turns {:.2} goes {}", b.seed ^ 0x726f_6f6d, b.step, all[k].rooms.says().split(' ').next().unwrap_or(""), f.pitch, f.yaw - self.yaws[k], f.moving);
             }
             self.came.swept += u32::from(over && !self.was_over[k]);
             self.was_over[k] = over;
+            self.yaws[k] = b.fighters[k].yaw;
             if blind && (b.step + k as u64) % 6 == 0 {
                 let light = b.light_at(eye);
                 all[k].knows_the_light(light);
@@ -263,7 +266,7 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
         all.iter_mut().for_each(Survivor::stands_inside);
     }
     let count = b.fighters.len();
-    let mut c = Counter { which, players: n, came: Came { seed: b.seed, ..Came::default() }, health: b.fighters.iter().map(|f| f.health).collect(), inside: vec![false; n], was_over: vec![false; n], in_for: 0, goals: (n..count).map(|i| (b.fighters[i].x, b.fighters[i].z)).collect() };
+    let mut c = Counter { which, players: n, came: Came { seed: b.seed, ..Came::default() }, health: b.fighters.iter().map(|f| f.health).collect(), inside: vec![false; n], was_over: vec![false; n], yaws: vec![0.0; n], in_for: 0, goals: (n..count).map(|i| (b.fighters[i].x, b.fighters[i].z)).collect() };
     let mut radio = Radio::new(b.seed, true);
     let blind = blind_of(told);
     let (mut over_at, begun) = (None, std::time::Instant::now());
