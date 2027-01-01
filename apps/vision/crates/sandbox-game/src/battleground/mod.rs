@@ -33,6 +33,7 @@ pub mod lamp;
 mod lamplight;
 pub mod drone;
 pub mod drone_depth;
+pub mod drone_follow;
 pub mod glare_sense;
 pub mod drone_signs;
 pub mod tripwire;
@@ -48,6 +49,7 @@ mod climb;
 pub mod doors;
 pub mod drills;
 pub mod figure;
+pub mod follow_sight;
 pub mod foundry;
 pub mod ear_wear_drills;
 pub mod ears;
@@ -127,9 +129,9 @@ pub const MAX_DY: i32 = 128;
 pub const RAD_PER_COUNT: f32 = std::f32::consts::FRAC_PI_2 / 2000.0;
 
 /// The names a step may hold.
-pub const KEYS: [&str; 45] = [
+pub const KEYS: [&str; 47] = [
     "Space", "1", "2", "3", "4", "a", "d", "e", "f", "q", "w", "s", "z", "DownArrow", "UpArrow", "LeftArrow", "RightArrow", "LeftShift",
-    "RightShift", "LeftControl", "LeftAlt", "c", "x", "r", "g", "v", "Tab", "5", "0", "6", "7", "8", "9", "m", "b", "t", "GraveAccent",
+    "RightShift", "LeftControl", "LeftAlt", "c", "x", "r", "g", "v", "Tab", "5", "0", "6", "7", "8", "9", "m", "b", "t", "GraveAccent", "k", "l",
     "Semicolon", "Apostrophe", "Escape", "Minus", "Equal", "CapsLock", "i", "h",
 ];
 

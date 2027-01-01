@@ -379,6 +379,22 @@ pub fn two_looks(before: &GameFrame, after: &GameFrame, moved: Moved, s: &Stood)
     Ok(Seen { uprights, walls, flat, depth, leans, ground: land.fits })
 }
 
+/// What a depth says that came otherwise than by a step of its own: for every point of this picture at half size metres straight ahead, or not a number.
+/// None: too little of it is known, or the ground is not where it must be.
+pub fn reads_a_depth(depth: Vec<f32>, frame: &GameFrame, s: &Stood) -> Option<Seen> {
+    // As fine as by a step of this length.
+    const AS_BY_M: f32 = 0.6;
+    if depth.iter().filter(|z| z.is_finite()).count() < 1500 {
+        return None;
+    }
+    let horizon = H as f32 / 2.0 + s.focal / 2.0 * s.pitch.tan();
+    let land = Ground::under(&depth, horizon, s);
+    let columns: Vec<Option<Column>> = (0..W).into_par_iter().map(|x| stands_in(&depth, x, AS_BY_M, horizon, s, &land)).collect();
+    let uprights = uprights(frame, &columns, horizon, s);
+    let (walls, flat) = walls(frame, &depth, &columns, AS_BY_M, 0, horizon, s);
+    Some(Seen { uprights, walls, flat, depth, leans: 0.0, ground: land.fits })
+}
+
 /// Its own head goes along with the camera and stands in both pictures at one place, a hand's breadth under the middle and to the left: if the camera is as
 /// far behind it as ever. Something close behind it pushes the camera forward, and then the head is elsewhere or not to be seen; everything would be
 /// written down too near by as much. Something between the two hides it as well, and that is too near to be matched.

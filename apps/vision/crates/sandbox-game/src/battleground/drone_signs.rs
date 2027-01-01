@@ -135,7 +135,7 @@ mod tests {
         let mut b = island();
         assert_eq!(read_box(&b.frame()), None);
         b.fighters[0].kit.pack.flies = true;
-        b.drones.push(Drone { by: 0, camera: 0, at: [230.0, b.land.surface(230.0, 200.0) + 21.0, 200.0], speed: [0.0; 3], about: [230.0, 0.0, 210.0], round: 0.0, steep: 1.0, far: 20.0, left: LASTS / 2, health: 30.0, goes: Goes::Flies, load: Some(LootKind::Grenade) });
+        b.drones.push(Drone { follow: Default::default(), by: 0, camera: 0, at: [230.0, b.land.surface(230.0, 200.0) + 21.0, 200.0], speed: [0.0; 3], about: [230.0, 0.0, 210.0], round: 0.0, steep: 1.0, far: 20.0, left: LASTS / 2, health: 30.0, goes: Goes::Flies, load: Some(LootKind::Grenade) });
         assert_eq!(read_box(&b.frame()), Some(Says { left: 50, away: 30, high: 21, load: true }));
     }
 }

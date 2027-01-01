@@ -428,6 +428,16 @@ impl Fighter {
         self.trail = [(self.x, self.z); TRAIL];
     }
 
+    /// How fast it went over the last steps, east and north.
+    pub(super) fn trail_speed(&self, step: u64) -> [f32; 2] {
+        const OVER: u64 = 6;
+        let at = |ago: u64| self.trail[(step.saturating_sub(ago) % TRAIL as u64) as usize];
+        let (now, then) = (at(1), at(1 + OVER));
+        let v = [(now.0 - then.0) / (OVER as f32 * STEP_S), (now.1 - then.1) / (OVER as f32 * STEP_S)];
+        // Set down somewhere else it did not go there.
+        if v[0].hypot(v[1]) > 12.0 { [0.0; 2] } else { v }
+    }
+
     /// Where one who sees everything `late` steps late takes it to be, carrying on by `lead` of the way it was going. Who
     /// changes sides is not there.
     pub(super) fn taken_to_be(&self, step: u64, late: u64, lead: f32) -> (f32, f32) {
@@ -679,6 +689,8 @@ pub struct Battle {
     pub clouds: Vec<Cloud>,
     pub bullets: Vec<real::Bullet>,
     pub drones: Vec<super::drone::Drone>,
+    /// What the drones that follow somebody have felt about them.
+    pub(super) felt: Vec<super::drone_follow::Felt>,
     /// Where drones came down.
     pub wrecks: Vec<[f32; 3]>,
     /// Wires that are stretched.
@@ -859,7 +871,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), felt: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -1777,6 +1789,7 @@ impl Battle {
             return;
         }
         self.wire_keys(input);
+        self.follow_keys(input);
         let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
         self.turn_map(input);
         let (mut reload, mut pick, mut heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));

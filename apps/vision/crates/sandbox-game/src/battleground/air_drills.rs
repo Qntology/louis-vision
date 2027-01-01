@@ -215,6 +215,53 @@ fn runs(mut b: Battle, with: With, foe: Foe, mut each: impl FnMut(&Battle, &Surv
     })
 }
 
+/// For pictures and for measuring depth: by all rules of the field, a player with a drone behind something solid that stands 1.3 m before him, or before an
+/// open door two metres off; nobody else is near.
+pub fn set_for_pictures(seed: u64, dark: f32, door: bool) -> Battle {
+    let mut b = Battle::new(seed, BattleConfig { size_m: 500.0, bots: 1, like: false, dark, ..BattleConfig::field() });
+    (b.config.like, b.goes_on, b.air) = (true, true, None);
+    let whole = Zone { x: 250.0, z: 250.0, r: 235.0 };
+    (b.zone, b.next_zone, b.phase_left) = (whole, whole, 30 * 600);
+    b.cars.clear();
+    b.fighters[1].lets_him_stand();
+    let free = |b: &Battle, p: (f32, f32)| p.0 > 30.0 && p.1 > 30.0 && p.0 < 470.0 && p.1 < 470.0 && b.free(p.0, p.1) && b.land.height(p.0, p.1) > 0.8;
+    let mut found = None;
+    if door {
+        for d in 0..b.doors.len() {
+            let (at, (out, _)) = (b.door_at(d), b.door_way(d));
+            let p = (at[0] + out.sin() * 2.2, at[2] + out.cos() * 2.2);
+            if free(&b, p) && (b.land.surface(p.0, p.1) - at[1]).abs() < 0.4 {
+                b.sets_door(d, 1.0);
+                found = Some((p, out + std::f32::consts::PI));
+                if b.dice(0.0, 1.0) < 0.3 {
+                    break;
+                }
+            }
+        }
+    } else {
+        let all: Vec<([f32; 2], f32)> = b.blocks.iter().filter(|k| k.solid == Solid::Rock && k.hi[0] - k.lo[0] < 6.0).map(|k| ([(k.lo[0] + k.hi[0]) / 2.0, (k.lo[1] + k.hi[1]) / 2.0], (k.hi[0] - k.lo[0]).max(k.hi[1] - k.lo[1]) / 2.0)).collect();
+        for _ in 0..4000 {
+            let (m, r) = all[b.dice(0.0, all.len() as f32 - 0.01) as usize];
+            let way = b.dice(-3.1, 3.1);
+            let p = (m[0] - way.sin() * (r + 1.3), m[1] - way.cos() * (r + 1.3));
+            let high = b.blocks.iter().find(|k| k.solid == Solid::Rock && (k.lo[0] + k.hi[0]) / 2.0 == m[0]).map_or(0.0, |k| k.y[1] - b.land.height(p.0, p.1));
+            if free(&b, p) && (1.0..2.6).contains(&high) {
+                found = Some((p, way));
+                break;
+            }
+        }
+    }
+    let (p, yaw) = found.expect("the island has one");
+    b.stand(1, if p.0 > 250.0 { (30.0, 30.0) } else { (470.0, 470.0) }, 0);
+    b.fighters[1].lets_him_stand();
+    b.stand(0, p, 0);
+    let f = &mut b.fighters[0];
+    (f.yaw, f.armed, f.mag, f.spare) = (yaw, true, 30, 90);
+    (f.kit.pack.drone, f.kit.pack.left) = (1, LASTS);
+    f.stays_put();
+    b
+}
+
 /// How far his own reckoning is off after so many seconds of walking about, and how far when what he sees has been laid on the map of a drone that flew over him.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Strayed {

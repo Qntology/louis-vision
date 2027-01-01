@@ -78,6 +78,8 @@ pub struct Pack {
     pub load: Option<LootKind>,
     /// Its box is in his hands and its picture before his eyes.
     pub flies: bool,
+    /// The picture of the drone that follows him is before his eyes (drone_follow.rs).
+    pub shows: bool,
     /// He hangs something under it, or lays a wire: which, and for how many steps still.
     pub(super) work: Option<(super::tripwire::Work, u32)>,
 }
@@ -86,6 +88,8 @@ pub struct Pack {
 #[serde(rename_all = "snake_case")]
 pub enum Goes {
     Flies,
+    /// Behind him, by itself.
+    Follows,
     /// To him who sent it, by itself.
     Home(u32),
     Falls,
@@ -106,6 +110,7 @@ pub struct Drone {
     pub health: f32,
     pub goes: Goes,
     pub load: Option<LootKind>,
+    pub follow: super::drone_follow::Follow,
 }
 
 impl Drone {
@@ -154,7 +159,7 @@ impl Battle {
 
     /// Whether the picture of the player comes from a drone.
     pub fn sees_from_above(&self) -> Option<&Drone> {
-        self.flown_by(self.me)
+        self.flown_by(self.me).or_else(|| self.follower().filter(|_| self.player().kit.pack.shows))
     }
 
     /// Lays drones and wires out, with dice of their own.
@@ -243,7 +248,7 @@ impl Battle {
         let f = &mut self.fighters[i];
         let d = Drone {
             by: i, camera: p.drone - 1, at: [eye[0] + yaw.sin() * before, eye[1] + 0.1, eye[2] + yaw.cos() * before], speed: [0.0; 3],
-            about: [f.x, f.y + 1.2, f.z], round: yaw, steep: BEGINS.1, far: BEGINS.0, left: p.left, health: HEALTH, goes: Goes::Flies, load: f.kit.pack.load.take(),
+            about: [f.x, f.y + 1.2, f.z], round: yaw, steep: BEGINS.1, far: BEGINS.0, left: p.left, health: HEALTH, goes: Goes::Flies, load: f.kit.pack.load.take(), follow: Default::default(),
         };
         (f.kit.pack.drone, f.kit.pack.left) = (0, 0);
         self.drones.push(d);
@@ -354,6 +359,12 @@ impl Battle {
             d.goes = Goes::Home(0);
             self.loses_it(d.by);
         }
+        if d.goes == Goes::Follows && (d.left < COMES_HOME_AT || away > REACH_M || !self.fighters[d.by].alive) {
+            d.goes = Goes::Home(0);
+        }
+        if d.goes != Goes::Follows && !flies {
+            self.fighters[d.by].kit.pack.shows = false;
+        }
         let to = match &mut d.goes {
             Goes::Home(since) => {
                 *since += 1;
@@ -373,6 +384,7 @@ impl Battle {
                 // High over everything until it is there.
                 if away > 4.0 { [home[0], self.land.surface(d.at[0], d.at[2]).max(home[1]) + if away > 25.0 { 16.0 } else { 4.0 }, home[2]] } else { home }
             }
+            Goes::Follows => self.follows_him(d),
             _ => {
                 // What stands between the point and the camera would hide it: then it comes nearer, before that.
                 let to = d.wanted();
@@ -400,7 +412,13 @@ impl Battle {
 
     fn flies_to_there(&self, d: &mut Drone, to: [f32; 3]) {
         let part = if d.load.is_some() { LOADED } else { 1.0 };
-        let mut want = [0, 1, 2].map(|k| (to[k] - d.at[k]) * 2.2);
+        // Who follows somebody is quick to be there, or it would be metres behind him.
+        let haste = if d.goes == Goes::Follows { 3.4 } else { 2.2 };
+        let mut want = [0, 1, 2].map(|k| (to[k] - d.at[k]) * haste);
+        if d.goes == Goes::Follows {
+            let goes = self.fighters[d.by].trail_speed(self.step);
+            (want[0], want[2]) = (want[0] + goes[0], want[2] + goes[1]);
+        }
         let flat = want[0].hypot(want[2]);
         if flat > FAST * part {
             (want[0], want[2]) = (want[0] * FAST * part / flat, want[2] * FAST * part / flat);

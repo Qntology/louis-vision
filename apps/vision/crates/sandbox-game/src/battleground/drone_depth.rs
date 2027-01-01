@@ -199,7 +199,7 @@ impl Depth {
     }
 
     /// How much of its own way a point lies along the middle of the picture.
-    fn along(&self, x: f32, y: f32) -> f32 {
+    pub(super) fn along(&self, x: f32, y: f32) -> f32 {
         let w = self.way(x, y);
         1.0 / dot(w, w).sqrt()
     }

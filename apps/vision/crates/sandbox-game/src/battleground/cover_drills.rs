@@ -101,7 +101,7 @@ fn straight_pixel(b: &Battle, p: [f32; 3]) -> Option<(f32, f32, f32)> {
 }
 
 /// The picture as the player looks at it.
-fn looks_at(b: &Battle) -> crate::render::GameFrame {
+pub(super) fn looks_at(b: &Battle) -> crate::render::GameFrame {
     let frame = b.frame();
     match super::bodycam_eyes::level_on(&frame).filter(|_| b.worn_camera().is_some()) {
         Some(level) => super::bodycam_eyes::for_the_eye(&frame, &level, b.looks_up()),
