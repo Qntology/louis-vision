@@ -19,10 +19,16 @@ const ARC_M: f32 = 1.15;
 const BEGINS: f32 = 0.5;
 const ENDS: f32 = 1.75;
 /// One piece of it, and steps it stands still after each.
-const PIECE: f32 = 0.33;
-const STILL: u32 = 4;
+const PIECE: f32 = 0.16;
+const STILL: u32 = 2;
 /// From here on to the door it goes softly; farther off running feet are heard as far as walking ones matter.
 const SOFTLY_M: f32 = 5.0;
+/// Who was seen there is met again from the same edge for so long: out, a burst at where he was, and back before he has found it.
+const KNOWN: u64 = 7 * STEPS_PER_S as u64;
+const SHOOTS: u32 = 8;
+/// So far past the edge the eye has to be to see him, and so far behind it the shoulder to be hidden.
+const SEES_M: f32 = 0.14;
+const HIDDEN_M: f32 = 0.42;
 /// Where it stands inside: so far off the wall, and so far past the frame.
 const IN_M: f32 = 0.85;
 const ALONG_M: f32 = 1.5;
@@ -102,6 +108,8 @@ pub(super) struct Task {
     angle: f32,
     held: u32,
     from: P,
+    /// Times it came out at him whom it knows there.
+    peeks: u32,
     /// It goes out into the open and not in.
     pub leaves: bool,
 }
@@ -115,6 +123,7 @@ pub struct Did {
     pub cleared: u32,
     pub given_up: u32,
     pub bursts: u32,
+    pub peeks: u32,
     pub stuns: u32,
     pub flown: u32,
 }
@@ -122,9 +131,12 @@ pub struct Did {
 #[derive(Clone, Debug, Default)]
 pub struct Rooms {
     pub on: bool,
+    /// On an island that fits on one map its place is remembered as it is on the big ones.
+    pub places: bool,
     pub gaps: Vec<Gap>,
     /// Diagnosis: what it is told of openings, from where it stands.
     pub told: Option<Vec<Gap>>,
+    was_told: Option<Vec<Gap>>,
     pub(super) task: Option<Task>,
     left: Vec<(P, u64)>,
     /// Where somebody was last seen, by itself, by a drone or by another of its side.
@@ -137,7 +149,17 @@ pub struct Rooms {
 
 impl Rooms {
     pub fn of(config: &super::super::BattleConfig) -> Self {
-        Rooms { on: config.rooms && !on_trial("no-rooms"), ..Rooms::default() }
+        Rooms { on: config.rooms && !on_trial("no-rooms"), places: config.rooms, ..Rooms::default() }
+    }
+
+    /// Diagnosis: the shut doors and the windows as a picture would show them (way_in.rs), for whoever is told all else and has no picture drawn.
+    pub(super) fn told_holes(&mut self, near: bool, yaw: f32) -> Option<Vec<WayIn>> {
+        let told = self.told.as_ref().or(self.was_told.as_ref()).filter(|_| near && self.places)?;
+        let of = |g: &Gap| {
+            let face = if g.of([0.0; 2]).0 > 0.0 { g.out + PI } else { g.out };
+            WayIn { window: g.window, right: turn_between(yaw, g.at[0].atan2(g.at[1])), metres: g.at[0].hypot(g.at[1]), square: turn_between(yaw, face), wide: 2.0 * g.half }
+        };
+        Some(told.iter().filter(|g| g.shut || g.window).map(of).collect())
     }
 
     pub fn is_busy(&self) -> bool {
@@ -219,6 +241,7 @@ impl Survivor {
         let fit = !signs.map_open && signs.aloft.is_none() && signs.speed.is_none() && signs.mag.is_some();
         let yaw = signs.heading.filter(|_| fit)?;
         let told = self.rooms.told.take();
+        self.rooms.was_told.clone_from(&told);
         let seen = told.unwrap_or_else(|| {
             if self.third || self.pitch.abs() > 0.03 || look.ways.is_empty() { return Vec::new() }
             let holes = ways_in(&super::super::lifts::lifted(frame), &look.ways, self.focal);
@@ -294,6 +317,10 @@ impl Survivor {
     }
 
     fn begins_a_room(&mut self, signs: &Signs, yaw: f32, foe: Option<Sight>) {
+        if std::env::var_os("BATTLE_ROOMS").is_some() {
+            let at = self.behind.stands_at();
+            eprintln!("[BATTLE ROOMS] t{} at {at:.1?} indoors {} hurry {} house {:?} wants {:?} yaw {:.0} gaps {:?}", self.now, self.indoors, self.hurry, self.house_m, self.wants_into, yaw.to_degrees(), self.rooms.gaps.iter().map(|g| (away(g.at, at), g.of(at), g.window, g.shut, self.is_wanted(g), self.now - g.seen)).collect::<Vec<_>>());
+        }
         if self.indoors || self.hurry || signs.health < 35.0 || foe.is_some_and(|f| f.up > -0.05) {
             return;
         }
@@ -312,7 +339,7 @@ impl Survivor {
         let side = if along < 0.0 { -1.0 } else { 1.0 };
         self.rooms.did.begun += 1;
         self.rooms.clear_at = None;
-        self.rooms.task = Some(Task { gap, side, to: side, stage: Stage::Comes, since: self.now, stage_since: self.now, angle: BEGINS, held: 0, from: at, leaves });
+        self.rooms.task = Some(Task { gap, side, to: side, stage: Stage::Comes, since: self.now, stage_since: self.now, angle: BEGINS, held: 0, from: at, peeks: 0, leaves });
     }
 
     /// Out of a room when it is not sure that nobody is out there: as into one.
@@ -373,9 +400,99 @@ impl Survivor {
             }
             return None;
         }
-        let out = if matches!(task.stage, Stage::Opens | Stage::Beside) { self.leans_over(&task) } else { None };
-        let keys: Vec<&str> = out.into_iter().collect();
-        self.fires_in_a_room(signs, foe, yaw, &keys)
+        let edge = matches!(task.stage, Stage::Opens | Stage::Beside);
+        // It has had its burst and been found: back behind the edge, and out again.
+        if edge && (signs.hurt || task.peeks > 0) && signs.mag.is_some() && !on_trial("no-peeks") {
+            if let Some(act) = self.comes_out_at(signs, yaw) {
+                return Some(act);
+            }
+        }
+        let lean = if edge { self.leans_over(&task) } else { None };
+        // Without an edge it does not stand still before his rifle.
+        let (aside, drift) = if edge || on_trial("stands") { (None, 0.0) } else { self.steps_out_of_his_line(foe) };
+        let keys: Vec<&str> = lean.into_iter().chain(aside).collect();
+        let mut act = self.fires_in_a_room(signs, foe, yaw, &keys)?;
+        if aside.is_some() {
+            // Its feet carry the rifle aside, and the hand brings it back to him.
+            let counts = drift / (RAD_PER_COUNT * 0.5);
+            let mut owed = 0.0;
+            for s in act.iter_mut().filter(|s| s.presses("1")) {
+                owed += counts * s.repeat.0 as f32;
+                let now = (owed / s.repeat.0 as f32).round();
+                s.dx += now as i32;
+                owed -= now * s.repeat.0 as f32;
+            }
+        }
+        Some(act)
+    }
+
+    /// To one side for two bursts and then to the other, and how far he wanders out of its sights by that in a step.
+    fn steps_out_of_his_line(&mut self, foe: Sight) -> (Option<&'static str>, f32) {
+        let far = self.own.away().clamp(1.5, 30.0);
+        let right = self.rooms.did.bursts / 2 % 2 == 0;
+        let _ = foe;
+        let each = real::SPEED[0] * 0.5 / STEPS_PER_S as f32 / far;
+        (Some(if right { "d" } else { "a" }), if right { -each } else { each })
+    }
+
+    /// Where the line from a place to him goes through the wall, in metres past the edge: less than nothing is in the open.
+    fn past_the_edge(gap: &Gap, side: f32, from: P, him: P) -> f32 {
+        let ((o, a), (i, b)) = (gap.of(from), gap.of(him));
+        let (o, i) = (o.max(0.05), i.min(-0.3));
+        // The face of the wall that is nearer to him counts for who looks in flat along it.
+        let cross = |d: f32| (a + (b - a) * (o - d) / (o - i)) * side - gap.half;
+        cross(0.1).max(cross(-0.1))
+    }
+
+    /// He whom it saw in there stands where he stood, or near by: it goes back where the wall hides it from there, and from there out by a step and a lean
+    /// with the rifle on the place already, fires a burst and is back before he has found it. None: there is no such place.
+    fn comes_out_at(&mut self, signs: &Signs, yaw: f32) -> Option<Vec<StepInput>> {
+        let task = self.rooms.task?;
+        let (him, when) = self.rooms.him.iter().filter(|h| task.gap.of(h.0).0 < -0.2).max_by_key(|h| h.1).copied()?;
+        if self.now > when + KNOWN || signs.mag.is_none_or(|m| m < 4) || task.peeks > 7 {
+            return None;
+        }
+        let (at, side, gap) = (self.behind.stands_at(), task.side, task.gap);
+        let shown = Self::past_the_edge(&gap, side, at, him);
+        let look = way(at, him);
+        // Towards the open: to the right of who looks in from the right of who comes out.
+        let open = [look.cos() * side, -look.sin() * side];
+        let on = |by: f32| [at[0] + open[0] * by, at[1] + open[1] * by];
+        if shown < HIDDEN_M {
+            let back = (1..30).map(|k| -0.05 * k as f32).find(|by| Self::past_the_edge(&gap, side, on(*by), him) >= HIDDEN_M)?;
+            if gap.of(on(back)).0 < 0.4 {
+                return None;
+            }
+            self.rooms.task.as_mut()?.peeks += 1;
+            return Some(self.sidles(yaw, on(back - 0.05), look, false, 10, &[]));
+        }
+        let lean = if self.behind.out == behind::Out::Leans { super::super::lean::eye_goes(false)[0] } else { 0.0 };
+        let step = (0..36).map(|k| 0.05 * k as f32).find(|by| Self::past_the_edge(&gap, side, on(by + lean), him) < -SEES_M)?;
+        self.rooms.task.as_mut()?.peeks += 1;
+        self.rooms.did.peeks += 1;
+        let keys: Vec<&str> = self.leans_over(&task).into_iter().collect();
+        let eye = on(step + lean);
+        let far = away(eye, him);
+        if !self.may_fire_here(way(eye, him)) {
+            return Some(vec![StepInput::wait(4)]);
+        }
+        // His chest lies under the eye.
+        let mut act = self.aim(turn_between(yaw, way(eye, him)), -(0.42f32 / far.max(1.0)).atan() - self.pitch);
+        let pace = real::SPEED[0] / STEPS_PER_S as f32;
+        let steps = (step / pace).round() as u32;
+        let go = |dir: &str, n: u32, lean: bool, buttons: &[&str]| StepInput { keys: lean.then(|| keys.iter().map(|k| k.to_string())).into_iter().flatten().chain((!dir.is_empty()).then(|| dir.to_string())).collect(), buttons: buttons.iter().map(|b| b.to_string()).collect(), repeat: Repeat(n), ..Default::default() };
+        let (there, back) = if side > 0.0 { ("d", "a") } else { ("a", "d") };
+        if steps < 5 {
+            act.push(go("", 5 - steps, true, &["1"]));
+        }
+        if steps > 0 {
+            act.push(go(there, steps, true, &["1"]));
+        }
+        act.push(go("", SHOOTS, true, &["0", "1"]));
+        act.push(go(back, steps.max(1), false, &[]));
+        self.rooms.did.bursts += 1;
+        self.meant = 0.0;
+        Some(act)
     }
 
     /// The key that leans it past the edge: it looks in, so what is open lies to its right when it stands to the right of who comes out.
@@ -466,6 +583,14 @@ impl Survivor {
             let (to, in_) = (self.beside(&task), turn_between(0.0, task.gap.out + PI));
             self.now_does(Stage::Beside);
             return Some(self.sidles(yaw, to, in_, false, 10, &[]));
+        }
+        if task.peeks > 0 && !on_trial("no-peeks") {
+            if let Some(act) = self.comes_out_at(signs, yaw) {
+                return Some(act);
+            }
+            // He is not there any more, or cannot be met from here: on with the angle.
+            self.rooms.task.as_mut()?.peeks = 0;
+            task.peeks = 0;
         }
         if task.angle > ENDS {
             self.now_does(Stage::GoesIn);

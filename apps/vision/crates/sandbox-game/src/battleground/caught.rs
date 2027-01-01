@@ -58,7 +58,8 @@ impl Caught {
 impl Survivor {
     /// Before it decides. The way out, if it did not come away from where it was.
     pub(super) fn comes_free(&mut self, frame: &GameFrame, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
-        if signs.aloft.is_some() || signs.speed.is_some() || !self.vaults || on_trial("no-comes-free") {
+        if signs.aloft.is_some() || signs.speed.is_some() || !self.vaults || on_trial("no-comes-free") || self.told_all && self.rooms.places {
+            // Who is told all in the drill for rooms has no scenery drawn: two empty pictures are alike wherever he went.
             self.caught.seen.clear();
             return None;
         }

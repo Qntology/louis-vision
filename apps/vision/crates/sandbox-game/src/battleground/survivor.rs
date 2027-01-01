@@ -574,7 +574,13 @@ impl Survivor {
     pub(super) fn read_whole(&mut self, signs: &Signs, frame: &GameFrame, heading: f32) -> Result<Whole, Vec<StepInput>> {
         if self.size_m <= MAP_NEAR_M {
             self.chart.read(frame);
-            return read_map(frame, heading).ok_or_else(|| press("m", 1));
+            let whole = read_map(frame, heading).ok_or_else(|| press("m", 1))?;
+            if self.rooms.places {
+                let (at, cell) = (self.behind.stands_at(), self.cell_m());
+                (self.place_was, self.since) = (Some(whole.place), (0.0, 0.0));
+                self.began_at = Some([whole.place.0 * cell - at[0], whole.place.1 * cell - at[1]]);
+            }
+            return Ok(whole);
         }
         // A new zone is drawn when the clock starts again.
         let clock = signs.clock.unwrap_or((0, false));
@@ -882,7 +888,7 @@ impl Survivor {
 
     /// By a house or in one, with a picture by the eye.
     fn looks_for_openings(&self) -> bool {
-        self.vaults && !self.third && !(self.told_all && self.rooms.is_busy()) && (self.indoors || self.house_m.is_some_and(|m| m < 19.0))
+        self.vaults && !self.third && !(self.told_all && self.rooms.places) && (self.indoors || self.house_m.is_some_and(|m| m < 19.0))
     }
 
     /// Before a shut door on the way it wants: opens it and goes through. It never presses the key where the sign says that the door is open.
@@ -1804,8 +1810,9 @@ impl Survivor {
             // of the room to look for the door it had just come out of, for minutes.
             (self.indoors, self.entered, self.got_out, self.boxed, self.shut_for, self.claims) = (false, false, false, 0, 0, 0);
         }
-        if self.looks_for_openings() && self.pitch.abs() < 0.03 {
-            self.holes = ways_in(&super::lifts::lifted(frame), &look.ways, self.focal);
+        let told = self.rooms.told_holes(self.told_all && !self.third && (self.indoors || self.house_m.is_some_and(|m| m < 19.0)), signs.heading.unwrap_or(0.0));
+        if (self.looks_for_openings() || told.is_some()) && self.pitch.abs() < 0.03 {
+            self.holes = told.unwrap_or_else(|| ways_in(&super::lifts::lifted(frame), &look.ways, self.focal));
             if self.fresh {
                 let (yaw, cell) = (signs.heading.unwrap_or(0.0), self.cell_m());
                 for w in self.holes.clone() {
@@ -2283,7 +2290,7 @@ impl Survivor {
         }
         if told.ways {
             look.ways = told_ways(game);
-            self.rooms.told = self.rooms.on.then(|| rooms_in::told_gaps(game));
+            self.rooms.told = self.rooms.places.then(|| rooms_in::told_gaps(game));
         }
         let listens = Instant::now();
         let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
