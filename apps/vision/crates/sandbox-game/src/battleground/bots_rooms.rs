@@ -1,0 +1,169 @@
+//! Bots in rooms, where the rules have it ([`BattleConfig::rooms`]): those who know how wait beside the door or in a corner that the door does not show, with the
+//! rifle on the door, when they have heard somebody come; and they go in to somebody as the player does, in a simpler form: along the wall, round the edge
+//! of the door with the rifle on what comes into view, and then in and out of the doorway at once. The low and the calm ones do as they always did.
+//!
+//! All metres are assumed.
+
+use super::*;
+use crate::battleground::rooms::{Room, STOREY};
+
+/// So far off somebody outside may be for it to wait for him.
+const COMES_M: f32 = 32.0;
+/// Of its place: off the wall, and past the frame of a door.
+const OFF_IT: f32 = 0.65;
+const PAST_IT: f32 = 0.8;
+/// Looks in from so far out show what a place hides.
+const LOOKS_FROM: f32 = 3.0;
+/// The arc round the edge of a door, and how it goes on it.
+const ARC_M: f32 = 1.2;
+const ENDS: f32 = 1.7;
+const SOFTLY: f32 = 1.7;
+const GIVES_UP: u64 = 360;
+
+/// Where it waits in a room, or how far it has come at a door.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::battleground) struct AtDoor {
+    waits: Option<((f32, f32), u64)>,
+    door: Option<(usize, f32, u64)>,
+}
+
+/// An opening as somebody in front of it has it: how far out, and how far along.
+fn of(at: [f32; 3], out: f32, p: (f32, f32)) -> (f32, f32) {
+    let ((dx, dz), (s, c)) = ((p.0 - at[0], p.1 - at[2]), out.sin_cos());
+    (dx * s + dz * c, dx * c - dz * s)
+}
+
+fn place(at: [f32; 3], out: f32, far: f32, along: f32) -> (f32, f32) {
+    let (s, c) = out.sin_cos();
+    (at[0] + s * far + c * along, at[2] + c * far - s * along)
+}
+
+impl Battle {
+    /// Whom it knows of is outside of the room it is in and not to be seen: it waits for him where the door does not show it.
+    pub(super) fn waits_in_a_room(&mut self, i: usize, known: Known, far: f32, skill: &Skill) -> bool {
+        if !self.config.rooms || skill.cover == 0.0 || self.raid.is_some() || far > COMES_M {
+            return false;
+        }
+        let f = &self.fighters[i];
+        let (here, y, now) = ((f.x, f.z), f.y, self.step);
+        let Some(room) = self.room_of([f.x, f.y + 0.1, f.z]) else { return false };
+        if self.room_of([known.at.0, y + 0.1, known.at.1]) == Some(room) {
+            return false;
+        }
+        let spot = match f.mind.at_door.waits.filter(|w| now < w.1 + 600) {
+            Some((spot, _)) => spot,
+            None => {
+                let Some(spot) = self.hidden_from_the_doors(i, room) else { return false };
+                self.fighters[i].mind.at_door.waits = Some((spot, now));
+                spot
+            }
+        };
+        let off = (spot.0 - here.0).hypot(spot.1 - here.1);
+        if off > 0.45 && !self.fighters[i].mind.at_door.waits.is_some_and(|w| now > w.1 + 90) {
+            self.fighters[i].yaw += turn_between(self.fighters[i].yaw, (spot.0 - here.0).atan2(spot.1 - here.1)).clamp(-skill.turn, skill.turn);
+            return self.walk(i, (spot.0 - here.0).atan2(spot.1 - here.1), 4.0);
+        }
+        self.settle(i);
+        // At the door he is nearest to.
+        let doors: Vec<[f32; 3]> = self.houses[room.0].openings.iter().filter(|o| !o.window && o.storey == room.1).map(|o| o.at).collect();
+        let to = doors.into_iter().min_by(|a, b| { let d = |p: &[f32; 3]| (p[0] - known.at.0).hypot(p[2] - known.at.1); d(a).total_cmp(&d(b)) });
+        let to = to.or_else(|| self.houses[room.0].stairs.map(|s| if room.1 == 0 { s.0 } else { s.1 }));
+        let Some(to) = to else { return true };
+        self.turn_to(i, (to[0] - here.0).atan2(to[2] - here.1), skill);
+        self.fighters[i].pitch = 0.0;
+        true
+    }
+
+    /// Of the corners and the places beside the doors the one that the fewest looks from outside reach, and of those the nearest.
+    fn hidden_from_the_doors(&self, i: usize, room: Room) -> Option<(f32, f32)> {
+        let (f, h) = (&self.fighters[i], &self.houses[room.0]);
+        let level = h.floor + room.1 as f32 * STOREY;
+        let all: Vec<_> = h.openings.iter().filter(|o| o.storey == room.1 && !o.is_well(h.floor)).collect();
+        let inset = OFF_IT + 0.1;
+        let corners = [0, 1, 2, 3].map(|k| (if k % 2 == 0 { h.lo[0] + inset } else { h.hi[0] - inset }, if k / 2 == 0 { h.lo[1] + inset } else { h.hi[1] - inset }));
+        let beside = all.iter().filter(|o| !o.window).flat_map(|o| [-1.0f32, 1.0].map(|side| place(o.at, o.out, -OFF_IT, side * (1.1 + PAST_IT))));
+        let shown = |p: (f32, f32)| {
+            all.iter().flat_map(|o| [-1.2f32, 0.0, 1.2].map(|k| place(o.at, o.out, LOOKS_FROM, k * LOOKS_FROM))).filter(|q| {
+                // A door that is shut now will stand open then: the line has to miss it.
+                !all.iter().any(|o| {
+                    let ((a, along), (b, other)) = (of(o.at, o.out, *q), of(o.at, o.out, p));
+                    a > 0.0 && b < 0.0 && (along + (other - along) * a / (a - b)).abs() < 1.1
+                })
+            }).count()
+        };
+        // Openings through which nothing sees it, out of three looks each.
+        let seen = |p: (f32, f32)| all.len() * 3 - shown(p);
+        let costs = |p: (f32, f32)| seen(p) as f32 * 2.5 + (p.0 - f.x).hypot(p.1 - f.z);
+        let free = |p: &(f32, f32)| (self.support(p.0, p.1, level + 0.1) - level).abs() < 0.3 && self.room_for([p.0, level, p.1]);
+        corners.into_iter().chain(beside).filter(free).filter(|p| self.goes_straight_in(i, *p, level)).min_by(|a, b| costs(*a).total_cmp(&costs(*b)))
+    }
+
+    fn goes_straight_in(&self, i: usize, to: (f32, f32), level: f32) -> bool {
+        let f = &self.fighters[i];
+        let steps = ((f.x - to.0).hypot(f.z - to.1) / 0.4).ceil().max(1.0);
+        (1..=steps as u32).all(|k| {
+            let t = k as f32 / steps;
+            self.room_for([f.x + (to.0 - f.x) * t, level, f.z + (to.1 - f.z) * t])
+        })
+    }
+
+    /// It wants to somebody who is in a house, and is outside itself: by the door nearest to it, along the wall and round the edge. True: it is at that.
+    pub(super) fn goes_in_by_the_rules(&mut self, i: usize, known: Known, skill: &Skill) -> bool {
+        if !self.config.rooms || self.raid.is_some() {
+            return false;
+        }
+        let f = &self.fighters[i];
+        let (here, y, now) = ((f.x, f.z), f.y, self.step);
+        if self.room_of([f.x, f.y + 0.1, f.z]).is_some() {
+            return false;
+        }
+        let (door, mut angle, since) = match f.mind.at_door.door.filter(|d| now < d.2 + GIVES_UP) {
+            Some(d) => d,
+            None => {
+                let Some(h) = (0..self.houses.len()).find(|h| { let b = &self.houses[*h]; (b.lo[0]..b.hi[0]).contains(&known.at.0) && (b.lo[1]..b.hi[1]).contains(&known.at.1) }) else { return false };
+                let near = |d: &usize| (self.door_at(*d)[0] - here.0).hypot(self.door_at(*d)[2] - here.1);
+                let Some(d) = (0..self.doors.len()).filter(|d| self.door(*d).house as usize == h && (self.door_at(*d)[1] - y).abs() < 1.5 && of(self.door_at(*d), self.door(*d).out, here).0 > 0.3).min_by(|a, b| near(a).total_cmp(&near(b))) else { return false };
+                (d, 0.0, now)
+            }
+        };
+        let (at, out, half) = (self.door_at(door), self.door(door).out, self.door_way(door).1);
+        let (far, along) = of(at, out, here);
+        let side = if along < 0.0 { -1.0 } else { 1.0 };
+        let goes = |b: &mut Battle, to: (f32, f32), look: f32, speed: f32| {
+            b.turn_to(i, look, skill);
+            b.fighters[i].pitch = 0.0;
+            let off = (to.0 - here.0).hypot(to.1 - here.1);
+            if off > 0.08 { b.walk(i, (to.0 - here.0).atan2(to.1 - here.1), speed.min(off * 30.0)); } else { b.fighters[i].moving = false; }
+            off
+        };
+        let frame = place(at, out, 0.0, side * half);
+        let look = (frame.0 - here.0).atan2(frame.1 - here.1) + side * 0.2;
+        if angle == 0.0 {
+            // Along the wall to the place beside the frame.
+            let (spot, wide) = (place(at, out, 0.75, side * (half + PAST_IT)), place(at, out, 1.2, side * (half + 2.6)));
+            let to = if along.abs() > half + 0.4 && (far < 2.0 || along.abs() - half > far) { spot } else { wide };
+            let way = (to.0 - here.0).atan2(to.1 - here.1);
+            let off = goes(self, to, if (spot.0 - here.0).hypot(spot.1 - here.1) < 1.5 { look } else { way }, 4.3);
+            if to == spot && off < 0.3 {
+                if self.is_shut(door) {
+                    if !self.doors[door].opens {
+                        self.turns_door(i, door);
+                    }
+                } else {
+                    angle = 0.4;
+                }
+            }
+        } else if angle < ENDS {
+            let to = place(at, out, 0.1 + ARC_M * angle.sin(), side * (half + ARC_M * angle.cos()));
+            if goes(self, to, look, SOFTLY) < 0.12 {
+                angle += 0.06;
+            }
+        } else {
+            // In, and out of the doorway at once: inside other rules have it.
+            let to = if far > 0.4 && along.abs() > (half - 0.38).max(0.0) { place(at, out, 0.4, 0.0) } else { place(at, out, -0.9, 0.0) };
+            goes(self, to, out + std::f32::consts::PI, 4.7);
+        }
+        self.fighters[i].mind.at_door.door = Some((door, angle, since));
+        true
+    }
+}

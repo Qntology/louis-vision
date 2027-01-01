@@ -49,6 +49,36 @@ pub enum Word {
     Hears { from: P, way: f32, metres: f32 },
     /// Himself: where, what he does, where he wants to go, how well he is and how many rounds he has.
     Me { at: P, doing: Doing, to: Option<P>, health: f32, rounds: u32 },
+    /// A door they go in by, who has which part, and how far he is with his.
+    Room(RoomWord),
+    /// Somebody he has before his eyes, or before those of his drone.
+    There(P),
+}
+
+/// How far one of them is with his part at a door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum RoomState {
+    Gathers,
+    Ready,
+    Goes,
+    Clear,
+    /// His drone is in there: nobody goes yet.
+    Looks,
+}
+
+/// What they do about one room, made by one and said by all: where the door is, which way is out, on which side of it the first stands (1: to the right of who
+/// comes out), and the part of each by his number, 1 the first; 0: none.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct RoomWord {
+    pub by: usize,
+    pub since: u64,
+    pub door: P,
+    pub out: f32,
+    pub half: f32,
+    pub storey: u32,
+    pub side: f32,
+    pub parts: [u8; MOST],
+    pub state: RoomState,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -121,6 +151,9 @@ pub struct Squad {
     pub mates: [Option<Mate>; MOST],
     /// Sounds the others heard, for a moment.
     heard: Vec<(P, f32, f32, u64)>,
+    /// What each last said of a room, and when; and whom they said they see.
+    pub rooms: [Option<(RoomWord, u64)>; MOST],
+    pub there: Vec<(P, u64)>,
 }
 
 fn far(a: P, b: P) -> f32 {
@@ -136,6 +169,8 @@ impl Squad {
     pub fn takes(&mut self, said: &Said) -> Option<Vec<Report>> {
         match &said.word {
             Word::Areas(all) => return Some(all.clone()),
+            Word::Room(word) => self.rooms[said.by] = Some((*word, said.when)),
+            Word::There(at) => self.there.push((*at, said.when)),
             Word::Hears { from, way, metres } => self.heard.push((*from, *way, *metres, said.when)),
             Word::Me { at, doing, to, health, rounds } => {
                 let old = self.mates[said.by];
@@ -180,6 +215,17 @@ impl Squad {
         })
     }
 
+    /// The same in a room, where a mate is near, walls send nothing back and a round that misses goes on to the next wall: nobody within a body's width and the
+    /// stray of the rifle of the line, before or behind whom it is meant for.
+    pub fn may_fire_in_a_room(&self, from: P, way: f32, now: u64) -> bool {
+        self.known(now).filter(|(_, m)| m.doing != Doing::Down && m.when + 30 >= now).all(|(_, m)| {
+            let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
+            let (off, away) = (turn_between(way, dx.atan2(dz)), dx.hypot(dz));
+            let goes = if m.doing == Doing::Goes { 0.35 } else { 0.1 };
+            away > 45.0 || off.abs() > 1.35 || away > 0.9 && (off.sin() * away).abs() > BODY + 0.15 + goes + 2.0 * STRAYS * away
+        })
+    }
+
     /// Metres that a place is worse for standing too near to one of them or too far from all.
     pub fn crowds(&self, p: P, indoors: bool, now: u64) -> f32 {
         let least = if indoors { APART.1 } else { APART.0 };
@@ -221,6 +267,7 @@ impl Squad {
 
     pub fn forgets(&mut self, now: u64) {
         self.heard.retain(|h| now.saturating_sub(h.3) < 90);
+        self.there.retain(|t| now.saturating_sub(t.1) < 150);
     }
 }
 

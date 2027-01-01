@@ -12,6 +12,10 @@ use super::real;
 use super::senses::kind_of;
 use super::world::{turn_between, Battle, LootKind, Solid, TALL};
 
+/// What the better ones do in rooms.
+#[path = "bots_rooms.rs"]
+pub(super) mod in_rooms;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
@@ -200,6 +204,8 @@ pub(super) struct Mind {
     /// Which way it leans out just now, and until when it stays behind its cover.
     leans: f32,
     stays_in: u64,
+    /// What it is at in a room or before its door.
+    at_door: in_rooms::AtDoor,
 }
 
 impl Mind {
@@ -211,6 +217,13 @@ impl Mind {
     #[cfg(test)]
     pub(super) fn tries(&mut self, side: f32) {
         self.side = side;
+    }
+}
+
+impl super::world::Fighter {
+    /// What a bot is at, for a log.
+    pub fn bot_says(&self) -> String {
+        format!("knows {:?} {:?} react {}", self.mind.known, self.mind.at_door, self.mind.react_left)
     }
 }
 
@@ -264,7 +277,7 @@ impl Battle {
         }
         if known.seen {
             self.fight(i, known, far, skill);
-        } else if !self.fires_at_a_light(i, skill) {
+        } else if !self.fires_at_a_light(i, skill) && !self.waits_in_a_room(i, known, far, skill) {
             self.wait_or_come(i, known, far, skill);
         }
     }
@@ -560,7 +573,9 @@ impl Battle {
                     mind.pushed = now;
                     self.fighters[i].mind = mind;
                 }
-                self.go(i, way, 6.2);
+                if !self.goes_in_by_the_rules(i, known, skill) {
+                    self.go(i, way, 6.2);
+                }
                 return;
             }
             // Blinds him first, then goes in.
@@ -595,7 +610,9 @@ impl Battle {
                 self.fighters[i].mind.known = None;
             }
         } else if skill.clever && health > 60.0 {
-            self.go(i, way, 2.4);
+            if !self.goes_in_by_the_rules(i, known, skill) {
+                self.go(i, way, 2.4);
+            }
         } else {
             self.wander(i);
         }

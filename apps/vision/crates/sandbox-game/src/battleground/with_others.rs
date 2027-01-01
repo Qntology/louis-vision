@@ -44,13 +44,22 @@ pub struct Together {
     pub did: [u32; 6],
 }
 
+/// Somebody looks on at every step: a drill that counts.
+pub type Each<'a> = &'a mut dyn FnMut(&mut Battle, &mut [Survivor]);
+
+impl Together {
+    pub(super) fn says_it(&mut self, word: Word) {
+        self.says.push(word);
+    }
+}
+
 impl Survivor {
     pub fn joins(&mut self, me: usize) {
         self.others = Some(Box::new(Together { squad: Squad::of(me), ..Together::default() }));
     }
 
     /// Its own place in the numbers it reckons with: those of the island once the map has told them.
-    fn own_place(&self) -> P {
+    pub(super) fn own_place(&self) -> P {
         self.on_the_island().unwrap_or_else(|| self.behind.stands_at())
     }
 
@@ -276,6 +285,11 @@ struct Hand {
 
 /// Several players on one side through one match, each deciding when his own act is done. `radio`: turned off they know each other's marks and nothing else.
 pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool) -> Result<u32, String> {
+    play_together_and(game, players, senses, radio, until, told, trace, &mut |_, _| {})
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn play_together_and(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool, each: Each) -> Result<u32, String> {
     let n = players.len();
     assert_eq!(n, game.players());
     senses.painted(game.config.drawn());
@@ -314,6 +328,7 @@ pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut d
         let mut heard: Vec<Vec<i16>> = hands.iter_mut().map(|h| std::mem::take(&mut h.audio)).collect();
         game.step_together(&inputs, &mut heard)?;
         hands.iter_mut().zip(heard).for_each(|(h, audio)| h.audio = audio);
+        each(game, players);
     }
     game.signs_only = false;
     players.iter_mut().for_each(|p| p.told_all = false);

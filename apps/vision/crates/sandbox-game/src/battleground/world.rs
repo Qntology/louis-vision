@@ -195,6 +195,10 @@ pub struct BattleConfig {
     /// Sights for the night lie about (night_sights.rs). With `parts`.
     #[serde(default)]
     pub night_sights: bool,
+    /// Rooms are gone into by the edge of the door and corner by corner: by the player (rooms_in.rs, rooms_together.rs) and by the bots that know how
+    /// (bots_rooms.rs).
+    #[serde(default)]
+    pub rooms: bool,
 }
 
 fn yes() -> bool {
@@ -214,7 +218,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false }
     }
 }
 
@@ -991,6 +995,11 @@ impl Battle {
 
     pub fn over(&self) -> bool {
         self.over
+    }
+
+    /// A drill has seen what it came for.
+    pub(super) fn ends_here(&mut self) {
+        self.over = true;
     }
 
     /// Seconds until the zone starts or stops shrinking. The screen shows it.

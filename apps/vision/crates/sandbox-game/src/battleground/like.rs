@@ -47,7 +47,7 @@ impl BattleConfig {
         let handling = !without("one-recoil");
         let (parts, by) = (!without("no-parts"), |name: &str, much: f32| if without(name) { much } else { 0.0 });
         let kits = BattleConfig { two_guns: !without("one-gun"), parts, lamps: parts && !without("no-lamp"), dim_rooms: !without("bright-rooms"), dark: by("dusk", 0.5).max(by("night", 1.0)), ..Self::official_like() };
-        BattleConfig { graded: without("graded"), lamps_draw_fire: !without("lamps-are-safe"), official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), leans: !without("no-lean"), ..kits }.with_armour().with_eyes_and_ears()
+        BattleConfig { graded: without("graded"), lamps_draw_fire: !without("lamps-are-safe"), rooms: without("rooms"), official_screen: true, close: true, green: true, handling, arms_tire: handling && !without("fresh-arms"), legs_tire: !without("fresh-legs"), leans: !without("no-lean"), ..kits }.with_armour().with_eyes_and_ears()
     }
 }
 
@@ -55,7 +55,7 @@ impl BattleConfig {
     /// Our own rules for a field at any hour, and not those of the official game: everything that is worn, lamps of houses, sights for the night, and drones
     /// and wires. Nobody sees himself from outside for nothing: only a drone shows him that.
     pub fn field() -> Self {
-        BattleConfig { graded: true, lamps_draw_fire: true, drones: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, ..Self::official_close() }
+        BattleConfig { graded: true, lamps_draw_fire: true, drones: true, rooms: true, eyes_come_back: true, eyewear: true, earwear: true, lamps_break: true, night_sights: true, ..Self::official_close() }
     }
 }
 
