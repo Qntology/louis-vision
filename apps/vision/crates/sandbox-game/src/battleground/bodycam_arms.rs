@@ -588,40 +588,50 @@ impl Arms<'_> {
                 let limbs = if self.held_at.is_some() { self.limbs(some) } else { Vec::new() };
                 let middle = |k: usize| way((k % ROW) as f32 + 0.5, (k / ROW) as f32 + 0.5);
                 // In detail every second point is asked first. Where the four about one lie on the same even skin it does too, and has the mean of what they show.
-                let mut between = [false; ROW * ROW];
+                // Of cloth and leather, which are even, so has every second of those that lie aslant between four: 2 such a one, 1 one of the others.
+                let mut between = [0u8; ROW * ROW];
                 if detailed {
-                    met.extend((0..ROW * ROW).map(|k| if k % 2 == 0 { self.first(some, middle(k)) } else { None }));
-                    let ways: Vec<V> = met.iter().map(|m| m.as_ref().map_or([0.0; 3], |(i, h)| self.all[*i as usize].normal(h))).collect();
-                    let at: Vec<V> = met.iter().enumerate().map(|(k, m)| m.as_ref().map_or([0.0; 3], |(_, h)| mul(middle(k), h.t))).collect();
-                    for k in (1..ROW * ROW).step_by(2) {
-                        let (x, y) = (k % ROW, k / ROW);
-                        if (1..TILE - 1).contains(&x) && (1..TILE - 1).contains(&y) {
-                            let about = [k - 1, k + 1, k - ROW, k + ROW];
-                            if let [Some(a), Some(b), Some(c), Some(d)] = about.map(|j| met[j].as_ref()) {
-                                let (turns, steps) = if is_soft(self.all[a.0 as usize].paint.kind) { (0.91, 0.0015) } else { (0.97, 0.0004) };
-                                let even = a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[k - 1]) > turns && dot(ways[k - 1], sub(at[*j], at[k - 1])).abs() < steps);
-                                if even && self.all[a.0 as usize].paint.kind != Kind::Glassy {
-                                    (between[k], met[k]) = (true, met[k - 1]);
-                                    continue;
+                    met.extend((0..ROW * ROW).map(|k| if k % ROW % 2 == 0 && k / ROW % 2 == 0 { self.first(some, middle(k)) } else { None }));
+                    let looks_out = |m: &Option<(u16, Hit)>| m.as_ref().map_or([0.0; 3], |(i, h)| self.all[*i as usize].normal(h));
+                    let place = |k: usize, m: &Option<(u16, Hit)>| m.as_ref().map_or([0.0; 3], |(_, h)| mul(middle(k), h.t));
+                    let mut ways: Vec<V> = met.iter().map(looks_out).collect();
+                    let mut at: Vec<V> = met.iter().enumerate().map(|(k, m)| place(k, m)).collect();
+                    for (odd, kind) in [(1, 2u8), (0, 1)] {
+                        for k in (1..ROW * ROW).filter(|k| if odd == 1 { k % ROW % 2 == 1 && k / ROW % 2 == 1 } else { k % 2 == 1 }) {
+                            let (x, y) = (k % ROW, k / ROW);
+                            if (1..TILE - 1).contains(&x) && (1..TILE - 1).contains(&y) {
+                                let about = if odd == 1 { [k - ROW - 1, k - ROW + 1, k + ROW - 1, k + ROW + 1] } else { [k - 1, k + 1, k - ROW, k + ROW] };
+                                if let [Some(a), Some(b), Some(c), Some(d)] = about.map(|j| met[j].as_ref()) {
+                                    let soft = is_soft(self.all[a.0 as usize].paint.kind);
+                                    let (turns, steps) = if soft { (0.91, 0.0015) } else { (0.97, 0.0004) };
+                                    let first = about[0];
+                                    let even = (soft || odd == 0) && a.0 == b.0 && a.0 == c.0 && a.0 == d.0 && about[1..].iter().all(|j| dot(ways[*j], ways[first]) > turns && dot(ways[first], sub(at[*j], at[first])).abs() < steps);
+                                    if even && self.all[a.0 as usize].paint.kind != Kind::Glassy {
+                                        (between[k], met[k], ways[k], at[k]) = (kind, met[first], ways[first], at[first]);
+                                        continue;
+                                    }
                                 }
                             }
+                            met[k] = self.first(some, middle(k));
+                            (ways[k], at[k]) = (looks_out(&met[k]), place(k, &met[k]));
                         }
-                        met[k] = self.first(some, middle(k));
                     }
                 } else {
                     met.extend((0..ROW * ROW).map(|k| self.first(some, middle(k))));
                 }
                 let who = |x: usize, y: usize| met[y * (TILE + 1) + x].as_ref().map(|m| m.0);
+                // Where that was met which one between others has for its own.
+                let near_to = |k: usize| { let mut k = k; while between[k] > 0 { k -= if between[k] == 2 { ROW + 1 } else { 1 }; } k };
                 // On a gun one skin has edges of its own: where it turns or steps back between two points.
-                let looks: Vec<(V, V)> = if detailed { met.iter().enumerate().map(|(k, m)| m.as_ref().map_or(([0.0; 3], [0.0; 3]), |(i, h)| { let s = &self.all[*i as usize]; if s.air.is_some() { (s.normal(h), mul(middle(if between[k] { k - 1 } else { k }), h.t)) } else { ([0.0; 3], [0.0; 3]) } })).collect() } else { Vec::new() };
-                let mut shade: Vec<bool> = if casts.is_some() { met.iter().enumerate().map(|(k, m)| !between[k] && m.as_ref().is_some_and(|(i, h)| in_shade(*i, h, middle(k)))).collect() } else { Vec::new() };
+                let looks: Vec<(V, V)> = if detailed { met.iter().enumerate().map(|(k, m)| m.as_ref().map_or(([0.0; 3], [0.0; 3]), |(i, h)| { let s = &self.all[*i as usize]; if s.air.is_some() { (s.normal(h), mul(middle(near_to(k)), h.t)) } else { ([0.0; 3], [0.0; 3]) } })).collect() } else { Vec::new() };
+                let mut shade: Vec<bool> = if casts.is_some() { met.iter().enumerate().map(|(k, m)| between[k] == 0 && m.as_ref().is_some_and(|(i, h)| in_shade(*i, h, middle(k)))).collect() } else { Vec::new() };
                 if casts.is_some() {
-                    (0..ROW * ROW).filter(|k| between[*k]).for_each(|k| shade[k] = shade[k - 1]);
+                    (0..ROW * ROW).filter(|k| between[*k] > 0).for_each(|k| shade[k] = shade[near_to(k)]);
                 }
                 let mut shown = [None::<(V, f32)>; ROW * ROW];
                 let turns = |x: usize, y: usize, u: usize, v: usize| { let (i, k) = (y * (TILE + 1) + x, v * (TILE + 1) + u); let (a, b) = (&looks[i], &looks[k]); !shade.is_empty() && shade[i] != shade[k] || a.1 != [0.0; 3] && b.1 != [0.0; 3] && { let (least, steps) = if met[i].as_ref().is_some_and(|m| is_soft(self.all[m.0 as usize].paint.kind)) { (0.70, 0.0025) } else { (0.91, 0.0004) }; dot(a.0, b.0) < least || dot(a.0, sub(b.1, a.1)).abs() > steps } };
                 // Those between others come after them.
-                for k in (0..ROW * ROW).filter(|k| !between[*k]).chain((0..ROW * ROW).filter(|k| between[*k])) {
+                for k in [0u8, 2, 1].into_iter().flat_map(|kind| (0..ROW * ROW).filter(move |k| between[*k] == kind)) {
                     let (x, y) = (k % ROW, k / ROW);
                     if x == TILE || y == TILE {
                         continue;
@@ -655,11 +665,11 @@ impl Arms<'_> {
                             (sum, fills) = (add(sum, mul(if detailed { c.map(|v| v.min(255.0)) } else { c }, part * 4.0 * much)), fills + much * part);
                         }
                     } else if let Some((i, h)) = &met[k] {
-                        let about = if between[k] { [shown[k - 1], shown[k + 1], shown[k - ROW], shown[k + ROW]] } else { [None; 4] };
+                        let about = match between[k] { 1 => [shown[k - 1], shown[k + 1], shown[k - ROW], shown[k + ROW]], 2 => [shown[k - ROW - 1], shown[k - ROW + 1], shown[k + ROW - 1], shown[k + ROW + 1]], _ => [None; 4] };
                         let (c, part) = if let [Some(a), Some(b), Some(c), Some(d)] = about {
                             (mul(add(add(a.0, b.0), add(c.0, d.0)), 0.25), 1.0)
                         } else {
-                            let of_own = if between[k] { self.first(some, middle(k)) } else { None };
+                            let of_own = if between[k] > 0 { self.first(some, middle(k)) } else { None };
                             sees(some, &limbs, of_own.unwrap_or((*i, *h)), middle(k), shade.get(k).copied())
                         };
                         if part == 1.0 {

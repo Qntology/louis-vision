@@ -217,6 +217,8 @@ pub struct View<'a> {
 
 /// A bit for every row, line by line.
 pub(super) type Wanted = Vec<[u64; H.div_ceil(64)]>;
+/// Of a painting wider than this, which is seen only where the glass is out of focus, the ground is painted in every second row.
+const SHARP_FOCAL: f32 = 300.0;
 
 /// Whether a row of a line is wanted. None: all are.
 #[inline]
@@ -856,7 +858,11 @@ impl<'a> View<'a> {
         if let Some(style) = &self.style {
             let mut kept = outdoors::Wide::default();
             let mut last = [0u8; 3];
+            let loose = wants.is_some() && focal < SHARP_FOCAL;
             for y in (filled..H).filter(|y| over[*y] < 1.0) {
+                if loose && y % 2 == 1 && y > filled + 1 && y + 1 < H && over[y - 1] == 0.0 && over[y] == 0.0 && over[y + 1] == 0.0 {
+                    continue;
+                }
                 // Neither what nobody looks at, nor what a wall stands before.
                 if y > filled && (!wanted(wants, y) || game.config.detailed && front[y] < since[y] - 0.05) {
                     out[y] = last;
@@ -874,6 +880,11 @@ impl<'a> View<'a> {
                 let c = self.lit([0, 1, 2].map(|k| c[k] * light[k]), at, curtain);
                 out[y] = ink(if over[y] > 0.0 { mix(c, out[y].map(f32::from), over[y]) } else { c });
                 last = out[y];
+            }
+        }
+        if wants.is_some() && focal < SHARP_FOCAL && self.style.is_some() {
+            for y in (filled + 2..H.saturating_sub(1)).filter(|y| y % 2 == 1 && over[*y - 1] == 0.0 && over[*y] == 0.0 && over[*y + 1] == 0.0) {
+                out[y] = std::array::from_fn(|k| ((u16::from(out[y - 1][k]) + u16::from(out[y + 1][k])) / 2) as u8);
             }
         }
         let t = took::add(4, t);
