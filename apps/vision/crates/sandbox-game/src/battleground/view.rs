@@ -613,7 +613,7 @@ impl<'a> View<'a> {
             What::Thing(kind) => {
                 let lies = game.loot.iter().rev().find(|l| l.x == c.x && l.z == c.z && l.kind == kind);
                 if game.config.detailed {
-                    return Some(figure::things::thing(kind, lies.map_or(0, |l| l.gun), lies.and_then(|l| game.kit_of(l)), at, game.seed, point));
+                    return Some(figure::things::thing(kind, lies.map_or(0, |l| if l.kind == LootKind::Ammo { game.make_of_loot(l).map_or(0, |g| g + 1) } else { l.gun }), lies.and_then(|l| game.kit_of(l)), at, game.seed, point));
                 }
                 match lies.and_then(|l| game.kit_of(l)) {
                     Some(kit) => figure::armour::thing(kind, kit, at, game.seed, point),
