@@ -178,7 +178,8 @@ impl Survivor {
     pub(super) fn says_how_far(&mut self, state: RoomState) {
         let now = self.now;
         let Some(mut plan) = self.rooms.says.plan else { return };
-        (plan.state, plan.drone) = (state, self.has_a_drone() || self.flies_now());
+        // As he counts himself: his drone is in the air, on its way home or lost, and he is the safety still.
+        (plan.state, plan.drone) = (state, self.is_the_flier(self.my_number()));
         if state == RoomState::Ready {
             self.rooms.says.ready_since.get_or_insert(now);
         }
@@ -203,6 +204,11 @@ impl Survivor {
 
     pub(super) fn says_it_is_clear(&mut self) {
         self.says_how_far(RoomState::Clear);
+        self.is_done_with_the_plan();
+    }
+
+    /// Whoever repeats it does not draw it in again.
+    pub(super) fn is_done_with_the_plan(&mut self) {
         if let Some(p) = self.rooms.says.plan.take() {
             self.rooms.says.done.push((p.by, p.since));
         }
@@ -303,9 +309,9 @@ impl Survivor {
             return Some(vec![StepInput::wait(1)]);
         }
         let before = self.mates_about().into_iter().filter(|(k, _, _)| plan.parts[*k] > 0 && self.part_of(&plan, *k) < self.part_of(&plan, self.my_number()));
-        // The door stands open when the first says that he is ready.
-        let first = (0..MOST).find(|k| *k != self.my_number() && self.part_of(&plan, *k) == 1);
-        let open = !gap.shut || first.and_then(|k| self.others.as_ref().and_then(|o| o.squad.rooms[k])).is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && matches!(w.state, RoomState::Open));
+        // The door stands open when one of them says so: that is who goes first just now, whatever number he was given.
+        let says_open = |(k, w): (usize, &Option<(RoomWord, u64)>)| k != self.my_number() && w.is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && w.state == RoomState::Open);
+        let open = !gap.shut || self.others.as_ref().is_some_and(|o| o.squad.rooms.iter().enumerate().any(says_open));
         if open && self.has_a_drone() && !self.rooms.scouted {
             self.now_does(Stage::Flies);
             return self.goes_back_to_fly(yaw);
@@ -573,6 +579,59 @@ mod tests {
         q.now += WAITS;
         q.sees_marks(&[(0, [1.5, 0.6])], q.now);
         assert!(q.the_others_are_ready(), "nobody waits longer than four seconds");
+    }
+
+    #[test]
+    fn who_has_flown_stays_the_last_for_himself_and_for_the_others() {
+        // Three, and number 1 has the drone and the second part. He has flown, and it is on its way home.
+        let three = |by: usize, state, drone| RoomWord { parts: [1, 2, 3, 0], ..word(by, state, drone) };
+        let marks = [(0, [1.5, 0.6]), (2, [3.5, 1.0])];
+        let mut flier = second(&marks);
+        flier.joins(1);
+        flier.sees_marks(&marks, 300);
+        flier.rooms.says.plan = Some(three(0, RoomState::Gathers, false));
+        flier.rooms.scouted = true;
+        assert!(!flier.has_a_drone() && flier.my_rank() == 3);
+        flier.says_how_far(RoomState::Ready);
+        let said = flier.has_said().into_iter().find_map(|w| if let Word::Room(w) = w { Some(w) } else { None }).expect("he says how far he is");
+        let others = [(0, [1.5, 0.6]), (1, [2.4, 0.8])];
+        let mut third = second(&others);
+        third.rooms.says.plan = Some(three(0, RoomState::Gathers, false));
+        third.hears_words(&[Said { by: 1, when: 295, word: Word::Room(said) }], 300);
+        assert!(third.my_rank() == 2 && third.goes_in(2), "{}", third.my_rank());
+    }
+
+    #[test]
+    fn who_gives_up_is_not_drawn_in_again_by_the_word_of_another() {
+        let mut p = second(&[(0, [1.5, 0.6]), (1, [2.4, 0.8])]);
+        let says = |when| [Said { by: 1, when, word: Word::Room(word(1, RoomState::Gathers, false)) }];
+        p.hears_words(&says(290), 300);
+        p.minds_the_plan(0.0);
+        let task = p.rooms.task.expect("it takes part");
+        p.gives_it_up(task);
+        p.hears_words(&says(310), 312);
+        p.now = 312;
+        p.minds_the_plan(0.0);
+        assert!(p.rooms.task.is_none() && p.rooms.says.plan.is_none() && p.my_rank() == 1);
+    }
+
+    #[test]
+    fn the_flier_hears_that_the_door_is_open_from_whoever_opens_it() {
+        // He stands nearest and has the drone, so that the second part opens the door; and he looks the other way.
+        let mut p = second(&[(0, [1.5, 0.6]), (1, [2.4, 0.8]), (3, [5.0, 3.0])]);
+        let plan = RoomWord { parts: [2, 3, 1, 4], ..word(0, RoomState::Gathers, false) };
+        p.hands.pack.drone = 1;
+        let says = |state| [Said { by: 0, when: 295, word: Word::Room(RoomWord { parts: plan.parts, ..word(0, state, false) }) }];
+        p.hears_words(&says(RoomState::Ready), 300);
+        p.minds_the_plan(0.0);
+        assert!(p.my_rank() == 4);
+        p.now_does(Stage::Keeps);
+        let signs = Signs { mag: Some(30), spare: 90, health: 100.0, heading: Some(0.0), ..Signs::default() };
+        p.keeps_his_place(&signs, 0.0);
+        assert!(p.rooms.task.unwrap().gap.shut && p.rooms.task.unwrap().stage == Stage::Keeps);
+        p.hears_words(&says(RoomState::Open), 300);
+        p.keeps_his_place(&signs, 0.0);
+        assert!(p.flies_now() || p.rooms.task.unwrap().stage == Stage::Flies, "{:?}", p.rooms.task.unwrap().stage);
     }
 
     #[test]

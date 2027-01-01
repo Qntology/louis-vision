@@ -346,13 +346,14 @@ impl Survivor {
         act
     }
 
-    fn gives_it_up(&mut self, task: Task) {
+    pub(super) fn gives_it_up(&mut self, task: Task) {
         self.rooms.did.given_up += 1;
         if std::env::var_os("BATTLE_MATES").is_some() {
             eprintln!("[BATTLE GIVES UP] t{} {:?} held {} since {} hurry {} rank {}", self.now, task.stage, task.held, self.now - task.since, self.hurry, self.my_rank());
         }
         self.rooms.left.push((task.gap.at, self.now));
         self.rooms.task = None;
+        self.is_done_with_the_plan();
     }
 
     /// Somebody heard on the other side of this wall a moment ago: where.
@@ -668,7 +669,7 @@ impl Survivor {
             Stage::Beside => self.stands_beside(signs, yaw),
             Stage::Opens => self.opens_the_angle(signs, yaw),
             Stage::GoesIn => self.goes_through(yaw, look),
-            Stage::Sweeps(left) => Some(self.sweeps(signs, yaw, left)),
+            Stage::Sweeps(left) => self.sweeps(signs, look, yaw, left),
             Stage::Flies => self.goes_back_to_fly(yaw),
             Stage::Keeps => self.keeps_his_place(signs, yaw),
         }
@@ -842,9 +843,18 @@ impl Survivor {
         (self.leapt, self.tried_way, self.house_m, self.door) = (None, None, None, None);
     }
 
-    /// From the corner it went to along the whole room to the other.
-    fn sweeps(&mut self, signs: &Signs, yaw: f32, left: u32) -> Vec<StepInput> {
-        let Some(task) = self.rooms.task else { return vec![StepInput::wait(1)] };
+    /// From the corner it went to along the whole room to the other. None: that is no business for an empty magazine.
+    fn sweeps(&mut self, signs: &Signs, look: &Look, yaw: f32, left: u32) -> Option<Vec<StepInput>> {
+        let task = self.rooms.task?;
+        if left > 0 && signs.mag == Some(0) {
+            // A room that it has not looked through is not clear, and nobody is to hear that it is.
+            if foe_free(look) && signs.spare > 0 && !signs.hurt {
+                return Some(press("r", 95));
+            }
+            self.rooms.task = None;
+            self.is_done_with_the_plan();
+            return None;
+        }
         let (gap, in_) = (task.gap, task.gap.out + PI);
         // Looking in, what lies on the side it went to is on its left when that is the right of who comes out.
         let corner = -task.to;
@@ -853,13 +863,13 @@ impl Survivor {
         let waits = left == 0 && self.another_still_looks(&task);
         if waits {
             self.says_mine_is_clear();
-        } else if left == 0 || signs.mag == Some(0) {
+        } else if left == 0 {
             self.rooms.did.cleared += 1;
             self.rooms.clear_at = Some(self.now);
             self.rooms.left.push((gap.at, self.now));
             self.rooms.task = None;
             self.says_it_is_clear();
-            return vec![StepInput::wait(1)];
+            return Some(vec![StepInput::wait(1)]);
         }
         if !waits {
             self.now_does(Stage::Sweeps(left - 1));
@@ -867,7 +877,7 @@ impl Survivor {
         let look = self.off_the_others(in_ + ways[if waits { (self.now / 12 % 2) as usize } else { left as usize - 1 }]);
         let mut act = self.aim(turn_between(yaw, look), -self.pitch);
         act.push(StepInput::wait(if waits { 8 } else { 3 }));
-        act
+        Some(act)
     }
 
     /// Something that blinds, over the doorstep, when somebody is known to be in there.
@@ -1069,6 +1079,24 @@ mod tests {
         }
         let (out, along) = DOOR.of(p.behind.stands_at());
         assert!(out < -0.5 && along > 0.55 && p.indoors, "{out} {along}");
+    }
+
+    #[test]
+    fn an_empty_magazine_makes_no_room_clear() {
+        let person = Sight { kind: SightKind::Person, right: 0.1, up: 0.0 };
+        for (spare, sees) in [(90, false), (90, true), (0, false), (0, true)] {
+            let mut p = Survivor::of(&BattleConfig { size_m: 400.0, ..BattleConfig::field() });
+            (p.now, p.third) = (300, false);
+            there(&mut p, DOOR, 1.0);
+            p.now_does(Stage::Sweeps(2));
+            let signs = Signs { mag: Some(0), spare, health: 100.0, ..Signs::default() };
+            let look = Look { sights: if sees { vec![person] } else { Vec::new() }, ..Look::default() };
+            let act = p.sweeps(&signs, &look, 0.0, 2);
+            assert!(p.rooms.clear_at.is_none() && p.rooms.did.cleared == 0);
+            // Nobody there: it loads and looks on. Else the older rules have it.
+            let loads = spare > 0 && !sees;
+            assert!(act.is_some_and(|a| a[0].has("r")) == loads && p.rooms.task.is_some() == loads, "{spare} {sees}");
+        }
     }
 
     #[test]
