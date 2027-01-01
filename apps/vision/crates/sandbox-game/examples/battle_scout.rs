@@ -1,14 +1,14 @@
 //! What a drone is good for to one who plays from the ground. `battle_scout depth FIRST PLACES`: how far off its own depth is, by height, tilt, hour and tube.
 //! `map FIRST PLACES [ruler]`: of the houses, rocks and trees that stand there how many its map has, how far off, and where somebody is by it. `strays FIRST PLACES
 //! [ruler]`: how far somebody is from where he takes himself to be before and after his own look is laid on that map. `fights FIRST TIMES OTHERS
-//! [without,ruler,pictures,blind]`: who wins, one against so many, with and without a drone; `blind` has one that knows no distance.
+//! [without,ruler,stays,anywhere,pictures,pictures-stays,blind]`: who wins, one against so many (0: one who waits before the next zone), with and without a drone; `blind` has one that knows no distance.
 
 use sandbox_game::battleground::drone_depth::{by_flight, by_twins, errs, ways_of, Erred};
 use sandbox_game::battleground::from_air::{picture, AirCam};
-use sandbox_game::battleground::air_drills::{fights_on, stands_there, scouts, set, strays, Scouted, With};
+use sandbox_game::battleground::air_drills::{fights_on, stands_there, waits, waits_there, scouts, set, strays, Scouted, With};
 use sandbox_game::battleground::drone_depth::{by_a_ruler, TWINS_M};
 use sandbox_game::battleground::map_from_above::{far, whom_it_sees, Above, Kind};
-use sandbox_game::battleground::survivor::from_above::Eyes;
+use sandbox_game::battleground::survivor::from_above::{Eyes, Rules};
 use sandbox_game::battleground::world::Solid;
 use sandbox_game::battleground::{Battle, BattleConfig};
 
@@ -137,7 +137,7 @@ fn over(first: u64, places: u64) -> Result<(), Box<dyn std::error::Error>> {
             if hangs { b.fighters[0].kit.pack.load = Some(sandbox_game::battleground::world::LootKind::Grenade) } else { b.fighters[0].grenades = 3 }
             let him = (b.fighters[1].x, b.fighters[1].z);
             let (mut near, mut flying) = (f32::INFINITY, None::<[f32; 3]>);
-            let s = fights_on(b, With::Drone(Eyes::Ruler), false, |b, _| {
+            let s = fights_on(b, With::Drone(Eyes::Ruler, Rules::Anywhere), false, |b, _| {
                 // Where the last one was before it burst.
                 if let Some(at) = b.flying.first().map(|f| f.at) { flying = Some(at) } else if let Some(at) = flying.take() { near = near.min((at[0] - him.0).hypot(at[2] - him.1)) }
             }).expect("it runs through");
@@ -160,12 +160,21 @@ fn strayed(first: u64, places: u64, ruler: bool) {
 fn fights(first: u64, times: u64, others: u32, with: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("one against {others}; seeds {first} to {}", first + times - 1);
     for name in with.split(',') {
-        let with = match name { "without" => With::Nothing, "ruler" => With::Drone(Eyes::Ruler), "pictures" => With::Drone(Eyes::Pictures), _ => With::Drone(Eyes::None) };
+        let with = match name {
+            "without" => With::Nothing,
+            "ruler" => With::Drone(Eyes::Ruler, Rules::Hidden),
+            "stays" => With::Drone(Eyes::Ruler, Rules::Stays),
+            "anywhere" => With::Drone(Eyes::Ruler, Rules::Anywhere),
+            "pictures" => With::Drone(Eyes::Pictures, Rules::Hidden),
+            "pictures-stays" => With::Drone(Eyes::Pictures, Rules::Stays),
+            "blind" => With::Drone(Eyes::None, Rules::Hidden),
+            other => return Err(format!("no such way to play: {other}").into()),
+        };
         use rayon::prelude::*;
         // One seed beside the other: each is its own island, so the count is the same.
         let mut all: Vec<(u64, Scouted)> = (first..first + times).into_par_iter().filter_map(|seed| {
             let begun = std::time::Instant::now();
-            let s = scouts(set(seed, others)?, with, |_, _| {}).expect("a fight runs through");
+            let s = if others == 0 { waits(waits_there(seed)?, with) } else { scouts(set(seed, others)?, with, |_, _| {}) }.expect("a fight runs through");
             if std::env::var_os("SAY").is_some() { println!("  {name} {seed} {:.0} s {s:?}", begun.elapsed().as_secs_f32()); }
             Some((seed, s))
         }).collect();
@@ -178,7 +187,7 @@ fn fights(first: u64, times: u64, others: u32, with: &str) -> Result<(), Box<dyn
         let placed: Vec<f32> = all.iter().filter_map(|s| s.1.placed).collect();
         println!("{name:8} whom the drone saw it had {:.1} m beside where he stood, in the middle of {} fights; pairs of its flight {}", middle(placed.clone()), placed.len(), of(&|s| s.did.pairs as f32));
         let yes = |f: fn(&Scouted) -> bool| of(&|s| f32::from(u8::from(f(s))));
-        println!("{name:8} {n:3} fights: won {}, lived {}, fired first {}, {} s, hit {} times; drone lost {}, flights {}, {} s with the box, showed somebody {}, ways round {}, throws {}, went behind {}, moved itself {}; strayed {} m", yes(|s| s.won), yes(|s| s.alive), yes(|s| s.first), of(&|s| s.seconds), of(&|s| s.taken as f32), yes(|s| s.lost_drone), of(&|s| s.did.flights as f32), of(&|s| s.did.s), of(&|s| s.did.found as f32), of(&|s| s.did.ways as f32), of(&|s| s.did.throws as f32), of(&|s| s.did.hides as f32), of(&|s| s.did.shifts as f32), of(&|s| s.strayed));
+        println!("{name:8} {n:3} fights: won {}, lived {}, fired first {}, {} s, hit {} times; drone lost {}, flights {}, {} s with the box, showed somebody {}, ways round {}, throws {}, went behind {}, looked for cover {}, bare {} s, moved itself {}; strayed {} m", yes(|s| s.won), yes(|s| s.alive), yes(|s| s.first), of(&|s| s.seconds), of(&|s| s.taken as f32), yes(|s| s.lost_drone), of(&|s| s.did.flights as f32), of(&|s| s.did.s), of(&|s| s.did.found as f32), of(&|s| s.did.ways as f32), of(&|s| s.did.throws as f32), of(&|s| s.did.hides as f32), of(&|s| s.did.covers as f32), of(&|s| s.bare_s), of(&|s| s.did.shifts as f32), of(&|s| s.strayed));
     }
     Ok(())
 }

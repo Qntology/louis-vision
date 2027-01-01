@@ -8,7 +8,7 @@
 
 use super::drone::LASTS;
 use super::senses::Numb;
-use super::survivor::from_above::{Did, Eyes};
+use super::survivor::from_above::{Did, Eyes, Rules};
 use super::survivor::{play_on, Survivor, Told};
 use super::world::{Battle, LootKind, Solid, Zone};
 use super::{BattleConfig, Level, SoundKind, StepInput, STEPS_PER_S};
@@ -17,7 +17,7 @@ use super::{BattleConfig, Level, SoundKind, StepInput, STEPS_PER_S};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum With {
     Nothing,
-    Drone(Eyes),
+    Drone(Eyes, Rules),
 }
 
 /// Seconds a fight lasts at most.
@@ -42,6 +42,8 @@ pub struct Scouted {
     pub old_s: f32,
     /// How many metres beside the truth the drone had whom it saw, in the middle of all its looks.
     pub placed: Option<f32>,
+    /// Seconds without the rifle in his hands while one of them had a line to him.
+    pub bare_s: f32,
     /// How far his own reckoning is from where he truly stands at the end, in metres.
     pub strayed: f32,
 }
@@ -109,10 +111,41 @@ pub fn stands_there(seed: u64) -> Option<Battle> {
 }
 
 /// `comes`: the others go on to where he is thought to be.
-pub fn fights_on(mut b: Battle, with: With, comes: bool, mut each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
+pub fn fights_on(b: Battle, with: With, comes: bool, each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
+    runs(b, with, if comes { Foe::Comes } else { Foe::Stands }, each)
+}
+
+/// One who waits behind a house, a rock or a wall, armed and looking the way the player has to come: the next zone lies beyond him and the time is short.
+/// None: no such place.
+pub fn waits_there(seed: u64) -> Option<Battle> {
+    let mut b = set(seed, 1)?;
+    let (me, him) = ((b.fighters[0].x, b.fighters[0].z), (b.fighters[1].x, b.fighters[1].z));
+    let far = (him.0 - me.0).hypot(him.1 - me.1);
+    let way = ((him.0 - me.0) / far, (him.1 - me.1) / far);
+    b.next_zone = Zone { x: him.0 + way.0 * 32.0, z: him.1 + way.1 * 32.0, r: 24.0 };
+    b.phase_left = 75 * STEPS_PER_S;
+    b.fighters[1].yaw = (-way.0).atan2(-way.1);
+    Some(b)
+}
+
+/// What the others do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foe {
+    Comes,
+    /// Unarmed, he does not stir.
+    Stands,
+    /// He keeps to his post and fights from there.
+    Waits,
+}
+
+pub fn waits(b: Battle, with: With) -> Result<Scouted, String> {
+    runs(b, with, Foe::Waits, |_, _| {})
+}
+
+fn runs(mut b: Battle, with: With, foe: Foe, mut each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
     let mut player = Survivor::of(&b.config);
-    (player.thinks, player.feet) = (2, Some([b.player().x, b.player().z]));
-    player.flies_by(match with { With::Nothing => None, With::Drone(eyes) => Some(eyes) });
+    player.thinks = 2;
+    player.flies_by(match with { With::Nothing => None, With::Drone(eyes, rules) => Some((eyes, rules)) });
     if with != With::Nothing {
         (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, LASTS);
     }
@@ -122,16 +155,20 @@ pub fn fights_on(mut b: Battle, with: With, comes: bool, mut each: impl FnMut(&B
     let others = b.fighters.len();
     let mut mine = None::<u64>;
     let mut old = None::<f32>;
+    let (mut bare_steps, post) = (0u64, ((b.fighters[1].x, b.fighters[1].z), b.fighters[1].y));
     let mut beside_him = Vec::new();
     while b.step < LASTS_S * u64::from(STEPS_PER_S) && b.player().alive && b.fighters[1..].iter().any(|f| f.alive) {
         let (was, until) = (b.step, b.step + 1);
         let stood: Vec<[f32; 2]> = b.fighters[1..].iter().map(|f| [f.x, f.z]).collect();
         let off = player.behind.stands_at();
         let off = [off[0] - b.player().x, off[1] - b.player().z];
-        if !comes {
-            // Who bandages himself stands still.
-            b.fighters[1].heal_left = 1000;
+        match foe {
+            Foe::Stands => b.fighters[1].lets_him_stand(),
+            Foe::Waits => (b.fighters[1].goal, b.fighters[1].goal_y) = (post.0, post.1),
+            Foe::Comes => {}
         }
+        // Without his rifle while one of them has a line to him.
+        let bare = { let me = b.player(); (me.kit.pack.flies || me.kit.change > 0) && b.fighters[1..].iter().any(|f| f.alive && !b.blocked(f.eye(), me.chest())) };
         play_on(&mut b, &mut player, &mut Numb, until, told, std::env::var_os("BATTLE_TRACE").is_some())?;
         // Beside where he truly stood when the picture was taken, but for what the player's own reckoning is off.
         beside_him.extend(player.has_seen_from_above(was).iter().filter_map(|p| stood.iter().map(|s| (p[0] - off[0] - s[0]).hypot(p[1] - off[1] - s[1])).min_by(f32::total_cmp)));
@@ -140,7 +177,8 @@ pub fn fights_on(mut b: Battle, with: With, comes: bool, mut each: impl FnMut(&B
             old = old.or(Some(player.knows_from_above_for().unwrap_or(0.0)));
         }
         // They go on to where he is thought to be, as people do who have heard somebody.
-        if comes && b.step / 240 != was / 240 {
+        bare_steps += if bare { b.step - was } else { 0 };
+        if foe == Foe::Comes && b.step / 240 != was / 240 {
             let (x, z) = (b.player().x, b.player().z);
             for i in 1..others {
                 let goal = (x + b.dice(-9.0, 9.0), z + b.dice(-9.0, 9.0));
@@ -172,6 +210,7 @@ pub fn fights_on(mut b: Battle, with: With, comes: bool, mut each: impl FnMut(&B
         at_m: b.under_fire.first().map_or(0.0, |u| u.far),
         old_s: old.unwrap_or(0.0),
         placed: { beside_him.sort_by(f32::total_cmp); beside_him.get(beside_him.len() / 2).copied() },
+        bare_s: bare_steps as f32 / STEPS_PER_S as f32,
         strayed: (at[0] - me.x).hypot(at[1] - me.z),
     })
 }
@@ -263,7 +302,7 @@ mod tests {
     fn with_a_drone_he_looks_and_puts_the_box_away_again() {
         let b = (981_101..).find_map(|s| set(s, 1)).unwrap();
         let (mut flew, mut longest, mut now) = (false, 0u64, 0u64);
-        let s = scouts(b, With::Drone(Eyes::Ruler), |b, _| {
+        let s = scouts(b, With::Drone(Eyes::Ruler, Rules::Anywhere), |b, _| {
             now = if b.player().kit.pack.flies { now + 1 } else { 0 };
             (flew, longest) = (flew || now > 0, longest.max(now));
         }).unwrap();

@@ -28,7 +28,7 @@ pub const KEY: &str = "4";
 /// Steps the hands need for that.
 pub const HANDS_FULL: u32 = 24;
 /// Metres a second over the ground, up and down; with something under it; how fast it gets there; home by itself.
-const FAST: f32 = 13.0;
+pub const FAST: f32 = 13.0;
 const CLIMBS: f32 = 5.0;
 const LOADED: f32 = 0.7;
 const GATHERS: f32 = 9.0;
@@ -36,6 +36,10 @@ const GATHERS: f32 = 9.0;
 const STANDS_OFF: f32 = 0.45;
 /// How far from the point the camera may be, and where it begins.
 const NEAR_M: f32 = 4.0;
+/// In rooms, where the rules have them ([`BattleConfig::rooms`]): through a door and from corner to corner.
+const IN_A_ROOM: (f32, f32) = (0.35, 1.0);
+/// The point goes as slowly as from so far when the camera is nearer: with the pace of before it overshot a door by more than the door is wide.
+pub const SLOWEST_AS_FROM: f32 = 2.5;
 const FAR_M: f32 = 60.0;
 /// And so near it comes by itself when something would stand between.
 const NEAREST_M: f32 = 1.4;
@@ -43,7 +47,7 @@ const BEGINS: (f32, f32) = (9.0, 0.6);
 /// From level to straight down.
 const LEVEL: f32 = 0.09;
 /// The point goes over the ground so fast, by how far the camera is from it.
-const CARRIED: f32 = 1.1;
+pub const CARRIED: f32 = 1.1;
 /// Farther from him than this its picture tears, and farther than the second it comes back by itself.
 const FAINT_M: f32 = 220.0;
 const REACH_M: f32 = 280.0;
@@ -286,12 +290,12 @@ impl Battle {
         let d = &mut self.drones[k];
         d.round = turn_between(0.0, d.round + input.dx as f32 * RAD_PER_COUNT);
         d.steep = (d.steep + input.dy as f32 * RAD_PER_COUNT).clamp(LEVEL, std::f32::consts::FRAC_PI_2);
-        d.far = (d.far * [1.08, 1.0, 1.0 / 1.08][(input.scroll.clamp(-1, 1) + 1) as usize]).clamp(NEAR_M, FAR_M);
+        d.far = (d.far * [1.08, 1.0, 1.0 / 1.08][(input.scroll.clamp(-1, 1) + 1) as usize]).clamp(if self.config.rooms { IN_A_ROOM.1 } else { NEAR_M }, FAR_M);
         let along = f32::from(input.has("w")) - f32::from(input.has("s"));
         let aside = f32::from(input.has("d")) - f32::from(input.has("a"));
         if along != 0.0 || aside != 0.0 {
             // Farther off the ground goes by more slowly in the picture.
-            let much = (CARRIED * d.far.max(8.0) * if input.has("LeftShift") { 1.6 } else { 1.0 }).min(FAST) * STEP_S / along.hypot(aside);
+            let much = (CARRIED * d.far.max(if self.config.rooms { SLOWEST_AS_FROM } else { 8.0 }) * if input.has("LeftShift") { 1.6 } else { 1.0 }).min(FAST) * STEP_S / along.hypot(aside);
             let (s, c) = d.round.sin_cos();
             d.about[0] = (d.about[0] + (s * along + c * aside) * much).clamp(1.0, size - 1.0);
             d.about[2] = (d.about[2] + (c * along - s * aside) * much).clamp(1.0, size - 1.0);
@@ -411,7 +415,8 @@ impl Battle {
             let by = d.speed[k] * STEP_S;
             let mut way = [0.0; 3];
             way[k] = by.signum();
-            let free = self.first_solid(d.at, way, by.abs() + STANDS_OFF) - STANDS_OFF;
+            let off = if self.config.rooms { IN_A_ROOM.0 } else { STANDS_OFF };
+            let free = self.first_solid(d.at, way, by.abs() + off) - off;
             if free < by.abs() - 1e-3 {
                 d.at[k] += way[k] * free.max(0.0);
                 d.speed[k] = 0.0;

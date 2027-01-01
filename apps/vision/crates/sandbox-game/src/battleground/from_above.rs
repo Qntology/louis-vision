@@ -28,11 +28,25 @@ pub enum Eyes {
     None,
 }
 
+/// Which rules he flies by, for the drills: of these one is kept, or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rules {
+    /// He takes the box for every reason, wherever he stands.
+    Anywhere,
+    /// Only from behind something that stops rounds, home as soon as nobody shows, and then round him who stays.
+    #[default]
+    Hidden,
+    /// The same, and what he saw says only where to aim from there: he never goes round.
+    Stays,
+}
+
 /// Seconds in the air at most, and what is enough to know of somebody: how often seen, and how well.
 const LONGEST_S: f32 = 8.0;
 const ENOUGH_LOOKS: u32 = 2;
 const ENOUGH_M: f32 = 2.5;
 const ENOUGH_M_S: f32 = 1.5;
+/// By the better rules he is down again by then if nobody has shown himself: a flight that shows nobody was worse than none.
+const NOBODY_S: f32 = 3.6;
 /// Nobody seen by then: it goes nearer and looks down steeper, behind what may hide him.
 const NEARER_S: f32 = 3.5;
 /// How steep the camera looks down on its point, and from how far; and how far before him that point is led.
@@ -83,6 +97,8 @@ pub struct Did {
     pub throws: u32,
     /// Times he went behind something because somebody came whom the drone had shown.
     pub hides: u32,
+    /// Times he looked for cover to fly from.
+    pub covers: u32,
     pub dropped: u32,
     pub shifts: u32,
     /// Lines of sight of his own that met one of the drone.
@@ -115,6 +131,7 @@ struct Box_ {
 #[derive(Clone, Debug, Default)]
 pub struct Scout {
     pub eyes: Eyes,
+    pub rules: Rules,
     pub map: Option<Above>,
     pub known: Vec<Somebody>,
     pub did: Did,
@@ -147,8 +164,8 @@ fn way_of(a: P, b: P) -> f32 {
 
 impl Survivor {
     /// He may use a drone, if the rules know of any. Another way to know depth than its pictures is for drills.
-    pub fn flies_by(&mut self, eyes: Option<Eyes>) {
-        self.above = eyes.map(|eyes| Box::new(Scout { eyes, ..Scout::default() }));
+    pub fn flies_by(&mut self, eyes: Option<(Eyes, Rules)>) {
+        self.above = eyes.map(|(eyes, rules)| Box::new(Scout { eyes, rules, ..Scout::default() }));
     }
 
     pub fn box_did(&self) -> Did {
@@ -159,7 +176,7 @@ impl Survivor {
     pub(super) fn looks_from_above(&mut self, game: &Battle, told: bool) {
         let at = self.behind.stands_at();
         let now = game.step;
-        let Some(a) = self.above.as_mut() else { return };
+        let Some(a) = self.above.as_mut().filter(|a| a.flight != Flight::Down) else { return };
         let (Some(cam), Some(d)) = (AirCam::of(game), game.sees_from_above()) else {
             a.box_ = None;
             a.last.clear();
@@ -273,6 +290,10 @@ impl Survivor {
     /// The box in his hands, or the reason to take it.
     pub(super) fn minds_the_box(&mut self, signs: &Signs, look: &Look) -> Option<Vec<StepInput>> {
         self.above.as_ref()?;
+        // There is one box, and whoever is at a door or flies into a room has it.
+        if self.flies_now() || self.rooms.task.is_some() {
+            return None;
+        }
         if let Some(act) = self.flies_it(signs) {
             return Some(act);
         }
@@ -288,6 +309,13 @@ impl Survivor {
         }
         let (way, lead) = self.wants_to_know(signs)?;
         let now = self.now;
+        if self.above.as_ref()?.rules != Rules::Anywhere && !self.behind.is_hidden() {
+            // First something that stops rounds between them; the rules of cover take him there. Where there is none he does not fly.
+            if !self.behind.is_busy() && self.third && self.behind.gets_cover_from(way, now) {
+                self.above.as_mut()?.did.covers += 1;
+            }
+            return None;
+        }
         let a = self.above.as_mut()?;
         (a.flight, a.did.flights, a.handed, a.waits) = (Flight::Up(now, way, lead), a.did.flights + 1, false, 0);
         a.way.clear();
@@ -311,7 +339,8 @@ impl Survivor {
             if let Flight::Up(since, ..) = a.flight {
                 a.did.s += now.saturating_sub(since) as f32 / STEPS_PER_S as f32;
             }
-            (a.flight, a.flew_at) = (Flight::Down, Some(now));
+            (a.flight, a.flew_at, a.box_) = (Flight::Down, Some(now), None);
+            a.last.clear();
             a.did.found += u32::from(a.known.iter().any(|s| now < s.seen + 60));
         }
         self.meant = 0.0;
@@ -336,7 +365,10 @@ impl Survivor {
             return Some(self.drops_it_on(h, b));
         }
         let enough = him.is_some_and(|h| h.paced && h.pace_wrong < ENOUGH_M_S && h.looks >= ENOUGH_LOOKS && h.wrong < ENOUGH_M);
-        if pressed || enough || s > LONGEST_S || b.left < 22 * STEPS_PER_S {
+        let nobody = a.rules != Rules::Anywhere && s > NOBODY_S && a.known.iter().all(|k| k.seen < since);
+        // Whoever was seen may have come nearer since: the rifle has to be up before he is here.
+        let near = a.rules != Rules::Anywhere && a.known.iter().any(|k| k.seen > since && far(k.by_now(self.now).0, at) - COMES_M_S < TOO_NEAR_M * 0.8);
+        if pressed || enough || nobody || near || s > LONGEST_S || b.left < 22 * STEPS_PER_S {
             return Some(self.puts_it_away());
         }
         // Round to where he wants to know, and up; the point goes on before him meanwhile.
@@ -429,7 +461,7 @@ impl Survivor {
         if comes && self.gets_behind_in_time(way_of(at, him), said.metres) {
             return None;
         }
-        if !comes && somebody.paced {
+        if !comes && somebody.paced && self.above.as_ref()?.rules != Rules::Stays {
             if let Some(act) = self.goes_round_him(yaw, him, wrong, &said) {
                 return Some(act);
             }

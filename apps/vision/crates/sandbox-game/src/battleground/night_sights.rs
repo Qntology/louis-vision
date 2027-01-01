@@ -87,6 +87,13 @@ pub fn lasts(kind: u8) -> u32 {
     if kind == 0 { 0 } else { tube(kind).lasts_s * STEPS_PER_S }
 }
 
+impl Tube {
+    /// The colour of its screen on a film, if it makes light stronger: through a green one the mean is 80/134/86, measured on footage.
+    pub(super) fn on_film(&self) -> Option<[f32; 3]> {
+        (self.gain > 1.0).then(|| if self.ink[2] < 0.5 { [0.60, 1.0, 0.64] } else { self.ink })
+    }
+}
+
 impl Fighter {
     /// What he looks through, if he does.
     pub fn looks_through(&self) -> Option<&'static Tube> {
@@ -243,7 +250,7 @@ impl View<'_> {
         // Half of the light is left where the tube ends by its table; from well inside of that it fades, as at the edge of a lens (measured on the picture
         // of the game this is modelled on: whole to 0.5 of half the height, a fifth at 0.8, nothing at 0.95).
         let round = (self.focal.min(game.focal()) * t.wide.tan()).max(1.0);
-        Held { game, eye: self.eye, t, salt: 0, by_day, round, lamps, warm, whose: &|x, y| whose[x][y], sky: &|_, y, p| (y as f32) < self.horizon && i16::from(p[2]) + 2 >= i16::from(p[1]) }.shows(rgb);
+        Held { game, eye: self.eye, t, salt: 0, by_day, round, worn: self.worn.is_some(), lamps, warm, whose: &|x, y| whose[x][y], sky: &|_, y, p| (y as f32) < self.horizon && i16::from(p[2]) + 2 >= i16::from(p[1]) }.shows(rgb);
     }
 }
 
@@ -258,6 +265,8 @@ pub(super) struct Held<'h> {
     pub by_day: f32,
     /// Points from the middle of the picture to the edge of the tube.
     pub round: f32,
+    /// It is before a camera on the chest, whose own lens ends the picture.
+    pub worn: bool,
     /// Weak lamps that shine into it: where in the picture, and how far.
     pub lamps: Vec<(f32, f32, f32)>,
     /// Whose warmth it shows, by his number.
@@ -273,7 +282,7 @@ impl Held<'_> {
         use rayon::prelude::*;
         const W: usize = FRAME_W as usize;
         const H: usize = FRAME_H as usize;
-        let Held { game, eye, t, salt, by_day, round, lamps, warm, whose, sky: is_sky } = self;
+        let Held { game, eye, t, salt, by_day, round, lamps, warm, whose, sky: is_sky, .. } = self;
         let (game, t, by_day, round) = (*game, *t, *by_day, *round);
         let is_warm = |x: usize, y: usize| { let who = whose(x, y); who > 0 && warm.get(who as usize - 1).copied().unwrap_or(false) };
         let sun = super::lamp::soft(0.3, 0.9, super::lamp::outside(game.config.dark));
@@ -281,6 +290,7 @@ impl Held<'_> {
         // Every eighth point, smoothed: what is round about a point.
         let about = Coarse::of(&light, |v| v);
         let warmth = t.gain <= 1.0;
+        let bands = game.config.armbands;
         // It makes a dim place as light as it can bear, and a lit one not lighter; but out of nothing it makes nothing.
         let mut some: Vec<f32> = light.iter().skip(W / 4).step_by(37).copied().collect();
         some.sort_by(f32::total_cmp);
@@ -293,7 +303,8 @@ impl Held<'_> {
             for (x, p) in row.chunks_exact_mut(3).enumerate() {
                 // Wider than high when there are four of them.
                 let off = (x as f32 - W as f32 / 2.0).hypot((y as f32 - H as f32 / 2.0) * (round / (H as f32 * 0.5)).max(1.0)) / round;
-                let opens = 1.0 - super::lamp::soft(0.70, 1.28, off);
+                // A camera that looks through it has nothing but its picture.
+                let opens = if self.worn { 1.0 } else { 1.0 - super::lamp::soft(0.70, 1.28, off) };
                 if opens <= 0.004 {
                     p.fill(2);
                     continue;
@@ -312,7 +323,9 @@ impl Held<'_> {
                     let who = whose(x, y);
                     let lives = if is_warm(x, y) {
                         let reds = f32::from(p[0]) - f32::from(p[2]);
-                        let bare = super::lamp::soft(18.0, 60.0, reds) * 34.0;
+                        // A band is a piece of cloth that hangs loose: cooler than all that is about it, whatever its colour.
+                        let band = bands && super::armband::looks_like(game.band_of(who as usize - 1), [p[0], p[1], p[2]]);
+                        let bare = if band { -46.0 } else { super::lamp::soft(18.0, 60.0, reds) * 34.0 };
                         let left = 1.0 - 0.55 * far_off.get(who as usize - 1).map_or(0.0, |v| v * v);
                         Some(world + (176.0 + bare + (detail * 1.2).clamp(-46.0, 30.0) - world) * left)
                     } else {
@@ -322,6 +335,8 @@ impl Held<'_> {
                     // The tint of its screen.
                     [v, v * 0.97, v * 0.90]
                 } else {
+                    // The strip of a band throws back what light there is.
+                    let here = if bands && { let who = whose(x, y); who > 0 && (who as usize) <= game.fighters.len() && super::armband::looks_like(game.band_of(who as usize - 1), [p[0], p[1], p[2]]) } { here * 1.7 + 6.0 } else { here };
                     let near = lamps.iter().map(|(a, b, ahead)| 235.0 * (-((x as f32 - a).hypot(y as f32 - b) / (4.0 + 120.0 / ahead)).powi(2)).exp()).fold(0.0, f32::max);
                     // Less grain where there is light enough.
                     let much = (here * exposed + detail * 0.8 * exposed + noise * (1.3 - here * exposed / 160.0).clamp(0.35, 1.3)).max(near) + glow.at(x, y) * 1.4;

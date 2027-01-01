@@ -280,8 +280,9 @@ impl Battle {
     }
 }
 
-/// The lamps of houses over a picture. `point_of`: where a place is in it, and how far before the eye.
-pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, rgb: &mut [u8]) {
+/// The lamps of houses over a picture. `worn`: it is that of the camera on his chest. `film`: it holds the light that comes onto a film and not paint
+/// (bodycam.rs); there one sees what hangs there, a bulb in its shade. `point_of`: where a place is in it, and how far before the eye.
+pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool, bool), point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, rgb: &mut [u8]) {
     const W: usize = FRAME_W as usize;
     const H: usize = FRAME_H as usize;
     let dark = 1.0 - super::lamp::soft(0.1, 0.8, game.light_at(eye));
@@ -290,7 +291,7 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, point_of: &dyn Fn([
         let to = [l.at[0] - eye[0], l.at[1] - eye[1], l.at[2] - eye[2]];
         let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
         let d = to.map(|v| v / far);
-        if game.blocked(eye, l.at) || game.smoked(eye, l.at) || game.fighters.iter().enumerate().any(|(i, f)| (i != game.me || eye != game.player().eye()) && f.alive && hits(eye, d, f).is_some_and(|(t, _)| t < far)) {
+        if game.blocked(eye, l.at) || game.smoked(eye, l.at) || game.fighters.iter().enumerate().any(|(i, f)| (i != game.me || !worn && eye != game.player().eye()) && f.alive && hits(eye, d, f).is_some_and(|(t, _)| t < far)) {
             continue;
         }
         let much = l.glows(game.step);
@@ -300,7 +301,11 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, point_of: &dyn Fn([
         let (long, r) = (half * one, (if l.kind == Fixture::Tube { 0.03 } else if l.broke.is_some() { 0.035 } else { 0.08 }) * one);
         let halo = if much > 0.0 { (10.0 + 0.5 * one * dark) * much } else { 0.0 };
         let ink = if much > 0.0 { INKS[l.kind as usize].map(|k| 250.0 * k) } else if l.broke.is_some() { [38.0, 36.0, 34.0] } else { [176.0, 176.0, 170.0] };
-        let ink = if much > 0.0 { ink } else { let light = game.light_at(l.at); ink.map(|v| v * light) };
+        let light = game.light_at(l.at);
+        let ink = if much > 0.0 { ink } else { ink.map(|v| v * light) };
+        let onto = |c: [f32; 3]| if film { c.map(super::bodycam::kept) } else { c };
+        let ink = if film && much > 0.0 { onto(ink.map(|v| v * 4.0)) } else { onto(ink) };
+        let shaded = film && l.kind != Fixture::Tube && l.broke.is_none() && r > 2.0;
         let reach = (r + 2.4 * halo + 1.5).min(200.0);
         for row in (y - reach).max(0.0) as usize..((y + reach + 1.0).max(0.0) as usize).min(H) {
             for column in (x - long - reach).max(0.0) as usize..((x + long + reach + 1.0).max(0.0) as usize).min(W) {
@@ -308,6 +313,12 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, point_of: &dyn Fn([
                 let glow = if halo > 0.0 { 0.55 * dark * (-(off / halo).powi(2) * 1.4).exp() } else { 0.0 };
                 let part = (r.max(0.6) + 0.5 - off).clamp(0.0, 1.0).max(glow);
                 if part > 0.01 {
+                    let s = off / r;
+                    // Its shade is enamel, lighter inside by what burns there, and dark at its rim.
+                    let ink = if !shaded || s < 0.4 || s > 1.0 { ink } else {
+                        let enamel = (if s > 0.86 { 30.0 } else { 104.0 - 52.0 * s }) * light + 420.0 * much * (1.05 - s).powi(2);
+                        onto([0.98, 1.0, 0.94].map(|k| k * enamel))
+                    };
                     super::lamplight::over(&mut rgb[(row * W + column) * 3..][..3], ink, part);
                 }
             }
@@ -318,7 +329,7 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, point_of: &dyn Fn([
 impl View<'_> {
     /// The lamps themselves, over the picture: bright with a glow about them, pale when they do not burn, and a dark stump when they are broken.
     pub(super) fn house_lamps(&self, rgb: &mut [u8]) {
-        hung(self.game, self.eye, self.focal, &|p| self.point_of(p), rgb);
+        hung(self.game, self.eye, self.focal, (self.worn.is_some(), self.worn.is_some() && self.game.player().looks_through().is_none()), &|p| self.point_of(p), rgb);
     }
 }
 

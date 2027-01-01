@@ -1,5 +1,5 @@
 //! What a lamp on a gun is good for at night: `battle_night hits FIRST SEEDS` how often somebody is hit who shows one, by how far off he is and where it shines;
-//! `battle_night duels FIRST SEEDS` who wins one against one at night by when the player puts it on. It is told people, ways and sounds, and how light it is.
+//! `battle_night duels FIRST SEEDS`, and `near` for those who meet within 17 m, `facing` who have each other before them at once, who wins one against one at night by when the player puts it on. It is told people, ways and sounds, and how light it is.
 
 use rayon::prelude::*;
 use sandbox_game::battleground::night_drills::{duel, set, shot_at, Fought, Shines};
@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let told = Told { people: true, things: true, ways: true, sounds: true };
     let arms = [LampBy::Eye, LampBy::Ear, LampBy::Never, LampBy::Always];
-    let all: Vec<[Fought; 4]> = (first..first + seeds).into_par_iter().filter_map(|s| { let b = set(s)?; Some(arms.map(|by| duel(b.clone(), by, &mut Numb, told).expect("a duel"))) }).collect();
+    let all: Vec<[Fought; 4]> = (first..first + seeds).into_par_iter().filter_map(|s| { let b = set(s, args[1] != "duels", args[1] == "facing")?; Some(arms.map(|by| duel(b.clone(), by, &mut Numb, told).expect("a duel"))) }).collect();
     let part = |k: usize, f: &dyn Fn(&Fought) -> f32| mean(&all.iter().map(|a| f(&a[k])).collect::<Vec<_>>());
     for (k, by) in arms.iter().enumerate() {
         let (won, alive) = (part(k, &|f| f32::from(u8::from(f.won))), part(k, &|f| f32::from(u8::from(f.alive))));

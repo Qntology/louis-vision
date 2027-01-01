@@ -23,6 +23,8 @@ const TOGETHER: f32 = 45.0;
 const BODY: f32 = 0.5;
 const STRAYS: f32 = 0.02;
 const BESIDE: f32 = 2.5;
+/// He who is near may step aside while a burst lasts, and so far that brings him.
+const A_STEP: f32 = 0.85;
 const STRETCHED: f32 = 1.9;
 /// A round that has missed is dangerous so much farther on.
 const GOES_ON: f32 = 110.0;
@@ -51,6 +53,40 @@ pub enum Word {
     Above { flies: bool, cover: f32, seen: Vec<Spot> },
     /// Himself: where, what he does, where he wants to go, how well he is and how many rounds he has.
     Me { at: P, doing: Doing, to: Option<P>, health: f32, rounds: u32 },
+    /// A door they go in by, who has which part, and how far he is with his.
+    Room(RoomWord),
+    /// Somebody he has before his eyes, or before those of his drone.
+    There(P),
+}
+
+/// How far one of them is with his part at a door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum RoomState {
+    Gathers,
+    Ready,
+    /// The door stands open.
+    Open,
+    Goes,
+    Clear,
+    /// His drone is in there: nobody goes yet.
+    Looks,
+}
+
+/// What they do about one room, made by one and said by all: where the door is, which way is out, on which side of it the first stands (1: to the right of who
+/// comes out), and the part of each by his number, 1 the first; 0: none.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct RoomWord {
+    pub by: usize,
+    pub since: u64,
+    pub door: P,
+    pub out: f32,
+    pub half: f32,
+    pub storey: u32,
+    pub side: f32,
+    pub parts: [u8; MOST],
+    pub state: RoomState,
+    /// He who says it has a drone with him, or in the air.
+    pub drone: bool,
 }
 
 /// Somebody seen from above: where on the island, by how many metres that may be wrong, how he goes, and when that was.
@@ -137,6 +173,9 @@ pub struct Squad {
     heard: Vec<(P, f32, f32, u64)>,
     /// Whom the drone of another has shown, till it is asked for.
     pub spots: Vec<Spot>,
+    /// What each last said of a room, and when; and whom they said they see.
+    pub rooms: [Option<(RoomWord, u64)>; MOST],
+    pub there: Vec<(P, u64)>,
 }
 
 fn far(a: P, b: P) -> f32 {
@@ -152,6 +191,8 @@ impl Squad {
     pub fn takes(&mut self, said: &Said) -> Option<Vec<Report>> {
         match &said.word {
             Word::Areas(all) => return Some(all.clone()),
+            Word::Room(word) => self.rooms[said.by] = Some((*word, said.when)),
+            Word::There(at) => self.there.push((*at, said.when)),
             Word::Hears { from, way, metres } => self.heard.push((*from, *way, *metres, said.when)),
             Word::Above { flies, cover, seen } => {
                 if let Some(m) = self.mates[said.by].as_mut() {
@@ -202,6 +243,18 @@ impl Squad {
         })
     }
 
+    /// The same in a room, where a mate is near, walls send nothing back and a round that misses goes on to the next wall: nobody within a body's width and the
+    /// stray of the rifle of the line, before or behind whom it is meant for.
+    pub fn may_fire_in_a_room(&self, from: P, way: f32, now: u64) -> bool {
+        self.known(now).filter(|(_, m)| m.doing != Doing::Down && m.when + 30 >= now).all(|(_, m)| {
+            let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
+            let (off, away) = (turn_between(way, dx.atan2(dz)), dx.hypot(dz));
+            let goes = if m.doing == Doing::Goes { 0.35 } else { 0.1 };
+            // Shoulder to shoulder one of the two has only to lean (980544).
+            away > 45.0 || off.abs() > if away < 1.3 { 2.0 } else { 1.35 } || away > 1.3 && (off.sin() * away).abs() > BODY + 0.15 + goes + 2.0 * STRAYS * away + if away < 4.0 { A_STEP } else { 0.0 }
+        })
+    }
+
     /// Metres that a place is worse for standing too near to one of them or too far from all.
     pub fn crowds(&self, p: P, indoors: bool, now: u64) -> f32 {
         let least = if indoors { APART.1 } else { APART.0 };
@@ -243,6 +296,7 @@ impl Squad {
 
     pub fn forgets(&mut self, now: u64) {
         self.heard.retain(|h| now.saturating_sub(h.3) < 90);
+        self.there.retain(|t| now.saturating_sub(t.1) < 150);
     }
 }
 
@@ -319,6 +373,18 @@ mod tests {
         let runs = told(0, &[(1, [4.0, 20.0], Doing::Goes)]);
         assert!(runs.may_fire([0.0, 0.0], 0.0, 40.0, 101) && !runs.may_fire([0.0, 0.0], 0.0, 40.0, 130));
         assert!(s.may_fire([0.0, 0.0], 0.0, 40.0, 100 + 400));
+    }
+
+    #[test]
+    fn in_a_room_more_room_is_left_beside_a_mate_and_behind_the_target_too() {
+        let s = told(0, &[(1, [1.2, 5.0], Doing::Holds)]);
+        assert!(s.may_fire([0.0, 0.0], 0.0, 40.0, 110) && s.may_fire_in_a_room([0.0, 0.0], 0.0, 110), "a good metre beside him");
+        let near = told(0, &[(1, [0.8, 5.0], Doing::Holds)]);
+        assert!(near.may_fire([0.0, 0.0], 0.0, 40.0, 110) || !near.may_fire_in_a_room([0.0, 0.0], 0.0, 110));
+        assert!(!near.may_fire_in_a_room([0.0, 0.0], 0.0, 110) && near.may_fire_in_a_room([0.0, 0.0], 2.0, 110));
+        // Shoulder to shoulder with one who may lean out the next moment: only away from him.
+        let beside = told(0, &[(1, [0.8, 0.0], Doing::Holds)]);
+        assert!(beside.may_fire_in_a_room([0.0, 0.0], -1.0, 110) && !beside.may_fire_in_a_room([0.0, 0.0], 0.0, 110));
     }
 
     #[test]

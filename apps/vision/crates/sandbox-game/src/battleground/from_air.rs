@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
+use super::bodycam::{self, Lens};
 use super::figure::solid::{add, cross, dot, mul, sub, unit, Hit, V};
 use super::figure::{Look, Model};
 use super::green::{crown_of, fronds, heart, Dice, HANGS};
@@ -70,9 +71,23 @@ struct Frame {
     up: V,
     ahead: V,
     focal: f32,
+    /// How far it is rolled to its right behind the bent glass of bodycam.rs. None: a pinhole.
+    bent: Option<f32>,
+}
+
+/// The same camera behind the glass that the one on his chest has, hung in its gimbal: what somebody sees who flies it by rules with a body camera. Nothing
+/// is bent afterwards: the lines of sight themselves go through the glass.
+#[derive(Clone, Copy, Debug)]
+pub struct Hung {
+    /// Its focal length says how large things are in the middle.
+    pub cam: AirCam,
+    pub roll: f32,
 }
 
 type Rect = [f32; 4];
+/// Farther round than this the bent picture shows nothing; and never more points to a radian than this.
+const SEES: f32 = 1.22;
+const MOST_TO_A_RADIAN: f32 = 740.0;
 
 impl AirCam {
     /// That of the drone he flies, if the picture is its.
@@ -84,13 +99,56 @@ impl AirCam {
     fn frame(&self) -> Frame {
         let ahead = heading(self.yaw, self.tilt);
         let right = [self.yaw.cos(), 0.0, -self.yaw.sin()];
-        Frame { at: self.at, right, up: cross(ahead, right), ahead, focal: self.focal.max(1.0) }
+        Frame { at: self.at, right, up: cross(ahead, right), ahead, focal: self.focal.max(1.0), bent: None }
+    }
+}
+
+/// How far it leans at most when it gathers speed or flies aside, and by how much for a metre a second; and what its screws shake it by (radians: a point).
+const LEANS: f32 = 0.07;
+const LEANS_BY: f32 = 0.0052;
+const SHAKES: f32 = 0.0016;
+
+impl Hung {
+    /// That of the drone he flies, by rules with a body camera. The gimbal holds it nearly level: of how the drone hangs in the wind of its own way only a
+    /// little comes through, and a fine shake.
+    pub fn of(game: &Battle) -> Option<Self> {
+        if !game.config.body_camera {
+            return None;
+        }
+        let (cam, d) = (AirCam::of(game)?, game.sees_from_above()?);
+        let (s, c) = cam.yaw.sin_cos();
+        let (aside, ahead) = (d.speed[0] * c - d.speed[2] * s, d.speed[0] * s + d.speed[2] * c);
+        let t = (game.step % 100_000) as f32;
+        let shake = [(t * 2.31).sin() + 0.6 * (t * 5.17).sin(), (t * 2.83).sin() + 0.6 * (t * 4.39).cos()].map(|v| v * SHAKES * 0.6);
+        let tilt = (cam.tilt - (ahead * LEANS_BY * 0.5).clamp(-LEANS, LEANS) * 0.5 + shake[1]).clamp(-std::f32::consts::FRAC_PI_2, 0.4);
+        Some(Hung { cam: AirCam { yaw: cam.yaw + shake[0], tilt, focal: Lens::WORN.focal(), ..cam }, roll: (aside * LEANS_BY).clamp(-LEANS, LEANS) + 0.3 * shake[0] })
+    }
+
+    fn frame(&self) -> Frame {
+        Frame { bent: Some(self.roll), ..self.cam.frame() }
+    }
+
+    /// Where a place of the world is in its picture, and how many metres off; None where no glass shows it or a corner is black.
+    pub fn point_of(&self, place: [f32; 3]) -> Option<(f32, f32, f32)> {
+        let f = self.frame();
+        let d = sub(place, f.at);
+        let (x, y) = Lens::WORN.ray_to_pixel([dot(d, f.right), dot(d, f.up), dot(d, f.ahead)], self.roll)?;
+        bodycam::is_glass(x, y).then(|| (x, y, dot(d, d).sqrt()))
+    }
+
+    /// The way from it through a place of its picture, one long.
+    pub fn ray(&self, x: f32, y: f32) -> [f32; 3] {
+        self.frame().ray(x, y)
     }
 }
 
 impl Frame {
     /// The line of sight of a place of the picture, one long.
     fn ray(&self, x: f32, y: f32) -> V {
+        if let Some(roll) = self.bent {
+            let [a, b, c] = Lens::WORN.pixel_to_ray(x, y, roll);
+            return add(mul(self.ahead, c), add(mul(self.right, a), mul(self.up, b)));
+        }
         let (a, b) = ((x - W as f32 / 2.0) / self.focal, (H as f32 / 2.0 - y) / self.focal);
         unit(add(self.ahead, add(mul(self.right, a), mul(self.up, b))))
     }
@@ -99,12 +157,78 @@ impl Frame {
     fn place(&self, p: V) -> V {
         let d = sub(p, self.at);
         let z = dot(d, self.ahead);
+        if let Some(roll) = self.bent {
+            let (x, y) = Lens::WORN.falls_beside([dot(d, self.right), dot(d, self.up), z], roll);
+            return [x, y, z];
+        }
         let by = self.focal / z.max(NEAR);
         [W as f32 / 2.0 + dot(d, self.right) * by, H as f32 / 2.0 - dot(d, self.up) * by, z]
     }
 
+    /// Points to a metre at a place, for what faces the camera.
+    fn points_to_a_metre(&self, p: V) -> f32 {
+        let d = sub(p, self.at);
+        let (far, z) = (dot(d, d).sqrt().max(0.05), dot(d, self.ahead));
+        if self.bent.is_some() { Lens::WORN.grows((z / far).clamp(-1.0, 1.0).acos()) / far } else { self.focal / z.max(NEAR) }
+    }
+
+    /// The part of a bent picture that holds a box, if any. Its edges are bows: some places of each are asked for, and as far as a bow may go beyond them.
+    fn holds_bent(&self, lo: V, hi: V, roll: f32) -> Option<Rect> {
+        let here = |p: V| { let d = sub(p, self.at); [dot(d, self.right), dot(d, self.up), dot(d, self.ahead)] };
+        let (mid, half) = (mul(add(lo, hi), 0.5), mul(sub(hi, lo), 0.5));
+        let (m, r) = (here(mid), dot(half, half).sqrt());
+        let far = dot(m, m).sqrt();
+        if (0..3).all(|k| self.at[k] > lo[k] - NEAR && self.at[k] < hi[k] + NEAR) {
+            return Some([-1.0, -1.0, W as f32 + 1.0, H as f32 + 1.0]);
+        }
+        let angle = m[0].hypot(m[1]).atan2(m[2]);
+        let wide = if far > r { (r / far).asin() } else { std::f32::consts::PI };
+        if angle - wide > SEES {
+            return None;
+        }
+        let ends = |x0: f32, y0: f32, x1: f32, y1: f32| (x0 < W as f32 && y0 < H as f32 && x1 > 0.0 && y1 > 0.0).then_some([x0, y0, x1, y1]);
+        if wide < 0.04 {
+            // So small that it is round.
+            let ((x, y), by) = (Lens::WORN.falls_beside(m, roll), wide * MOST_TO_A_RADIAN + 1.5);
+            return ends(x - by, y - by, x + by, y + by);
+        }
+        let corner = |k: usize| here([[lo, hi][k & 1][0], [lo, hi][k >> 1 & 1][1], [lo, hi][k >> 2][2]]);
+        let corners: [V; 8] = std::array::from_fn(corner);
+        let n = (wide * 7.0).ceil().clamp(1.0, 8.0) as usize;
+        let (mut r, mut seen, mut long) = ([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], false, 0.0f32);
+        for (k, e) in (0..8usize).flat_map(|k| [1, 2, 4].map(|bit| (k, k ^ bit))).filter(|(k, e)| e > k) {
+            let mut was: Option<(f32, f32)> = None;
+            for t in 0..=n {
+                let t = t as f32 / n as f32;
+                let p = [0, 1, 2].map(|i| corners[k][i] + (corners[e][i] - corners[k][i]) * t);
+                seen |= p[0].hypot(p[1]).atan2(p[2]) < SEES;
+                let (x, y) = Lens::WORN.falls_beside(p, roll);
+                r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+                if let Some((a, b)) = was {
+                    long = long.max((x - a).hypot(y - b));
+                }
+                was = Some((x, y));
+            }
+        }
+        // Where no edge of it is seen it is seen only if it stands before the very middle.
+        if !seen {
+            let by = self.ahead.map(|v| 1.0 / if v.abs() < 1e-9 { 1e-9f32.copysign(v) } else { v });
+            let (mut near, mut out) = (0.0f32, f32::INFINITY);
+            for k in 0..3 {
+                let (a, b) = ((lo[k] - self.at[k]) * by[k], (hi[k] - self.at[k]) * by[k]);
+                (near, out) = (near.max(a.min(b)), out.min(a.max(b)));
+            }
+            return (near < out).then_some([-1.0, -1.0, W as f32 + 1.0, H as f32 + 1.0]);
+        }
+        let more = 2.0 + long * long / 2400.0;
+        ends(r[0] - more, r[1] - more, r[2] + more, r[3] + more)
+    }
+
     /// The part of the picture that holds a box, if any.
     fn holds(&self, lo: V, hi: V) -> Option<Rect> {
+        if let Some(roll) = self.bent {
+            return self.holds_bent(lo, hi, roll);
+        }
         // To the right of the camera, above it and before it.
         let corners: [V; 8] = std::array::from_fn(|k| { let d = sub([[lo, hi][k & 1][0], [lo, hi][k >> 1 & 1][1], [lo, hi][k >> 2][2]], self.at); [dot(d, self.right), dot(d, self.up), dot(d, self.ahead)] });
         let mut r = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
@@ -149,15 +273,24 @@ pub fn ray(cam: &AirCam, x: f32, y: f32) -> [f32; 3] {
 
 /// The world as the camera shows it, without signs.
 pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
+    drawn(game, cam, cam.frame(), None)
+}
+
+/// What the screen of the box shows by rules with a body camera: through the bent glass and on the same film. Its tubes keep their own look.
+pub fn filmed(game: &Battle, hung: &Hung, turns: [f32; 2]) -> GameFrame {
+    drawn(game, &hung.cam, hung.frame(), Some(turns))
+}
+
+/// `film`: it comes onto the film of a body camera that turns so fast.
+fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> GameFrame {
     let style = Style::of(game.seed, game.config.strange);
     let warm = cam.tube == THERMAL;
     let part = if warm { night_sights::SMOKE_HIDES } else { 1.0 };
-    let frame = cam.frame();
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
         let shade = (196.0 * if warm { 1.0 } else { outside(game.config.dark) }) as u8;
         return GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![shade; W * H * 3] };
     }
-    let scene = Scene::of(game, cam, &style, false);
+    let scene = Scene::of(game, cam, frame, &style, false);
     let done = scene.parts();
     let (mut rgb, mut whose) = (vec![0u8; W * H * 3], vec![0u16; W * H]);
     rgb.par_chunks_mut(W * PART * 3).zip(whose.par_chunks_mut(W * PART)).enumerate().for_each(|(row, (rgb, whose))| {
@@ -172,14 +305,27 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
             }
         }
     });
+    if game.config.faces_blurred {
+        let skin: Vec<super::mosaic::Skin> = done.iter().enumerate().filter_map(|(k, part)| part.as_ref().map(|p| (k, p))).flat_map(|(k, part)| part.faces.iter().enumerate().filter(|(_, f)| **f > 0).map(move |(i, f)| ((k % PARTS.0 * PART + i % PART) as u32, (k / PARTS.0 * PART + i / PART) as u32, f - 1))).collect();
+        let heads = |f: u32| {
+            let m = &scene.figures[f as usize].m;
+            let [x, y, z] = frame.place(m.world(m.face?.0));
+            (z > 0.2).then(|| super::mosaic::Head { at: (x, y), wide: frame.focal * super::mosaic::WIDE_M / z })
+        };
+        let over = super::mosaic::blurred(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] });
+        over.into_iter().for_each(|(x, y, c)| rgb[(y as usize * W + x as usize) * 3..][..3].copy_from_slice(&c));
+    }
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
+    let film = film.filter(|_| cam.tube == 0);
+    let set = film.map(|_| bodycam::exposes(game, &mut rgb, &|i| whose[i] == SKY));
     if game.homes.is_some() && !warm {
-        house_lamps::hung(game, cam.at, frame.focal, &at, &mut rgb);
+        house_lamps::hung(game, cam.at, frame.focal, (false, set.is_some()), &at, &mut rgb);
     }
     if warm {
         lukewarm(&mut rgb, &whose);
-    } else if game.config.graded {
-        super::grade::Grade::of(game.seed).on(&mut rgb);
+    } else if game.config.graded && frame.bent.is_none() {
+        let grade = super::grade::Grade::of(game.seed);
+        if game.config.detailed { grade.on_people(&mut rgb, &|x, y| { let who = whose[y * W + x]; who > 0 && who != SKY }) } else { grade.on(&mut rgb) }
     }
     if game.config.lamps || game.config.parts {
         lamplight::shines(game, cam.at, frame.focal, None, &at, &mut rgb);
@@ -187,18 +333,32 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
     if cam.tube > 0 {
         through_the_tube(game, cam, &frame, &at, &whose, &mut rgb);
     }
+    if let Some((set, turns)) = set.zip(film) {
+        rgb = bodycam::developed(game, rgb, &set, turns);
+    } else if frame.bent.is_some() {
+        bodycam::rims(&mut rgb);
+    }
     GameFrame { width: FRAME_W, height: FRAME_H, rgb }
 }
 
 /// Everybody who lives and of whom something is to be seen: who, how many points are his, their middle across and down, and his highest and lowest row.
 /// By the painter itself: what covers him in the picture covers him here. Only the squares he may be in are painted.
 pub fn shown(game: &Battle, cam: &AirCam) -> Vec<(usize, u32, f32, f32, usize, usize)> {
+    shown_by(game, cam, cam.frame())
+}
+
+/// The same through the bent glass, but for its black corners.
+pub fn shown_through(game: &Battle, hung: &Hung) -> Vec<(usize, u32, f32, f32, usize, usize)> {
+    shown_by(game, &hung.cam, hung.frame())
+}
+
+fn shown_by(game: &Battle, cam: &AirCam, frame: Frame) -> Vec<(usize, u32, f32, f32, usize, usize)> {
     let style = Style::of(game.seed, game.config.strange);
     let part = if cam.tube == THERMAL { night_sights::SMOKE_HIDES } else { 1.0 };
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
         return Vec::new();
     }
-    let scene = Scene::of(game, cam, &style, true);
+    let scene = Scene::of(game, cam, frame, &style, true);
     if !scene.lists.iter().any(|l| l.wanted) {
         return Vec::new();
     }
@@ -207,6 +367,9 @@ pub fn shown(game: &Battle, cam: &AirCam) -> Vec<(usize, u32, f32, f32, usize, u
         let Some(part) = part else { continue };
         for (i, who) in part.whose.iter().enumerate().filter(|(_, who)| **who > 0 && **who != SKY) {
             let (x, y) = (k % PARTS.0 * PART + i % PART, k / PARTS.0 * PART + i / PART);
+            if frame.bent.is_some() && !bodycam::is_glass(x as f32, y as f32) {
+                continue;
+            }
             let f = found.entry(*who).or_insert((0, 0.0, 0.0, H, 0));
             *f = (f.0 + 1, f.1 + x as f32, f.2 + y as f32, f.3.min(y), f.4.max(y));
         }
@@ -233,7 +396,7 @@ fn lukewarm(rgb: &mut [u8], whose: &[u16]) {
 /// where that is the sky. For measuring, and for drills that are to go faster than pictures can be painted.
 pub fn metres_to_all(game: &Battle, cam: &AirCam) -> Vec<f32> {
     let style = Style::of(game.seed, game.config.strange);
-    let scene = Scene::made(game, cam, &style, For::Metres);
+    let scene = Scene::made(game, cam, cam.frame(), &style, For::Metres);
     let done = scene.parts();
     (0..W / 2 * (H / 2)).map(|i| (i % (W / 2) * 2 + 1, i / (W / 2) * 2 + 1)).map(|(x, y)| done[y / PART * PARTS.0 + x / PART].as_ref().map_or(f32::INFINITY, |p| p.far[y % PART * PART + x % PART])).collect()
 }
@@ -248,7 +411,7 @@ fn through_the_tube(game: &Battle, cam: &AirCam, frame: &Frame, at: &dyn Fn(V) -
     let sky = |x: usize, y: usize| whose[y * W + x] == SKY;
     // Two cameras beside each other have each a grain of its own.
     let salt = frame.at.iter().fold(0u64, |s, v| s.rotate_left(21) ^ u64::from(v.to_bits()));
-    Held { game, eye: frame.at, t, salt, by_day, round, lamps, warm, whose: &|x, y| if sky(x, y) { 0 } else { whose[y * W + x] }, sky: &|x, y, _| sky(x, y) }.shows(rgb);
+    Held { game, eye: frame.at, t, salt, by_day, round, worn: false, lamps, warm, whose: &|x, y| if sky(x, y) { 0 } else { whose[y * W + x] }, sky: &|x, y, _| sky(x, y) }.shows(rgb);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -393,6 +556,8 @@ struct Done {
     rgb: Vec<[u8; 3]>,
     whose: Vec<u16>,
     far: Vec<f32>,
+    /// Of the points of faces whose they are, by the number of the figure and one; empty where there are none.
+    faces: Vec<u32>,
 }
 
 /// A point of the ground, of something built or of the sky.
@@ -442,14 +607,13 @@ fn squares(r: &Rect) -> impl Iterator<Item = usize> {
 }
 
 impl<'a> Scene<'a> {
-    fn of(game: &'a Battle, cam: &AirCam, style: &'a Style, truth: bool) -> Self {
-        Scene::made(game, cam, style, if truth { For::Who } else { For::Picture })
+    fn of(game: &'a Battle, cam: &AirCam, frame: Frame, style: &'a Style, truth: bool) -> Self {
+        Scene::made(game, cam, frame, style, if truth { For::Who } else { For::Picture })
     }
 
-    fn made(game: &'a Battle, cam: &AirCam, style: &'a Style, what: For) -> Self {
+    fn made(game: &'a Battle, cam: &AirCam, frame: Frame, style: &'a Style, what: For) -> Self {
         let (truth, people) = (what != For::Picture, what == For::Who);
-        game.outdoors.prepare(style);
-        let frame = cam.frame();
+        game.outdoors.prepare(style, game.config.detailed);
         let mut s = Scene { game, style, frame, yaw: cam.yaw, solids: Vec::new(), figures: Vec::new(), things: Vec::new(), smoke: Vec::new(), lists: vec![List { wanted: !people, ..List::default() }; PARTS.0 * PARTS.1], net: Vec::new(), night: None, tone: Tone::new(), high: 0.0, walled: false, truth, blind: what == For::Metres };
         s.figures = s.people_and_things(people);
         if people {
@@ -474,7 +638,7 @@ impl<'a> Scene<'a> {
     }
 
     fn eye(&self) -> View<'a> {
-        View { game: self.game, eye: self.frame.at, yaw: self.yaw, focal: self.frame.focal, horizon: H as f32 / 2.0, rgb: Vec::new(), style: Some(*self.style), gloom: None }
+        View { game: self.game, eye: self.frame.at, yaw: self.yaw, focal: self.frame.focal, horizon: H as f32 / 2.0, rgb: Vec::new(), fars: None, worn: None, style: Some(*self.style), gloom: None }
     }
 
     /// The numbers of the blocks and of the bushes in the squares of the island that may be in the picture.
@@ -587,7 +751,7 @@ impl<'a> Scene<'a> {
         let (sunny, hazy) = (|at: [f32; 3]| view.sunny(at), |c: [f32; 3], far: f32| view.lit(c, far, f32::INFINITY));
         let lines: Vec<u32> = (0..=W as u32).collect();
         let over = (f.at[1] - game.land.surface(f.at[0], f.at[2])).max(0.0);
-        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over }) };
+        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over, bent: f.bent }), detailed: game.config.detailed && !self.truth, wind: game.step as f32 * super::STEP_S };
         let sun = eye.sun();
         let wanted = |r: Option<Rect>| r.is_some_and(|r| !self.truth || squares(&r).any(|k| self.lists[k].wanted));
         let trees = blocks.par_iter().filter(|i| game.blocks[**i as usize].solid == Solid::Leaves).flat_map_iter(|i| {
@@ -633,7 +797,7 @@ impl<'a> Scene<'a> {
             if there.iter().any(|p| p[2] < 0.4) {
                 continue;
             }
-            let half = there.map(|p| 0.30 * frond.long * f.focal / p[2]);
+            let half = there.map(|p| 0.30 * frond.long * if f.bent.is_some() { f.points_to_a_metre([h[0], h[1], h[2]]) } else { f.focal / p[2] });
             let long: f32 = there.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1])).sum();
             let z = there.iter().map(|p| p[2]).sum::<f32>() / 4.0;
             let (k, haze) = eye.haze(z);
@@ -870,7 +1034,7 @@ impl<'a> Scene<'a> {
         let mut point = match (land, best) {
             (Some(t), _) => Point { c: if self.blind { [0; 3] } else { self.ground(brush, d, t, x, y, !list.solids.is_empty()) }, t, key: 0 },
             (None, Some(met)) => Point { c: if self.blind { [0; 3] } else { self.built(brush, &met, d, [0; 3]) }, t: met.t, key: met.key() },
-            _ => Point { c: if self.blind { [0; 3] } else { ink(self.game.outdoors.sky(self.style, d)) }, t: f32::INFINITY, key: 1 },
+            _ => Point { c: if self.blind { [0; 3] } else { ink(self.game.outdoors.sky(self.style, d, self.game.config.detailed)) }, t: f32::INFINITY, key: 1 },
         };
         panes[..n].sort_by(|a, b| b.map_or(0.0, |m| m.t).total_cmp(&a.map_or(0.0, |m| m.t)));
         for met in panes[..n].iter().flatten().filter(|m| !self.blind && m.t < point.t) {
@@ -982,7 +1146,7 @@ impl<'a> Scene<'a> {
             (brush.view.focal, brush.view.horizon) = (self.frame.focal * far, 0.5 + d[1] * self.frame.focal);
             let (mut over, front) = ([0.0f32; H], &brush.front);
             let line = if far < 2e-5 { Line { dx: self.yaw.sin(), dz: self.yaw.cos(), square: 1.0 } } else { Line { dx: d[0] / far, dz: d[2] / far, square: 1.0 } };
-            brush.view.floor_on_earth(&mut brush.out, &mut over, line, p[1], t * far, 0..1, front, f32::INFINITY);
+            brush.view.floor_on_earth(&mut brush.out, &mut over, line, p[1], t * far, 0..1, front, f32::INFINITY, &super::houses::Lately::new());
             if over[0] > 0.0 {
                 return brush.out[0];
             }
@@ -998,7 +1162,7 @@ impl<'a> Scene<'a> {
         // The cloth of bare rock hangs along its height: seen whole from above it would show as stripes, so there it is taken from farther off.
         let steep = node.as_ref().map_or(0.0, |n| plants::step(0.28, 0.5, n.turf.slope));
         brush.view.focal *= 1.0 - 0.75 * steep;
-        let [c, light] = brush.view.earth(style, p[0], p[2], rise, true);
+        let [c, light] = brush.view.earth(style, p[0], p[2], rise, true, &mut brush.kept);
         // What is rough on it is told by hills of its own instead.
         let c = if steep > 0.0 {
             let wide = t / self.frame.focal;
@@ -1029,6 +1193,7 @@ impl<'a> Scene<'a> {
         let [b0, b1, b2, r0, r1, r2, k0, k1, k2, h0, h1, h2, closed, _, tone, _] = sod.is;
         let (blades, mut root) = ([b0, b1, b2], [r0, r1, r2]);
         let [open, above, east, north] = self.game.outdoors.carpet(self.game, self.style, usize::from(flat > 38.0), p[0], p[2]);
+        let game_detailed = self.game.config.detailed;
         // Metres of ground in a point of the picture.
         let wide = t / self.frame.focal / falls.max(0.05).sqrt();
         let (x, z) = (p[0], p[2]);
@@ -1039,7 +1204,10 @@ impl<'a> Scene<'a> {
         let cloth = super::soils::cloth(super::soils::Soil::Turf).feel(x * 0.8 + z * 0.6, z * 0.8 - x * 0.6, point);
         let tuft = self.tuft(x, z, wide);
         let gaps = plants::step(0.1, 0.9, -0.5 * tiny - 0.6 * small) * (1.0 - tuft[0]);
-        let light = (tone + 0.12 * tiny + 0.12 * small - 0.22 * gaps).max(0.35) * (1.0 + (cloth.tone - 1.0) * 1.1);
+        // With more detail a meadow is no lawn: it stands high in one place and is trodden in the next, by patches as wide as a man and as a room.
+        let patchy = if game_detailed { 0.34 * rough(51, 0.5) + 0.34 * rough(52, 1.9) + 0.26 * rough(53, 6.3) } else { 0.0 };
+        let light = (tone + 0.12 * tiny + 0.12 * small - 0.22 * gaps + patchy * 0.8).max(0.35) * (1.0 + (cloth.tone - 1.0) * 1.1);
+        let blades = if patchy != 0.0 { let t = (0.9 * (rough(54, 3.1) + patchy)).clamp(0.0, 0.7); [0, 1, 2].map(|k| blades[k] + (sod.earth[1][k] * 0.72 - blades[k]) * t) } else { blades };
         let litter = &plants::tiles()[plants::LITTER].sizes;
         let points = (wide * litter[0].w as f32 / plants::LITTER_M).max(1.0) as u32;
         let size = &litter[(points.ilog2() as usize).min(litter.len() - 1)];
@@ -1048,6 +1216,7 @@ impl<'a> Scene<'a> {
         let (l, rest) = (l * tone * 1.55, (1.0 - dry - green).max(0.0));
         root = [0, 1, 2].map(|k| root[k] * 0.3 + 0.7 * l * (sod.earth[0][k] * rest + sod.earth[1][k] * dry + blades[k] * 1.5 * green));
         // One looks down between the blades: the steeper, the more of the ground one sees.
+        let closed = if game_detailed { closed * (1.0 - 0.45 * plants::step(0.1, 0.5, -patchy)) } else { closed };
         let closed = closed.min(0.88) * (1.0 - 0.3 * falls.max(0.0) - 0.25 * gaps);
         // Slopes towards the sun are lighter.
         let s = self.style.sun;
@@ -1132,13 +1301,15 @@ struct Brush<'a> {
     /// Only the first row is ever painted: whatever is asked for the others lies behind something.
     depth: [f32; H],
     front: [f32; H],
+    /// What of the ground changes slowly, from one point to the next.
+    kept: outdoors::Wide,
 }
 
 impl<'a> Brush<'a> {
     fn new(view: View<'a>) -> Self {
         let mut front = [-1.0; H];
         front[0] = f32::INFINITY;
-        Brush { view, out: [[0; 3]; H], whose: [0; H], depth: [-1.0; H], front }
+        Brush { view, out: [[0; 3]; H], whose: [0; H], depth: [-1.0; H], front, kept: Default::default() }
     }
 }
 
@@ -1151,16 +1322,20 @@ struct Dot {
     c: V,
     fills: f32,
     t: f32,
+    /// All of it is somebody's face.
+    face: bool,
 }
 
 impl Figure<'_> {
     /// Four lines of sight through one point.
     fn dot(&self, frame: &Frame, x: f32, y: f32, some: &[u32]) -> Option<Dot> {
-        let mut near = [0u32; 24];
+        let mut near = [0u32; 72];
+        // The plainer ones were asked for so many and no more.
+        let most = if self.m.is_detailed() { 72 } else { 24 };
         let mut n = 0;
         for i in some {
             let r = &self.rects[*i as usize];
-            if x > r[0] - 1.0 && x < r[2] + 1.0 && y > r[1] - 1.0 && y < r[3] + 1.0 && n < near.len() {
+            if x > r[0] - 1.0 && x < r[2] + 1.0 && y > r[1] - 1.0 && y < r[3] + 1.0 && n < most {
                 near[n] = *i;
                 n += 1;
             }
@@ -1170,6 +1345,7 @@ impl Figure<'_> {
         }
         let (mut c, mut t, mut hits) = ([0.0; 3], 0.0, 0.0f32);
         let mut last: Option<(u32, V, V)> = None;
+        let mut face = self.m.face.is_some();
         for (a, b) in [(-0.375, -0.125), (0.125, -0.375), (0.375, 0.125), (-0.125, 0.375)] {
             let d = frame.ray(x + a, y + b);
             let way = self.m.turn(d);
@@ -1191,10 +1367,11 @@ impl Figure<'_> {
                 Some(l) => l.2,
                 None => self.m.colour(&self.look, i, &h, at, d, self.as_near, bare),
             };
+            face = face && self.m.is_face(i, at);
             last = Some((i, bare, own));
             (c, t, hits) = (add(c, own), t + self.begin + h.t, hits + 1.0);
         }
-        (hits > 0.0).then(|| Dot { c: mul(c, 1.0 / hits), fills: hits / 4.0, t: t / hits })
+        (hits > 0.0).then(|| Dot { c: mul(c, 1.0 / hits), fills: hits / 4.0, t: t / hits, face: face && hits == 4.0 })
     }
 }
 
@@ -1318,11 +1495,14 @@ impl Scene<'_> {
             }
             self.shadows(list, own, (x0, y0), &rays, &mut rgb);
         }
-        let given = self.stand_there(list, own, (x0, y0), &mut rgb, &mut far, &mut whose);
+        let mut faces: Vec<(u32, V)> = Vec::new();
+        let given = self.stand_there(list, own, (x0, y0), &mut rgb, &mut far, &mut whose, &mut faces);
         self.grow_there(list, (x0, y0), &rays, &given, &mut rgb, &mut far, &mut whose);
         self.smoke_there((x0, y0), &rays, &mut rgb, &mut far, &mut whose);
+        // What leaves or smoke have covered since is no face any more.
+        let faces = faces.iter().enumerate().map(|(i, f)| if f.0 > 0 && rgb[i] == f.1 { f.0 } else { 0 }).collect();
         let rgb = if self.truth { Vec::new() } else { self.in_its_light(list, (x0, y0), &rays, rgb, &far) };
-        Done { rgb, whose, far }
+        Done { rgb, whose, far, faces }
     }
 
     /// The dark at the feet of everybody and everything, and their shadows.
@@ -1348,9 +1528,10 @@ impl Scene<'_> {
     }
 
     /// People and things over the ground. Says of whom leaves hide nothing: who has just fired is seen through them, here as everywhere.
-    fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16]) -> Vec<bool> {
+    fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16], faces: &mut Vec<(u32, V)>) -> Vec<bool> {
         let mut given = Vec::new();
-        for f in list.figures.iter().map(|i| &self.figures[*i as usize]) {
+        let blurs = self.game.config.faces_blurred && !self.truth;
+        for (n, f) in list.figures.iter().map(|i| (*i, &self.figures[*i as usize])) {
             let (a, b) = ([x0 as f32, y0 as f32], [(x0 + PART) as f32, (y0 + PART) as f32]);
             let some: Vec<u32> = (0..f.rects.len() as u32).filter(|i| { let r = &f.rects[*i as usize]; r[0] < b[0] + 1.0 && r[2] > a[0] - 1.0 && r[1] < b[1] + 1.0 && r[3] > a[1] - 1.0 }).collect();
             if some.is_empty() {
@@ -1367,6 +1548,10 @@ impl Scene<'_> {
                 rgb[i] = mix(rgb[i], self.hazy(dot.c, dot.t), fills);
                 if fills >= 0.5 {
                     (whose[i], far[i]) = (f.who, dot.t);
+                    if blurs && (dot.face || !faces.is_empty()) {
+                        faces.resize(PART * PART, (0, [0.0; 3]));
+                        faces[i] = (if dot.face && fills >= 0.999 { n + 1 } else { 0 }, rgb[i]);
+                    }
                     if f.given {
                         given.resize(PART * PART, false);
                     }
@@ -1630,6 +1815,41 @@ mod tests {
 
     fn light(f: &GameFrame, x: usize, y: usize) -> f32 {
         f.pixel(x as u32, y as u32).iter().map(|v| f32::from(*v)).sum::<f32>() / 3.0
+    }
+
+    #[test]
+    fn behind_the_glass_a_line_of_sight_and_a_place_find_each_other_and_a_box_is_where_its_points_are() {
+        let mut dice = sandbox_world::rng::Rng::new(5);
+        for (tilt, roll) in [(-0.1f32, 0.0f32), (-0.8, 0.05), (-1.5, -0.04), (-1.5707, 0.02)] {
+            let hung = Hung { cam: AirCam { at: [10.0, 30.0, -4.0], yaw: 2.3, tilt, focal: Lens::WORN.focal(), tube: 0 }, roll };
+            for (x, y) in (1..16).flat_map(|i| (1..9).map(move |j| (i as f32 * 64.0, j as f32 * 64.0))).filter(|p| bodycam::is_glass(p.0, p.1)) {
+                let d = hung.ray(x, y);
+                let (a, b, far) = hung.point_of(add(hung.cam.at, mul(d, 17.0))).unwrap();
+                assert!((a - x).abs() < 0.05 && (b - y).abs() < 0.05 && (far - 17.0).abs() < 0.01, "{x} {y}: {a} {b} {far}");
+            }
+            let frame = hung.frame();
+            let (mut some, mut wide) = (0, 0.0f32);
+            for _ in 0..3000 {
+                let big = dice.range_f32(0.2, 25.0);
+                let mid = [0, 1, 2].map(|k| hung.cam.at[k] + dice.range_f32(-60.0, 60.0));
+                let half = [0, 1, 2].map(|_| big * dice.range_f32(0.05, 1.0));
+                let (lo, hi) = ([0, 1, 2].map(|k| mid[k] - half[k]), [0, 1, 2].map(|k| mid[k] + half[k]));
+                let rect = frame.holds(lo, hi);
+                for _ in 0..60 {
+                    // On its skin, where it is seen.
+                    let k = dice.below(3) as usize;
+                    let mut p = [0, 1, 2].map(|k| dice.range_f32(lo[k], hi[k]));
+                    p[k] = if dice.below(2) == 0 { lo[k] } else { hi[k] };
+                    if let Some((x, y, _)) = hung.point_of(p) {
+                        let r = rect.unwrap_or_else(|| panic!("nothing is said of {lo:?} {hi:?}, and {x} {y} shows it"));
+                        assert!(x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3], "{x} {y} is not in {r:?}");
+                        some += 1;
+                    }
+                }
+                if let Some(r) = rect { wide += (r[2].min(1024.0) - r[0].max(0.0)) * (r[3].min(576.0) - r[1].max(0.0)) / 589_824.0 }
+            }
+            assert!(some > 3000 && wide < 700.0, "{some} {wide}");
+        }
     }
 
     #[test]

@@ -209,8 +209,8 @@ mod tests {
     use super::*;
 
     /// One of the island's houses before the player, `far` metres off, and a bot between them that stands there.
-    fn before_a_house(seed: u64, far: f32) -> Option<Battle> {
-        let mut b = Battle::new(seed, BattleConfig { bots: 1, bots_play: Level::Low, streamed: true, ..BattleConfig::official_close() });
+    fn before_a_house(seed: u64, far: f32, detailed: bool) -> Option<Battle> {
+        let mut b = Battle::new(seed, BattleConfig { detailed, bots: 1, bots_play: Level::Low, streamed: true, ..BattleConfig::official_close() });
         b.air = None;
         let h = b.houses.get(seed as usize % b.houses.len().max(1))?.clone();
         let (x, z) = ((h.lo[0] + h.hi[0]) / 2.0, h.lo[1] - far - 3.0);
@@ -228,10 +228,11 @@ mod tests {
     #[test]
     fn who_walks_is_told_from_a_door_and_the_own_steps_from_his() {
         // Walking to the side at a walk's pace: he is found while the player stands still, and nothing else of the picture is taken for him.
-        for far in [12.0f32, 30.0, 55.0] {
+        // And with more detail, where leaves stir in the wind, as well.
+        for (far, detailed) in [(12.0f32, false), (30.0, false), (55.0, false), (12.0, true), (30.0, true), (55.0, true)] {
             let (mut walks, mut stands, mut wrong, mut places, mut asked) = (0, 0, 0, 0, 0);
             for seed in 5200..5214u64 {
-                let Some(mut b) = before_a_house(seed, far) else { continue };
+                let Some(mut b) = before_a_house(seed, far, detailed) else { continue };
                 let there = |b: &Battle| people_shown(b).first().map(|s| (s.x, s.y));
                 if there(&b).is_none() {
                     continue;
@@ -373,7 +374,7 @@ mod tests {
                 Vec::new()
             }
         }
-        let mut b = (5200..5240).find_map(|seed| before_a_house(seed, 12.0)).unwrap();
+        let mut b = (5200..5240).find_map(|seed| before_a_house(seed, 12.0, false)).unwrap();
         (b.fighters[0].armed, b.fighters[0].mag, b.fighters[0].spare) = (true, 30, 90);
         let mut p = Survivor::of(&b.config);
         let (mut frame, mut stood, mut gone, mut read) = (b.frame(), false, 0, Vec::new());

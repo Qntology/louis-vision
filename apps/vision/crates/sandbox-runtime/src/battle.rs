@@ -70,7 +70,7 @@ fn say_spent(spent: &[Spent]) -> String {
     format!("in time {in_time}/{}, {parts}", spent.len())
 }
 
-/// `rules`: `island`(지금까지의 섬), `official_screen`(주최 측이 공개한 화각, 어깨 너머 시점, 체력 막대, 단추와 회복 키를 쓰는 `official_like`), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`), `official_close`(`official_screen` 의 화면에 사람, 집, 나무, 땅, 빛을 가까이서 본 듯이 그린 것), `official_graded`(그 그림자와 색을 실제 경기의 화면에 가깝게 한 것) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
+/// `rules`: `island`(지금까지의 섬), `official_screen`(주최 측이 공개한 화각, 어깨 너머 시점, 체력 막대, 단추와 회복 키를 쓰는 `official_like`), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`), `official_close`(`official_screen` 의 화면에 사람, 집, 나무, 땅, 빛을 가까이서 본 듯이 그린 것), `official_graded`(그 그림자와 색을 실제 경기의 화면에 가깝게 한 것), `field`(우리 규칙: 가슴에 단 카메라로 보고, 드론이 떠 있을 때만 바깥에서 본다. 밤 장비, 집의 등, 드론, 줄) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
 fn config_of(args: &Value) -> Result<BattleConfig, String> {
     let rules = match args.get("rules").and_then(Value::as_str).unwrap_or("island") {
         "island" => BattleConfig::default(),
@@ -79,7 +79,8 @@ fn config_of(args: &Value) -> Result<BattleConfig, String> {
         "official_green" => BattleConfig { green: true, ..BattleConfig::official_like() },
         "official_close" => BattleConfig::official_close(),
         "official_graded" => BattleConfig { graded: true, ..BattleConfig::official_close() },
-        other => return Err(format!("rules 는 island, official_like, official_screen, official_green, official_close, official_graded 가운데 하나입니다 ({other} 아님)")),
+        "field" => BattleConfig::field(),
+        other => return Err(format!("rules 는 island, official_like, official_screen, official_green, official_close, official_graded, field 가운데 하나입니다 ({other} 아님)")),
     };
     Ok(if args.get("bots").is_some() { BattleConfig { bots_play: level_of(args, "bots")?, ..rules } } else { rules })
 }
@@ -270,7 +271,7 @@ impl Runtime {
             eprintln!("{rules}");
         }
         eprintln!("[BATTLE TIME] {}{}", say_spent(&player.spent), pace.map(|p| format!("; played with always {}, eyes {}, ear {} ms", p.always, p.eyes, p.ear)).unwrap_or_default());
-        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.close && config.graded { "official_graded" } else if config.close { "official_close" } else if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
+        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.body_camera { "field" } else if config.close && config.graded { "official_graded" } else if config.close { "official_close" } else if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
     }
 
     /// `battle_drill { drill, level, seed, trace, told }`: 한 가지 기술만 떼어 재는 짧은 훈련(source, duel, house, zone)을 난이도(low, middle, high)에 맞춰 한 번 합니다.

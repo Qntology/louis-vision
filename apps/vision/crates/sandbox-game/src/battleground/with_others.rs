@@ -6,8 +6,10 @@
 
 use std::collections::VecDeque;
 
+use super::super::armband::{self, Read};
 use super::super::cover_sense::BEHIND;
 use super::super::hearing::{middle_of, Noise};
+use super::super::{FRAME_H, FRAME_W};
 use super::super::squad::{Doing, Radio, Said, Squad, Word, P};
 use super::*;
 
@@ -44,6 +46,20 @@ pub struct Together {
     /// Sights that were mates, sounds that were theirs, bursts held back for one who stood in the way, and shots that two ears placed together.
     /// How often it let another go ahead, and how often it went to the side of one.
     pub did: [u32; 6],
+    /// The colour of its own side (armband.rs), and whom of this look it knows by his band: where he is, and of which side.
+    wears: u8,
+    bands: Vec<(Sight, u8)>,
+    /// Sights that were mates by their bands, and foes by theirs though a mark was near.
+    pub by_bands: [u32; 2],
+}
+
+/// Somebody looks on at every step: a drill that counts.
+pub type Each<'a> = &'a mut dyn FnMut(&mut Battle, &mut [Survivor]);
+
+impl Together {
+    pub(super) fn says_it(&mut self, word: Word) {
+        self.says.push(word);
+    }
 }
 
 impl Survivor {
@@ -52,15 +68,27 @@ impl Survivor {
     }
 
     /// Its own place in the numbers it reckons with: those of the island once the map has told them.
-    fn own_place(&self) -> P {
+    pub(super) fn own_place(&self) -> P {
         self.on_the_island().unwrap_or_else(|| self.behind.stands_at())
     }
 
     /// Where the marks of the others are, from itself.
     pub fn sees_marks(&mut self, marks: &[(usize, P)], now: u64) {
         let me = self.own_place();
+        if self.rooms.places {
+            self.rooms.marks = marks.to_vec();
+        }
         if let Some(o) = &mut self.others {
             marks.iter().for_each(|(k, at)| o.squad.marked(*k, [me[0] + at[0], me[1] + at[1]], now));
+        }
+    }
+
+    /// Its last act has been reckoned with: now it stands elsewhere than when it saw the marks, by as much as that act carried it. Without this it had the others
+    /// up to two metres beside where they stood, and fired into them (980535, rooms).
+    pub(super) fn sees_marks_from_where_it_is(&mut self) {
+        let marks = std::mem::take(&mut self.rooms.marks);
+        if !marks.is_empty() {
+            self.sees_marks(&marks, self.now);
         }
     }
 
@@ -104,6 +132,26 @@ impl Survivor {
         })
     }
 
+    /// Reads the bands of all whom it sees. `frame`: the picture as its eye has it, a pinhole of this focal length that looks where it aims. Who is told what
+    /// is to be seen gets no picture, and is told of bands by the law in words.
+    pub(super) fn reads_bands(&mut self, game: &Battle, frame: &GameFrame, look: &Look) {
+        let wears = game.band_of(game.me);
+        let (told, pitch, focal) = (self.told_all, self.pitch, self.focal);
+        let Some(o) = self.others.as_mut().filter(|_| wears > 0) else { return };
+        o.wears = wears;
+        let seen = look.sights.iter().filter(|s| s.kind == SightKind::Person);
+        o.bands = if told {
+            let there: Vec<(Sight, usize)> = super::super::senses::people_shown(game).into_iter().map(|p| { let (right, up) = super::super::senses::turn_to(game, p.x, p.y); (Sight { kind: SightKind::Person, right, up }, p.who) }).collect();
+            seen.filter_map(|s| there.iter().find(|t| t.0 == *s).filter(|t| game.tells_the_side(game.me, t.1)).map(|t| (*s, game.band_of(t.1)))).collect()
+        } else {
+            seen.filter_map(|s| {
+                let at = (FRAME_W as f32 / 2.0 + focal * s.right.tan(), FRAME_H as f32 / 2.0 + focal * pitch.tan() - focal * (s.up + pitch).tan() / s.right.cos());
+                let Read { side, .. } = armband::worn_by_somebody(frame, at, focal, game.config.streamed);
+                side.map(|side| (*s, side))
+            }).collect()
+        };
+    }
+
     /// The look without those of its own side.
     pub(super) fn leaves_mates_out(&mut self, signs: &Signs, look: &Look) -> Option<Look> {
         self.others.as_ref()?;
@@ -113,15 +161,29 @@ impl Survivor {
         // pushes the camera up to the eye.
         let (eye, (sin, cos)) = (self.own_place(), yaw.sin_cos());
         let camera = [eye[0] - BEHIND[0] * sin + BEHIND[1] * cos, eye[1] - BEHIND[0] * cos - BEHIND[1] * sin];
+        // Whoever surely wears its colour is a mate wherever the marks are, and whoever surely wears another is none, though he stands in front of one.
+        let (wears, bands) = self.others.as_mut().map(|o| (o.wears, std::mem::take(&mut o.bands)))?;
+        let side_of = |s: &Sight| bands.iter().find(|b| b.0 == *s).map(|b| b.1);
+        let mut known: Vec<Sight> = out.sights.iter().filter(|s| side_of(s) == Some(wears)).copied().collect();
+        out.sights.retain(|s| side_of(s) != Some(wears));
+        let (by_bands, mut foes) = (known.len() as u32, 0);
         // One of them is one person: of all who are seen on his side the nearest to where he is. The others are foes, though they stand close beside him.
+        // Side by side before a door nobody knows to a foot where the picture is taken from, and one took the other for a foe (980501, rooms).
+        let close = if self.rooms.places { 0.4 } else { 0.0 };
         for (_, m) in self.others.as_ref()?.squad.known(self.now) {
             let beside = |from: P, right: f32| {
                 let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
                 let far = dx.hypot(dz).max(0.5);
                 let off = turn_between(yaw + right, dx.atan2(dz)).abs();
-                (far < SEEN_M && off < (1.2 / far).atan() + 0.03).then_some(off)
+                (far < SEEN_M && off < (1.2 / far).atan() + 0.03 + if far < 4.0 { close } else { 0.0 }).then_some(off)
             };
-            let him = |s: &Sight| if s.kind != SightKind::Person { None } else { [Some(eye), self.third.then_some(camera)].into_iter().flatten().filter_map(|from| beside(from, s.right)).min_by(f32::total_cmp) };
+            let beside_him = |s: &Sight| if s.kind != SightKind::Person { None } else { [Some(eye), self.third.then_some(camera)].into_iter().flatten().filter_map(|from| beside(from, s.right)).min_by(f32::total_cmp) };
+            if let Some(i) = known.iter().position(|s| beside_him(s).is_some()) {
+                known.swap_remove(i);
+                continue;
+            }
+            foes += out.sights.iter().filter(|s| side_of(s).is_some() && beside_him(s).is_some()).count() as u32;
+            let him = |s: &Sight| if side_of(s).is_some() { None } else { beside_him(s) };
             let nearest = |all: &[Sight]| all.iter().enumerate().filter_map(|(i, s)| him(s).map(|off| (i, off))).min_by(|a, b| a.1.total_cmp(&b.1));
             match (nearest(&out.sights), nearest(&out.maybe)) {
                 (Some(a), b) if b.is_none_or(|b| a.1 <= b.1) => { out.sights.remove(a.0); }
@@ -130,7 +192,9 @@ impl Survivor {
             }
         }
         let fewer = (look.sights.len() - out.sights.len()) as u32;
-        self.others.as_mut()?.did[0] += fewer;
+        let o = self.others.as_mut()?;
+        o.did[0] += fewer;
+        (o.by_bands[0], o.by_bands[1]) = (o.by_bands[0] + by_bands, o.by_bands[1] + foes);
         Some(out)
     }
 
@@ -224,6 +288,10 @@ impl Survivor {
     /// A burst that would go through one of them is not fired: a step aside instead, away from him.
     pub(super) fn holds_for_a_mate(&mut self, signs: &Signs, act: &mut Vec<StepInput>) {
         let (Some(yaw), Some(at)) = (signs.heading, act.iter().position(|s| s.presses("0"))) else { return };
+        if self.rooms.places && act.iter().any(|s| s.has("5")) {
+            // It throws: one stood before a door for five seconds and never let go, for a mate who was in no line of his (980506, rooms).
+            return;
+        }
         let way = yaw + heads(&act[..at]).last().copied().unwrap_or(0.0);
         let (me, now, far) = (self.own_place(), self.now, self.heard_at(way).unwrap_or(40.0));
         if std::env::var_os("SAY").is_some() {
@@ -232,10 +300,22 @@ impl Survivor {
                 eprintln!("[BATTLE AIMS] t{now} by {} mates {all:?} may {}", o.squad.me, o.squad.may_fire(me, way, far, now));
             }
         }
-        let Some(o) = self.others.as_mut().filter(|o| !o.squad.may_fire(me, way, far, now)) else { return };
+        let strict = self.rooms.on && !self.rooms.is_busy() && { self.minds_who_goes(); !self.line_is_clear(self.behind.stands_at(), way, 10.0) };
+        if self.rooms.on && !strict {
+            self.fires_short_near_the_others(act, way);
+        }
+        let Some(o) = self.others.as_mut().filter(|o| strict || !o.squad.may_fire(me, way, far, now)) else { return };
         o.did[2] += 1;
         let nearest = o.squad.known(now).map(|(_, m)| turn_between(way, (m.at[0] - me[0]).atan2(m.at[1] - me[1]))).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
-        *act = vec![StepInput::hold(&[if nearest > 0.0 { "a" } else { "d" }], 10)];
+        if self.rooms.places {
+            // The turn that is not made does not count. It did, and from then on it looked over everybody's head (980501, rooms).
+            self.pitch += act[..at].iter().map(|s| s.dy * s.repeat.0 as i32).sum::<i32>() as f32 * RAD_PER_COUNT;
+        }
+        let aside = if nearest > 0.0 { "a" } else { "d" };
+        *act = match if self.rooms.on { self.free_side(yaw, aside) } else { Some(aside) } {
+            Some(key) => vec![StepInput::hold(&[key], 10)],
+            None => vec![StepInput::wait(5)],
+        };
         self.meant = 0.0;
     }
 
@@ -300,6 +380,11 @@ struct Hand {
 
 /// Several players on one side through one match, each deciding when his own act is done. `radio`: turned off they know each other's marks and nothing else.
 pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool) -> Result<u32, String> {
+    play_together_and(game, players, senses, radio, until, told, trace, &mut |_, _| {})
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn play_together_and(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool, each: Each) -> Result<u32, String> {
     let n = players.len();
     assert_eq!(n, game.players());
     senses.painted(game.config.drawn());
@@ -338,6 +423,7 @@ pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut d
         let mut heard: Vec<Vec<i16>> = hands.iter_mut().map(|h| std::mem::take(&mut h.audio)).collect();
         game.step_together(&inputs, &mut heard)?;
         hands.iter_mut().zip(heard).for_each(|(h, audio)| h.audio = audio);
+        each(game, players);
     }
     game.signs_only = false;
     players.iter_mut().for_each(|p| p.told_all = false);

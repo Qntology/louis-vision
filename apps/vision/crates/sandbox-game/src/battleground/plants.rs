@@ -73,6 +73,8 @@ pub(super) struct Size {
     pub w: usize,
     pub h: usize,
     pub points: Vec<[u8; 4]>,
+    /// With `detailed` what every point is beside green: 128 the green of its kind, above that yellow and brown, below it young and dark. Else empty.
+    pub hues: Vec<u8>,
 }
 
 pub(super) struct Tile {
@@ -80,19 +82,26 @@ pub(super) struct Tile {
 }
 
 pub(super) struct Canvas {
-    w: usize,
-    h: usize,
+    pub(super) w: usize,
+    pub(super) h: usize,
     /// What goes out on one side comes in on the other.
-    endless: bool,
-    points: Vec<[f32; 4]>,
+    pub(super) endless: bool,
+    pub(super) points: Vec<[f32; 4]>,
+    /// With `detailed`: everything is asked for in the points of the plain picture and painted in twice as many, with ribs and shadows (fine_leaves.rs).
+    pub(super) fine: Option<super::fine_leaves::Fine>,
 }
 
 impl Canvas {
     pub(super) fn new(w: usize, h: usize) -> Self {
-        Canvas { w, h, endless: false, points: vec![[0.0; 4]; w * h] }
+        Canvas { w, h, endless: false, points: vec![[0.0; 4]; w * h], fine: None }
     }
 
-    fn lay(&mut self, x: i32, y: i32, cover: f32, [l, p, q]: [f32; 3]) {
+    /// The same picture, and with `fine` in more points.
+    fn sheet(fine: bool, w: usize, h: usize) -> Self {
+        if fine { super::fine_leaves::sheet(w, h) } else { Canvas::new(w, h) }
+    }
+
+    pub(super) fn lay(&mut self, x: i32, y: i32, cover: f32, [l, p, q]: [f32; 3]) {
         let (x, y) = if self.endless { (x.rem_euclid(self.w as i32), y.rem_euclid(self.h as i32)) } else { (x, y) };
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || cover <= 0.0 {
             return;
@@ -106,6 +115,9 @@ impl Canvas {
 
     /// A leaf from its stalk at `x`, `y` along `way` (0 is to the right, down is positive), with a rib in its middle and one half a little darker.
     pub(super) fn leaf(&mut self, (x, y): (f32, f32), way: f32, long: f32, wide: f32, [l, p, q]: [f32; 3]) {
+        if self.fine.is_some() {
+            return self.fine_leaf((x, y), way, long, wide, [l, p, q]);
+        }
         let (c, s) = (way.cos(), way.sin());
         let reach = wide + 1.0;
         let (x1, y1) = (x + c * long, y + s * long);
@@ -125,6 +137,9 @@ impl Canvas {
 
     /// A line that grows thinner.
     pub(super) fn stroke(&mut self, a: (f32, f32), b: (f32, f32), wide: [f32; 2], from: [f32; 3], to: [f32; 3]) {
+        if self.fine.is_some() {
+            return self.fine_stroke(a, b, wide, from, to);
+        }
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let long = (dx * dx + dy * dy).max(1e-6);
         let reach = wide[0].max(wide[1]) + 1.0;
@@ -141,10 +156,13 @@ impl Canvas {
     }
 
     pub(super) fn done(self) -> Tile {
+        if self.fine.is_some() {
+            return self.fine_done();
+        }
         let mut sizes = Vec::new();
         let (mut w, mut h, mut points) = (self.w, self.h, self.points);
         loop {
-            sizes.push(Size { w, h, points: points.iter().map(|p| p.map(|v| (v * 255.0 + 0.5) as u8)).collect() });
+            sizes.push(Size { w, h, hues: Vec::new(), points: points.iter().map(|p| p.map(|v| (v * 255.0 + 0.5) as u8)).collect() });
             if w == 1 && h == 1 {
                 return Tile { sizes };
             }
@@ -162,10 +180,10 @@ impl Canvas {
 }
 
 /// A cluster of leaves on some twigs, dark behind and below, light before and above. `many` leaves on `twigs`, so long and so wide (parts of the picture).
-fn cluster(seed: u64, twigs: usize, many: usize, long: f32, slim: f32) -> Tile {
+fn cluster(seed: u64, twigs: usize, many: usize, long: f32, slim: f32, fine: bool) -> Tile {
     const N: usize = 160;
     let mut dice = Dice::at(seed, 1.0, 1.0);
-    let mut c = Canvas::new(N, N);
+    let mut c = Canvas::sheet(fine, N, N);
     let half = N as f32 / 2.0;
     let twigs: Vec<(f32, f32, f32)> = (0..twigs)
         .map(|k| {
@@ -194,10 +212,10 @@ fn cluster(seed: u64, twigs: usize, many: usize, long: f32, slim: f32) -> Tile {
 }
 
 /// A bough of needles, thick in the middle, hanging at its ends.
-fn needles(seed: u64) -> Tile {
+fn needles(seed: u64, fine: bool) -> Tile {
     const N: usize = 160;
     let mut dice = Dice::at(seed, 2.0, 1.0);
-    let mut c = Canvas::new(N, N);
+    let mut c = Canvas::sheet(fine, N, N);
     let half = N as f32 / 2.0;
     for k in 0..950 {
         let near = k as f32 / 950.0;
@@ -214,10 +232,10 @@ fn needles(seed: u64) -> Tile {
 }
 
 /// Long broad leaves from one foot, as of a banana or a wild ginger.
-fn broad_leaves(seed: u64) -> Tile {
+fn broad_leaves(seed: u64, fine: bool) -> Tile {
     const N: usize = 160;
     let mut dice = Dice::at(seed, 3.0, 1.0);
-    let mut c = Canvas::new(N, N);
+    let mut c = Canvas::sheet(fine, N, N);
     let half = N as f32 / 2.0;
     for k in 0..26 {
         let near = k as f32 / 26.0;
@@ -234,10 +252,10 @@ fn broad_leaves(seed: u64) -> Tile {
 const FROND_BOX: [f32; 4] = [-0.1, 1.15, 0.78, -1.02];
 
 /// A feathered frond seen from its side.
-fn feather(seed: u64, hangs: usize) -> Tile {
+fn feather(seed: u64, hangs: usize, fine: bool) -> Tile {
     const W: usize = 224;
     let px = W as f32 / (FROND_BOX[1] - FROND_BOX[0]);
-    let mut c = Canvas::new(W, ((FROND_BOX[2] - FROND_BOX[3]) * px) as usize);
+    let mut c = Canvas::sheet(fine, W, ((FROND_BOX[2] - FROND_BOX[3]) * px) as usize);
     let mut dice = Dice::at(seed, 4.0, 1.0);
     let [out, lift, drop] = HANGS[hangs];
     let at = |s: f32| ((s * out - FROND_BOX[0]) * px, (FROND_BOX[2] - lift * s + drop * s * s) * px);
@@ -261,10 +279,10 @@ fn feather(seed: u64, hangs: usize) -> Tile {
 }
 
 /// The same coming towards the eye: an arch from above with leaflets to both sides.
-fn feather_end_on(seed: u64) -> Tile {
+fn feather_end_on(seed: u64, fine: bool) -> Tile {
     const W: usize = 128;
     let px = 224.0 / (FROND_BOX[1] - FROND_BOX[0]);
-    let mut c = Canvas::new(W, ((FROND_BOX[2] - FROND_BOX[3]) * px) as usize);
+    let mut c = Canvas::sheet(fine, W, ((FROND_BOX[2] - FROND_BOX[3]) * px) as usize);
     let mut dice = Dice::at(seed, 5.0, 1.0);
     let [_, lift, drop] = HANGS[1];
     for k in 0..56 {
@@ -298,10 +316,10 @@ struct Tuft {
 const TUFT_PX: usize = 224;
 
 /// Bent blades from one foot, thin at the tip, dark at the root.
-fn tuft(seed: u64, how: Tuft) -> Tile {
+fn tuft(seed: u64, how: Tuft, fine: bool) -> Tile {
     let n = TUFT_PX as f32;
     let mut dice = Dice::at(seed, 6.0, 1.0);
-    let mut c = Canvas::new(TUFT_PX, TUFT_PX);
+    let mut c = Canvas::sheet(fine, TUFT_PX, TUFT_PX);
     for k in 0..how.blades + how.ears + how.flowers {
         let near = k as f32 / how.blades as f32;
         let eared = (how.blades..how.blades + how.ears).contains(&k);
@@ -313,7 +331,9 @@ fn tuft(seed: u64, how: Tuft) -> Tile {
         let light = 0.62 + 0.2 * near.min(1.0) + dice.within(-0.12, 0.16);
         // Some tips hang over.
         let hangs = if eared || flower { 0.0 } else { dice.next().powi(2) * 0.4 };
-        let at = |t: f32| (n * (0.5 + foot + leans * t * t), n * (1.0 - high * (t - hangs * t * t * t)));
+        // Seen from above a little, the feet of a tuft stand in a round and not in a row.
+        let stands = if fine { 0.10 * (0.13 - foot * foot).max(0.0).sqrt() * (1.0 - 2.0 * near.fract()) + 0.036 } else { 0.0 };
+        let at = |t: f32| (n * (0.5 + foot + leans * t * t), n * (1.0 - stands * (1.0 - t) - high * (t - hangs * t * t * t)));
         let wide = how.wide * dice.within(0.7, 1.25) * if eared || flower { 0.55 } else { 1.0 };
         let shade = |t: f32| [light * (how.root + (1.0 - how.root) * t.sqrt()), dry, 0.0];
         const PARTS: usize = 11;
@@ -339,10 +359,10 @@ fn tuft(seed: u64, how: Tuft) -> Tile {
 }
 
 /// A low plant of broad leaves, or a fern with fronds to all sides.
-fn herb(seed: u64, fern: bool) -> Tile {
+fn herb(seed: u64, fern: bool, fine: bool) -> Tile {
     let n = TUFT_PX as f32;
     let mut dice = Dice::at(seed, 7.0, 1.0);
-    let mut c = Canvas::new(TUFT_PX, TUFT_PX);
+    let mut c = Canvas::sheet(fine, TUFT_PX, TUFT_PX);
     let many = if fern { 13 } else { 20 };
     for k in 0..many {
         let side = (k as f32 + 0.5) / many as f32 * 2.0 - 1.0;
@@ -371,12 +391,12 @@ fn herb(seed: u64, fern: bool) -> Tile {
 }
 
 /// Many tufts beside each other as one sees them from some way off: higher and lower ones, open at the foot, where it runs out into the ground.
-fn clump(seed: u64) -> Tile {
+fn clump(seed: u64, fine: bool) -> Tile {
     const W: usize = 256;
     const N: usize = 96;
     let n = N as f32;
     let mut dice = Dice::at(seed, 8.0, 1.0);
-    let mut c = Canvas::new(W, N);
+    let mut c = Canvas::sheet(fine, W, N);
     let heaps: Vec<(f32, f32, f32, f32)> = (0..6).map(|k| ((k as f32 + dice.within(0.2, 0.8)) / 6.0, dice.within(0.55, 1.0), dice.within(-0.1, 0.12), dice.next())).collect();
     for k in 0..330 {
         let near = k as f32 / 330.0;
@@ -432,11 +452,11 @@ fn litter() -> Tile {
 }
 
 /// Some thin shoots with leaves, that stand out of a bush.
-fn shoots(seed: u64) -> Tile {
+fn shoots(seed: u64, fine: bool) -> Tile {
     const N: usize = 128;
     let n = N as f32;
     let mut dice = Dice::at(seed, 10.0, 1.0);
-    let mut c = Canvas::new(N, N);
+    let mut c = Canvas::sheet(fine, N, N);
     for k in 0..5 {
         let (foot, leans, high) = (dice.within(-0.08, 0.08), dice.within(-0.34, 0.34), dice.within(0.6, 0.97));
         let at = |t: f32| (n * (0.5 + foot + leans * t * t), n * (1.0 - high * t));
@@ -508,45 +528,60 @@ const BARK: usize = 36;
 
 pub(super) fn tiles() -> &'static [Tile] {
     static TILES: OnceLock<Vec<Tile>> = OnceLock::new();
-    TILES.get_or_init(|| {
-        let plain = Tuft { blades: 46, wide: 1.5, leans: 0.55, dry: 0.16, ears: 0, flowers: 0, root: 0.42 };
-        let how = [
-            plain,
-            Tuft { blades: 38, leans: 0.8, ..plain },
-            Tuft { blades: 54, leans: 0.4, wide: 1.3, ..plain },
-            Tuft { blades: 42, leans: 0.65, dry: 0.3, ..plain },
-            Tuft { blades: 34, ears: 5, dry: 0.3, ..plain },
-            Tuft { blades: 40, ears: 3, leans: 0.7, ..plain },
-            Tuft { blades: 40, dry: 0.95, leans: 0.7, wide: 1.2, ..plain },
-            Tuft { blades: 34, dry: 0.75, ears: 4, ..plain },
-            Tuft { blades: 40, flowers: 5, ..plain },
-            Tuft { blades: 36, flowers: 8, leans: 0.7, ..plain },
-        ];
-        let make = |i: usize| match i {
-            LEAFY..FINE => cluster(100 + i as u64, 17, 560, 0.095, [0.26, 0.3, 0.22, 0.28][i]),
-            FINE..NEEDLES => cluster(100 + i as u64, 24, 640, 0.075, 0.2),
-            NEEDLES..BIG => needles(100 + i as u64),
-            BIG..FEATHER => broad_leaves(100 + i as u64),
-            FEATHER..END_ON => feather(100 + i as u64, i - FEATHER),
-            END_ON => feather_end_on(113),
-            TUFTS..LAWN => tuft(100 + i as u64, how[i - TUFTS]),
-            LAWN..FERN => tuft(100 + i as u64, Tuft { blades: 74, wide: 1.2, leans: 0.7, dry: 0.3, root: 0.72, ..plain }),
-            FERN..HERB => herb(100 + i as u64, true),
-            HERB..CLUMP => herb(100 + i as u64, false),
-            CLUMP..SHOOT => clump(100 + i as u64),
-            SHOOT..LITTER => shoots(100 + i as u64),
-            LITTER => litter(),
-            _ => bark(i - BARK),
-        };
-        // On threads of their own: the ones that draw may all be waiting for these pictures, and work given to them would never be done.
-        let many = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        std::thread::scope(|s| {
-            let hands: Vec<_> = (0..many).map(|k| s.spawn(move || (k..BARK + 3).step_by(many).map(|i| (i, make(i))).collect::<Vec<_>>())).collect();
-            let mut done: Vec<(usize, Tile)> = hands.into_iter().flat_map(|h| h.join().expect("a small picture is painted")).collect();
-            done.sort_by_key(|d| d.0);
-            done.into_iter().map(|d| d.1).collect()
-        })
+    TILES.get_or_init(|| painted(BARK + 3, &|i| kind(i, false)))
+}
+
+/// From here on the same pictures again, as they are with `detailed`.
+pub(super) const FINE_ONES: usize = 64;
+
+/// One of the small pictures, plain or fine.
+#[inline]
+pub(super) fn tile(i: usize) -> &'static Tile {
+    static ALL: OnceLock<Vec<Tile>> = OnceLock::new();
+    if i < FINE_ONES { &tiles()[i] } else { &ALL.get_or_init(|| painted(super::fine_leaves::LAST, &|i| if i < BARK { super::fine_leaves::as_light_as(&tiles()[i], kind(i, true)) } else { super::fine_leaves::more(i) }))[i - FINE_ONES] }
+}
+
+/// On threads of their own: the ones that draw may all be waiting for these pictures, and work given to them would never be done.
+fn painted(all: usize, make: &(dyn Fn(usize) -> Tile + Sync)) -> Vec<Tile> {
+    let many = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    std::thread::scope(|s| {
+        let hands: Vec<_> = (0..many).map(|k| s.spawn(move || (k..all).step_by(many).map(|i| (i, make(i))).collect::<Vec<_>>())).collect();
+        let mut done: Vec<(usize, Tile)> = hands.into_iter().flat_map(|h| h.join().expect("a small picture is painted")).collect();
+        done.sort_by_key(|d| d.0);
+        done.into_iter().map(|d| d.1).collect()
     })
+}
+
+fn kind(i: usize, fine: bool) -> Tile {
+    let plain = Tuft { blades: 46, wide: 1.5, leans: 0.55, dry: 0.16, ears: 0, flowers: 0, root: 0.42 };
+    let how = [
+        plain,
+        Tuft { blades: 38, leans: 0.8, ..plain },
+        Tuft { blades: 54, leans: 0.4, wide: 1.3, ..plain },
+        Tuft { blades: 42, leans: 0.65, dry: 0.3, ..plain },
+        Tuft { blades: 34, ears: 5, dry: 0.3, ..plain },
+        Tuft { blades: 40, ears: 3, leans: 0.7, ..plain },
+        Tuft { blades: 40, dry: 0.95, leans: 0.7, wide: 1.2, ..plain },
+        Tuft { blades: 34, dry: 0.75, ears: 4, ..plain },
+        Tuft { blades: 40, flowers: 5, ..plain },
+        Tuft { blades: 36, flowers: 8, leans: 0.7, ..plain },
+    ];
+    match i {
+        LEAFY..FINE => cluster(100 + i as u64, 17, 560, 0.095, [0.26, 0.3, 0.22, 0.28][i], fine),
+        FINE..NEEDLES => cluster(100 + i as u64, 24, 640, 0.075, 0.2, fine),
+        NEEDLES..BIG => needles(100 + i as u64, fine),
+        BIG..FEATHER => broad_leaves(100 + i as u64, fine),
+        FEATHER..END_ON => feather(100 + i as u64, i - FEATHER, fine),
+        END_ON => feather_end_on(113, fine),
+        TUFTS..LAWN => tuft(100 + i as u64, how[i - TUFTS], fine),
+        LAWN..FERN => tuft(100 + i as u64, Tuft { blades: 74, wide: 1.2, leans: 0.7, dry: 0.3, root: 0.72, ..plain }, fine),
+        FERN..HERB => herb(100 + i as u64, true, fine),
+        HERB..CLUMP => herb(100 + i as u64, false, fine),
+        CLUMP..SHOOT => clump(100 + i as u64, fine),
+        SHOOT..LITTER => shoots(100 + i as u64, fine),
+        LITTER => litter(),
+        _ => bark(i - BARK),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -570,6 +605,11 @@ pub struct Eye<'a> {
     pub reach: f32,
     /// The ways of a picture that does not stand upright (from_air.rs). None: it does, and `yaw` and `horizon` say all.
     pub(super) tilted: Option<Tilted>,
+    /// With more detail (fine_leaves.rs): the same things in the same places. Who is seen is never asked with it: nobody is to gain or lose by how leaves
+    /// are painted.
+    pub detailed: bool,
+    /// Seconds for the wind, which only moves what is painted with more detail.
+    pub wind: f32,
 }
 
 /// To the right in a picture, up in it and into it, each one long; and how high above the ground its eye is.
@@ -579,6 +619,8 @@ pub(super) struct Tilted {
     pub up: [f32; 3],
     pub ahead: [f32; 3],
     pub over: f32,
+    /// How far the camera is rolled whose bent lens the picture comes through (bodycam.rs). None: a pinhole.
+    pub bent: Option<f32>,
 }
 
 /// A card that faces the eye, in points of the picture, `z` metres deep.
@@ -596,6 +638,8 @@ pub(super) struct Card {
     paint: [[f32; 3]; 3],
     haze: [f32; 3],
     cover: f32,
+    /// How much lighter its upper edge is than its middle, and its lower one darker.
+    falls: f32,
 }
 
 /// A round piece of wood between two places of the picture.
@@ -622,6 +666,9 @@ pub(super) struct Limb {
     /// Towards the sun: right, up, to the eye.
     to_sun: [f32; 3],
     haze: [f32; 3],
+    /// Where moss grows on it, as `to_sun`, and how much of it is left at its two ends.
+    moss: [f32; 2],
+    mossy: [f32; 2],
 }
 
 #[derive(Clone)]
@@ -768,6 +815,11 @@ impl Eye<'_> {
         Sun { to: [s[0] * right.0 + s[2] * right.1, s[1], -(s[0] * ahead.0 + s[2] * ahead.1)] }
     }
 
+    /// Which side of a stem looks away from the noon, to the right and to the eye.
+    fn north(&self) -> [f32; 2] {
+        [-self.yaw.sin(), -self.yaw.cos()]
+    }
+
     /// Right of the middle and deep into the picture, in metres.
     fn from_here(&self, x: f32, z: f32) -> (f32, f32) {
         let (dx, dz) = (x - self.at[0], z - self.at[2]);
@@ -787,7 +839,18 @@ impl Eye<'_> {
         let d = [p[0] - self.at[0], p[1] - self.at[1], p[2] - self.at[2]];
         let along = |w: [f32; 3]| d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
         let z = along(t.ahead);
+        if let Some(roll) = t.bent {
+            return (super::bodycam::Lens::WORN.falls_beside([along(t.right), along(t.up), z], roll), z);
+        }
         ((self.wide as f32 / 2.0 + self.focal * along(t.right) / z, self.high as f32 / 2.0 - self.focal * along(t.up) / z), z)
+    }
+
+    /// Points to a metre there, for what faces the eye.
+    fn points_to_a_metre(&self, p: [f32; 3], z: f32) -> f32 {
+        let Some(t) = self.tilted.as_ref().filter(|t| t.bent.is_some()) else { return self.focal / z };
+        let d = [0, 1, 2].map(|k| p[k] - self.at[k]);
+        let far = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.05);
+        super::bodycam::Lens::WORN.grows(((0..3).map(|k| d[k] * t.ahead[k]).sum::<f32>() / far).clamp(-1.0, 1.0).acos()) / far
     }
 
     /// Where a card lies in a tilted picture, how deep and how far away. A heap of leaves is as deep as it is wide; what stands on one foot is short from above.
@@ -796,11 +859,11 @@ impl Eye<'_> {
         if z < 0.35 {
             return None;
         }
-        let stands = (TUFTS..LITTER).contains(&tile);
+        let stands = (TUFTS..LITTER).contains(&(tile % FINE_ONES));
         let (wide, tall) = (half[0], (half[1] * t.up[1]).hypot(half[0] * t.ahead[1] * if stands { 0.45 } else { 1.0 }));
-        let by = self.focal / z;
+        let by = self.points_to_a_metre(at, z);
         let (a, b) = ((x - wide * by, y - tall * by), (x + wide * by, y + tall * by));
-        let far = z * ((x - self.wide as f32 / 2.0).hypot(y - self.high as f32 / 2.0) / self.focal).hypot(1.0);
+        let far = (0..3).map(|k| (at[k] - self.at[k]).powi(2)).sum::<f32>().sqrt();
         (a.0 < self.wide as f32 && b.0 > 0.0 && a.1 < self.high as f32 && b.1 > 0.0).then_some((a, b, z, far))
     }
 
@@ -822,9 +885,37 @@ impl Eye<'_> {
         ([0, 1, 2].map(|k| (some[k] - none[k]) / 100.0), none)
     }
 
+    /// With more detail the green of a tree is less loud, and no two have the same.
+    fn muted(&self, c: [f32; 3], dice: u64) -> [f32; 3] {
+        if !self.detailed {
+            return c;
+        }
+        let of = |shift: u32| (dice >> shift & 255) as f32 / 255.0 - 0.5;
+        let grey = 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2];
+        let c = mix(c, [grey * 1.02, grey, grey * 0.88], 0.24);
+        times(c, [1.0 + 0.20 * of(0) + 0.14 * of(8), 1.0 + 0.16 * of(8), 1.0 + 0.3 * of(16)])
+    }
+
+    /// How far the wind has pushed something at a place just now, in metres: a slow wave that goes over the land and a quick one of each bough. So little
+    /// that whoever watches for what moves is not fooled (survivor/doubts.rs).
+    fn sways(&self, x: f32, z: f32) -> [f32; 2] {
+        if !self.detailed {
+            return [0.0; 2];
+        }
+        let (slow, quick) = ((self.wind * 1.3 + 0.31 * x + 0.17 * z).sin(), (self.wind * 3.7 + 1.9 * x - 2.3 * z).sin());
+        [0.007 * slow + 0.003 * quick, 0.005 * slow - 0.003 * quick]
+    }
+
+    /// The number of a small picture, plain or fine, and how much lighter it is above.
+    fn picture(&self, tile: usize, falls: f32) -> (usize, f32) {
+        if self.detailed { (tile + FINE_ONES, falls) } else { (tile, 0.0) }
+    }
+
     /// A cluster of leaves about a place. `open`: how much of the sun and of the sky reaches it.
     #[allow(clippy::too_many_arguments)]
     fn leaves(&self, sun: &Sun, tile: usize, turned: bool, at: [f32; 3], half: [f32; 2], base: [f32; 3], open: [f32; 2], cover: f32) -> Option<Grown> {
+        let sways = self.sways(at[0], at[2]);
+        let at = [at[0] + sways[0], at[1], at[2] + sways[1]];
         let ((x0, y0), (x1, y1), z, far) = if let Some(t) = &self.tilted {
             self.card_tilted(t, tile, at, half)?
         } else {
@@ -839,23 +930,25 @@ impl Eye<'_> {
             ((x0, y0), (x1, y1), z, z.hypot(right))
         };
         let (k, haze) = self.haze(far);
+        let (tile, falls) = self.picture(tile, 0.16);
         let base = times(times(base, self.style.leaf), k);
         let (sky, sunlight) = (self.style.skylight.map(|v| v * open[1]), self.style.sunlight.map(|v| v * open[0]));
         let flip = if turned { -1.0 } else { 1.0 };
         // Leaves let some light through: against the sun they are not black but yellower.
         let through = (-sun.to[2]).max(0.0) * 0.3;
-        let face = 0.42 + 0.3 * sun.to[2].max(0.0) + through;
-        let (px, py) = (sun.to[0] * 0.62 * flip, sun.to[1] * 0.75);
+        // With more detail every leaf has its own shade, and a crown is no longer parted into a black and a yellow half.
+        let (face, by) = if self.detailed { (0.44 + 0.2 * sun.to[2].max(0.0) + 1.3 * through, 0.7) } else { (0.42 + 0.3 * sun.to[2].max(0.0) + through, 1.0) };
+        let (px, py) = (sun.to[0] * 0.62 * flip * by, sun.to[1] * 0.75 * by);
         let paint = [
             [0, 1, 2].map(|c| base[c] * (sky[c] * 0.86 + sunlight[c] * (face - px - py + 0.3) * [1.0 + 0.25 * through, 1.0, 1.0 - 0.8 * through][c]) * 1.8),
             [0, 1, 2].map(|c| base[c] * sunlight[c] * px * 2.0 * 1.8),
             [0, 1, 2].map(|c| base[c] * (sunlight[c] * py * 2.0 + sky[c] * 0.5) * 1.8),
         ];
-        Some(Grown::Card(Card { z, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned, paint, haze, cover: ((z - 0.35) / 0.8).clamp(0.0, 1.0) * cover }))
+        Some(Grown::Card(Card { z, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned, paint, haze, cover: ((z - 0.35) / 0.8).clamp(0.0, 1.0) * cover, falls }))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn limb(&self, sun: &Sun, a: [f32; 3], b: [f32; 3], r: [f32; 2], (tile, around, girth): (usize, f32, f32), base: [f32; 3], open: f32, (solid, cover): (bool, f32)) -> Option<Grown> {
+    fn limb(&self, sun: &Sun, a: [f32; 3], b: [f32; 3], r: [f32; 2], (tile, around, girth): (usize, f32, f32), base: [f32; 3], open: f32, (solid, cover, low): (bool, f32, f32)) -> Option<Grown> {
         let ((ra, (xa, ya), za), ((xb, yb), zb)) = if let Some(t) = &self.tilted {
             let ((from, za), (to, zb)) = (self.place_tilted(t, a), self.place_tilted(t, b));
             if za < 0.25 || zb < 0.25 {
@@ -873,12 +966,15 @@ impl Eye<'_> {
             return None;
         }
         let z = (za + zb) / 2.0;
+        let (by_a, by_b) = (self.points_to_a_metre(a, za), self.points_to_a_metre(b, zb));
         let (k, haze) = self.haze(z.hypot(ra));
         let base = times(base, k);
         let long = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         let shade = [0, 1, 2].map(|c| base[c] * self.style.skylight[c] * 2.5);
         let light = [0, 1, 2].map(|c| base[c] * self.style.sunlight[c] * open * 1.75);
-        Some(Grown::Limb(Limb { z, x: [xa, xb], y: [ya, yb], half: [self.focal * r[0] / za, self.focal * r[1] / zb], along: [a[1], a[1] + long * (b[1] - a[1]).signum()], around, girth, per_m: self.focal / z, ends: [za, zb], solid, cover, tile, shade, sun: light, to_sun: sun.to, haze }))
+        // Moss climbs as high as a man, and only on what is thick.
+        let mossy = [(a[1], r[0]), (b[1], r[1])].map(|(y, r)| (1.15 - (y - low) / 2.6).clamp(0.0, 1.0) * step(0.05, 0.12, r));
+        Some(Grown::Limb(Limb { z, x: [xa, xb], y: [ya, yb], half: if self.tilted.is_some() { [by_a * r[0], by_b * r[1]] } else { [self.focal * r[0] / za, self.focal * r[1] / zb] }, along: [a[1], a[1] + long * (b[1] - a[1]).signum()], around, girth, per_m: if self.tilted.is_some() { (by_a + by_b) / 2.0 } else { self.focal / z }, ends: [za, zb], solid, cover, tile: self.picture(tile, 0.0).0, shade, sun: light, to_sun: sun.to, haze, moss: self.north(), mossy }))
     }
 
     pub(super) fn tree(&self, sun: &Sun, land: &Land, trunk: Option<&Block>, b: &Block, out: &mut Vec<Grown>) {
@@ -901,6 +997,7 @@ impl Eye<'_> {
         };
         // One tree in some is half dry.
         let base = if tone[1] > 0.93 { mix(base, [140.0, 112.0, 56.0], 0.45) } else { base };
+        let base = self.muted(base, hash2(self.style.seed ^ 61, (cx * 8.0) as i32, (cz * 8.0) as i32));
         let (middle, half) = ((b.y[0] + b.y[1]) / 2.0, (b.y[1] - b.y[0]) / 2.0);
         let open = (self.sunny)([cx, middle, cz]);
         // The side towards the sun is light, the other and what lies below is dark.
@@ -908,7 +1005,7 @@ impl Eye<'_> {
             let to = [(at[0] - cx) / r, (at[1] - middle) / half, (at[2] - cz) / r];
             let falls = (0..3).map(|k| to[k] * self.style.sun[k]).sum::<f32>();
             let up = (to[1] + 1.0) / 2.0;
-            [open * (0.52 + 0.72 * falls).clamp(0.12, 1.1), (0.64 + 0.42 * up) * some]
+            if self.detailed { [open * (0.60 + 0.52 * falls).clamp(0.26, 1.08) * some, (0.72 + 0.40 * up) * some] } else { [open * (0.52 + 0.72 * falls).clamp(0.12, 1.1), (0.64 + 0.42 * up) * some] }
         };
         let mut middles: [[f32; 3]; 8] = [[0.0; 3]; 8];
         let mut n = 0;
@@ -971,10 +1068,24 @@ impl Eye<'_> {
         };
         let around = tone[0];
         let below = open * 0.85;
-        let mut limb = |a: [f32; 3], b: [f32; 3], r: [f32; 2], open: f32, solid: bool, cover: f32| out.extend(self.limb(sun, a, b, r, (skin, around, (TAU * tr).max(0.6)), wood, open, (solid, cover * there)));
+        let mut limb = |a: [f32; 3], b: [f32; 3], r: [f32; 2], open: f32, solid: bool, cover: f32| out.extend(self.limb(sun, a, b, r, (skin, around, (TAU * tr).max(0.6)), wood, open, (solid, cover * there, foot)));
         // Thick where it leaves the ground, down to the lowest ground about it.
         let low = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].iter().map(|(a, b)| land.height(cx + a * tr * 1.6, cz + b * tr * 1.6)).fold(foot, f32::min);
         let wide = if shape == 2 { [1.55, 1.3, 1.1] } else { [1.95, 1.42, 1.1] };
+        let fine = self.detailed && far < 60.0;
+        let near = 1.0 - step(40.0, 60.0, far);
+        if fine && shape != 2 {
+            // Roots that run out from its foot and into the ground. They only look like it: nobody stumbles.
+            let many = 4 + (tone[0] * 3.0) as usize;
+            for k in 0..many {
+                let way = tone[1] * 9.0 + (k as f32 + 0.5 * hills(63, cx + k as f32 * 3.3, cz)) * TAU / many as f32;
+                let (s, c) = way.sin_cos();
+                let at = |out: f32, up: f32| { let (x, z) = (cx + s * tr * out, cz + c * tr * out); [x, land.height(x, z) + up * tr, z] };
+                let long = 2.3 + 1.2 * hills(64, cx * 3.0 + k as f32 * 7.7, cz);
+                limb(at(0.55, 1.5), at(1.45, 0.42), [tr * 0.42, tr * 0.34], below, false, near);
+                limb(at(1.45, 0.42), at(long, -0.12), [tr * 0.34, tr * 0.14], below, false, near);
+            }
+        }
         limb([cx, low - 0.25, cz], [cx, foot + 0.12, cz], [tr * wide[0], tr * wide[1]], below, true, 1.0);
         limb([cx, foot + 0.12, cz], [cx, foot + 0.5, cz], [tr * wide[1], tr * wide[2]], below, true, 1.0);
         let mut limbs = 0;
@@ -985,6 +1096,10 @@ impl Eye<'_> {
                 limb(w.a, w.b, w.r, below * if limbs < 3 { 1.0 } else { 0.7 }, true, 1.0);
             }
         });
+        if fine {
+            self.hangs_on_a_tree(sun, shape, [cx, foot, cz], tr, b, &middles[..n], open, near * there, out);
+        }
+        let mut limb = |a: [f32; 3], b: [f32; 3], r: [f32; 2], open: f32, solid: bool, cover: f32| out.extend(self.limb(sun, a, b, r, (skin, around, (TAU * tr).max(0.6)), wood, open, (solid, cover * there, foot)));
         let twigs = 1.0 - step(PLAIN_M - 14.0, PLAIN_M, far);
         if twigs > 0.0 && matches!(shape, 0 | 3 | 4) {
             let hubs = if shape == 0 { lobes(b).map(|l| l.0) } else { [[cx, middle, cz]; 5] };
@@ -1000,6 +1115,29 @@ impl Eye<'_> {
                 let w = tr * if shape == 3 { 0.18 } else { 0.22 };
                 limb(from, half_way, [w, w * 0.7], below * 0.6, false, twigs);
                 limb(half_way, *m, [w * 0.7, w * 0.3], below * 0.5, false, twigs);
+            }
+        }
+    }
+
+    /// What a tree has besides its leaves, with more detail: dead twigs below the crown, creepers that hang from it, small sprigs at its rim.
+    #[allow(clippy::too_many_arguments)]
+    fn hangs_on_a_tree(&self, sun: &Sun, shape: u32, [cx, foot, cz]: [f32; 3], tr: f32, b: &Block, middles: &[[f32; 3]], open: f32, there: f32, out: &mut Vec<Grown>) {
+        use super::fine_leaves::{CREEPER, TWIGS};
+        let mut dice = Dice::at(self.style.seed ^ 65, cx, cz);
+        if shape == 2 {
+            return;
+        }
+        let low = b.y[0];
+        for k in 0..if shape == 1 { 5 } else { 3 } {
+            let (way, size, turned) = (dice.within(0.0, TAU), dice.within(0.28, 0.6), k % 2 == 0);
+            let y = low - dice.within(0.0, 0.35) * (low - foot - 1.9).max(0.0);
+            let at = [cx + way.sin() * (tr + size * 0.5), y, cz + way.cos() * (tr + size * 0.5)];
+            out.extend(self.leaves(sun, TWIGS, turned, at, [size, size], [122.0, 104.0, 84.0], [open * 0.5, 0.8], there * 0.9));
+        }
+        if matches!(shape, 0 | 4) && dice.next() < 0.45 {
+            for m in middles.iter().step_by(2) {
+                let long = dice.within(0.5, 1.3).min((m[1] - foot - 2.0).max(0.1) * 0.5);
+                out.extend(self.leaves(sun, CREEPER, dice.next() < 0.5, [m[0], m[1] - long * 0.9, m[2]], [long * 0.42, long], [78.0, 96.0, 50.0], [open * 0.45, 0.8], there * 0.85));
             }
         }
     }
@@ -1021,6 +1159,7 @@ impl Eye<'_> {
         } else {
             (FINE, 2, mix([86.0, 100.0, 50.0], [122.0, 120.0, 66.0], tone))
         };
+        let base = self.muted(base, hash2(self.style.seed ^ 62, (p.x * 8.0) as i32, (p.z * 8.0) as i32));
         let open = (self.sunny)([p.x, middle + half * 0.8, p.z]);
         let fewer = step(PLAIN_M - 18.0, PLAIN_M, far);
         let heads = 3 + (dice.next() * 2.99) as usize;
@@ -1069,7 +1208,7 @@ impl Eye<'_> {
             let way = spin + k as f32 * 1.57 + dice.within(-0.5, 0.5);
             let (x, z) = (p.x + way.sin() * 0.62 * p.r, p.z + way.cos() * 0.62 * p.r);
             let foot = [p.x + way.sin() * 0.14 * p.r, p.y - 0.15, p.z + way.cos() * 0.14 * p.r];
-            out.extend(self.limb(sun, foot, [x, middle + 0.25 * half, z], [0.035, 0.014], (BARK, tone, 0.6), [104.0, 88.0, 68.0], open * 0.4, (false, near)));
+            out.extend(self.limb(sun, foot, [x, middle + 0.25 * half, z], [0.035, 0.014], (BARK, tone, 0.6), [104.0, 88.0, 68.0], open * 0.4, (false, near, p.y)));
             let (x, z, wide) = (p.x + way.cos() * 0.95 * p.r, p.z - way.sin() * 0.95 * p.r, dice.within(0.26, 0.42));
             let tile = if k < 2 { TUFTS + (dice.next() * 6.0) as usize } else if forest { FERN + k % 2 } else { HERB + k % 2 };
             let at = [x, land.height(x, z) + wide * 0.8, z];
@@ -1131,17 +1270,22 @@ impl Eye<'_> {
         } else {
             pick(TUFTS, 4, tone)
         };
+        // With more detail some of the dry ones carry heavy heads, and close to water reeds stand among the grass, as high as that.
+        let tile = if !self.detailed || short { tile } else if bed < 1.7 && g > 0.3 && tone < 0.4 && tile < FERN { super::fine_leaves::REED } else if (TUFTS + 4..TUFTS + 8).contains(&tile) && tone > 0.5 && g > 0.25 { super::fine_leaves::HEADS + usize::from(tone > 0.7) } else { tile };
         let high = if short { 0.05 + 0.6 * g } else { g } * dice.within(0.8, 1.12);
-        let half = if short { (1.7 * high).min(0.29) } else { 0.24 + 0.4 * high } * dice.within(0.85, 1.2) / part.sqrt() * if tile >= HERB { 0.85 } else { 1.0 };
-        let high = if tile >= HERB { high * 0.55 } else { high };
+        let half = if short { (1.7 * high).min(0.29) } else { 0.24 + 0.4 * high } * dice.within(0.85, 1.2) / part.sqrt() * if (HERB..CLUMP).contains(&tile) { 0.85 } else { 1.0 };
+        // These pictures are as high as they are wide.
+        let half = if tile >= super::fine_leaves::REED { high * 0.62 } else { half };
+        let high = if (HERB..CLUMP).contains(&tile) { high * 0.55 } else { high } * (1.0 + 2.0 * self.sways(x, z)[0]);
         let ((x0, y0), (x1, y1)) = (self.place(right - half, bed + high, deep), self.place(right + half, bed - 0.02, deep));
         if y0 > self.high as f32 || y1 < 0.0 || !self.wanted(x0, x1) {
             return None;
         }
         let some = dice.within(0.86, 1.14);
-        let (paint, haze) = self.grass_paint(x, bed, z, far, cover == Cover::Forest, shade.at(x, z), some, if tile >= FERN { [0.92, 1.0, 0.84] } else { [1.0; 3] });
+        let (paint, haze) = self.grass_paint(x, bed, z, far, cover == Cover::Forest, shade.at(x, z), some, if (FERN..CLUMP).contains(&tile) { [0.92, 1.0, 0.84] } else { [1.0; 3] });
+        let (tile, _) = self.picture(tile, 0.0);
         let cover = ((far - 0.7) / 0.9).clamp(0.0, 1.0) * (1.0 - step(SKIN_M[1] * 0.8, SKIN_M[1], far)) * up;
-        Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover }))
+        Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover, falls: 0.0 }))
     }
 
     /// Some tufts together, from where single ones are not told apart: the ragged edge of every rise, and the grain of a far slope.
@@ -1169,8 +1313,8 @@ impl Eye<'_> {
         let dry = dice.within(-1.0, 1.0) + dryness(x, z) - 0.4;
         let (mut paint, haze) = self.grass_paint(x, bed, z, far, land.cover(x, z) == Cover::Forest, shade.at(x, z), dice.within(0.74, 1.14), [1.0; 3]);
         paint[0] = [0, 1, 2].map(|c| paint[0][c] + paint[1][c] * (0.3 * dry).clamp(0.0, 0.5));
-        let tile = CLUMP + (dice.next() * 2.99) as usize;
-        Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover: cover * 0.92 }))
+        let (tile, _) = self.picture(CLUMP + (dice.next() * 2.99) as usize, 0.0);
+        Some(Grown::Card(Card { z: deep, x: [x0, x1], y: [y0, y1], tile, size: size_of(tile, x1 - x0, y1 - y0), turned: dice.next() < 0.5, paint, haze, cover: cover * 0.92, falls: 0.0 }))
     }
 }
 
@@ -1224,6 +1368,8 @@ pub struct Grain {
     small: f32,
     /// Where tufts stand close, two rows of the ground between them may look alike.
     pub every: usize,
+    /// With more detail no point of it is seen as a square.
+    pub soft: bool,
 }
 
 #[inline]
@@ -1325,6 +1471,12 @@ impl<'a> Rungs<'a> {
         step(0.08, 0.26, self.grown(far)) * (1.0 - step(0.34, 0.5, steep))
     }
 
+    /// From how far on a meadow with more detail is painted as a whole: where the grass is high one hardly sees between its blades a few steps off.
+    pub fn whole(&self, far: f32) -> f32 {
+        let high = ((self.grown(far) - 0.08) / 0.24).clamp(0.0, 1.0);
+        step(11.0 - 9.0 * high, 19.0 - 16.0 * high, far)
+    }
+
     fn between(&self, far: f32) -> f32 {
         ((far - self.at[0]) / (self.at[1] - self.at[0])).clamp(0.0, 1.0)
     }
@@ -1354,10 +1506,10 @@ impl<'a> Rungs<'a> {
 
     /// `wide`: metres of ground in a point of the picture.
     #[inline]
-    pub fn grain(&self, far: f32, wide: f32) -> Grain {
+    pub fn grain(&self, far: f32, wide: f32, soft: bool) -> Grain {
         let litter = &tiles()[LITTER].sizes;
         let points = (wide * litter[0].w as f32 / LITTER_M * 1.23).max(1.0) as u32;
-        Grain { size: (points.ilog2() as usize).min(litter.len() - 1), tiny: 2.0 * part_of(wide, 0.24), small: 2.0 * part_of(wide, 0.8), every: if far > SKIN_M[0] || self.grown(far) < 0.16 { 1 } else if far > 5.0 { 2 } else { 3 } }
+        Grain { size: (points.ilog2() as usize).min(litter.len() - 1), tiny: 2.0 * part_of(wide, 0.24), small: 2.0 * part_of(wide, 0.8), soft, every: if soft || far > SKIN_M[0] || self.grown(far) < 0.16 { 1 } else if far > 5.0 { 2 } else { 3 } }
     }
 
     /// The colour of a place `far` away. `open`: how much of the sun reaches it, `shade`: how much of the sky.
@@ -1377,7 +1529,18 @@ impl<'a> Rungs<'a> {
             let size = &tiles()[LITTER].sizes[grain.size];
             // Its sides are powers of two.
             let at = |v: f32, n: usize| below(v * (n as f32 / LITTER_M)) as usize & (n - 1);
-            let [_, l, dry, green] = size.points[at(x, size.w) * size.h + at(z, size.h)].map(|v| f32::from(v) / 255.0);
+            let [_, l, dry, green] = if grain.soft && grain.size == 0 {
+                // With more detail its points are not seen as squares from near.
+                let by = size.w as f32 / LITTER_M;
+                let (u, v) = (x * by - 0.5, z * by - 0.5);
+                let (i, j) = (below(u), below(v));
+                let (tu, tv) = (u - i as f32, v - j as f32);
+                let of = |a: i32, b: i32| size.points[((i + a) as usize & (size.w - 1)) * size.h + ((j + b) as usize & (size.h - 1))];
+                let (a, b, c, d) = (of(0, 0), of(1, 0), of(0, 1), of(1, 1));
+                std::array::from_fn(|k| ((f32::from(a[k]) * (1.0 - tu) + f32::from(b[k]) * tu) * (1.0 - tv) + (f32::from(c[k]) * (1.0 - tu) + f32::from(d[k]) * tu) * tv) / 255.0)
+            } else {
+                size.points[at(x, size.w) * size.h + at(z, size.h)].map(|v| f32::from(v) / 255.0)
+            };
             let l = l * litter * tone * 1.55;
             let rest = (1.0 - dry - green).max(0.0);
             root = [0, 1, 2].map(|k| root[k] * (1.0 - litter) + l * (a.earth[0][k] * rest + a.earth[1][k] * dry + blades[k] * 1.5 * green));
@@ -1653,9 +1816,15 @@ const CLOSED: f32 = 0.91;
 
 /// Which copy of a small picture fits a card so many points wide and high.
 fn size_of(tile: usize, wide: f32, tall: f32) -> usize {
-    let sizes = &tiles()[tile].sizes;
+    let sizes = &self::tile(tile).sizes;
     let times = (sizes[0].w as f32 / wide.max(1e-3)).max(sizes[0].h as f32 / tall.max(1e-3));
     ((times.max(1.0).log2() + 0.35) as usize).min(sizes.len() - 1)
+}
+
+/// What a colour is multiplied by: from -1, young and dark, to 1, dead and brown.
+#[inline]
+fn beside_green(hue: f32) -> [f32; 3] {
+    if hue > 0.0 { let h = hue * hue; [1.0 + 0.50 * h, 1.0 - 0.10 * h, 1.0 + 0.10 * h] } else { [1.0 + 0.62 * hue, 1.0 + 0.16 * hue, 1.0 + 0.30 * hue] }
 }
 
 /// Paints one card where the ground is not before it, and says which rows it may have touched.
@@ -1672,7 +1841,7 @@ pub(super) fn paint_card<const H: usize>(c: &Card, at: f32, over: &mut [[f32; 4]
     }
     let u = u.clamp(0.0, 0.999);
     let u = if c.turned { 1.0 - u } else { u };
-    let size = &tiles()[c.tile].sizes[c.size];
+    let size = &tile(c.tile).sizes[c.size];
     let (w, h) = (size.w as f32, size.h as f32);
     let fu = (u * w - 0.5).max(0.0);
     let (u0, tu) = (fu as usize, fu.fract());
@@ -1681,6 +1850,9 @@ pub(super) fn paint_card<const H: usize>(c: &Card, at: f32, over: &mut [[f32; 4]
     let to = if to <= shut.1 { to.min(shut.0) } else { to };
     let per = h / tall;
     let a = c.cover * thin;
+    let hued = !size.hues.is_empty();
+    // The blades of a tuft grow from a round of ground and not from one line: each goes down as far as its own foot.
+    let far = if hued && (TUFTS + FINE_ONES..SHOOT + FINE_ONES).contains(&c.tile) || hued && c.tile >= super::fine_leaves::REED + FINE_ONES { far - 0.34 * (hash2(91, (u * 46.0) as i32, c.tile as i32) & 255) as f32 / 255.0 } else { far };
     for y in from..to {
         let v = (y as f32 + 0.5 - c.y[0]) * per;
         if v < 0.0 || v >= h || over[y][3] > CLOSED || depth[y] < far {
@@ -1709,16 +1881,49 @@ pub(super) fn paint_card<const H: usize>(c: &Card, at: f32, over: &mut [[f32; 4]
         }
         let by = 1.0 / m[0];
         let (first, second) = (m[2] * by, m[3] * by);
+        if hued {
+            // The nearer of the points it lies between: what it is beside green need not be smooth.
+            let hue = f32::from(size.hues[(if tu < 0.5 { u0 } else { (u0 + 1).min(size.w - 1) }) * size.h + (v as usize).min(size.h - 1)]) / 127.5 - 1.0;
+            let (hued, tall) = (beside_green(hue), 1.0 + c.falls * (1.0 - 2.0 * v / h));
+            behind(&mut over[y], m[0] * a, std::array::from_fn(|i| a * (m[1] * tall * hued[i] * (c.paint[0][i] + c.paint[1][i] * first + c.paint[2][i] * second).max(0.0) + m[0] * c.haze[i])), blue);
+            continue;
+        }
         behind(&mut over[y], m[0] * a, std::array::from_fn(|i| a * (m[1] * (c.paint[0][i] + c.paint[1][i] * first + c.paint[2][i] * second).max(0.0) + m[0] * c.haze[i])), blue);
     }
     (from, to)
+}
+
+/// A point of a stem with more detail: its furrows take the light, and where it is always damp moss lies on it.
+#[allow(clippy::too_many_arguments)]
+fn bark_at(l: &Limb, size: &Size, u: f32, v: f32, across: f32, upright: bool, edge: f32, mossy: f32, point: &mut [f32; 4], blue: Option<([f32; 3], f32)>) {
+    let (x, y) = (u.rem_euclid(1.0) * size.w as f32 - 0.5, v.rem_euclid(1.0) * size.h as f32 - 0.5);
+    let (i, j) = (below(x), below(y));
+    let (tx, ty) = (x - i as f32, y - j as f32);
+    // Its sides are powers of two.
+    let at = |a: i32, b: i32| ((i + a) as usize & (size.w - 1)) * size.h + ((j + b) as usize & (size.h - 1));
+    let four = [(at(0, 0), (1.0 - tx) * (1.0 - ty)), (at(1, 0), tx * (1.0 - ty)), (at(0, 1), (1.0 - tx) * ty), (at(1, 1), tx * ty)];
+    let of = |k: usize| four.iter().map(|(i, w)| f32::from(size.points[*i][k]) * w).sum::<f32>() / 255.0;
+    let (light, lean, rise) = (of(1), (of(2) - 0.5) * 2.2, (of(3) - 0.5) * 2.2);
+    let hue = four.iter().map(|(i, w)| f32::from(size.hues[*i]) * w).sum::<f32>() / 127.5 - 1.0;
+    let front = (1.0 - across * across).max(0.0).sqrt();
+    // The side of a furrow looks elsewhere than the stem.
+    let (aside, ahead) = (across + lean * front, front - lean * across);
+    let falls = (if upright { aside * l.to_sun[0] + rise * l.to_sun[1] } else { aside * l.to_sun[1] + rise * l.to_sun[0] } + ahead * l.to_sun[2] * 0.85 + 0.08).max(0.0);
+    let round = (0.5 + 0.5 * front) * (1.0 - 0.35 * lean.abs().min(1.0));
+    let moss = (mossy * (0.35 + 0.75 * (across * l.moss[0] + front * l.moss[1])) + 0.9 * (-hue) - 0.55).clamp(0.0, 1.0) * mossy;
+    let pale = hue.max(0.0) * 0.8;
+    let c: [f32; 3] = std::array::from_fn(|k| {
+        let own = 1.0 + ([0.70, 0.92, 0.50][k] - 1.0) * (moss * 1.4).min(1.0);
+        light * (own + ([1.18, 1.28, 1.12][k] - own) * pale)
+    });
+    behind(point, edge, std::array::from_fn(|k| edge * (c[k] * (l.shade[k] * round + l.sun[k] * falls) + l.haze[k])), blue);
 }
 
 pub(super) fn paint_limb<const H: usize>(l: &Limb, at: f32, over: &mut [[f32; 4]; H], far: f32, depth: &[f32; H], blue: Option<([f32; 3], f32)>) -> (usize, usize) {
     let (dx, dy) = (l.x[1] - l.x[0], l.y[1] - l.y[0]);
     let upright = dy.abs() >= dx.abs();
     let between = |v: [f32; 2], s: f32| v[0] + (v[1] - v[0]) * s;
-    let tile = &tiles()[l.tile];
+    let (tile, fine) = (tile(l.tile), l.tile >= FINE_ONES);
     // All around is as long as once along.
     let around = l.girth;
     let points = tile.sizes[0].w as f32 / around / l.per_m;
@@ -1730,6 +1935,9 @@ pub(super) fn paint_limb<const H: usize>(l: &Limb, at: f32, over: &mut [[f32; 4]
         }
         let across = across.clamp(-1.0, 1.0);
         let (u, v) = (l.around + across.asin() / TAU, between(l.along, s) / around);
+        if fine {
+            return bark_at(l, size, u, v, across, upright, edge, between(l.mossy, s), &mut over[y], blue);
+        }
         let (u, v) = ((u.rem_euclid(1.0) * size.w as f32) as usize % size.w, (v.rem_euclid(1.0) * size.h as f32) as usize % size.h);
         let light = f32::from(size.points[u * size.h + v][1]) / 255.0;
         let front = (1.0 - across * across).max(0.0).sqrt();
@@ -1876,7 +2084,7 @@ mod tests {
         let (style, land) = (Style::of(5, false), Land::flat(160.0));
         let ground = land.height(80.0, 80.0);
         let (sunny, hazy, lines) = (|_: [f32; 3]| 1.0, |c: [f32; 3], _: f32| c, (0..=1024).collect::<Vec<u32>>());
-        let eye = Eye { at: [80.0, ground + 1.2, 70.0], yaw: 0.0, focal: 900.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None };
+        let eye = Eye { at: [80.0, ground + 1.2, 70.0], yaw: 0.0, focal: 900.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: false, wind: 0.0 };
         let (mut same, mut all, mut inside, mut full) = (0, 0, 0, 0);
         for k in 0..12 {
             let p = Plant { x: 80.0 + 0.11 * k as f32, z: 80.0, y: ground, r: 0.8 + 0.05 * k as f32, high: 1.0 + 0.07 * k as f32 };
@@ -1948,7 +2156,7 @@ mod tests {
             }
             kinds += 1;
             let look = |far: f32| {
-                let eye = Eye { at: [(b.lo[0] + b.hi[0]) / 2.0, b.y[0], (b.lo[1] + b.hi[1]) / 2.0 - far], yaw: 0.0, focal: 512.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None };
+                let eye = Eye { at: [(b.lo[0] + b.hi[0]) / 2.0, b.y[0], (b.lo[1] + b.hi[1]) / 2.0 - far], yaw: 0.0, focal: 512.0, horizon: 288.0, wide: 1024, high: 576, style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: None, detailed: false, wind: 0.0 };
                 let mut out = Vec::new();
                 eye.tree(&eye.sun(), &game.land, Some(&game.blocks[i - 1]), b, &mut out);
                 out.iter().filter_map(|g| if let Grown::Card(c) = g { Some((c.z - far, c.tile, c.turned, c.cover)) } else { None }).collect::<Vec<_>>()

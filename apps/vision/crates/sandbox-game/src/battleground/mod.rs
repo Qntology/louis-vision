@@ -17,6 +17,14 @@ pub mod bag;
 pub mod arms;
 #[cfg(test)]
 mod at_his_feet;
+pub mod bodycam;
+mod bodycam_arms;
+pub mod armband;
+mod mosaic;
+pub mod bodycam_eyes;
+mod falling_light;
+mod fine_ground;
+mod fine_leaves;
 pub mod island_eyes;
 pub mod kicks;
 pub mod kit;
@@ -51,9 +59,12 @@ pub mod onsets;
 pub mod outdoors;
 pub mod soils;
 pub mod rooms;
+pub mod room_drills;
 pub mod rounds;
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod detail_is_only_a_look;
 pub mod green;
 pub mod crew;
 pub mod crossed_views;

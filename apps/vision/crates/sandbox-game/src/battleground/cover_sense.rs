@@ -46,6 +46,8 @@ pub enum Moved {
 pub struct Stood {
     /// From behind the shoulder.
     pub third: bool,
+    /// By the camera on its chest, its picture made straight (bodycam_eyes.rs).
+    pub chest: bool,
     /// 0 standing, 1 crouched, 2 lying.
     pub stance: usize,
     /// How far up it looked.
@@ -56,7 +58,16 @@ pub struct Stood {
 
 impl Stood {
     fn camera_high(&self) -> f32 {
+        if self.chest {
+            return super::bodycam::HIGH[self.stance.min(2)];
+        }
         EYE[self.stance.min(2)] + if self.third { BEHIND[2] + BEHIND[0] * -self.pitch.sin() } else { 0.0 }
+    }
+
+    /// Where the camera stands from its eye: back, to the right, up.
+    pub fn back(&self) -> [f32; 3] {
+        let k = self.stance.min(2);
+        if self.chest { [-super::bodycam::BEFORE, 0.0, super::bodycam::HIGH[k] - EYE[k]] } else if self.third { BEHIND } else { [0.0; 3] }
     }
 }
 
@@ -193,6 +204,11 @@ fn own(x: f32, y: f32, horizon: f32, s: &Stood) -> bool {
     if under_map(fx, fy) || under_signs(fx, fy) || fy > 530.0 && (380.0..650.0).contains(&fx) || (fx - 512.0).abs() < 9.0 && (fy - 288.0).abs() < 9.0 {
         return true;
     }
+    if s.chest {
+        // His rifle from the lower right to a little under the middle, and the sleeve under it, with what they sway.
+        let below = fy - 352.0;
+        return below > 0.0 && fx > 530.0 && fx < 640.0 + below * 1.15 || fy > 462.0 && fx > 330.0 && fx < 860.0;
+    }
     if !s.third {
         return false;
     }
@@ -272,7 +288,7 @@ pub fn two_looks(before: &GameFrame, after: &GameFrame, moved: Moved, s: &Stood)
     let f = s.focal / 2.0;
     let horizon = H as f32 / 2.0 + f * s.pitch.tan();
     // The nearest that is asked for: from behind the shoulder nothing nearer than its own back.
-    let nearest = if !s.third { 1.1 } else if base.abs() < 0.5 { 2.9 } else { 3.2 };
+    let nearest = if s.chest { 1.2 } else if !s.third { 1.1 } else if base.abs() < 0.5 { 2.9 } else { 3.2 };
     if same_place(&a, &b, horizon, s) {
         return Err(Refused::Blocked);
     }
@@ -472,7 +488,7 @@ impl Ground {
                 }
             }
         }
-        let back = if s.third { BEHIND } else { [0.0; 3] };
+        let back = s.back();
         let feet = (bends(-back[1], back[0]), -s.camera_high());
         let mut g = Ground { k: [feet.1, 0.0, 0.0, 0.0, 0.0, 0.0], more: vec![0.0; PATCHES.0 * PATCHES.1], fits: 1.0, deep: 1.0 };
         for wide in [6.0f32, 4.0, 2.5, 1.8, 1.3, 1.0, 1.0] {
@@ -599,7 +615,7 @@ struct Column {
 fn stands_in(depth: &[f32], x: usize, base: f32, horizon: f32, s: &Stood, land: &Ground) -> Option<Column> {
     let f = s.focal / 2.0;
     let aside = (x as f32 - W as f32 / 2.0) / f;
-    let near = if s.third { 2.85 } else { 0.9 };
+    let near = if s.third { 2.85 } else if s.chest { 1.1 } else { 0.9 };
     // Row, disparity, height over the feet.
     let mut points: Vec<(usize, f32, f32)> = Vec::with_capacity(ROWS);
     let mut asked = vec![false; H];
@@ -808,7 +824,7 @@ fn walls(after: &GameFrame, depth: &[f32], columns: &[Option<Column>], base: f32
         if thing.high < WALL_HIGH_M || all.len() * 2 < b + 1 - a {
             continue;
         }
-        let back = if s.third { BEHIND } else { [0.0; 3] };
+        let back = s.back();
         thing.ends = [(a as f32), b as f32 + 1.0].map(|x| { let p = at(l, x); [p[0] + back[1], p[1] - back[0] * s.pitch.cos()] });
         let ends_are = [false, true].map(|right| end_of(depth, l, if right { b } else { a }, right, base, step, horizon, s));
         out.push(Wall { thing, ends_are });
@@ -872,7 +888,7 @@ fn upright(after: &GameFrame, all: &[(usize, Column)], f: f32, horizon: f32, s: 
     let (left, right) = (of(&all[..some]), of(&all[all.len() - some..]));
     let (a, b) = (all[0].0 as f32, all[all.len() - 1].0 as f32 + 1.0);
     // From the camera to the player's feet.
-    let back = if s.third { BEHIND } else { [0.0; 3] };
+    let back = s.back();
     let at = |x: f32, z: f32| [(x - W as f32 / 2.0) * z / f + back[1], z - back[0] * s.pitch.cos()];
     let mean = |of: &dyn Fn(&Column) -> f32| all.iter().map(|c| of(&c.1)).sum::<f32>() / all.len() as f32;
     let tops: Vec<f32> = all.iter().map(|c| c.1.top).collect();
@@ -989,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_hole_in_the_depth_is_not_the_end_of_a_wall() {
-        let s = Stood { third: true, stance: 0, pitch: 0.0, focal: 512.0 };
+        let s = Stood { third: true, chest: false, stance: 0, pitch: 0.0, focal: 512.0 };
         let (horizon, base) = (H as f32 / 2.0, 0.627);
         // It stands five metres from the camera, a little aslant; in the middle nothing of it could be matched, a metre wide.
         let z = |x: usize| 1.0 / (0.2 + (x as f32 - 256.0) * 1.5e-4);

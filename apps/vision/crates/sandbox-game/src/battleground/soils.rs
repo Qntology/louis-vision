@@ -22,7 +22,15 @@ pub enum Soil {
     Litter,
     Turf,
     Rock,
+    // From here on only with `detailed`; the last ones are not for the ground but for walls, boards and floors.
+    Mud,
+    Asphalt,
+    Plaster,
+    Wood,
+    Concrete,
 }
+/// Those that only a picture with more detail asks for.
+pub const MORE: [Soil; 5] = [Soil::Mud, Soil::Asphalt, Soil::Plaster, Soil::Wood, Soil::Concrete];
 pub const SOILS: [Soil; 6] = [Soil::Sand, Soil::Grit, Soil::Gravel, Soil::Litter, Soil::Turf, Soil::Rock];
 
 /// What a cloth says about a place.
@@ -52,7 +60,7 @@ pub struct Cloth {
 
 /// The cloth of a kind of ground, made when it is first asked for. It is the same in every match.
 pub fn cloth(soil: Soil) -> &'static Cloth {
-    static ALL: [OnceLock<Cloth>; 6] = [const { OnceLock::new() }; 6];
+    static ALL: [OnceLock<Cloth>; 11] = [const { OnceLock::new() }; 11];
     ALL[soil as usize].get_or_init(|| Cloth::of(soil))
 }
 
@@ -60,6 +68,12 @@ pub fn cloth(soil: Soil) -> &'static Cloth {
 pub fn weave() {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| SOILS.par_iter().for_each(|soil| { cloth(*soil); }));
+}
+
+/// The same for those of [`MORE`].
+pub fn weave_more() {
+    static DONE: OnceLock<()> = OnceLock::new();
+    DONE.get_or_init(|| MORE.par_iter().for_each(|soil| { cloth(*soil); }));
 }
 
 impl Cloth {
@@ -113,6 +127,11 @@ impl Cloth {
             Soil::Litter => loom.litter(),
             Soil::Turf => loom.turf(),
             Soil::Rock => loom.rock(),
+            Soil::Mud => loom.mud(),
+            Soil::Asphalt => loom.asphalt(),
+            Soil::Plaster => loom.plaster(),
+            Soil::Wood => loom.wood(),
+            Soil::Concrete => loom.concrete(),
         }
         loom.done()
     }
@@ -143,6 +162,15 @@ impl Loom {
         let (u, v) = (x * waves as f32 / N as f32, y * waves as f32 / N as f32);
         let (iu, iv) = (u.floor() as i32, v.floor() as i32);
         let of = |a: i32, b: i32| (hash2(self.seed * 31 + lies, (iu + a).rem_euclid(waves), (iv + b).rem_euclid(waves)) >> 40) as f32 / 16_777_216.0;
+        let (fu, fv) = (soft(u - iu as f32), soft(v - iv as f32));
+        (of(0, 0) * (1.0 - fu) + of(1, 0) * fu) * (1.0 - fv) + (of(0, 1) * (1.0 - fu) + of(1, 1) * fu) * fv
+    }
+
+    /// The same with as many hills along one side and along the other as said: long threads where these differ much.
+    fn streaks(&self, lies: u64, along: i32, across: i32, x: f32, y: f32) -> f32 {
+        let (u, v) = (x * along as f32 / N as f32, y * across as f32 / N as f32);
+        let (iu, iv) = (u.floor() as i32, v.floor() as i32);
+        let of = |a: i32, b: i32| (hash2(self.seed * 37 + lies, (iu + a).rem_euclid(along), (iv + b).rem_euclid(across)) >> 40) as f32 / 16_777_216.0;
         let (fu, fv) = (soft(u - iu as f32), soft(v - iv as f32));
         (of(0, 0) * (1.0 - fu) + of(1, 0) * fu) * (1.0 - fv) + (of(0, 1) * (1.0 - fu) + of(1, 1) * fu) * fv
     }
@@ -322,6 +350,101 @@ impl Loom {
         }
     }
 
+    /// How far a place is from the nearest border of a net with so many pieces from side to side, in widths of a piece, and the dice of its piece.
+    fn pieces(&self, lies: u64, n: i32, x: f32, y: f32) -> (f32, u64) {
+        let (u, v) = (x * n as f32 / N as f32, y * n as f32 / N as f32);
+        let (iu, iv) = (u.floor() as i32, v.floor() as i32);
+        let (mut one, mut two, mut id) = (9.0f32, 9.0f32, 0);
+        for (a, b) in (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))) {
+            let dice = hash2(self.seed * 7 + lies, (iu + a).rem_euclid(n), (iv + b).rem_euclid(n));
+            let of = |shift: u32| (dice >> shift & 255) as f32 / 255.0;
+            let off = (u - (iu + a) as f32 - of(0)).hypot(v - (iv + b) as f32 - of(8));
+            if off < one { (two, one, id) = (one, off, dice) } else if off < two { two = off }
+        }
+        (two - one, id)
+    }
+
+    /// The same with crooked borders, and only where the noise `shows` lets them be: cracks that begin and end. 0 in a crack, 1 away from it.
+    fn cracks(&self, lies: u64, n: i32, wide: f32, much: f32, x: f32, y: f32) -> f32 {
+        let (wx, wy) = (x + 22.0 * (self.noise(lies + 50, 9, x, y) - 0.5) + 7.0 * (self.noise(lies + 51, 41, x, y) - 0.5), y + 22.0 * (self.noise(lies + 52, 9, x, y) - 0.5) + 7.0 * (self.noise(lies + 53, 41, x, y) - 0.5));
+        let shows = soft((self.noise(lies + 54, 5, x, y) - 1.0 + much) * 6.0);
+        1.0 - (1.0 - soft(self.pieces(lies, n, wx, wy).0 / (wide * n as f32 / N as f32))) * shows
+    }
+
+    /// Earth that was wet and has dried: smooth, here and there in flakes, with a few small stones in it.
+    fn mud(&mut self) {
+        self.each(|l, x, y| {
+            let crack = l.cracks(1, 15, 3.2, 0.40, x, y).min(l.cracks(2, 31, 2.2, 0.34, x, y));
+            let high = l.noise(3, 9, x, y) * 5.0 + l.noise(4, 30, x, y) * 1.6 + l.noise(5, 120, x, y) * 0.35 + 2.2 * crack;
+            (high, 0.62 + 0.3 * crack + 0.16 * l.noise(6, 60, x, y) + 0.05 * ((hash2(8, x as i32, y as i32) & 255) as f32 / 255.0 - 0.5), l.noise(7, 20, x, y))
+        });
+        self.stones(150, [1.4, 5.0], 0.6);
+    }
+
+    /// Small stones of all greys in black tar, worn bare in some places, with cracks and a patch or two.
+    fn asphalt(&mut self) {
+        self.each(|l, x, y| {
+            let (off, id) = l.pieces(1, 118, x, y);
+            let stone = soft(off * 3.0);
+            let bare = soft((l.noise(2, 6, x, y) - 0.35) * 2.5);
+            let crack = l.cracks(3, 4, 2.6, 0.36, x, y).min(l.cracks(4, 13, 2.0, 0.26, x, y));
+            let light = (id >> 16 & 255) as f32 / 255.0;
+            (0.9 * stone * (0.5 + 0.5 * bare) + 1.0 * l.noise(5, 24, x, y) + 2.0 * crack, (0.72 + (0.16 + 0.5 * light) * stone * bare) * (0.35 + 0.65 * crack), light)
+        });
+    }
+
+    /// Plaster as a trowel leaves it: shallow strokes, sand in it, hair cracks and a few pits.
+    fn plaster(&mut self) {
+        self.each(|l, x, y| {
+            let crack = l.cracks(1, 5, 1.3, 0.40, x, y);
+            let sweep = l.noise(2, 11, x + 30.0 * l.noise(3, 4, x, y), y);
+            let sand = (hash2(9, x as i32, y as i32) & 255) as f32 / 255.0;
+            (1.1 * sweep + 0.45 * l.noise(4, 34, x, y) + 0.22 * l.noise(5, 130, x, y) + 0.16 * sand + 0.7 * crack, 0.90 + 0.05 * sweep + 0.06 * (sand - 0.5) + 0.06 * l.noise(6, 90, x, y) - 0.34 * (1.0 - crack), l.noise(7, 17, x, y))
+        });
+        for _ in 0..170 {
+            let (r, deep) = (0.8 + 2.4 * self.roll().powi(3), 0.66 + 0.2 * self.roll());
+            self.lay([r, r * 0.8], -1.2, true, |_, _, off| Some((1.0 - off * off, deep, 0.5)));
+        }
+    }
+
+    /// Old wood whose grain runs along the first side: lines of harder wood stand out, and about a knot they bend.
+    fn wood(&mut self) {
+        let knots: Vec<(f32, f32, f32)> = (0..7).map(|_| (self.roll() * N as f32, self.roll() * N as f32, 4.0 + 6.0 * self.roll())).collect();
+        self.each(|l, x, y| {
+            let near = |v: f32| (v + N as f32 / 2.0).rem_euclid(N as f32) - N as f32 / 2.0;
+            let (mut bend, mut in_knot) = (0.0f32, 9.0f32);
+            for (cx, cy, r) in &knots {
+                let (dx, dy) = (near(x - cx), near(y - cy));
+                bend += dy.signum() * r * 1.5 * (-(dx / (r * 4.0)).powi(2) - (dy / (r * 2.2)).powi(2)).exp();
+                in_knot = in_knot.min((dx * 0.6).hypot(dy) / r);
+            }
+            let v = (y - bend + 9.0 * (l.noise(1, 3, x, y) - 0.5)).rem_euclid(N as f32);
+            let ring = l.noise(2, 60, x * 0.0, v) * 0.6 + l.noise(3, 150, x * 0.0, v) * 0.4;
+            let fibre = l.streaks(4, 9, 230, x, v) * 0.6 + l.streaks(14, 21, 128, x, v) * 0.4;
+            // Splits along the grain.
+            let split = soft(((l.streaks(5, 4, 40, x, v) - 0.5).abs() - 0.006) * 46.0);
+            let split = 1.0 - (1.0 - split) * soft((l.streaks(6, 5, 17, x, y) - 0.66) * 7.0);
+            let (mut h, mut t) = (1.0 * ring + 0.8 * fibre + 1.2 * split, 0.76 + 0.24 * ring + 0.24 * (fibre - 0.5) - 0.34 * (1.0 - split));
+            if in_knot < 1.0 {
+                (h, t) = (h * 0.4 + 0.8 * (in_knot * 11.0).sin().abs(), 0.5 + 0.2 * in_knot + 0.08 * (in_knot * 15.0).sin());
+            }
+            (h, t, ring)
+        });
+    }
+
+    /// Poured stone: pores, blots where water stood, hair cracks.
+    fn concrete(&mut self) {
+        self.each(|l, x, y| {
+            let crack = l.cracks(1, 4, 1.8, 0.44, x, y).min(l.cracks(2, 9, 1.3, 0.24, x, y));
+            let sand = (hash2(9, x as i32, y as i32) & 255) as f32 / 255.0;
+            (0.9 * l.noise(3, 50, x, y) + 0.6 * l.noise(4, 140, x, y) + 0.4 * sand + 1.1 * crack, 0.86 + 0.12 * l.noise(5, 12, x, y) + 0.08 * l.noise(6, 70, x, y) + 0.10 * (sand - 0.5) - 0.4 * (1.0 - crack), l.noise(7, 15, x, y))
+        });
+        for _ in 0..500 {
+            let (r, deep) = (0.6 + 1.9 * self.roll().powi(3), 0.5 + 0.25 * self.roll());
+            self.lay([r, r * 0.85], -0.9, true, |_, _, off| Some((1.0 - off * off, deep, 0.5)));
+        }
+    }
+
     fn done(mut self) -> Cloth {
         let mean = self.tone.iter().sum::<f32>() / self.tone.len() as f32;
         self.tone.iter_mut().for_each(|t| *t /= mean);
@@ -351,14 +474,15 @@ mod tests {
 
     #[test]
     fn far_ground_is_the_mean_of_near_ground_and_has_no_seam() {
-        for soil in SOILS {
+        for soil in SOILS.into_iter().chain(MORE) {
             let c = cloth(soil);
             assert!((c.mean.tone - 1.0).abs() < 0.03, "{soil:?} {:?}", c.mean);
             assert!(c.mean.lean.iter().all(|l| l.abs() < 0.03), "{soil:?} {:?}", c.mean);
             let point = |wide: f32| Point { across: wide, along: wide * 2.0, way: [0.6, 0.8] };
             let spread = |wide: f32| (0..4000).map(|i| (c.feel(i as f32 * 0.377, i as f32 * 0.911, point(wide)).tone - 1.0).abs()).sum::<f32>() / 4000.0;
             let (near, middle, far) = (spread(0.004), spread(0.05), spread(0.6));
-            assert!(near > 0.02 && middle < near && far < 0.02, "{soil:?}: {near} {middle} {far}");
+            // Plaster is the smoothest of them.
+            assert!(near > if soil == Soil::Plaster { 0.01 } else { 0.02 } && middle < near && far < 0.02, "{soil:?}: {near} {middle} {far}");
             // One cloth farther the ground is the same.
             for i in 0..50 {
                 let (u, v) = (i as f32 * 0.13, i as f32 * 0.07);
