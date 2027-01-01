@@ -614,7 +614,7 @@ impl<'a> Scene<'a> {
     }
 
     fn eye(&self) -> View<'a> {
-        View { game: self.game, eye: self.frame.at, yaw: self.yaw, focal: self.frame.focal, horizon: H as f32 / 2.0, rgb: Vec::new(), fars: None, worn: None, style: Some(*self.style), gloom: None }
+        View { game: self.game, eye: self.frame.at, yaw: self.yaw, focal: self.frame.focal, horizon: H as f32 / 2.0, rgb: Vec::new(), fars: None, wants: None, worn: None, style: Some(*self.style), gloom: None }
     }
 
     /// The numbers of the blocks and of the bushes in the squares of the island that may be in the picture.
@@ -1104,7 +1104,7 @@ impl<'a> Scene<'a> {
             _ => {}
         }
         (brush.out[0], brush.depth[0], brush.front[0]) = (under, f32::INFINITY, f32::INFINITY);
-        let mut to = Canvas { out: &mut brush.out, whose: &mut brush.whose, depth: &mut brush.depth, front: &brush.front };
+        let mut to = Canvas { out: &mut brush.out, whose: &mut brush.whose, depth: &mut brush.depth, front: &brush.front, wants: None };
         if met.side == Side::Level && b.solid != Solid::Glass {
             brush.view.built_flat(&mut to, line, near * 0.97, near * 1.03 + 1e-4, met.i, f32::INFINITY);
         } else {

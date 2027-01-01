@@ -18,6 +18,7 @@ use super::figure::solid::{add, cross, dot, frame, len, lerp, lights, mul, paint
 use super::look::Style;
 use super::moves::soft;
 use super::outdoors::Tone;
+use super::took;
 use super::world::{heading, Battle, Fighter};
 
 /// The picture is asked in squares of so many points which solids may be there at all.
@@ -445,6 +446,20 @@ impl Arms<'_> {
         &self.near[(y.clamp(0.0, H as f32 - 1.0) as usize / TILE) * ACROSS + x.clamp(0.0, W as f32 - 1.0) as usize / TILE]
     }
 
+    /// Which squares of so many points they hide wholly, row by row: asked at every fourth point. Glass hides nothing.
+    pub fn hides(&self, cell: usize) -> Vec<bool> {
+        const EACH: usize = 4;
+        let (wide, high) = (W / EACH + 1, H / EACH + 1);
+        let met: Vec<bool> = (0..wide * high).into_par_iter().map(|k| {
+            let (x, y) = ((k % wide * EACH) as f32, (k / wide * EACH) as f32);
+            // A little inside of its square, so that the same solids are asked as for the square itself.
+            let some = self.at_square(x.min(W as f32 - 0.5), y.min(H as f32 - 0.5));
+            !some.is_empty() && self.first(some, self.pose.way(x.min(W as f32 - 0.5), y.min(H as f32 - 0.5))).is_some_and(|(i, _)| self.all[i as usize].paint.kind != Kind::Glassy)
+        }).collect();
+        let n = cell / EACH;
+        (0..W / cell * (H / cell)).map(|k| { let (x, y) = (k % (W / cell) * n, k / (W / cell) * n); (0..=n).all(|b| (0..=n).all(|a| met[(y + b) * wide + x + a])) }).collect()
+    }
+
     /// Whether they stand before a place of the picture.
     pub fn covers(&self, x: f32, y: f32) -> bool {
         let some = self.at_square(x, y);
@@ -556,6 +571,7 @@ impl Arms<'_> {
             (mul(c, 1.0 / (1.0 - left).max(1e-3)), 1.0 - left)
         };
         rgb.par_chunks_mut(W * 3 * TILE).enumerate().for_each(|(band, rows)| {
+            let t = took::now();
             for across in 0..ACROSS {
                 let some = &self.near[band * ACROSS + across];
                 if some.is_empty() {
@@ -658,6 +674,7 @@ impl Arms<'_> {
                     }
                 }
             }
+            took::add(15, t);
         });
         whose.par_iter_mut().enumerate().for_each(|(x, line)| line.iter_mut().enumerate().filter(|(_, who)| **who > 0).for_each(|(y, who)| {
             if self.covers(x as f32 + 0.5, y as f32 + 0.5) {
