@@ -23,7 +23,7 @@ const FINE_M: f32 = 70.0;
 /// Marks a hit of a bush among the hits of blocks.
 const PLANT: u32 = 1 << 31;
 const SKY: [f32; 3] = [150.0, 186.0, 220.0];
-const BLUE: [f32; 3] = [40.0, 90.0, 235.0];
+pub(super) const BLUE: [f32; 3] = [40.0, 90.0, 235.0];
 const SHIRTS: [[f32; 3]; 8] = [
     [92.0, 74.0, 58.0], [70.0, 84.0, 60.0], [120.0, 52.0, 48.0], [54.0, 62.0, 92.0], [150.0, 140.0, 120.0], [44.0, 44.0, 48.0], [128.0, 108.0, 60.0], [86.0, 96.0, 104.0],
 ];
@@ -151,18 +151,18 @@ fn number_of((right, top, px): (usize, usize, usize), off: &dyn Fn(usize, usize)
 }
 
 /// A person or thing drawn facing the eye.
-struct Card<'a> {
-    x: f32,
+pub(super) struct Card<'a> {
+    pub x: f32,
     /// Height of its foot.
-    y: f32,
-    z: f32,
-    half: f32,
-    what: What<'a>,
+    pub y: f32,
+    pub z: f32,
+    pub half: f32,
+    pub what: What<'a>,
     /// The same as true solids, with `close`.
     model: Option<Model>,
 }
 
-enum What<'a> {
+pub(super) enum What<'a> {
     Person(&'a Fighter, usize),
     /// Somebody who fell, and the box with what he had.
     Body(&'a Fighter, usize),
@@ -194,7 +194,7 @@ pub struct View<'a> {
     /// Pixels per unit of tangent, and the row of the horizon.
     pub(super) focal: f32,
     pub(super) horizon: f32,
-    rgb: Vec<u8>,
+    pub(super) rgb: Vec<u8>,
     /// The paint of this match, with `close`.
     pub(super) style: Option<Style>,
     /// The darkness of this picture, if there is any (lamplight.rs).
@@ -209,11 +209,11 @@ pub(super) struct Line {
     pub square: f32,
 }
 
-fn ink(c: [f32; 3]) -> [u8; 3] {
+pub(super) fn ink(c: [f32; 3]) -> [u8; 3] {
     c.map(|v| v.clamp(0.0, 255.0) as u8)
 }
 
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(super) fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
@@ -257,7 +257,7 @@ impl<'a> View<'a> {
     }
 
     /// Land or water at a place and the light on it, with `close`. `rise`: how far over the ground, among the tops of a far wood.
-    fn earth(&self, style: &Style, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
+    pub(super) fn earth(&self, style: &Style, x: f32, z: f32, rise: f32, bare: bool) -> [[f32; 3]; 2] {
         self.game.outdoors.earth(self.game, style, self.eye, self.focal, x, z, rise, bare)
     }
 
@@ -410,7 +410,7 @@ impl<'a> View<'a> {
         }
         let (sunny, hazy) = (|at: [f32; 3]| self.sunny(at), |c: [f32; 3], far: f32| self.lit(c, far, f32::INFINITY));
         let before: Vec<u32> = std::iter::once(0).chain((0..W).scan(0, |n, x| { *n += u32::from(lines(x)); Some(*n) })).collect();
-        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach };
+        let eye = super::plants::Eye { at: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, wide: W, high: H, style, sunny: &sunny, hazy: &hazy, lines: &before, reach, tilted: None };
         let mut grows = Growth::around(self.game, green, &eye, lines);
         // For who is seen only few lines are looked at.
         if reach.is_infinite() {
@@ -428,7 +428,7 @@ impl<'a> View<'a> {
         Some(grows)
     }
 
-    fn cards(&self) -> Vec<Card<'a>> {
+    pub(super) fn cards(&self) -> Vec<Card<'a>> {
         let near = |x: f32, z: f32, reach: f32| (x - self.eye[0]).hypot(z - self.eye[2]) < reach;
         let game = self.game;
         // Behind its own shoulder it sees itself.
@@ -463,48 +463,57 @@ impl<'a> View<'a> {
     /// Gives everybody and everything that may be in the picture its true shape.
     fn shapes(&self, cards: &mut Vec<Card<'a>>) {
         let Some(look) = self.look() else { return };
-        let game = self.game;
         let (sy, cy) = self.yaw.sin_cos();
         cards.retain(|c| {
             let (dx, dz) = (c.x - self.eye[0], c.z - self.eye[2]);
             let (ahead, aside) = (dx * sy + dz * cy, dx * cy - dz * sy);
             ahead > -c.half - 4.0 && aside.abs() < (ahead + 6.0) * (W as f32 / 2.0 / self.focal) + 6.0
         });
-        // How the ground rises to the right and before what lies there; a floor of a house does not.
-        let lean = |c: &Card, yaw: f32| game.rise_under(c.x, c.y, c.z, yaw);
         cards.par_iter_mut().enumerate().for_each(|(n, c)| {
-            let at = [c.x, c.y, c.z];
             let far = (c.x - self.eye[0]).hypot(c.z - self.eye[2]);
-            let point = far / self.focal;
-            let mut model = match c.what {
-                What::Smoke(_) => return,
-                // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
-                What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => { c.half = -1.0; return }
-                What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
-                What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
-                What::Plane(way) => figure::flight::plane(at, way, point),
-                What::Canopy(open, down, yaw) => figure::flight::canopy(at, yaw, game.seed, open, down, point),
-                What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
-                What::Bits(b) => figure::armour::bits(b, (game.step.saturating_sub(b.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
-                What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(game.me), point),
-                What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
-                What::Find(what) => figure::goods::find(&what, at, game.seed, point),
-                What::Ware(ware) => figure::wares::ware(ware, at, game.seed, point),
-                What::Thing(kind) => {
-                    let lies = game.loot.iter().rev().find(|l| l.x == c.x && l.z == c.z && l.kind == kind);
-                    match lies.and_then(|l| game.kit_of(l)) {
-                        Some(kit) => figure::armour::thing(kind, kit, at, game.seed, point),
-                        None => figure::goods::thing(kind, lies.map_or(0, |l| l.gun), at, game.seed, point),
-                    }
+            let Some(mut model) = self.model_of(n, c, far / self.focal) else {
+                if matches!(c.what, What::Person(..)) {
+                    c.half = -1.0;
                 }
-                What::Car(car) => {
-                    let number = game.cars.iter().position(|other| std::ptr::eq(other, car)).unwrap_or(n);
-                    figure::goods::car(at, car.yaw, game.seed, number, 0.0, lean(c, car.yaw).map(|v| v.clamp(-0.4, 0.4)), point)
-                }
+                return;
             };
             model.seen_from(&look, &|p| self.sunny(p));
             c.model = Some(model);
         });
+    }
+
+    /// The true shape of the `n`th of them, where a point of the picture is `point` metres wide. Smoke has none, nor has he into whose neck the eye was pushed.
+    pub(super) fn model_of(&self, n: usize, c: &Card, point: f32) -> Option<Model> {
+        let game = self.game;
+        // How the ground rises to the right and before what lies there; a floor of a house does not.
+        let lean = |c: &Card, yaw: f32| game.rise_under(c.x, c.y, c.z, yaw);
+        let at = [c.x, c.y, c.z];
+        Some(match c.what {
+            What::Smoke(_) => return None,
+            // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
+            What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => return None,
+            What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
+            What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
+            What::Plane(way) => figure::flight::plane(at, way, point),
+            What::Canopy(open, down, yaw) => figure::flight::canopy(at, yaw, game.seed, open, down, point),
+            What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
+            What::Bits(b) => figure::armour::bits(b, (game.step.saturating_sub(b.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
+            What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(game.me), point),
+            What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
+            What::Find(what) => figure::goods::find(&what, at, game.seed, point),
+            What::Ware(ware) => figure::wares::ware(ware, at, game.seed, point),
+            What::Thing(kind) => {
+                let lies = game.loot.iter().rev().find(|l| l.x == c.x && l.z == c.z && l.kind == kind);
+                match lies.and_then(|l| game.kit_of(l)) {
+                    Some(kit) => figure::armour::thing(kind, kit, at, game.seed, point),
+                    None => figure::goods::thing(kind, lies.map_or(0, |l| l.gun), at, game.seed, point),
+                }
+            }
+            What::Car(car) => {
+                let number = game.cars.iter().position(|other| std::ptr::eq(other, car)).unwrap_or(n);
+                figure::goods::car(at, car.yaw, game.seed, number, 0.0, lean(c, car.yaw).map(|v| v.clamp(-0.4, 0.4)), point)
+            }
+        })
     }
 
     /// One upright line of the picture, from the top.
@@ -868,7 +877,7 @@ impl<'a> View<'a> {
     }
 
     /// Ground with grass on it, with `close`.
-    fn sod(&self, turf: &plants::Turf, x: f32, z: f32, far: f32, curtain: f32) -> plants::Sod {
+    pub(super) fn sod(&self, turf: &plants::Turf, x: f32, z: f32, far: f32, curtain: f32) -> plants::Sod {
         let style = self.style.as_ref().expect("grass of its own is there only with `close`");
         let (none, some) = (self.lit([0.0; 3], far, curtain), self.lit([100.0; 3], far, curtain));
         let haze = [[0, 1, 2].map(|k| (some[k] - none[k]) / 100.0), none];

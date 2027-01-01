@@ -68,13 +68,20 @@ fn sheet() -> &'static [f32] {
     })
 }
 
+/// The next whole number below. The same as `floor`, which on an old processor is a call and is asked here some twenty times for every point.
+#[inline]
+pub(super) fn below(v: f32) -> f32 {
+    let whole = v as i32 as f32;
+    if whole > v { whole - 1.0 } else { whole }
+}
+
 /// The sheet with hills about `wave` metres wide, -0.5 to 0.5. `lies`: where it is taken from, so that two of them do not run together.
 #[inline]
 fn hills(sheet: &[f32], x: f32, z: f32, wave: f32, lies: f32) -> f32 {
     let by = 24.0 / wave;
     // Turned, or its squares would run along the walls.
     let (u, v) = ((x * 0.8 + z * 0.6) * by + lies * 37.3, (z * 0.8 - x * 0.6) * by + lies * 91.7);
-    let (fu, fv) = (u.floor(), v.floor());
+    let (fu, fv) = (below(u), below(v));
     let (iu, iv) = (fu as i32 as usize, fv as i32 as usize);
     let (fu, fv) = (u - fu, v - fv);
     let at = |a: usize, b: usize| sheet[(iv.wrapping_add(b) & 255) << 8 | iu.wrapping_add(a) & 255];
@@ -225,7 +232,7 @@ impl Outdoors {
     }
 
     /// The ground at a place as it was kept: sun, sky, and how it rises to the east and to the north.
-    fn carpet(&self, game: &Battle, style: &Style, which: usize, x: f32, z: f32) -> [f32; 4] {
+    pub(super) fn carpet(&self, game: &Battle, style: &Style, which: usize, x: f32, z: f32) -> [f32; 4] {
         let (side, points) = CARPETS[which];
         let n = squares(game.land.size, side);
         let (i, j) = ((x / side).floor(), (z / side).floor());

@@ -15,8 +15,8 @@ const H: usize = FRAME_H as usize;
 /// Rooms farther than this are too small in the picture for their light to matter.
 const ROOMS_M: f32 = 90.0;
 /// So many lamps at once throw light in a picture, the nearest first.
-const MOST: usize = 5;
-const LAMP_INK: [f32; 3] = [1.06, 1.02, 0.92];
+pub(super) const MOST: usize = 5;
+pub(super) const LAMP_INK: [f32; 3] = [1.06, 1.02, 0.92];
 
 /// The smoke of dusk and night is torn as far as this beyond its radius.
 pub const TORN: f32 = 1.2;
@@ -127,7 +127,7 @@ impl<'a> Gloom<'a> {
 
 /// Smoke as light shows it: how much of what is behind it a line hides that passes `off` from the middle of a cloud of radius `r`, and how far before the middle
 /// it begins there. Thin at the rim, torn by a noise of its own.
-fn puff(r: f32, off: f32, u: f32, h: f32) -> Option<(f32, f32)> {
+pub(super) fn puff(r: f32, off: f32, u: f32, h: f32) -> Option<(f32, f32)> {
     let torn = sandbox_world::rng::fbm(91, u * 0.9 + 40.0, h * 0.9 + 40.0, 3) - 0.5;
     let deep = 1.0 - (off / (r * (1.0 + 0.3 * torn))).powi(2);
     (deep > 0.0).then(|| ((1.0 - (-5.0 * deep * (1.0 + 0.8 * torn)).exp()).clamp(0.0, 1.0), r * deep.sqrt()))
@@ -136,6 +136,61 @@ fn puff(r: f32, off: f32, u: f32, h: f32) -> Option<(f32, f32)> {
 pub(super) fn over(p: &mut [u8], c: [f32; 3], part: f32) {
     for (v, c) in p.iter_mut().zip(c) {
         *v = (f32::from(*v) + (c - f32::from(*v)) * part.clamp(0.0, 1.0)) as u8;
+    }
+}
+
+/// Lamps that look to an eye, all but its `own`, and the points of lasers. `point_of`: where a place is in the picture, and how far before the eye.
+pub(super) fn shines(game: &Battle, eye: [f32; 3], focal: f32, own: Option<usize>, point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, rgb: &mut [u8]) {
+    let used = soft(0.1, 0.8, game.light_at(eye));
+    for l in game.lamps() {
+        if Some(l.who) == own {
+            continue;
+        }
+        let Some((x, y, _)) = point_of(l.at) else { continue };
+        let to = [eye[0] - l.at[0], eye[1] - l.at[1], eye[2] - l.at[2]];
+        let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.2);
+        let faces = (to[0] * l.way[0] + to[1] * l.way[1] + to[2] * l.way[2]) / far;
+        if faces < 0.15 || far > 260.0 || game.blocked(eye, l.at) || game.smoked(eye, l.at) {
+            continue;
+        }
+        // Full in its beam, a small point from the side.
+        let much = 0.12 + 0.88 * lamp::beam(faces);
+        let day = 1.0 - 0.72 * used;
+        let near = focal / 512.0;
+        let (core, halo) = ((0.9 + 26.0 * much / (far + 4.0)) * near, (3.0 + 420.0 * much * day / (far + 7.0)) * near);
+        let reach = (halo * 2.6).min(420.0);
+        let rows = (y - reach).max(0.0) as usize..((y + reach).max(0.0) as usize).min(H);
+        for row in rows {
+            for column in (x - reach).max(0.0) as usize..((x + reach).max(0.0) as usize).min(W) {
+                let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
+                let part = (1.35 - off / core).clamp(0.0, 1.0).max(0.85 * day * much.sqrt() * (-(off / halo).powi(2) * 1.6).exp());
+                if part > 0.01 {
+                    over(&mut rgb[(row * W + column) * 3..][..3], [255.0, 250.0, 232.0], part);
+                }
+            }
+        }
+    }
+    for (i, f) in game.fighters.iter().enumerate() {
+        let aims = game.holds_it_up(i).unwrap_or(f.raised > 0.8);
+        if !f.alive || !f.armed || f.kit.parts.0[RAIL] != LASER || !aims || (f.x - eye[0]).hypot(f.z - eye[2]) > 60.0 {
+            continue;
+        }
+        let (from, way) = (f.eye(), heading(f.yaw, f.pitch));
+        let wall = game.first_block(from, way, 80.0);
+        let far = game.fighters.iter().enumerate().filter(|(j, o)| *j != i && o.alive).filter_map(|(_, o)| super::world::hits(from, way, o)).map(|(t, _)| t).fold(wall, f32::min);
+        let spot = [0, 1, 2].map(|k| from[k] + way[k] * (far - 0.05));
+        if far > 79.0 || game.blocked(eye, spot) || game.smoked(eye, spot) || game.smoked(from, spot) {
+            continue;
+        }
+        if let Some((x, y, ahead)) = point_of(spot) {
+            let r = (focal * 0.018 / ahead).max(1.1);
+            for row in (y - 3.0 * r).max(0.0) as usize..((y + 3.0 * r + 1.0).max(0.0) as usize).min(H) {
+                for column in (x - 3.0 * r).max(0.0) as usize..((x + 3.0 * r + 1.0).max(0.0) as usize).min(W) {
+                    let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y) / r;
+                    over(&mut rgb[(row * W + column) * 3..][..3], if off < 0.6 { [255.0, 120.0, 100.0] } else { [240.0, 20.0, 16.0] }, (1.3 - off).clamp(0.0, 1.0).max(0.35 * (-off * off * 0.5).exp()));
+                }
+            }
+        }
     }
 }
 
@@ -183,57 +238,7 @@ impl View<'_> {
         if !game.config.lamps && !game.config.parts {
             return;
         }
-        let used = soft(0.1, 0.8, game.light_at(self.eye));
-        for l in game.lamps() {
-            if l.who == game.me {
-                continue;
-            }
-            let Some((x, y, _)) = self.point_of(l.at) else { continue };
-            let to = [self.eye[0] - l.at[0], self.eye[1] - l.at[1], self.eye[2] - l.at[2]];
-            let far = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.2);
-            let faces = (to[0] * l.way[0] + to[1] * l.way[1] + to[2] * l.way[2]) / far;
-            if faces < 0.15 || far > 260.0 || game.blocked(self.eye, l.at) || game.smoked(self.eye, l.at) {
-                continue;
-            }
-            // Full in its beam, a small point from the side.
-            let much = 0.12 + 0.88 * lamp::beam(faces);
-            let day = 1.0 - 0.72 * used;
-            let near = self.focal / 512.0;
-            let (core, halo) = ((0.9 + 26.0 * much / (far + 4.0)) * near, (3.0 + 420.0 * much * day / (far + 7.0)) * near);
-            let reach = (halo * 2.6).min(420.0);
-            let rows = (y - reach).max(0.0) as usize..((y + reach).max(0.0) as usize).min(H);
-            for row in rows {
-                for column in (x - reach).max(0.0) as usize..((x + reach).max(0.0) as usize).min(W) {
-                    let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
-                    let part = (1.35 - off / core).clamp(0.0, 1.0).max(0.85 * day * much.sqrt() * (-(off / halo).powi(2) * 1.6).exp());
-                    if part > 0.01 {
-                        over(&mut rgb[(row * W + column) * 3..][..3], [255.0, 250.0, 232.0], part);
-                    }
-                }
-            }
-        }
-        for (i, f) in game.fighters.iter().enumerate() {
-            let aims = game.holds_it_up(i).unwrap_or(f.raised > 0.8);
-            if !f.alive || !f.armed || f.kit.parts.0[RAIL] != LASER || !aims || (f.x - self.eye[0]).hypot(f.z - self.eye[2]) > 60.0 {
-                continue;
-            }
-            let (from, way) = (f.eye(), heading(f.yaw, f.pitch));
-            let wall = game.first_block(from, way, 80.0);
-            let far = game.fighters.iter().enumerate().filter(|(j, o)| *j != i && o.alive).filter_map(|(_, o)| super::world::hits(from, way, o)).map(|(t, _)| t).fold(wall, f32::min);
-            let spot = [0, 1, 2].map(|k| from[k] + way[k] * (far - 0.05));
-            if far > 79.0 || game.blocked(self.eye, spot) || game.smoked(self.eye, spot) || game.smoked(from, spot) {
-                continue;
-            }
-            if let Some((x, y, ahead)) = self.point_of(spot) {
-                let r = (self.focal * 0.018 / ahead).max(1.1);
-                for row in (y - 3.0 * r).max(0.0) as usize..((y + 3.0 * r + 1.0).max(0.0) as usize).min(H) {
-                    for column in (x - 3.0 * r).max(0.0) as usize..((x + 3.0 * r + 1.0).max(0.0) as usize).min(W) {
-                        let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y) / r;
-                        over(&mut rgb[(row * W + column) * 3..][..3], if off < 0.6 { [255.0, 120.0, 100.0] } else { [240.0, 20.0, 16.0] }, (1.3 - off).clamp(0.0, 1.0).max(0.35 * (-off * off * 0.5).exp()));
-                    }
-                }
-            }
-        }
+        shines(game, self.eye, self.focal, Some(game.me), &|p| self.point_of(p), rgb);
         let kit = game.player().kit;
         if kit.dazzled > 0.04 {
             let (x, y) = (W as f32 / 2.0 + self.focal * kit.glare_at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * kit.glare_at[1].clamp(-1.2, 1.2).tan());
