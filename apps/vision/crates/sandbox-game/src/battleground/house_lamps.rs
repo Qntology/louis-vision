@@ -281,8 +281,9 @@ impl Battle {
 }
 
 /// The lamps of houses over a picture. `worn`: it is that of the camera on his chest. `film`: it holds the light that comes onto a film and not paint
-/// (bodycam.rs); there one sees what hangs there, a bulb in its shade. `point_of`: where a place is in it, and how far before the eye.
-pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool, bool), point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, rgb: &mut [u8]) {
+/// (bodycam.rs); there one sees what hangs there, a bulb in its shade. `point_of`: where a place is in it, and how far before the eye. `bent`: behind a bent
+/// glass, how many points a metre has there.
+pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool, bool), point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, bent: &dyn Fn([f32; 3]) -> Option<f32>, rgb: &mut [u8]) {
     const W: usize = FRAME_W as usize;
     const H: usize = FRAME_H as usize;
     let dark = 1.0 - super::lamp::soft(0.1, 0.8, game.light_at(eye));
@@ -297,7 +298,7 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool
         let much = l.glows(game.step);
         // Half as long as it is seen: a tube from its end is short.
         let half = if l.kind != Fixture::Tube { 0.0 } else if l.along_x { 0.6 * d[2].abs() } else { 0.6 * d[0].abs() };
-        let one = focal / ahead;
+        let one = bent(l.at).unwrap_or(focal / ahead);
         let (long, r) = (half * one, (if l.kind == Fixture::Tube { 0.03 } else if l.broke.is_some() { 0.035 } else { 0.08 }) * one);
         let halo = if much > 0.0 { (10.0 + 0.5 * one * dark) * much } else { 0.0 };
         let ink = if much > 0.0 { INKS[l.kind as usize].map(|k| 250.0 * k) } else if l.broke.is_some() { [38.0, 36.0, 34.0] } else { [176.0, 176.0, 170.0] };
@@ -329,7 +330,7 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool
 impl View<'_> {
     /// The lamps themselves, over the picture: bright with a glow about them, pale when they do not burn, and a dark stump when they are broken.
     pub(super) fn house_lamps(&self, rgb: &mut [u8]) {
-        hung(self.game, self.eye, self.focal, (self.worn.is_some(), self.worn.is_some() && self.game.player().looks_through().is_none()), &|p| self.point_of(p), rgb);
+        hung(self.game, self.eye, self.focal, (self.worn.is_some(), self.worn.is_some() && self.game.player().looks_through().is_none()), &|p| self.point_of(p), &|p| self.points_behind_glass(p), rgb);
     }
 }
 
@@ -381,6 +382,22 @@ pub(super) mod tests {
         assert_eq!(all.iter().filter(|l| l.kind != Fixture::Wall).count(), rooms);
         let burn = all.iter().filter(|l| l.burns).count() as f32 / all.len() as f32;
         assert!((0.45..0.7).contains(&burn) && all.iter().any(|l| l.kind == Fixture::Wall) && all.iter().any(|l| l.kind == Fixture::Tube), "{burn}");
+    }
+
+    #[test]
+    fn right_under_a_bulb_it_is_as_large_as_it_is_far() {
+        let (mut b, k) = in_a_lit_room(7003, 0.0, false);
+        let l = b.house_lamps.all[k];
+        b.house_lamps.all[k] = HouseLamp { kind: Fixture::Bulb, burns: false, broke: None, ..l };
+        let eye = [l.at[0], l.at[1] - 1.35, l.at[2] - 0.5];
+        let pose = super::super::bodycam::Pose { at: eye, yaw: 0.0, pitch: 0.9, roll: 0.0, skew: 0.0 };
+        b.fighters[0].alive = false;
+        let mut rgb = vec![0u8; (FRAME_W * FRAME_H * 3) as usize];
+        hung(&b, eye, 400.0, (true, false), &|p| pose.pixel_of(p), &|p| Some(pose.points_to_a_metre(p)), &mut rgb);
+        let n = rgb.chunks_exact(3).filter(|p| p[1] > 6).count() as f32;
+        // A bulb of eight centimetres 1.44 m off, where the glass has some 420 points to a radian.
+        let r = (n / std::f32::consts::PI).sqrt();
+        assert!((17.0..36.0).contains(&r), "{r} points");
     }
 
     #[test]
