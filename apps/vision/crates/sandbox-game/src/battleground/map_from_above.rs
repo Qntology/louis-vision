@@ -55,6 +55,8 @@ struct Cell {
     green: f32,
     /// The step of the look and one; 0: never.
     when: u64,
+    /// Looks that found it as high as the ones before.
+    agree: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -175,8 +177,10 @@ impl Above {
             let n = some.len();
             let wrong = some[n / 2].3;
             let c = &mut self.cells[some[0].0 as usize];
+            let top = some[n * 17 / 20].1;
+            c.agree = if c.when > 0 && (c.top - top).abs() < 0.35 + c.wrong + wrong { c.agree.saturating_add(1) } else { 0 };
             if c.when == 0 || wrong < c.wrong * 1.4 || now + 1 > c.when + OLD {
-                *c = Cell { top: some[n * 17 / 20].1, low: some[n * 3 / 20].1, wrong, green: some.iter().map(|p| p.2).sum::<f32>() / n as f32, when: now + 1 };
+                *c = Cell { agree: c.agree, top, low: some[n * 3 / 20].1, wrong, green: some.iter().map(|p| p.2).sum::<f32>() / n as f32, when: now + 1 };
             }
         }
         self.looks += 1;
@@ -328,13 +332,21 @@ impl Above {
         }
         let (middle, along, half) = self.box_about(all);
         let filled = all.len() as f32 * CELL_M * CELL_M / (4.0 * half[0] * half[1]).max(0.2);
-        let kind = if leafy { Kind::Bush } else if half[1] > 1.9 && usual > 2.0 && filled > 0.55 { Kind::House } else if half[0] < 3.4 && most < 4.5 && all.len() > 5 && filled > 0.5 { Kind::Rock } else { Kind::Other };
+        let kind = if leafy { Kind::Bush } else if half[1] > 1.9 && usual > 2.0 && filled > 0.55 { Kind::House } else if half[0] < 3.4 && most < 4.5 && all.len() > 5 && filled > 0.5 && self.is_sure(all, middle, most, half[0]) { Kind::Rock } else { Kind::Other };
         if kind == Kind::Other && !leafy {
             return self.heaps(all, wrong);
         }
         let tops: Vec<f32> = all.iter().filter(|k| { let m = sub(self.middle(**k), middle); dot(m, along).abs() < half[0] * 0.7 && dot(m, [along[1], -along[0]]).abs() < half[1] * 0.7 }).map(|k| self.cells[*k].top).collect();
         let (lo, hi) = tops.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |r, v| (r.0.min(*v), r.1.max(*v)));
         self.things.push(Thing { kind, middle, along, half, high: if kind == Kind::House { usual } else { most }, ground, flat: kind == Kind::House && hi - lo < 0.45 + 2.0 * wrong, wrong });
+    }
+
+    /// Whether something stands there by itself and for certain: more than one look found it so, and nearly all the ground about it was seen and lies low. Of
+    /// what was found without this two in every village stood where nothing does, and nobody hides behind that.
+    fn is_sure(&self, own: &[usize], at: P, high: f32, r: f32) -> bool {
+        let about: Vec<f32> = (0..12).map(|k| k as f32 * std::f32::consts::TAU / 12.0).map(|w| [at[0] + (r + 1.4) * w.sin(), at[1] + (r + 1.4) * w.cos()]).filter(|p| self.cell(*p).is_some_and(|k| self.cells[k].when > 0)).map(|p| self.over_at(p)).collect();
+        let low = about.iter().filter(|o| **o < 0.5 * high).count();
+        own.iter().filter(|k| self.cells[**k].agree >= 2).count() * 3 > own.len() * 2 && about.len() >= 8 && low * 5 >= about.len() * 4
     }
 
     /// Where what stands hangs together over a slope or by errors of the match, the single heaps in it: the highest first, and only what stands out over all
@@ -348,9 +360,7 @@ impl Above {
                 break;
             }
             let own: Vec<usize> = left.iter().copied().filter(|k| far(self.middle(*k), at) < 2.2 && self.cells[*k].top - self.ground[*k] > 0.5 * high).collect();
-            let about: Vec<f32> = (0..12).map(|k| k as f32 * std::f32::consts::TAU / 12.0).map(|w| [at[0] + 3.2 * w.sin(), at[1] + 3.2 * w.cos()]).filter(|p| self.cell(*p).is_some_and(|k| self.cells[k].when > 0)).map(|p| self.over_at(p)).collect();
-            let low = about.iter().filter(|o| **o < 0.55 * high).count();
-            if own.len() > 5 && own.len() < 50 && high < 4.5 && about.len() > 5 && low * 4 > about.len() * 3 {
+            if own.len() > 5 && own.len() < 50 && high < 4.5 && self.is_sure(&own, at, high, 1.8) {
                 let (middle, along, half) = self.box_about(&own);
                 self.things.push(Thing { kind: Kind::Rock, middle, along, half, high, ground: self.ground[top], flat: false, wrong });
             }
@@ -700,7 +710,7 @@ mod tests {
         for k in 0..N * N {
             let p = m.middle(k);
             let top = if (p[0]).abs() < 4.0 && (p[1] - 20.0).abs() < 3.0 { 4.0 } else { 0.0 };
-            m.cells[k] = Cell { top, low: top, wrong: 0.1, green: 0.0, when: 1 };
+            m.cells[k] = Cell { top, low: top, wrong: 0.1, green: 0.0, when: 1, agree: 5 };
         }
         m.sorts(true);
         m
@@ -752,7 +762,7 @@ mod tests {
         for k in 0..N * N {
             let d = far(m.middle(k), [0.0; 2]);
             let y = -(1.0 - (d / 3.5).min(1.0));
-            m.cells[k] = Cell { top: y, low: y, wrong: 0.1, green: 0.0, when: 1 };
+            m.cells[k] = Cell { top: y, low: y, wrong: 0.1, green: 0.0, when: 1, agree: 5 };
         }
         m.sorts(true);
         assert!(m.dip([0.0; 2]).is_some_and(|d| (0.7..1.1).contains(&d)), "{:?}", m.dip([0.0; 2]));

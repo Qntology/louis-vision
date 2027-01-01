@@ -48,6 +48,7 @@ fn map(first: u64, places: u64, ruler: bool) {
     // Of every kind: how many stand within 24 m, how many of them it has, by how far beside; and how many it has that are not there.
     let mut counts = [[0u32; 3]; 3];
     let mut off: [Vec<f32>; 3] = Default::default();
+    let mut instead = std::collections::BTreeMap::new();
     let (mut ground, mut stands, mut said) = (Vec::new(), Vec::new(), Vec::new());
     for k in 0..places {
         let mut g = Battle::new(first + k / 2, BattleConfig { size_m: 500.0, bots: 6, like: false, ..BattleConfig::field() });
@@ -93,7 +94,13 @@ fn map(first: u64, places: u64, ruler: bool) {
             }
         }
         for (kind, m) in has.iter().filter(|h| far(h.1, [at.0, at.1]) < 22.0) {
-            counts[*kind][2] += u32::from(!truly.iter().any(|t| t.0 == *kind && far(t.1, *m) < 3.0));
+            if !truly.iter().any(|t| t.0 == *kind && far(t.1, *m) < 3.0) {
+                counts[*kind][2] += 1;
+                // What does stand there, if anything solid does that rises a metre.
+                let ground = g.land.height(m[0], m[1]);
+                let what = g.blocks.iter().filter(|b| b.y[1] > ground + 0.9 && b.y[0] < ground + 1.5 && b.solid != Solid::Leaves).find(|b| m[0] > b.lo[0] - 0.8 && m[0] < b.hi[0] + 0.8 && m[1] > b.lo[1] - 0.8 && m[1] < b.hi[1] + 0.8).map_or("nothing".to_string(), |b| format!("{:?}", b.solid));
+                *instead.entry(format!("{} where there is {what}", ["house", "rock", "tree"][*kind])).or_insert(0u32) += 1;
+            }
         }
         for n in 0..200 {
             let p = [at.0 + ((n * 37) % 41) as f32 - 20.0, at.1 + ((n * 53) % 41) as f32 - 20.0];
@@ -111,6 +118,7 @@ fn map(first: u64, places: u64, ruler: bool) {
     for (k, name) in ["houses", "rocks", "trees"].iter().enumerate() {
         println!("{name:7} {} stand there, it has {} of them, {:.2} m beside in the middle; {} it has are not there", counts[k][0], counts[k][1], middle(off[k].clone()), counts[k][2]);
     }
+    println!("instead: {instead:?}");
     let mut g = ground.clone();
     g.sort_by(f32::total_cmp);
     println!("ground: off by {:.2} m in the middle, nine of ten within {:.2}", middle(ground), g.get(g.len() * 9 / 10).copied().unwrap_or(f32::NAN));
@@ -144,6 +152,9 @@ fn fights(first: u64, times: u64, others: u32, with: &str) -> Result<(), Box<dyn
         all.sort_by_key(|a| a.0);
         let n = all.len() as f32;
         let of = |f: &dyn Fn(&Scouted) -> f32| { let m = all.iter().map(|s| f(&s.1)).sum::<f32>() / n; let v = all.iter().map(|s| (f(&s.1) - m).powi(2)).sum::<f32>() / (n - 1.0).max(1.0); format!("{m:.2} +- {:.2}", (v / n).sqrt()) };
+        let mut by: Vec<f32> = all.iter().filter_map(|s| s.1.beside).collect();
+        by.sort_by(f32::total_cmp);
+        println!("{name:8} when the first round came near him he looked beside who fired: {} times, within 10 degrees {}, within 45 {}, farther {}; the middle {:.0}", by.len(), by.iter().filter(|b| **b < 10.0).count(), by.iter().filter(|b| (10.0..45.0).contains(*b)).count(), by.iter().filter(|b| **b >= 45.0).count(), middle(by.clone()));
         let yes = |f: fn(&Scouted) -> bool| of(&|s| f32::from(u8::from(f(s))));
         println!("{name:8} {n:3} fights: won {}, lived {}, fired first {}, {} s, hit {} times; drone lost {}, flights {}, {} s with the box, showed somebody {}, ways round {}, throws {}, went behind {}, moved itself {}; strayed {} m", yes(|s| s.won), yes(|s| s.alive), yes(|s| s.first), of(&|s| s.seconds), of(&|s| s.taken as f32), yes(|s| s.lost_drone), of(&|s| s.did.flights as f32), of(&|s| s.did.s), of(&|s| s.did.found as f32), of(&|s| s.did.ways as f32), of(&|s| s.did.throws as f32), of(&|s| s.did.hides as f32), of(&|s| s.did.shifts as f32), of(&|s| s.strayed));
     }

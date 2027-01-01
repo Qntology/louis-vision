@@ -291,6 +291,18 @@ mod tests {
     }
 
     #[test]
+    fn who_flies_is_known_to_fly_and_whom_his_drone_shows_is_told_with_its_error() {
+        let mut s = told(0, &[(1, [0.5, 20.0], Doing::Holds)]);
+        let spot = Spot { at: [40.0, 50.0], wrong: 0.8, goes: [1.0, 0.0], when: 98 };
+        s.takes(&Said { by: 1, when: 100, word: Word::Above { flies: true, cover: 0.0, seen: vec![spot] } });
+        assert!(s.known(110).any(|(k, m)| k == 1 && m.flies && m.cover == 0.0));
+        assert_eq!(s.spots, vec![spot]);
+        // What he says of himself after that does not make him put it away.
+        s.takes(&Said { by: 1, when: 105, word: me_word([0.5, 20.0], Doing::Holds) });
+        assert!(s.known(110).any(|(k, m)| k == 1 && m.flies));
+    }
+
+    #[test]
     fn nobody_fires_through_another_nor_close_past_him() {
         let s = told(0, &[(1, [0.5, 20.0], Doing::Holds)]);
         assert!(!s.may_fire([0.0, 0.0], 0.0, 40.0, 110), "right through him");

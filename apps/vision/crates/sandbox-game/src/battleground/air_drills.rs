@@ -35,6 +35,11 @@ pub struct Scouted {
     pub taken: u32,
     pub lost_drone: bool,
     pub did: Did,
+    /// When the first round came near him: how many degrees beside whoever fired he looked, how far off that was, and how old his knowledge from above was, in
+    /// seconds (0: none).
+    pub beside: Option<f32>,
+    pub at_m: f32,
+    pub old_s: f32,
     /// How far his own reckoning is from where he truly stands at the end, in metres.
     pub strayed: f32,
 }
@@ -101,10 +106,14 @@ pub fn scouts(mut b: Battle, with: With, mut each: impl FnMut(&Battle, &Survivor
     player.behind.is_back_at([b.player().x, b.player().z]);
     let others = b.fighters.len();
     let mut mine = None::<u64>;
+    let mut old = None::<f32>;
     while b.step < LASTS_S * u64::from(STEPS_PER_S) && b.player().alive && b.fighters[1..].iter().any(|f| f.alive) {
         let (was, until) = (b.step, b.step + 1);
         play_on(&mut b, &mut player, &mut Numb, until, told, std::env::var_os("BATTLE_TRACE").is_some())?;
         mine = mine.or(b.tally.first_shot);
+        if !b.under_fire.is_empty() {
+            old = old.or(Some(player.knows_from_above_for().unwrap_or(0.0)));
+        }
         // They go on to where he is thought to be, as people do who have heard somebody.
         if b.step / 240 != was / 240 {
             let (x, z) = (b.player().x, b.player().z);
@@ -134,6 +143,9 @@ pub fn scouts(mut b: Battle, with: With, mut each: impl FnMut(&Battle, &Survivor
         taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32,
         lost_drone: with != With::Nothing && me.alive && me.kit.pack.drone == 0 && !b.drones.iter().any(|d| d.by == 0 && d.is_whole()),
         did: player.box_did(),
+        beside: b.under_fire.first().map(|u| u.off.abs()),
+        at_m: b.under_fire.first().map_or(0.0, |u| u.far),
+        old_s: old.unwrap_or(0.0),
         strayed: (at[0] - me.x).hypot(at[1] - me.z),
     })
 }
@@ -191,5 +203,58 @@ pub fn strays(seed: u64, off: f32, ruler: bool) -> Option<Strayed> {
             saw.extend(stands_about(&seen, me(&b), b.player().yaw));
         }
     }
+    if std::env::var_os("SAY").is_some() {
+        let kinds = |k| map.things.iter().filter(|t| t.kind == k).count();
+        use super::map_from_above::Kind;
+        println!("  {seed} saw {} points, on the map {} houses {} rocks {} trees; {:?} beside it {beside:.1?}", saw.len(), kinds(Kind::House), kinds(Kind::Rock), kinds(Kind::Tree), super::crossed_views::lies(&map, &saw, me(&b)));
+    }
     (!saw.is_empty()).then(|| Strayed { before: off, after: lies_best(&map, &saw, me(&b)).map(|s| (beside[0] + s.by[0]).hypot(beside[1] + s.by[1])) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::BattleConfig;
+    use super::*;
+
+    #[test]
+    fn neither_sees_the_other_when_it_begins_and_the_same_seed_is_the_same_place() {
+        let mut found = 0;
+        for seed in 981_101..981_105 {
+            let Some(b) = set(seed, 2) else { continue };
+            found += 1;
+            let (me, one) = (b.fighters[0].eye(), b.fighters[1].chest());
+            assert!(b.blocked(me, one));
+            let far = (me[0] - one[0]).hypot(me[2] - one[2]);
+            assert!((38.0..92.0).contains(&far), "{far}");
+            let again = set(seed, 2).unwrap();
+            assert_eq!((again.fighters[2].x, again.fighters[0].yaw), (b.fighters[2].x, b.fighters[0].yaw));
+        }
+        assert!(found >= 3, "{found}");
+    }
+
+    /// He takes the box for the shot he heard, and has both hands free again within ten seconds.
+    #[test]
+    fn with_a_drone_he_looks_and_puts_the_box_away_again() {
+        let b = (981_101..).find_map(|s| set(s, 1)).unwrap();
+        let (mut flew, mut longest, mut now) = (false, 0u64, 0u64);
+        let s = scouts(b, With::Drone(Eyes::Ruler), |b, _| {
+            now = if b.player().kit.pack.flies { now + 1 } else { 0 };
+            (flew, longest) = (flew || now > 0, longest.max(now));
+        }).unwrap();
+        assert!(flew && s.did.flights > 0 && s.did.looks > 2, "{s:?}");
+        assert!(s.did.s < 12.0 * s.did.flights as f32, "{s:?}");
+    }
+
+    #[test]
+    fn without_one_in_the_bag_nobody_flies() {
+        let b = (981_101..).find_map(|s| set(s, 1)).unwrap();
+        let s = scouts(b, With::Nothing, |b, _| assert!(b.drones.is_empty())).unwrap();
+        assert_eq!(s.did, Did::default());
+    }
+
+    #[test]
+    fn where_the_rules_know_no_drones_the_player_has_no_thought_of_them() {
+        assert!(Survivor::of(&BattleConfig { drones: false, ..rules(1) }).knows_from_above_for().is_none());
+        assert_eq!(Survivor::of(&BattleConfig { drones: false, ..rules(1) }).box_did(), Did::default());
+    }
 }

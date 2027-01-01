@@ -220,6 +220,11 @@ impl Survivor {
         a.known.iter().filter(|s| self.now.saturating_sub(s.seen) as f32 / (STEPS_PER_S as f32) < BELIEVED_S).map(|s| { let (p, wrong) = s.by_now(self.now); (*s, p, wrong) }).filter(|k| k.2 < BELIEVED_M).min_by(|a, b| (far(a.1, at) + 2.0 * a.2).total_cmp(&(far(b.1, at) + 2.0 * b.2)))
     }
 
+    /// For the log: how many seconds ago the drone, or his own eye after it, saw whom he goes by.
+    pub fn knows_from_above_for(&self) -> Option<f32> {
+        self.knows_from_above().map(|k| self.now.saturating_sub(k.0.seen) as f32 / STEPS_PER_S as f32)
+    }
+
     /// How far off somebody in this direction is whom the drone has seen: better than by the ear.
     pub(super) fn is_so_far_off(&self, way: f32) -> Option<f32> {
         let at = self.behind.stands_at();
@@ -577,10 +582,17 @@ impl Survivor {
 
     /// What its own depth says to stand about it laid on the map: where that lies best it stands itself.
     pub(super) fn finds_itself_on_the_map(&mut self, seen: &super::super::cover_sense::Seen, yaw: f32) {
+        if self.above.is_none() {
+            return;
+        }
         let at = self.behind.stands_at();
+        let mut saw = crossed_views::stands_about(seen, at, yaw);
+        // And what he remembers; what he sees just now is among that too, and counts once.
+        let more: Vec<_> = self.behind.covers.has_seen().into_iter().filter(|m| saw.iter().all(|s| far(s.0, m.0) > 0.7)).collect();
+        saw.extend(more);
         let Some(a) = self.above.as_mut().filter(|a| a.eyes != Eyes::None) else { return };
         let Some(map) = &a.map else { return };
-        let Some(s) = crossed_views::lies_best(map, &crossed_views::stands_about(seen, at, yaw), at).filter(|s| s.fits > s.before + 0.12) else { return };
+        let Some(s) = crossed_views::lies_best(map, &saw, at).filter(|s| s.fits > s.before + 0.12) else { return };
         a.did.shifts += 1;
         self.behind.is_moved_by(s.by);
     }

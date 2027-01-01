@@ -354,6 +354,21 @@ impl Covers {
 }
 
 impl Covers {
+    /// The faces of what it has seen itself from the ground, half a metre apart, and whether each is a narrow thing.
+    pub(super) fn has_seen(&self) -> Vec<(P, bool)> {
+        let mut out = Vec::new();
+        for p in self.places.iter().filter(|p| !p.above && p.metres(self.at) < 28.0) {
+            if let Some([a, b]) = p.wall {
+                let n = (far(sub(b, a)) / 0.5).ceil().max(1.0) as usize;
+                out.extend((0..=n).map(|k| ([a[0] + (b[0] - a[0]) * k as f32 / n as f32, a[1] + (b[1] - a[1]) * k as f32 / n as f32], false)));
+            } else {
+                let v = sub(self.at, p.middle);
+                out.push((on(p.middle, [v[0] / far(v).max(0.1), v[1] / far(v).max(0.1)], p.r), p.r < 0.6));
+            }
+        }
+        out
+    }
+
     /// What a drone saw to stand about, within reach of his feet: but for what he has seen himself, for that he knows better.
     pub(super) fn learns_from_above(&mut self, news: Vec<Place>, at: P) {
         self.places.retain(|p| !p.above);

@@ -103,11 +103,21 @@ pub struct Shift {
 /// Farther than this nobody strays between two looks.
 const STRAYS_M: f32 = 6.0;
 const STEP_M: f32 = 0.25;
+/// How much has to be seen, how well it has to lie, and how much worse everywhere else. Much of what he sees is not on the map at all, so a low fit says little
+/// against a place; few points and a second place nearly as good do. Set by five places, looked at on ten others (2027-01-01).
+const ENOUGH_POINTS: usize = 10;
+const FITS: f32 = 0.18;
+const ELSEWHERE: f32 = 0.72;
 
 /// The move by which what he saw lies best on what the drone has there, if that is plain: most of it fits, it fits better than where he believes to be, and
 /// nowhere else as well. A row of trunks fits at every second trunk: then nothing is said.
 pub fn lies_best(map: &Above, saw: &[(P, bool)], from: P) -> Option<Shift> {
-    if saw.len() < 5 {
+    lies(map, saw, from).filter(|(s, other)| saw.len() >= ENOUGH_POINTS && s.fits > FITS && *other < s.fits * ELSEWHERE).map(|l| l.0)
+}
+
+/// The best move and how well the best one elsewhere fits, however little either says.
+pub fn lies(map: &Above, saw: &[(P, bool)], from: P) -> Option<(Shift, f32)> {
+    if saw.len() < 4 {
         return None;
     }
     // The faces of houses and rocks, and the stems.
@@ -169,7 +179,7 @@ pub fn lies_best(map: &Above, saw: &[(P, bool)], from: P) -> Option<Shift> {
     let best = all.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
     let other = all.iter().filter(|o| far(o.1, best.1) > 1.5).map(|o| o.0).fold(0.0, f32::max);
     let before = fits([0.0; 2]);
-    (best.0 > 0.42 && other < best.0 * 0.86).then_some(Shift { by: best.1, fits: best.0, before })
+    Some((Shift { by: best.1, fits: best.0, before }, other))
 }
 
 /// What the map says of somebody, for one who stands at `me`.
