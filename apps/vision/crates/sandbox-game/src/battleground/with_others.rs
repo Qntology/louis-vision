@@ -79,6 +79,7 @@ impl Survivor {
             self.rooms.marks = marks.to_vec();
         }
         if let Some(o) = &mut self.others {
+            o.squad.marked_alone(|k| marks.iter().any(|m| m.0 == k), now);
             marks.iter().for_each(|(k, at)| o.squad.marked(*k, [me[0] + at[0], me[1] + at[1]], now));
         }
     }
@@ -125,7 +126,7 @@ impl Survivor {
     /// Whether somebody in this direction is one of them. Near by he fills more of the picture, and its own place and his are each known by a metre.
     fn is_a_mate(&self, from: P, way: f32, metres: Option<f32>, wide: f32) -> bool {
         let Some(o) = &self.others else { return false };
-        o.squad.known(self.now).any(|(_, m)| {
+        o.squad.known(self.now).filter(|(_, m)| m.doing != Doing::Down).any(|(_, m)| {
             let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
             let far = dx.hypot(dz).max(0.5);
             turn_between(way, dx.atan2(dz)).abs() < (1.2 / far).atan() + wide && metres.is_none_or(|heard| heard < far * 2.5 + 6.0 && far < heard * 2.5 + 6.0)
@@ -170,7 +171,7 @@ impl Survivor {
         // One of them is one person: of all who are seen on his side the nearest to where he is. The others are foes, though they stand close beside him.
         // Side by side before a door nobody knows to a foot where the picture is taken from, and one took the other for a foe (980501, rooms).
         let close = if self.rooms.places { 0.4 } else { 0.0 };
-        for (_, m) in self.others.as_ref()?.squad.known(self.now) {
+        for (_, m) in self.others.as_ref()?.squad.known(self.now).filter(|(_, m)| m.doing != Doing::Down) {
             let beside = |from: P, right: f32| {
                 let (dx, dz) = (m.at[0] - from[0], m.at[1] - from[1]);
                 let far = dx.hypot(dz).max(0.5);

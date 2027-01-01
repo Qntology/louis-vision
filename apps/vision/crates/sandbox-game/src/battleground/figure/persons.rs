@@ -79,6 +79,28 @@ fn puts(all: &mut Heap, soft: &Soft, o: V, axes: [V; 3], c: Paint, backs: Paint)
     all.fine = small;
 }
 
+/// A sleeve that is made, over an arm by its shoulder, elbow and wrist. `wide`: how thick it is at the shoulder, at the elbow and at the wrist, and `low`: what
+/// of it the forearm has, which another garment may cover. The gauntlet of a glove and its strap look out of it.
+#[allow(clippy::too_many_arguments)]
+fn made_sleeve(all: &mut Heap, shoulder: V, elbow: V, wrist: V, out: V, wide: [f32; 2], cloth: Paint, hem: Paint, glove: Option<(Paint, Paint)>) {
+    use super::gloves::{sleeve, upper_sleeve, FOREARM, UPPER_ARM};
+    let axes = |from: V, to: V| { let y = unit(sub(to, from)); let x = unit(sub(out, mul(y, dot(out, y)))); [x, y, cross(x, y)] };
+    let small = std::mem::replace(&mut all.fine, false);
+    let (up, low) = (upper_sleeve(), sleeve());
+    let woven = |p: Paint| Paint { kind: if p.kind == Kind::Drab { Kind::Woven } else { p.kind }, ..p };
+    all.made_as(shoulder, axes(shoulder, elbow), [wide[0] / 0.0615, len(sub(elbow, shoulder)) / UPPER_ARM, wide[0] / 0.0615], &up.forms[0], &up.airs(), woven(cloth));
+    let (by, ways, airs) = ([wide[1] / 0.0560, len(sub(wrist, elbow)) / FOREARM * 1.10, wide[1] / 0.0560], axes(elbow, wrist), low.airs());
+    all.made_as(elbow, ways, by, &low.forms[0], &airs, woven(cloth));
+    all.fine = true;
+    all.made_as(elbow, ways, by, &low.forms[1], &airs, woven(hem));
+    if let Some((glove, strap)) = glove {
+        let by = [1.0, by[1], 1.0];
+        all.made_as(elbow, ways, by, &low.forms[2], &airs, Paint { kind: Kind::Glove, ..glove });
+        all.made_as(elbow, ways, by, &low.forms[3], &airs, Paint { kind: Kind::Pad, ..strap });
+    }
+    all.fine = small;
+}
+
 /// Both hands about a gun: palms, and fingers of two joints that close round the grip and the fore end. `left`: how far before the grip the left one holds.
 pub fn hands(b: &mut Bench, left: Option<f32>, c: Paint, backs: Paint) {
     if b.near(0.0075) {
@@ -553,11 +575,18 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
             all.fine = false;
         } else {
             let (r, thin) = (0.0535 * wide + coat * 0.6, 0.0385 * wide + coat * 0.4);
-            all.sleeve(shoulder, elbow, 0.0625 * b + coat * 0.6, r, out, 0.0, [0.7, 1.0], top);
-            all.sleeve(elbow, wrist, r - 0.0015, thin, out, UPPER, [1.0, 0.9], top);
+            let made = point < 0.0075;
+            if made {
+                made_sleeve(all, shoulder, elbow, wrist, out, [0.0625 * b + coat * 0.6, r + 0.0015], top, dim(top, 0.84), m.gloves.is_some().then_some((glove, backs)));
+            } else {
+                all.sleeve(shoulder, elbow, 0.0625 * b + coat * 0.6, r, out, 0.0, [0.7, 1.0], top);
+                all.sleeve(elbow, wrist, r - 0.0015, thin, out, UPPER, [1.0, 0.9], top);
+            }
             all.fine = true;
             // Cloth gathers over the elbow and before the cuff.
-            all.sleeve(lerp(elbow, wrist, 0.90), lerp(elbow, wrist, 0.985), thin + 0.0045, thin + 0.0035, out, UPPER + 0.22, [0.0; 2], dim(top, 0.84));
+            if !made {
+                all.sleeve(lerp(elbow, wrist, 0.90), lerp(elbow, wrist, 0.985), thin + 0.0045, thin + 0.0035, out, UPPER + 0.22, [0.0; 2], dim(top, 0.84));
+            }
             if w.pads {
                 let bent = unit(add(unit(sub(elbow, shoulder)), unit(sub(elbow, wrist))));
                 all.ball(add(elbow, mul(bent, 0.030)), [0.043, 0.060, 0.029], frame(bent, sub(shoulder, wrist)), of(Kind::Poly, [66.0, 68.0, 60.0], 4));

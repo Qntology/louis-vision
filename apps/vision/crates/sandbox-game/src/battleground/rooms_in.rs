@@ -156,6 +156,8 @@ pub struct Rooms {
     /// that looks at its pictures; and it has looked into this room.
     pub(super) flight: Option<super::rooms_drone::Flight>,
     pub from_above: Option<Vec<P>>,
+    /// And what its eye made of that picture, as it makes a [`Look`] of what its chest sees. Where that is, its own reckoning of the flight says.
+    pub(super) eye_above: Option<Look>,
     pub(super) scouted: bool,
     /// Stairs: as told from where it stands, as it remembers them with the side the room is on, and its way up.
     pub(super) told_stairs: Option<(P, P, f32)>,
@@ -319,7 +321,7 @@ impl Survivor {
             return None;
         }
         let act = match foe {
-            Some(f) if task.stage != Stage::Comes || f.up > -0.3 => self.answers(signs, task, f, yaw),
+            Some(f) if task.stage != Stage::Comes || f.up > -0.3 => self.answers(signs, task, f, yaw).or_else(|| self.keeps_him_before_it(signs, f, yaw)),
             _ => None,
         };
         let act = act.or_else(|| self.goes_on_with_the_room(signs, look, yaw))?;
@@ -354,8 +356,7 @@ impl Survivor {
             eprintln!("[BATTLE GIVES UP] t{} {:?} held {} since {} hurry {} rank {}", self.now, task.stage, task.held, self.now - task.since, self.hurry, self.my_rank());
         }
         self.rooms.left.push((task.gap.at, self.now));
-        self.rooms.task = None;
-        self.is_done_with_the_plan();
+        self.leaves_the_plan();
     }
 
     /// Somebody heard on the other side of this wall a moment ago: where.
@@ -538,6 +539,22 @@ impl Survivor {
                 owed -= now * s.repeat.0 as f32;
             }
         }
+        Some(act)
+    }
+
+    /// In the room with somebody before it, and one of its own in the line: it does not look on round the room as if nobody were there, but keeps the rifle on him
+    /// and takes a step to where the line is free.
+    fn keeps_him_before_it(&mut self, signs: &Signs, foe: Sight, yaw: f32) -> Option<Vec<StepInput>> {
+        if signs.mag == Some(0) || !self.rooms.task.is_some_and(|t| matches!(t.stage, Stage::Sweeps(_))) {
+            return None;
+        }
+        let way = yaw + foe.right;
+        let mut act = self.aim(foe.right, foe.up);
+        match self.free_side(way, if self.rooms.did.bursts / 2 % 2 == 0 { "d" } else { "a" }) {
+            Some(key) => act.push(StepInput::hold(&[key], 4)),
+            None => act.push(StepInput::wait(3)),
+        }
+        self.meant = 0.0;
         Some(act)
     }
 
@@ -855,8 +872,7 @@ impl Survivor {
             if foe_free(look) && signs.spare > 0 && !signs.hurt {
                 return Some(press("r", 95));
             }
-            self.rooms.task = None;
-            self.is_done_with_the_plan();
+            self.leaves_the_plan();
             return None;
         }
         let (gap, in_) = (task.gap, task.gap.out + PI);
