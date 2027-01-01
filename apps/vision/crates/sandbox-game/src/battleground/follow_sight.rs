@@ -159,7 +159,8 @@ pub struct Shown {
 
 /// The pictures of the drone that follows him, if they are on his screen now.
 pub fn glances(game: &Battle, both: bool) -> Option<Shown> {
-    game.sees_from_above()?;
+    // And he has to have eyes for his screen just now.
+    game.sees_from_above().filter(|_| game.sees_his_screen())?;
     let cam = its_camera(game)?;
     let me = game.player();
     let mut rolls = Dice(game.seed ^ game.step.wrapping_mul(0x9e37_79b9_7f4a_7c15), 0);

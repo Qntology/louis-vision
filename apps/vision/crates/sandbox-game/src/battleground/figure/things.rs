@@ -259,13 +259,7 @@ pub fn thing(kind: LootKind, gun: u8, kit: Option<Kit>, at: V, seed: u64, point:
 /// A sight that makes larger, by itself on the ground: twice as large as on a gun, standing on its clamps. Gives half its width.
 fn rifle_sight(all: &mut Heap, kind: u8, o: V, axes: [V; 3], point: f32) -> f32 {
     let mut own = Heap { least: all.least / 1.7, ..Heap::default() };
-    if kind == 5 {
-        // The four power tube belongs to the gun that wears it: taken from there.
-        rifles::rifle(&mut own, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 2, Parts::default(), true, 1, point / 1.7, Cycle { since: None, empty: true }, false);
-        own.all.retain(|s| lerp(s.ends[0].0, s.ends[1].0, 0.5)[1] > 0.0405);
-    } else {
-        rifles::fit(&mut own, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0, Parts::default().with(SIGHT, kind), false, point / 1.7);
-    }
+    rifles::fit(&mut own, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0, Parts::default().with(SIGHT, kind), false, point / 1.7);
     for mut s in own.all {
         s.shift(add(mul(axes[1], -0.0385), [0.0, 0.0, -0.035]));
         s.scale(1.7);

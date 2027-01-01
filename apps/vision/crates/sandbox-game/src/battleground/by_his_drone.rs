@@ -262,6 +262,26 @@ mod tests {
         assert!(longest <= 16 && did.away <= 40 * did.glances, "{longest} {did:?}");
     }
 
+    /// Its picture goes through the same gate as any other of a drone: nobody in it stands before him. And who is blinded has nothing from it.
+    #[test]
+    fn whom_its_picture_shows_does_not_stand_before_him_and_the_blinded_has_nothing_from_it() {
+        use super::super::super::follow_sight::{glances, sets};
+        let mut b = (981_401..).find_map(|s| sets(s, true, 0.0)).unwrap();
+        let mut p = Survivor::of(&b.config);
+        p.is_followed(Some(true));
+        assert!(!p.looks_from_above(&b.frame()));
+        b.act_unseen(&[StepInput::hold(&[SHOWS], 1)]).unwrap();
+        assert!(p.looks_from_above(&b.frame()), "the plate on it says whose picture it is");
+        assert!(glances(&b, true).is_some());
+        b.fighters[0].blind = 60;
+        assert!(glances(&b, true).is_none());
+        // While he has asked for it, it may be the drone's, whatever is on it.
+        p.follower.as_mut().unwrap().glance = Glance::First(0);
+        b.fighters[0].blind = 0;
+        b.act_unseen(&[StepInput::hold(&[SHOWS], 1)]).unwrap();
+        assert!(p.looks_from_above(&b.frame()));
+    }
+
     /// The picture of the drone is not what stands before him.
     #[test]
     fn while_he_glances_he_sees_nobody() {

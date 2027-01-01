@@ -173,7 +173,7 @@ impl Survivor {
     }
 
     /// What the drone shows, before he decides: its two pictures, where it is from where it took off, and who is in them if he is told that.
-    pub(super) fn looks_from_above(&mut self, game: &Battle, told: bool) {
+    pub(super) fn scouts_from_above(&mut self, game: &Battle, told: bool) {
         let at = self.behind.stands_at();
         let now = game.step;
         let Some(a) = self.above.as_mut().filter(|a| a.flight != Flight::Down) else { return };
@@ -193,7 +193,7 @@ impl Survivor {
         }
         a.box_ = Some(Box_ { cam, about: [d.about[0] + a.off[0], d.about[2] + a.off[1]], steep: d.steep, off: d.far, high: d.at[1] - game.land.surface(d.at[0], d.at[2]), left: d.left, load: d.load.is_some(), speed: [d.speed[0], d.speed[2]] });
         let high = a.box_.expect("just said").high;
-        if game.fighters[game.me].kit.change > 0 || high < 4.0 {
+        if game.fighters[game.me].kit.change > 0 || high < 4.0 || !game.sees_his_screen() {
             return;
         }
         a.did.looks += 1;

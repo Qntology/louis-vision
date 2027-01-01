@@ -172,6 +172,11 @@ impl Frame {
         if self.bent.is_some() { Lens::WORN.grows((z / far).clamp(-1.0, 1.0).acos()) / far } else { self.focal / z.max(NEAR) }
     }
 
+    /// How large the fire before a muzzle is there.
+    fn flash(&self, p: V) -> f32 {
+        if self.bent.is_some() { self.points_to_a_metre(p) * 0.3 } else { self.focal * 0.3 / self.place(p)[2].max(0.2) }.max(2.2)
+    }
+
     /// The part of a bent picture that holds a box, if any. Its edges are bows: some places of each are asked for, and as far as a bow may go beyond them.
     fn holds_bent(&self, lo: V, hi: V, roll: f32) -> Option<Rect> {
         let here = |p: V| { let d = sub(p, self.at); [dot(d, self.right), dot(d, self.up), dot(d, self.ahead)] };
@@ -309,17 +314,19 @@ fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> G
         let skin: Vec<super::mosaic::Skin> = done.iter().enumerate().filter_map(|(k, part)| part.as_ref().map(|p| (k, p))).flat_map(|(k, part)| part.faces.iter().enumerate().filter(|(_, f)| **f > 0).map(move |(i, f)| ((k % PARTS.0 * PART + i % PART) as u32, (k / PARTS.0 * PART + i / PART) as u32, f - 1))).collect();
         let heads = |f: u32| {
             let m = &scene.figures[f as usize].m;
-            let [x, y, z] = frame.place(m.world(m.face?.0));
-            (z > 0.2).then(|| super::mosaic::Head { at: (x, y), wide: frame.focal * super::mosaic::WIDE_M / z })
+            let face = m.world(m.face?.0);
+            let [x, y, z] = frame.place(face);
+            (z > 0.2).then(|| super::mosaic::Head { at: (x, y), wide: if frame.bent.is_some() { frame.points_to_a_metre(face) * super::mosaic::WIDE_M } else { frame.focal * super::mosaic::WIDE_M / z } })
         };
         let over = super::mosaic::blurred(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] });
         over.into_iter().for_each(|(x, y, c)| rgb[(y as usize * W + x as usize) * 3..][..3].copy_from_slice(&c));
     }
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
+    let glass = |p: V| frame.bent.map(|_| frame.points_to_a_metre(p));
     let film = film.filter(|_| cam.tube == 0);
     let set = film.map(|_| bodycam::exposes(game, &mut rgb, &|i| whose[i] == SKY));
     if game.homes.is_some() && !warm {
-        house_lamps::hung(game, cam.at, frame.focal, (false, set.is_some()), &at, &mut rgb);
+        house_lamps::hung(game, cam.at, frame.focal, (false, set.is_some()), &at, &glass, &mut rgb);
     }
     if warm {
         lukewarm(&mut rgb, &whose);
@@ -328,13 +335,13 @@ fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> G
         if game.config.detailed { grade.on_people(&mut rgb, &|x, y| { let who = whose[y * W + x]; who > 0 && who != SKY }) } else { grade.on(&mut rgb) }
     }
     if game.config.lamps || game.config.parts {
-        lamplight::shines(game, cam.at, frame.focal, None, &at, &mut rgb);
+        lamplight::shines(game, cam.at, frame.focal, None, &at, &glass, &mut rgb);
     }
     if cam.tube > 0 {
         through_the_tube(game, cam, &frame, &at, &whose, &mut rgb);
     }
     if let Some((set, turns)) = set.zip(film) {
-        rgb = bodycam::developed(game, rgb, &set, turns);
+        rgb = bodycam::developed(game, rgb, &set, turns, cam.tilt);
     } else if frame.bent.is_some() {
         bodycam::rims(&mut rgb);
     }
@@ -1692,7 +1699,7 @@ impl Scene<'_> {
 
     /// The wall of the zone, the hour, the fire before a muzzle, and the tone of a photograph.
     fn in_its_light(&self, list: &List, (x0, y0): (usize, usize), rays: &[V], rgb: Vec<V>, far: &[f32]) -> Vec<[u8; 3]> {
-        let flashes: Vec<(&Figure, V)> = list.figures.iter().map(|i| &self.figures[*i as usize]).filter_map(|f| f.m.flash.map(|at| (f, self.frame.place(f.m.world(at))))).collect();
+        let flashes: Vec<(&Figure, V, f32)> = list.figures.iter().map(|i| &self.figures[*i as usize]).filter_map(|f| f.m.flash.map(|at| f.m.world(at)).map(|p| (f, self.frame.place(p), self.frame.flash(p)))).collect();
         let mut room: Option<(u32, f32, V)> = None;
         rgb.into_iter().enumerate().map(|(i, mut c)| {
             let (x, y, t) = ((x0 + i % PART) as f32 + 0.5, (y0 + i / PART) as f32 + 0.5, far[i]);
@@ -1706,8 +1713,8 @@ impl Scene<'_> {
                 let by = if t.is_finite() { self.light(night, p, &mut room) } else { night.sky.map(|k| k * night.gain.unwrap_or(1.0)) };
                 c = [0, 1, 2].map(|k| c[k] * by[k]);
             }
-            for (f, at) in &flashes {
-                c = star(c, &f.m, *at, self.frame.focal, x, y, t * dot(d, self.frame.ahead));
+            for (f, at, size) in &flashes {
+                c = star(c, &f.m, *at, *size, x, y, t * dot(d, self.frame.ahead));
             }
             self.tone.of(ink(c))
         }).collect()
@@ -1765,8 +1772,7 @@ impl Scene<'_> {
 }
 
 /// The fire before a muzzle as figure/mod.rs draws it. `z`: how deep what is in this point lies.
-fn star(c: V, m: &Model, at: V, focal: f32, x: f32, y: f32, z: f32) -> V {
-    let size = (focal * 0.3 / at[2].max(0.2)).max(2.2);
+fn star(c: V, m: &Model, at: V, size: f32, x: f32, y: f32, z: f32) -> V {
     let (u, v) = ((x - at[0]) / size, (y - at[1]) / size);
     let r = u.hypot(v);
     if r > 1.6 || at[2] < 0.2 || z < at[2] - 0.4 {
@@ -1850,6 +1856,20 @@ mod tests {
                 if let Some(r) = rect { wide += (r[2].min(1024.0) - r[0].max(0.0)) * (r[3].min(576.0) - r[1].max(0.0)) / 589_824.0 }
             }
             assert!(some > 3000 && wide < 700.0, "{some} {wide}");
+        }
+    }
+
+    #[test]
+    fn beside_the_middle_of_the_bent_picture_a_head_and_a_flash_are_as_large_as_the_glass_shows_them() {
+        let f = Hung { cam: cam([0.0; 3], 0.0, 0.0), roll: 0.0 }.frame();
+        for beside in [0.0f32, 0.5, 1.01] {
+            let (s, c) = beside.sin_cos();
+            // A metre of something twelve metres off that faces the camera: the mean of across and down.
+            let at = |a: f32, u: f32| f.place([12.0 * s + c * a, u, 12.0 * c - s * a]);
+            let goes = |p: V, q: V| (p[0] - q[0]).hypot(p[1] - q[1]) * 10.0;
+            let truly = (goes(at(-0.05, 0.0), at(0.05, 0.0)) * goes(at(0.0, -0.05), at(0.0, 0.05))).sqrt();
+            let said = f.flash([12.0 * s, 0.0, 12.0 * c]) / 0.3;
+            assert!((said / truly - 1.0).abs() < 0.02, "{beside}: {said} and truly {truly}");
         }
     }
 

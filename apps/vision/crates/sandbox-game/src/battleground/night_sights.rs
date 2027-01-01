@@ -229,7 +229,7 @@ impl View<'_> {
     /// By how much the picture is lighter than the world, if a tube makes it lighter, and the weak lamp of that tube with its strength.
     pub(super) fn tube_light(game: &Battle) -> (Option<f32>, Option<(Lamp, f32)>) {
         match game.player().looks_through() {
-            Some(t) if t.gain > 1.0 => (Some(t.gain), game.own_lamp(0).map(|l| (l, OWN_LAMP))),
+            Some(t) if t.gain > 1.0 => (Some(t.gain), game.own_lamp(game.me).map(|l| (l, OWN_LAMP))),
             _ => (None, None),
         }
     }
@@ -246,7 +246,7 @@ impl View<'_> {
         // By daylight nothing has made it lighter yet.
         let by_day = if self.gloom.is_none() && t.floods { t.gain } else { 1.0 };
         let warm: Vec<bool> = game.fighters.iter().enumerate().map(|(i, f)| i == game.me && t.gain <= 1.0 || i != game.me && f.alive && game.warmth_shows(t, self.eye, f.chest())).collect();
-        let lamps: Vec<(f32, f32, f32)> = if t.gain <= 1.0 { Vec::new() } else { (1..game.fighters.len()).filter_map(|j| game.own_lamp(j)).filter(|l| shows(l, self.eye) && !game.blocked(self.eye, l.at) && !game.smoked(self.eye, l.at)).filter_map(|l| self.point_of(l.at)).filter(|p| p.2 < OWN_LAMP_SEEN_M).collect() };
+        let lamps: Vec<(f32, f32, f32)> = if t.gain <= 1.0 { Vec::new() } else { (0..game.fighters.len()).filter(|j| *j != game.me).filter_map(|j| game.own_lamp(j)).filter(|l| shows(l, self.eye) && !game.blocked(self.eye, l.at) && !game.smoked(self.eye, l.at)).filter_map(|l| self.point_of(l.at)).filter(|p| p.2 < OWN_LAMP_SEEN_M).collect() };
         // Half of the light is left where the tube ends by its table; from well inside of that it fades, as at the edge of a lens (measured on the picture
         // of the game this is modelled on: whole to 0.5 of half the height, a fifth at 0.8, nothing at 0.95).
         let round = (self.focal.min(game.focal()) * t.wide.tan()).max(1.0);
@@ -591,6 +591,35 @@ mod tests {
         let shining = bright(&b.frame());
         b.fighters[1].yaw += std::f32::consts::PI;
         assert!(!b.sees(0, 1, 95.0) && bright(&b.frame()) < shining, "{shining}");
+    }
+
+    #[test]
+    fn every_player_has_the_light_of_his_own_weak_lamp_and_the_glare_of_the_others() {
+        // Two players face each other in a shut room without light: the second looks through the cheap one, which needs its lamp.
+        let seats = |first: u8| {
+            let (mut b, k) = super::super::house_lamps::tests::in_a_lit_room(7003, 1.0, false);
+            b.house_lamps.all[k].burns = false;
+            b.seats_for(2);
+            let (at, y) = (b.house_lamps.all[k].at, b.fighters[0].y);
+            let f = &mut b.fighters[1];
+            (f.alive, f.x, f.y, f.z, f.yaw, f.pitch) = (true, at[0] + 3.0, y, at[2], -std::f32::consts::FRAC_PI_2, 0.0);
+            (0..2).for_each(|i| b.fighters[i].puts(LootKind::Helmet, Some(Kit::new(LootKind::Helmet, 2))));
+            puts(&mut b, 1, DIGITAL);
+            if first > 0 { puts(&mut b, 0, first); }
+            b.sits(1);
+            b
+        };
+        let mut b = seats(0);
+        assert!(View::tube_light(&b).1.is_some_and(|(l, _)| l.who == 1));
+        b.sits(0);
+        assert!(View::tube_light(&b).1.is_none());
+        let mut b = seats(DIGITAL);
+        assert!(View::tube_light(&b).1.is_some_and(|(l, _)| l.who == 1));
+        // The lamp of the first player shines into his picture, and no more when he turns away.
+        let shining = bright(&b.frame());
+        b.fighters[0].yaw += std::f32::consts::PI;
+        let turned = bright(&b.frame());
+        assert!(shining > turned, "{shining} {turned}");
     }
 
     #[test]

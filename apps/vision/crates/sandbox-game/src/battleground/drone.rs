@@ -43,6 +43,8 @@ pub const SLOWEST_AS_FROM: f32 = 2.5;
 const FAR_M: f32 = 60.0;
 /// And so near it comes by itself when something would stand between.
 const NEAREST_M: f32 = 1.4;
+/// Where there is not so much room it is asked for in so many steps up to straight over the point.
+const STEEPER: u32 = 12;
 const BEGINS: (f32, f32) = (9.0, 0.6);
 /// From level to straight down.
 const LEVEL: f32 = 0.09;
@@ -160,6 +162,13 @@ impl Battle {
     /// Whether the picture of the player comes from a drone.
     pub fn sees_from_above(&self) -> Option<&Drone> {
         self.flown_by(self.me).or_else(|| self.follower().filter(|_| self.player().kit.pack.shows))
+    }
+
+    /// Whether the eyes of the player make anything out on the screen of the box: not in the white of a stun grenade or what is thick of its veil, nor with a
+    /// lamp full in them.
+    pub(super) fn sees_his_screen(&self) -> bool {
+        let f = self.player();
+        f.blind == 0 && f.kit.dazzled <= 0.8 && !self.is_veiled(self.me, 0.0)
     }
 
     /// Lays drones and wires out, with dice of their own.
@@ -387,12 +396,19 @@ impl Battle {
             Goes::Follows => self.follows_him(d),
             _ => {
                 // What stands between the point and the camera would hide it: then it comes nearer, before that.
-                let to = d.wanted();
-                let way = [0, 1, 2].map(|k| to[k] - d.about[k]);
-                let long = way.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
-                let way = way.map(|v| v / long);
-                let free = (self.first_solid(d.about, way, long + STANDS_OFF) - STANDS_OFF).clamp(NEAREST_M.min(long), long);
-                [0, 1, 2].map(|k| d.about[k] + way[k] * free)
+                let long = d.far.max(0.1);
+                let by = |steep: f32| {
+                    let to = Drone { steep, ..*d }.wanted();
+                    let way = [0, 1, 2].map(|k| (to[k] - d.about[k]) / long);
+                    (way, (self.first_solid(d.about, way, long + STANDS_OFF) - STANDS_OFF).min(long))
+                };
+                // Where that is too near it goes up, no steeper than it must, and looks down past what is at his back. Under a low roof it comes as near as it has to.
+                let first = by(d.steep);
+                let least = NEAREST_M.min(long);
+                let (way, free) = if first.1 >= least { first } else {
+                    (1..=STEEPER).map(|k| by(d.steep + (std::f32::consts::FRAC_PI_2 - d.steep) * k as f32 / STEEPER as f32)).find(|w| w.1 >= least).unwrap_or(first)
+                };
+                self.off_the_walls([0, 1, 2].map(|k| d.about[k] + way[k] * free.max(0.1)))
             }
         };
         self.flies_to_there(d, to);
@@ -400,6 +416,23 @@ impl Battle {
             self.sound(SoundKind::Rotor, usize::MAX, d.at);
         }
         true
+    }
+
+    /// How near to something solid it may hang.
+    fn hangs_off(&self) -> f32 {
+        if self.config.rooms { IN_A_ROOM.0 } else { STANDS_OFF }
+    }
+
+    /// The place nearest to this one where it has room to hang: pressed against a wall it would climb that.
+    fn off_the_walls(&self, mut at: [f32; 3]) -> [f32; 3] {
+        let off = self.hangs_off();
+        for way in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            let free = self.first_solid(at, way, off);
+            if free < off {
+                (at[0], at[2]) = (at[0] - way[0] * (off - free), at[2] - way[2] * (off - free));
+            }
+        }
+        at
     }
 
     /// Its picture is gone, and he takes his rifle again.
@@ -433,7 +466,7 @@ impl Battle {
             let by = d.speed[k] * STEP_S;
             let mut way = [0.0; 3];
             way[k] = by.signum();
-            let off = if self.config.rooms { IN_A_ROOM.0 } else { STANDS_OFF };
+            let off = self.hangs_off();
             let free = self.first_solid(d.at, way, by.abs() + off) - off;
             if free < by.abs() - 1e-3 {
                 d.at[k] += way[k] * free.max(0.0);
@@ -626,6 +659,47 @@ mod tests {
             let d = b.sees_from_above().unwrap();
             assert!(!b.blocked(d.at, d.about), "{:?} looks at {:?}", d.at, d.about);
         }
+    }
+
+    #[test]
+    fn with_a_wall_right_behind_him_it_looks_down_on_him_and_not_over_the_roof() {
+        for gap in [0.4, 0.5, 0.9, 1.6] {
+            let mut b = plain();
+            b.sets_up(vec![super::super::world::Block { lo: [290.0, 290.0], hi: [310.0, 300.0 - gap], y: [-1.0, 7.0], solid: super::super::world::Solid::Wall }]);
+            (b.fighters[0].y, b.fighters[1].alive) = (b.land.height(300.0, 300.0), false);
+            up(&mut b);
+            b.act_unseen(&[StepInput::wait(200)]).unwrap();
+            let d = b.sees_from_above().unwrap();
+            let far = (0..3).map(|k| (d.at[k] - d.about[k]).powi(2)).sum::<f32>().sqrt();
+            assert!(!b.blocked(d.at, d.about) && d.at[1] < 6.0 && far > 1.0, "{gap}: {:?} looks at {:?}", d.at, d.about);
+        }
+    }
+
+    #[test]
+    fn who_is_blinded_sees_nothing_on_the_screen_of_his_box() {
+        use super::super::survivor::rooms_drone::told_from_above;
+        let mut b = plain();
+        b.stand(1, (300.0, 303.0), 0);
+        b.fighters[1].alive = true;
+        b.fighters[1].stays_put();
+        b.fighters[1].mag = 0;
+        up(&mut b);
+        (b.fighters[0].blind, b.fighters[0].kit.dazed) = (0, Default::default());
+        let told = |b: &Battle| (super::super::senses::people_shown(b).len(), told_from_above(b).map(|p| p.len()));
+        assert!(told(&b).0 > 0 && told(&b).1 == Some(1), "{:?}", told(&b));
+        let clear = b.frame();
+        b.stuns(0, 5.0);
+        assert!(b.fighters[0].blind > 0 && told(&b) == (0, Some(0)));
+        let white = b.frame();
+        assert!((200..500).step_by(20).all(|y| white.pixel(600, y).iter().all(|v| *v > 240)) && super::super::drone_signs::read_box(&white).is_some());
+        // And then bit by bit, as everywhere else.
+        b.fighters[0].blind = 0;
+        let light = |f: &crate::render::GameFrame| f.rgb.iter().map(|v| f64::from(*v)).sum::<f64>() / f.rgb.len() as f64;
+        assert!(light(&b.frame()) > light(&clear) + 20.0 && told(&b) == (0, Some(0)));
+        // Dark glasses are before that screen as well.
+        b.fighters[0].kit.dazed = Default::default();
+        b.fighters[0].kit.gear.before = super::super::wear::Before::Shades;
+        assert!(light(&b.frame()) < light(&clear) * 0.7);
     }
 
     #[test]

@@ -197,7 +197,7 @@ impl Survivor {
 
     /// After it decided: a picture is kept only if it is about to do nothing.
     pub(super) fn keeps_still_picture(&mut self, frame: &GameFrame, signs: &Signs, act: &[StepInput]) {
-        let still = !signs.map_open && act.iter().all(|s| s.keys.is_empty() && s.buttons.is_empty() && s.dx == 0 && s.dy == 0);
+        let still = !signs.map_open && !self.looks_from_above(frame) && act.iter().all(|s| s.keys.is_empty() && s.buttons.is_empty() && s.dx == 0 && s.dy == 0);
         self.unsure.before = (still && act.iter().map(|s| s.repeat.0).sum::<u32>() >= 3).then(|| frame.clone());
     }
 }

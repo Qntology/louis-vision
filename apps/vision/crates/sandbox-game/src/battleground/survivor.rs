@@ -1667,7 +1667,9 @@ impl Survivor {
         self.own.rests(self.now);
         self.hands.looks(frame, signs);
         self.own.takes(self.hands.slot());
-        self.pitch += self.own.looks_again(frame, signs, look, self.went.last().copied().unwrap_or(0.0), self.pitch, self.third, self.focal);
+        let above = self.looks_from_above(frame);
+        let higher = self.own.looks_again(frame, signs, look, self.went.last().copied().unwrap_or(0.0), self.pitch, self.third, self.focal);
+        self.pitch += if above { 0.0 } else { higher };
         self.own.stands_off(look, self.pitch, self.third);
         let (pitch, taken_third) = (self.pitch, self.third);
         self.shown.clear();
@@ -1701,7 +1703,7 @@ impl Survivor {
             return act;
         }
         self.sees_marks_from_where_it_is();
-        let free = self.comes_free(frame, signs, look);
+        let free = if above { None } else { self.comes_free(frame, signs, look) };
         let stance = if self.lies { 2 } else { usize::from(self.low) };
         self.risk = self.risk_of(signs, look);
         self.risks[self.risk as usize] += 1;
@@ -1711,7 +1713,14 @@ impl Survivor {
             }
         }
         self.learns_of_areas(signs, look);
-        let free = self.goes_into_rooms(frame, signs, look).or(free);
+        let room = self.goes_into_rooms(frame, signs, look);
+        if let Some(act) = room.as_ref().filter(|_| self.flies_now()) {
+            // The box is in its hands: no key of this act is one of its feet, its rifle or its lamp.
+            self.remembers_the_rifle_in(act);
+            self.tells_the_others(signs, &[]);
+            return room.unwrap_or_default();
+        }
+        let free = room.or(free);
         if let Some(yaw) = signs.heading.filter(|_| !signs.map_open) {
             self.crosses_with_the_eye(look, yaw);
         }
@@ -2264,7 +2273,9 @@ impl Survivor {
         self.keeps_its_rifle(&mut signs);
         let read = begun.elapsed().as_secs_f32() * 1000.0;
         let looks = Instant::now();
-        let mut look = if signs.map_open { Look::default() } else { senses.look_at_picture(frame) };
+        // What its drone shows is not what lies before itself. Nobody has taught it yet to say where that is.
+        let above = self.looks_from_above(frame);
+        let mut look = if signs.map_open || above { Look::default() } else { senses.look_at_picture(frame) };
         self.as_wide(&mut look);
         let eyes = looks.elapsed().as_secs_f32() * 1000.0;
         let (idle, cut) = (gone.saturating_sub(self.went.len()), gone < self.went.len());
@@ -2282,8 +2293,8 @@ impl Survivor {
         let listens = Instant::now();
         self.listen(None, senses, audio, step, 0, signs.heading);
         let ears = listens.elapsed().as_secs_f32() * 1000.0;
-        if on_trial("no-doubts") { look.maybe.clear() } else { self.asks_ears_and_steps(frame, &signs, &mut look) }
-        self.sees_who_shines(frame, signs.map_open, &mut look);
+        if on_trial("no-doubts") || above { look.maybe.clear() } else { self.asks_ears_and_steps(frame, &signs, &mut look) }
+        self.sees_who_shines(frame, signs.map_open || above, &mut look);
         let chooses = Instant::now();
         let act = self.decide(frame, &signs, &look);
         self.keeps_still_picture(frame, &signs, &act);
@@ -2368,12 +2379,14 @@ impl Survivor {
         self.keeps_its_heading(&mut signs);
         let read = since(begun);
         let looks = Instant::now();
-        let mut look = if signs.map_open || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
+        // What its drone shows is not what lies before itself: of that only [`rooms_in::Rooms::from_above`] speaks.
+        let above = self.looks_from_above(frame);
+        let mut look = if signs.map_open || above || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
         self.as_wide(&mut look);
         let eyes = since(looks);
         // Nobody is told what the open map hides.
         for (on, kind) in [(told.people, SightKind::Person), (told.things, SightKind::Thing)] {
-            if on && !signs.map_open {
+            if on && !signs.map_open && !above {
                 look.sights.retain(|s| s.kind != kind);
                 look.sights.extend(told_sights(game, kind));
             }
@@ -2381,16 +2394,16 @@ impl Survivor {
         if told.people {
             look.maybe.clear();
         }
-        if told.ways {
+        self.rooms.from_above = if told.people { rooms_drone::told_from_above(game) } else { None };
+        if told.ways && !above {
             look.ways = told_ways(game);
-            self.rooms.from_above = rooms_drone::told_from_above(game);
             self.rooms.told_stairs = if self.rooms.on { rooms_stairs::told_stairs(game) } else { None };
             self.rooms.told = self.rooms.places.then(|| rooms_in::told_gaps(game));
         }
         let listens = Instant::now();
         let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
         let ears = since(listens);
-        if on_trial("no-doubts") {
+        if on_trial("no-doubts") || above {
             look.maybe.clear();
         } else if !told.people {
             let (was, unsure, named) = (self.unsure.did, look.maybe.len(), if trace { look.sights.clone() } else { Vec::new() });
@@ -2413,12 +2426,12 @@ impl Survivor {
                 }
             }
         }
-        self.sees_who_shines(frame, signs.map_open, &mut look);
+        self.sees_who_shines(frame, signs.map_open || above, &mut look);
         if game.config.armbands && !signs.map_open {
             self.reads_bands(game, frame, &look);
         }
         if trace {
-            self.count(game, frame, &signs, compass, &look, known);
+            self.count(game, frame, &signs, compass, (!above).then_some(&look), known);
         }
         if let Some(pace) = self.pace {
             let compares = self.behind.compares() && !signs.map_open;
@@ -2431,12 +2444,9 @@ impl Survivor {
         let (houses, turned) = ((self.searched.len(), self.not_in.len()), (self.round_it.0, self.round_it.1));
         self.behind.moved = false;
         self.behind.fresh.clear();
-        self.looks_from_above(game, told.people);
-        if self.glances_now() {
-            // One screen: of what is before him he sees nothing now.
-            self.takes_its_pictures(game);
-            look = Look { ways: std::mem::take(&mut look.ways), ..Look::default() };
-        }
+        // What comes from a drone has its own ways in, and is never mixed with what lies before him.
+        self.scouts_from_above(game, told.people);
+        self.takes_its_pictures(game);
         let held = self.leans_meanwhile();
         let mut act = self.decide(frame, &signs, &look);
         if trace && !self.behind.fresh.is_empty() {
@@ -2595,7 +2605,9 @@ impl Survivor {
         Ok(())
     }
 
-    fn count(&mut self, game: &Battle, frame: &GameFrame, signs: &Signs, compass: Option<f32>, look: &Look, known: usize) {
+    fn count(&mut self, game: &Battle, frame: &GameFrame, signs: &Signs, compass: Option<f32>, look: Option<&Look>, known: usize) {
+        // None: it looked at the picture of its drone, and was asked for nothing about itself.
+        let looked = look.filter(|_| !signs.map_open);
         let me = game.player();
         let mut said = vec![
             signs.heading.is_some_and(|h| turn_between(h, me.yaw).abs() < 0.02),
@@ -2621,7 +2633,7 @@ impl Survivor {
             said.push(seen.is_some_and(|m| near(m.place, whole.place)));
             said.push(seen.is_some_and(|m| near((m.next_zone.0, m.next_zone.1), (whole.next_zone.0, whole.next_zone.1))));
         }
-        let part = |kind: SightKind| {
+        let part = |look: &Look, kind: SightKind| {
             let sensed: Vec<Sight> = look.sights.iter().filter(|s| s.kind == kind).copied().collect();
             matched(&told_sights(game, kind), &sensed, same_sight)
         };
@@ -2650,17 +2662,17 @@ impl Survivor {
             let believed: Vec<f32> = self.sounds.beliefs(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age * 30.0 < self.went.len() as f32).map(|b| b.at).collect();
             now.shooters = matched(&shooters.iter().map(|s| s.1).collect::<Vec<_>>(), &believed, |a, b| turn_between(a, b).abs() < SAME_SIDE);
         }
-        if !signs.map_open {
+        if let Some(look) = looked {
             let ways = told_ways(game);
-            now.people = part(SightKind::Person);
-            now.things = part(SightKind::Thing);
+            now.people = part(look, SightKind::Person);
+            now.things = part(look, SightKind::Thing);
             now.open = (ways.iter().zip(&look.ways).filter(|(a, b)| same_way(**a, **b)).count() as u32, WAYS as u32);
         }
         eprintln!(
             "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{} shooters {}/{} heading {}/1 compass {}/1",
             game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1, now.shooters.0, now.shooters.1, u32::from(said[0]), u32::from(compass.is_some_and(|h| turn_between(h, me.yaw).abs() < 0.02))
         );
-        if let Some(out) = std::env::var_os("BATTLE_KEEPS").filter(|_| !signs.map_open) {
+        if let Some((out, look)) = std::env::var_os("BATTLE_KEEPS").zip(looked) {
             if let Err(e) = self.keep(game, frame, look, &out.to_string_lossy()) {
                 eprintln!("[BATTLE KEEPS] {e:#}");
             }

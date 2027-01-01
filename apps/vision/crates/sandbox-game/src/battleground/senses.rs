@@ -178,6 +178,9 @@ const LEAST_POINTS: u32 = 10;
 /// Truth: who can be seen in the picture, by the points that are really his. A chest behind a wall hides nobody whose head looks over it.
 pub fn people_shown(game: &Battle) -> Vec<Shown> {
     if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.map_open) {
+        if !game.sees_his_screen() {
+            return Vec::new();
+        }
         // Himself as well: from there he is one of those on the ground.
         let hung = super::from_air::Hung::of(game);
         return hung.map_or_else(|| super::from_air::shown(game, &cam), |h| super::from_air::shown_through(game, &h)).into_iter().filter(|s| s.1 >= LEAST_POINTS).map(|(who, points, x, y, _, _)| {

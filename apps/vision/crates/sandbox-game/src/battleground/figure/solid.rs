@@ -106,6 +106,26 @@ pub enum Kind {
     Print,
     /// The band that tells a side, with a strip that throws light back.
     Band,
+    // From here on what forms of a gun are finished with (finish.rs).
+    /// Steel with a dull grey-black coat.
+    Phosphate,
+    /// Light metal with a hard coat.
+    Anodised,
+    /// Pressed steel, blued and oiled.
+    Blued,
+    /// The bolt and what it rubs: bare.
+    Bright,
+    /// Plastic as it comes out of the mould, and the same with points cut into it for the hand.
+    Moulded,
+    Stipple,
+    /// Oiled wood.
+    Oiled,
+    /// Soft rubber.
+    Pad,
+    /// The dark inside of a hole.
+    Hole,
+    /// A coated lens. One sees through it where that is asked (bodycam_arms.rs).
+    Glassy,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +135,13 @@ pub struct Paint {
     pub c3: V,
     pub kind: Kind,
     pub seed: u32,
+}
+
+impl Paint {
+    /// How much of a coat is gone where it rubs: the third colour says it for finishes, in parts of 255. None said: as it is for most.
+    pub(super) fn rubbed(&self) -> f32 {
+        if self.c3 == self.c { 1.0 } else { self.c3[0] / 255.0 }
+    }
 }
 
 pub fn paint(kind: Kind, c: V) -> Paint {
@@ -134,6 +161,8 @@ pub enum Shape {
     Drum,
     /// All that lies behind every one of its planes.
     Hull(Vec<(V, f32)>),
+    /// Made in a workshop (form.rs).
+    Made(std::sync::Arc<super::form::Form>),
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +189,8 @@ pub struct Solid {
     pub rag: f32,
     /// A frame that several solids share, so that what is painted on them goes on from one to the next: a face.
     pub on: Option<([V; 3], V)>,
+    /// What stands about it and keeps the sky from it, in its own space.
+    pub air: Option<std::sync::Arc<super::form::Airs>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +199,15 @@ pub struct Hit {
     /// Not one long yet, in the space of the solid.
     pub(super) n: V,
     pub(super) p: V,
+    /// 1 on an edge that was taken off.
+    pub(super) worn: f32,
+}
+
+impl Hit {
+    /// The same, of a line that began so much nearer.
+    pub fn after(self, by: f32) -> Self {
+        Hit { t: self.t + by, ..self }
+    }
 }
 
 #[inline]
@@ -192,7 +232,7 @@ fn slabs(o: V, d: V) -> Option<(f32, V)> {
 
 impl Solid {
     fn new(axes: [V; 3], o: V, shape: Shape, paint: Paint, ends: [(V, f32); 2]) -> Self {
-        let mut s = Solid { m: axes, axes: axes.map(unit), long: axes.map(|v| 1.0 / len(v).max(1e-9)), o, shape, paint, ends, round: ([0.0; 3], 0.0), fine: false, along: 0.0, crease: [0.0; 2], rag: 0.0, on: None };
+        let mut s = Solid { m: axes, axes: axes.map(unit), long: axes.map(|v| 1.0 / len(v).max(1e-9)), o, shape, paint, ends, round: ([0.0; 3], 0.0), fine: false, along: 0.0, crease: [0.0; 2], rag: 0.0, on: None, air: None };
         s.rounds();
         s
     }
@@ -248,7 +288,33 @@ impl Solid {
             Shape::Cube => o.iter().all(|v| v.abs() < 1.0),
             Shape::Drum => o[1].abs() < 1.0 && o[0] * o[0] + o[2] * o[2] < 1.0,
             Shape::Hull(planes) => planes.iter().all(|(n, high)| dot(*n, o) < *high),
+            // Its skin is so exact that a line from it does not meet it again.
+            Shape::Made(_) => false,
         }
+    }
+
+    /// As [`Solid::meets`], where only what is met before `least` counts.
+    #[inline]
+    pub fn meets_before(&self, o: V, d: V, least: f32) -> Option<Hit> {
+        if let Shape::Made(form) = &self.shape {
+            let (o, d) = (into(&self.m, sub(o, self.o)), into(&self.m, d));
+            return form.meets(o, d, least).map(|(t, n, worn)| Hit { t, n, p: add(o, mul(d, t)), worn });
+        }
+        self.meets(o, d).filter(|h| h.t < least)
+    }
+
+    /// About how far along `d`, one long, it begins.
+    pub fn begins(&self, o: V, d: V) -> f32 {
+        let of_balls = || { let [(a, ra), (b, rb)] = self.ends; let u = sub(b, a); let t = (dot(sub(o, a), u) / dot(u, u).max(1e-9)).clamp(0.0, 1.0); len(sub(lerp(a, b, t), o)) - ra.max(rb) };
+        if let Shape::Made(form) = &self.shape { form.begins(into(&self.m, sub(o, self.o)), into(&self.m, d)).unwrap_or_else(of_balls) } else { of_balls() }
+    }
+
+    /// Whether something of it may be met by lines that go apart from `d`, one long, by no more than `wide` a metre. True also where that is not known.
+    pub fn is_near(&self, o: V, d: V, wide: f32) -> bool {
+        let Shape::Made(form) = &self.shape else { return true };
+        // A form keeps its measures, however large the solid is.
+        let d = into(&self.m, d);
+        form.is_near(into(&self.m, sub(o, self.o)), unit(d), wide)
     }
 
     /// Where a line from `o` along `d` first meets it, as a part of `d`.
@@ -268,7 +334,7 @@ impl Solid {
                     let ragged = || if self.rag > 0.0 { self.rag * (noise(self.paint.seed ^ 41, mul(p, 5.0)).0 - 0.5) } else { 0.0 };
                     if t > 0.0 && cut.is_none_or(|(n, far)| dot(n, p) > far + ragged()) {
                         // From inside of the shell one sees its lining.
-                        return Some(Hit { t, n: if dot(p, d) > 0.0 { mul(p, -1.0) } else { p }, p });
+                        return Some(Hit { t, n: if dot(p, d) > 0.0 { mul(p, -1.0) } else { p }, p, worn: 0.0 });
                     }
                     cut.as_ref()?;
                 }
@@ -288,7 +354,7 @@ impl Solid {
                     let y = m1 - ra * rr + t * m2;
                     if y > 0.0 && y < d2 && t > 0.0 {
                         let p = add(o, mul(rd, t));
-                        return Some(Hit { t: t / long, n: [d2 * p[0], d2 * p[1] - high * y, d2 * p[2]], p });
+                        return Some(Hit { t: t / long, n: [d2 * p[0], d2 * p[1] - high * y, d2 * p[2]], p, worn: 0.0 });
                     }
                 }
                 let (h1, h2) = (m3 * m3 - m5 + ra * ra, m6 * m6 - m7 + rb * rb);
@@ -302,13 +368,13 @@ impl Solid {
                         }
                     }
                 }
-                best.map(|(t, n)| Hit { t: t / long, n, p: add(o, mul(rd, t)) })
+                best.map(|(t, n)| Hit { t: t / long, n, p: add(o, mul(rd, t)), worn: 0.0 })
             }
             Shape::Cube => slabs(o, d).map(|(t, n)| {
                 // The light goes round its edges a little.
                 let p = at(t);
                 let soft = p.map(|v| (v * v * v * v).powi(3) * v.signum() * 0.7);
-                Hit { t, n: add(n, soft), p }
+                Hit { t, n: add(n, soft), p, worn: 0.0 }
             }),
             Shape::Drum => {
                 let (a, b, c) = (d[0] * d[0] + d[2] * d[2], o[0] * d[0] + o[2] * d[2], o[0] * o[0] + o[2] * o[2] - 1.0);
@@ -320,11 +386,11 @@ impl Solid {
                 let p = at(t);
                 let ragged = if self.rag > 0.0 { self.rag * noise(self.paint.seed ^ 41, [p[0] * 1.6, 0.0, p[2] * 1.6]).0 } else { 0.0 };
                 if t > 0.0 && p[1] <= 1.0 && p[1] >= -1.0 + ragged {
-                    return Some(Hit { t, n: [p[0], 0.0, p[2]], p });
+                    return Some(Hit { t, n: [p[0], 0.0, p[2]], p, worn: 0.0 });
                 }
                 let t = (-d[1].signum() - o[1]) / if d[1].abs() < 1e-9 { return None } else { d[1] };
                 let p = at(t);
-                (t > 0.0 && p[0] * p[0] + p[2] * p[2] <= 1.0).then_some(Hit { t, n: [0.0, -d[1].signum(), 0.0], p })
+                (t > 0.0 && p[0] * p[0] + p[2] * p[2] <= 1.0).then_some(Hit { t, n: [0.0, -d[1].signum(), 0.0], p, worn: 0.0 })
             }
             Shape::Hull(planes) => {
                 let (mut near, mut far, mut n) = (0.0f32, f32::INFINITY, [0.0; 3]);
@@ -342,8 +408,9 @@ impl Solid {
                         far = far.min(-over / falls);
                     }
                 }
-                (near < far && near > 0.0).then(|| Hit { t: near, n, p: at(near) })
+                (near < far && near > 0.0).then(|| Hit { t: near, n, p: at(near), worn: 0.0 })
             }
+            Shape::Made(form) => form.meets(o, d, f32::INFINITY).map(|(t, n, worn)| Hit { t, n, p: at(t), worn }),
         }
     }
 
@@ -447,6 +514,19 @@ impl Heap {
         self.push(Solid::new([mul(x, 1.0 / r), mul(y, 2.0 / len(sub(b, a))), mul(z, 1.0 / (r * deep))], lerp(a, b, 0.5), Shape::Drum, paint, [(a, r), (b, r)]));
     }
 
+    /// A form in a frame of its own, as [`Heap::block`].
+    pub fn made(&mut self, o: V, axes: [V; 3], form: &std::sync::Arc<super::form::Form>, air: &std::sync::Arc<super::form::Airs>, paint: Paint) {
+        let (lo, hi) = (form.lo, form.hi);
+        let half = mul(sub(hi, lo), 0.5);
+        let k = (0..3).max_by(|a, b| half[*a].total_cmp(&half[*b])).unwrap_or(0);
+        let r = half[(k + 1) % 3].hypot(half[(k + 2) % 3]);
+        let out = |p: V| add(o, add(add(mul(axes[0], p[0]), mul(axes[1], p[1])), mul(axes[2], p[2])));
+        let (mid, end) = (out(lerp(lo, hi, 0.5)), mul(axes[k], half[k]));
+        let mut s = Solid::new(axes, o, Shape::Made(form.clone()), paint, [(sub(mid, end), r), (add(mid, end), r)]);
+        s.air = Some(air.clone());
+        self.push(s);
+    }
+
     /// Everything behind the planes; `lo` and `hi` are the corners of a box about it.
     pub fn hull(&mut self, planes: Vec<(V, f32)>, lo: V, hi: V, paint: Paint) {
         let half = mul(sub(hi, lo), 0.5);
@@ -505,6 +585,9 @@ pub fn noise(seed: u32, p: V) -> (f32, V) {
 /// How the skin of a solid looks at a hit: its colour, its normal in the model, and how much it shines. `point` is the size of a point of the picture
 /// there, in metres: what is finer has given way to its middle. `flat`: 1 where the eye looks straight at it, 0 along its skin.
 pub fn skin(s: &Solid, h: &Hit, at: V, point: f32, flat: f32) -> (V, V, f32) {
+    if s.paint.kind as u8 >= Kind::Phosphate as u8 {
+        return super::finish::skin(s, h, point);
+    }
     if s.paint.kind as u8 >= Kind::Drab as u8 {
         return super::stuff::skin(s, h, at, point);
     }
@@ -656,6 +739,9 @@ fn face(p: &Paint, [x, y, z]: V, shows: &dyn Fn(f32) -> f32) -> V {
 
 /// The colour that comes to the eye from a hit. `open`: how much of the sun gets there; `to_eye` and `n` in the world, one long.
 pub fn lights(style: &Style, kind: Kind, c: V, n: V, gloss: f32, open: f32, shut: f32, to_eye: V) -> V {
+    if kind as u8 >= Kind::Phosphate as u8 {
+        return super::finish::lights(style, kind, c, n, gloss, open, shut, to_eye);
+    }
     if kind as u8 >= Kind::Drab as u8 {
         return super::stuff::lights(style, kind, c, n, gloss, open, shut, to_eye);
     }

@@ -832,6 +832,11 @@ impl Survivor {
         if let Some((act, heading, stance, at, runs)) = self.behind.acted.take() {
             self.behind.covers.goes(&act, heading, stance, self.now.saturating_sub(at) as u32, runs);
         }
+        if self.looks_from_above(frame) {
+            // Nothing in this picture can be set beside one of its own.
+            (self.behind.ran, self.behind.glimpse) = (None, None);
+            return;
+        }
         if let Some((before, at)) = self.behind.ran.take().filter(|_| !signs.map_open) {
             if still_there(&before, frame, &self.how_it_stood()) {
                 // It ran and sees what it saw.
