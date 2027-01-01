@@ -944,7 +944,8 @@ impl Survivor {
         (self.got_out, self.tried_way) = (self.indoors, Some(self.indoors));
         // It looks at the leaf it wants: the key moves that one alone.
         let mut act = turn(right, &[]);
-        if self.kicks_it(heading + right) {
+        // Locked, and it has no key: with the boot, or not at all.
+        if self.kicks_it(heading + right) || self.body.locked_out && self.boots && self.own.legs > super::kicks::LEGS_KICK {
             self.kicked += 1;
             self.own.legs = (self.own.legs - super::kicks::LEGS_KICK).max(0.0);
             act.extend([StepInput::hold(&["LeftShift", "f"], 1), StepInput::wait(super::kicks::LASTS + 3)]);
@@ -2175,6 +2176,11 @@ impl Survivor {
         }
         if signs.worse {
             self.passed.stands_before(self.now);
+        }
+        if !signs.can_pick && !self.hurry {
+            if let Some(act) = self.body.looks_into_it(self.now) {
+                return act;
+            }
         }
         if signs.can_pick && self.after_thing < 40 {
             use super::kit::Want;

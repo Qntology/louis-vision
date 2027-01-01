@@ -869,6 +869,9 @@ impl Battle {
         if config.close {
             super::green::fuller(&land, &mut blocks);
         }
+        // Last of all that has a number.
+        let (stands, painted) = if config.whole && plan.is_none() && config.close { super::home_chests::furnishes(seed, &houses, &mut blocks) } else { Default::default() };
+        let homes = homes.map(|mut h| { if let Some(h) = Arc::get_mut(&mut h) { h.paint.extend(painted); } h });
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -917,7 +920,7 @@ impl Battle {
         if let Some(plan) = plan {
             battle.begins_raid(plan);
         } else if battle.config.whole {
-            battle.begins_whole();
+            battle.begins_whole(stands);
         }
         battle
     }
@@ -937,6 +940,9 @@ impl Battle {
         self.swinging.clear();
         self.houses = Arc::default();
         self.outdoors = Arc::default();
+        if let Some(r) = self.raid.as_mut().filter(|_| self.config.mode.is_zone()) {
+            (r.locks, r.chests, r.crew.home) = (Vec::new(), Vec::new(), None);
+        }
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         // Whoever stood on a hill stands on the plain now.
         let ground = self.land.clone();
@@ -2647,7 +2653,9 @@ impl Battle {
             return;
         }
         let (x, z, armed) = { let f = &self.fighters[i]; (f.x, f.z, f.armed) };
-        let safe = |l: &&Loot| !l.taken && self.next_zone.outside(l.x, l.z) == 0.0;
+        let locked = self.locked_houses();
+        let shut_in = |x: f32, z: f32| locked.iter().any(|h| { let h = &self.houses[*h]; x > h.lo[0] && x < h.hi[0] && z > h.lo[1] && z < h.hi[1] });
+        let safe = |l: &&Loot| !l.taken && self.next_zone.outside(l.x, l.z) == 0.0 && !shut_in(l.x, l.z);
         let wanted = |l: &&Loot| if armed { l.kind != LootKind::Rifle } else { l.kind == LootKind::Rifle };
         let found = self.loot.iter().filter(safe).filter(wanted).filter(|l| self.wants(i, l) && !self.has_no_use(i, l)).map(|l| (l, (l.x - x).hypot(l.z - z))).filter(|(_, d)| *d < 120.0).min_by(|a, b| a.1.total_cmp(&b.1));
         let found = found.map(|(l, far)| ((l.x, l.z, l.y), far));

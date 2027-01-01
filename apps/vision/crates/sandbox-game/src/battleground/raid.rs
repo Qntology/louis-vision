@@ -227,7 +227,7 @@ impl Battle {
 
     /// The whole game on the island: everybody has a body of seven parts, the player a bag and kinds of rounds, and food and dressings lie in the houses.
     /// The zone, the plane and all that lay there stay as they are.
-    pub(super) fn begins_whole(&mut self) {
+    pub(super) fn begins_whole(&mut self, stands: Vec<(Stand, usize)>) {
         // With dice of their own: nothing else lies elsewhere for it.
         let mut dice = Rng::new(self.seed ^ 0x7768_6f6c);
         let mut lying = Vec::new();
@@ -251,15 +251,73 @@ impl Battle {
         }
         let n = self.fighters.len();
         let (crew, kinds) = self.musters_the_island(&mut dice);
+        let (chests, locks) = self.locks_some(stands, crew.home, &mut dice);
         let mut bodies = vec![Body::default(); n];
         for (b, _) in bodies.iter_mut().zip(&crew.roles).filter(|(_, r)| **r == super::crew::Role::Boss) {
             b.limbs.iter_mut().for_each(|l| (l.hp, l.most) = (l.hp * super::crew::TOUGH, l.most * super::crew::TOUGH));
         }
         self.raid = Some(Box::new(Raid {
-            stage: Arc::default(), bag: Bag::default(), open: false, chosen: 0, lying, chests: Vec::new(), search: None, locks: Vec::new(), leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds,
+            stage: Arc::default(), bag: Bag::default(), open: false, chosen: 0, lying, chests, search: None, locks, leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds,
             origins: HashMap::new(), own_loot: HashSet::new(), own_guns: [false; 2], own_worn: [false; 2], crew, bodies: if on_trial("one-health") { Vec::new() } else { bodies },
             treated: 0, quiet: false, fed: on_trial("no-hunger"), walks: vec![Walk::default(); n], searched: 0, dropped: 0,
         }));
+    }
+
+    /// Fills the chests and locks some houses, each with its key in two chests near it that are not locked in themselves.
+    fn locks_some(&self, stands: Vec<(Stand, usize)>, home: Option<usize>, dice: &mut Rng) -> (Vec<Holds>, Vec<(u32, u8)>) {
+        let doors = |h: usize| self.houses[h].openings.iter().filter(|o| !o.window).flat_map(|o| self.leaves(o)).map(|d| d as u32).collect::<Vec<_>>();
+        let locked: Vec<bool> = stands.iter().map(|(_, h)| dice.below(100) < super::home_chests::LOCKED && self.houses[*h].storeys > 1 && Some(*h) != home && !on_trial("no-locks") && !doors(*h).is_empty()).collect();
+        let mut chests: Vec<Holds> = stands.iter().zip(&locked).map(|((s, _), l)| Holds { stand: *s, left: super::home_chests::fills(s, *l, dice), searched: false }).collect();
+        let mut locks = Vec::new();
+        for (n, (s, h)) in stands.iter().enumerate().filter(|(n, _)| locked[*n]) {
+            let mut open: Vec<usize> = (0..stands.len()).filter(|k| !locked[*k]).collect();
+            open.sort_by(|a, b| { let far = |k: usize| (stands[k].0.at[0] - s.at[0]).hypot(stands[k].0.at[2] - s.at[2]); far(*a).total_cmp(&far(*b)) });
+            open.truncate(8);
+            if open.is_empty() {
+                continue;
+            }
+            let key = [wares::STRONG_KEY, wares::WEST_KEY, wares::EAST_KEY][n % 3];
+            for _ in 0..2 {
+                chests[open[dice.below(open.len() as u32) as usize]].left.push(key);
+            }
+            locks.extend(doors(*h).into_iter().map(|d| (d, key)));
+        }
+        (chests, locks)
+    }
+
+    /// The houses whose doors are locked, each once.
+    pub(super) fn locked_houses(&self) -> Vec<usize> {
+        if self.in_works() {
+            return Vec::new();
+        }
+        let mut all: Vec<usize> = self.raid.iter().flat_map(|r| &r.locks).map(|l| self.door(l.0 as usize).house as usize).collect();
+        all.dedup();
+        all
+    }
+
+    /// Kicked in, the lock of a door of the island is gone, and that of its other leaf.
+    pub(super) fn breaks_the_lock(&mut self, d: usize) {
+        if self.in_works() {
+            return;
+        }
+        let twin = self.door(d).twin;
+        if let Some(r) = self.raid.as_mut() {
+            r.locks.retain(|l| l.0 as usize != d && Some(l.0) != twin.map(|t| t as u32));
+        }
+    }
+
+    /// On the island a gun, a part and armour out of a chest lie there as such, for whoever can use them.
+    fn lays_as_such(&mut self, ware: u8, at: [f32; 3]) -> bool {
+        match of(ware).sort {
+            Sort::Gun(gun) => self.lying.push(Lying { what: Find::Gun(Piece { gun, mag: 0, parts: Parts::default() }), at, taken: false }),
+            Sort::Part { slot, kind } => self.lying.push(Lying { what: Find::Part { slot, kind }, at, taken: false }),
+            Sort::Armour { vest, level } => {
+                let kind = if vest { LootKind::Vest } else { LootKind::Helmet };
+                self.lays_kit(kind, Kit::new(kind, level), at);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Puts everybody into the works: called once, when the match has been made as every other is.
@@ -657,7 +715,9 @@ impl Battle {
                         let long = dx.hypot(dz).max(0.1);
                         let (x, z) = (s.before[0] - 0.3 * dx / long + 0.4 * k * dz / long, s.before[2] - 0.3 * dz / long - 0.4 * k * dx / long);
                         let y = self.lies_at(x, z, s.before[1] + 0.1);
-                        r.lying.push(Lies { ware, at: [x, y, z], found: true, left: wares::whole(ware), taken: false });
+                        if works || !self.lays_as_such(ware, [x, y, z]) {
+                            r.lying.push(Lies { ware, at: [x, y, z], found: true, left: wares::whole(ware), taken: false });
+                        }
                     }
                     if r.chests[n].left.is_empty() {
                         (r.search, r.chests[n].searched) = (None, true);
@@ -816,7 +876,11 @@ pub(super) mod tests {
     }
 
     pub fn on_the_island(bots: u32) -> Battle {
-        let mut b = Battle::new(5, BattleConfig { whole: true, size_m: 400.0, bots, like: false, drones: false, ..BattleConfig::field() });
+        on_an_island(5, 400.0, bots)
+    }
+
+    pub fn on_an_island(seed: u64, size_m: f32, bots: u32) -> Battle {
+        let mut b = Battle::new(seed, BattleConfig { whole: true, size_m, bots, like: false, drones: false, ..BattleConfig::field() });
         (b.config.like, b.goes_on, b.green) = (true, true, None);
         b
     }

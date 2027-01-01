@@ -167,7 +167,7 @@ impl Battle {
     /// Begins to kick in a shut door. False: he cannot just now.
     pub(super) fn kicks_in(&mut self, i: usize, d: usize) -> bool {
         let f = &self.fighters[i];
-        if !self.config.kicks_doors || f.boots.kick.is_some() || f.stance == 2 || f.swims || f.has_no_hand() || f.throw_left > 0 || !self.is_shut(d) || self.doors[d].opens || self.wants_key(d).is_some() {
+        if !self.config.kicks_doors || f.boots.kick.is_some() || f.stance == 2 || f.swims || f.has_no_hand() || f.throw_left > 0 || !self.is_shut(d) || self.doors[d].opens || self.in_works() && self.wants_key(d).is_some() {
             return false;
         }
         let (at, _) = self.before_the_lock(i, d);
@@ -276,6 +276,8 @@ impl Battle {
             return;
         }
         (s.opens, s.hard, s.shakes) = (true, true, false);
+        // On the island a lock gives way with the door. Those of the works are of steel, and nobody kicks them.
+        self.breaks_the_lock(d);
         self.in_his_seat(i, |b| b.tally.doors += 1);
         self.throws_back(i, d, outside);
         self.leaf_breaks_panes(i, d);

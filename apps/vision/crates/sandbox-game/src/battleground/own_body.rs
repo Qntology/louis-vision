@@ -21,6 +21,11 @@ pub(super) struct OwnBody {
     thing: Option<Thing>,
     rounds: Option<[u8; 2]>,
     treats: bool,
+    /// It stands before something that can be searched; it is searching; the door before it is locked and it has no key.
+    may_search: bool,
+    searches: bool,
+    pub locked_out: bool,
+    searched_at: Option<u64>,
     /// When it pressed the key, until something came of it.
     pressed: Option<u64>,
     not_before: u64,
@@ -45,6 +50,7 @@ impl OwnBody {
         let signs = read(frame);
         self.body = signs.body.or(self.body);
         (self.thing, self.rounds, self.treats) = (signs.thing, signs.rounds, signs.treating.is_some());
+        (self.may_search, self.searches, self.locked_out) = (signs.can_search, signs.searching.is_some(), signs.locked == Some(false));
         if let Some(at) = self.pressed {
             if self.treats {
                 self.pressed = None;
@@ -59,6 +65,21 @@ impl OwnBody {
     pub fn wants(&self) -> Option<bool> {
         let thing = self.thing.filter(|_| self.on)?;
         Some(thing.room && matches!(of(thing.ware).sort, Sort::Rounds(_) | Sort::Medical { .. } | Sort::Cure(_) | Sort::Meal { .. } | Sort::Thrown(_)))
+    }
+
+    /// Searches what it stands before. Two seconds without the bar, and it is done or it was never begun.
+    pub fn looks_into_it(&mut self, now: u64) -> Option<Vec<StepInput>> {
+        if !self.on {
+            return None;
+        }
+        if self.searches {
+            return Some(vec![StepInput::wait(10)]);
+        }
+        if self.may_search && self.searched_at.is_none_or(|at| now > at + 2 * u64::from(STEPS_PER_S)) {
+            self.searched_at = Some(now);
+            return Some(vec![StepInput::hold(&["f"], 1), StepInput::wait(6)]);
+        }
+        None
     }
 
     /// It takes something up that may be just what was missing.

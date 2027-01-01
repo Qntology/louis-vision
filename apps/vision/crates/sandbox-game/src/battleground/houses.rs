@@ -97,7 +97,7 @@ fn paper() -> &'static [Vec<f32>] {
 }
 
 /// Clouds, 0 to 1 and 0.5 in the middle; `u` and `v` in whole sheets of paper, `px` how much of a sheet a point is wide.
-fn cloud(u: f32, v: f32, px: f32) -> f32 {
+pub(super) fn cloud(u: f32, v: f32, px: f32) -> f32 {
     let paper = paper();
     let mut level = 0;
     let mut wide = px * SIDE as f32 * 0.8;
@@ -1590,9 +1590,16 @@ impl View<'_> {
         let Some(h) = home else {
             if let Some(homes) = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i)) {
                 let (light, s, long) = (in_a_room(style, n, 0.0, 1.0), if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] });
+                let chest = self.game.chest_drawn(i, facing_x);
                 for y in rows.filter(|y| to.depth[*y] >= near) {
                     let up = up_at(y);
                     let c = homes.painted(i, s, up, ps.max(pv)).unwrap_or(CONCRETE);
+                    if let Some((kind, front)) = chest {
+                        let c = super::home_chests::side_of_a_chest(kind, front, c, [s, long], [up - b.y[0], b.y[1] - b.y[0]], [ps, pv], i);
+                        to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * light[k]), near, curtain));
+                        to.whose[y] = 0;
+                        continue;
+                    }
                     // A darker rim, so that one box is told from the next, and dirt at its foot.
                     let rim = band(s, 0.03, long - 0.03, ps) * band(up, b.y[0] + 0.03, b.y[1] - 0.03, pv);
                     let c = times(c, (0.72 + 0.28 * rim) * (0.84 + 0.16 * rise(0.0, 0.35, up - b.y[0])));
