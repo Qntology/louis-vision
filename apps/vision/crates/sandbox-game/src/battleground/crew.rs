@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::armour::Kit;
 use super::body::Body;
 use super::foundry::{Area, GROUND};
-use super::kit::{Parts, Piece, COMPENSATOR, LAMP, LONGER, MAGAZINE, MUZZLE, RAIL};
+use super::kit::{Piece, COMPENSATOR, LAMP, LONGER, MAGAZINE, MUZZLE, RAIL};
 use super::raid::Lies;
 use super::rounds::{HARD, PLAIN, SOFT};
 use super::wares::{self, Use};
@@ -79,7 +79,7 @@ impl Battle {
                 _ => (0, 2, 2, if e < 0.5 { HARD } else { PLAIN }),
             };
             kinds[i] = kind;
-            let parts = Parts::default().with(RAIL, LAMP);
+            let parts = self.config.begins_with(gun).with(RAIL, LAMP);
             let parts = if role == Role::Boss { parts.with(MUZZLE, COMPENSATOR).with(MAGAZINE, LONGER) } else { parts };
             let f = &mut self.fighters[i];
             f.mind.level = level;

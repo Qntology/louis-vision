@@ -45,6 +45,11 @@ pub const TIMES: [f32; 7] = [1.0, 1.0, 1.0, 2.0, 3.0, real::SCOPE_TIMES, 6.0];
 /// The least power of [`SIX`]. Published.
 pub const LEAST_POWER: f32 = 3.0;
 
+/// How far the power of [`SIX`] goes down. With `parts_fit` it is the 1 to 6 power sight that carbines and marksmen's rifles are issued with.
+pub fn least_power(fit: bool) -> f32 {
+    if fit { 1.0 } else { LEAST_POWER }
+}
+
 /// Which slots a gun has. Published but for the last, the rail, which is ours.
 const HAS: [[bool; SLOTS]; 4] = [[true; 5], [true, true, false, true, true], [true; 5], [true, true, false, true, true]];
 /// Rounds more in a longer magazine: 40, 40, 35, 20. Published.
@@ -125,7 +130,12 @@ impl Parts {
 /// How wide a chest, how unsteady an eye and how much of a climb count is set so that the bare guns come out about as they did for the player on the
 /// shooting range (somebody who stands still, 50, 100 and 150 m: M416 0.58, 0.32, 0.17 of the rounds, AKM 0.68, 0.32, 0.17, UMP45 0.58, 0.28, 0.12).
 pub fn worth(gun: u8, parts: Parts, metres: f32) -> f32 {
-    let (g, d, kick) = (real::GUNS[gun as usize % 4], parts.does(), super::arms::KICKS[gun as usize % 4]);
+    worth_by(gun, parts, metres, false)
+}
+
+/// The same by the rules of fitting.rs, if `fit`.
+pub fn worth_by(gun: u8, parts: Parts, metres: f32, fit: bool) -> f32 {
+    let (g, d, kick) = (real::GUNS[gun as usize % 4], if fit { parts.does_on(gun) } else { parts.does() }, super::arms::KICKS[gun as usize % 4]);
     let sights = metres > 25.0;
     // Near by he shoots without the sights and does not stand still.
     let strays = if sights { super::world::STRAYS[2] } else { super::world::STRAYS[1] * 2.5 * d.blind } * d.strays;
@@ -142,16 +152,24 @@ pub fn worth(gun: u8, parts: Parts, metres: f32) -> f32 {
     let (now, mag) = (g.damage * STEPS_PER_S as f32 / every, parts.holds(gun) as f32);
     let long = mag * g.damage * STEPS_PER_S as f32 / (mag * every + g.reload_empty as f32 * d.loads);
     // The first round after the sights are up; at close range a high power costs more than it shows.
-    let slow = if sights { 1.0 - 0.2 * (d.comes_up - 1.0) } else { 1.0 - 0.03 * (parts.times() - 1.0) };
+    let near_by = if fit && parts.0[SIGHT] == SIX { least_power(fit) } else { parts.times() };
+    let slow = if sights { 1.0 - 0.2 * (d.comes_up - 1.0) } else { 1.0 - 0.03 * (near_by - 1.0) };
+    // A dot is found sooner near by too, and weight tells there.
+    let slow = if !fit { slow } else if sights { slow * super::fitting::reaches(gun, metres) } else { slow * (1.0 - 0.2 * (d.comes_up / Parts::default().does_on(gun).comes_up - 1.0)) * super::fitting::reaches(gun, metres) };
     // Who is not seen or heard to shoot is shot at less; a lamp is worth having for the rooms.
-    let hidden = [1.0, 1.0, 1.01, 1.03][parts.0[MUZZLE] as usize % 4];
+    let quiet = if !fit { 1.03 } else if gun == 2 { 1.05 } else { 1.02 };
+    let hidden = [1.0, 1.0, 1.01, quiet][parts.0[MUZZLE] as usize % 4];
     let lamp = if parts.0[RAIL] == LAMP { 1.04 } else { 1.0 };
     (0.67 * now + 0.33 * long) * hits * slow * hidden * lamp
 }
 
 /// Most fights are near, some are not.
 pub fn worth_of(p: &Piece) -> f32 {
-    [(12.0, 0.4), (40.0, 0.4), (90.0, 0.2)].iter().map(|(far, part)| part * worth(p.gun, p.parts, *far) / worth(0, Parts::default(), *far)).sum()
+    worth_of_by(p, false)
+}
+
+fn worth_of_by(p: &Piece, fit: bool) -> f32 {
+    [(12.0, 0.4), (40.0, 0.4), (90.0, 0.2)].iter().map(|(far, part)| part * worth_by(p.gun, p.parts, *far, fit) / worth_by(0, Parts::default(), *far, fit)).sum()
 }
 
 /// What lies there beyond the things of before.
@@ -203,6 +221,10 @@ pub struct Holds {
     pub hand: Option<Piece>,
     pub other: Option<Piece>,
     pub spare: u32,
+    /// With rounds for each gun of their own: how many he has of each beside those in the guns. None: `spare` goes into all of them.
+    pub rounds: Option<[u32; super::fitting::CALIBRES]>,
+    /// Parts go by the class of a gun (fitting.rs).
+    pub fit: bool,
     /// He may carry two.
     pub two: bool,
     /// What he wears, and whether his helmet leaves no room for a headset under it.
@@ -215,6 +237,16 @@ pub struct Holds {
 impl Holds {
     /// The rule for what lies there. A gun has to be a good deal better, for it takes time and a full magazine away.
     pub fn wants(&self, what: &Find) -> Want {
+        self.wants_made(what, None)
+    }
+
+    /// What a gun is worth to him, with the rounds that he has for it.
+    fn values(&self, p: &Piece) -> f32 {
+        worth_of_by(p, self.fit) * if self.rounds.is_some() { super::fitting::by_its_rounds(p.mag + self.spare_for(p.gun)) } else { 1.0 }
+    }
+
+    /// The same with what its sign says it is made for (fitting.rs).
+    pub fn wants_made(&self, what: &Find, make: Option<u8>) -> Want {
         if let Find::Wear(item) = what {
             return super::wear::wanted(&self.gear, self.tight, *item);
         }
@@ -225,18 +257,23 @@ impl Holds {
         let Some(hand) = self.hand else { return if matches!(what, Find::Gun(_)) { Want::Take } else { Want::Leave } };
         match what {
             Find::Gun(new) => {
-                let better = |old: &Piece| (new.mag > 0 || self.spare > 0) && worth_of(new) > WORTH_IT * worth_of(old);
+                let (loaded, spare) = (new.mag > 0, self.spare_for(new.gun));
+                let better = |old: &Piece| (loaded || spare > 0) && self.values(new) > WORTH_IT * self.values(old);
                 let kept = match self.other {
-                    None if self.two && (new.mag > 0 || self.spare > 0) => Want::Take,
-                    Some(other) if self.two && worth_of(&other) < worth_of(&hand) => if better(&other) { Want::Change } else { Want::Leave },
+                    None if self.two && (loaded || spare > 0) => Want::Take,
+                    Some(other) if self.two && self.values(&other) < self.values(&hand) => if better(&other) { Want::Change } else { Want::Leave },
                     _ if better(&hand) => Want::Take,
                     _ => Want::Leave,
                 };
-                if kept == Want::Leave && new.mag > 0 && self.spare < ENOUGH { Want::Rounds } else { kept }
+                if kept == Want::Leave && loaded && spare < ENOUGH && self.wants_rounds(new.gun) { Want::Rounds } else { kept }
             }
             Find::Part { slot, kind } => {
                 let gains = |p: &Piece| {
                     let s = *slot as usize;
+                    if self.fit {
+                        let with = Piece { parts: p.parts.with(s, *kind), ..*p };
+                        return super::fitting::fits(p.gun, s, *kind, make) && super::fitting::worth_as_used(&with) > 1.01 * super::fitting::worth_as_used(p);
+                    }
                     Parts::goes_on(p.gun, s, *kind) && worth_of(&Piece { parts: p.parts.with(s, *kind), ..*p }) > 1.01 * worth_of(p)
                 };
                 if gains(&hand) { Want::Take } else if self.other.as_ref().is_some_and(gains) { Want::Change } else { Want::Leave }
@@ -248,20 +285,20 @@ impl Holds {
     /// With nobody about the better of the two belongs into the hands: a part or an exchange may have left the worse one there.
     /// An empty one can be loaded there while there are rounds for it; without any the rounds in the guns decide first.
     pub fn rather_has_the_other(&self) -> bool {
-        let fires = |p: &Piece| p.mag > 0 || self.spare > 0;
-        self.hand.zip(self.other).is_some_and(|(hand, other)| fires(&other) && (!fires(&hand) || worth_of(&other) > RATHER * worth_of(&hand) && (self.spare > 0 || other.mag >= hand.mag)))
+        let fires = |p: &Piece| p.mag > 0 || self.spare_for(p.gun) > 0;
+        self.hand.zip(self.other).is_some_and(|(hand, other)| fires(&other) && (!fires(&hand) || self.values(&other) > RATHER * self.values(&hand) && (self.spare_for(other.gun) > 0 || other.mag >= hand.mag)))
     }
 }
 
 /// Whether the gun on his back is the better one at this distance by enough to be worth the time. Empty hands count for little when he is near.
-pub fn changes(hand: Piece, other: Piece, metres: f32) -> bool {
+pub fn changes(hand: Piece, other: Piece, metres: f32, fit: bool) -> bool {
     if other.mag == 0 {
         return false;
     }
     if hand.mag == 0 {
         return true;
     }
-    metres > 30.0 && worth(other.gun, other.parts, metres) > 1.5 * worth(hand.gun, hand.parts, metres)
+    metres > 30.0 && worth_by(other.gun, other.parts, metres, fit) > 1.5 * worth_by(hand.gun, hand.parts, metres, fit)
 }
 
 /// What he has beyond the gun in his hands.
@@ -288,6 +325,9 @@ pub struct Kit {
     pub gear: super::wear::Gear,
     /// His drone and his wires (drone.rs).
     pub pack: super::drone::Pack,
+    /// What is on his guns counts by their class (fitting.rs), and rounds for the guns that are not in his hands, by gun.
+    pub fit: bool,
+    pub rounds: [u32; super::fitting::CALIBRES],
 }
 
 impl Kit {
@@ -308,6 +348,11 @@ impl Kit {
 }
 
 impl Fighter {
+    /// What the parts on the gun in his hands do.
+    pub(super) fn does(&self) -> Does {
+        if self.kit.fit { self.kit.parts.does_on(self.gun) } else { self.kit.parts.does() }
+    }
+
     pub fn piece(&self) -> Option<Piece> {
         self.armed.then_some(Piece { gun: self.gun, mag: self.mag, parts: self.kit.parts })
     }
@@ -322,7 +367,7 @@ impl Fighter {
 
     /// Steps until the sights are up.
     pub(super) fn sights_up(&self) -> u32 {
-        (super::world::SIGHTS_UP as f32 * self.kit.parts.does().comes_up).round() as u32
+        (super::world::SIGHTS_UP as f32 * self.does().comes_up).round() as u32
     }
 }
 
@@ -369,12 +414,16 @@ impl Battle {
 
     /// How far the shots of somebody carry, of what a shot does. Published is only that a silencer makes it less; how much is assumed: 110 m for 450.
     pub(super) fn silenced(&self, by: usize) -> f32 {
-        if self.fighters.get(by).is_some_and(|f| f.kit.parts.0[MUZZLE] == SILENCER) { 0.25 } else { 1.0 }
+        match self.fighters.get(by).filter(|f| f.kit.parts.0[MUZZLE] == SILENCER) {
+            Some(f) if f.kit.fit => super::fitting::carries(f.gun),
+            Some(_) => 0.25,
+            None => 1.0,
+        }
     }
 
     pub(super) fn holds(&self, i: usize) -> Holds {
         let f = &self.fighters[i];
-        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight(), flier: (self.config.drones && self.is_a_player(i)).then(|| (if self.drones.iter().any(|d| d.by == i) { u8::MAX } else { f.kit.pack.drone }, f.kit.pack.wires)) }
+        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, rounds: self.config.calibres().then(|| f.rounds_by_calibre()), fit: self.config.parts_fit, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight(), flier: (self.config.drones && self.is_a_player(i)).then(|| (if self.drones.iter().any(|d| d.by == i) { u8::MAX } else { f.kit.pack.drone }, f.kit.pack.wires)) }
     }
 
     /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
@@ -384,7 +433,13 @@ impl Battle {
         let far = |x: f32, z: f32| (x - f.x).hypot(z - f.z);
         let mut all: Vec<(f32, Near, Option<Find>)> = self.loot.iter().enumerate().filter(|(_, l)| l.in_reach_of(f) && self.wants(i, l)).map(|(n, l)| (far(l.x, l.z), Near::Loot(n), as_find(l))).collect();
         all.extend(self.lying.iter().enumerate().filter(|(_, l)| !l.taken && (l.at[1] - f.y).abs() < 1.6 && far(l.at[0], l.at[2]) < 1.8).map(|(n, l)| (far(l.at[0], l.at[2]), Near::Lying(n), Some(l.what))));
-        let mut all: Vec<_> = all.into_iter().map(|(far, near, what)| (far, near, what, what.map_or(Want::Take, |w| holds.wants(&w)))).collect();
+        let mut all: Vec<_> = all.into_iter().map(|(far, near, what)| (far, near, what, what.map_or(Want::Take, |w| holds.wants_made(&w, self.make_of(near))))).collect();
+        for (_, near, _, want) in all.iter_mut() {
+            // Rounds for no gun of his.
+            if matches!(*near, Near::Loot(n) if self.loot[n].kind == LootKind::Ammo && self.has_no_use(i, &self.loot[n])) {
+                *want = Want::Leave;
+            }
+        }
         all.sort_by(|a, b| (a.3 == Want::Leave).cmp(&(b.3 == Want::Leave)).then(a.0.total_cmp(&b.0)));
         all.into_iter().map(|(_, near, what, want)| (near, what, want)).collect()
     }
@@ -405,19 +460,23 @@ impl Battle {
             return false;
         }
         let Some(&(near, what, want)) = self.at_his_feet(i).first() else { return false };
-        let Some(what) = what else { return false };
         // A bot leaves what it does not want. The player's key takes it, unless there is a door to open or a car to get into.
         if want == Want::Leave && (i != self.me || self.raid.is_some() || self.door_before(self.me).is_some_and(|d| self.is_shut(d)) || self.car_near().is_some()) {
             return true;
         }
+        let Some(what) = what else { return false };
         if i != self.me && want == Want::Change {
             self.changes_places(i);
         }
-        let origin = self.origin_of(near);
+        let (origin, make) = (self.origin_of(near), self.make_of(near));
         let on_the_back = self.config.two_guns && self.fighters[i].armed && self.fighters[i].kit.other.is_none();
         let done = match what {
             Find::Gun(gun) if want == Want::Rounds => {
-                self.gets_rounds(i, Some(origin.kind), gun.mag);
+                if self.config.calibres() {
+                    self.fighters[i].gets_calibre(gun.gun, gun.mag);
+                } else {
+                    self.gets_rounds(i, Some(origin.kind), gun.mag);
+                }
                 self.notes_emptied(i, origin);
                 self.lying.push(Lying { what: Find::Gun(Piece { mag: 0, ..gun }), at: self.place_of(near), taken: false });
                 true
@@ -427,7 +486,7 @@ impl Battle {
                 self.notes_taken(i, origin, on_the_back);
                 done
             }
-            Find::Part { slot, kind } => self.fits(i, slot as usize, kind),
+            Find::Part { slot, kind } => self.fits(i, slot as usize, kind, make),
             Find::Wear(item) => self.wears(i, item),
             Find::Drone { camera, left } => self.takes_drone(i, camera, left),
             Find::Wire => self.takes_wire(i),
@@ -460,19 +519,25 @@ impl Battle {
             }
             self.drops(i, Find::Gun(old));
         }
+        let calibres = self.config.calibres();
         let f = &mut self.fighters[i];
+        if calibres {
+            f.sorts_rounds(new.gun);
+        }
         f.takes_in_hand(new);
         f.kit.change = if f.kit.change > 0 { f.kit.change } else { READY[new.gun as usize % 4] };
         true
     }
 
     /// On the gun in his hands, else on the other. What was there falls to the ground.
-    fn fits(&mut self, i: usize, slot: usize, kind: u8) -> bool {
+    fn fits(&mut self, i: usize, slot: usize, kind: u8, make: Option<u8>) -> bool {
         if !self.config.parts && !(slot == SIGHT && kind == FOUR) {
             return false;
         }
+        let fit = self.config.parts_fit;
+        let goes = |gun: u8| if fit { super::fitting::fits(gun, slot, kind, make) } else { Parts::goes_on(gun, slot, kind) };
         let f = &mut self.fighters[i];
-        let (old, over, hand) = if f.armed && Parts::goes_on(f.gun, slot, kind) {
+        let (old, over, hand, gun) = if f.armed && goes(f.gun) {
             let old = f.kit.parts.0[slot];
             let (p, left) = (f.piece().expect("he is armed"), f.reload_left);
             f.takes_in_hand(Piece { parts: p.parts.with(slot, kind), ..p });
@@ -480,19 +545,24 @@ impl Battle {
             // Rounds for which there is no room any more go to the others.
             let over = f.mag.saturating_sub(f.kit.parts.holds(f.gun));
             f.mag -= over;
-            (old, over, true)
-        } else if let Some(p) = f.kit.other.as_mut().filter(|p| Parts::goes_on(p.gun, slot, kind)) {
+            (old, over, true, f.gun)
+        } else if let Some(p) = f.kit.other.as_mut().filter(|p| goes(p.gun)) {
             let old = p.parts.0[slot];
             p.parts = p.parts.with(slot, kind);
             let over = p.mag.saturating_sub(p.parts.holds(p.gun));
             p.mag -= over;
-            (old, over, false)
+            (old, over, false, p.gun)
         } else {
             return false;
         };
-        let kind = self.kind_in(i, hand);
-        self.gets_rounds(i, kind, over);
+        if self.config.calibres() {
+            self.fighters[i].gets_calibre(gun, over);
+        } else {
+            let kind = self.kind_in(i, hand);
+            self.gets_rounds(i, kind, over);
+        }
         if old > 0 {
+            self.notes_make(gun, slot);
             self.drops(i, Find::Part { slot: slot as u8, kind: old });
         }
         true
@@ -518,13 +588,17 @@ impl Battle {
         self.notes_fallen(i, first);
         self.leaves_wear(i);
         self.leaves_pack(i);
-        self.fighters[i].kit = Kit::default();
+        self.fighters[i].kit = Kit { fit: self.config.parts_fit, ..Kit::default() };
     }
 
     /// The two guns change places at once, and the time for it begins.
     fn changes_places(&mut self, i: usize) -> bool {
+        let calibres = self.config.calibres();
         let f = &mut self.fighters[i];
         let (Some(hand), Some(other)) = (f.piece(), f.kit.other) else { return false };
+        if calibres {
+            f.sorts_rounds(other.gun);
+        }
         f.takes_in_hand(other);
         (f.kit.other, f.kit.second, f.kit.change) = (Some(hand), !f.kit.second, READY[other.gun as usize % 4] + PUTS_AWAY);
         (f.heal_left, f.arms.last) = (0, 0);
@@ -553,7 +627,7 @@ impl Battle {
             kit.lamp_on = !kit.lamp_on;
         }
         if kit.parts.0[SIGHT] == SIX && more != less {
-            kit.power = (kit.times() + if more { 1.0 } else { -1.0 }).clamp(LEAST_POWER, TIMES[SIX as usize]);
+            kit.power = (kit.times() + if more { 1.0 } else { -1.0 }).clamp(least_power(kit.fit), TIMES[SIX as usize]);
         }
         if one && kit.second || two && !kit.second {
             self.takes_other_gun(self.me);
@@ -568,7 +642,7 @@ impl Battle {
         let f = &self.fighters[i];
         if let (Some(hand), Some(other), Some(known), 0) = (f.piece(), f.kit.other, f.mind.known, f.reload_left) {
             let far = (known.at.0 - f.x).hypot(known.at.1 - f.z);
-            if known.seen && changes(hand, other, far) {
+            if known.seen && changes(hand, other, far, self.config.parts_fit) {
                 self.takes_other_gun(i);
             }
         } else if f.mind.known.is_none() && f.reload_left == 0 && f.heal_left == 0 && self.holds(i).rather_has_the_other() {
@@ -585,7 +659,8 @@ impl Battle {
 
     /// By these rules a gun or a scope of before is not worth the way for him: else he would stand before it for ever.
     pub(super) fn has_no_use(&self, i: usize, l: &Loot) -> bool {
-        self.has_kits() && as_find(l).is_some_and(|what| self.holds(i).wants(&what) == Want::Leave)
+        self.has_kits() && as_find(l).is_some_and(|what| self.holds(i).wants_made(&what, self.make_of_loot(l)) == Want::Leave)
+            || l.kind == LootKind::Ammo && self.config.calibres() && !self.holds(i).wants_rounds(l.gun)
     }
 
     /// The nearest thing beyond those of before that a bot would go for, within reach of `best`.
@@ -598,13 +673,13 @@ impl Battle {
         let reach = best.min(if f.armed { 40.0 } else { 120.0 });
         let far = |at: &[f32; 3]| (at[0] - f.x).hypot(at[2] - f.z);
         let holds = self.holds(i);
-        let about = |at: &[f32; 3], what: &Find| {
+        let about = |at: &[f32; 3], what: &Find, make: Option<u8>| {
             // For something to wear nobody without a gun goes a way.
-            far(at) < if f.armed || !matches!(what, Find::Wear(_) | Find::Drone { .. } | Find::Wire) { reach } else { 3.0 } && self.next_zone.outside(at[0], at[2]) == 0.0 && match holds.wants(what) { Want::Leave => false, Want::Rounds => holds.spare < SHORT, _ => true }
+            far(at) < if f.armed || !matches!(what, Find::Wear(_) | Find::Drone { .. } | Find::Wire) { reach } else { 3.0 } && self.next_zone.outside(at[0], at[2]) == 0.0 && match holds.wants_made(what, make) { Want::Leave => false, Want::Rounds => (if let Find::Gun(p) = what { holds.spare_for(p.gun) } else { holds.spare }) < SHORT, _ => true }
         };
-        let lying = self.lying.iter().filter(|l| !l.taken && about(&l.at, &l.what)).map(|l| l.at);
+        let lying = self.lying.iter().enumerate().filter(|(n, l)| !l.taken && about(&l.at, &l.what, self.make_of(Near::Lying(*n)))).map(|(_, l)| l.at);
         // A second gun among the things of before.
-        let guns = self.loot.iter().filter(|l| f.armed && !l.taken && l.kind == LootKind::Rifle).filter_map(|l| Some(([l.x, l.y, l.z], as_find(l)?))).filter(|(at, what)| about(at, what)).map(|g| g.0);
+        let guns = self.loot.iter().filter(|l| f.armed && !l.taken && l.kind == LootKind::Rifle).filter_map(|l| Some(([l.x, l.y, l.z], as_find(l)?))).filter(|(at, what)| about(at, what, None)).map(|g| g.0);
         lying.chain(guns).min_by(|a, b| far(a).total_cmp(&far(b))).map(|at| (at[0], at[2], at[1]))
     }
 }
@@ -765,8 +840,8 @@ mod tests {
     fn the_better_gun_for_the_distance() {
         let far = Piece { parts: Parts([FOUR, COMPENSATOR, UPRIGHT, 0, 0]), ..piece(0) };
         let near = piece(1);
-        assert!(changes(near, far, 120.0) && !changes(far, near, 120.0) && !changes(near, far, 12.0));
-        assert!(changes(Piece { mag: 0, ..near }, far, 12.0) && !changes(Piece { mag: 0, ..near }, Piece { mag: 0, ..far }, 12.0));
+        assert!(changes(near, far, 120.0, false) && !changes(far, near, 120.0, false) && !changes(near, far, 12.0, false));
+        assert!(changes(Piece { mag: 0, ..near }, far, 12.0, false) && !changes(Piece { mag: 0, ..near }, Piece { mag: 0, ..far }, 12.0, false));
         // A better sight is worth more the farther he is.
         let gain = |m: f32| worth(0, Parts::default().with(SIGHT, FOUR), m) / worth(0, Parts::default(), m);
         assert!(gain(100.0) > gain(40.0) && gain(12.0) < 1.0);

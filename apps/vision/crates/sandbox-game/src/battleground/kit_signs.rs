@@ -27,6 +27,10 @@ const LAMP_OFF: [f32; 3] = [112.0, 116.0, 124.0];
 /// Beside the sign that something can be taken up: what it is.
 const FOUND_AT: (usize, usize) = (PICK_AT.0 + 92, PICK_AT.1);
 
+/// Behind that, on a plate of its own: one figure, 1 to 4 the gun it is for, 5 whatever has a rail. So far off that no figure of the other runs into it.
+const MAKE_AT: (usize, usize, usize, usize) = (FOUND_AT.0 + 54, FOUND_AT.1, 20, 26);
+const MAKE_END: (usize, usize, usize) = (MAKE_AT.0 + 14, MAKE_AT.1 + 5, DOT_PX);
+
 /// What these signs say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct KitSigns {
@@ -40,6 +44,8 @@ pub struct KitSigns {
     pub lamp: Option<bool>,
     /// What lies at the feet, if it is a gun or a part.
     pub found: Option<Find>,
+    /// For what it is made, or for which gun the rounds are that lie there, with `parts_fit` (fitting.rs).
+    pub make: Option<u8>,
 }
 
 /// A gun as two numbers without a nought at their beginning: which it is and its sight; muzzle, grip, magazine and rail.
@@ -82,8 +88,12 @@ pub fn read(frame: &GameFrame) -> KitSigns {
         let (gun, parts) = gun_of(first, read_number(frame, (FOUND_AT.0 + 84, FOUND_AT.1 + 5, DOT_PX), INK)?)?;
         Some(Find::Gun(Piece { gun, mag: magazine(frame, FOUND_AT.0 + 114, FOUND_AT.1 + 5)?, parts }))
     };
+    let found = found();
+    // Beside a gun nothing of the kind stands: its number says it.
+    let framed = [(1, 1), (MAKE_AT.2 - 2, 1), (1, MAKE_AT.3 - 2), (MAKE_AT.2 - 2, MAKE_AT.3 - 2)].iter().all(|(a, b)| close_to(frame.pixel((MAKE_AT.0 + a) as u32, (MAKE_AT.1 + b) as u32), PLATE, 34.0));
+    let make = (framed && !matches!(found, Some(Find::Gun(_)))).then(|| read_number(frame, MAKE_END, INK)).flatten().filter(|n| (1..=5).contains(n)).map(|n| n as u8 - 1);
     if !plate {
-        return KitSigns { found: found(), ..KitSigns::default() };
+        return KitSigns { found, make, ..KitSigns::default() };
     }
     KitSigns {
         guns,
@@ -91,7 +101,8 @@ pub fn read(frame: &GameFrame) -> KitSigns {
         hand: usize::from(mark(1) > mark(0)),
         power: read_number(frame, POWER_AT, INK).filter(|n| (1..=6).contains(n)),
         lamp: if close_to(lamp, LAMP_ON, 70.0) && lamp[0] > lamp[2].saturating_add(50) { Some(true) } else if close_to(lamp, LAMP_OFF, 40.0) { Some(false) } else { None },
-        found: found(),
+        found,
+        make,
     }
 }
 
@@ -212,7 +223,12 @@ impl View<'_> {
         // Not over the open map, whose white ring it would look like.
         // In a raid the key takes what goes into the bag first.
         let bagged = game.ware_at_his_feet().is_some_and(|w| w.room);
-        if let Some((_, Some(found))) = game.nearest_find().filter(|_| !bagged && !game.map_open && game.aloft().is_none()) {
+        let shown = game.nearest_find().filter(|_| !bagged && !game.map_open && game.aloft().is_none());
+        if let Some(make) = shown.and_then(|(near, _)| game.make_of(near)) {
+            self.fill(MAKE_AT.0, MAKE_AT.1, MAKE_AT.2, MAKE_AT.3, PLATE);
+            self.number(MAKE_END.0, MAKE_END.1, u32::from(make) + 1, MAKE_END.2, WHITE);
+        }
+        if let Some((_, Some(found))) = shown {
             let (left, top) = FOUND_AT;
             self.fill(left, top, if matches!(found, Find::Gun(_)) { 116 } else { 34 }, 26, PLATE);
             match found {
@@ -309,6 +325,7 @@ mod tests {
                 power: me.scope.then(|| me.kit.times() as u32),
                 lamp: (me.kit.parts.0[RAIL] == LAMP).then_some(me.kit.lamp_on),
                 found: Some(what),
+                make: None,
             };
             let clear = b.frame();
             assert_eq!(read(&clear), there, "seed {seed}");

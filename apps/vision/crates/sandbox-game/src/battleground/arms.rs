@@ -179,7 +179,7 @@ impl Battle {
     pub(super) fn kicks(&mut self, i: usize) {
         let (dice, now) = ([self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0)], self.step);
         let f = &mut self.fighters[i];
-        let (gun, kick, does) = (f.gun as usize, KICKS[f.gun as usize % KICKS.len()], f.kit.parts.does());
+        let (gun, kick, does) = (f.gun as usize, KICKS[f.gun as usize % KICKS.len()], f.does());
         let a = &mut f.arms;
         a.round = if a.last > 0 && now - a.last <= real::GUNS[gun].every.ceil() as u64 + NEW_BURST { a.round + 1 } else { 0 };
         a.last = now;
@@ -207,7 +207,7 @@ impl Battle {
         let (f, sights) = (&mut self.fighters[i], far > BOTS_SIGHTS_M);
         (f.arms.sights, f.arms.holds) = (sights, far > BOTS_BREATH_M);
         let up = f.arms.is_up();
-        let (does, through) = (f.kit.parts.does(), sights && f.arms.up_for > f.sights_up() + f.arms.late());
+        let (does, through) = (f.does(), sights && f.arms.up_for > f.sights_up() + f.arms.late());
         super::world::STRAYS[if through { 2 } else if up { 1 } else { 0 }] * super::world::STEADY[f.stance] * pace * does.strays * if through { 1.0 } else { does.blind } * blind
     }
 
@@ -250,7 +250,7 @@ impl Battle {
         let goes = self.goes(i).is_some();
         let aiming = self.aiming;
         let f = &mut self.fighters[i];
-        let (stance, scope, gun, leaps, sways) = (f.stance, f.scope, f.gun as usize, f.vault.is_some(), f.kit.parts.does().sways);
+        let (stance, scope, gun, leaps, sways) = (f.stance, f.scope, f.gun as usize, f.vault.is_some(), f.does().sways);
         let a = &mut f.arms;
         let part = |s: f32| STEP_S / s;
         if i == self.me {
