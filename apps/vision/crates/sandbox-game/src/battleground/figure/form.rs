@@ -22,8 +22,8 @@ const SMOOTH: f32 = 0.80;
 struct Tri {
     v: [V; 3],
     n: [V; 3],
-    /// 1 on an edge that was taken off, where hands rub.
-    worn: f32,
+    /// 1 on an edge that was taken off, where hands rub, and on a seam of cloth or leather.
+    worn: [f32; 3],
 }
 
 /// What is asked first of every piece: a corner, two sides.
@@ -48,7 +48,7 @@ struct Node {
 pub struct Form {
     flats: Vec<Flat>,
     /// How each piece looks at its corners, and how worn it is.
-    looks: Vec<([V; 3], f32)>,
+    looks: Vec<([V; 3], V)>,
     nodes: Vec<Node>,
     pub lo: V,
     pub hi: V,
@@ -198,7 +198,7 @@ impl Form {
         (best.0 < least).then(|| {
             let (looks, worn) = &self.looks[best.1];
             let (u, v) = (best.2, best.3);
-            (best.0, add(add(mul(looks[0], 1.0 - u - v), mul(looks[1], u)), mul(looks[2], v)), *worn)
+            (best.0, add(add(mul(looks[0], 1.0 - u - v), mul(looks[1], u)), mul(looks[2], v)), worn[0] * (1.0 - u - v) + worn[1] * u + worn[2] * v)
         })
     }
 }
@@ -390,12 +390,16 @@ impl Work {
     }
 
     fn tri(&mut self, v: [V; 3], n: [V; 3], worn: f32) {
+        self.tri_of(v, n, [worn; 3]);
+    }
+
+    fn tri_of(&mut self, v: [V; 3], n: [V; 3], worn: V) {
         let out = cross(sub(v[1], v[0]), sub(v[2], v[0]));
         if dot(out, out) < 1e-18 {
             return;
         }
         let mean = add(add(n[0], n[1]), n[2]);
-        self.all.push(if dot(out, mean) >= 0.0 { Tri { v, n, worn } } else { Tri { v: [v[0], v[2], v[1]], n: [n[0], n[2], n[1]], worn } });
+        self.all.push(if dot(out, mean) >= 0.0 { Tri { v, n, worn } } else { Tri { v: [v[0], v[2], v[1]], n: [n[0], n[2], n[1]], worn: [worn[0], worn[2], worn[1]] } });
     }
 
     fn quad(&mut self, v: [V; 4], n: [V; 4], worn: f32) {
@@ -409,7 +413,7 @@ impl Work {
         make(&mut own);
         let way = |v: V| add(add(mul(axes[0], v[0]), mul(axes[1], v[1])), mul(axes[2], v[2]));
         for t in own.all {
-            self.tri(t.v.map(|v| add(o, way(v))), t.n.map(way), t.worn);
+            self.tri_of(t.v.map(|v| add(o, way(v))), t.n.map(way), t.worn);
         }
     }
 
@@ -564,7 +568,7 @@ impl Work {
     fn raw3(&mut self, v: [V; 3], n: [V; 3], worn: f32) {
         let out = cross(sub(v[1], v[0]), sub(v[2], v[0]));
         if dot(out, out) > 1e-18 {
-            self.all.push(Tri { v, n, worn });
+            self.all.push(Tri { v, n, worn: [worn; 3] });
         }
     }
 
@@ -649,6 +653,78 @@ impl Work {
     pub fn pin(&mut self, half: f32, (z, y): P, r: f32) {
         for s in [-1.0f32, 1.0] {
             self.turned([s * (half - 0.002), y, z], [s * (half + 0.002), y, z], &[(0.0, 0.0), (0.0, r), (0.0022, r), (0.0026, r * 0.8), (0.0026, r * 0.5), (0.0022, r * 0.4), (0.0022, 0.0)], 12);
+        }
+    }
+}
+
+impl Work {
+    /// The skin of something soft: where `far`, about how far a place is from it, goes through nothing, asked every `cell` metres from `lo` to `hi`. `seam` says
+    /// what is marked on it, from 0 to 1.
+    pub fn grown(&mut self, lo: V, hi: V, cell: f32, far: &dyn Fn(V) -> f32, seam: &dyn Fn(V) -> f32) {
+        const B: usize = 4;
+        let n = [0, 1, 2].map(|k| (((hi[k] - lo[k]) / cell) as usize / B + 1) * B + 1);
+        let at = |x: usize, y: usize, z: usize| [lo[0] + x as f32 * cell, lo[1] + y as f32 * cell, lo[2] + z as f32 * cell];
+        let id = |x: usize, y: usize, z: usize| (z * n[1] + y) * n[0] + x;
+        let mut value = vec![1.0f32; n[0] * n[1] * n[2]];
+        // Of a block that lies far from the skin its middle says enough.
+        for (bz, by, bx) in (0..n[2].div_ceil(B)).flat_map(|z| (0..n[1].div_ceil(B)).flat_map(move |y| (0..n[0].div_ceil(B)).map(move |x| (z, y, x)))) {
+            let mid = far(add(at(bx * B, by * B, bz * B), [cell * 1.5; 3]));
+            let whole = mid.abs() > cell * 4.6;
+            for z in bz * B..((bz + 1) * B).min(n[2]) {
+                for y in by * B..((by + 1) * B).min(n[1]) {
+                    for x in bx * B..((bx + 1) * B).min(n[0]) {
+                        value[id(x, y, z)] = if whole { mid } else { far(at(x, y, z)) };
+                    }
+                }
+            }
+        }
+        // In each cell through which the skin goes one corner of it, in the middle of where it crosses the edges.
+        let mut corner = vec![u32::MAX; value.len()];
+        let mut places: Vec<(V, V, f32)> = Vec::new();
+        for (z, y, x) in (0..n[2] - 1).flat_map(|z| (0..n[1] - 1).flat_map(move |y| (0..n[0] - 1).map(move |x| (z, y, x)))) {
+            let of = |k: usize| value[id(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2))];
+            let inside = (0..8).filter(|k| of(*k) < 0.0).count();
+            if inside == 0 || inside == 8 {
+                continue;
+            }
+            let (mut sum, mut many) = ([0.0; 3], 0.0);
+            for (a, b) in (0..8usize).flat_map(|a| [1usize, 2, 4].map(|s| (a, a | s))).filter(|(a, b)| a != b) {
+                let (u, v) = (of(a), of(b));
+                if (u < 0.0) != (v < 0.0) {
+                    let t = u / (u - v);
+                    let p = |k: usize| [(k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2) as f32];
+                    (sum, many) = (add(sum, lerp(p(a), p(b), t)), many + 1.0);
+                }
+            }
+            let p = add(at(x, y, z), mul(sum, cell / many));
+            let e = cell * 0.6;
+            let rises = [0, 1, 2].map(|k| { let (mut a, mut b) = (p, p); (a[k], b[k]) = (p[k] + e, p[k] - e); far(a) - far(b) });
+            corner[id(x, y, z)] = places.len() as u32;
+            places.push((p, way_of(rises), seam(p)));
+        }
+        for (z, y, x) in (1..n[2] - 1).flat_map(|z| (1..n[1] - 1).flat_map(move |y| (1..n[0] - 1).map(move |x| (z, y, x)))) {
+            let here = value[id(x, y, z)] < 0.0;
+            for (next, about) in [(id(x + 1, y, z), [(0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)]), (id(x, y + 1, z), [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]), (id(x, y, z + 1), [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])] {
+                if here == (value[next] < 0.0) {
+                    continue;
+                }
+                let c = about.map(|(a, b, c)| corner[id(x - a, y - b, z - c)] as usize);
+                if c.iter().any(|c| *c == u32::MAX as usize) {
+                    continue;
+                }
+                // All of it turned one way by the skin and not by the normals, which may lie askew in a fold.
+                let (p, q) = (c.map(|c| places[c]), cross(sub(places[c[2]].0, places[c[0]].0), sub(places[c[3]].0, places[c[1]].0)));
+                let out = { let d = sub(at(x, y, z), p[0].0); let k = if next == id(x + 1, y, z) { 0 } else if next == id(x, y + 1, z) { 1 } else { 2 }; let _ = d; q[k] * if here { 1.0 } else { -1.0 } };
+                let order = if out >= 0.0 { [0, 1, 2, 3] } else { [0, 3, 2, 1] };
+                let o = order.map(|k| p[k]);
+                for t in [[0, 1, 2], [0, 2, 3]] {
+                    let v = t.map(|k| o[k].0);
+                    let flat = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+                    if dot(flat, flat) > 1e-20 {
+                        self.all.push(Tri { v, n: t.map(|k| o[k].1), worn: t.map(|k| o[k].2) });
+                    }
+                }
+            }
         }
     }
 }
@@ -857,6 +933,16 @@ impl Airs {
         }
         let shut = 1.15 * (off - 0.09).max(0.0) + 1.25 * (far - 0.06).max(0.0);
         ((1.0 - shut).clamp(0.12, 1.0), (0.47 - close.min(1.0)) * 2.0)
+    }
+
+    /// How much of a light that comes softly out of one way is left here by what stands before it, as on a grey day: no edge, only darker and lighter.
+    pub fn towards(&self, p: V, way: V) -> f32 {
+        let mut full = 0.0;
+        for (air, by) in &self.all {
+            let q = sub(p, *by);
+            full += 0.45 * air.near(add(q, mul(way, 0.0075))) + 0.75 * air.wide(add(q, mul(way, 0.0180))) + 0.75 * air.wide(add(q, mul(way, 0.0340)));
+        }
+        (1.0 - 1.15 * (full - 0.10).max(0.0)).clamp(0.0, 1.0)
     }
 }
 

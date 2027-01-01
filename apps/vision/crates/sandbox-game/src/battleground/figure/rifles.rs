@@ -204,7 +204,33 @@ fn finish(gun: usize, odd: u64, dress: Dress) -> Paint {
 
 /// What a lens of each sight throws back: its coat.
 fn coat(kind: u8) -> V {
-    [[150.0, 96.0, 74.0], [176.0, 62.0, 52.0], [84.0, 118.0, 160.0], [150.0, 108.0, 60.0], [96.0, 92.0, 160.0], [158.0, 92.0, 62.0], [84.0, 96.0, 176.0]][kind as usize % 7]
+    [[150.0, 96.0, 74.0], [176.0, 62.0, 52.0], [116.0, 150.0, 190.0], [150.0, 108.0, 60.0], [96.0, 92.0, 160.0], [158.0, 92.0, 62.0], [84.0, 96.0, 176.0]][kind as usize % 7]
+}
+
+/// Makes every form there is, aside from whatever goes on: the first look at a gun would have to wait for it else. It does nothing the second time.
+pub fn made_ready() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Should no thread be had, each is made when it is first looked at, as ever.
+        let _ = std::thread::Builder::new().name("guns".into()).spawn(make_all);
+    });
+}
+
+fn make_all() {
+    super::gloves::at_the_grip();
+    super::gloves::at_the_fore_end();
+    super::gloves::sleeve();
+    for gun in 0..4 {
+        (body(gun), magazine(gun, false), magazine(gun, true));
+        (1..=3).for_each(|k| { muzzle(k, gun); });
+    }
+    (1..=6).for_each(|k| { sight(k); });
+    (1..=3).for_each(|k| { grip(k); });
+    (1..=2).for_each(|k| { aside(k); });
+    pull();
+    for (thumb, shut) in [(1.0, true), (-1.0, true), (1.0, false), (-1.0, false)] {
+        super::gloves::free(thumb, shut);
+    }
 }
 
 /// Everything that is on a gun, and where.
@@ -231,13 +257,14 @@ struct Sets<'a> {
     bare: bool,
     open: bool,
     stock: bool,
+    lit: bool,
     back: f32,
     airs: &'a Arc<Airs>,
 }
 
 fn puts(b: &mut Bench, body: &Body, at: V, sets: &Sets, dress: &dyn Fn(Dress) -> Paint) {
     for p in &body.pieces {
-        let there = match p.when { When::Always => true, When::Bare => sets.bare, When::Sighted => !sets.bare, When::Open => sets.open, When::Closed => !sets.open, When::Stock => sets.stock };
+        let there = match p.when { When::Always => true, When::Bare => sets.bare, When::Sighted => !sets.bare, When::Open => sets.open, When::Closed => !sets.open, When::Lit => sets.lit, When::Unlit => !sets.lit, When::Stock => sets.stock };
         if !there || b.point > p.until {
             continue;
         }
@@ -269,7 +296,7 @@ fn whole(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool
     let small = std::mem::replace(&mut all.fine, false);
     let b = &mut Bench { all, o, axes: frame(dir, up), point };
     let airs = airs(g, parts, scope, does.empty, point);
-    let sets = Sets { bare: parts.0[SIGHT] == 0 && !scope, open: parts.0[AT_MUZZLE] == 0, stock, back: match does.since { Some(0) => 1.0, Some(1) => 0.55, _ => 0.0 }, airs: &airs };
+    let sets = Sets { bare: parts.0[SIGHT] == 0 && !scope, open: parts.0[AT_MUZZLE] == 0, stock, lit: false, back: match does.since { Some(0) => 1.0, Some(1) => 0.55, _ => 0.0 }, airs: &airs };
     let dress = |d: Dress| finish(g, odd, d);
     puts(b, body(g), [0.0; 3], &sets, &dress);
     if b.point > CLOSE {
@@ -305,13 +332,15 @@ pub fn fit(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: 
     let airs = airs(g, parts, parts.times() > 1.0, false, point);
     let small = std::mem::replace(&mut all.fine, false);
     let b = &mut Bench { all, o, axes: frame(dir, up), point };
-    let sets = Sets { bare: false, open: false, stock: true, back: 0.0, airs: &airs };
+    let sets = Sets { bare: false, open: false, stock: true, lit: lamp_on, back: 0.0, airs: &airs };
     for (body, at, slot) in all_on(g, parts, false, false).into_iter().filter(|p| p.2 != MAGAZINE) {
         puts(b, body, at, &sets, &|d| {
             let own = finish(0, 0, d);
             match (slot, d) {
                 (SIGHT, Dress::Lens) => Paint { c: coat(parts.0[SIGHT]), ..own },
-                (RAIL, Dress::Lens) if parts.0[RAIL] == LAMP => if lamp_on { paint(Kind::Lamp, [255.0, 252.0, 236.0]) } else { Paint { c: [226.0, 230.0, 232.0], ..own } },
+                (RAIL, Dress::Lens) if parts.0[RAIL] == LAMP => paint(Kind::Lamp, [255.0, 252.0, 236.0]),
+                (RAIL, Dress::Bright) => Paint { c: [226.0, 228.0, 230.0], ..finish(0, 0, Dress::Lens) },
+                (RAIL, Dress::White) if parts.0[RAIL] == LAMP => Paint { c: [222.0, 200.0, 92.0], ..own },
                 (RAIL, Dress::Lens) => Paint { c: [150.0, 60.0, 54.0], ..own },
                 (RAIL, Dress::Red) => paint(Kind::Lamp, [220.0, 40.0, 30.0]),
                 (RAIL, Dress::White) => Paint { c2: [40.0; 3], ..paint(Kind::Print, [196.0, 188.0, 130.0]) },
@@ -336,7 +365,7 @@ pub fn loose_magazine(all: &mut Heap, top: V, down: V, fore: V, gun: u8, odd: u6
     let o = add(top, add(mul(y, -m.from.1), mul(z, -m.from.0)));
     let made = magazine(g, longer);
     let airs = Arc::new(Airs { all: vec![(made.air.clone(), [0.0; 3])] });
-    let sets = Sets { bare: true, open: true, stock: true, back: 0.0, airs: &airs };
+    let sets = Sets { bare: true, open: true, stock: true, lit: false, back: 0.0, airs: &airs };
     let c = match g { 1 => finish(1, 3, Dress::Blued), 3 => finish(3, 3, Dress::Steel), _ => Paint { c: if odd >> 9 & 1 == 0 { [68.0, 68.0, 69.0] } else { [122.0, 106.0, 80.0] }, ..finish(g, 0, Dress::Shell) } };
     puts(&mut Bench { all, o, axes, point }, made, [0.0; 3], &sets, &|d| if d == Dress::Hole { finish(g, 0, d) } else { c });
     // The uppermost rounds look out of it.

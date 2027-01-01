@@ -10,6 +10,7 @@ use super::super::wear::{Before, EARS, EYES, NIGHT};
 use super::super::world::Fighter;
 use super::armour::{helmet_paint, vest_paint, Trunk};
 use super::people::{bend, lies, pose_of, Doing, Head, Pose, Wear, FORE, HIP, MUZZLE, SHIN, SHOULDER, THIGH, UPPER};
+use super::gloves::{at_the_fore_end, at_the_grip, free, Soft};
 use super::rifles::{self, of, steel, Bench, Cycle, POLY, RUBBER, STEEL};
 use super::solid::{add, cross, dot, frame, len, lerp, mul, paint, sub, unit, Heap, Kind, Paint, V};
 use super::{dark, Model};
@@ -65,8 +66,28 @@ impl More {
     }
 }
 
+/// A hand that is made, in its leather or its skin.
+fn puts(all: &mut Heap, soft: &Soft, o: V, axes: [V; 3], c: Paint, backs: Paint) {
+    let airs = soft.airs();
+    let small = std::mem::replace(&mut all.fine, false);
+    let gloved = c.kind == Kind::Mitt;
+    all.made(o, axes, &soft.forms[0], &airs, if gloved { Paint { kind: Kind::Glove, ..c } } else { c });
+    all.fine = true;
+    if gloved {
+        all.made(o, axes, &soft.forms[1], &airs, Paint { kind: Kind::Pad, ..backs });
+    }
+    all.fine = small;
+}
+
 /// Both hands about a gun: palms, and fingers of two joints that close round the grip and the fore end. `left`: how far before the grip the left one holds.
 pub fn hands(b: &mut Bench, left: Option<f32>, c: Paint, backs: Paint) {
+    if b.near(0.0075) {
+        puts(b.all, at_the_grip(), b.o, b.axes, c, backs);
+        if let Some(z) = left {
+            puts(b.all, at_the_fore_end(), b.at(0.0, 0.0, z), b.axes, c, backs);
+        }
+        return;
+    }
     let all_of_them = b.near(0.009);
     b.limb([0.010, -0.040, -0.062], [0.012, -0.096, -0.080], 0.027, 0.027, c);
     b.all.fine = true;
@@ -113,6 +134,9 @@ pub fn hands(b: &mut Bench, left: Option<f32>, c: Paint, backs: Paint) {
 fn free_hand(all: &mut Heap, palm: V, ahead: V, back: V, side: f32, shut: bool, c: Paint, point: f32) {
     let across = unit(cross(ahead, back));
     let back = cross(across, ahead);
+    if point < 0.0075 {
+        return puts(all, free(-side, shut), palm, [across, back, ahead], c, Paint { c: mul(c.c, 0.62), ..c });
+    }
     let at = |x: f32, y: f32, z: f32| add(palm, add(add(mul(across, x), mul(back, y)), mul(ahead, z)));
     all.flat_limb(at(0.0, 0.0, -0.03), at(0.0, 0.0, 0.035), 0.031, 0.039, across, 0.48, c);
     all.fine = true;

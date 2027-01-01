@@ -65,7 +65,7 @@ fn gun(gun: u8, parts: Parts, point: f32) -> Vec<Solid> {
 }
 
 fn stage(seed: u64, body_camera: bool) -> Battle {
-    let mut b = Battle::new(seed, BattleConfig { bots: 12, size_m: 400.0, body_camera, ..BattleConfig::field() });
+    let mut b = Battle::new(seed, BattleConfig { bots: 12, size_m: 400.0, body_camera, graded: std::env::var_os("RAW").is_none(), ..BattleConfig::field() });
     b.sets_up(Vec::new());
     b.lying.clear();
     b.set_down(200.0, 200.0, 0.0);
@@ -103,7 +103,8 @@ fn main() {
         return costs(seeds[0]);
     }
     if std::env::var_os("MOVES").is_some() {
-        return moves(&Style::of(seeds[0], false));
+        moves(&Style::of(seeds[0], false));
+        return glitters(seeds);
     }
     let sunny = Style { sun: unit([-0.55, 0.72, -0.20]), ..Style::of(seeds[0], false) };
     let other = Style { sun: unit([0.55, 0.72, 0.25]), ..sunny };
@@ -210,5 +211,29 @@ fn moves(style: &Style) {
         let (a, b) = (at(0.0), at(0.0003));
         let off: f32 = a.iter().zip(&b).map(|(a, b)| (f32::from(*a) - f32::from(*b)).abs()).sum::<f32>() / a.len() as f32;
         println!("gun {g}: {off:.2} of 255 a point for a third of a point");
+    }
+}
+
+/// The gun and the hands before the camera on his chest go three centimetres to the right and up in steps of half a millimetre. What goes smoothly changes from
+/// one picture to the next as it did to the one before; how far it does not, on the mean over the points that show them, is what one sees as glitter.
+fn glitters(seeds: [u64; 2]) {
+    for (word, seed) in [("sunny", seeds[0]), ("grey", seeds[1])] {
+        for g in 0..4usize {
+            for aims in [false, true] {
+                let b = chest(seed, g, dressed(g), aims);
+                let at = |k: usize| b.his_arms_set_off([k as f32 * 0.00035, k as f32 * 0.00035, 0.0]).expect("he has arms");
+                let all: Vec<Vec<u8>> = (0..61).map(at).collect();
+                let (mut sum, mut large, mut n) = (0.0f64, 0u64, 0u64);
+                for three in all.windows(3) {
+                    for ((a, b), c) in three[0].chunks_exact(3).zip(three[1].chunks_exact(3)).zip(three[2].chunks_exact(3)) {
+                        if [a, b, c].iter().any(|p| p[0] != 120 || p[2] != 120) {
+                            let off = (i32::from(a[1]) - 2 * i32::from(b[1]) + i32::from(c[1])).abs();
+                            (sum, large, n) = (sum + f64::from(off), large + u64::from(off > 24), n + 1);
+                        }
+                    }
+                }
+                println!("{word}, gun {g} {}: {:.3} of 255 a point, {:.3} % of points by more than 24", if aims { "aimed" } else { "low" }, sum / n as f64, large as f64 / n as f64 * 100.0);
+            }
+        }
     }
 }

@@ -13,7 +13,7 @@ use super::bodycam::{Lens, Pose, Worn, H, V, W};
 use super::figure::fittings;
 use super::figure::form::Airs;
 use super::figure::people::{self, bend};
-use super::figure::{persons, rifles};
+use super::figure::{gloves, persons, rifles};
 use super::figure::solid::{add, cross, dot, frame, len, lerp, lights, mul, paint, skin, sub, unit, Heap, Hit, Kind, Paint, Solid};
 use super::look::Style;
 use super::moves::soft;
@@ -105,16 +105,20 @@ fn forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, seed: u32) {
 }
 
 /// The same in his own clothes, with `detailed`.
-fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, _): (Paint, Paint, Paint, Paint)) {
+fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, strap): (Paint, Paint, Paint, Paint)) {
     let elbow = bend(shoulder, &mut wrist, ARM, ARM, down);
     let out = cross(unit(sub(wrist, elbow)), down);
-    all.sleeve(elbow, lerp(elbow, wrist, 0.55), 0.0580, 0.0500, out, 0.0, [1.0, 0.0], sleeve);
-    all.sleeve(lerp(elbow, wrist, 0.53), lerp(elbow, wrist, 0.86), 0.0495, 0.0415, out, 0.33, [0.0, 1.0], sleeve);
-    all.fine = true;
-    all.sleeve(lerp(elbow, wrist, 0.82), lerp(elbow, wrist, 0.885), 0.0440, 0.0430, out, 0.50, [0.0; 2], cuff);
-    all.sleeve(lerp(elbow, wrist, 0.875), lerp(elbow, wrist, 0.945), 0.0375, 0.0365, out, 0.0, [0.0; 2], Paint { c: mul(glove.c, 0.8), ..glove });
+    let y = unit(sub(wrist, elbow));
+    let x = unit(sub(out, mul(y, dot(out, y))));
+    let axes = [x, y, cross(x, y)];
+    let made = gloves::sleeve();
+    let airs = made.airs();
+    let kinds = [Paint { kind: Kind::Woven, ..sleeve }, Paint { kind: Kind::Woven, ..cuff }, Paint { kind: Kind::Glove, ..glove }, Paint { kind: Kind::Pad, ..strap }];
+    for (form, c) in made.forms.iter().zip(kinds) {
+        all.made(elbow, axes, form, &airs, c);
+        all.fine = true;
+    }
     all.fine = false;
-    all.limb(lerp(elbow, wrist, 0.86), wrist, 0.0330, 0.0300, glove);
 }
 
 /// How wide a point of the picture is at his hands.
@@ -184,6 +188,11 @@ impl Worn {
 impl Battle {
     /// His arms and what they hold, before the camera on his chest. None: nothing is drawn of them, or he sees nothing.
     pub(super) fn arms_before<'a>(&'a self, pose: &Pose) -> Option<Arms<'a>> {
+        self.arms_moved(pose, [0.0; 3])
+    }
+
+    /// The same, all of it set off by so much.
+    fn arms_moved<'a>(&'a self, pose: &Pose, by: V) -> Option<Arms<'a>> {
         let f = self.player();
         if self.signs_only || f.blind > 0 || f.is_kicking() {
             return None;
@@ -224,6 +233,12 @@ impl Battle {
             if detailed {
                 rifles::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
                 persons::hands(&mut rifles::Bench { all: &mut all, o: h.grip, axes, point: AT_HAND }, holds, clothes.2, clothes.3);
+                // All of it lies in one frame, and each part keeps the sky from the others.
+                let mut airs = all.all.first().and_then(|s| s.air.clone()).map_or_else(Airs::default, |a| (*a).clone());
+                airs.all.push((gloves::at_the_grip().air.clone(), [0.0; 3]));
+                airs.all.extend(holds.map(|z| (gloves::at_the_fore_end().air.clone(), [0.0, 0.0, z])));
+                let airs = Arc::new(airs);
+                all.all.iter_mut().filter(|s| s.air.is_some()).for_each(|s| s.air = Some(airs.clone()));
             } else {
                 fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
                 close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
@@ -276,6 +291,10 @@ impl Battle {
         }
         // The butt at his shoulder is beside the glass and behind it: no camera sees that.
         all.all.retain(|s| dot(lerp(s.ends[0].0, s.ends[1].0, 0.5), body[2]) > 0.075);
+        if by != [0.0; 3] {
+            all.all.iter_mut().for_each(|s| s.shift(by));
+            held_at = held_at.map(|(air, axes, grip)| (air, axes, add(grip, by)));
+        }
         let near = squares(&all.all, pose);
         Some(Arms { game: self, pose: *pose, all: all.all, near, flash, held_at, style: Style::of(self.seed, self.config.strange) })
     }
@@ -287,6 +306,14 @@ impl Battle {
         let from = std::time::Instant::now();
         self.arms_before(&pose)?.paint(&mut rgb, &mut whose, true);
         Some(from.elapsed().as_secs_f32() * 1000.0)
+    }
+
+    /// His arms and his gun before a grey wall, set off by so many metres to his right, up and ahead: for who measures how still they stay while they move.
+    pub fn his_arms_set_off(&self, by: V) -> Option<Vec<u8>> {
+        let pose = self.worn_camera()?;
+        let (mut rgb, mut whose) = (vec![120u8; W * H * 3], vec![[0u16; H]; W]);
+        self.arms_moved(&pose, place(&pose.axes(), by))?.paint(&mut rgb, &mut whose, true);
+        Some(rgb)
     }
 
     /// The muzzle before the camera and the way the rifle there points, in the world.
@@ -465,7 +492,9 @@ impl Arms<'_> {
         // Of the many small ones a detailed gun is made of none throws a shadow that is missed.
         let least = if game.config.detailed { 0.026 } else { 0.018 };
         let detailed = game.config.detailed;
-        let casts = (detailed && open > 0.0).then(|| Casts::of(&self.all, self.style.sun));
+        // On a grey day the sky is one large lamp: what it throws has no edges, and is read off the matter about a place.
+        let grey = detailed && super::bodycam::is_overcast(game);
+        let casts = (detailed && open > 0.0 && !grey).then(|| Casts::of(&self.all, self.style.sun));
         let large: Vec<&Solid> = self.all.iter().filter(|s| !s.fine && s.thick() > least).collect();
         // Whether something of it stands before the sun there.
         let in_shade = |i: u16, h: &Hit, d: V| -> bool {
@@ -488,11 +517,18 @@ impl Arms<'_> {
             let shut = 0.78 + 0.22 * bare[1];
             // His gun and his hands keep it from each other.
             let shut = match &self.held_at {
-                Some((air, axes, grip)) if s.air.is_none() => { let (p, n) = (sub(at, *grip), bare); let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; shut * (0.25 + 0.75 * air.at(own(p), own(n)).0) }
+                Some((air, axes, grip)) if s.air.as_ref().is_none_or(|own| !Arc::ptr_eq(own, air)) => { let (p, n) = (sub(at, *grip), bare); let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; shut * (0.25 + 0.75 * air.at(own(p), own(n)).0) }
                 Some(_) => shut * touched(limbs, at, bare),
                 None => shut,
             };
-            let c = lights(&self.style, s.paint.kind, c, n, gloss, if shaded { 0.0 } else { open }, shut, mul(d, -1.0));
+            let soft = if grey && open > 0.0 && faces {
+                let own = s.air.as_ref().map_or(1.0, |a| a.towards(s.within(at), s.within_way(sun)));
+                let held = self.held_at.as_ref().filter(|(air, ..)| s.air.as_ref().is_none_or(|own| !Arc::ptr_eq(own, air))).map_or(1.0, |(air, axes, grip)| { let own = |v: V| [dot(axes[0], v), dot(axes[1], v), dot(axes[2], v)]; air.towards(own(sub(at, *grip)), own(sun)) });
+                own * held
+            } else {
+                1.0
+            };
+            let c = lights(&self.style, s.paint.kind, c, n, gloss, if shaded { 0.0 } else { open * soft }, shut, mul(d, -1.0));
             // So near the glass what is dark is not as black as from afar.
             [0, 1, 2].map(|k| (c[k] * 1.35 + 9.0) * shine[k])
         };

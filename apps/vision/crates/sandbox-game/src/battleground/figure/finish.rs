@@ -66,6 +66,8 @@ pub(super) fn skin(s: &Solid, h: &Hit, point: f32) -> (V, V, f32) {
                 metal += (0.85 - metal) * bare;
                 smooth += 0.16 * bare + 0.07 * step(0.1, 0.5, out);
             }
+            // An edge that is narrower than a point throws the sun every way a point can hold: dull, or it would glitter.
+            smooth -= 0.34 * h.worn * (1.0 - shows(0.0016));
             let wet = (low * 1.2).min(0.45);
             c = lerp(mul(c, 1.0 - 0.45 * wet), DUST, dusty);
             (c, n, sheen(metal * (1.0 - dusty), smooth - 0.5 * dusty, sky))
@@ -114,6 +116,33 @@ pub(super) fn skin(s: &Solid, h: &Hit, point: f32) -> (V, V, f32) {
             let worn = (h.worn * shows(0.006) * 0.6 + step(0.30, 0.9, out) * 0.5) * step(0.35, 0.7, patch);
             c = lerp(c, [c[0] * 1.25 + 24.0, c[1] * 1.22 + 18.0, c[2] * 1.15 + 10.0], 0.5 * worn);
             (lerp(mul(c, 1.0 - 0.4 * low.min(1.0)), mul(DUST, 0.7), dusty * 0.6), n, sheen(0.0, 0.58 + 0.16 * (soft - 0.5) - 0.2 * knock - 0.12 * worn, sky))
+        }
+        Kind::Woven => {
+            // Patches of its colours over one another, threads thicker every few millimetres, a sewn line, dust where it is rubbed.
+            let mut c = paint.c;
+            if paint.c2 != paint.c || paint.c3 != paint.c {
+                let (w, _) = noise(paint.seed ^ 3, mul(p, 31.0));
+                let q = [p[0] + 0.02 * (w - 0.5), p[1] + 0.03 * (w - 0.5), p[2] + 0.02 * (w - 0.5)];
+                let part = |seed: u32, by: f32, from: f32| { let (v, _) = noise(paint.seed ^ seed, [q[0] * by, q[1] * by * 1.5, q[2] * by]); step(from - 0.03, from + 0.03, v) };
+                c = mul(lerp(lerp(c, paint.c2, part(5, 8.5, 0.52)), paint.c3, part(9, 15.0, 0.6)), 1.0 - 0.45 * part(21, 27.0, 0.69));
+            }
+            let (along, round) = (p[1], p[0].atan2(p[2]) * 0.046);
+            let (line, thread) = (shows(0.0030), shows(0.0011));
+            let rib = |v: f32| step(0.00085, 0.00025, ((v / 0.0052).rem_euclid(1.0) - 0.5).abs() * 0.0052);
+            let weave = ((along * 7400.0).sin() * (round * 7400.0).sin()) * thread;
+            let k = 0.84 + 0.055 * line * rib(along).max(rib(round)) + 0.10 * weave + 0.16 * (soft - 0.5) + 0.10 * (patch - 0.5);
+            let stitch = h.worn * shows(0.005) * (0.55 + 0.45 * step(0.35, 0.5, (along * 330.0).rem_euclid(1.0)));
+            let worn = step(0.22, 0.7, out) * 0.16;
+            let c = lerp(mul(c, k * (1.0 - 0.42 * stitch) * (1.0 - 0.35 * low.min(1.0))), lerp(c, [176.0, 168.0, 150.0], 0.5), worn);
+            (lerp(c, DUST, dusty * 0.9), n, sheen(0.0, 0.10, sky))
+        }
+        Kind::Glove => {
+            let (fine, n) = if shows(0.0030) > 0.05 { leant(3, [520.0; 3], 0.05 * shows(0.0030)) } else { (0.5, n) };
+            let stitch = h.worn * shows(0.005);
+            let dash = 0.5 + 0.5 * step(0.3, 0.5, ((p[0] + p[1] + p[2]) * 380.0).rem_euclid(1.0));
+            let worn = step(0.20, 0.75, out) * (0.35 + 0.65 * patch);
+            let c = mul(paint.c, (0.90 + 0.20 * soft + 0.16 * (fine - 0.5) + 0.12 * (patch - 0.5)) * (1.0 - 0.55 * stitch * dash) * (1.0 - 0.45 * low.min(1.0)));
+            (lerp(lerp(c, [c[0] * 1.35 + 14.0, c[1] * 1.33 + 12.0, c[2] * 1.28 + 10.0], 0.45 * worn), DUST, dusty * 1.1), n, sheen(0.0, 0.34 + 0.12 * worn, sky))
         }
         Kind::Pad => (lerp(mul(paint.c, 0.92 + 0.16 * patch), DUST, 0.05 + dusty), n, sheen(0.0, 0.22, sky)),
         Kind::Glassy => {
@@ -165,6 +194,8 @@ pub(super) fn lights(style: &Style, paint: Kind, c: V, n: V, gloss: f32, open: f
     let k = rough * rough / 2.0 + 0.02;
     let hides = 0.25 / ((sunny * (1.0 - k) + k) * (facing * (1.0 - k) + k));
     let brushed = (1.0 - vh).powi(5);
+    // The fibres of cloth stand out of it and catch the light at its rim.
+    let fuzz = if paint == Kind::Woven { 0.16 * (1.0 - facing).powi(3) * (0.35 + 0.65 * above) * sky } else { 0.0 };
     [0, 1, 2].map(|i| {
         let (sun, day) = (style.sunlight[i], style.skylight[i]);
         let ground = [0.50, 0.47, 0.36][i];
@@ -175,9 +206,9 @@ pub(super) fn lights(style: &Style, paint: Kind, c: V, n: V, gloss: f32, open: f
         let glint = (lobe * hides * (first[i] + (1.0 - first[i]) * brushed)).min(6.0) * falls * 285.0;
         if glass {
             // The coat gives back its own colour, more of it toward the rim.
-            return c[i] * 0.10 + env[i] * ((0.05 + 0.10 * (1.0 - facing)) * c[i] / 90.0 + mirrors) * clear + glint;
+            return c[i] * 0.13 + env[i] * ((0.13 + 0.22 * (1.0 - facing)) * c[i] / 90.0 + 1.3 * mirrors) * clear + glint;
         }
-        own * (1.0 - mirrors) + env[i] * mirrors * clear + glint
+        own * (1.0 - mirrors) + 150.0 * day * fuzz + env[i] * mirrors * clear + glint
     })
 }
 
