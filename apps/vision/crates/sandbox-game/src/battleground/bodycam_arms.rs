@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use super::bodycam::{Lens, Pose, Worn, H, V, W};
 use super::figure::fittings;
 use super::figure::people::{self, bend};
+use super::figure::{persons, rifles};
 use super::figure::solid::{add, cross, dot, frame, len, lerp, lights, mul, paint, skin, sub, unit, Heap, Hit, Kind, Paint, Solid};
 use super::look::Style;
 use super::moves::soft;
@@ -98,6 +99,22 @@ fn forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, seed: u32) {
     all.limb(near, wrist, 0.034, 0.033, paint(Kind::Rubber, GLOVE));
 }
 
+/// The same in his own clothes, with `detailed`.
+fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, _): (Paint, Paint, Paint, Paint)) {
+    let elbow = bend(shoulder, &mut wrist, ARM, ARM, down);
+    let out = cross(unit(sub(wrist, elbow)), down);
+    all.sleeve(elbow, lerp(elbow, wrist, 0.55), 0.0580, 0.0500, out, 0.0, [1.0, 0.0], sleeve);
+    all.sleeve(lerp(elbow, wrist, 0.53), lerp(elbow, wrist, 0.86), 0.0495, 0.0415, out, 0.33, [0.0, 1.0], sleeve);
+    all.fine = true;
+    all.sleeve(lerp(elbow, wrist, 0.82), lerp(elbow, wrist, 0.885), 0.0440, 0.0430, out, 0.50, [0.0; 2], cuff);
+    all.sleeve(lerp(elbow, wrist, 0.875), lerp(elbow, wrist, 0.945), 0.0375, 0.0365, out, 0.0, [0.0; 2], Paint { c: mul(glove.c, 0.8), ..glove });
+    all.fine = false;
+    all.limb(lerp(elbow, wrist, 0.86), wrist, 0.0330, 0.0300, glove);
+}
+
+/// How wide a point of the picture is at his hands.
+const AT_HAND: f32 = 0.0009;
+
 /// The right hand about the grip, the finger along the gun; the left one under the fore end or wherever it is just now.
 fn hands(all: &mut Heap, at: &dyn Fn(f32, f32, f32) -> V, left: Option<f32>) {
     let glove = paint(Kind::Rubber, GLOVE);
@@ -172,6 +189,7 @@ impl Battle {
         let shoulders = SHOULDERS.map(|p| place(&body, p));
         let down = [place(&body, [-0.55, -1.0, 0.1]), place(&body, [0.75, -1.0, -0.1])];
         let mut flash = None;
+        let clothes = persons::own_sleeve(self.seed, self.me);
         if self.air.is_some() || self.drives.is_some() || f.swims {
             return None;
         }
@@ -181,16 +199,29 @@ impl Battle {
             let at = |x: f32, y: f32, z: f32| add(h.grip, place(&axes, [x, y, z]));
             let gun = f.gun as usize % 4;
             let odd = sandbox_world::rng::hash2(self.seed, self.me as i32, 5);
-            people::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.scope, odd);
+            let detailed = self.config.detailed;
+            let away = if f.reload_left > 0 { soft(0.25, 1.0, (f.reload_left as f32 * 0.16).sin().abs()) } else { 0.0 };
+            let since = f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < rifles::THROWN_FOR);
+            if detailed {
+                rifles::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.scope, odd, AT_HAND, rifles::Cycle { since, empty: away > 0.0 }, false);
+            } else {
+                people::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.scope, odd);
+            }
             let in_gun = |p: V| { let d = sub(p, h.grip); [0, 1, 2].map(|k| dot(axes[k], d)) };
             let middle = |s: &Solid| in_gun(lerp(s.ends[0].0, s.ends[1].0, 0.5));
             // So near the glass a whole stock would hide half of the world: a thin one, as it can be drawn out and in.
             all.all.retain(|s| middle(s)[2] > -0.085 || middle(s)[1] < -0.05 && middle(s)[2] > -0.1);
-            all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, paint(Kind::Metal, [44.0, 45.0, 48.0]));
-            fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
-            close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
+            all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, if detailed { rifles::steel([44.0, 45.0, 48.0], 3) } else { paint(Kind::Metal, [44.0, 45.0, 48.0]) });
             let busy = soft(0.0, 1.0, w.loads);
-            hands(&mut all, &at, (busy == 0.0).then_some(FORE_HAND[gun]));
+            let holds = (busy == 0.0).then_some(FORE_HAND[gun]);
+            if detailed {
+                rifles::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
+                persons::hands(&mut rifles::Bench { all: &mut all, o: h.grip, axes, point: AT_HAND }, holds, clothes.2, clothes.3);
+            } else {
+                fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
+                close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
+                hands(&mut all, &at, holds);
+            }
             let mut left = at(-0.045, -0.088, FORE_HAND[gun] - 0.085);
             if busy > 0.0 {
                 // At the magazine, down to the belt and up again with another, as others see him do it.
@@ -203,21 +234,35 @@ impl Battle {
                 let mag = add(at(-0.01, -0.13, 0.10), place(&body, [-0.10 * gone, -0.17 * gone, -0.08 * gone]));
                 let to = lerp(at(-0.004, -0.053, FORE_HAND[gun]), mag, busy);
                 left = lerp(left, add(to, place(&body, [-0.045, -0.045, -0.07])), busy);
-                fist(&mut all, left, to);
-                if gone > 0.0 {
+                if detailed { persons::shut_hand(&mut all, left, to, clothes.2) } else { fist(&mut all, left, to) }
+                if gone > 0.0 && detailed {
+                    rifles::loose_magazine(&mut all, add(to, mul(axes[1], 0.135)), mul(axes[1], -1.0), axes[2], f.gun, odd, false, AT_HAND);
+                } else if gone > 0.0 {
                     let black = paint(Kind::Metal, [52.0, 53.0, 56.0]);
                     all.flat_limb(add(to, mul(axes[1], 0.015)), add(to, mul(axes[1], 0.135)), 0.028, 0.028, axes[2], 0.4, black);
                 }
             }
-            forearm(&mut all, shoulders[0], left, down[0], 3);
-            forearm(&mut all, shoulders[1], at(0.03, -0.095, -0.115), down[1], 4);
+            let right = at(0.03, -0.095, -0.115);
+            if detailed {
+                own_forearm(&mut all, shoulders[0], left, down[0], clothes);
+                own_forearm(&mut all, shoulders[1], right, down[1], clothes);
+            } else {
+                forearm(&mut all, shoulders[0], left, down[0], 3);
+                forearm(&mut all, shoulders[1], right, down[1], 4);
+            }
             flash = f.kit.flashes(f.flash_left).then(|| at(0.0, 0.006, people::MUZZLE[gun] + 0.05));
         } else {
             // Empty hands go with his steps.
             let s = (f.legs.turn * std::f32::consts::TAU).sin() * f.legs.goes * (0.4 + 0.6 * f.legs.run);
             for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
                 let hand = place(&body, [side * 0.21, -0.30 + 0.05 * f.legs.run * f.legs.goes, 0.33 + 0.10 * s * side]);
-                fist(&mut all, hand, add(hand, place(&body, [-side * 0.02, 0.02, 0.07])));
+                let to = add(hand, place(&body, [-side * 0.02, 0.02, 0.07]));
+                if self.config.detailed {
+                    persons::shut_hand(&mut all, hand, to, clothes.2);
+                    own_forearm(&mut all, shoulders[k], hand, down[k], clothes);
+                    continue;
+                }
+                fist(&mut all, hand, to);
                 forearm(&mut all, shoulders[k], hand, down[k], 3 + k as u32);
             }
         }
@@ -319,12 +364,15 @@ impl Arms<'_> {
         let gain = super::view::View::tube_light(game).0;
         let shine = [0, 1, 2].map(|k| super::night_sights::made_lighter(here * tint[k] + (1.0 - here) * (back + fire * [1.0, 0.72, 0.42][k]), gain).min(1.2));
         let open = game.outdoors.sunny(game, &self.style, self.pose.at);
-        let large: Vec<&Solid> = self.all.iter().filter(|s| !s.fine && s.thick() > 0.018).collect();
+        // Of the many small ones a detailed gun is made of none throws a shadow that is missed.
+        let least = if game.config.detailed { 0.026 } else { 0.018 };
+        let large: Vec<&Solid> = self.all.iter().filter(|s| !s.fine && s.thick() > least).collect();
         let colour = |i: u16, h: &Hit, d: V| {
             let s = &self.all[i as usize];
             let at = mul(d, h.t);
             let bare = s.normal(h);
-            let (c, n, gloss) = skin(s, h, at, h.t / Lens::WORN.focal(), dot(bare, d).abs());
+            // Dust lies on what is near the ground, and he carries this before his chest.
+            let (c, n, gloss) = skin(s, h, if game.config.detailed { add(at, [0.0, 1.3, 0.0]) } else { at }, h.t / Lens::WORN.focal(), dot(bare, d).abs());
             let sun = self.style.sun;
             let faces = dot(bare, sun) > 0.0;
             let from = add(at, mul(bare, 0.006));

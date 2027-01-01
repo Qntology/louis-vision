@@ -172,6 +172,16 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
             }
         }
     });
+    if game.config.faces_blurred {
+        let skin: Vec<super::mosaic::Skin> = done.iter().enumerate().filter_map(|(k, part)| part.as_ref().map(|p| (k, p))).flat_map(|(k, part)| part.faces.iter().enumerate().filter(|(_, f)| **f > 0).map(move |(i, f)| ((k % PARTS.0 * PART + i % PART) as u32, (k / PARTS.0 * PART + i / PART) as u32, f - 1))).collect();
+        let heads = |f: u32| {
+            let m = &scene.figures[f as usize].m;
+            let [x, y, z] = frame.place(m.world(m.face?.0));
+            (z > 0.2).then(|| super::mosaic::Head { at: (x, y), wide: frame.focal * super::mosaic::WIDE_M / z })
+        };
+        let over = super::mosaic::blurred(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] });
+        over.into_iter().for_each(|(x, y, c)| rgb[(y as usize * W + x as usize) * 3..][..3].copy_from_slice(&c));
+    }
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
     if game.homes.is_some() && !warm {
         house_lamps::hung(game, cam.at, frame.focal, false, &at, &mut rgb);
@@ -179,7 +189,8 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
     if warm {
         lukewarm(&mut rgb, &whose);
     } else if game.config.graded {
-        super::grade::Grade::of(game.seed).on(&mut rgb);
+        let grade = super::grade::Grade::of(game.seed);
+        if game.config.detailed { grade.on_people(&mut rgb, &|x, y| { let who = whose[y * W + x]; who > 0 && who != SKY }) } else { grade.on(&mut rgb) }
     }
     if game.config.lamps || game.config.parts {
         lamplight::shines(game, cam.at, frame.focal, None, &at, &mut rgb);
@@ -367,6 +378,8 @@ struct Scene<'a> {
 struct Done {
     rgb: Vec<[u8; 3]>,
     whose: Vec<u16>,
+    /// Of the points of faces whose they are, by the number of the figure and one; empty where there are none.
+    faces: Vec<u32>,
 }
 
 /// A point of the ground, of something built or of the sky.
@@ -1120,16 +1133,20 @@ struct Dot {
     c: V,
     fills: f32,
     t: f32,
+    /// All of it is somebody's face.
+    face: bool,
 }
 
 impl Figure<'_> {
     /// Four lines of sight through one point.
     fn dot(&self, frame: &Frame, x: f32, y: f32, some: &[u32]) -> Option<Dot> {
-        let mut near = [0u32; 24];
+        let mut near = [0u32; 72];
+        // The plainer ones were asked for so many and no more.
+        let most = if self.m.is_detailed() { 72 } else { 24 };
         let mut n = 0;
         for i in some {
             let r = &self.rects[*i as usize];
-            if x > r[0] - 1.0 && x < r[2] + 1.0 && y > r[1] - 1.0 && y < r[3] + 1.0 && n < near.len() {
+            if x > r[0] - 1.0 && x < r[2] + 1.0 && y > r[1] - 1.0 && y < r[3] + 1.0 && n < most {
                 near[n] = *i;
                 n += 1;
             }
@@ -1139,6 +1156,7 @@ impl Figure<'_> {
         }
         let (mut c, mut t, mut hits) = ([0.0; 3], 0.0, 0.0f32);
         let mut last: Option<(u32, V, V)> = None;
+        let mut face = self.m.face.is_some();
         for (a, b) in [(-0.375, -0.125), (0.125, -0.375), (0.375, 0.125), (-0.125, 0.375)] {
             let d = frame.ray(x + a, y + b);
             let way = self.m.turn(d);
@@ -1160,10 +1178,11 @@ impl Figure<'_> {
                 Some(l) => l.2,
                 None => self.m.colour(&self.look, i, &h, at, d, self.as_near, bare),
             };
+            face = face && self.m.is_face(i, at);
             last = Some((i, bare, own));
             (c, t, hits) = (add(c, own), t + self.begin + h.t, hits + 1.0);
         }
-        (hits > 0.0).then(|| Dot { c: mul(c, 1.0 / hits), fills: hits / 4.0, t: t / hits })
+        (hits > 0.0).then(|| Dot { c: mul(c, 1.0 / hits), fills: hits / 4.0, t: t / hits, face: face && hits == 4.0 })
     }
 }
 
@@ -1287,11 +1306,14 @@ impl Scene<'_> {
             }
             self.shadows(list, own, (x0, y0), &rays, &mut rgb);
         }
-        let given = self.stand_there(list, own, (x0, y0), &mut rgb, &mut far, &mut whose);
+        let mut faces: Vec<(u32, V)> = Vec::new();
+        let given = self.stand_there(list, own, (x0, y0), &mut rgb, &mut far, &mut whose, &mut faces);
         self.grow_there(list, (x0, y0), &rays, &given, &mut rgb, &mut far, &mut whose);
         self.smoke_there((x0, y0), &rays, &mut rgb, &mut far, &mut whose);
+        // What leaves or smoke have covered since is no face any more.
+        let faces = faces.iter().enumerate().map(|(i, f)| if f.0 > 0 && rgb[i] == f.1 { f.0 } else { 0 }).collect();
         let rgb = if self.truth { Vec::new() } else { self.in_its_light(list, (x0, y0), &rays, rgb, &far) };
-        Done { rgb, whose }
+        Done { rgb, whose, faces }
     }
 
     /// The dark at the feet of everybody and everything, and their shadows.
@@ -1317,9 +1339,10 @@ impl Scene<'_> {
     }
 
     /// People and things over the ground. Says of whom leaves hide nothing: who has just fired is seen through them, here as everywhere.
-    fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16]) -> Vec<bool> {
+    fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16], faces: &mut Vec<(u32, V)>) -> Vec<bool> {
         let mut given = Vec::new();
-        for f in list.figures.iter().map(|i| &self.figures[*i as usize]) {
+        let blurs = self.game.config.faces_blurred && !self.truth;
+        for (n, f) in list.figures.iter().map(|i| (*i, &self.figures[*i as usize])) {
             let (a, b) = ([x0 as f32, y0 as f32], [(x0 + PART) as f32, (y0 + PART) as f32]);
             let some: Vec<u32> = (0..f.rects.len() as u32).filter(|i| { let r = &f.rects[*i as usize]; r[0] < b[0] + 1.0 && r[2] > a[0] - 1.0 && r[1] < b[1] + 1.0 && r[3] > a[1] - 1.0 }).collect();
             if some.is_empty() {
@@ -1336,6 +1359,10 @@ impl Scene<'_> {
                 rgb[i] = mix(rgb[i], self.hazy(dot.c, dot.t), fills);
                 if fills >= 0.5 {
                     (whose[i], far[i]) = (f.who, dot.t);
+                    if blurs && (dot.face || !faces.is_empty()) {
+                        faces.resize(PART * PART, (0, [0.0; 3]));
+                        faces[i] = (if dot.face && fills >= 0.999 { n + 1 } else { 0 }, rgb[i]);
+                    }
                     if f.given {
                         given.resize(PART * PART, false);
                     }

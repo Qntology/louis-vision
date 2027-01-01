@@ -288,6 +288,7 @@ impl Held<'_> {
         // Every eighth point, smoothed: what is round about a point.
         let about = Coarse::of(&light, |v| v);
         let warmth = t.gain <= 1.0;
+        let bands = game.config.armbands;
         // It makes a dim place as light as it can bear, and a lit one not lighter; but out of nothing it makes nothing.
         let mut some: Vec<f32> = light.iter().skip(W / 4).step_by(37).copied().collect();
         some.sort_by(f32::total_cmp);
@@ -320,7 +321,9 @@ impl Held<'_> {
                     let who = whose(x, y);
                     let lives = if is_warm(x, y) {
                         let reds = f32::from(p[0]) - f32::from(p[2]);
-                        let bare = super::lamp::soft(18.0, 60.0, reds) * 34.0;
+                        // A band is a piece of cloth that hangs loose: cooler than all that is about it, whatever its colour.
+                        let band = bands && super::armband::looks_like(game.band_of(who as usize - 1), [p[0], p[1], p[2]]);
+                        let bare = if band { -46.0 } else { super::lamp::soft(18.0, 60.0, reds) * 34.0 };
                         let left = 1.0 - 0.55 * far_off.get(who as usize - 1).map_or(0.0, |v| v * v);
                         Some(world + (176.0 + bare + (detail * 1.2).clamp(-46.0, 30.0) - world) * left)
                     } else {
@@ -330,6 +333,8 @@ impl Held<'_> {
                     // The tint of its screen.
                     [v, v * 0.97, v * 0.90]
                 } else {
+                    // The strip of a band throws back what light there is.
+                    let here = if bands && { let who = whose(x, y); who > 0 && (who as usize) <= game.fighters.len() && super::armband::looks_like(game.band_of(who as usize - 1), [p[0], p[1], p[2]]) } { here * 1.7 + 6.0 } else { here };
                     let near = lamps.iter().map(|(a, b, ahead)| 235.0 * (-((x as f32 - a).hypot(y as f32 - b) / (4.0 + 120.0 / ahead)).powi(2)).exp()).fold(0.0, f32::max);
                     // Less grain where there is light enough.
                     let much = (here * exposed + detail * 0.8 * exposed + noise * (1.3 - here * exposed / 160.0).clamp(0.35, 1.3)).max(near) + glow.at(x, y) * 1.4;

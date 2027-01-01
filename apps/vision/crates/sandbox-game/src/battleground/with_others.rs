@@ -6,8 +6,10 @@
 
 use std::collections::VecDeque;
 
+use super::super::armband::{self, Read};
 use super::super::cover_sense::BEHIND;
 use super::super::hearing::{middle_of, Noise};
+use super::super::{FRAME_H, FRAME_W};
 use super::super::squad::{Doing, Radio, Said, Squad, Word, P};
 use super::*;
 
@@ -42,6 +44,11 @@ pub struct Together {
     /// Sights that were mates, sounds that were theirs, bursts held back for one who stood in the way, and shots that two ears placed together.
     /// How often it let another go ahead, and how often it went to the side of one.
     pub did: [u32; 6],
+    /// The colour of its own side (armband.rs), and whom of this look it knows by his band: where he is, and of which side.
+    wears: u8,
+    bands: Vec<(Sight, u8)>,
+    /// Sights that were mates by their bands, and foes by theirs though a mark was near.
+    pub by_bands: [u32; 2],
 }
 
 impl Survivor {
@@ -86,6 +93,26 @@ impl Survivor {
         })
     }
 
+    /// Reads the bands of all whom it sees. `frame`: the picture as its eye has it, a pinhole of this focal length that looks where it aims. Who is told what
+    /// is to be seen gets no picture, and is told of bands by the law in words.
+    pub(super) fn reads_bands(&mut self, game: &Battle, frame: &GameFrame, look: &Look) {
+        let wears = game.band_of(game.me);
+        let (told, pitch, focal) = (self.told_all, self.pitch, self.focal);
+        let Some(o) = self.others.as_mut().filter(|_| wears > 0) else { return };
+        o.wears = wears;
+        let seen = look.sights.iter().filter(|s| s.kind == SightKind::Person);
+        o.bands = if told {
+            let there: Vec<(Sight, usize)> = super::super::senses::people_shown(game).into_iter().map(|p| { let (right, up) = super::super::senses::turn_to(game, p.x, p.y); (Sight { kind: SightKind::Person, right, up }, p.who) }).collect();
+            seen.filter_map(|s| there.iter().find(|t| t.0 == *s).filter(|t| game.tells_the_side(game.me, t.1)).map(|t| (*s, game.band_of(t.1)))).collect()
+        } else {
+            seen.filter_map(|s| {
+                let at = (FRAME_W as f32 / 2.0 + focal * s.right.tan(), FRAME_H as f32 / 2.0 + focal * pitch.tan() - focal * (s.up + pitch).tan() / s.right.cos());
+                let Read { side, .. } = armband::worn_by_somebody(frame, at, focal);
+                side.map(|side| (*s, side))
+            }).collect()
+        };
+    }
+
     /// The look without those of its own side.
     pub(super) fn leaves_mates_out(&mut self, signs: &Signs, look: &Look) -> Option<Look> {
         self.others.as_ref()?;
@@ -95,6 +122,12 @@ impl Survivor {
         // pushes the camera up to the eye.
         let (eye, (sin, cos)) = (self.own_place(), yaw.sin_cos());
         let camera = [eye[0] - BEHIND[0] * sin + BEHIND[1] * cos, eye[1] - BEHIND[0] * cos - BEHIND[1] * sin];
+        // Whoever surely wears its colour is a mate wherever the marks are, and whoever surely wears another is none, though he stands in front of one.
+        let (wears, bands) = self.others.as_mut().map(|o| (o.wears, std::mem::take(&mut o.bands)))?;
+        let side_of = |s: &Sight| bands.iter().find(|b| b.0 == *s).map(|b| b.1);
+        let mut known: Vec<Sight> = out.sights.iter().filter(|s| side_of(s) == Some(wears)).copied().collect();
+        out.sights.retain(|s| side_of(s) != Some(wears));
+        let (by_bands, mut foes) = (known.len() as u32, 0);
         // One of them is one person: of all who are seen on his side the nearest to where he is. The others are foes, though they stand close beside him.
         for (_, m) in self.others.as_ref()?.squad.known(self.now) {
             let beside = |from: P, right: f32| {
@@ -103,7 +136,13 @@ impl Survivor {
                 let off = turn_between(yaw + right, dx.atan2(dz)).abs();
                 (far < SEEN_M && off < (1.2 / far).atan() + 0.03).then_some(off)
             };
-            let him = |s: &Sight| if s.kind != SightKind::Person { None } else { [Some(eye), self.third.then_some(camera)].into_iter().flatten().filter_map(|from| beside(from, s.right)).min_by(f32::total_cmp) };
+            let beside_him = |s: &Sight| if s.kind != SightKind::Person { None } else { [Some(eye), self.third.then_some(camera)].into_iter().flatten().filter_map(|from| beside(from, s.right)).min_by(f32::total_cmp) };
+            if let Some(i) = known.iter().position(|s| beside_him(s).is_some()) {
+                known.swap_remove(i);
+                continue;
+            }
+            foes += out.sights.iter().filter(|s| side_of(s).is_some() && beside_him(s).is_some()).count() as u32;
+            let him = |s: &Sight| if side_of(s).is_some() { None } else { beside_him(s) };
             let nearest = |all: &[Sight]| all.iter().enumerate().filter_map(|(i, s)| him(s).map(|off| (i, off))).min_by(|a, b| a.1.total_cmp(&b.1));
             match (nearest(&out.sights), nearest(&out.maybe)) {
                 (Some(a), b) if b.is_none_or(|b| a.1 <= b.1) => { out.sights.remove(a.0); }
@@ -112,7 +151,9 @@ impl Survivor {
             }
         }
         let fewer = (look.sights.len() - out.sights.len()) as u32;
-        self.others.as_mut()?.did[0] += fewer;
+        let o = self.others.as_mut()?;
+        o.did[0] += fewer;
+        (o.by_bands[0], o.by_bands[1]) = (o.by_bands[0] + by_bands, o.by_bands[1] + foes);
         Some(out)
     }
 

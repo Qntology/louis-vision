@@ -2318,6 +2318,9 @@ impl Survivor {
             }
         }
         self.sees_who_shines(frame, signs.map_open, &mut look);
+        if game.config.armbands && !signs.map_open {
+            self.reads_bands(game, frame, &look);
+        }
         if trace {
             self.count(game, frame, &signs, compass, &look, known);
         }
