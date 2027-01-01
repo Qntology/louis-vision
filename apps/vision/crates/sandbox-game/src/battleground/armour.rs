@@ -197,6 +197,9 @@ impl Battle {
 
     /// Whether the key takes it: a helmet or a vest only in place of one that is worth less.
     pub fn wants(&self, i: usize, l: &Loot) -> bool {
+        if matches!(l.kind, LootKind::Helmet | LootKind::Vest) && self.is_known_as_calm(i) {
+            return false;
+        }
         self.kit_of(l).is_none_or(|k| self.fighters[i].wears(l.kind).is_none_or(|on| k.worth() > on.worth() * BETTER))
     }
 

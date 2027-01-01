@@ -1732,7 +1732,14 @@ impl Battle {
         } else if armed {
             self.loot.push(Loot { kind: LootKind::Rifle, x, y, z, taken: false, gun });
         }
-        if self.counts_calibres(i) {
+        // Another kind than the usual one is no use to the others: it lies there for a bag (rounds.rs).
+        let kind = self.raid.as_ref().filter(|_| !self.in_works()).and_then(|r| r.kinds.get(i).copied()).filter(|k| *k != super::rounds::PLAIN);
+        if let Some((kind, r)) = kind.zip(self.raid.as_mut()) {
+            let left = spare.min(super::wares::CARTON_HOLDS) as u8;
+            if left > 0 {
+                r.lying.push(super::raid::Lies { ware: super::wares::carton(kind, gun), at: [x + 0.4, y, z], found: true, left, taken: false });
+            }
+        } else if self.counts_calibres(i) {
             for (k, _) in sorts.into_iter().enumerate().filter(|s| s.1 > 0) {
                 self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, y, z: z + 0.25 * k as f32, taken: false, gun: k as u8 });
             }
@@ -2635,6 +2642,10 @@ impl Battle {
     }
 
     fn choose_goal(&mut self, i: usize) {
+        if let Some(at) = self.holds_the_house(i) {
+            (self.fighters[i].goal, self.fighters[i].goal_y) = ((at[0], at[2]), at[1]);
+            return;
+        }
         let (x, z, armed) = { let f = &self.fighters[i]; (f.x, f.z, f.armed) };
         let safe = |l: &&Loot| !l.taken && self.next_zone.outside(l.x, l.z) == 0.0;
         let wanted = |l: &&Loot| if armed { l.kind != LootKind::Rifle } else { l.kind == LootKind::Rifle };

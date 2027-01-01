@@ -250,9 +250,14 @@ impl Battle {
             }
         }
         let n = self.fighters.len();
+        let (crew, kinds) = self.musters_the_island(&mut dice);
+        let mut bodies = vec![Body::default(); n];
+        for (b, _) in bodies.iter_mut().zip(&crew.roles).filter(|(_, r)| **r == super::crew::Role::Boss) {
+            b.limbs.iter_mut().for_each(|l| (l.hp, l.most) = (l.hp * super::crew::TOUGH, l.most * super::crew::TOUGH));
+        }
         self.raid = Some(Box::new(Raid {
-            stage: Arc::default(), bag: Bag::default(), open: false, chosen: 0, lying, chests: Vec::new(), search: None, locks: Vec::new(), leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds: vec![super::rounds::PLAIN; n],
-            origins: HashMap::new(), own_loot: HashSet::new(), own_guns: [false; 2], own_worn: [false; 2], crew: Crew::default(), bodies: if on_trial("one-health") { Vec::new() } else { vec![Body::default(); n] },
+            stage: Arc::default(), bag: Bag::default(), open: false, chosen: 0, lying, chests: Vec::new(), search: None, locks: Vec::new(), leaving: 0, at_gate: None, end: None, pouch: Pouch::default(), kinds,
+            origins: HashMap::new(), own_loot: HashSet::new(), own_guns: [false; 2], own_worn: [false; 2], crew, bodies: if on_trial("one-health") { Vec::new() } else { bodies },
             treated: 0, quiet: false, fed: on_trial("no-hunger"), walks: vec![Walk::default(); n], searched: 0, dropped: 0,
         }));
     }
@@ -848,6 +853,40 @@ pub(super) mod tests {
         b.act_unseen(&[StepInput::wait(1), StepInput::hold(&["f"], 1), StepInput::wait(40), StepInput::hold(&["r"], 1), StepInput::wait(150)]).unwrap();
         assert_eq!((b.player().armed, b.player().gun, b.player().mag, b.player().spare), (true, 1, 30, 0));
         assert_eq!(b.raid.as_ref().unwrap().bag.count(carton), 0, "an empty carton is thrown away");
+    }
+
+    #[test]
+    fn on_the_island_too_some_want_no_quarrel_and_a_boss_holds_the_largest_house() {
+        let (mut all, mut calm, mut bosses) = (0, 0, 0);
+        for seed in 0..6 {
+            let mut b = Battle::new(seed, BattleConfig { whole: true, size_m: 800.0, bots: 40, like: false, drones: false, ..BattleConfig::field() });
+            (b.config.like, b.goes_on) = (true, true);
+            let crew = b.raid.as_ref().unwrap().crew.clone();
+            (all, calm) = (all + 40, calm + crew.calm.iter().filter(|c| **c).count());
+            let him = crew.roles.iter().position(|r| *r == super::super::crew::Role::Boss);
+            let Some((him, home)) = him.zip(crew.home) else { continue };
+            bosses += 1;
+            let h = b.houses[home].clone();
+            let about = |b: &Battle, i: usize| { let f = &b.fighters[i]; f.x > h.lo[0] - 12.0 && f.x < h.hi[0] + 12.0 && f.z > h.lo[1] - 12.0 && f.z < h.hi[1] + 12.0 };
+            let his: Vec<usize> = (1..41).filter(|i| matches!(crew.roles[*i], super::super::crew::Role::Boss | super::super::crew::Role::Mate)).collect();
+            assert!(his.len() > 1 && his.iter().all(|i| about(&b, *i) && b.fighters[*i].armed && !crew.calm[*i]) && !b.is_foe(his[0], his[1]) && b.is_foe(his[0], 0));
+            assert!(b.raid.as_ref().unwrap().bodies[him].sum() > 600.0);
+            // They stay there as long as nothing happens, and who wants no quarrel puts on neither helmet nor vest.
+            b.stand(0, (2.0, 2.0), 0);
+            (1..41).filter(|i| !his.contains(i) && !crew.calm[*i]).for_each(|i| b.fighters[i].alive = false);
+            for _ in 0..12 {
+                b.act_unseen(&[StepInput::wait(300)]).unwrap();
+            }
+            assert!(his.iter().all(|i| !b.fighters[*i].alive || about(&b, *i)), "seed {seed}");
+            assert!((1..41).all(|i| !crew.calm[i] || !b.fighters[i].vest && !b.fighters[i].helmet && !b.means_harm(i)), "seed {seed}");
+            // What he fired lies there as what it is.
+            let was = b.raid.as_ref().unwrap().lying.len();
+            if b.fighters[him].alive {
+                b.fall(him, super::super::world::DeathCause::Shot);
+                assert!(b.raid.as_ref().unwrap().lying[was..].iter().any(|l| of(l.ware).sort == Sort::Rounds(super::super::rounds::code(super::super::rounds::HARD, 1))));
+            }
+        }
+        assert!(bosses >= 5 && (0.05..0.2).contains(&(calm as f32 / all as f32)), "{bosses} bosses, {calm} of {all} calm");
     }
 
     #[test]

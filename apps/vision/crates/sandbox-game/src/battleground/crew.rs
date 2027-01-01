@@ -1,6 +1,8 @@
 //! Who else is in the works of a raid. Four who keep to their part, each as strong as it falls out, and some of them want no quarrel: they fire only when
 //! somebody fires at one of them, and then all of them remember it. And later the boss comes in by a gate, better armed and armoured than anybody, with one
 //! or two who stay with him; he goes everywhere, and wherever he hears something.
+//!
+//! On the island they are the same people: of all who are there some want no quarrel, and the boss and his hold the largest house until the zone takes it.
 
 use sandbox_world::rng::Rng;
 use serde::Serialize;
@@ -37,6 +39,8 @@ pub struct Crew {
     pub comes: Option<u64>,
     /// What he had with him has fallen to the ground.
     paid: bool,
+    /// On the island: the house he holds.
+    pub home: Option<usize>,
 }
 
 /// Beside the player: the four, the boss and at most two with him.
@@ -44,7 +48,7 @@ pub const OTHERS: u32 = 7;
 /// Seconds after which the boss comes, at least and at most. Assumed, as is all of this.
 const COMES_S: (u32, u32) = (120, 200);
 /// The parts of his body hold so much more than those of others.
-const TOUGH: f32 = 1.4;
+pub(super) const TOUGH: f32 = 1.4;
 /// So near those who are with him keep.
 const STAYS_M: f32 = 6.0;
 /// Of a hundred of the four so many want no quarrel, so many are weak, and so many of middling strength; the rest are good.
@@ -52,7 +56,81 @@ const CALM: f32 = 0.30;
 const WEAK: f32 = 0.45;
 const MIDDLING: f32 = 0.20;
 
+/// On the island: of a hundred so many want no quarrel. It is a place where most came to fight. Assumed.
+const CALM_THERE: f32 = 0.12;
+/// With fewer others than that there is no boss.
+const ENOUGH: usize = 12;
+/// The band of his people, so that they know each other and others them: of a colour that is hardly ever taken for another (armband.rs).
+pub(super) const HIS_SIDE: u8 = 4;
+/// So far about the house they go.
+const ABOUT_M: f32 = 6.0;
+
 impl Battle {
+    /// Who the others on the island are: see above. Everybody else there finds his gun as ever.
+    pub(super) fn musters_the_island(&mut self, dice: &mut Rng) -> (Crew, Vec<u8>) {
+        let n = self.fighters.len();
+        let mut crew = Crew { roles: vec![Role::Part(0); n], calm: vec![false; n], paid: true, ..Crew::default() };
+        crew.roles[0] = Role::Player;
+        let mut kinds = vec![PLAIN; n];
+        for i in self.players()..n {
+            crew.calm[i] = dice.next_f32() < CALM_THERE;
+            self.fighters[i].mind.peaceful |= crew.calm[i];
+        }
+        if n <= ENOUGH || super::survivor::on_trial("no-boss") {
+            return (crew, kinds);
+        }
+        // Where the first zone will be: else they would have to leave before anybody comes.
+        let size = |h: &super::rooms::House| h.storeys as f32 * (h.hi[0] - h.lo[0]) * (h.hi[1] - h.lo[1]);
+        let middle = |h: &super::rooms::House| ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
+        let there = (0..self.houses.len()).filter(|h| { let (x, z) = middle(&self.houses[*h]); self.next_zone.outside(x, z) == 0.0 && self.houses[*h].openings.iter().any(|o| !o.window) });
+        let Some(home) = there.max_by(|a, b| size(&self.houses[*a]).total_cmp(&size(&self.houses[*b]))) else { return (crew, kinds) };
+        let h = self.houses[home].clone();
+        for k in 0..2 + dice.below(2) as usize {
+            let i = n - 1 - k;
+            let place = (0..60).map(|_| [dice.range_f32(h.lo[0] + 0.8, h.hi[0] - 0.8), h.floor + 0.02, dice.range_f32(h.lo[1] + 0.8, h.hi[1] - 0.8)]).find(|p| self.room_for(*p));
+            let Some(at) = place else { continue };
+            let (role, gun, helmet, vest, kind, level) = if k == 0 { (Role::Boss, 1, 3, 3, HARD, Level::High) } else { (Role::Mate, 0, 1, 2, PLAIN, Level::Middle) };
+            (crew.roles[i], crew.calm[i], kinds[i]) = (role, false, kind);
+            let parts = self.config.begins_with(gun).with(RAIL, LAMP);
+            let parts = if k == 0 { parts.with(MUZZLE, COMPENSATOR).with(MAGAZINE, LONGER) } else { parts };
+            let f = &mut self.fighters[i];
+            (f.x, f.y, f.z, f.goal, f.goal_y, f.side) = (at[0], at[1], at[2], (at[0], at[2]), at[1], HIS_SIDE);
+            f.stays_put();
+            f.mind.level = level;
+            f.mind.habits = level.habits();
+            f.mind.peaceful = false;
+            f.takes_in_hand(Piece { gun, mag: parts.holds(gun), parts });
+            (f.spare, f.medkits, f.grenades) = (90, 2, if k == 0 { 2 } else { 0 });
+            for (kind, level) in [(LootKind::Helmet, helmet), (LootKind::Vest, vest)] {
+                f.puts(kind, Some(Kit::new(kind, level)));
+            }
+            crew.home = Some(home);
+        }
+        (crew, kinds)
+    }
+
+    /// Where one of the boss's people goes on the island: about their house, until it will lie outside.
+    pub(super) fn holds_the_house(&mut self, i: usize) -> Option<[f32; 3]> {
+        let crew = &self.raid.as_ref().filter(|_| !self.in_works())?.crew;
+        let home = crew.home.filter(|_| matches!(crew.roles.get(i), Some(Role::Boss | Role::Mate)))?;
+        let h = self.houses[home].clone();
+        let (x, z) = ((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0);
+        if self.next_zone.outside(x, z) > 0.0 {
+            return None;
+        }
+        (0..20).find_map(|_| {
+            let p = (self.rng.range_f32(h.lo[0] - ABOUT_M, h.hi[0] + ABOUT_M), self.rng.range_f32(h.lo[1] - ABOUT_M, h.hi[1] + ABOUT_M));
+            let inside = p.0 > h.lo[0] + 0.6 && p.0 < h.hi[0] - 0.6 && p.1 > h.lo[1] + 0.6 && p.1 < h.hi[1] - 0.6;
+            let y = if inside { h.floor + 0.02 } else { self.land.surface(p.0, p.1) };
+            self.room_for([p.0, y, p.1]).then_some([p.0, y, p.1])
+        })
+    }
+
+    /// Who wants no quarrel leaves helmets and vests where they are: by that he is known.
+    pub(super) fn is_known_as_calm(&self, i: usize) -> bool {
+        !self.in_works() && self.raid.as_ref().is_some_and(|r| r.crew.calm.get(i) == Some(&true))
+    }
+
     /// Says of each of the others who he is, and gives him what he has. `weak`: all four are the weak ones of before, and nobody comes.
     pub(super) fn musters(&mut self, dice: &mut Rng, weak: bool, boss: bool) -> (Crew, Vec<u8>) {
         let mut crew = Crew { roles: vec![Role::Player], calm: vec![false], ..Crew::default() };
