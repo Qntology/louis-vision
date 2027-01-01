@@ -531,21 +531,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "provenance guard")]
+    #[cfg_attr(debug_assertions, should_panic(expected = "provenance guard"))]
     fn truth_axis_never_reaches_control() {
         let sds = SdsStore::memory();
         let fb = FeedbackHub::live();
         let scope = Scope::new(Track::Depth, "tips", "tree");
-        let _ = fb.baseline(FeedbackPath::E, &sds, &scope, "absrel", 1);
+        assert!(fb.baseline(FeedbackPath::E, &sds, &scope, "absrel", 1).is_none(), "a program without debug assertions gets nothing");
     }
 
     #[test]
-    #[should_panic(expected = "provenance guard")]
+    #[cfg_attr(debug_assertions, should_panic(expected = "provenance guard"))]
     fn nn_scope_never_reaches_control() {
         let sds = SdsStore::memory();
         let fb = FeedbackHub::live();
         let scope = Scope::new(Track::Balance, concat!("nn", ":s4"), "brake_1.0");
-        let _ = fb.baseline(FeedbackPath::F, &sds, &scope, "score", 1);
+        assert!(fb.baseline(FeedbackPath::F, &sds, &scope, "score", 1).is_none(), "a program without debug assertions gets nothing");
     }
 
     #[test]
