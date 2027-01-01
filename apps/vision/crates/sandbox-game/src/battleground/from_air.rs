@@ -325,7 +325,7 @@ fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> G
         lukewarm(&mut rgb, &whose);
     } else if game.config.graded && frame.bent.is_none() {
         let grade = super::grade::Grade::of(game.seed);
-        if game.config.detailed { grade.on_people(&mut rgb, &|x, y| { let who = whose[y * W + x]; who > 0 && who != SKY }) } else { grade.on(&mut rgb) }
+        if game.config.detailed && game.config.dark == 0.0 { grade.on_detail(&mut rgb) } else if game.config.detailed { grade.on_people(&mut rgb, &|x, y| { let who = whose[y * W + x]; who > 0 && who != SKY }) } else { grade.on(&mut rgb) }
     }
     if game.config.lamps || game.config.parts {
         lamplight::shines(game, cam.at, frame.focal, None, &at, &mut rgb);

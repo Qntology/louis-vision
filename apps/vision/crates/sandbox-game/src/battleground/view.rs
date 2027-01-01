@@ -407,7 +407,7 @@ impl<'a> View<'a> {
         }
         if self.game.config.graded && self.style.is_some() {
             let grade = super::grade::Grade::of(self.game.seed);
-            if self.game.config.detailed { grade.on_people(&mut rgb, &|x, y| whose[x][y] > 0) } else { grade.on(&mut rgb) }
+            if self.game.config.detailed && self.game.config.dark == 0.0 { grade.on_detail(&mut rgb) } else if self.game.config.detailed { grade.on_people(&mut rgb, &|x, y| whose[x][y] > 0) } else { grade.on(&mut rgb) }
         }
         self.game.through_glasses(&mut rgb);
         if self.style.is_some() {
