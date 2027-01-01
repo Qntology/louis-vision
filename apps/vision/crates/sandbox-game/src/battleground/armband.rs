@@ -40,6 +40,8 @@ const ABOUT: [f32; 3] = [0.42, 0.36, 0.22];
 const SPOT: [f32; 2] = [0.09, 0.065];
 const GAP: f32 = 0.055;
 /// Distances at which he is looked for when nobody says how far he is, with a focal length of 512 points.
+/// Through a stream nobody is asked about who stands farther than this.
+pub const STREAMED_TO: f32 = 7.5;
 const LADDER: [f32; 9] = [4.0, 5.5, 7.5, 10.0, 13.5, 18.0, 24.0, 32.0, 42.0];
 /// The last of the colours is white, and a picture is full of white that is no band: shirts, walls, the sky between leaves. It is never named.
 const NAMED: usize = COLOURS.len() - 1;
@@ -149,10 +151,13 @@ impl Sums {
     }
 }
 
-fn says(scores: [f32; NAMED], film: &Film) -> Read {
+/// `stream`: the picture came through one. It keeps the colour of four points together and rounds it, so that from ten metres on bands were named wrongly more
+/// often than rightly: there only what is plain counts, and nobody farther than [`STREAMED_TO`] is asked about.
+fn says(scores: [f32; NAMED], film: &Film, stream: bool) -> Read {
+    let (surely, rival) = if stream { (0.85, 0.35) } else { (film.surely, film.next) };
     let best = (0..NAMED).max_by(|a, b| scores[*a].total_cmp(&scores[*b])).unwrap_or(0);
     let next = (0..NAMED).filter(|k| *k != best).map(|k| scores[k]).fold(0.0, f32::max);
-    Read { side: (scores[best] >= film.surely && next < film.next * scores[best]).then_some(best as u8 + 1), sure: scores[best] }
+    Read { side: (scores[best] >= surely && next < rival * scores[best]).then_some(best as u8 + 1), sure: scores[best] }
 }
 
 /// A camera on a chest writes on its picture how it hangs, and that stays when it is made straight.
@@ -161,18 +166,21 @@ fn film_of(frame: &GameFrame) -> &'static Film {
 }
 
 /// The side whose band somebody wears who stands at this place of the picture (where one would aim at him), a metre being `metre` points there.
-pub fn worn_by(frame: &GameFrame, at: (f32, f32), metre: f32) -> Read {
+pub fn worn_by(frame: &GameFrame, at: (f32, f32), metre: f32, stream: bool) -> Read {
+    if stream && metre < 512.0 / STREAMED_TO {
+        return Read::default();
+    }
     let film = film_of(frame);
     let all: Vec<[f32; NAMED]> = [0.8, 1.0, 1.25].map(|k| Sums::of(frame, at, metre * k, film).scores(at, metre * k, film)).to_vec();
-    says(std::array::from_fn(|k| all.iter().map(|s| s[k]).fold(0.0, f32::max)), film)
+    says(std::array::from_fn(|k| all.iter().map(|s| s[k]).fold(0.0, f32::max)), film, stream)
 }
 
 /// The same where nobody says how far he is: it is tried as if he stood at one distance after the other.
-pub fn worn_by_somebody(frame: &GameFrame, at: (f32, f32), focal: f32) -> Read {
+pub fn worn_by_somebody(frame: &GameFrame, at: (f32, f32), focal: f32, stream: bool) -> Read {
     let film = film_of(frame);
     let sums = Sums::of(frame, at, focal / LADDER[0], film);
-    let all: Vec<[f32; NAMED]> = LADDER.iter().map(|far| sums.scores(at, focal / far, film)).collect();
-    says(std::array::from_fn(|k| all.iter().map(|s| s[k]).fold(0.0, f32::max)), film)
+    let all: Vec<[f32; NAMED]> = LADDER.iter().filter(|far| !stream || **far <= STREAMED_TO).map(|far| sums.scores(at, focal / far, film)).collect();
+    says(std::array::from_fn(|k| all.iter().map(|s| s[k]).fold(0.0, f32::max)), film, stream)
 }
 
 /// So many times as long it takes to know somebody for a foe whose band cannot be told. Assumed.
@@ -191,7 +199,7 @@ impl Battle {
     pub(super) fn tells_the_side(&self, i: usize, j: usize) -> bool {
         let (me, him) = (&self.fighters[i], &self.fighters[j]);
         let (far, side) = ((me.x - him.x).hypot(me.z - him.z), self.band_of(j));
-        side > 0 && (side as usize - 1) % COLOURS.len() < NAMED && far < known_at(self.light_for(i, j), self.config.body_camera && self.is_a_player(i), me.looks_through().is_some())
+        side > 0 && (side as usize - 1) % COLOURS.len() < NAMED && far < known_at(self.light_for(i, j), self.config.body_camera && self.is_a_player(i), me.looks_through().is_some()) && !(self.config.streamed && self.is_a_player(i) && far > STREAMED_TO)
     }
 }
 
@@ -207,7 +215,7 @@ mod tests {
         shows(&mut b, far, 0.12);
         b.fighters[1].side = side;
         let at = super::super::senses::people_shown(&b).first().map(|s| (s.x, s.y)).expect("he is to be seen");
-        worn_by_somebody(&b.clear_frame(), at, b.focal())
+        worn_by_somebody(&b.clear_frame(), at, b.focal(), false)
     }
 
     #[test]

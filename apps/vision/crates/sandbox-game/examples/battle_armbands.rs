@@ -1,4 +1,4 @@
-//! How far off the band on somebody's arm tells his side: `battle_armbands FIRST_SEED PEOPLE [all|fast]`. For every distance, light and way of looking so many
+//! How far off the band on somebody's arm tells his side: `battle_armbands FIRST_SEED PEOPLE [PART OF A NAME]`. For every distance, light and way of looking so many
 //! people of all six sides are put before the player, and his pictures are read by [`armband::worn_by_somebody`], which knows where somebody stands and not how
 //! far he is. DUMP=folder keeps the pictures. One line for each: how many were read right, wrongly and not at all; and of as many who wear no band how many were given a side.
 
@@ -83,7 +83,8 @@ fn look(case: &Case, seed: u64, far: f32, side: u8) -> Option<(Read, Read)> {
             let name = format!("{folder}/{}_{far}_{side}_{seed}_{:.1}_{:.1}.ppm", case.name.replace(", ", "-").replace(' ', "-"), at.0 - x0 as f32, at.1 - y0 as f32);
             std::fs::write(name, [format!("P6 {} {} 255\n", x1 - x0, y1 - y0).into_bytes(), rgb].concat()).expect("the folder is there");
         }
-        return Some((worn_by(&frame, at, 512.0 / far), worn_by_somebody(&frame, at, 512.0)));
+        let stream = matches!(case.by, By::Stream | By::ChestStream);
+        return Some((worn_by(&frame, at, 512.0 / far, stream), worn_by_somebody(&frame, at, 512.0, stream)));
     }
     None
 }
@@ -107,8 +108,8 @@ fn main() {
         case("night, white tube", 1.0, None, false, 3, By::Eye),
         case("night, warmth", 1.0, None, false, 5, By::Eye),
     ];
-    if args.get(3).is_some_and(|a| a == "fast") {
-        all.truncate(7);
+    if let Some(part) = args.get(3) {
+        all.retain(|c| c.name.contains(part.as_str()));
     }
     println!("{:32} {:>5} | {:>6} {:>6} {:>8} | no band: {:>4} {:>6} | by its true distance: right, wrong", "", "m", "right", "wrong", "unknown", "of", "named");
     for case in &all {

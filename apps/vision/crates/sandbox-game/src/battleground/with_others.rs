@@ -107,7 +107,7 @@ impl Survivor {
         } else {
             seen.filter_map(|s| {
                 let at = (FRAME_W as f32 / 2.0 + focal * s.right.tan(), FRAME_H as f32 / 2.0 + focal * pitch.tan() - focal * (s.up + pitch).tan() / s.right.cos());
-                let Read { side, .. } = armband::worn_by_somebody(frame, at, focal);
+                let Read { side, .. } = armband::worn_by_somebody(frame, at, focal, game.config.streamed);
                 side.map(|side| (*s, side))
             }).collect()
         };
