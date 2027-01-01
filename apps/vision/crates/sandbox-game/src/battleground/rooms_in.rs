@@ -156,6 +156,8 @@ pub struct Rooms {
     /// that looks at its pictures; and it has looked into this room.
     pub(super) flight: Option<super::rooms_drone::Flight>,
     pub from_above: Option<Vec<P>>,
+    /// And what its eye made of that picture, as it makes a [`Look`] of what its chest sees. Where that is, its own reckoning of the flight says.
+    pub(super) eye_above: Option<Look>,
     pub(super) scouted: bool,
     /// Stairs: as told from where it stands, as it remembers them with the side the room is on, and its way up.
     pub(super) told_stairs: Option<(P, P, f32)>,

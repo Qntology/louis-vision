@@ -2215,8 +2215,9 @@ impl Survivor {
         self.keeps_its_rifle(&mut signs);
         let read = begun.elapsed().as_secs_f32() * 1000.0;
         let looks = Instant::now();
-        // What its drone shows is not what lies before itself. Nobody has taught it yet to say where that is.
+        // What its drone shows is not what lies before itself ([`rooms_in::Rooms::eye_above`]).
         let above = self.looks_from_above(frame);
+        self.rooms.eye_above = (above && !signs.map_open).then(|| senses.look_from_above(frame));
         let mut look = if signs.map_open || above { Look::default() } else { senses.look_at_picture(frame) };
         self.as_wide(&mut look);
         let eyes = looks.elapsed().as_secs_f32() * 1000.0;
@@ -2320,8 +2321,9 @@ impl Survivor {
         self.keeps_its_heading(&mut signs);
         let read = since(begun);
         let looks = Instant::now();
-        // What its drone shows is not what lies before itself: of that only [`rooms_in::Rooms::from_above`] speaks.
+        // What its drone shows is not what lies before itself: of that only [`rooms_in::Rooms::from_above`] and [`rooms_in::Rooms::eye_above`] speak.
         let above = self.looks_from_above(frame);
+        self.rooms.eye_above = (above && !signs.map_open && !told.people).then(|| senses.look_from_above(frame));
         let mut look = if signs.map_open || above || (told.people && told.things && told.ways) { Look::default() } else { senses.look_at_picture(frame) };
         self.as_wide(&mut look);
         let eyes = since(looks);

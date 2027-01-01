@@ -4,12 +4,14 @@
 //! without it.
 //!
 //! The player reckons where its drone is by what its own hand did, as it reckons its own steps: the keys carry the point that the camera looks at, the mouse
-//! turns it about that point. Whom the camera sees it is told here ([`told_from_above`]); the learned eye that looks at the drone's own pictures is to answer
-//! in the same place, [`super::rooms_in::Rooms::from_above`], when there is one. How long and how far everything is, is assumed.
+//! turns it about that point. Whom the camera sees comes by one of two ways, never by both: in a diagnosis it is told ([`told_from_above`]); else the eye is
+//! asked ([`super::super::senses::Senses::look_from_above`]), which answers nothing until one is taught for such pictures, and where its answer lies on the
+//! ground is reckoned by the flight ([`Flight::on_the_ground`]). How long and how far everything is, is assumed.
 
 use super::super::drone::{CARRIED, FAST, HANDS_FULL, KEY, SLOWEST_AS_FROM};
 use super::super::drone_signs::read_box;
 use super::super::squad::{RoomState, Word};
+use super::super::{FRAME_H, FRAME_W};
 use super::rooms_in::{away, Stage, P};
 use super::*;
 
@@ -21,6 +23,12 @@ const NEAR_M: f32 = 1.05;
 const LATE: u32 = 20;
 /// Once round in so many steps.
 const ROUND: u32 = 66;
+/// How high over the floor the point is that the camera looks at (drone.rs), and the middle of somebody who stands.
+const POINT_M: f32 = 1.2;
+const MIDDLE_M: f32 = 0.95;
+/// Flatter than this under level a look says nothing of how far off somebody stands, and farther than this it is not believed.
+const FLAT: f32 = 0.06;
+const BELIEVED_M: f32 = 30.0;
 /// It looks no longer than this.
 const LASTS: u64 = 14 * STEPS_PER_S as u64;
 
@@ -39,6 +47,19 @@ pub(super) struct Flight {
     missed: u32,
     /// The box goes away.
     ends: bool,
+}
+
+impl Flight {
+    /// Where somebody stands whom the eye has there in the straight picture of the drone.
+    fn on_the_ground(&self, s: &Sight) -> Option<P> {
+        let (x, y) = (FRAME_W as f32 / 2.0 + 512.0 * s.right.tan(), FRAME_H as f32 / 2.0 - 512.0 * s.up.tan() / s.right.cos());
+        let (right, up) = super::super::bodycam_eyes::turn_in_the_air(x, y, -self.steep);
+        let ((s, c), flat) = (self.round.sin_cos(), self.far * self.steep.cos());
+        let high = POINT_M + self.far * self.steep.sin() - MIDDLE_M;
+        let far = high / (-up).tan();
+        let (ws, wc) = (self.round + right).sin_cos();
+        (up < -FLAT && high > 0.0 && far < BELIEVED_M).then(|| [self.about[0] - s * flat + ws * far, self.about[1] - c * flat + wc * far])
+    }
 }
 
 /// Diagnosis only: whom the camera of his drone shows, from where he himself stands: in its picture, with neither walls nor smoke nor leaves between, and light
@@ -83,7 +104,7 @@ impl Survivor {
     /// While it flies: on to the next place, round there, and home.
     pub(super) fn flies_on(&mut self, frame: &GameFrame, signs: &Signs) -> Option<Vec<StepInput>> {
         let mut f = self.rooms.flight?;
-        let from_above = self.rooms.from_above.take();
+        let (from_above, eye) = (self.rooms.from_above.take(), self.rooms.eye_above.take());
         self.meant = 0.0;
         if f.ends || self.rooms.task.is_none() {
             self.lands();
@@ -102,7 +123,13 @@ impl Survivor {
             return Some(vec![StepInput::wait(5)]);
         }
         self.says_it_again();
-        self.sees_from_above(from_above);
+        let at = self.behind.stands_at();
+        let told = from_above.into_iter().flatten().map(|p| [at[0] + p[0], at[1] + p[1]]);
+        let seen = eye.iter().flat_map(|l| &l.sights).filter(|s| s.kind == SightKind::Person).filter_map(|s| f.on_the_ground(s));
+        // Itself and its own it knows by where they stand.
+        let own: Vec<P> = self.mates_about().iter().map(|m| m.2).chain([at]).collect();
+        let all: Vec<P> = told.chain(seen.filter(|p| own.iter().all(|o| away(*o, *p) > 1.5))).collect();
+        self.sees_from_above(all);
         let gap = self.rooms.task?.gap;
         // Before the door, a little way in, and in the middle of the room.
         let places = [(1.5, 0.0), (-1.9, 0.0), (-4.6, 0.0)];
@@ -164,15 +191,14 @@ impl Survivor {
         }
     }
 
-    fn sees_from_above(&mut self, seen: Option<Vec<P>>) {
+    fn sees_from_above(&mut self, seen: Vec<P>) {
         let (at, me, now) = (self.behind.stands_at(), self.own_place(), self.now);
-        for p in seen.into_iter().flatten() {
-            let place = [at[0] + p[0], at[1] + p[1]];
+        for place in seen {
             let new = !self.rooms.him.iter().any(|h| away(h.0, place) < 1.0 && now < h.1 + 30);
             self.rooms.him.retain(|h| away(h.0, place) > 1.5);
             self.rooms.him.push((place, now));
             if let Some(o) = self.others.as_mut().filter(|_| new) {
-                o.says_it(Word::There([p[0] + me[0], p[1] + me[1]]));
+                o.says_it(Word::There([place[0] - at[0] + me[0], place[1] - at[1] + me[1]]));
             }
         }
     }
@@ -249,6 +275,68 @@ mod tests {
         // By the one way there is he knows where the other stands.
         let at = p.behind.stands_at();
         assert!(p.rooms.him.len() == 1 && away(p.rooms.him[0].0, [at[0], at[1] + 6.0]) < 0.1, "{:?}", p.rooms.him);
+    }
+
+    /// An eye for pictures from above that is never wrong, and how often each eye was asked.
+    #[derive(Default)]
+    struct Taught {
+        says: Vec<Sight>,
+        chest: u32,
+        above: u32,
+    }
+
+    impl Senses for Taught {
+        fn name(&self) -> &str {
+            "taught"
+        }
+        fn look_at_picture(&mut self, _: &GameFrame) -> Look {
+            self.chest += 1;
+            Look::default()
+        }
+        fn look_from_above(&mut self, _: &GameFrame) -> Look {
+            self.above += 1;
+            Look { sights: self.says.clone(), ..Look::default() }
+        }
+        fn listen_to_piece(&mut self, _: &[i16]) -> Vec<super::super::super::hearing::Noise> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn what_an_eye_makes_of_the_drones_picture_goes_in_at_one_place() {
+        use super::super::super::from_air::{point_of, AirCam};
+        let mut b = flies();
+        let ground = b.fighters[0].y;
+        // It hangs where his reckoning has it: six metres from a point a metre before him.
+        let (far, steep) = (6.0f32, 0.35f32);
+        let d = &mut b.drones[0];
+        (d.about, d.far, d.steep, d.round) = ([200.0, ground + POINT_M, 201.0], far, steep, 0.0);
+        d.at = [200.0, ground + POINT_M + far * steep.sin(), 201.0 - far * steep.cos()];
+        b.fighters[1].x += 1.2;
+        let cam = AirCam { focal: 512.0, tilt: -steep, ..AirCam::of(&b).unwrap() };
+        let (he, me) = (b.fighters[1].clone(), b.fighters[0].clone());
+        let sight = |f: &super::super::super::world::Fighter| {
+            let (x, y, _) = point_of(&cam, [f.x, f.y + MIDDLE_M, f.z]).unwrap();
+            let (right, up) = super::super::super::senses::turn_by(x, y, 0.0, 512.0);
+            Sight { kind: SightKind::Person, right, up }
+        };
+        let plays = |says: Vec<Sight>, told: Told| {
+            let (mut b, mut p, mut eye) = (b.clone(), pilot(&b), Taught { says, ..Taught::default() });
+            let at = p.behind.stands_at();
+            let f = p.rooms.flight.as_mut().unwrap();
+            (f.about, f.far, f.steep, f.round) = ([at[0], at[1] + 1.0], far, steep, 0.0);
+            let frame = b.frame();
+            p.meets(&mut b, &mut eye, &frame, &[], 0, told, false).unwrap();
+            assert!(p.areas.worst(p.now).is_empty() && p.risk == Risk::Calm && eye.chest == 0);
+            (p.rooms.him.iter().map(|h| [h.0[0] - at[0], h.0[1] - at[1]]).collect::<Vec<P>>(), eye.above)
+        };
+        let nothing = Told::default();
+        // Himself he leaves out; the other is where he is.
+        let (him, asked) = plays(vec![sight(&me), sight(&he)], nothing);
+        assert!(asked == 1 && him.len() == 1 && away(him[0], [he.x - me.x, he.z - me.z]) < 0.3, "{him:?}");
+        // Until somebody is taught nothing comes of it, whatever else is told; and who is told of people asks no eye.
+        assert_eq!(plays(Vec::new(), Told { things: true, ways: true, sounds: true, ..nothing }), (Vec::new(), 1));
+        assert!(plays(vec![sight(&me)], Told { people: true, ..nothing }).1 == 0);
     }
 
     #[test]
