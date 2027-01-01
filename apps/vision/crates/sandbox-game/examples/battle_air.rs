@@ -126,6 +126,8 @@ fn time(seed: u64, times: usize, dark: f32) -> Result<(), Box<dyn std::error::Er
             let cam = over(at, &g, high, tilt, 0);
             // The quickest is what it takes when nothing else runs: other programs only make it longer.
             let spent = |f: &dyn Fn()| { let mut all: Vec<f64> = (0..times).map(|_| { let from = std::time::Instant::now(); f(); from.elapsed().as_secs_f64() * 1000.0 }).collect(); all.sort_by(f64::total_cmp); (all[0], all[all.len() / 2]) };
+            let bent = sandbox_game::battleground::from_air::Hung { cam: AirCam { focal: 418.5, ..cam }, roll: 0.02 };
+            println!("   through the glass and on film: {:.0?} ms", spent(&|| { sandbox_game::battleground::from_air::filmed(&g, &bent, [0.0; 2]); }));
             let first = spent(&|| { picture(&g, &cam); }).1;
             println!("dark {dark} {place} {high} m {tilt}: quickest and middle of {times}, ms: a picture {:.0?} (before {first:.0}), who is seen {:.0?}, the main painter on the ground {:.0?}", spent(&|| { picture(&g, &cam); }), spent(&|| { shown(&g, &cam); }), spent(&|| { g.clear_frame(); }));
         }
@@ -159,6 +161,9 @@ fn fly(seed: u64, folder: &str, dark: f32, camera: u8) -> Result<(), Box<dyn std
     save("1_behind", &g.act(&[act(&["4"], 0, 0, 0, 1), act(&[], 0, 0, 0, 110)])?.frame)?;
     save("2_round", &g.act(&[act(&[], 24, 4, 0, 30), act(&[], 0, 0, 0, 70)])?.frame)?;
     save("3_over", &g.act(&[act(&[], -24, 30, -1, 12), act(&[], -24, 24, 0, 18), act(&[], 0, 0, 0, 90)])?.frame)?;
+    save("3a_turns", &g.act(&[act(&[], 90, -22, 0, 8)])?.frame)?;
+    save("3b_goes", &g.act(&[act(&[], -60, -10, 0, 12), act(&["d", "LeftShift"], 0, 0, 0, 40)])?.frame)?;
+    save("3c_level", &g.act(&[act(&[], 0, 0, 0, 40), act(&[], 0, -60, 0, 10), act(&[], 0, 0, 0, 90)])?.frame)?;
     // On over the ground to the first of the others, and straight over him.
     let him = [g.fighters[1].x, g.fighters[1].z];
     for _ in 0..60 {
