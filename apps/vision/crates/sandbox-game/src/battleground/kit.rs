@@ -670,9 +670,9 @@ impl Battle {
             return None;
         }
         // A longer way than so for a part nobody goes.
-        let reach = best.min(if f.armed { 40.0 } else { 120.0 });
-        let far = |at: &[f32; 3]| (at[0] - f.x).hypot(at[2] - f.z);
         let holds = self.holds(i);
+        let reach = best.min(if f.armed && !holds.is_out_of_rounds() { 40.0 } else { 120.0 });
+        let far = |at: &[f32; 3]| (at[0] - f.x).hypot(at[2] - f.z);
         let about = |at: &[f32; 3], what: &Find, make: Option<u8>| {
             // For something to wear nobody without a gun goes a way.
             far(at) < if f.armed || !matches!(what, Find::Wear(_) | Find::Drone { .. } | Find::Wire) { reach } else { 3.0 } && self.next_zone.outside(at[0], at[2]) == 0.0 && match holds.wants_made(what, make) { Want::Leave => false, Want::Rounds => (if let Find::Gun(p) = what { holds.spare_for(p.gun) } else { holds.spare }) < SHORT, _ => true }

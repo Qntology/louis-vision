@@ -100,11 +100,12 @@ pub fn worth_as_used(p: &Piece) -> f32 {
     USED[p.gun as usize % CALIBRES].iter().map(|(far, part)| part * worth_by(p.gun, p.parts, *far, true) / worth_by(p.gun, Parts::default(), *far, true)).sum()
 }
 
-/// So many rounds are enough for a gun to be worth what it is; with only a few it is worth little more than half.
+/// So many rounds are enough for a gun to be worth what it is; with only a few it is worth little more than half, and without any next to nothing: then
+/// every gun with something in it is a better one. Assumed.
 const PLENTY: f32 = 60.0;
 
 pub fn by_its_rounds(rounds: u32) -> f32 {
-    0.55 + 0.45 * (rounds as f32 / PLENTY).min(1.0)
+    if rounds == 0 { 0.1 } else { 0.55 + 0.45 * (rounds as f32 / PLENTY).min(1.0) }
 }
 
 impl Parts {
@@ -140,6 +141,12 @@ impl BattleConfig {
 impl Holds {
     pub fn spare_for(&self, gun: u8) -> u32 {
         self.rounds.map_or(self.spare, |r| r[gun as usize % CALIBRES])
+    }
+
+    /// He has a gun or two, and not a round for any of them.
+    pub fn is_out_of_rounds(&self) -> bool {
+        let empty = |p: Piece| p.mag + self.spare_for(p.gun) == 0;
+        self.rounds.is_some() && self.hand.is_some_and(empty) && self.other.is_none_or(empty)
     }
 
     /// Whether rounds that lie there go into a gun of his. Who has none yet takes some along for the one he will find.
@@ -452,6 +459,16 @@ mod tests {
             b.silenced(1)
         };
         assert!(carried(2, SILENCER) < 0.5 * carried(0, SILENCER) && carried(0, SILENCER) < 0.6 && carried(2, 0) == 1.0);
+    }
+
+    #[test]
+    fn who_is_out_of_rounds_takes_any_gun_that_has_some() {
+        let piece = |gun: u8, mag: u32| Piece { gun, mag, parts: usual(gun) };
+        let holds = |spare: [u32; 4]| Holds { hand: Some(piece(0, 0)), other: Some(piece(1, 0)), rounds: Some(spare), fit: true, two: true, ..Holds::default() };
+        let lies = Find::Gun(Piece { gun: 3, mag: 10, parts: Parts::default() });
+        assert!(holds([0, 0, 0, 90]).is_out_of_rounds() && !holds([0, 30, 0, 0]).is_out_of_rounds());
+        assert_ne!(holds([0; 4]).wants_made(&lies, None), Want::Leave);
+        assert_eq!(holds([90, 90, 0, 0]).wants_made(&lies, None), Want::Leave, "with rounds for both he keeps them");
     }
 
     const ALL: Told = Told { people: true, things: true, ways: true, sounds: true };
