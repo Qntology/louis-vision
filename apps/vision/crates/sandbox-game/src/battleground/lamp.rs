@@ -255,7 +255,7 @@ impl Battle {
     }
 
     /// The same as it comes to the eyes of `i`, through what he has before them.
-    fn light_for(&self, i: usize, j: usize) -> f32 {
+    pub(super) fn light_for(&self, i: usize, j: usize) -> f32 {
         self.light_on(j) * super::shades::leaves(self.fighters[i].kit.gear.before)
     }
 
@@ -292,6 +292,12 @@ impl Battle {
 
     /// So many times as long it takes to know somebody for what he is, by the light on him.
     pub(super) fn slower_in_the_dark(&self, i: usize, j: usize) -> f32 {
+        // Who has mates of his own has to be sure that it is none of them: where the band cannot be made out that takes half as long again.
+        let unsure = if self.config.armbands && self.fighters[i].side > 0 && !self.tells_the_side(i, j) { super::armband::UNSURE } else { 1.0 };
+        unsure * self.slower_by_light(i, j)
+    }
+
+    fn slower_by_light(&self, i: usize, j: usize) -> f32 {
         if let Some(slower) = self.slower_through_a_tube(i, j) {
             return slower;
         }

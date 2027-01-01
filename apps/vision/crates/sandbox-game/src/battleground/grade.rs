@@ -31,6 +31,16 @@ impl Grade {
     }
 
     pub fn on(&self, rgb: &mut [u8]) {
+        self.on_all(rgb, None);
+    }
+
+    /// With more left of the shade on people, with `detailed`: a lens and an eye see into the shaded side of somebody, and a curve that is made for the
+    /// whole of a picture makes him a black cut-out against light ground.
+    pub(super) fn on_people(&self, rgb: &mut [u8], people: &(dyn Fn(usize, usize) -> bool + Sync)) {
+        self.on_all(rgb, Some(people));
+    }
+
+    fn on_all(&self, rgb: &mut [u8], people: Option<&(dyn Fn(usize, usize) -> bool + Sync)>) {
         const W: usize = FRAME_W as usize;
         let light: Vec<f32> = rgb.par_chunks_exact(3).map(|p| (f32::from(p[0]) * 2.0 + f32::from(p[1]) * 5.0 + f32::from(p[2])) / (8.0 * 255.0)).collect();
         let about = Coarse::of(&light, |v| v);
@@ -39,7 +49,11 @@ impl Grade {
             for (x, p) in row.chunks_exact_mut(3).enumerate() {
                 let was = light[y * W + x].max(0.004);
                 let mid = bent[(was * 255.0) as usize];
-                let much = 0.46 + (mid - 0.46) * self.contrast + (was - about.at(x, y)) * self.crisp;
+                let over = was - about.at(x, y);
+                let much = match people {
+                    Some(people) if mid < 0.46 && people(x, y) => 0.46 + (mid - 0.46) * (1.0 + (self.contrast - 1.0) * 0.30) + over * if over < 0.0 { 0.22 * self.crisp } else { self.crisp },
+                    _ => 0.46 + (mid - 0.46) * self.contrast + over * self.crisp,
+                };
                 // Black and white are reached softly: dark clothes keep their folds, and clouds their shape.
                 let much = if much < 0.2 { 0.2 * (much / 0.2 - 1.0).exp() } else if much > 0.86 { 1.0 - 0.14 * (-(much - 0.86) / 0.14).exp() } else { much };
                 let times = much / was;

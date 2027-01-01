@@ -38,7 +38,7 @@ pub fn lerp(a: V, b: V, t: f32) -> V {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 #[inline]
-fn step(a: f32, b: f32, v: f32) -> f32 {
+pub(super) fn step(a: f32, b: f32, v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -74,6 +74,38 @@ pub enum Kind {
     Lamp,
     /// Something with one plain colour.
     Plain,
+    // From here on with `detailed` only (stuff.rs).
+    /// Cloth in folds that hang and are drawn, with seams, dirt, and patches of its three colours in several sizes where they differ.
+    Drab,
+    /// Strong woven stuff with a sewn edge: pouches, straps, packs.
+    Nylon,
+    /// The same with rows of bands sewn on.
+    Molle,
+    /// Blackened steel, bare at its edges (the second colour) and scratched.
+    Steel,
+    /// The rail over a gun: steel with teeth.
+    Rail,
+    /// Hard plastic, a little rough.
+    Poly,
+    /// The same with a cut pattern where the hand holds it.
+    Grip,
+    /// Oiled wood: its grain runs along the third way of the solid.
+    Timber,
+    /// Rubber in ridges.
+    Tread,
+    /// Leather, creased where it bends.
+    Hide,
+    /// The same thin and close about a hand: wrinkled at every joint, with a seam along each finger.
+    Mitt,
+    /// Hair in fine strands that run back over the head.
+    Strands,
+    Brass,
+    /// A pane with a coat: the second colour is what it throws back.
+    Lens,
+    /// Paper or paint with lines of print in the second colour.
+    Print,
+    /// The band that tells a side, with a strip that throws light back.
+    Band,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,10 +141,10 @@ pub struct Solid {
     /// From the space of the model into its own.
     m: [V; 3],
     /// The same ways, each one long, and how many metres one is along them.
-    axes: [V; 3],
-    long: V,
+    pub(super) axes: [V; 3],
+    pub(super) long: V,
     o: V,
-    shape: Shape,
+    pub(super) shape: Shape,
     pub paint: Paint,
     /// Two balls that hold all of it between them.
     pub ends: [(V, f32); 2],
@@ -134,12 +166,12 @@ pub struct Solid {
 pub struct Hit {
     pub t: f32,
     /// Not one long yet, in the space of the solid.
-    n: V,
-    p: V,
+    pub(super) n: V,
+    pub(super) p: V,
 }
 
 #[inline]
-fn into(m: &[V; 3], v: V) -> V {
+pub(super) fn into(m: &[V; 3], v: V) -> V {
     [dot(m[0], v), dot(m[1], v), dot(m[2], v)]
 }
 
@@ -177,6 +209,24 @@ impl Solid {
         self.o = mul(self.o, by);
         self.ends = self.ends.map(|(p, r)| (mul(p, by), r * by));
         self.on = self.on.map(|(m, o)| (m.map(|v| mul(v, 1.0 / by)), mul(o, by)));
+        self.rounds();
+    }
+
+    /// How long a limb is between the middles of its ends.
+    pub(super) fn long_of_limb(&self) -> f32 {
+        if let Shape::Limb { high, .. } = self.shape { high } else { 0.0 }
+    }
+
+    /// It has flat sides.
+    pub fn is_boxy(&self) -> bool {
+        matches!(self.shape, Shape::Cube | Shape::Hull(_))
+    }
+
+    /// Moves it.
+    pub fn shift(&mut self, by: V) {
+        self.o = add(self.o, by);
+        self.ends = self.ends.map(|(p, r)| (add(p, by), r));
+        self.on = self.on.map(|(m, o)| (m, add(o, by)));
         self.rounds();
     }
 
@@ -407,6 +457,16 @@ impl Heap {
         let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         self.push(Solid::new(axes, [0.0; 3], Shape::Hull(planes), paint, [(sub(mid, end), r), (add(mid, end), r)]));
     }
+
+    /// The same said in a frame of its own: `o` its middle and `axes` its ways, one long each.
+    pub fn block(&mut self, o: V, axes: [V; 3], planes: Vec<(V, f32)>, lo: V, hi: V, paint: Paint) {
+        let half = mul(sub(hi, lo), 0.5);
+        let k = (0..3).max_by(|a, b| half[*a].total_cmp(&half[*b])).unwrap_or(0);
+        let r = half[(k + 1) % 3].hypot(half[(k + 2) % 3]);
+        let out = |p: V| add(o, add(add(mul(axes[0], p[0]), mul(axes[1], p[1])), mul(axes[2], p[2])));
+        let (mid, end) = (out(lerp(lo, hi, 0.5)), mul(axes[k], half[k]));
+        self.push(Solid::new(axes, o, Shape::Hull(planes), paint, [(sub(mid, end), r), (add(mid, end), r)]));
+    }
 }
 
 /// The three ways of a frame that looks along `fore`, with `up` as near above as it can be.
@@ -445,6 +505,9 @@ pub fn noise(seed: u32, p: V) -> (f32, V) {
 /// How the skin of a solid looks at a hit: its colour, its normal in the model, and how much it shines. `point` is the size of a point of the picture
 /// there, in metres: what is finer has given way to its middle. `flat`: 1 where the eye looks straight at it, 0 along its skin.
 pub fn skin(s: &Solid, h: &Hit, at: V, point: f32, flat: f32) -> (V, V, f32) {
+    if s.paint.kind as u8 >= Kind::Drab as u8 {
+        return super::stuff::skin(s, h, at, point);
+    }
     let (p, n) = (&s.paint, s.normal(h));
     // 1 near by, 0 when marks of this size are smaller than a point.
     let shows = |size: f32| 1.0 - step(size * 0.35, size * 1.1, point);
@@ -554,6 +617,7 @@ pub fn skin(s: &Solid, h: &Hit, at: V, point: f32, flat: f32) -> (V, V, f32) {
             let dirt = (step(0.95, 0.3, at[1]) * (0.35 + 0.6 * w) + 0.12 * v).clamp(0.0, 0.85);
             (lerp(c, p.c2, dirt), n, 0.45 * (1.0 - dirt))
         }
+        _ => (p.c, n, 0.05),
     }
 }
 
@@ -592,6 +656,9 @@ fn face(p: &Paint, [x, y, z]: V, shows: &dyn Fn(f32) -> f32) -> V {
 
 /// The colour that comes to the eye from a hit. `open`: how much of the sun gets there; `to_eye` and `n` in the world, one long.
 pub fn lights(style: &Style, kind: Kind, c: V, n: V, gloss: f32, open: f32, shut: f32, to_eye: V) -> V {
+    if kind as u8 >= Kind::Drab as u8 {
+        return super::stuff::lights(style, kind, c, n, gloss, open, shut, to_eye);
+    }
     let light = style.light(n, open).map(|v| v * 1.12);
     // Grass and sand throw a part of the day back at what does not look up: a side in the shadow is dark, not black.
     let thrown = 0.5 - 0.5 * n[1];

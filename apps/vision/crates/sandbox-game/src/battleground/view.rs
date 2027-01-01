@@ -191,6 +191,9 @@ pub(super) enum What<'a> {
     Trip(&'a super::tripwire::Trip),
 }
 
+/// The points of faces in a line, each with the number of its card and its paint; and the number of the card that is being drawn.
+type Faces<'f> = (&'f mut [(u32, [u8; 3]); H], u32);
+
 pub struct View<'a> {
     pub(super) game: &'a Battle,
     pub(super) eye: [f32; 3],
@@ -336,9 +339,13 @@ impl<'a> View<'a> {
         let game = self.game;
         if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.signs_only) {
             // What the drone sees, torn where it is almost out of reach, and the signs of his own screen over it.
-            let mut frame = super::from_air::picture(game, &cam);
+            let hung = super::from_air::Hung::of(game);
+            let mut frame = hung.map_or_else(|| super::from_air::picture(game, &cam), |h| super::from_air::filmed(game, &h, super::bodycam::air_turns(game)));
             let torn = game.sees_from_above().map_or(0.0, |d| game.picture_tears(d));
             tears(&mut frame.rgb, torn, game.step);
+            if let Some(h) = &hung {
+                super::bodycam::air_signs(&mut frame.rgb, game, h);
+            }
             let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, rgb: frame.rgb };
             view.signs();
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb };
@@ -399,7 +406,8 @@ impl<'a> View<'a> {
             self.house_lamps(&mut rgb);
         }
         if self.game.config.graded && self.style.is_some() {
-            super::grade::Grade::of(self.game.seed).on(&mut rgb);
+            let grade = super::grade::Grade::of(self.game.seed);
+            if self.game.config.detailed { grade.on_people(&mut rgb, &|x, y| whose[x][y] > 0) } else { grade.on(&mut rgb) }
         }
         self.game.through_glasses(&mut rgb);
         if self.style.is_some() {
@@ -429,6 +437,7 @@ impl<'a> View<'a> {
     /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
     /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody, and so do those that are not `asked` for.
     pub(super) fn columns(&self, people: bool, asked: &(dyn Fn(usize) -> bool + Sync)) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
+        let blurs = self.game.config.faces_blurred && !people;
         let mut cards = self.cards();
         self.shapes(&mut cards);
         let mut by_column: Vec<Vec<(f32, u32)>> = vec![Vec::new(); W];
@@ -459,7 +468,28 @@ impl<'a> View<'a> {
         let last = cards.iter().filter(|c| matches!(c.what, What::Person(_, i) if i != self.game.me)).map(|c| (c.x - self.eye[0]).hypot(c.z - self.eye[2])).filter(|far| *far < 110.0).fold(0.0, f32::max);
         let grows = self.growth(&|x| asked(x) && (!people || others(&by_column[x])), if people { last + 1.0 } else { f32::INFINITY });
         let beams = if people { Vec::new() } else { self.beams() };
-        by_column.par_iter().enumerate().map(|(x, seen)| if !asked(x) || people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref(), &beams) }).unzip()
+        if !blurs {
+            return by_column.par_iter().enumerate().map(|(x, seen)| if !asked(x) || people && !others(seen) { ([[0u8; 3]; H], [0u16; H]) } else { self.column(x, &cards, seen, grows.as_ref(), &beams, None) }).unzip();
+        }
+        let (mut lines, skin): ((Vec<_>, Vec<_>), Vec<Vec<super::mosaic::Skin>>) = by_column.par_iter().enumerate().map(|(x, seen)| {
+            if !asked(x) {
+                return (([[0u8; 3]; H], [0u16; H]), Vec::new());
+            }
+            let mut skin = Vec::new();
+            (self.column(x, &cards, seen, grows.as_ref(), &beams, Some(&mut skin)), skin)
+        }).unzip();
+        let skin = skin.concat();
+        let heads = |c: u32| {
+            let m = cards[c as usize].model.as_ref()?;
+            let p = m.world(m.face?.0);
+            let d = [0, 1, 2].map(|k| p[k] - self.eye[k]);
+            let (s, c) = self.yaw.sin_cos();
+            let (ahead, aside) = (d[0] * s + d[2] * c, d[0] * c - d[2] * s);
+            (ahead > 0.1).then(|| super::mosaic::Head { at: (W as f32 / 2.0 + self.focal * aside / ahead, self.horizon - self.focal * d[1] / ahead), wide: self.focal * super::mosaic::WIDE_M / ahead })
+        };
+        let over = super::mosaic::blurred(&skin, &heads, &|x, y| lines.0[x as usize][y as usize]);
+        over.into_iter().for_each(|(x, y, c)| lines.0[x as usize][y as usize] = c);
+        lines
     }
 
     /// The sun in the dust of the room he is in, by day and with more detail.
@@ -563,19 +593,28 @@ impl<'a> View<'a> {
             // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
             What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => return None,
             What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
+            What::Body(f, i) if game.config.detailed => figure::persons::fallen(game.seed, f, i, game.band_of(i), lean(c, f.yaw), point),
             What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
             What::Plane(way) => figure::flight::plane(at, way, point),
             What::Canopy(open, down, yaw) => figure::flight::canopy(at, yaw, game.seed, open, down, point),
             What::Shards(s) => figure::goods::shards(at, &game.blocks[s.pane as usize], s.way, (game.step.saturating_sub(s.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
             What::Bits(b) => figure::armour::bits(b, (game.step.saturating_sub(b.step)) as f32 * super::STEP_S, &|x, z, from| game.lies_at(x, z, from), point),
             What::Kicks(f) => figure::people::own_leg(game.seed, f, game.doing(game.me), point),
+            What::Drone(camera, way, turns) if game.config.detailed => figure::things::drone(at, camera, way, turns, point),
             What::Drone(camera, way, turns) => figure::goods::drone(at, camera, way, turns, point),
+            What::Trip(t) if game.config.detailed => figure::things::trip(t.ends, point),
             What::Trip(t) => figure::goods::trip(t.ends, point),
+            What::Box if game.config.detailed => figure::things::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
             What::Box => figure::goods::crate_of(at, c.x * 3.0 + c.z, game.seed, (c.x * 10.0) as usize, point),
+            What::Find(what) if game.config.detailed => figure::things::find(&what, at, game.seed, point),
             What::Find(what) => figure::goods::find(&what, at, game.seed, point),
+            What::Ware(ware) if game.config.detailed => figure::things::ware(ware, at, game.seed, point),
             What::Ware(ware) => figure::wares::ware(ware, at, game.seed, point),
             What::Thing(kind) => {
                 let lies = game.loot.iter().rev().find(|l| l.x == c.x && l.z == c.z && l.kind == kind);
+                if game.config.detailed {
+                    return Some(figure::things::thing(kind, lies.map_or(0, |l| l.gun), lies.and_then(|l| game.kit_of(l)), at, game.seed, point));
+                }
                 match lies.and_then(|l| game.kit_of(l)) {
                     Some(kit) => figure::armour::thing(kind, kit, at, game.seed, point),
                     None => figure::goods::thing(kind, lies.map_or(0, |l| l.gun), at, game.seed, point),
@@ -589,7 +628,10 @@ impl<'a> View<'a> {
     }
 
     /// One upright line of the picture, from the top.
-    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>, beams: &[super::houses::Beam]) -> ([[u8; 3]; H], [u16; H]) {
+    /// `skin`: where its points of faces are to be written down.
+    fn column(&self, x: usize, cards: &[Card], seen: &[(f32, u32)], grows: Option<&Growth>, beams: &[super::houses::Beam], skin: Option<&mut Vec<super::mosaic::Skin>>) -> ([[u8; 3]; H], [u16; H]) {
+        // Of each point of a face: whose card it is of and what was painted there.
+        let mut faces: Option<Box<[(u32, [u8; 3]); H]>> = skin.is_some().then(|| Box::new([(u32::MAX, [0; 3]); H]));
         let (mut out, mut whose) = ([[0u8; 3]; H], [0u16; H]);
         let mut hits: Vec<(f32, f32, u32)> = Vec::new();
         let slope = (x as f32 + 0.5 - W as f32 / 2.0) / self.focal;
@@ -865,7 +907,7 @@ impl<'a> View<'a> {
                 if let Some(g) = grows {
                     g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
                 }
-                self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+                self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy, faces.as_deref_mut().map(|f| (f, *c)));
             }
             if i & PLANT != 0 {
                 let p = &game.green.as_ref().expect("a bush grows on a green island").plants[(i & !PLANT) as usize];
@@ -932,10 +974,14 @@ impl<'a> View<'a> {
             if let Some(g) = grows {
                 g.paint(x, *at, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
             }
-            self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy);
+            self.card(&mut out, &mut whose, &mut nearest, &mut super::lamplight::Dusk { smoky: &mut smoky, built: &built, leaves: &leafy.far, flares: &mut flares }, x, slope, &cards[*c as usize], *at, curtain, &depth, &grassy, faces.as_deref_mut().map(|f| (f, *c)));
         }
         if let Some(g) = grows {
             g.paint(x, 0.0, &mut leafy, &mut out, &mut whose, &depth, square, &beyond);
+        }
+        if let (Some(skin), Some(faces)) = (skin, faces.as_deref()) {
+            // What grass, leaves or a wall have covered since is no face any more. Of who fell nobody keeps count, so there the paint has to be untouched.
+            skin.extend(faces.iter().enumerate().filter(|(y, f)| f.0 != u32::MAX && match cards[f.0 as usize].what { What::Person(_, i) => whose[*y] == i as u16 + 1, _ => whose[*y] == 0 && out[*y] == f.1 }).map(|(y, f)| (x as u32, y as u32, f.0)));
         }
         if let Some(style) = self.style.as_ref().filter(|_| !beams.is_empty()) {
             for (y, c) in out.iter_mut().enumerate() {
@@ -1046,7 +1092,7 @@ impl<'a> View<'a> {
 
     /// One upright line of a true shape.
     #[allow(clippy::too_many_arguments)]
-    fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], flares: &mut [super::lamplight::Flare], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    fn shape(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], flares: &mut [super::lamplight::Flare], x: usize, card: &Card, m: &Model, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H], mut faces: Option<Faces>) {
         let Some(look) = self.look() else { return };
         let (who, seen_through) = match card.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
         // Grass hides him as a whole, as it does for the bots; the ground hides what is behind it. His legs are hidden by every blade that stands
@@ -1069,14 +1115,17 @@ impl<'a> View<'a> {
             }
             if !glows && dot.fills >= 0.5 {
                 (whose[y], nearest[y]) = (who, dot.far);
+                if let Some((faces, n)) = &mut faces {
+                    faces[y] = (if dot.face && fills >= 0.999 { *n } else { u32::MAX }, out[y]);
+                }
             }
         });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], dusk: &mut super::lamplight::Dusk, x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H]) {
+    fn card(&self, out: &mut [[u8; 3]; H], whose: &mut [u16; H], nearest: &mut [f32; H], dusk: &mut super::lamplight::Dusk, x: usize, slope: f32, card: &Card, far: f32, curtain: f32, depth_of: &[f32; H], grassy: &[bool; H], faces: Option<Faces>) {
         if let Some(m) = &card.model {
-            return self.shape(out, whose, nearest, dusk.flares, x, card, m, far, curtain, depth_of, grassy);
+            return self.shape(out, whose, nearest, dusk.flares, x, card, m, far, curtain, depth_of, grassy, faces);
         }
         let off = turn_between(self.yaw, (card.x - self.eye[0]).atan2(card.z - self.eye[2]));
         let depth = far * off.cos();
@@ -1141,11 +1190,15 @@ impl<'a> View<'a> {
             for (x, y) in [(W / 2 + k, H / 2), (W / 2 - k, H / 2), (W / 2, H / 2 + k), (W / 2, H / 2 - k)].into_iter().filter(|_| bare) {
                 self.put(x, y, white);
             }
-            if game.hit_mark < 6 {
+            if game.hit_mark < 6 && !game.config.body_camera {
                 for (sx, sy) in [(1i32, 1i32), (1, -1), (-1, 1), (-1, -1)] {
                     self.put((W as i32 / 2 + sx * k as i32) as usize, (H as i32 / 2 + sy * k as i32) as usize, [255.0, 40.0, 40.0]);
                 }
             }
+        }
+        if game.hit_mark < 6 && game.config.body_camera {
+            // At the rim, where it covers nobody and no sign is read.
+            self.fill(22, H / 2 + 34, 3, 16, [226.0, 52.0, 44.0]);
         }
         if game.hurt_mark < 15 {
             for (x, y, w, h) in [(0, 0, W, 14), (0, H - 14, W, 14), (0, 0, 14, H), (W - 14, 0, 14, H)] {

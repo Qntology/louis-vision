@@ -52,6 +52,8 @@ pub struct Lens {
     b: f32,
 }
 
+/// Farther round than this nothing falls through the glass; the corners of the picture see 1.19.
+pub(super) const FARTHEST: f32 = 1.35;
 const HALF: f32 = W as f32 / 2.0;
 pub(super) const MIDDLE: (f32, f32) = (W as f32 / 2.0, H as f32 / 2.0);
 
@@ -99,11 +101,28 @@ impl Lens {
         let (x, y) = (x * rc - y * rs, y * rc + x * rs);
         let aside = x.hypot(y);
         let angle = aside.atan2(z);
-        if angle > 1.35 {
+        if angle > FARTHEST {
             return None;
         }
         let by = if aside > 1e-6 { self.from_middle(angle) / aside } else { 1.0 / self.a };
         Some((MIDDLE.0 + x * by * HALF, MIDDLE.1 - y * by * HALF))
+    }
+
+    /// The same of any ray: what lies farther round than the glass can see falls far beside the picture, to the side where it is.
+    pub(super) fn falls_beside(&self, ray: V, roll: f32) -> (f32, f32) {
+        let (rs, rc) = roll.sin_cos();
+        let (x, y) = (ray[0] * rc - ray[1] * rs, ray[1] * rc + ray[0] * rs);
+        let aside = x.hypot(y);
+        let s = self.from_middle(aside.atan2(ray[2]).min(FARTHEST));
+        let by = if aside > 1e-9 { s / aside } else { 0.0 };
+        (MIDDLE.0 + x * by * HALF, MIDDLE.1 - y * by * HALF)
+    }
+
+    /// Points to a radian so far from the middle of the view, of outwards and round the middle.
+    pub(super) fn grows(&self, angle: f32) -> f32 {
+        let angle = angle.clamp(1e-3, FARTHEST);
+        let s = self.from_middle(angle);
+        HALF * (s / angle.sin() / (self.a + 3.0 * self.b * s * s)).sqrt()
     }
 
     /// The picture as a plain pinhole 90 degrees wide (focal length 512) that is held level would have it: what is straight is straight again. Only for
@@ -213,9 +232,9 @@ fn round(d: V, by: f32) -> V {
 
 /// How high it sits, by how high the eye is of who stands, crouches and lies. Standing 1.35 m, on the breastbone; all assumed.
 pub const STANDS_HIGH: f32 = 1.35;
-const HIGH: V = [STANDS_HIGH, 0.86, 0.30];
+pub(super) const HIGH: V = [STANDS_HIGH, 0.86, 0.30];
 /// So far before the middle of him.
-const BEFORE: f32 = 0.13;
+pub(super) const BEFORE: f32 = 0.13;
 /// Seconds after which a third of a turn is still to come, with the rifle low and at the shoulder; and the most it stays behind.
 const LATE_S: [f32; 2] = [0.13, 0.09];
 const MOST_LATE: [f32; 2] = [0.21, 0.10];
@@ -237,6 +256,8 @@ const ADAPTS_S: f32 = 0.42;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Worn {
     set: bool,
+    /// He saw by a drone in the last step.
+    flew: bool,
     was: [f32; 2],
     stood: [f32; 2],
     /// It looks so far beside where he aims.
@@ -361,6 +382,17 @@ impl Battle {
             return;
         }
         let mut w = self.worn;
+        if let Some((_, yaw, tilt, _)) = self.eye_in_the_air() {
+            // Its gimbal turns as he tells it to; that is all there is to keep of it. Where the pictures leap from him to it nothing has turned.
+            let gone = if w.flew { [turn_between(w.was[0], yaw), tilt - w.was[1]] } else { [0.0; 2] };
+            (w.turns, w.was, w.flew, w.set) = ([0, 1].map(|k| w.turns[k] + (gone[k] / STEP_S - w.turns[k]) * 0.7), [yaw, tilt], true, false);
+            (w.low, w.up) = (1.0, 0.0);
+            self.worn = w;
+            return;
+        }
+        if std::mem::take(&mut w.flew) {
+            w.turns = [0.0; 2];
+        }
         let now = [f.yaw + self.looks_aside, f.pitch];
         let gone = if w.set { [turn_between(w.was[0], now[0]), now[1] - w.was[1]] } else { [0.0; 2] };
         let fast = if w.set { (f.x - w.stood[0]).hypot(f.z - w.stood[1]) / STEP_S } else { 0.0 };
@@ -515,7 +547,7 @@ type Lit = Vec<[[u8; 2]; H]>;
 /// Which lines of the wide painting are painted at all. It lies close at the sides, where the lens draws it together and is out of focus, and over and under the
 /// narrow one only a strip of it is seen: every second and every fourth line do there. Who stands there is counted by all of them.
 fn sparse(asked: &[bool], focal: f32, people: bool) -> Vec<bool> {
-    let each = |x: usize| { let off = (x as f32 - MIDDLE.0).abs() / focal; if people { 1 } else if off > 1.45 { 3 } else if off > 0.85 { 2 } else { 4 } };
+    let each = |x: usize| { let off = (x as f32 - MIDDLE.0).abs() / focal; if people { 1 } else if off > 1.25 { 3 } else if off > SHARP - 0.06 { 2 } else { 4 } };
     (0..W).map(|x| asked[x] && (x % each(x) == 0 || x == 0 || x + 1 == W || !asked[x - 1] || !asked[x + 1])).collect()
 }
 
@@ -643,10 +675,13 @@ fn gathered(game: &Battle, pose: Pose, people: bool, film: bool) -> Gathered {
     };
     let sets = (film && !people).then(|| Exposes::new(game, &pose, &falls));
     let mut rgb = vec![0u8; if people { 0 } else { W * H * 3 }];
-    rgb.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| {
-        for (x, out) in row.chunks_exact_mut(3).enumerate() {
-            if let Some((c, lit)) = falls(x, y) {
-                out.copy_from_slice(&sets.as_ref().map_or(c, |s| s.on(c, lit)));
+    // The paintings lie line by line from the left: some rows at a time and down in each, what follows lies near at hand.
+    const BAND: usize = 16;
+    rgb.par_chunks_mut(W * 3 * BAND).enumerate().for_each(|(band, rows)| {
+        let high = rows.len() / (W * 3);
+        for (x, y) in (0..W).flat_map(|x| (0..high).map(move |y| (x, y))) {
+            if let Some((c, lit)) = falls(x, band * BAND + y) {
+                rows[(y * W + x) * 3..][..3].copy_from_slice(&sets.as_ref().map_or(c, |s| s.on(c, lit)));
             }
         }
     });
@@ -710,7 +745,7 @@ fn taken_out(kept: f32) -> f32 {
 
 /// For what the film sets itself: what is usual on the ground, or in the room; and how he stands to the light.
 #[derive(Clone, Copy, Debug)]
-struct Scene {
+pub(super) struct Scene {
     usual: f32,
     roofed: bool,
     lamp: bool,
@@ -731,18 +766,22 @@ struct Exposes {
 }
 
 impl Exposes {
-    fn new(game: &Battle, pose: &Pose, falls: &dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])>) -> Self {
-        let much: Vec<f32> = (0..256).map(|k| DARKEST * (k as f32 / 255.0 * STEPS).exp()).collect();
-        let (roofed, day) = (game.room_of(pose.at).is_some(), game.config.dark < 0.25);
+    fn new(game: &Battle, pose: &Pose, falls: &(dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])> + Sync)) -> Self {
         let lamp = game.light_without_lamps(pose.at) < 0.5 && game.lamp_of(game.me).is_some();
+        Self::by(game, (game.room_of(pose.at).is_some(), lamp), falls)
+    }
+
+    fn by(game: &Battle, (roofed, lamp): (bool, bool), falls: &(dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])> + Sync)) -> Self {
+        let much: Vec<f32> = (0..256).map(|k| DARKEST * (k as f32 / 255.0 * STEPS).exp()).collect();
+        let day = game.config.dark < 0.25;
         // Set by what is not sky, off some points and not near the corners.
-        let some = (0..W * H).step_by(91).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
+        let some = (0..W * H / 91).into_par_iter().map(|i| i * 91).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
         let mut some: Vec<f32> = some.filter(|(_, lit)| !day || lit[1] < 128).map(|(c, lit)| light(&c) * much[lit[0] as usize]).collect();
         some.sort_by(f32::total_cmp);
         let usual = some.get(some.len() / 2).copied().unwrap_or(100.0).max(1.5);
         // What is light already gets less of what a lamp gives back.
         let less = |k: usize| { let (was, e) = ((k & 255) as f32, much[k >> 8]); if lamp && e > 1.0 { in_steps(1.0 + (e - 1.0) * (1.0 - was / 210.0).max(0.0) + 1e-3) } else { (k >> 8) as u8 } };
-        let less = (0..65536).map(less).collect();
+        let less = if lamp { (0..65536).map(less).collect() } else { Vec::new() };
         let plain = (0..65536).map(|k| (kept((k & 255) as f32 * much[k >> 8]) + 0.5).min(255.0) as u8).collect();
         Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game) }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
     }
@@ -761,6 +800,51 @@ impl Exposes {
             (kept(ground + (above.max(0.0) - ground) * sky) + 0.5).min(255.0) as u8
         })
     }
+}
+
+/// For another camera with the same film (from_air.rs): its paint as the light that comes onto it. What it is set by comes back.
+pub(super) fn exposes(game: &Battle, rgb: &mut [u8], sky: &(dyn Fn(usize) -> bool + Sync)) -> Scene {
+    let one = in_steps(1.0);
+    let lit = |i: usize| [one, if sky(i) { 255 } else { 0 }];
+    let sets = Exposes::by(game, (false, false), &|x, y| { let i = y * W + x; Some(([rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]], lit(i))) });
+    rgb.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| for (x, p) in row.chunks_exact_mut(3).enumerate() {
+        let c = sets.on([p[0], p[1], p[2]], lit(y * W + x));
+        p.copy_from_slice(&c);
+    });
+    sets.scene
+}
+
+/// And that light as the film has it, with what a turn smears.
+pub(super) fn developed(game: &Battle, rgb: Vec<u8>, scene: &Scene, turns: [f32; 2]) -> Vec<u8> {
+    Film::by_light(scene, 0.0).on(&smeared(rgb, turns), game.step)
+}
+
+/// Whether the glass shows something there: its corners are black.
+pub(super) fn is_glass(x: f32, y: f32) -> bool {
+    (x - MIDDLE.0).hypot(y - MIDDLE.1) < BLACK[0]
+}
+
+/// The dark rim of the glass alone, over a picture that is finished.
+pub(super) fn rims(rgb: &mut [u8]) {
+    rgb.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| for (x, p) in row.chunks_exact_mut(3).enumerate() {
+        let r = (x as f32 + 0.5 - MIDDLE.0).hypot(y as f32 + 0.5 - MIDDLE.1);
+        if r > BLACK[1] {
+            let open = soft(BLACK[0], BLACK[1], r);
+            p.iter_mut().for_each(|v| *v = (f32::from(*v) * open) as u8);
+        }
+    });
+}
+
+/// How fast the picture of the drone that the player flies turns.
+pub(super) fn air_turns(game: &Battle) -> [f32; 2] {
+    game.worn_by(game.me).turns
+}
+
+/// What a drone writes on its picture: as the camera on his chest, with its own battery and how it hangs.
+pub(super) fn air_signs(rgb: &mut [u8], game: &Battle, hung: &super::from_air::Hung) {
+    shades_the_signs(rgb);
+    recording(rgb, game);
+    super::bodycam_eyes::Level { roll: hung.roll, aside: 0.0, over: 0.0 }.write(rgb);
 }
 
 /// The world before the camera, as its film has it, without the signs.
@@ -788,7 +872,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
         over.glares(&mut rgb);
     }
     let w = game.worn_by(game.me);
-    let mut rgb = smeared(rgb, &w);
+    let mut rgb = smeared(rgb, w.turns);
     if let Some(arms) = game.arms_before(&pose) {
         arms.paint(&mut rgb, &mut whose, scene.is_some());
     }
@@ -820,9 +904,9 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
 const OPEN_S: f32 = 1.0 / 70.0;
 
 /// What a turn of the camera smears.
-fn smeared(rgb: Vec<u8>, w: &Worn) -> Vec<u8> {
+fn smeared(rgb: Vec<u8>, turns: [f32; 2]) -> Vec<u8> {
     let focal = Lens::WORN.focal();
-    let (dx, dy) = (w.turns[0] * OPEN_S * focal, w.turns[1] * OPEN_S * focal);
+    let (dx, dy) = (turns[0] * OPEN_S * focal, turns[1] * OPEN_S * focal);
     let long = dx.hypot(dy).min(46.0);
     if long < 1.6 {
         return rgb;
@@ -1007,10 +1091,11 @@ fn recording(rgb: &mut [u8], game: &Battle) {
     let (right, top) = RECORDS_AT;
     // By night the clock says so. A day of its own for every match.
     let s = game.step / u64::from(STEPS_PER_S) + game.seed * 37 % 3000 + if game.config.dark > 0.3 { 23 * 3600 } else { 13 * 3600 };
-    let text = format!("REC {:02}-{:02} {:02}:{:02}:{:02}", game.seed % 28 + 1, game.seed / 28 % 12 + 1, s / 3600 % 24, s / 60 % 60, s % 60);
+    let drone = game.sees_from_above();
+    let text = format!("{} {:02}-{:02} {:02}:{:02}:{:02}", if drone.is_some() { "AIR" } else { "REC" }, game.seed % 28 + 1, game.seed / 28 % 12 + 1, s / 3600 % 24, s / 60 % 60, s % 60);
     let left = right - 18 - text.len() * 6;
     for (n, sign) in text.chars().enumerate() {
-        let dots = match sign { '0'..='9' => super::view::DIGITS[sign as usize - 48], 'R' => 0x6bad, 'E' => 0x79a7, 'C' => 0x7927, ':' => 0x0410, '-' => 0x01c0, _ => 0 };
+        let dots = match sign { '0'..='9' => super::view::DIGITS[sign as usize - 48], 'R' => 0x6bad, 'E' => 0x79a7, 'C' => 0x7927, 'A' => 0x7bed, 'I' => 0x7497, ':' => 0x0410, '-' => 0x01c0, _ => 0 };
         for bit in (0..15).filter(|b| dots >> (14 - b) & 1 == 1) {
             let (x, y) = (left + n * 6 + bit % 3 * 2 - bit % 3 / 2, top + bit / 3 * 2);
             for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -1022,7 +1107,7 @@ fn recording(rgb: &mut [u8], game: &Battle) {
         (0..64).map(|i| (i % 8, i / 8)).filter(|(a, b)| (*a as f32 - 3.5).hypot(*b as f32 - 3.5) < 3.8).for_each(|(a, b)| dot_at(left - 13 + a, top + 1 + b, [206.0, 44.0, 38.0]));
     }
     // It lasts an hour.
-    let full = (11.0 * (1.0 - (game.step as f32 / (3600.0 * STEPS_PER_S as f32)).min(0.95))) as usize;
+    let full = (11.0 * drone.map_or(1.0 - (game.step as f32 / (3600.0 * STEPS_PER_S as f32)).min(0.95), |d| d.left as f32 / super::drone::LASTS as f32)) as usize;
     for (x, y) in (0..9).flat_map(|y| (0..15).map(move |x| (x, y))) {
         let frame = x < 14 && (y == 0 || y == 8 || x == 0 || x == 13) || x == 14 && (3..6).contains(&y);
         if frame || (1..=full).contains(&x) && x < 13 && (2..7).contains(&y) && x > 1 {
@@ -1034,7 +1119,7 @@ fn recording(rgb: &mut [u8], game: &Battle) {
 /// For setting the film beside footage: what comes through the lens before the film has it.
 pub fn before_the_film(game: &Battle) -> Option<GameFrame> {
     let pose = game.worn_camera()?;
-    let mut rgb = smeared(gathered(game, pose, false, false).rgb, &game.worn_by(game.me));
+    let mut rgb = smeared(gathered(game, pose, false, false).rgb, game.worn_by(game.me).turns);
     if let Some(arms) = game.arms_before(&pose) {
         arms.paint(&mut rgb, &mut Vec::new(), false);
     }
@@ -1248,6 +1333,69 @@ pub(super) mod tests {
             all.push((far, aside, right, up, said));
         }
         assert!(found * 10 >= all.len() * 8, "{found} of {}: {all:.2?}", all.len());
+    }
+
+    /// A drone over the plain, and one on the ground under it.
+    fn flown(keys: &[&str], dx: i32, dy: i32) -> Battle {
+        let mut b = plain(0.0);
+        b.config.drones = true;
+        (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, super::super::drone::LASTS);
+        does(&mut b, &[super::super::drone::KEY], &[], 0, 1);
+        does(&mut b, &[], &[], 0, 90);
+        b.act_unseen(&[StepInput { dx, dy, ..StepInput::hold(keys, 6) }, StepInput { dx, ..StepInput::hold(keys, 3) }]).unwrap();
+        b
+    }
+
+    #[test]
+    fn a_drone_films_through_the_same_glass_and_the_senses_know_where() {
+        use super::super::bodycam_eyes::{for_the_eye_in_the_air, level_on, turn_in_the_air};
+        use super::super::from_air::{AirCam, Hung};
+        for (keys, dx, dy) in [(&[][..], 0, 0), (&["d", "LeftShift"], 40, -30), (&["w"], -60, 60)] {
+            let mut b = flown(keys, dx, dy);
+            let hung = Hung::of(&b).expect("it flies");
+            assert!(hung.roll.abs() < 0.08 && hung.cam.at == AirCam::of(&b).unwrap().at);
+            let (frame, me) = (b.frame(), b.player().clone());
+            let all = people_shown(&b);
+            let seen = all.iter().find(|s| s.who == 0).unwrap_or_else(|| panic!("he sees himself: {all:?}"));
+            let (x, y, _) = pixel_of(&b, [me.x, me.y + 0.95, me.z]).unwrap();
+            assert!((seen.x - x).hypot(seen.y - y) < 30.0, "{} {} and {x} {y}", seen.x, seen.y);
+            // He is dark before pale ground there.
+            b.fighters[0].x += 40.0;
+            let without = b.frame();
+            let at = (seen.x as u32, seen.y as u32);
+            assert!((0..7).any(|k| frame.pixel(at.0 + k - 3, at.1) != without.pixel(at.0 + k - 3, at.1)));
+            // Straight again, its turn says the way to him.
+            let level = level_on(&frame).expect("it says how it hangs");
+            assert!((level.roll - hung.roll).abs() < 0.003);
+            let _ = for_the_eye_in_the_air(&frame, &level);
+            let d = [0, 1, 2].map(|k| [me.x, me.y + 0.95, me.z][k] - hung.cam.at[k]);
+            let pin = AirCam { focal: 512.0, ..hung.cam };
+            let (px, py, _) = super::super::from_air::point_of(&pin, [me.x, me.y + 0.95, me.z]).unwrap();
+            let (right, up) = turn_in_the_air(px, py, hung.cam.tilt);
+            let way = turn_between(hung.cam.yaw, d[0].atan2(d[2]));
+            assert!((d[0].hypot(d[2]) < 0.6 || turn_between(right, way).abs() < 0.01) && (up - d[1].atan2(d[0].hypot(d[2]))).abs() < 0.01, "{right} {up}");
+        }
+    }
+
+    #[test]
+    fn the_straight_picture_of_a_drone_is_that_of_a_pinhole() {
+        use super::super::bodycam_eyes::{for_the_eye_in_the_air, level_on};
+        use super::super::from_air::{picture, AirCam, Hung};
+        let b = flown(&["d"], 30, 20);
+        let hung = Hung::of(&b).unwrap();
+        let frame = b.frame();
+        let (bent, pin) = (for_the_eye_in_the_air(&frame, &level_on(&frame).unwrap()), picture(&b, &AirCam { focal: 512.0, ..hung.cam }));
+        // Himself is the darkest thing about the middle of both: how far apart are the two.
+        let dark = |f: &GameFrame| {
+            let all: Vec<(f32, f32, f32)> = (200..420u32).flat_map(|y| (360..664u32).map(move |x| (x, y))).filter(|(x, y)| !((500..525).contains(x) && (275..302).contains(y))).map(|(x, y)| (light(&f.pixel(x, y)), x as f32, y as f32)).collect();
+            let mut lights: Vec<f32> = all.iter().map(|a| a.0).collect();
+            lights.sort_by(f32::total_cmp);
+            let least = lights[lights.len() / 200];
+            let some: Vec<_> = all.iter().filter(|a| a.0 <= least).collect();
+            (some.iter().map(|a| a.1).sum::<f32>() / some.len() as f32, some.iter().map(|a| a.2).sum::<f32>() / some.len() as f32)
+        };
+        let (a, c) = (dark(&bent), dark(&pin));
+        assert!((a.0 - c.0).hypot(a.1 - c.1) < 14.0, "{a:?} {c:?}");
     }
 
     #[test]
