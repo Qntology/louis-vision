@@ -426,7 +426,7 @@ impl Battle {
 
     pub(super) fn holds(&self, i: usize) -> Holds {
         let f = &self.fighters[i];
-        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, rounds: self.config.calibres().then(|| f.rounds_by_calibre()), fit: self.config.parts_fit, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight(), flier: (self.config.drones && self.is_a_player(i)).then(|| (if self.drones.iter().any(|d| d.by == i) { u8::MAX } else { f.kit.pack.drone }, f.kit.pack.wires)) }
+        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, rounds: if self.config.calibres() { Some(f.rounds_by_calibre()) } else if i == self.me { self.rounds_for_each() } else { None }, fit: self.config.parts_fit, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight(), flier: (self.config.drones && self.is_a_player(i)).then(|| (if self.drones.iter().any(|d| d.by == i) { u8::MAX } else { f.kit.pack.drone }, f.kit.pack.wires)) }
     }
 
     /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
@@ -527,6 +527,8 @@ impl Battle {
         if calibres {
             f.sorts_rounds(new.gun);
         }
+        self.turns_to_the_rounds_of(i, new.gun);
+        let f = &mut self.fighters[i];
         f.takes_in_hand(new);
         f.kit.change = if f.kit.change > 0 { f.kit.change } else { READY[new.gun as usize % 4] };
         true
@@ -602,6 +604,8 @@ impl Battle {
         if calibres {
             f.sorts_rounds(other.gun);
         }
+        self.turns_to_the_rounds_of(i, other.gun);
+        let f = &mut self.fighters[i];
         f.takes_in_hand(other);
         (f.kit.other, f.kit.second, f.kit.change) = (Some(hand), !f.kit.second, READY[other.gun as usize % 4] + PUTS_AWAY);
         (f.heal_left, f.arms.last) = (0, 0);

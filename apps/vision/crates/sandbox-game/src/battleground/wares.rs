@@ -10,7 +10,7 @@ use super::world::LootKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sort {
     Goods,
-    /// A carton of [`CARTON_HOLDS`] rounds of a kind (rounds.rs).
+    /// A carton of [`CARTON_HOLDS`] rounds of a kind and for a gun, both in one number (rounds.rs).
     Rounds(u8),
     Thrown(LootKind),
     Gun(u8),
@@ -89,7 +89,15 @@ pub const STRONG_KEY: u8 = 20;
 pub const WEST_KEY: u8 = 21;
 pub const EAST_KEY: u8 = 22;
 
-pub const WARES: [Ware; 62] = [
+/// The cartons for the other three guns, three kinds for each, stand at the end of the table.
+const MORE_CARTONS: u8 = 62;
+
+/// The carton of a kind of rounds for a gun.
+pub fn carton(kind: u8, gun: u8) -> u8 {
+    if gun == 0 { [CARTON, SOFT_CARTON, HARD_CARTON][kind as usize % 3] } else { MORE_CARTONS + (gun % 4 - 1) * 3 + kind % 3 }
+}
+
+pub const WARES: [Ware; 71] = [
     ware("carton of rounds", Sort::Rounds(0), 30, 0.45, [1, 1], Form::Box, [118.0, 116.0, 72.0]),
     ware("medkit", Sort::Medical { heals: true }, 90, 0.9, [1, 1], Form::Case, [214.0, 210.0, 202.0]),
     ware("dressings", Sort::Medical { heals: false }, 35, 0.1, [1, 1], Form::Roll, [226.0, 220.0, 206.0]),
@@ -152,6 +160,16 @@ pub const WARES: [Ware; 62] = [
     ware("fruit juice", Sort::Meal { food: 5, drink: 25 }, 25, 0.4, [1, 1], Form::Box, [222.0, 150.0, 60.0]),
     ware("crackers", Sort::Meal { food: 15, drink: -5 }, 20, 0.2, [1, 1], Form::Box, [196.0, 164.0, 104.0]),
     ware("tinned meat", Sort::Meal { food: 60, drink: -10 }, 45, 0.5, [1, 1], Form::Tin, [168.0, 66.0, 54.0]),
+    // By what thirty rounds of each weigh, 16, 21 and 24 g about, and their box.
+    ware("carton for the second rifle", Sort::Rounds(3), 30, 0.55, [1, 1], Form::Box, [150.0, 92.0, 62.0]),
+    ware("carton of soft ones for the second rifle", Sort::Rounds(4), 40, 0.55, [1, 1], Form::Box, [184.0, 128.0, 100.0]),
+    ware("carton of hard ones for the second rifle", Sort::Rounds(5), 70, 0.6, [1, 1], Form::Box, [110.0, 70.0, 56.0]),
+    ware("carton for the short gun", Sort::Rounds(6), 30, 0.7, [1, 1], Form::Box, [70.0, 104.0, 138.0]),
+    ware("carton of soft ones for the short gun", Sort::Rounds(7), 40, 0.7, [1, 1], Form::Box, [112.0, 146.0, 172.0]),
+    ware("carton of hard ones for the short gun", Sort::Rounds(8), 70, 0.75, [1, 1], Form::Box, [48.0, 70.0, 98.0]),
+    ware("carton for the long rifle", Sort::Rounds(9), 30, 0.8, [1, 1], Form::Box, [196.0, 188.0, 160.0]),
+    ware("carton of soft ones for the long rifle", Sort::Rounds(10), 40, 0.8, [1, 1], Form::Box, [216.0, 196.0, 176.0]),
+    ware("carton of hard ones for the long rifle", Sort::Rounds(11), 70, 0.85, [1, 1], Form::Box, [156.0, 156.0, 150.0]),
 ];
 
 /// What is in a thing when nothing of it was used: the rounds of a carton, of all else a hundred of a hundred.
@@ -284,6 +302,8 @@ mod tests {
             if matches!(w.sort, Sort::Key | Sort::Gun(_) | Sort::Part { .. } | Sort::Armour { .. }) {
                 continue;
             }
+            // Those for other guns lie where the one for the first does (raid.rs).
+            let n = if let Sort::Rounds(code) = w.sort { assert_eq!(carton(code % 3, code / 3) as usize, n); carton(code % 3, 0) as usize } else { n };
             let rooms = [Use::Hall, Use::Stores, Use::Strongroom, Use::Workshop, Use::Office, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps, Use::Passage, Use::Gate];
             assert!(rooms.iter().any(|r| r.holds().iter().any(|h| h.0 == n as u8)), "{} lies nowhere", w.name);
         }
