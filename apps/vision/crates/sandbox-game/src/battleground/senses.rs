@@ -116,6 +116,9 @@ fn seen_from(game: &Battle) -> [f32; 3] {
 
 /// Where in the picture a place is, and how far; none when it is outside.
 pub fn pixel_of(game: &Battle, at: [f32; 3]) -> Option<(f32, f32, f32)> {
+    if let Some(hung) = super::from_air::Hung::of(game) {
+        return hung.point_of(at);
+    }
     if let Some(cam) = super::from_air::AirCam::of(game) {
         return super::from_air::point_of(&cam, at).filter(|p| (0.0..FRAME_W as f32).contains(&p.0) && (0.0..FRAME_H as f32).contains(&p.1));
     }
@@ -176,7 +179,8 @@ const LEAST_POINTS: u32 = 10;
 pub fn people_shown(game: &Battle) -> Vec<Shown> {
     if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.map_open) {
         // Himself as well: from there he is one of those on the ground.
-        return super::from_air::shown(game, &cam).into_iter().filter(|s| s.1 >= LEAST_POINTS).map(|(who, points, x, y, _, _)| {
+        let hung = super::from_air::Hung::of(game);
+        return hung.map_or_else(|| super::from_air::shown(game, &cam), |h| super::from_air::shown_through(game, &h)).into_iter().filter(|s| s.1 >= LEAST_POINTS).map(|(who, points, x, y, _, _)| {
             let f = &game.fighters[who];
             let metres = (0..3).map(|k| ([f.x, f.y + 0.9, f.z][k] - cam.at[k]).powi(2)).sum::<f32>().sqrt();
             Shown { who, x, y, metres, points, part: 1.0 }

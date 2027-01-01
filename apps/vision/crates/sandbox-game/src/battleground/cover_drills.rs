@@ -89,9 +89,29 @@ fn hits_there(b: &Battle, right: f32, metres: f32, high: f32) -> Option<f32> {
     (t < far - 1e-3).then_some(begins + t)
 }
 
+/// Where a place is in the picture as the player looks at it: that of a camera on his chest made straight.
+fn straight_pixel(b: &Battle, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+    let (x, y, far) = pixel_of(b, p)?;
+    if b.worn_camera().is_none() {
+        return Some((x, y, far));
+    }
+    let (pitch, (right, up)) = (b.looks_up(), super::senses::turn_to(b, x, y));
+    let (x, y) = (512.0 + 512.0 * right.tan(), 288.0 + 512.0 * (pitch.tan() - (up + pitch).tan() / right.cos()));
+    (right.abs() < 0.78 && (0.0..1024.0).contains(&x) && (0.0..576.0).contains(&y)).then_some((x, y, far))
+}
+
+/// The picture as the player looks at it.
+fn looks_at(b: &Battle) -> crate::render::GameFrame {
+    let frame = b.frame();
+    match super::bodycam_eyes::level_on(&frame).filter(|_| b.worn_camera().is_some()) {
+        Some(level) => super::bodycam_eyes::for_the_eye(&frame, &level, b.looks_up()),
+        None => frame,
+    }
+}
+
 /// What stands within [`ASKED_M`] of the player and in his picture.
 pub fn truly_stand(b: &Battle) -> Vec<Stands> {
-    let (me, cam) = (b.player().clone(), b.camera());
+    let (me, cam) = (b.player().clone(), b.worn_camera().map_or_else(|| b.camera(), |p| p.at));
     let shown = |p: [f32; 3], lo: [f32; 2], hi: [f32; 2]| {
         let d = [p[0] - cam[0], p[1] - cam[1], p[2] - cam[2]];
         let far = d.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -113,7 +133,7 @@ pub fn truly_stand(b: &Battle) -> Vec<Stands> {
         let across = ((hi[0] - lo[0]) * way.cos().abs() + (hi[1] - lo[1]) * way.sin().abs()) / 2.0;
         // Points over its width, half of them at the height of a chest and half lower.
         let points: Vec<[f32; 3]> = (0..10).map(|k| { let s = (k / 2) as f32 / 2.0 - 1.0; [middle[0] + way.cos() * across * s * 0.8, ground + if k % 2 == 0 { 0.95f32 } else { 0.6 }.min((top - ground) * 0.8), middle[1] - way.sin() * across * s * 0.8] }).collect();
-        let there: Vec<_> = points.iter().filter_map(|p| pixel_of(b, *p).filter(|_| shown(*p, lo, hi))).collect();
+        let there: Vec<_> = points.iter().filter_map(|p| straight_pixel(b, *p).filter(|_| shown(*p, lo, hi))).collect();
         if there.len() < 6 {
             return;
         }
@@ -136,7 +156,7 @@ pub fn truly_stand(b: &Battle) -> Vec<Stands> {
 }
 
 pub fn stood(b: &Battle) -> Stood {
-    Stood { third: b.third, stance: b.player().stance, pitch: b.player().pitch, focal: b.focal() }
+    Stood { third: b.third, chest: b.worn_camera().is_some(), stance: b.player().stance, pitch: b.player().pitch, focal: b.focal() }
 }
 
 /// A place on a small island by these rules where at least something stands about, and the player on it with his rifle.
@@ -238,12 +258,12 @@ pub fn measure(seed: u64, config: BattleConfig, up: bool, steps: u32) -> (Measur
 /// The same where the player stands.
 pub fn measure_here(seed: u64, mut b: Battle, up: bool, steps: u32) -> (Measured, Pictures, Battle) {
     let _ = b.act_unseen(&if up { vec![StepInput::hold(&["c"], 1), StepInput::wait(14)] } else { vec![StepInput::wait(10)] });
-    let before = b.frame();
+    let before = looks_at(&b);
     let from = (b.player().x, b.player().z, b.camera()[1]);
     let (right, camera) = (seed % 2 == 0, behind(&b));
     let act = if up { vec![StepInput::hold(&["c"], 1), StepInput::wait(9)] } else { vec![StepInput { repeat: Repeat(steps), ..StepInput::hold(&[if right { "d" } else { "a" }], 1) }] };
     let _ = b.act_unseen(&act);
-    let after = b.frame();
+    let after = looks_at(&b);
     let me = b.player();
     let side = if right { 1.0 } else { -1.0 };
     let (moved, came, meant) = if up {

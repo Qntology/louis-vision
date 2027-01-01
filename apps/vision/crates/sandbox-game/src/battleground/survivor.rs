@@ -1471,7 +1471,9 @@ impl Survivor {
         if !self.chest || signs.map_open {
             return None;
         }
-        super::bodycam_eyes::level_on(frame).map(|level| super::bodycam_eyes::for_the_eye(frame, &level, self.pitch))
+        // With the box in its hands it is the picture of its drone.
+        let flies = super::drone_signs::read_box(frame).is_some();
+        super::bodycam_eyes::level_on(frame).map(|level| if flies { super::bodycam_eyes::for_the_eye_in_the_air(frame, &level) } else { super::bodycam_eyes::for_the_eye(frame, &level, self.pitch) })
     }
 
     /// What the eyes say in a picture of another width of view than they were taught at.
@@ -1620,7 +1622,13 @@ impl Survivor {
             seen = from_the_eye(look);
             &seen
         } else if self.chest && !signs.map_open && signs.aloft.is_none() && signs.speed.is_none() {
-            seen = from_his_chest(look);
+            // As far off as the ear has him, or as the one it knows of there; else some distance in the middle of all.
+            let yaw = self.faces.or(signs.heading);
+            let far = |right: f32| {
+                let way = yaw? + right;
+                self.heard_at(way).or_else(|| self.danger().filter(|d| d.2 < 4.0 && turn_between(d.0, way).abs() < 0.25).map(|d| d.1))
+            };
+            seen = from_his_chest(look, &far);
             &seen
         } else {
             look
@@ -1858,13 +1866,15 @@ impl Survivor {
         }
         // It shot at somebody from behind the shoulder and the eye does not see him: its own cover stands between them. Out to the side the
         // camera looks past, and there he is before the rifle as well. He may also have fallen: the step costs a quarter of a second.
-        if let Some((at, _)) = self.shot_at.take_if(|_| !self.third).filter(|(_, when)| foe.is_none() && self.now < when + 60) {
+        if let Some((at, _)) = self.shot_at.take_if(|_| !self.third && !(self.chest && self.behind.is_behind_a_wall().is_some())).filter(|(_, when)| foe.is_none() && self.now < when + 60) {
             self.by_eye = 0;
             let mut act = self.aim(turn_between(yaw, at), 0.0);
             act.push(StepInput::hold(&["d"], 8));
             self.meant = 0.0;
             return act;
         }
+        self.behind.free = look.ways.get(WAYS / 2 - 3..WAYS / 2 + 3).map(|w| w.iter().copied().fold(f32::INFINITY, f32::min));
+        self.behind.ways = (0..look.ways.len().min(WAYS)).map(|i| (self.way_at(i), look.ways[i])).collect();
         if let Some(act) = self.from_behind(frame, signs, foe, yaw) {
             self.behind.moved = true;
             return act;
@@ -2332,6 +2342,7 @@ impl Survivor {
         let (houses, turned) = ((self.searched.len(), self.not_in.len()), (self.round_it.0, self.round_it.1));
         self.behind.moved = false;
         self.behind.fresh.clear();
+        let held = self.leans_meanwhile();
         let mut act = self.decide(frame, &signs, &look);
         if trace && !self.behind.fresh.is_empty() {
             // What it takes for cover, and how much of that would stop a round.
@@ -2375,7 +2386,7 @@ impl Survivor {
         }
         self.spent.push([eyes, ears, read + since(chooses)]);
         if self.thinks > 0 {
-            act.insert(0, StepInput::wait(self.thinks));
+            act.insert(0, StepInput { repeat: Repeat(self.thinks), ..held });
         }
         self.went = heads(&act);
         if trace && self.knew.is_some() {
@@ -2614,14 +2625,14 @@ fn from_the_eye(look: &Look) -> Look {
     Look { sights: look.sights.iter().map(of).collect(), ways: look.ways.clone(), maybe: look.maybe.iter().map(of).collect() }
 }
 
-/// What the camera on his chest saw as the eye over it would, from where the rounds begin. Of people sixteen metres are taken: nearer he is so large that
-/// a hand's breadth too high still meets him.
-fn from_his_chest(look: &Look) -> Look {
+/// What the camera on his chest saw as the eye over it would, from where the rounds begin. Of people of whom it does not know how far off they are sixteen
+/// metres are taken: nearer he is so large that a hand's breadth too high still meets him.
+fn from_his_chest(look: &Look, away: &dyn Fn(f32) -> Option<f32>) -> Look {
     const UNDER: f32 = super::world::EYE[0] - super::bodycam::STANDS_HIGH;
     let of = |s: &Sight| {
         let far = match s.kind {
             SightKind::Thing => (super::bodycam::STANDS_HIGH / (-s.up).max(0.05).tan()).clamp(1.0, 28.0),
-            SightKind::Person => 16.0,
+            SightKind::Person => away(s.right).unwrap_or(16.0).clamp(3.0, 90.0),
         };
         Sight { up: (s.up.tan() - UNDER / far).atan(), ..*s }
     };

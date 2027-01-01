@@ -579,6 +579,8 @@ pub(super) struct Tilted {
     pub up: [f32; 3],
     pub ahead: [f32; 3],
     pub over: f32,
+    /// How far the camera is rolled whose bent lens the picture comes through (bodycam.rs). None: a pinhole.
+    pub bent: Option<f32>,
 }
 
 /// A card that faces the eye, in points of the picture, `z` metres deep.
@@ -787,7 +789,18 @@ impl Eye<'_> {
         let d = [p[0] - self.at[0], p[1] - self.at[1], p[2] - self.at[2]];
         let along = |w: [f32; 3]| d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
         let z = along(t.ahead);
+        if let Some(roll) = t.bent {
+            return (super::bodycam::Lens::WORN.falls_beside([along(t.right), along(t.up), z], roll), z);
+        }
         ((self.wide as f32 / 2.0 + self.focal * along(t.right) / z, self.high as f32 / 2.0 - self.focal * along(t.up) / z), z)
+    }
+
+    /// Points to a metre there, for what faces the eye.
+    fn points_to_a_metre(&self, p: [f32; 3], z: f32) -> f32 {
+        let Some(t) = self.tilted.as_ref().filter(|t| t.bent.is_some()) else { return self.focal / z };
+        let d = [0, 1, 2].map(|k| p[k] - self.at[k]);
+        let far = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.05);
+        super::bodycam::Lens::WORN.grows(((0..3).map(|k| d[k] * t.ahead[k]).sum::<f32>() / far).clamp(-1.0, 1.0).acos()) / far
     }
 
     /// Where a card lies in a tilted picture, how deep and how far away. A heap of leaves is as deep as it is wide; what stands on one foot is short from above.
@@ -798,9 +811,9 @@ impl Eye<'_> {
         }
         let stands = (TUFTS..LITTER).contains(&tile);
         let (wide, tall) = (half[0], (half[1] * t.up[1]).hypot(half[0] * t.ahead[1] * if stands { 0.45 } else { 1.0 }));
-        let by = self.focal / z;
+        let by = self.points_to_a_metre(at, z);
         let (a, b) = ((x - wide * by, y - tall * by), (x + wide * by, y + tall * by));
-        let far = z * ((x - self.wide as f32 / 2.0).hypot(y - self.high as f32 / 2.0) / self.focal).hypot(1.0);
+        let far = (0..3).map(|k| (at[k] - self.at[k]).powi(2)).sum::<f32>().sqrt();
         (a.0 < self.wide as f32 && b.0 > 0.0 && a.1 < self.high as f32 && b.1 > 0.0).then_some((a, b, z, far))
     }
 
@@ -873,12 +886,13 @@ impl Eye<'_> {
             return None;
         }
         let z = (za + zb) / 2.0;
+        let (by_a, by_b) = (self.points_to_a_metre(a, za), self.points_to_a_metre(b, zb));
         let (k, haze) = self.haze(z.hypot(ra));
         let base = times(base, k);
         let long = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         let shade = [0, 1, 2].map(|c| base[c] * self.style.skylight[c] * 2.5);
         let light = [0, 1, 2].map(|c| base[c] * self.style.sunlight[c] * open * 1.75);
-        Some(Grown::Limb(Limb { z, x: [xa, xb], y: [ya, yb], half: [self.focal * r[0] / za, self.focal * r[1] / zb], along: [a[1], a[1] + long * (b[1] - a[1]).signum()], around, girth, per_m: self.focal / z, ends: [za, zb], solid, cover, tile, shade, sun: light, to_sun: sun.to, haze }))
+        Some(Grown::Limb(Limb { z, x: [xa, xb], y: [ya, yb], half: if self.tilted.is_some() { [by_a * r[0], by_b * r[1]] } else { [self.focal * r[0] / za, self.focal * r[1] / zb] }, along: [a[1], a[1] + long * (b[1] - a[1]).signum()], around, girth, per_m: if self.tilted.is_some() { (by_a + by_b) / 2.0 } else { self.focal / z }, ends: [za, zb], solid, cover, tile, shade, sun: light, to_sun: sun.to, haze }))
     }
 
     pub(super) fn tree(&self, sun: &Sun, land: &Land, trunk: Option<&Block>, b: &Block, out: &mut Vec<Grown>) {

@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
+use super::bodycam::{self, Lens};
 use super::figure::solid::{add, cross, dot, mul, sub, unit, Hit, V};
 use super::figure::{Look, Model};
 use super::green::{crown_of, fronds, heart, Dice, HANGS};
@@ -70,9 +71,23 @@ struct Frame {
     up: V,
     ahead: V,
     focal: f32,
+    /// How far it is rolled to its right behind the bent glass of bodycam.rs. None: a pinhole.
+    bent: Option<f32>,
+}
+
+/// The same camera behind the glass that the one on his chest has, hung in its gimbal: what somebody sees who flies it by rules with a body camera. Nothing
+/// is bent afterwards: the lines of sight themselves go through the glass.
+#[derive(Clone, Copy, Debug)]
+pub struct Hung {
+    /// Its focal length says how large things are in the middle.
+    pub cam: AirCam,
+    pub roll: f32,
 }
 
 type Rect = [f32; 4];
+/// Farther round than this the bent picture shows nothing; and never more points to a radian than this.
+const SEES: f32 = 1.22;
+const MOST_TO_A_RADIAN: f32 = 740.0;
 
 impl AirCam {
     /// That of the drone he flies, if the picture is its.
@@ -84,13 +99,56 @@ impl AirCam {
     fn frame(&self) -> Frame {
         let ahead = heading(self.yaw, self.tilt);
         let right = [self.yaw.cos(), 0.0, -self.yaw.sin()];
-        Frame { at: self.at, right, up: cross(ahead, right), ahead, focal: self.focal.max(1.0) }
+        Frame { at: self.at, right, up: cross(ahead, right), ahead, focal: self.focal.max(1.0), bent: None }
+    }
+}
+
+/// How far it leans at most when it gathers speed or flies aside, and by how much for a metre a second; and what its screws shake it by (radians: a point).
+const LEANS: f32 = 0.07;
+const LEANS_BY: f32 = 0.0052;
+const SHAKES: f32 = 0.0016;
+
+impl Hung {
+    /// That of the drone he flies, by rules with a body camera. The gimbal holds it nearly level: of how the drone hangs in the wind of its own way only a
+    /// little comes through, and a fine shake.
+    pub fn of(game: &Battle) -> Option<Self> {
+        if !game.config.body_camera {
+            return None;
+        }
+        let (cam, d) = (AirCam::of(game)?, game.sees_from_above()?);
+        let (s, c) = cam.yaw.sin_cos();
+        let (aside, ahead) = (d.speed[0] * c - d.speed[2] * s, d.speed[0] * s + d.speed[2] * c);
+        let t = (game.step % 100_000) as f32;
+        let shake = [(t * 2.31).sin() + 0.6 * (t * 5.17).sin(), (t * 2.83).sin() + 0.6 * (t * 4.39).cos()].map(|v| v * SHAKES * 0.6);
+        let tilt = (cam.tilt - (ahead * LEANS_BY * 0.5).clamp(-LEANS, LEANS) * 0.5 + shake[1]).clamp(-std::f32::consts::FRAC_PI_2, 0.4);
+        Some(Hung { cam: AirCam { yaw: cam.yaw + shake[0], tilt, focal: Lens::WORN.focal(), ..cam }, roll: (aside * LEANS_BY).clamp(-LEANS, LEANS) + 0.3 * shake[0] })
+    }
+
+    fn frame(&self) -> Frame {
+        Frame { bent: Some(self.roll), ..self.cam.frame() }
+    }
+
+    /// Where a place of the world is in its picture, and how many metres off; None where no glass shows it or a corner is black.
+    pub fn point_of(&self, place: [f32; 3]) -> Option<(f32, f32, f32)> {
+        let f = self.frame();
+        let d = sub(place, f.at);
+        let (x, y) = Lens::WORN.ray_to_pixel([dot(d, f.right), dot(d, f.up), dot(d, f.ahead)], self.roll)?;
+        bodycam::is_glass(x, y).then(|| (x, y, dot(d, d).sqrt()))
+    }
+
+    /// The way from it through a place of its picture, one long.
+    pub fn ray(&self, x: f32, y: f32) -> [f32; 3] {
+        self.frame().ray(x, y)
     }
 }
 
 impl Frame {
     /// The line of sight of a place of the picture, one long.
     fn ray(&self, x: f32, y: f32) -> V {
+        if let Some(roll) = self.bent {
+            let [a, b, c] = Lens::WORN.pixel_to_ray(x, y, roll);
+            return add(mul(self.ahead, c), add(mul(self.right, a), mul(self.up, b)));
+        }
         let (a, b) = ((x - W as f32 / 2.0) / self.focal, (H as f32 / 2.0 - y) / self.focal);
         unit(add(self.ahead, add(mul(self.right, a), mul(self.up, b))))
     }
@@ -99,12 +157,78 @@ impl Frame {
     fn place(&self, p: V) -> V {
         let d = sub(p, self.at);
         let z = dot(d, self.ahead);
+        if let Some(roll) = self.bent {
+            let (x, y) = Lens::WORN.falls_beside([dot(d, self.right), dot(d, self.up), z], roll);
+            return [x, y, z];
+        }
         let by = self.focal / z.max(NEAR);
         [W as f32 / 2.0 + dot(d, self.right) * by, H as f32 / 2.0 - dot(d, self.up) * by, z]
     }
 
+    /// Points to a metre at a place, for what faces the camera.
+    fn points_to_a_metre(&self, p: V) -> f32 {
+        let d = sub(p, self.at);
+        let (far, z) = (dot(d, d).sqrt().max(0.05), dot(d, self.ahead));
+        if self.bent.is_some() { Lens::WORN.grows((z / far).clamp(-1.0, 1.0).acos()) / far } else { self.focal / z.max(NEAR) }
+    }
+
+    /// The part of a bent picture that holds a box, if any. Its edges are bows: some places of each are asked for, and as far as a bow may go beyond them.
+    fn holds_bent(&self, lo: V, hi: V, roll: f32) -> Option<Rect> {
+        let here = |p: V| { let d = sub(p, self.at); [dot(d, self.right), dot(d, self.up), dot(d, self.ahead)] };
+        let (mid, half) = (mul(add(lo, hi), 0.5), mul(sub(hi, lo), 0.5));
+        let (m, r) = (here(mid), dot(half, half).sqrt());
+        let far = dot(m, m).sqrt();
+        if (0..3).all(|k| self.at[k] > lo[k] - NEAR && self.at[k] < hi[k] + NEAR) {
+            return Some([-1.0, -1.0, W as f32 + 1.0, H as f32 + 1.0]);
+        }
+        let angle = m[0].hypot(m[1]).atan2(m[2]);
+        let wide = if far > r { (r / far).asin() } else { std::f32::consts::PI };
+        if angle - wide > SEES {
+            return None;
+        }
+        let ends = |x0: f32, y0: f32, x1: f32, y1: f32| (x0 < W as f32 && y0 < H as f32 && x1 > 0.0 && y1 > 0.0).then_some([x0, y0, x1, y1]);
+        if wide < 0.04 {
+            // So small that it is round.
+            let ((x, y), by) = (Lens::WORN.falls_beside(m, roll), wide * MOST_TO_A_RADIAN + 1.5);
+            return ends(x - by, y - by, x + by, y + by);
+        }
+        let corner = |k: usize| here([[lo, hi][k & 1][0], [lo, hi][k >> 1 & 1][1], [lo, hi][k >> 2][2]]);
+        let corners: [V; 8] = std::array::from_fn(corner);
+        let n = (wide * 7.0).ceil().clamp(1.0, 8.0) as usize;
+        let (mut r, mut seen, mut long) = ([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], false, 0.0f32);
+        for (k, e) in (0..8usize).flat_map(|k| [1, 2, 4].map(|bit| (k, k ^ bit))).filter(|(k, e)| e > k) {
+            let mut was: Option<(f32, f32)> = None;
+            for t in 0..=n {
+                let t = t as f32 / n as f32;
+                let p = [0, 1, 2].map(|i| corners[k][i] + (corners[e][i] - corners[k][i]) * t);
+                seen |= p[0].hypot(p[1]).atan2(p[2]) < SEES;
+                let (x, y) = Lens::WORN.falls_beside(p, roll);
+                r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+                if let Some((a, b)) = was {
+                    long = long.max((x - a).hypot(y - b));
+                }
+                was = Some((x, y));
+            }
+        }
+        // Where no edge of it is seen it is seen only if it stands before the very middle.
+        if !seen {
+            let by = self.ahead.map(|v| 1.0 / if v.abs() < 1e-9 { 1e-9f32.copysign(v) } else { v });
+            let (mut near, mut out) = (0.0f32, f32::INFINITY);
+            for k in 0..3 {
+                let (a, b) = ((lo[k] - self.at[k]) * by[k], (hi[k] - self.at[k]) * by[k]);
+                (near, out) = (near.max(a.min(b)), out.min(a.max(b)));
+            }
+            return (near < out).then_some([-1.0, -1.0, W as f32 + 1.0, H as f32 + 1.0]);
+        }
+        let more = 2.0 + long * long / 2400.0;
+        ends(r[0] - more, r[1] - more, r[2] + more, r[3] + more)
+    }
+
     /// The part of the picture that holds a box, if any.
     fn holds(&self, lo: V, hi: V) -> Option<Rect> {
+        if let Some(roll) = self.bent {
+            return self.holds_bent(lo, hi, roll);
+        }
         // To the right of the camera, above it and before it.
         let corners: [V; 8] = std::array::from_fn(|k| { let d = sub([[lo, hi][k & 1][0], [lo, hi][k >> 1 & 1][1], [lo, hi][k >> 2][2]], self.at); [dot(d, self.right), dot(d, self.up), dot(d, self.ahead)] });
         let mut r = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
@@ -149,15 +273,24 @@ pub fn ray(cam: &AirCam, x: f32, y: f32) -> [f32; 3] {
 
 /// The world as the camera shows it, without signs.
 pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
+    drawn(game, cam, cam.frame(), None)
+}
+
+/// What the screen of the box shows by rules with a body camera: through the bent glass and on the same film. Its tubes keep their own look.
+pub fn filmed(game: &Battle, hung: &Hung, turns: [f32; 2]) -> GameFrame {
+    drawn(game, &hung.cam, hung.frame(), Some(turns))
+}
+
+/// `film`: it comes onto the film of a body camera that turns so fast.
+fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> GameFrame {
     let style = Style::of(game.seed, game.config.strange);
     let warm = cam.tube == THERMAL;
     let part = if warm { night_sights::SMOKE_HIDES } else { 1.0 };
-    let frame = cam.frame();
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
         let shade = (196.0 * if warm { 1.0 } else { outside(game.config.dark) }) as u8;
         return GameFrame { width: FRAME_W, height: FRAME_H, rgb: vec![shade; W * H * 3] };
     }
-    let scene = Scene::of(game, cam, &style, false);
+    let scene = Scene::of(game, cam, frame, &style, false);
     let done = scene.parts();
     let (mut rgb, mut whose) = (vec![0u8; W * H * 3], vec![0u16; W * H]);
     rgb.par_chunks_mut(W * PART * 3).zip(whose.par_chunks_mut(W * PART)).enumerate().for_each(|(row, (rgb, whose))| {
@@ -173,12 +306,14 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
         }
     });
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
+    let film = film.filter(|_| cam.tube == 0);
+    let set = film.map(|_| bodycam::exposes(game, &mut rgb, &|i| whose[i] == SKY));
     if game.homes.is_some() && !warm {
-        house_lamps::hung(game, cam.at, frame.focal, false, &at, &mut rgb);
+        house_lamps::hung(game, cam.at, frame.focal, (false, set.is_some()), &at, &mut rgb);
     }
     if warm {
         lukewarm(&mut rgb, &whose);
-    } else if game.config.graded {
+    } else if game.config.graded && frame.bent.is_none() {
         super::grade::Grade::of(game.seed).on(&mut rgb);
     }
     if game.config.lamps || game.config.parts {
@@ -187,18 +322,32 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
     if cam.tube > 0 {
         through_the_tube(game, cam, &frame, &at, &whose, &mut rgb);
     }
+    if let Some((set, turns)) = set.zip(film) {
+        rgb = bodycam::developed(game, rgb, &set, turns);
+    } else if frame.bent.is_some() {
+        bodycam::rims(&mut rgb);
+    }
     GameFrame { width: FRAME_W, height: FRAME_H, rgb }
 }
 
 /// Everybody who lives and of whom something is to be seen: who, how many points are his, their middle across and down, and his highest and lowest row.
 /// By the painter itself: what covers him in the picture covers him here. Only the squares he may be in are painted.
 pub fn shown(game: &Battle, cam: &AirCam) -> Vec<(usize, u32, f32, f32, usize, usize)> {
+    shown_by(game, cam, cam.frame())
+}
+
+/// The same through the bent glass, but for its black corners.
+pub fn shown_through(game: &Battle, hung: &Hung) -> Vec<(usize, u32, f32, f32, usize, usize)> {
+    shown_by(game, &hung.cam, hung.frame())
+}
+
+fn shown_by(game: &Battle, cam: &AirCam, frame: Frame) -> Vec<(usize, u32, f32, f32, usize, usize)> {
     let style = Style::of(game.seed, game.config.strange);
     let part = if cam.tube == THERMAL { night_sights::SMOKE_HIDES } else { 1.0 };
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
         return Vec::new();
     }
-    let scene = Scene::of(game, cam, &style, true);
+    let scene = Scene::of(game, cam, frame, &style, true);
     if !scene.lists.iter().any(|l| l.wanted) {
         return Vec::new();
     }
@@ -207,6 +356,9 @@ pub fn shown(game: &Battle, cam: &AirCam) -> Vec<(usize, u32, f32, f32, usize, u
         let Some(part) = part else { continue };
         for (i, who) in part.whose.iter().enumerate().filter(|(_, who)| **who > 0 && **who != SKY) {
             let (x, y) = (k % PARTS.0 * PART + i % PART, k / PARTS.0 * PART + i / PART);
+            if frame.bent.is_some() && !bodycam::is_glass(x as f32, y as f32) {
+                continue;
+            }
             let f = found.entry(*who).or_insert((0, 0.0, 0.0, H, 0));
             *f = (f.0 + 1, f.1 + x as f32, f.2 + y as f32, f.3.min(y), f.4.max(y));
         }
@@ -416,9 +568,8 @@ fn squares(r: &Rect) -> impl Iterator<Item = usize> {
 }
 
 impl<'a> Scene<'a> {
-    fn of(game: &'a Battle, cam: &AirCam, style: &'a Style, truth: bool) -> Self {
+    fn of(game: &'a Battle, cam: &AirCam, frame: Frame, style: &'a Style, truth: bool) -> Self {
         game.outdoors.prepare(style);
-        let frame = cam.frame();
         let mut s = Scene { game, style, frame, yaw: cam.yaw, solids: Vec::new(), figures: Vec::new(), things: Vec::new(), smoke: Vec::new(), lists: vec![List { wanted: !truth, ..List::default() }; PARTS.0 * PARTS.1], net: Vec::new(), night: None, tone: Tone::new(), high: 0.0, walled: false, truth };
         s.figures = s.people_and_things(truth);
         if truth {
@@ -556,7 +707,7 @@ impl<'a> Scene<'a> {
         let (sunny, hazy) = (|at: [f32; 3]| view.sunny(at), |c: [f32; 3], far: f32| view.lit(c, far, f32::INFINITY));
         let lines: Vec<u32> = (0..=W as u32).collect();
         let over = (f.at[1] - game.land.surface(f.at[0], f.at[2])).max(0.0);
-        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over }) };
+        let eye = Eye { at: f.at, yaw: self.yaw, focal: f.focal, horizon: H as f32 / 2.0, wide: W, high: H, style: *self.style, sunny: &sunny, hazy: &hazy, lines: &lines, reach: f32::INFINITY, tilted: Some(Tilted { right: f.right, up: f.up, ahead: f.ahead, over, bent: f.bent }) };
         let sun = eye.sun();
         let wanted = |r: Option<Rect>| r.is_some_and(|r| !self.truth || squares(&r).any(|k| self.lists[k].wanted));
         let trees = blocks.par_iter().filter(|i| game.blocks[**i as usize].solid == Solid::Leaves).flat_map_iter(|i| {
@@ -602,7 +753,7 @@ impl<'a> Scene<'a> {
             if there.iter().any(|p| p[2] < 0.4) {
                 continue;
             }
-            let half = there.map(|p| 0.30 * frond.long * f.focal / p[2]);
+            let half = there.map(|p| 0.30 * frond.long * if f.bent.is_some() { f.points_to_a_metre([h[0], h[1], h[2]]) } else { f.focal / p[2] });
             let long: f32 = there.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1])).sum();
             let z = there.iter().map(|p| p[2]).sum::<f32>() / 4.0;
             let (k, haze) = eye.haze(z);
@@ -1599,6 +1750,41 @@ mod tests {
 
     fn light(f: &GameFrame, x: usize, y: usize) -> f32 {
         f.pixel(x as u32, y as u32).iter().map(|v| f32::from(*v)).sum::<f32>() / 3.0
+    }
+
+    #[test]
+    fn behind_the_glass_a_line_of_sight_and_a_place_find_each_other_and_a_box_is_where_its_points_are() {
+        let mut dice = sandbox_world::rng::Rng::new(5);
+        for (tilt, roll) in [(-0.1f32, 0.0f32), (-0.8, 0.05), (-1.5, -0.04), (-1.5707, 0.02)] {
+            let hung = Hung { cam: AirCam { at: [10.0, 30.0, -4.0], yaw: 2.3, tilt, focal: Lens::WORN.focal(), tube: 0 }, roll };
+            for (x, y) in (1..16).flat_map(|i| (1..9).map(move |j| (i as f32 * 64.0, j as f32 * 64.0))).filter(|p| bodycam::is_glass(p.0, p.1)) {
+                let d = hung.ray(x, y);
+                let (a, b, far) = hung.point_of(add(hung.cam.at, mul(d, 17.0))).unwrap();
+                assert!((a - x).abs() < 0.05 && (b - y).abs() < 0.05 && (far - 17.0).abs() < 0.01, "{x} {y}: {a} {b} {far}");
+            }
+            let frame = hung.frame();
+            let (mut some, mut wide) = (0, 0.0f32);
+            for _ in 0..3000 {
+                let big = dice.range_f32(0.2, 25.0);
+                let mid = [0, 1, 2].map(|k| hung.cam.at[k] + dice.range_f32(-60.0, 60.0));
+                let half = [0, 1, 2].map(|_| big * dice.range_f32(0.05, 1.0));
+                let (lo, hi) = ([0, 1, 2].map(|k| mid[k] - half[k]), [0, 1, 2].map(|k| mid[k] + half[k]));
+                let rect = frame.holds(lo, hi);
+                for _ in 0..60 {
+                    // On its skin, where it is seen.
+                    let k = dice.below(3) as usize;
+                    let mut p = [0, 1, 2].map(|k| dice.range_f32(lo[k], hi[k]));
+                    p[k] = if dice.below(2) == 0 { lo[k] } else { hi[k] };
+                    if let Some((x, y, _)) = hung.point_of(p) {
+                        let r = rect.unwrap_or_else(|| panic!("nothing is said of {lo:?} {hi:?}, and {x} {y} shows it"));
+                        assert!(x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3], "{x} {y} is not in {r:?}");
+                        some += 1;
+                    }
+                }
+                if let Some(r) = rect { wide += (r[2].min(1024.0) - r[0].max(0.0)) * (r[3].min(576.0) - r[1].max(0.0)) / 589_824.0 }
+            }
+            assert!(some > 3000 && wide < 700.0, "{some} {wide}");
+        }
     }
 
     #[test]

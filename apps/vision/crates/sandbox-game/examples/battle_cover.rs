@@ -12,7 +12,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let (first, times): (u64, u64) = (args[2].parse()?, args[3].parse()?);
     let light = std::env::var("BATTLE_LIGHT").unwrap_or_default();
-    let config = BattleConfig { strange: light.contains("strange"), ..BattleConfig::official_close() };
+    let config = BattleConfig { strange: light.contains("strange"), ..if light.contains("field") { BattleConfig::field() } else { BattleConfig::official_close() } };
     let streamed = light.contains("streamed");
     match args[1].as_str() {
         // `close`: where the duels begin, right behind a thing.

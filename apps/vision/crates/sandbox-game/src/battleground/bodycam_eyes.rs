@@ -74,7 +74,7 @@ fn signs(frame: &GameFrame) -> Vec<[usize; 4]> {
     let (right, top, px) = HEADING_AT;
     let mut all = vec![
         [right - 16 * px - 4, top - 5, 16 * px + 6, 5 * px + 10], [W - 142, 8, 134, 32], RECORD, [MAP_AT.0 - 4, CLOCK_AT.1 - 6, MAP_PX + 10, MAP_PX + 42],
-        [STUNS_AT.0 - 28, STUNS_AT.1 - 6, 118, 40], [390, 538, 246, 36], [MAG_AT.0 - 82, MAG_AT.1 - 6, 156, 34], [kit_signs::PLATE_AT.0 - 2, kit_signs::PLATE_AT.1 - 54, 138, 96],
+        [18, 68, 70, 84], [STUNS_AT.0 - 28, STUNS_AT.1 - 6, 118, 40], [390, 538, 246, 36], [MAG_AT.0 - 82, MAG_AT.1 - 6, 156, 34], [kit_signs::PLATE_AT.0 - 2, kit_signs::PLATE_AT.1 - 54, 138, 96],
     ];
     // Some are there only now and then: a white plate says so.
     let white = |x: usize, y: usize| [(1, 1), (24, 1), (1, 24), (24, 24)].iter().all(|(a, b)| frame.pixel((x + a) as u32, (y + b) as u32).iter().all(|v| *v >= 236));
@@ -137,6 +137,21 @@ pub fn for_the_eye(frame: &GameFrame, level: &Level, pitch: f32) -> GameFrame {
         }
     }
     GameFrame { width: frame.width, height: frame.height, rgb }
+}
+
+/// The same for the picture of a drone he flies: as a pinhole of focal length 512 would have it that looks where its camera does and is held level. Of its
+/// gauge only the roll is asked; nobody aims by it.
+pub fn for_the_eye_in_the_air(frame: &GameFrame, level: &Level) -> GameFrame {
+    for_the_eye(frame, &Level { roll: level.roll, ..Level::default() }, 0.0)
+}
+
+/// How far a place of that picture lies to the right of the way its camera looks, turned about the upright, and how far over level, if the camera itself
+/// looks so far over level (less than 0: down). Straight below it every way is as good as any other.
+pub fn turn_in_the_air(x: f32, y: f32, tilt: f32) -> (f32, f32) {
+    let (a, b) = ((x - MIDDLE.0) / 512.0, (MIDDLE.1 - y) / 512.0);
+    let (s, c) = tilt.sin_cos();
+    let (ahead, up) = (c - b * s, s + b * c);
+    (a.atan2(ahead), up.atan2(a.hypot(ahead)))
 }
 
 /// How far to turn from where he aims, to the right and up, to bring a place of that straight picture before his muzzle.

@@ -336,9 +336,13 @@ impl<'a> View<'a> {
         let game = self.game;
         if let Some(cam) = super::from_air::AirCam::of(game).filter(|_| !game.signs_only) {
             // What the drone sees, torn where it is almost out of reach, and the signs of his own screen over it.
-            let mut frame = super::from_air::picture(game, &cam);
+            let hung = super::from_air::Hung::of(game);
+            let mut frame = hung.map_or_else(|| super::from_air::picture(game, &cam), |h| super::from_air::filmed(game, &h, super::bodycam::air_turns(game)));
             let torn = game.sees_from_above().map_or(0.0, |d| game.picture_tears(d));
             tears(&mut frame.rgb, torn, game.step);
+            if let Some(h) = &hung {
+                super::bodycam::air_signs(&mut frame.rgb, game, h);
+            }
             let mut view = View { game, eye: self.eye, yaw: self.yaw, focal: self.focal, horizon: self.horizon, style: self.style, gloom: None, worn: None, fars: None, rgb: frame.rgb };
             view.signs();
             return GameFrame { width: FRAME_W, height: FRAME_H, rgb: view.rgb };
@@ -1120,11 +1124,15 @@ impl<'a> View<'a> {
             for (x, y) in [(W / 2 + k, H / 2), (W / 2 - k, H / 2), (W / 2, H / 2 + k), (W / 2, H / 2 - k)].into_iter().filter(|_| bare) {
                 self.put(x, y, white);
             }
-            if game.hit_mark < 6 {
+            if game.hit_mark < 6 && !game.config.body_camera {
                 for (sx, sy) in [(1i32, 1i32), (1, -1), (-1, 1), (-1, -1)] {
                     self.put((W as i32 / 2 + sx * k as i32) as usize, (H as i32 / 2 + sy * k as i32) as usize, [255.0, 40.0, 40.0]);
                 }
             }
+        }
+        if game.hit_mark < 6 && game.config.body_camera {
+            // At the rim, where it covers nobody and no sign is read.
+            self.fill(22, H / 2 + 34, 3, 16, [226.0, 52.0, 44.0]);
         }
         if game.hurt_mark < 15 {
             for (x, y, w, h) in [(0, 0, W, 14), (0, H - 14, W, 14), (0, 0, 14, H), (W - 14, 0, 14, H)] {
