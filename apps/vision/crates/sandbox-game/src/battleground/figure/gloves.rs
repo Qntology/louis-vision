@@ -184,8 +184,8 @@ pub fn at_the_fore_end() -> &'static Soft {
         let fingers = vec![about(3, 0.0102), about(2, 0.0104), about(1, 0.0101), about(0, 0.0091),
             Hand::finger([[-0.0270, -0.0560, -0.0420], [-0.0335, -0.0330, -0.0160], [-0.0330, -0.0080, 0.0060], [-0.0285, 0.0090, 0.0300]], [0.0138, 0.0124, 0.0108, 0.0088])];
         let mut palm: Vec<Bone> = fingers[..4].iter().map(|f| bone(lerp(wrist, f[0].a, 0.15), f[0].a, 0.0130, f[0].ra * 1.04)).collect();
-        palm.extend([bone([-0.0440, -0.0820, -0.1080], [-0.0340, -0.0720, -0.0820], 0.0235, 0.0200), bone([-0.0280, -0.0620, -0.0600], [-0.0060, -0.0500, 0.0100], 0.0155, 0.0150)]);
-        Hand { palm, fingers, wrist: ([-0.0385, -0.0770, -0.0930], unit([0.0100, 0.0090, 0.0280])), back: unit([-0.35, -0.94, 0.0]) }.made()
+        palm.extend([bone([-0.0430, -0.0830, -0.0900], [-0.0270, -0.0640, -0.0600], 0.0195, 0.0165), bone([-0.0280, -0.0620, -0.0600], [-0.0060, -0.0500, 0.0100], 0.0155, 0.0150)]);
+        Hand { palm, fingers, wrist: ([-0.0400, -0.0785, -0.0840], unit([0.0160, 0.0190, 0.0300])), back: unit([-0.35, -0.94, 0.0]) }.made()
     })
 }
 
@@ -205,6 +205,35 @@ pub fn free(thumb: f32, shut: bool) -> &'static Soft {
         let mut palm: Vec<Bone> = fingers[..4].iter().map(|f| bone([f[0].a[0] * 0.45, 0.0, -0.0260], f[0].a, 0.0145, f[0].ra * 1.08)).collect();
         palm.extend([bone([0.0, 0.0, -0.0620], [0.0, 0.0, -0.0300], 0.0240, 0.0200), bone([0.0, -0.0080, -0.0160], [0.0, -0.0080, 0.0260], 0.0150, 0.0135)]);
         Hand { palm, fingers, wrist: ([0.0, 0.0, -0.0430], [0.0, 0.0, 1.0]), back: [0.0, 1.0, 0.0] }.made()
+    })
+}
+
+/// How long the sleeve over an upper arm is as it is made, from the shoulder to the elbow.
+pub const UPPER_ARM: f32 = 0.30;
+
+/// That sleeve: pressed together where the elbow bends and under the shoulder, and drawn aslant between. y from the shoulder to the elbow, x to the outer side.
+pub fn upper_sleeve() -> &'static Soft {
+    static ONE: OnceLock<Soft> = OnceLock::new();
+    ONE.get_or_init(|| {
+        let ridge = |t: f32| { let v = t.rem_euclid(1.0); 1.0 - (2.0 * v - 1.0).abs().powf(1.6) };
+        let cloth = move |p: V| -> f32 {
+            let y = p[1].clamp(0.0, UPPER_ARM);
+            let off = len([p[0], p[1] - y, p[2]]) - (0.0615 - 0.0070 * y / UPPER_ARM);
+            if off.abs() > 0.014 {
+                return off;
+            }
+            let round = p[0].atan2(p[2]);
+            let (slow, _) = noise(21, [round.cos() * 1.3 + 3.0, y * 15.0, round.sin() * 1.3 + 3.0]);
+            let (quick, _) = noise(23, [round.cos() * 2.6 + 9.0, y * 40.0, round.sin() * 2.6 + 9.0]);
+            let elbow = step(UPPER_ARM - 0.12, UPPER_ARM - 0.01, y) * (0.35 + 0.65 * (0.5 - 0.5 * round.sin()));
+            let shoulder = step(0.10, 0.02, y) * (0.4 + 0.6 * (0.5 - 0.5 * round.sin()));
+            // Folds only take away: what lies over it, a band of its side, stays over it.
+            let folds = 0.0052 * elbow * (1.0 - ridge(y * 32.0 + 0.5 * round.cos() + 1.3 * slow)) + 0.0040 * shoulder * (1.0 - ridge(y * 26.0 + 0.4 * round + 1.2 * slow)) + 0.0034 * (1.0 - ridge(y * 8.0 - round * 0.3183 + 1.6 * slow)) * step(0.25, 0.65, slow) + 0.0014 * (1.0 - quick);
+            off * 0.94 + folds
+        };
+        let mut all = Work::default();
+        all.grown([-0.075, -0.070, -0.075], [0.075, UPPER_ARM + 0.066, 0.075], 0.0042, &cloth, &|p| step(0.0026, 0.0008, p[2].abs()) * if p[0] < 0.0 { 1.0 } else { 0.0 });
+        Soft::of(vec![all.done()])
     })
 }
 
@@ -245,7 +274,7 @@ pub fn sleeve() -> &'static Soft {
         let seam = |p: V| step(0.0022, 0.0006, p[2].abs()) * if p[0] < 0.0 { 1.0 } else { 0.0 };
         let glove = |p: V| -> f32 {
             let y = p[1].clamp(0.225, FOREARM + 0.010);
-            let off = len([p[0], p[1] - y, p[2]]) - 0.0325 + 0.0068 * ((y - 0.225) / 0.085);
+            let off = len([p[0], p[1] - y, p[2]]) - 0.0325 + 0.0100 * ((y - 0.225) / 0.085);
             off + 0.0016 * (noise(17, mul(p, 75.0)).0 - 0.5) - 0.0010 * ridge(p[1] * 95.0 + noise(18, mul(p, 30.0)).0) * step(0.262, 0.272, p[1]) * step(0.300, 0.288, p[1])
         };
         let (lo, hi) = ([-0.072, -0.066, -0.072], [0.072, 0.276, 0.072]);
@@ -268,14 +297,14 @@ mod tests {
 
     #[test]
     fn soft_forms_are_shut_look_out_and_are_as_large_as_a_hand() {
-        for (name, soft) in [("grip", at_the_grip()), ("fore end", at_the_fore_end()), ("open", free(1.0, false)), ("shut", free(-1.0, true)), ("sleeve", sleeve())] {
+        for (name, soft) in [("grip", at_the_grip()), ("fore end", at_the_fore_end()), ("open", free(1.0, false)), ("shut", free(-1.0, true)), ("sleeve", sleeve()), ("upper sleeve", upper_sleeve())] {
             for (k, f) in soft.forms.iter().enumerate() {
                 assert!(f.pieces() > 200, "{name} {k}: {}", f.pieces());
                 assert!(len(f.leans()) < 2e-3 * f.skin() + 1e-6, "{name} {k}: {:?} of {}", f.leans(), f.skin());
             }
             let f = &soft.forms[0];
             let size = sub(f.hi, f.lo);
-            assert!(size.iter().all(|v| (0.05..0.36).contains(v)), "{name}: {size:?}");
+            assert!(size.iter().all(|v| (0.05..0.44).contains(v)), "{name}: {size:?}");
         }
     }
 }

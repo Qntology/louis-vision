@@ -166,6 +166,7 @@ pub fn thing(kind: LootKind, gun: u8, kit: Option<Kit>, at: V, seed: u64, point:
     let mut all = heap(point);
     let part = |k: u32| (odd >> (k * 8) & 255) as f32 / 255.0;
     let mut lies: Vec<([f32; 2], [f32; 2], f32)> = Vec::new();
+    let mut scope = None;
     match kind {
         LootKind::Rifle => {
             let side = [if odd & 1 == 0 { 1.0 } else { -1.0 }, 0.0, 0.0];
@@ -248,25 +249,51 @@ pub fn thing(kind: LootKind, gun: u8, kit: Option<Kit>, at: V, seed: u64, point:
             // A scope on its mount, larger than it is.
             let axes = UPRIGHT;
             let o = [0.0, 0.0, 0.0];
-            let n = rifle_sight(&mut all, 5, o, axes, point);
-            lies.push(([0.0, -0.08], [0.0, 0.08], n));
+            rifle_sight(&mut all, 5, o, axes, point);
+            scope = Some(rests(&mut all));
         }
     }
-    let dark = lies.into_iter().map(|(a, b, half)| Dark { from: a, to: b, wide: half + 0.025, soft: 0.05, deep: 0.55 }).collect();
+    let dark = lies.into_iter().map(|(a, b, half)| Dark { from: a, to: b, wide: half + 0.025, soft: 0.05, deep: 0.55 }).chain(scope).collect();
     model(at, part(0) * std::f32::consts::TAU, all, dark)
 }
 
-/// A sight that makes larger, by itself on the ground: twice as large as on a gun, standing on its clamps. Gives half its width.
-fn rifle_sight(all: &mut Heap, kind: u8, o: V, axes: [V; 3], point: f32) -> f32 {
+/// Lays what is in the heap on the ground, where its lowest point touches it, and says where the ground is dark because of it: as long and as wide as it
+/// is down there, and turned as it is.
+fn rests(all: &mut Heap) -> Dark {
+    let tips: Vec<V> = all.all.iter().flat_map(|s| s.tips()).collect();
+    let low = tips.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    if !low.is_finite() {
+        return patch([0.0; 2], [0.0; 2], 0.03, 0.03, 0.5);
+    }
+    // A millimetre into the earth, or a line of light would be seen under it.
+    all.all.iter_mut().for_each(|s| s.shift([0.0, -low - 0.001, 0.0]));
+    // What hangs high over the ground darkens it little.
+    let near: Vec<[f32; 2]> = tips.iter().filter(|p| p[1] - low < 0.045).map(|p| [p[0], p[2]]).collect();
+    let n = near.len() as f32;
+    let mid = near.iter().fold([0.0; 2], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n]);
+    let (a, b, c) = near.iter().fold((0.0, 0.0, 0.0), |s, p| { let (x, z) = (p[0] - mid[0], p[1] - mid[1]); (s.0 + x * x, s.1 + x * z, s.2 + z * z) });
+    let way = 0.5 * (2.0 * b).atan2(a - c);
+    let way = [way.cos(), way.sin()];
+    let range = |of: &dyn Fn([f32; 2]) -> f32| near.iter().map(|p| of([p[0] - mid[0], p[1] - mid[1]])).fold((f32::INFINITY, f32::NEG_INFINITY), |r, v| (r.0.min(v), r.1.max(v)));
+    let (along, aside) = (range(&|p| p[0] * way[0] + p[1] * way[1]), range(&|p| p[1] * way[0] - p[0] * way[1]));
+    let half = ((aside.1 - aside.0) / 2.0).max(0.004);
+    let at = |t: f32| { let s = (aside.0 + aside.1) / 2.0; [mid[0] + way[0] * t - way[1] * s, mid[1] + way[1] * t + way[0] * s] };
+    let (from, to) = (along.0 + half, along.1 - half);
+    let (from, to) = if from < to { (from, to) } else { ((along.0 + along.1) / 2.0, (along.0 + along.1) / 2.0) };
+    // It reaches a little beyond it and is gone within two fingers.
+    patch(at(from), at(to), half + 0.016, 0.030, 0.55)
+}
+
+/// A sight that makes larger, by itself on the ground: twice as large as on a gun, standing on its clamps.
+fn rifle_sight(all: &mut Heap, kind: u8, o: V, axes: [V; 3], point: f32) {
     let mut own = Heap { least: all.least / 1.7, ..Heap::default() };
-    rifles::fit(&mut own, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0, Parts::default().with(SIGHT, kind), false, point / 1.7);
+    rifles::loose_part(&mut own, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0, Parts::default().with(SIGHT, kind), point / 1.7);
     for mut s in own.all {
         s.shift(add(mul(axes[1], -0.0385), [0.0, 0.0, -0.035]));
         s.scale(1.7);
         s.shift(o);
         all.all.push(s);
     }
-    0.03
 }
 
 /// A helmet or a vest that lies there.
@@ -492,14 +519,16 @@ pub fn find(what: &Find, at: V, seed: u64, point: f32) -> Model {
             let grip = [0.0, 0.032, -0.12];
             rifles::rifle(&mut all, grip, [0.0, 0.0, 1.0], side, p.gun, p.parts, p.parts.times() > 1.0, odd >> 8, point, Cycle::default(), false);
             rifles::fit(&mut all, grip, [0.0, 0.0, 1.0], side, p.gun, p.parts, false, point);
-            patch([0.0, -0.36], [0.0, 0.3], 0.055, 0.05, 0.55)
+            let dark = rests(&mut all);
+            // Most of a gun is no wider than its body, whatever stands out of that.
+            Dark { wide: dark.wide.min(0.075), ..dark }
         }
         Find::Part { slot, kind } => {
             const LARGE: f32 = 2.0;
             let s = *slot as usize;
             if s == SIGHT && *kind >= TWO {
                 rifle_sight(&mut all, *kind, [0.0; 3], UPRIGHT, point);
-                patch([0.0, -0.08], [0.0, 0.08], 0.07, 0.05, 0.5)
+                rests(&mut all)
             } else if s == MAGAZINE {
                 // On its side, with the first rounds looking out.
                 let gun = (odd >> 30 & 1) as u8;
@@ -508,16 +537,14 @@ pub fn find(what: &Find, at: V, seed: u64, point: f32) -> Model {
                     k.scale(1.8);
                     k.shift([0.0, 0.026, 0.13]);
                 }
-                patch([0.0, -0.12], [0.0, 0.10], 0.085, 0.05, 0.5)
+                rests(&mut all)
             } else {
                 let place: V = match s { SIGHT => [0.0, 0.07, 0.04], MUZZLE => [0.0, 0.006, 0.56], GRIP => [0.0, -0.07, 0.305], _ => [0.034, 0.004, 0.33] };
                 let turned = frame([0.0, 0.0, 1.0], side);
                 let o = add(add(mul(turned[0], -place[0]), mul(turned[1], -place[1])), mul(turned[2], -place[2]));
-                rifles::fit(&mut all, o, [0.0, 0.0, 1.0], side, 0, Parts::default().with(s, *kind), false, point / LARGE);
+                rifles::loose_part(&mut all, o, [0.0, 0.0, 1.0], side, 0, Parts::default().with(s, *kind), point / LARGE);
                 all.all.iter_mut().for_each(|k| k.scale(LARGE));
-                let low = all.all.iter().flat_map(|k| k.ends).map(|(p, r)| p[1] - r * 0.6).fold(f32::INFINITY, f32::min).min(0.0);
-                all.all.iter_mut().for_each(|k| k.shift([0.0, -low, 0.0]));
-                patch([0.0, -0.06], [0.0, 0.06], 0.1, 0.06, 0.5)
+                rests(&mut all)
             }
         }
         Find::Wear(item) => {

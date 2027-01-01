@@ -255,6 +255,16 @@ impl Solid {
         self.rounds();
     }
 
+    /// Places of it that stand out farthest, in the model: what it rests on is among them.
+    pub fn tips(&self) -> Vec<V> {
+        let out = |p: V| add(self.o, add(add(mul(self.axes[0], p[0] * self.long[0]), mul(self.axes[1], p[1] * self.long[1])), mul(self.axes[2], p[2] * self.long[2])));
+        match &self.shape {
+            Shape::Made(form) => form.tips.iter().map(|p| out(*p)).collect(),
+            Shape::Cube => (0..8).map(|k| out([0, 1, 2].map(|i| if k >> i & 1 == 1 { 1.0 } else { -1.0 }))).collect(),
+            _ => self.ends.iter().flat_map(|(p, r)| (0..6).map(move |k| { let mut p = *p; p[k / 2] += if k % 2 == 0 { *r } else { -*r }; p })).collect(),
+        }
+    }
+
     /// A place and a way of the model as they are in its own space.
     pub fn within(&self, p: V) -> V {
         into(&self.m, sub(p, self.o))
@@ -528,13 +538,18 @@ impl Heap {
 
     /// A form in a frame of its own, as [`Heap::block`].
     pub fn made(&mut self, o: V, axes: [V; 3], form: &std::sync::Arc<super::form::Form>, air: &std::sync::Arc<super::form::Airs>, paint: Paint) {
-        let (lo, hi) = (form.lo, form.hi);
+        self.made_as(o, axes, [1.0; 3], form, air, paint);
+    }
+
+    /// The same drawn out or pressed together by so much along each of its ways.
+    pub fn made_as(&mut self, o: V, axes: [V; 3], by: V, form: &std::sync::Arc<super::form::Form>, air: &std::sync::Arc<super::form::Airs>, paint: Paint) {
+        let (lo, hi) = ([0, 1, 2].map(|k| form.lo[k] * by[k]), [0, 1, 2].map(|k| form.hi[k] * by[k]));
         let half = mul(sub(hi, lo), 0.5);
         let k = (0..3).max_by(|a, b| half[*a].total_cmp(&half[*b])).unwrap_or(0);
         let r = half[(k + 1) % 3].hypot(half[(k + 2) % 3]);
         let out = |p: V| add(o, add(add(mul(axes[0], p[0]), mul(axes[1], p[1])), mul(axes[2], p[2])));
         let (mid, end) = (out(lerp(lo, hi, 0.5)), mul(axes[k], half[k]));
-        let mut s = Solid::new(axes, o, Shape::Made(form.clone()), paint, [(sub(mid, end), r), (add(mid, end), r)]);
+        let mut s = Solid::new([0, 1, 2].map(|k| mul(axes[k], 1.0 / by[k])), o, Shape::Made(form.clone()), paint, [(sub(mid, end), r), (add(mid, end), r)]);
         s.air = Some(air.clone());
         self.push(s);
     }
