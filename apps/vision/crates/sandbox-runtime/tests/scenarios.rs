@@ -288,7 +288,8 @@ fn under_injected_errors_the_gates_cut_wasted_work() {
     assert!(on.wasted * 2 <= off.wasted, "gates on wasted {} vs off {}", on.wasted, off.wasted);
     assert!(on.gated_precision > on.raw_precision + 0.05, "gated {:.2} vs raw {:.2}", on.gated_precision, on.raw_precision);
     assert!(on.gated_recall <= on.raw_recall + 1e-9, "gating can only lose detections, never add them");
-    assert!((off.gated_precision - off.raw_precision).abs() < 1e-9, "with the gates off everything raw is accepted");
+    // All but what has no place: nobody can go there, so it is not accepted with the gates off either (precision.rs, since 2026-12-06).
+    assert!((off.gated_precision - off.raw_precision).abs() < 0.01 && off.gated_recall > off.raw_recall - 0.02, "with the gates off nearly everything raw is accepted");
 }
 
 #[test]
