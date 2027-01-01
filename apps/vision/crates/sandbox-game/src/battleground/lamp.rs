@@ -36,6 +36,7 @@ const COMES_BACK: f32 = 0.959;
 /// So blind he sees nobody about the lamp; and so blind nobody at all.
 pub(super) const BLIND_THERE: f32 = 0.30;
 const BLIND_ALL: f32 = 0.80;
+const HIDDEN_BEHIND_IT: f32 = 0.14;
 /// How far the rounds of somebody blind go astray, at most so many times as far.
 const BLIND_STRAYS: f32 = 4.0;
 /// One lamp alone blinds at most so much, right before the eyes.
@@ -276,7 +277,8 @@ impl Battle {
             return true;
         }
         let far = (b.x - a.x).hypot(b.z - a.z);
-        if blind > BLIND_THERE {
+        // Where it shines from straight into his eyes a lamp hides its holder from farther off than an old blindness does.
+        if blind > if self.config.lamps_draw_fire && a.kit.glares { HIDDEN_BEHIND_IT } else { BLIND_THERE } {
             let off = turn_between(self.gaze(i).0, (b.x - a.x).atan2(b.z - a.z)) - a.kit.glare_at[0];
             if off.abs() < 0.15 + 0.6 * blind {
                 return true;
