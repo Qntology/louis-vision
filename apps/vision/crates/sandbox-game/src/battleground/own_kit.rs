@@ -126,8 +126,8 @@ impl Hands {
         }
         // A picture without any scenery, as those who are told everything get, says nothing.
         let light = if signs.map_open { 0.0 } else { lightness(frame) / super::shades::leaves(self.eyes.said.before) };
-        // What a sight for the night makes of the light says nothing of the place.
-        if light > 0.0 && self.eyes.said.before != Before::Night {
+        // What a sight for the night makes of the light says nothing of the place, nor does the picture of a drone.
+        if light > 0.0 && super::drone_signs::read_box(frame).is_none() && self.eyes.said.before != Before::Night {
             self.light = light;
             self.day |= light > DAY;
         }

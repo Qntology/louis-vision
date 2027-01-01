@@ -148,8 +148,9 @@ fn glow(far: f32) -> f32 {
     if i + 1 < RINGS.len() { RINGS[i] + (RINGS[i + 1] - RINGS[i]) * part } else { RINGS[12] * (1.0 - (at - 12.0) / 5.0).max(0.0) }
 }
 
-/// Lamps that look to an eye, all but its `own`, and the points of lasers. `point_of`: where a place is in the picture, and how far before the eye.
-pub(super) fn shines(game: &Battle, eye: [f32; 3], focal: f32, own: Option<usize>, point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, rgb: &mut [u8]) {
+/// Lamps that look to an eye, all but its `own`, and the points of lasers. `point_of`: where a place is in the picture, and how far before the eye. `bent`:
+/// behind a bent glass, how many points a metre has there.
+pub(super) fn shines(game: &Battle, eye: [f32; 3], focal: f32, own: Option<usize>, point_of: &dyn Fn([f32; 3]) -> Option<(f32, f32, f32)>, bent: &dyn Fn([f32; 3]) -> Option<f32>, rgb: &mut [u8]) {
     let used = soft(0.1, 0.8, game.light_at(eye));
     for l in game.lamps() {
         if Some(l.who) == own {
@@ -192,7 +193,7 @@ pub(super) fn shines(game: &Battle, eye: [f32; 3], focal: f32, own: Option<usize
             continue;
         }
         if let Some((x, y, ahead)) = point_of(spot) {
-            let r = (focal * 0.018 / ahead).max(1.1);
+            let r = bent(spot).map_or(focal * 0.018 / ahead, |one| one * 0.018).max(1.1);
             for row in (y - 3.0 * r).max(0.0) as usize..((y + 3.0 * r + 1.0).max(0.0) as usize).min(H) {
                 for column in (x - 3.0 * r).max(0.0) as usize..((x + 3.0 * r + 1.0).max(0.0) as usize).min(W) {
                     let off = (column as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y) / r;
@@ -242,6 +243,11 @@ impl View<'_> {
         let off = turn_between(self.yaw, dx.atan2(dz));
         let ahead = dx.hypot(dz) * off.cos();
         (off.abs() < 1.3 && ahead > 0.2).then(|| (W as f32 / 2.0 + self.focal * off.tan(), self.horizon - self.focal * (p[1] - self.eye[1]) / ahead, ahead))
+    }
+
+    /// Points to a metre at a place behind the glass of the camera on his chest. None: the picture is a pinhole's, where the depth says it.
+    pub(super) fn points_behind_glass(&self, p: [f32; 3]) -> Option<f32> {
+        self.worn.as_ref().map(|pose| pose.points_to_a_metre(p))
     }
 
     /// Where on the picture a way is that is said from the middle of his view.
@@ -303,7 +309,7 @@ impl View<'_> {
         if !game.config.lamps && !game.config.parts {
             return;
         }
-        shines(game, self.eye, self.focal, Some(game.me), &|p| self.point_of(p), rgb);
+        shines(game, self.eye, self.focal, Some(game.me), &|p| self.point_of(p), &|p| self.points_behind_glass(p), rgb);
         // Of the camera on his chest that comes after its film: the light is in the eyes behind it as well.
         if self.worn.is_none() {
             self.dazzles(rgb);

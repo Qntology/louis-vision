@@ -21,9 +21,10 @@ pub struct Level {
     pub over: f32,
 }
 
-/// The gauge: left end, top, how long a line is and how far one lies under the other. Its ends are this many radians from its middle.
+/// The gauge: left end, top, how long a line is and how far one lies under the other. Its ends are this many radians from its middle: a chest does not bend as
+/// far as the eye, and the camera comes after him, so that it may look 0.72 beside where he aims.
 const GAUGE: (usize, usize, usize, usize) = (RECORDS_AT.0 - 137, RECORDS_AT.1 + 14, 137, 4);
-const ENDS: f32 = 0.58;
+const ENDS: f32 = 0.85;
 const DIM: f32 = 74.0;
 const LIT: f32 = 240.0;
 const PLATE: f32 = 18.0;
@@ -168,7 +169,7 @@ mod tests {
 
     #[test]
     fn the_gauge_is_read_as_it_was_written_also_through_a_stream() {
-        for (roll, aside, over) in [(0.0, 0.0, 0.0), (0.21, -0.17, 0.05), (-0.33, 0.2, -0.5)] {
+        for (roll, aside, over) in [(0.0, 0.0, 0.0), (0.21, -0.17, 0.05), (-0.33, 0.2, -0.5), (0.1, 0.0, -0.71)] {
             let mut frame = GameFrame { width: W as u32, height: H as u32, rgb: vec![180; W * H * 3] };
             let level = Level { roll, aside, over };
             assert!(level_on(&frame).is_none());

@@ -85,6 +85,11 @@ fn config_of(args: &Value) -> Result<BattleConfig, String> {
     Ok(if args.get("bots").is_some() { BattleConfig { bots_play: level_of(args, "bots")?, ..rules } } else { rules })
 }
 
+/// 그 규칙의 이름. 답과 기록(`[BATTLE]`)이 같은 이름을 적습니다
+fn rules_of(config: &BattleConfig) -> &'static str {
+    if config.body_camera { "field" } else if config.close && config.graded { "official_graded" } else if config.close { "official_close" } else if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }
+}
+
 const NOT_HERE: &str = "battleground 프로필이 아닙니다 (world_new 에 profile=battleground 필요)";
 
 pub(crate) struct Match {
@@ -264,14 +269,14 @@ impl Runtime {
         let (truth, runs) = (game.truth(), player.looks.runs);
         eprintln!(
             "[BATTLE] {} senses, step {}, {acts} acts, runs {}/{}, place {}, {} kills, {} points, {level:?} bots{}{}{}",
-            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, if config.close && config.graded { ", official-graded" } else if config.close { ", official-close" } else if config.like { ", official-like" } else { "" }
+            senses.name(), game.step, runs.0, runs.1, truth.place, truth.kills, truth.points, if told.any() { ", told" } else { "" }, if pace.is_some() { ", realtime" } else { "" }, match rules_of(&config) { "island" => String::new(), name => format!(", {}", name.replace('_', "-")) }
         );
         let rules = player.rules_used();
         if !rules.is_empty() {
             eprintln!("{rules}");
         }
         eprintln!("[BATTLE TIME] {}{}", say_spent(&player.spent), pace.map(|p| format!("; played with always {}, eyes {}, ear {} ms", p.always, p.eyes, p.ear)).unwrap_or_default());
-        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": if config.body_camera { "field" } else if config.close && config.graded { "official_graded" } else if config.close { "official_close" } else if config.official_screen { "official_screen" } else if config.green { "official_green" } else if config.like { "official_like" } else { "island" }, "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
+        Ok(json!({"ok": true, "senses": senses.name(), "bots": level, "told": told.any(), "acts": acts, "over": game.over(), "result": truth, "looks": player.looks, "rules": rules_of(&config), "risks": player.risks, "setting": if pace.is_some() { "realtime" } else { "standard" }, "pace": pace}))
     }
 
     /// `battle_drill { drill, level, seed, trace, told }`: 한 가지 기술만 떼어 재는 짧은 훈련(source, duel, house, zone)을 난이도(low, middle, high)에 맞춰 한 번 합니다.
@@ -322,6 +327,13 @@ mod tests {
         let mut rt = Runtime::new(RuntimeConfig::default(), include_str!("../../../data/world_lexicon.json"), None).expect("runtime");
         rt.api_call("world_new", &json!({"seed": 3, "size": 32, "profile": profile})).expect("world");
         rt
+    }
+
+    #[test]
+    fn a_match_is_named_by_the_rules_it_was_asked_for() {
+        for name in ["island", "official_like", "official_screen", "official_green", "official_close", "official_graded", "field"] {
+            assert_eq!(rules_of(&config_of(&json!({"rules": name})).unwrap()), name);
+        }
     }
 
     #[test]
