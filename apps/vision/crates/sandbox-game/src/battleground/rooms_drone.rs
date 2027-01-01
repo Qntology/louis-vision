@@ -101,6 +101,7 @@ impl Survivor {
             self.rooms.flight = Some(f);
             return Some(vec![StepInput::wait(5)]);
         }
+        self.says_it_again();
         self.sees_from_above(from_above);
         let gap = self.rooms.task?.gap;
         // Before the door, a little way in, and in the middle of the room.

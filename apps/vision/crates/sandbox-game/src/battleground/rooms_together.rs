@@ -16,6 +16,9 @@ const LOOKS: u64 = 18 * STEPS_PER_S as u64;
 /// Steps between two words about the same, and how old a plan may be.
 const SAYS_EVERY: u64 = 24;
 const OLD: u64 = 5 * STEPS_PER_S as u64;
+/// Who has not said how far he is for so long has left, whether he said so or not. Assumed: he says it every 0.8 s, four words of a hundred are lost, and
+/// loading, a throw or a bandage keeps him from it for some seconds.
+const SILENT: u64 = 9 * STEPS_PER_S as u64;
 /// So long it waits for the word of the last one in the room.
 const LOOKS_ON: u64 = 4 * STEPS_PER_S as u64;
 /// So near the muzzle does not go across one of them.
@@ -64,11 +67,22 @@ impl Survivor {
         self.others.as_ref().map_or(0, |o| o.squad.me)
     }
 
-    /// 1 the first, and so on: who falls leaves his part to the next. Alone it is the first and the last.
+    /// Those who have a part in this plan and still keep to it.
+    fn at_it(&self, plan: &RoomWord) -> Vec<(usize, Mate, P)> {
+        self.mates_about().into_iter().filter(|(k, _, _)| plan.parts[*k] > 0 && !self.has_left(plan, *k)).collect()
+    }
+
+    /// He said that he gives it up, or has said nothing of it for too long.
+    fn has_left(&self, plan: &RoomWord, k: usize) -> bool {
+        let said = self.others.as_ref().and_then(|o| o.squad.rooms[k]).filter(|(w, _)| (w.by, w.since) == (plan.by, plan.since));
+        said.is_some_and(|(w, _)| w.state == RoomState::Leaves) || self.now > said.map_or(plan.since, |(_, when)| when) + SILENT
+    }
+
+    /// 1 the first, and so on: who falls or leaves gives his part to the next. Alone it is the first and the last.
     pub(super) fn my_rank(&self) -> usize {
         let Some(plan) = self.rooms.says.plan else { return 1 };
         let mine = self.part_of(&plan, self.my_number());
-        1 + self.mates_about().iter().filter(|(k, _, _)| plan.parts[*k] > 0 && self.part_of(&plan, *k) < mine).count()
+        1 + self.at_it(&plan).iter().filter(|(k, _, _)| self.part_of(&plan, *k) < mine).count()
     }
 
     /// He who has the drone is the safety, whoever is nearer: nobody flies and goes in.
@@ -82,7 +96,8 @@ impl Survivor {
 
     /// Whether the first still has to wait for what the drone shows.
     fn waits_for_the_drone(&mut self, since: u64) -> bool {
-        let flier = self.mates_about().iter().map(|m| m.0).find(|k| self.is_the_flier(*k));
+        let Some(plan) = self.rooms.says.plan else { return false };
+        let flier = self.at_it(&plan).iter().map(|m| m.0).find(|k| self.is_the_flier(*k));
         let Some(state) = flier.and_then(|k| self.others.as_ref().and_then(|o| o.squad.rooms[k])).map(|(w, _)| w.state) else { return false };
         self.rooms.says.looks |= state == RoomState::Looks;
         if self.rooms.says.looks { state == RoomState::Looks && self.now < since + LOOKS } else { self.now < since + WAITS + 60 }
@@ -94,7 +109,7 @@ impl Survivor {
     }
 
     fn how_many(&self) -> usize {
-        1 + self.rooms.says.plan.map_or(0, |plan| self.mates_about().iter().filter(|(k, _, _)| plan.parts[*k] > 0).count())
+        1 + self.rooms.says.plan.map_or(0, |plan| self.at_it(&plan).len())
     }
 
     /// Of two the second watches from outside until the room is clear, and goes in when the first is down. Of more the second goes in.
@@ -133,7 +148,7 @@ impl Survivor {
         if words.iter().any(|w| w.state == RoomState::Clear && self.rooms.says.plan.is_some_and(|p| (p.by, p.since) == (w.by, w.since))) {
             self.rooms.says.clear.get_or_insert(now);
         }
-        let new = words.into_iter().filter(|w| w.parts[me] > 0 && w.state != RoomState::Clear && !self.rooms.says.done.contains(&(w.by, w.since))).min_by_key(|w| (w.by, u64::MAX - w.since));
+        let new = words.into_iter().filter(|w| w.parts[me] > 0 && !matches!(w.state, RoomState::Clear | RoomState::Leaves) && !self.rooms.says.done.contains(&(w.by, w.since))).min_by_key(|w| (w.by, u64::MAX - w.since));
         let mine = self.rooms.says.plan.filter(|_| self.rooms.task.is_some());
         if std::env::var_os("BATTLE_ROOMS").is_some() {
             eprintln!("[BATTLE PLAN] t{now} {me} island {:?} indoors {} rank {} of {} plan {:?} new {new:?}", self.on_the_island(), self.indoors, self.my_rank(), self.how_many(), self.rooms.says.plan.map(|p| (p.by, p.since, p.parts)));
@@ -141,9 +156,14 @@ impl Survivor {
         if let Some(word) = new.filter(|w| !self.indoors && self.on_the_island().is_some() && mine.is_none_or(|m| (w.by, u64::MAX - w.since) < (m.by, u64::MAX - m.since))) {
             self.takes_part(word);
         }
-        if self.rooms.task.is_none() {
-            return;
+        if self.rooms.task.is_some() {
+            self.says_it_again();
         }
+    }
+
+    /// Every now and then, for who did not hear it.
+    pub(super) fn says_it_again(&mut self) {
+        let now = self.now;
         let state = self.rooms.says.said.map_or(RoomState::Gathers, |s| s.0);
         if self.rooms.says.said.is_none_or(|s| now >= s.1 + SAYS_EVERY) {
             self.says_how_far(state);
@@ -207,6 +227,13 @@ impl Survivor {
         self.is_done_with_the_plan();
     }
 
+    /// It gives its part up, and tells the others so that they do not wait for it.
+    pub(super) fn leaves_the_plan(&mut self) {
+        self.says_how_far(RoomState::Leaves);
+        self.rooms.task = None;
+        self.is_done_with_the_plan();
+    }
+
     /// Whoever repeats it does not draw it in again.
     pub(super) fn is_done_with_the_plan(&mut self) {
         if let Some(p) = self.rooms.says.plan.take() {
@@ -251,7 +278,7 @@ impl Survivor {
         let since = self.rooms.says.ready_since.unwrap_or(self.now);
         let Some(o) = &self.others else { return true };
         let ready = |k: usize| o.squad.rooms[k].is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && w.state != RoomState::Gathers);
-        let next: Vec<usize> = self.mates_about().iter().map(|m| m.0).filter(|k| plan.parts[*k] > 0 && (plan.parts[*k] as usize) < 4).collect();
+        let next: Vec<usize> = self.at_it(&plan).iter().map(|m| m.0).filter(|k| (plan.parts[*k] as usize) < 4).collect();
         next.iter().all(|k| ready(*k)) || self.now >= since + WAITS
     }
 
@@ -308,7 +335,7 @@ impl Survivor {
             (self.rooms.says.plan, self.rooms.task) = (None, None);
             return Some(vec![StepInput::wait(1)]);
         }
-        let before = self.mates_about().into_iter().filter(|(k, _, _)| plan.parts[*k] > 0 && self.part_of(&plan, *k) < self.part_of(&plan, self.my_number()));
+        let before = self.at_it(&plan).into_iter().filter(|(k, _, _)| self.part_of(&plan, *k) < self.part_of(&plan, self.my_number()));
         // The door stands open when one of them says so: that is who goes first just now, whatever number he was given.
         let says_open = |(k, w): (usize, &Option<(RoomWord, u64)>)| k != self.my_number() && w.is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && w.state == RoomState::Open);
         let open = !gap.shut || self.others.as_ref().is_some_and(|o| o.squad.rooms.iter().enumerate().any(says_open));
@@ -613,6 +640,53 @@ mod tests {
         p.now = 312;
         p.minds_the_plan(0.0);
         assert!(p.rooms.task.is_none() && p.rooms.says.plan.is_none() && p.my_rank() == 1);
+    }
+
+    #[test]
+    fn who_gives_up_says_so_and_the_next_one_is_the_first() {
+        let marks = [(1, [2.4, 0.8]), (2, [3.5, 1.0])];
+        let plan = RoomWord { parts: [1, 2, 3, 0], ..word(0, RoomState::Gathers, false) };
+        let mut first = second(&marks);
+        first.joins(0);
+        first.sees_marks(&marks, 300);
+        first.sets_out_for(Gap { at: [0.0, 0.0], out: 0.0, half: 0.55, window: false, shut: true, seen: 0 }, false);
+        first.rooms.says.plan = Some(plan);
+        let task = first.rooms.task.unwrap();
+        first.gives_it_up(task);
+        let said = first.has_said().into_iter().filter_map(|w| if let Word::Room(w) = w { Some(w) } else { None }).next_back().expect("he says it");
+        assert!(said.state == RoomState::Leaves && first.rooms.says.plan.is_none());
+        let others = [(0, [1.5, 0.6]), (1, [2.4, 0.8])];
+        let mut third = second(&others);
+        third.rooms.says.plan = Some(plan);
+        let says = |w: RoomWord, by| [Said { by, when: 299, word: Word::Room(w) }];
+        third.hears_words(&says(plan, 0), 300);
+        third.hears_words(&says(plan, 1), 300);
+        assert!(third.my_rank() == 3 && third.how_many() == 3);
+        third.hears_words(&says(said, 0), 300);
+        assert!(third.my_rank() == 2 && third.how_many() == 2);
+        // And nobody is drawn in by a word that says that it is over.
+        let mut free = second(&others);
+        free.hears_words(&says(said, 0), 300);
+        free.minds_the_plan(0.0);
+        assert!(free.rooms.task.is_none());
+    }
+
+    #[test]
+    fn who_says_nothing_for_long_has_left() {
+        let marks = [(0, [1.5, 0.6]), (1, [2.4, 0.8])];
+        let mut p = second(&marks);
+        let plan = RoomWord { parts: [1, 2, 3, 0], ..word(0, RoomState::Gathers, false) };
+        p.rooms.says.plan = Some(plan);
+        for by in 0..2 {
+            p.hears_words(&[Said { by, when: 290, word: Word::Room(plan) }], 300);
+        }
+        // Number 1 goes on saying it, number 0 stands there and is silent.
+        for now in (310..290 + SILENT + 60).step_by(24) {
+            p.now = now;
+            p.sees_marks(&marks, now);
+            p.hears_words(&[Said { by: 1, when: now, word: Word::Room(plan) }], now);
+            assert_eq!(p.my_rank(), if now > 290 + SILENT { 2 } else { 3 }, "{now}");
+        }
     }
 
     #[test]

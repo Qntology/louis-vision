@@ -354,8 +354,7 @@ impl Survivor {
             eprintln!("[BATTLE GIVES UP] t{} {:?} held {} since {} hurry {} rank {}", self.now, task.stage, task.held, self.now - task.since, self.hurry, self.my_rank());
         }
         self.rooms.left.push((task.gap.at, self.now));
-        self.rooms.task = None;
-        self.is_done_with_the_plan();
+        self.leaves_the_plan();
     }
 
     /// Somebody heard on the other side of this wall a moment ago: where.
@@ -855,8 +854,7 @@ impl Survivor {
             if foe_free(look) && signs.spare > 0 && !signs.hurt {
                 return Some(press("r", 95));
             }
-            self.rooms.task = None;
-            self.is_done_with_the_plan();
+            self.leaves_the_plan();
             return None;
         }
         let (gap, in_) = (task.gap, task.gap.out + PI);

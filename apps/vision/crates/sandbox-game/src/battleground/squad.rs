@@ -68,6 +68,8 @@ pub enum RoomState {
     Clear,
     /// His drone is in there: nobody goes yet.
     Looks,
+    /// He gives his part up: the others go on without him.
+    Leaves,
 }
 
 /// What they do about one room, made by one and said by all: where the door is, which way is out, on which side of it the first stands (1: to the right of who
