@@ -65,7 +65,7 @@ fn gun(gun: u8, parts: Parts, point: f32) -> Vec<Solid> {
 }
 
 fn stage(seed: u64, body_camera: bool) -> Battle {
-    let mut b = Battle::new(seed, BattleConfig { bots: 12, size_m: 400.0, body_camera, ..BattleConfig::field() });
+    let mut b = Battle::new(seed, BattleConfig { bots: 12, size_m: 400.0, body_camera, graded: std::env::var_os("RAW").is_none(), ..BattleConfig::field() });
     b.sets_up(Vec::new());
     b.lying.clear();
     b.set_down(200.0, 200.0, 0.0);
@@ -99,11 +99,15 @@ fn main() {
     std::fs::create_dir_all(&folder).expect("a folder");
     let day = |grey: bool| (first_seed..).find(|s| (Style::of(*s, false).skylight[0] > 0.40) == grey && Style::of(*s, false).sun[1] > 0.7).expect("there is one");
     let seeds = [day(false), day(true)];
+    if std::env::var("COST").is_ok_and(|v| v == "2") {
+        return wholes(first_seed, &folder, &wants);
+    }
     if std::env::var_os("COST").is_some() {
         return costs(seeds[0]);
     }
     if std::env::var_os("MOVES").is_some() {
-        return moves(&Style::of(seeds[0], false));
+        moves(&Style::of(seeds[0], false));
+        return glitters(seeds);
     }
     let sunny = Style { sun: unit([-0.55, 0.72, -0.20]), ..Style::of(seeds[0], false) };
     let other = Style { sun: unit([0.55, 0.72, 0.25]), ..sunny };
@@ -211,4 +215,78 @@ fn moves(style: &Style) {
         let off: f32 = a.iter().zip(&b).map(|(a, b)| (f32::from(*a) - f32::from(*b)).abs()).sum::<f32>() / a.len() as f32;
         println!("gun {g}: {off:.2} of 255 a point for a third of a point");
     }
+}
+
+/// The gun and the hands before the camera on his chest go three centimetres to the right and up in steps of half a millimetre. What goes smoothly changes from
+/// one picture to the next as it did to the one before; how far it does not, on the mean over the points that show them, is what one sees as glitter.
+fn glitters(seeds: [u64; 2]) {
+    for (word, seed) in [("sunny", seeds[0]), ("grey", seeds[1])] {
+        for g in 0..4usize {
+            for aims in [false, true] {
+                let b = chest(seed, g, dressed(g), aims);
+                let at = |k: usize| b.his_arms_set_off([k as f32 * 0.00035, k as f32 * 0.00035, 0.0]).expect("he has arms");
+                let all: Vec<Vec<u8>> = (0..61).map(at).collect();
+                let (mut sum, mut large, mut n) = (0.0f64, 0u64, 0u64);
+                for three in all.windows(3) {
+                    for ((a, b), c) in three[0].chunks_exact(3).zip(three[1].chunks_exact(3)).zip(three[2].chunks_exact(3)) {
+                        if [a, b, c].iter().any(|p| p[0] != 120 || p[2] != 120) {
+                            let off = (i32::from(a[1]) - 2 * i32::from(b[1]) + i32::from(c[1])).abs();
+                            (sum, large, n) = (sum + f64::from(off), large + u64::from(off > 24), n + 1);
+                        }
+                    }
+                }
+                println!("{word}, gun {g} {}: {:.3} of 255 a point, {:.3} % of points by more than 24", if aims { "aimed" } else { "low" }, sum / n as f64, large as f64 / n as f64 * 100.0);
+            }
+        }
+    }
+}
+
+/// The camera on his chest in eight places of a whole island: villages, woods and open land, with somebody about, his gun low or up.
+fn places(seed: u64) -> Vec<(String, Battle)> {
+    let base = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 6, like: false, drones: false, ..BattleConfig::field() });
+    (0..8usize).map(|k| {
+        let mut b = base.clone();
+        let v = b.land.villages[k % b.land.villages.len()];
+        let way = k as f32 * 2.4;
+        let (x, z) = (0..200).map(|n| { let a = way + n as f32 * 0.37; let far = v.r * [0.55, 1.5][k / 2 % 2] + n as f32 * 0.4; (v.x + far * a.sin(), v.z + far * a.cos()) }).find(|(x, z)| b.free(*x, *z) && b.land.height(*x, *z) > 1.0).expect("a place");
+        b.set_down(x, z, (v.x - x).atan2(v.z - z) + if k % 4 == 3 { 2.5 } else { 0.0 });
+        b.config.like = false;
+        let yaw = b.fighters[0].yaw;
+        for i in 1..b.fighters.len() {
+            let (far, aside) = (2.5 + i as f32 * 3.1, 0.5 * (i as f32 * 1.7).sin());
+            let (px, pz) = (x + (yaw + aside).sin() * far, z + (yaw + aside).cos() * far);
+            let y = b.land.surface(px, pz);
+            let f = &mut b.fighters[i];
+            (f.x, f.y, f.z, f.yaw, f.stance, f.alive, f.health, f.armed, f.mag, f.gun) = (px, y, pz, i as f32, 0, true, 100.0, i != 1, 0, (i % 4) as u8);
+        }
+        let me = &mut b.fighters[0];
+        (me.armed, me.mag, me.spare, me.gun, me.kit.parts) = (true, 20, 0, (k % 4) as u8, dressed(k % 4));
+        b.act_unseen(&[StepInput { buttons: if k % 2 == 1 { vec!["1".into()] } else { Vec::new() }, ..StepInput::wait(10) }]).expect("lawful");
+        (format!("whole_{k}_{}_{}", ["village", "before"][k / 2 % 2], if k % 2 == 1 { "aimed" } else { "low" }), b)
+    }).collect()
+}
+
+/// Where the ticks of such a picture go, in millions, over all threads; TIMES: how many of each. With a WHAT it writes them too.
+fn wholes(seed: u64, folder: &str, wants: &str) {
+    use sandbox_game::battleground::took;
+    let times: usize = std::env::var("TIMES").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let mut sums = [0.0f64; took::NAMES.len()];
+    let all = places(seed);
+    for (name, b) in &all {
+        let f = b.clear_frame();
+        if !wants.is_empty() {
+            saves(folder, wants, name, [1024, 576], || f.rgb);
+        }
+        took::taken();
+        let mut best = [f64::INFINITY; took::NAMES.len()];
+        for _ in 0..times {
+            std::hint::black_box(b.clear_frame());
+            took::taken().iter().zip(&mut best).for_each(|(t, best)| *best = best.min(*t as f64 / 1e6));
+        }
+        sums.iter_mut().zip(best).for_each(|(s, b)| *s += b / all.len() as f64);
+    }
+    for (name, much) in took::NAMES.iter().zip(sums) {
+        println!("{name:<26} {much:>7.0}");
+    }
+    println!("{:<26} {:>7.0}", "all", sums.iter().sum::<f64>());
 }

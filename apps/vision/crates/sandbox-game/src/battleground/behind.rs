@@ -1683,7 +1683,8 @@ impl Survivor {
         let has_rounds = signs.mag.is_some_and(|m| m > 0);
         if let Some(foe) = foe.filter(|_| has_rounds) {
             kept.him = Some((yaw + foe.right, self.pitch + foe.up, self.now, to_right));
-            act = self.aim(foe.right, foe.up);
+            let over = self.hands.holds_over(self.danger().map_or(30.0, |d| d.1).clamp(5.0, 120.0));
+            act = self.aim(foe.right, foe.up + over);
             // With the rifle at its shoulder the hand is half as fast.
             act.iter_mut().for_each(|s| (s.dx, s.dy) = ((s.dx * 2).clamp(-super::super::MAX_DX, super::super::MAX_DX), (s.dy * 2).clamp(-super::super::MAX_DY, super::super::MAX_DY)));
             let away = self.danger().map_or(30.0, |d| d.1).clamp(5.0, 120.0);
@@ -1768,7 +1769,7 @@ impl Survivor {
         let shift = if to_right { n as f32 * pace + if leans { 0.3 } else { 0.0 } } else { -(n as f32 * pace) - if leans { 0.9 } else { 0.0 } } - if kept.leaned { 0.3 } else { 0.0 };
         (kept.waited, kept.leaned) = (0, false);
         self.behind.showed = true;
-        let mut act = self.aim(right - (shift / away).atan(), up);
+        let mut act = self.aim(right - (shift / away).atan(), up + self.hands.holds_over(away));
         let (out_key, back_key, lean_key) = if to_right { ("d", "a", "e") } else { ("a", "d", "q") };
         let held = |more: &[&str]| -> Vec<String> { more.iter().filter(|k| !k.is_empty()).map(|k| k.to_string()).collect() };
         let lean_key = if leans { lean_key } else { "" };

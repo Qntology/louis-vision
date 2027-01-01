@@ -1980,7 +1980,7 @@ impl Survivor {
                     // As far as he is by the ear, else as fights usually are. The time it thinks passes as well.
                     let far = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp).unwrap_or(50.0);
                     let each = turn_between(was, at) / (self.now - when) as f32;
-                    lead = (each * (super::real::flight_s(far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
+                    lead = (each * (super::fly::flight_s(self.hands.flies(), far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
                 }
                 // From behind the shoulder the camera goes round the head as it turns. The sights take half a second and lost more fights than they
                 // won: 153 of 480 lived with them, 195 without (told drills, 2026-12-29).
@@ -2006,7 +2006,10 @@ impl Survivor {
                         (self.bursts.0, self.by_eye, self.shot_at) = (0, self.now + 75, Some((at, self.now)));
                     }
                 }
-                let mut act = self.aim(foe.right + lead, foe.up);
+                // As far as the ear has him, else as he stands in the picture: a slow round falls.
+                let over = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp);
+                let over = self.hands.holds_over(over.unwrap_or(self.own.away()));
+                let mut act = self.aim(foe.right + lead, foe.up + over);
                 // The rifle climbs: it is drawn down as it fires. The last step lets the sight go, so that the next look is not magnified.
                 // Standing: shooting while it steps aside, or stepping aside between bursts, lost more duels than it won (288 told duels, 2026-12-28).
                 if self.own.knows() {
@@ -2672,6 +2675,11 @@ impl Survivor {
             "[BATTLE LOOK] t{} signs {}/{} people {}/{} things {}/{} open {}/{} sounds {}/{} shooters {}/{} heading {}/1 compass {}/1",
             game.step, now.signs.0, now.signs.1, now.people.0, now.people.1, now.things.0, now.things.1, now.open.0, now.open.1, now.sounds.0, now.sounds.1, now.shooters.0, now.shooters.1, u32::from(said[0]), u32::from(compass.is_some_and(|h| turn_between(h, me.yaw).abs() < 0.02))
         );
+        if game.config.body_camera {
+            // What is on every gun that somebody carries, for a count outside that has rules of its own: gun:sight,muzzle,grip,magazine,rail.
+            let carried: std::collections::BTreeSet<String> = (0..game.fighters.len()).filter(|i| game.fighters[*i].alive).map(|i| game.holds(i)).flat_map(|h| h.hand.into_iter().chain(h.other)).map(|p| format!("{}:{}", p.gun, p.parts.0.map(|k| k.to_string()).join(","))).collect();
+            eprintln!("[BATTLE FIT] t{} {}", game.step, carried.into_iter().collect::<Vec<_>>().join(" "));
+        }
         if let Some((out, look)) = std::env::var_os("BATTLE_KEEPS").zip(looked) {
             if let Err(e) = self.keep(game, frame, look, &out.to_string_lossy()) {
                 eprintln!("[BATTLE KEEPS] {e:#}");

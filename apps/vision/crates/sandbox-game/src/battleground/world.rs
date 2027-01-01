@@ -821,6 +821,9 @@ pub fn films(film: Film) {
 
 impl Battle {
     pub fn new(seed: u64, config: BattleConfig) -> Self {
+        if config.detailed {
+            super::figure::rifles::made_ready();
+        }
         let size = config.size_m.clamp(80.0, 4100.0);
         let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, ..config };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
@@ -2353,7 +2356,8 @@ impl Battle {
             self.tally.into_cover += u32::from(self.first_solid(o, d, 3.0) < 3.0 - 1e-3);
         }
         if self.config.real {
-            self.bullets.push(real::Bullet::leaves(i, o, d, gun));
+            let flies = self.flies(i);
+            self.bullets.push(real::Bullet::leaves(i, o, d, gun).of_its_class(flies, d));
             return;
         }
         let wall = self.first_block(o, d, 400.0);

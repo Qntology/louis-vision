@@ -126,6 +126,9 @@ pub enum Kind {
     Hole,
     /// A coated lens. One sees through it where that is asked (bodycam_arms.rs).
     Glassy,
+    /// Cloth of a sleeve that is made with its folds, and the leather of gloves.
+    Woven,
+    Glove,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -250,6 +253,15 @@ impl Solid {
         self.ends = self.ends.map(|(p, r)| (mul(p, by), r * by));
         self.on = self.on.map(|(m, o)| (m.map(|v| mul(v, 1.0 / by)), mul(o, by)));
         self.rounds();
+    }
+
+    /// A place and a way of the model as they are in its own space.
+    pub fn within(&self, p: V) -> V {
+        into(&self.m, sub(p, self.o))
+    }
+
+    pub fn within_way(&self, d: V) -> V {
+        [dot(self.axes[0], d), dot(self.axes[1], d), dot(self.axes[2], d)]
     }
 
     /// How long a limb is between the middles of its ends.

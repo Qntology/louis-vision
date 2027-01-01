@@ -8,7 +8,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::hearing::NoiseKind;
-use super::real;
 use super::senses::kind_of;
 use super::world::{turn_between, Battle, LootKind, Solid, TALL};
 
@@ -410,11 +409,12 @@ impl Battle {
         let mut ty = ty;
         if self.config.real {
             // Before him by as much as he goes while the bullet flies, and higher the farther; as well as it can.
-            let flies = real::flight_s(far) * 30.0;
+            let own = self.flies(i);
+            let flies = super::fly::flight_s(own, far) * 30.0;
             let (nx, nz) = self.fighters[known.who].taken_to_be(self.step, 1, 0.0);
             let (bx, bz) = self.fighters[known.who].taken_to_be(self.step, 4, 0.0);
             (tx, tz) = (tx + (nx - bx) / 3.0 * flies * skill.late.1, tz + (nz - bz) / 3.0 * flies * skill.late.1);
-            ty += real::hold_over(far) * skill.late.1;
+            ty += super::fly::hold_over(own, far) * skill.late.1;
         }
         (tx, tz) = (tx + beside.0, tz + beside.1);
         let [x, eye, z] = self.fighters[i].eye();
@@ -482,7 +482,7 @@ impl Battle {
             mind.aim_off = (self.rng.range_f32(-1.0, 1.0) * size, self.rng.range_f32(-0.6, 0.6) * size);
         }
         // Before it by as much as it flies while the round does, as well as it can.
-        let flies = if self.config.real { real::flight_s(far) * skill.late.1 } else { 0.0 };
+        let flies = if self.config.real { super::fly::flight_s(self.flies(i), far) * skill.late.1 } else { 0.0 };
         let to = [0, 1, 2].map(|n| d.at[n] + d.speed[n] * flies);
         let flat = (to[0] - x).hypot(to[2] - z).max(0.3);
         let off = self.turn_to(i, (to[0] - x).atan2(to[2] - z) + mind.aim_off.0, skill);
@@ -513,7 +513,7 @@ impl Battle {
         }
         let off = self.turn_to(i, (light.at[0] - x).atan2(light.at[2] - z) + mind.aim_off.0, skill);
         // How far off a light is nobody sees; it holds over it as one does for a fight in the dark.
-        let over = if self.config.real { real::hold_over(far.min(40.0)) * skill.late.1 } else { 0.0 };
+        let over = if self.config.real { super::fly::hold_over(self.flies(i), far.min(40.0)) * skill.late.1 } else { 0.0 };
         self.fighters[i].pitch = ((light.at[1] - UNDER_IT + over - eye) / far.max(0.5)).atan() + mind.aim_off.1;
         self.fighters[i].moving = false;
         mind.react_left = mind.react_left.saturating_sub(1);
