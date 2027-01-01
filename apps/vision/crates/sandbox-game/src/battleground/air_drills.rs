@@ -65,7 +65,7 @@ pub fn set(seed: u64, others: u32) -> Option<Battle> {
 
 /// By all the rules of the field, with the camera on his chest.
 pub fn field_rules(others: u32) -> BattleConfig {
-    BattleConfig { size_m: 500.0, bots: others, bots_play: Level::High, like: false, ..BattleConfig::field() }
+    BattleConfig { size_m: 500.0, bots: others, bots_play: Level::High, like: false, detailed: std::env::var_os("PLAIN").is_none(), ..BattleConfig::field() }
 }
 
 pub fn set_by(seed: u64, others: u32, rules: BattleConfig) -> Option<Battle> {

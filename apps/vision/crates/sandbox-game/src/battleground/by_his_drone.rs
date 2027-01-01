@@ -24,6 +24,8 @@ const ELSEWHERE_M: f32 = 1.5;
 const AGAIN: u64 = 10 * STEPS_PER_S as u64;
 /// Nobody heard nor seen for so long: it comes home.
 const QUIET: u64 = 40 * STEPS_PER_S as u64;
+/// So many seconds after he heard or saw somebody he still looks for something to be behind.
+const SEEKS_S: f32 = 15.0;
 /// To the sides he looks so far round.
 const ASIDE: f32 = 1.15;
 
@@ -147,6 +149,13 @@ impl Survivor {
         if f.up.is_some() && !danger && now > f.danger_at + QUIET {
             f.up = None;
             return Some(vec![StepInput::hold(&[KEY], 1)]);
+        }
+        // Nothing to be behind yet, and somebody may come: now it is up, and shows what he has not found with his own steps.
+        let way = self.danger().filter(|d| d.2 < SEEKS_S).map(|d| d.0).or_else(|| self.sounds.belief(NoiseKind::Shot, now).filter(|b| b.age < SEEKS_S && b.metres < 120.0).map(|b| b.at));
+        let bare = !self.behind.is_busy() && self.behind.any() && (self.third || self.chest) && !self.shown.iter().any(|s| s.kind == SightKind::Person);
+        if let Some(way) = way.filter(|_| bare && self.may_glance()) {
+            self.behind.seeks_again(way);
+            return Some(self.begins_a_glance(signs.heading?, way));
         }
         None
     }

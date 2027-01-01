@@ -736,6 +736,12 @@ impl Behind {
         true
     }
 
+    /// It has found nothing by itself, and its drone is up now: once more, by that.
+    pub(super) fn seeks_again(&mut self, way: f32) {
+        self.task = Some(Task::Looks { left: vec![way], way, why: Why::Fights });
+        self.ends_tried = 0;
+    }
+
     /// By the map it has come elsewhere than its keys said, somewhere since then: what it saw before stays where it is, what it saw since goes with it.
     pub(super) fn has_slid(&mut self, by: P, since: u64) {
         let stays: Vec<Place> = self.covers.places.iter().filter(|p| !p.above && p.seen <= since).copied().collect();
