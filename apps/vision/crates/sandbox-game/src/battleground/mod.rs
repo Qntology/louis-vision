@@ -128,12 +128,15 @@ pub const MAX_DY: i32 = 128;
 /// 2,000 counts turn the view 90 degrees.
 pub const RAD_PER_COUNT: f32 = std::f32::consts::FRAC_PI_2 / 2000.0;
 
-/// The names a step may hold.
-pub const KEYS: [&str; 47] = [
+/// The names a step may hold, as they are published.
+pub const KEYS: [&str; 45] = [
     "Space", "1", "2", "3", "4", "a", "d", "e", "f", "q", "w", "s", "z", "DownArrow", "UpArrow", "LeftArrow", "RightArrow", "LeftShift",
-    "RightShift", "LeftControl", "LeftAlt", "c", "x", "r", "g", "v", "Tab", "5", "0", "6", "7", "8", "9", "m", "b", "t", "GraveAccent", "k", "l",
+    "RightShift", "LeftControl", "LeftAlt", "c", "x", "r", "g", "v", "Tab", "5", "0", "6", "7", "8", "9", "m", "b", "t", "GraveAccent",
     "Semicolon", "Apostrophe", "Escape", "Minus", "Equal", "CapsLock", "i", "h",
 ];
+
+/// Two more, only where the rules know of drones (drone_follow.rs): never by the published rules, which have none.
+pub const FIELD_KEYS: [&str; 2] = [drone_follow::KEY, drone_follow::SHOWS];
 
 /// What is held for `repeat` steps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -183,12 +186,17 @@ fn twice(names: &[String]) -> bool {
 
 /// Refused as a whole, never clipped: a player must not learn a move the official benchmark would refuse.
 pub fn check_act(chunk: &[StepInput]) -> Result<u32, String> {
+    check_act_by(chunk, false)
+}
+
+/// The same by the rules of a match: with drones there are two keys more.
+pub fn check_act_by(chunk: &[StepInput], drones: bool) -> Result<u32, String> {
     if chunk.is_empty() || chunk.len() > MOST_ENTRIES {
         return Err(format!("an act has 1..{MOST_ENTRIES} entries, not {}", chunk.len()));
     }
     let mut steps = 0u64;
     for (i, e) in chunk.iter().enumerate() {
-        if let Some(key) = e.keys.iter().find(|k| !KEYS.contains(&k.as_str())) {
+        if let Some(key) = e.keys.iter().find(|k| !KEYS.contains(&k.as_str()) && !(drones && FIELD_KEYS.contains(&k.as_str()))) {
             return Err(format!("chunk[{i}]: unknown key '{key}'"));
         }
         if let Some(button) = e.buttons.iter().find(|b| !["0", "1", "2"].contains(&b.as_str())) {

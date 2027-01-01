@@ -262,6 +262,27 @@ mod tests {
         assert!(b.drones.is_empty() && b.player().kit.pack.drone == 1, "{:?}", b.drones);
     }
 
+    /// The published list has 45 names and these two are not among them: by every rule without drones they are refused, and nothing happens.
+    #[test]
+    fn by_the_published_rules_the_two_keys_do_not_exist() {
+        use super::super::{check_act, FIELD_KEYS, KEYS};
+        const PUBLISHED: [&str; 45] = [
+            "Space", "1", "2", "3", "4", "a", "d", "e", "f", "q", "w", "s", "z", "DownArrow", "UpArrow", "LeftArrow", "RightArrow", "LeftShift", "RightShift", "LeftControl", "LeftAlt", "c", "x", "r", "g", "v", "Tab", "5", "0", "6",
+            "7", "8", "9", "m", "b", "t", "GraveAccent", "Semicolon", "Apostrophe", "Escape", "Minus", "Equal", "CapsLock", "i", "h",
+        ];
+        assert_eq!(KEYS, PUBLISHED);
+        for config in [BattleConfig::default(), BattleConfig::official_like(), BattleConfig::official_close()] {
+            assert!(!config.drones);
+            let mut b = Battle::new(7, BattleConfig { bots: 1, size_m: 500.0, ..config });
+            for key in FIELD_KEYS {
+                assert!(check_act(&[StepInput::hold(&[key], 1)]).is_err());
+                let (step, drones) = (b.step, b.drones.len());
+                assert!(b.act(&[StepInput::hold(&[key], 1)]).is_err());
+                assert_eq!((b.step, b.drones.len()), (step, drones));
+            }
+        }
+    }
+
     #[test]
     fn its_picture_comes_and_goes_with_a_key_and_his_feet_go_on() {
         let mut b = plain();

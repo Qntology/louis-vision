@@ -14,7 +14,7 @@ use super::moves::{Landing, Vault};
 use super::rooms::House;
 use super::sound::{Mixer, SoundKind};
 use super::view::View;
-use super::{check_act, placement_points, Shown, StepInput, RAD_PER_COUNT, STEPS_PER_S, STEP_S};
+use super::{check_act_by, placement_points, Shown, StepInput, RAD_PER_COUNT, STEPS_PER_S, STEP_S};
 
 pub const EYE: [f32; 3] = [1.62, 1.05, 0.35];
 pub const TALL: [f32; 3] = [1.78, 1.2, 0.5];
@@ -590,6 +590,9 @@ pub(super) struct Tally {
     /// What he let fall from a drone, and how many drones he shot down.
     pub dropped: u32,
     pub drones_shot: u32,
+    /// How often somebody knew where he is by the drone over him, and how often his own was shot down.
+    pub given_away: u32,
+    pub drones_lost: u32,
     pub damage: f32,
     shots: u32,
     at_dead: u32,
@@ -1043,7 +1046,7 @@ impl Battle {
 
     /// The same without drawing: the step it ends on, the sound, and whether the match is over.
     pub fn act_unseen(&mut self, chunk: &[StepInput]) -> Result<(u64, Vec<i16>, bool), String> {
-        check_act(chunk)?;
+        check_act_by(chunk, self.config.drones)?;
         let mut audio = Vec::new();
         'act: for entry in chunk {
             for _ in 0..entry.repeat.0 {

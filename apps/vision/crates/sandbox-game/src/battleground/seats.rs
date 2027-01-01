@@ -5,7 +5,7 @@
 use super::like::{Air, Descent};
 use super::sound::Mixer;
 use super::world::{Battle, LootKind, Tally, UnderFire};
-use super::{check_act, StepInput};
+use super::{check_act_by, StepInput};
 
 /// What is put aside while somebody else sits there.
 #[derive(Clone, Default)]
@@ -147,7 +147,7 @@ impl Battle {
     pub fn step_together(&mut self, inputs: &[StepInput], heard: &mut [Vec<i16>]) -> Result<bool, String> {
         assert!(inputs.len() == self.players() && heard.len() == inputs.len());
         for input in inputs {
-            check_act(std::slice::from_ref(input))?;
+            check_act_by(std::slice::from_ref(input), self.config.drones)?;
         }
         if !self.over() {
             self.advance_all(inputs);
