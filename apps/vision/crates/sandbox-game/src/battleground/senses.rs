@@ -163,6 +163,9 @@ pub fn people_shown(game: &Battle) -> Vec<Shown> {
     if !game.others().any(|f| near(f) && turn_between(game.looks(), (f.x - eye[0]).atan2(f.z - eye[2])).abs() < if game.config.official_screen { 0.9 } else { 0.8 }) {
         return Vec::new();
     }
+    if game.config.rooms && game.signs_only {
+        return super::room_drills::shown_by_lines(game, eye);
+    }
     let found = super::view::View::of(game).shown();
     let of = |(who, points, x, top, low): (usize, u32, f32, usize, usize)| {
         let f = &game.fighters[who];

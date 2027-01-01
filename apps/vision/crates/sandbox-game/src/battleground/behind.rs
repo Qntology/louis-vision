@@ -264,6 +264,12 @@ impl Covers {
         }
     }
 
+    /// Tests only: an act of somebody who stands.
+    #[cfg(test)]
+    pub(super) fn goes_for_a_test(&mut self, act: &[StepInput], heading: f32) {
+        self.goes(act, heading, 0, 300, 300);
+    }
+
     fn place_of(&self, u: &Upright, yaw: f32, now: u64) -> Place {
         let world = |p: P| on(on(self.at, right_of(yaw), p[0]), along(yaw), p[1]);
         let (ends, m, wide) = (u.ends.map(world), world(u.middle()), u.wide());

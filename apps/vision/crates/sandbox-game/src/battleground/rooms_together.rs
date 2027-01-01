@@ -30,6 +30,7 @@ pub(super) struct Says {
     /// Plans it has done with, by who made them and when.
     done: Vec<(usize, u64)>,
     ready_since: Option<u64>,
+    open_since: Option<u64>,
     /// Somebody in the part of the room that another watches, and since when it sees him.
     his: Option<u64>,
     clear: Option<u64>,
@@ -188,12 +189,23 @@ impl Survivor {
     pub(super) fn place_of_mine(&self, task: &Task) -> P {
         let (g, rank) = (task.gap, self.my_rank());
         if self.is_support(rank) {
-            return g.place(2.6, task.side * (g.half + 2.0));
+            return g.place(2.6, task.side * (g.half + 2.2));
         }
         match rank {
             1 => self.beside(task),
-            2 => g.place(0.85, task.side * (g.half + 1.9)),
+            2 => g.place(0.85, task.side * (g.half + 2.5)),
             _ => g.place(3.2, task.side * (g.half + 4.6)),
+        }
+    }
+
+    /// The support who comes late stays on the side he is on: nobody goes across an open door.
+    pub(super) fn does_not_cross(&mut self) {
+        let at = self.behind.stands_at();
+        if let Some(t) = self.rooms.task.as_mut().filter(|t| !t.gap.shut && matches!(t.stage, Stage::Comes)) {
+            let along = t.gap.of(at).1;
+            if along * t.side < -0.5 {
+                t.side = -t.side;
+            }
         }
     }
 
@@ -208,13 +220,23 @@ impl Survivor {
             self.says_how_far(RoomState::Ready);
         }
         let since = self.rooms.says.ready_since.unwrap_or(self.now);
-        if self.waits_for_the_drone(since) {
-            return false;
-        }
         let Some(o) = &self.others else { return true };
         let ready = |k: usize| o.squad.rooms[k].is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && w.state != RoomState::Gathers);
         let next: Vec<usize> = self.mates_about().iter().map(|m| m.0).filter(|k| plan.parts[*k] > 0 && (plan.parts[*k] as usize) < 4).collect();
         next.iter().all(|k| ready(*k)) || self.now >= since + WAITS
+    }
+
+    /// The door is open: who has a drone sends it in now, and the first waits for what it shows.
+    pub(super) fn the_drone_has_looked(&mut self) -> bool {
+        if self.rooms.says.plan.is_none() || self.others.is_none() {
+            return true;
+        }
+        if self.rooms.says.open_since.is_none() {
+            self.rooms.says.open_since = Some(self.now);
+            self.says_how_far(RoomState::Open);
+        }
+        let since = self.rooms.says.open_since.unwrap_or(self.now);
+        !self.waits_for_the_drone(since)
     }
 
     pub(super) fn a_mate_is_inside(&self, gap: &Gap) -> bool {
@@ -243,7 +265,7 @@ impl Survivor {
         let before = self.mates_about().into_iter().filter(|(k, _, _)| plan.parts[*k] > 0 && self.part_of(&plan, *k) < self.part_of(&plan, self.my_number()));
         // The door stands open when the first says that he is ready.
         let first = (0..MOST).find(|k| *k != self.my_number() && self.part_of(&plan, *k) == 1);
-        let open = !gap.shut || first.and_then(|k| self.others.as_ref().and_then(|o| o.squad.rooms[k])).is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && matches!(w.state, RoomState::Ready));
+        let open = !gap.shut || first.and_then(|k| self.others.as_ref().and_then(|o| o.squad.rooms[k])).is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && matches!(w.state, RoomState::Open));
         if open && self.has_a_drone() && !self.rooms.scouted {
             self.now_does(Stage::Flies);
             return self.goes_back_to_fly(yaw);
@@ -275,7 +297,7 @@ impl Survivor {
             return Some(self.sidles(yaw, to, look, false, 10, &[]));
         }
         let mut act = self.aim(turn_between(yaw, look), -self.pitch);
-        act.push(StepInput::wait(if rank == 2 { 3 } else { 5 }));
+        act.push(StepInput::wait(if rank == 2 { 6 } else { 10 }));
         Some(act)
     }
 
@@ -326,5 +348,80 @@ impl Survivor {
             new.iter_mut().enumerate().for_each(|(i, s)| { s.keys = keys.clone(); s.dy = dy * (i as i32 + 1) / m - dy * i as i32 / m; });
             act.splice(..n, new);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::squad::Said;
+    use super::super::super::BattleConfig;
+    use super::*;
+
+    /// Number 2 of a squad of four, with the others where they are said to be, before a door that looks along z.
+    fn second(marks: &[(usize, [f32; 2])]) -> Survivor {
+        let mut p = Survivor::of(&BattleConfig { size_m: 400.0, ..BattleConfig::field() });
+        (p.now, p.third, p.began_at, p.faces) = (300, false, Some([0.0; 2]), Some(0.0));
+        p.joins(2);
+        p.sees_marks(marks, 300);
+        p
+    }
+
+    fn word(by: usize, state: RoomState, drone: bool) -> RoomWord {
+        RoomWord { by: 0, since: 200, door: [0.0, 0.0], out: 0.0, half: 0.55, storey: 0, side: 1.0, parts: [1, 2, 3, 4], state, drone: drone && by > 0 }
+    }
+
+    #[test]
+    fn every_one_has_a_part_and_who_falls_leaves_his_to_the_next() {
+        let all = [(0, [1.5, 0.6]), (1, [2.4, 0.8]), (3, [5.0, 3.0])];
+        let mut p = second(&all);
+        p.hears_words(&[Said { by: 0, when: 290, word: Word::Room(word(0, RoomState::Gathers, false)) }], 300);
+        p.minds_the_plan(0.0);
+        assert!(p.rooms.task.is_some() && p.my_rank() == 3, "{}", p.my_rank());
+        // The first is gone: his mark is there no more.
+        p.now = 330;
+        p.sees_marks(&all[1..], 330);
+        assert_eq!(p.my_rank(), 2);
+        // And who has the drone is the last, though he was to go in.
+        p.hears_words(&[Said { by: 1, when: 320, word: Word::Room(word(1, RoomState::Gathers, true)) }], 330);
+        assert_eq!(p.my_rank(), 1);
+    }
+
+    #[test]
+    fn the_first_waits_for_the_others_and_for_the_drone_and_not_for_ever() {
+        let mut p = second(&[(0, [1.5, 0.6])]);
+        p.rooms.says.plan = Some(RoomWord { by: 2, since: 250, parts: [2, 0, 1, 0], ..word(2, RoomState::Gathers, false) });
+        let said = |state, drone| [Said { by: 0, when: 295, word: Word::Room(RoomWord { by: 2, since: 250, parts: [2, 0, 1, 0], ..word(1, state, drone) }) }];
+        assert!(!p.the_others_are_ready());
+        p.hears_words(&said(RoomState::Ready, false), 300);
+        assert!(p.the_others_are_ready());
+        assert!(p.the_drone_has_looked(), "nobody has one");
+        p.hears_words(&said(RoomState::Looks, true), 300);
+        assert!(!p.the_drone_has_looked(), "it is in there");
+        p.hears_words(&said(RoomState::Ready, true), 300);
+        assert!(p.the_drone_has_looked(), "it has looked");
+        let mut q = second(&[(0, [1.5, 0.6])]);
+        q.rooms.says.plan = p.rooms.says.plan;
+        assert!(!q.the_others_are_ready());
+        q.now += WAITS;
+        q.sees_marks(&[(0, [1.5, 0.6])], q.now);
+        assert!(q.the_others_are_ready(), "nobody waits longer than four seconds");
+    }
+
+    #[test]
+    fn a_turn_goes_the_long_way_round_rather_than_across_one_of_them() {
+        // One of them three metres to the right; it looks along z and wants to look back to the right.
+        let mut p = second(&[(0, [3.0, 0.0])]);
+        let goes = |p: &mut Survivor, by: f32| { let mut act = turn(by, &[]); p.turns_past_the_others(&mut act); heads(&act).last().copied().unwrap() };
+        assert!((goes(&mut p, 2.5) - (2.5 - TAU)).abs() < 0.01, "to the left, and round");
+        assert!((goes(&mut p, -2.5) + 2.5).abs() < 0.01 && (goes(&mut p, 1.0) - 1.0).abs() < 0.01, "nobody there");
+    }
+
+    #[test]
+    fn nobody_fires_past_one_of_them_in_a_room() {
+        let mut p = second(&[(0, [0.5, 4.0])]);
+        assert!(!p.may_fire_here(0.0) && !p.may_fire_here(0.2) && p.may_fire_here(-0.6) && p.may_fire_here(2.0));
+        // Behind whom it is meant for as well: the line is asked, not the distance.
+        let mut q = second(&[(0, [0.0, 14.0])]);
+        assert!(!q.may_fire_here(0.05));
     }
 }

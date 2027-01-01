@@ -30,6 +30,8 @@ pub struct Scene {
     pub drone: bool,
     /// The bots do as they did before there were rules for rooms.
     pub old_bots: bool,
+    /// They wait on the upper floor, and he stands in the room below.
+    pub above: bool,
 }
 
 /// What came of it. Counts of all players together.
@@ -72,6 +74,32 @@ fn arms(b: &mut Battle, i: usize, spare: u32) {
     f.stays_put();
 }
 
+/// Who can be seen, for a drill in which no picture is drawn: to paint everybody to count his points takes two to ten tenths of a second each time. Lines go to nine
+/// places of everybody, and he is aimed at as the painter's count has it, a third of the way down what shows of him.
+pub(super) fn shown_by_lines(game: &Battle, eye: [f32; 3]) -> Vec<super::senses::Shown> {
+    let mut all = Vec::new();
+    for (who, f) in game.fighters.iter().enumerate().filter(|(i, f)| *i != game.me && f.alive) {
+        let (dx, dz) = (f.x - eye[0], f.z - eye[2]);
+        let (far, head) = (dx.hypot(dz).max(0.1), f.eye());
+        if far > super::senses::PEOPLE_M || game.is_lost_in_the_dark(game.me, who) || game.smoke_hides(game.me, eye, f.chest()) || game.in_the_green(eye, f) {
+            continue;
+        }
+        let places = [1.06f32, 0.66, 0.2].into_iter().flat_map(|part| [-0.2f32, 0.0, 0.2].map(|aside| {
+            let lean = if part > 0.5 { 1.0 } else { 0.0 };
+            [f.x + (head[0] - f.x) * lean + dz / far * aside, f.y + (head[1] - f.y) * part, f.z + (head[2] - f.z) * lean - dx / far * aside]
+        }));
+        let seen: Vec<[f32; 3]> = places.filter(|p| !game.blocked(eye, *p)).collect();
+        let Some(top) = seen.iter().map(|p| p[1]).max_by(f32::total_cmp) else { continue };
+        let low = seen.iter().map(|p| p[1]).fold(top, f32::min);
+        let n = seen.len() as f32;
+        let at = [seen.iter().map(|p| p[0]).sum::<f32>() / n, top - 0.33 * (top - low), seen.iter().map(|p| p[2]).sum::<f32>() / n];
+        if let Some((x, y, metres)) = super::senses::pixel_of(game, at) {
+            all.push(super::senses::Shown { who, x, y, metres, points: 40, part: n / 9.0 });
+        }
+    }
+    all
+}
+
 /// The scene of a seed. None: its island has no house with room before it.
 pub fn set(seed: u64, scene: Scene) -> Option<(Battle, usize)> {
     let mut b = Battle::new(seed ^ 0x726f_6f6d, rules(scene));
@@ -86,7 +114,7 @@ pub fn set(seed: u64, scene: Scene) -> Option<(Battle, usize)> {
     let found = (0..3000).find_map(|_| {
         let which = b.dice(0.0, b.houses.len() as f32 - 0.01) as usize;
         let home = b.houses[which].clone();
-        if !home.openings.iter().any(|o| !o.window) {
+        if !home.openings.iter().any(|o| !o.window) || scene.above && home.storeys < 2 {
             return None;
         }
         let m = middle(&home);
@@ -102,6 +130,14 @@ pub fn set(seed: u64, scene: Scene) -> Option<(Battle, usize)> {
     let (which, me, a) = found?;
     let home = b.houses[which].clone();
     b.set_down(me.0, me.1, a + std::f32::consts::PI);
+    let up = if scene.above { super::rooms::STOREY } else { 0.0 };
+    if scene.above {
+        // Just inside of a door, with his back to it.
+        let door = *home.openings.iter().find(|o| !o.window)?;
+        b.set_down(door.at[0] - door.out.sin(), door.at[2] - door.out.cos(), door.out + std::f32::consts::PI);
+        b.fighters[0].y = b.support(b.fighters[0].x, b.fighters[0].z, home.floor + 0.1);
+    }
+    let me = (b.fighters[0].x, b.fighters[0].z);
     arms(&mut b, 0, 50);
     b.seats_for(n);
     for i in 0..n {
@@ -118,15 +154,15 @@ pub fn set(seed: u64, scene: Scene) -> Option<(Battle, usize)> {
             continue;
         }
         let places: Vec<(f32, f32)> = (0..300).map(|_| (b.dice(home.lo[0] + 0.8, home.hi[0] - 0.8), b.dice(home.lo[1] + 0.8, home.hi[1] - 0.8))).collect();
-        let spot = places.into_iter().find(|p| at.iter().all(|q| (p.0 - q.0).hypot(p.1 - q.1) > 1.5) && b.room_for([p.0, home.floor, p.1]) && (b.support(p.0, p.1, home.floor + 0.1) - home.floor).abs() < 0.3)?;
+        let spot = places.into_iter().find(|p| at.iter().all(|q| (p.0 - q.0).hypot(p.1 - q.1) > 1.5) && b.room_for([p.0, home.floor + up, p.1]) && (b.support(p.0, p.1, home.floor + up + 0.1) - home.floor - up).abs() < 0.3)?;
         at.push(spot);
         b.stand(i, spot, 0);
-        b.fighters[i].y = b.support(spot.0, spot.1, home.floor + 0.1);
+        b.fighters[i].y = b.support(spot.0, spot.1, home.floor + up + 0.1);
         arms(&mut b, i, 90);
         // They have heard him come.
         let wrong = (b.dice(-3.0, 3.0), b.dice(-3.0, 3.0));
         let f = &mut b.fighters[i];
-        (f.yaw, f.goal, f.goal_y) = ((me.0 - spot.0).atan2(me.1 - spot.1), spot, home.floor);
+        (f.yaw, f.goal, f.goal_y) = ((me.0 - spot.0).atan2(me.1 - spot.1), spot, home.floor + up);
         f.side = 9;
         f.mind.habits = Level::High.habits();
         f.mind.known = Some(Known { who: 0, at: (me.0 + wrong.0, me.1 + wrong.1), step: 0, seen: false });
@@ -189,7 +225,7 @@ impl Counter {
             let over = !f.kit.pack.flies && others.iter().any(|j| hits(eye, d, &b.fighters[*j]).is_some_and(|(t, _)| t < SWEPT_M && b.first_solid(eye, d, t) >= t - 0.01));
             self.came.swept += u32::from(over && !self.was_over[k]);
             self.was_over[k] = over;
-            if blind {
+            if blind && (b.step + k as u64) % 6 == 0 {
                 let light = b.light_at(eye);
                 all[k].knows_the_light(light);
             }
@@ -197,6 +233,10 @@ impl Counter {
         // Of an empty house: somebody has been in it for a while.
         self.in_for += u32::from((0..n).any(|k| b.fighters[k].alive && self.inside[k]));
     }
+}
+
+fn blind_of(told: Told) -> bool {
+    told.people && told.ways && told.things
 }
 
 /// Plays it until one side is down, or, where nobody is, until they have been in there; 75 s at most.
@@ -208,12 +248,16 @@ pub fn play(scene: Scene, b: Battle, which: usize, by_rules: bool, senses: &mut 
 pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, senses: &mut dyn Senses, told: Told, trace: bool, each: super::survivor::with_others::Each) -> Result<Came, String> {
     let n = scene.players;
     let mut all: Vec<Survivor> = (0..n).map(|_| Survivor::of(&b.config)).collect();
-    all.iter_mut().for_each(|p| p.rooms.on = by_rules);
+    // No pictures are painted here, so it takes none to look for cover in the open either, with the rules for rooms or without.
+    all.iter_mut().for_each(|p| (p.rooms.on, p.behind.told) = (by_rules, blind_of(told)));
+    if scene.above {
+        all.iter_mut().for_each(Survivor::stands_inside);
+    }
     let count = b.fighters.len();
     let mut c = Counter { which, players: n, came: Came { seed: b.seed, ..Came::default() }, health: b.fighters.iter().map(|f| f.health).collect(), inside: vec![false; n], was_over: vec![false; n], in_for: 0, goals: (n..count).map(|i| (b.fighters[i].x, b.fighters[i].z)).collect() };
     let mut radio = Radio::new(b.seed, true);
-    let blind = told.people && told.ways && told.things;
-    let mut over_at = None;
+    let blind = blind_of(told);
+    let (mut over_at, begun) = (None, std::time::Instant::now());
     play_together_and(&mut b, &mut all, senses, &mut radio, SECONDS * u64::from(STEPS_PER_S), told, trace, &mut |b, all| {
         each(b, all);
         if over_at.is_some() {
@@ -230,6 +274,10 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
             b.ends_here();
         }
     })?;
+    if std::env::var_os("BATTLE_SPENT").is_some() {
+        // Where the time of the machine goes: looking, listening and deciding, of all the rest.
+        all.iter().for_each(|p| eprintln!("[BATTLE SPENT] {} looks, ms {:?} of {:.0} in all", p.spent.len(), p.spent.iter().fold([0.0f32; 3], |a, s| [a[0] + s[0], a[1] + s[1], a[2] + s[2]]), begun.elapsed().as_secs_f32() * 1000.0));
+    }
     let mut came = c.came;
     came.seconds = over_at.unwrap_or(b.step) as f32 / STEPS_PER_S as f32;
     if over_at.is_none() {
@@ -260,14 +308,36 @@ mod tests {
 
     #[test]
     fn an_empty_house_is_seen_through_and_takes_no_minute() {
-        let all = came(Scene { players: 1, inside: 0, dark: 0.0, drone: false, old_bots: false }, 980_501..980_507, true);
+        let all = came(Scene { players: 1, inside: 0, dark: 0.0, drone: false, old_bots: false, above: false }, 980_501..980_507, true);
         println!("{all:?}");
         assert!(all.len() >= 4 && all.iter().filter(|c| c.cleared && c.seconds < 45.0).count() * 4 >= all.len() * 3);
     }
 
     #[test]
+    fn the_drone_goes_in_by_the_door_first_and_shows_who_is_there() {
+        let scene = Scene { players: 1, inside: 1, dark: 0.0, drone: true, old_bots: false, above: false };
+        let (mut all, mut in_the_room, mut shown, mut went_before) = (0, 0, 0, 0);
+        for seed in 980_501..980_509 {
+            let Some((b, house)) = set(seed, scene) else { continue };
+            let (mut was_in, mut saw, mut early) = (false, false, false);
+            let came = play_and(scene, b, house, true, &mut Numb, ALL, false, &mut |b, _| {
+                if let Some(d) = b.sees_from_above() {
+                    was_in |= b.room_of(d.at).is_some_and(|r| r.0 == house);
+                    saw |= super::super::survivor::rooms_drone::told_from_above(b).is_some_and(|p| !p.is_empty());
+                    early |= b.room_of([b.player().x, b.player().y + 0.1, b.player().z]).is_some();
+                }
+            }).unwrap();
+            if came.flown > 0 {
+                (all, in_the_room, shown, went_before) = (all + 1, in_the_room + u32::from(was_in), shown + u32::from(saw), went_before + u32::from(early));
+            }
+        }
+        println!("{in_the_room} of {all} were in the room, {shown} showed him");
+        assert!(all >= 5 && in_the_room * 10 >= all * 6 && shown * 10 >= all * 5 && went_before == 0);
+    }
+
+    #[test]
     fn in_a_squad_nobody_hits_another() {
-        let all = came(Scene { players: 4, inside: 3, dark: 0.0, drone: false, old_bots: false }, 980_501..980_507, true);
+        let all = came(Scene { players: 4, inside: 3, dark: 0.0, drone: false, old_bots: false, above: false }, 980_501..980_507, true);
         println!("{all:?}");
         assert!(all.iter().map(|c| c.mates_hit).sum::<u32>() == 0);
     }

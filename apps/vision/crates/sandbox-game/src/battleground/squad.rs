@@ -60,6 +60,8 @@ pub enum Word {
 pub enum RoomState {
     Gathers,
     Ready,
+    /// The door stands open.
+    Open,
     Goes,
     Clear,
     /// His drone is in there: nobody goes yet.
@@ -334,6 +336,18 @@ mod tests {
         let runs = told(0, &[(1, [4.0, 20.0], Doing::Goes)]);
         assert!(runs.may_fire([0.0, 0.0], 0.0, 40.0, 101) && !runs.may_fire([0.0, 0.0], 0.0, 40.0, 130));
         assert!(s.may_fire([0.0, 0.0], 0.0, 40.0, 100 + 400));
+    }
+
+    #[test]
+    fn in_a_room_more_room_is_left_beside_a_mate_and_behind_the_target_too() {
+        let s = told(0, &[(1, [1.2, 5.0], Doing::Holds)]);
+        assert!(s.may_fire([0.0, 0.0], 0.0, 40.0, 110) && s.may_fire_in_a_room([0.0, 0.0], 0.0, 110), "a good metre beside him");
+        let near = told(0, &[(1, [0.8, 5.0], Doing::Holds)]);
+        assert!(near.may_fire([0.0, 0.0], 0.0, 40.0, 110) || !near.may_fire_in_a_room([0.0, 0.0], 0.0, 110));
+        assert!(!near.may_fire_in_a_room([0.0, 0.0], 0.0, 110) && near.may_fire_in_a_room([0.0, 0.0], 2.0, 110));
+        // Shoulder to shoulder with one who looks the same way.
+        let beside = told(0, &[(1, [0.8, 0.0], Doing::Holds)]);
+        assert!(beside.may_fire_in_a_room([0.0, 0.0], 0.0, 110) && !beside.may_fire_in_a_room([0.0, 0.0], 1.0, 110));
     }
 
     #[test]

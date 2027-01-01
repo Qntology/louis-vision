@@ -167,3 +167,75 @@ impl Battle {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::room_drills::{set, Scene};
+    use super::super::super::StepInput;
+    use super::*;
+
+    const ONE: Scene = Scene { players: 1, inside: 1, dark: 0.0, drone: false, old_bots: false, above: false };
+
+    #[test]
+    fn who_has_heard_somebody_come_waits_where_the_shut_door_will_not_show_him() {
+        let (mut hidden, mut all, mut aims) = (0, 0, 0);
+        for seed in 980_501..980_513 {
+            let Some((mut b, house)) = set(seed, ONE) else { continue };
+            b.fighters[0].health = 1e6;
+            (0..110).for_each(|_| b.advance(&StepInput::wait(1)));
+            let f = &b.fighters[1];
+            if !f.alive || f.mind.known.is_none_or(|k| k.seen) {
+                continue;
+            }
+            let h = b.houses[house].clone();
+            let doors: Vec<_> = h.openings.iter().filter(|o| !o.window && o.storey == 0).collect();
+            // Straight before any of the doors nobody sees him when it is open.
+            let seen = doors.iter().any(|o| of(o.at, o.out, (f.x, f.z)).1.abs() < 1.0);
+            let on_a_door = doors.iter().any(|o| turn_between(f.yaw, (o.at[0] - f.x).atan2(o.at[2] - f.z)).abs() < 0.1);
+            all += 1;
+            hidden += u32::from(!seen && b.room_of([f.x, f.y + 0.1, f.z]).is_some());
+            aims += u32::from(on_a_door);
+        }
+        println!("{hidden} hidden and {aims} at a door of {all}");
+        assert!(all >= 6 && hidden * 10 >= all * 8 && aims * 10 >= all * 8);
+    }
+
+    #[test]
+    fn by_the_rules_of_before_they_do_as_they_did() {
+        let Some((mut b, _)) = (980_501..980_520).find_map(|s| set(s, Scene { old_bots: true, ..ONE })) else { panic!("no house") };
+        (0..60).for_each(|_| b.advance(&StepInput::wait(1)));
+        assert!(b.fighters[1].mind.at_door.waits.is_none() && b.fighters[1].mind.at_door.door.is_none());
+    }
+
+    #[test]
+    fn outside_it_comes_along_the_wall_and_round_the_edge_of_the_door_and_in() {
+        let (mut inside, mut all) = (0, 0);
+        for seed in 980_520..980_532 {
+            let Some((mut b, house)) = set(seed, ONE) else { continue };
+            // They change places: he who wants in is the bot.
+            let (me, he) = ((b.fighters[0].x, b.fighters[0].z), (b.fighters[1].x, b.fighters[1].z));
+            b.set_down(he.0, he.1, 0.0);
+            b.stand(1, me, 0);
+            (b.fighters[0].health, b.goes_on) = (1e6, true);
+            let skill = Level::High.skill();
+            let mut shown = 0;
+            for _ in 0..360 {
+                let known = Known { who: 0, at: he, step: b.step, seen: false };
+                let at = (b.fighters[1].x, b.fighters[1].z);
+                if b.room_of([at.0, b.fighters[1].y + 0.1, at.1]).is_some() || !b.goes_in_by_the_rules(1, known, skill) {
+                    break;
+                }
+                let h = &b.houses[house];
+                shown += u32::from(h.openings.iter().filter(|o| !o.window).any(|o| { let (out, along) = of(o.at, o.out, at); b.door_shut(o) && (0.0..3.0).contains(&out) && along.abs() < 0.4 }));
+                b.swing_doors();
+                b.step += 1;
+            }
+            let f = &b.fighters[1];
+            all += 1;
+            inside += u32::from(b.room_of([f.x, f.y + 0.1, f.z]).is_some_and(|r| r.0 == house));
+            assert!(shown < 12, "{seed}: it stood {shown} steps before a shut door");
+        }
+        println!("{inside} of {all} went in");
+        assert!(all >= 8 && inside * 10 >= all * 6);
+    }
+}

@@ -39,6 +39,8 @@ pub mod rooms_in;
 mod rooms_together;
 #[path = "rooms_drone.rs"]
 pub mod rooms_drone;
+#[path = "rooms_stairs.rs"]
+mod rooms_stairs;
 
 const RUN_M_PER_S: f32 = 6.2;
 /// How late for the next zone one without a rifle may be for a house. The zone needs 48 s to shrink; before this the player ran past
@@ -2293,6 +2295,7 @@ impl Survivor {
         if told.ways {
             look.ways = told_ways(game);
             self.rooms.from_above = rooms_drone::told_from_above(game);
+            self.rooms.told_stairs = if self.rooms.on { rooms_stairs::told_stairs(game) } else { None };
             self.rooms.told = self.rooms.places.then(|| rooms_in::told_gaps(game));
         }
         let listens = Instant::now();

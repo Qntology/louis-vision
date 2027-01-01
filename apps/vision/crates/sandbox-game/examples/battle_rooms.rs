@@ -1,6 +1,6 @@
 //! Going into rooms: `battle_rooms FIRST SEEDS [SCENES]` plays every scene with the rules for rooms and without on the same seeds and prints means with their
 //! standard errors. SCENES: letters of a (one against one), e (one, and nobody inside), b (two against two), c (four against three), d (the same with a drone),
-//! f (one with a drone); capitals: at night. None: all. `battle_rooms watch SEED SCENE [old]` writes out what happens.
+//! f (one with a drone), g (two with a drone against two), s (one below, one above him); capitals: at night. None: all. `battle_rooms watch SEED SCENE [old]` writes out what happens.
 //! ONLY=1: with the rules alone.
 //! The players are told people, ways and sounds: no score of anybody's eyes. OLD_BOTS=1: the bots do as before.
 
@@ -16,8 +16,8 @@ fn mean(v: &[f32]) -> (f32, f32) {
 }
 
 fn scene(c: char) -> Scene {
-    let (players, inside, drone) = match c.to_ascii_lowercase() { 'a' => (1, 1, false), 'e' => (1, 0, false), 'f' => (1, 1, true), 'b' => (2, 2, false), 'g' => (2, 2, true), 'c' => (4, 3, false), _ => (4, 3, true) };
-    Scene { players, inside, dark: if c.is_ascii_uppercase() { 1.0 } else { 0.0 }, drone, old_bots: std::env::var_os("OLD_BOTS").is_some() }
+    let (players, inside, drone) = match c.to_ascii_lowercase() { 'a' => (1, 1, false), 'e' => (1, 0, false), 'f' => (1, 1, true), 'b' => (2, 2, false), 'g' => (2, 2, true), 's' => (1, 1, false), 'c' => (4, 3, false), _ => (4, 3, true) };
+    Scene { players, inside, dark: if c.is_ascii_uppercase() { 1.0 } else { 0.0 }, drone, old_bots: std::env::var_os("OLD_BOTS").is_some(), above: c.eq_ignore_ascii_case(&'s') }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let lives = mean(&all.iter().map(|a| a[0].lived - a[1].lived).collect::<Vec<_>>());
         println!("  rules - without: won {:+.3} +- {:.3}, lived {:+.3} +- {:.3}", more.0, more.1, lives.0, lives.1);
         if std::env::var_os("EACH").is_some() {
-            all.iter().for_each(|a| println!("    {} rules won {} first {} {:.0} s shown {:.1} gave up {} went in {} | without won {} first {} {:.0} s in {}", a[0].seed, a[0].won, a[0].first, a[0].seconds, a[0].shown_s, a[0].given_up, a[0].went_in, a[1].won, a[1].first, a[1].seconds, a[1].went_in));
+            all.iter().for_each(|a| println!("    {} rules won {} first {} {:.0} s shown {:.1} gave up {} went in {} mates hit {} swept {} | without won {} first {} {:.0} s in {}", a[0].seed, a[0].won, a[0].first, a[0].seconds, a[0].shown_s, a[0].given_up, a[0].went_in, a[0].mates_hit, a[0].swept, a[1].won, a[1].first, a[1].seconds, a[1].went_in));
         }
     }
     Ok(())
