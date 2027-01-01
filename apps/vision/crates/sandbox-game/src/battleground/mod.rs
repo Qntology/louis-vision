@@ -18,6 +18,8 @@ pub mod arms;
 mod at_his_feet;
 pub mod bodycam;
 mod bodycam_arms;
+pub mod armband;
+mod mosaic;
 pub mod bodycam_eyes;
 mod falling_light;
 pub mod island_eyes;

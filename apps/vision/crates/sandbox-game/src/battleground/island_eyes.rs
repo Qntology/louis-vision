@@ -164,6 +164,13 @@ impl Learned {
         })
     }
 
+    /// How sure it is, as it counts inside, that somebody is at this place of the picture or in a patch beside it: to weigh two pictures of one look.
+    pub fn sureness_at(&self, frame: &GameFrame, x: f32, y: f32) -> Option<f32> {
+        let (said, _) = self.say(&super::lifts::lifted(frame)).ok()?;
+        let (col, row) = ((x / PATCH as f32).floor() as i32, (y / PATCH as f32).floor() as i32 - SKY_ROWS as i32);
+        (-1..=1).flat_map(|a| (-1..=1).map(move |b| (row + a, col + b))).filter(|(r, c)| (0..ROWS as i32).contains(r) && (0..COLS as i32).contains(c)).map(|(r, c)| said.sure[0][r as usize * COLS + c as usize]).max_by(f32::total_cmp)
+    }
+
     /// What it says of the picture, and the limits above which a patch counts.
     fn say(&self, frame: &GameFrame) -> Result<(Said, [f32; 2])> {
         Ok(match &self.eyes {

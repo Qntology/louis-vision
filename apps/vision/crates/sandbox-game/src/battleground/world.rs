@@ -169,6 +169,12 @@ pub struct BattleConfig {
     /// or less: it is the picture alone.
     #[serde(default)]
     pub detailed: bool,
+    /// Every face lies under a mosaic (mosaic.rs): what one sees of people is their outline, and no more of a face than its light.
+    #[serde(default)]
+    pub faces_blurred: bool,
+    /// With `detailed`: whoever is on a side wears its colour on both arms, and who sees it knows him by it (armband.rs).
+    #[serde(default)]
+    pub armbands: bool,
     /// Drones with cameras and rolls of wire lie about (drone.rs, tripwire.rs). With `parts`.
     #[serde(default)]
     pub drones: bool,
@@ -222,7 +228,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, detailed: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -1660,6 +1666,11 @@ impl Battle {
         }
     }
 
+    /// Somebody is made to fall where he stands: for pictures of it.
+    pub fn fells(&mut self, i: usize) {
+        self.fall(i, DeathCause::Shot);
+    }
+
     pub(super) fn fall(&mut self, i: usize, cause: DeathCause) {
         if !self.fighters[i].alive {
             return;
@@ -2393,7 +2404,12 @@ impl Battle {
         let f = &self.fighters[i];
         // Nobody fires from the hip.
         let raised = if f.flash_left > 0 { 1.0 } else { f.raised };
-        super::figure::people::Doing { raised, aloft: self.is_aloft(i), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten() }
+        super::figure::people::Doing { raised, aloft: self.is_aloft(i), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten(), detailed: self.config.detailed, side: self.band_of(i), since_shot: f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < 30) }
+    }
+
+    /// The side whose band somebody wears; 0: none.
+    pub(super) fn band_of(&self, i: usize) -> u8 {
+        if self.config.armbands { self.fighters[i].side } else { 0 }
     }
 
     /// How the ground rises a metre to the right and before somebody who looks along `yaw`; a floor of a house does not.
