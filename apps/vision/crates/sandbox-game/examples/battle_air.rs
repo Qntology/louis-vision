@@ -8,7 +8,7 @@ use std::io::Write;
 use sandbox_game::battleground::from_air::{picture, shown, AirCam};
 use sandbox_game::battleground::kit::Parts;
 use sandbox_game::battleground::world::Cloud;
-use sandbox_game::battleground::{Battle, BattleConfig};
+use sandbox_game::battleground::{StepInput, Battle, BattleConfig};
 use sandbox_game::render::GameFrame;
 
 fn island(seed: u64, dark: f32) -> Battle {
@@ -58,6 +58,9 @@ fn over(at: (f32, f32), g: &Battle, high: f32, tilt: f32, tube: u8) -> AirCam {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+    if args[1] == "fly" {
+        return fly(args[2].parse()?, &args[3], args.get(4).map_or(Ok(0.0), |d| d.parse())?, args.get(5).map_or(Ok(0), |d| d.parse())?);
+    }
     if args[1] == "time" {
         return time(args[2].parse()?, args[3].parse()?, args.get(4).map_or(Ok(0.0), |d| d.parse())?);
     }
@@ -127,5 +130,54 @@ fn time(seed: u64, times: usize, dark: f32) -> Result<(), Box<dyn std::error::Er
             println!("dark {dark} {place} {high} m {tilt}: quickest and middle of {times}, ms: a picture {:.0?} (before {first:.0}), who is seen {:.0?}, the main painter on the ground {:.0?}", spent(&|| { picture(&g, &cam); }), spent(&|| { shown(&g, &cam); }), spent(&|| { g.clear_frame(); }));
         }
     }
+    Ok(())
+}
+
+/// `battle_air fly SEED FOLDER [DARK] [CAMERA]`: somebody takes the box in his hands by the keys, looks at himself from behind and from above, goes round himself
+/// and on to somebody else, and lets something fall on him. What is on his screen is written down on the way.
+fn fly(seed: u64, folder: &str, dark: f32, camera: u8) -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox_game::battleground::world::LootKind;
+    let mut g = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 3, like: false, dark, ..BattleConfig::field() });
+    g.config.like = true;
+    g.loot.clear();
+    g.lying.clear();
+    let v = g.land.villages[0];
+    g.set_down(v.x + 6.0, v.z + 4.0, 0.6);
+    let (me, yaw) = ([g.player().x, g.player().z], 0.6f32);
+    for (i, far, off) in [(1usize, 26.0f32, 0.1f32), (2, 33.0, -0.25), (3, 41.0, 0.35)] {
+        let (x, z) = (me[0] + (yaw + off).sin() * far, me[1] + (yaw + off).cos() * far);
+        let y = g.land.surface(x, z);
+        let f = &mut g.fighters[i];
+        (f.x, f.y, f.z, f.yaw, f.armed, f.mag) = (x, y, z, off * 9.0, false, 0);
+    }
+    let f = &mut g.fighters[0];
+    (f.armed, f.mag, f.spare, f.kit.pack.drone, f.kit.pack.left, f.kit.pack.load) = (true, 30, 90, camera + 1, sandbox_game::battleground::drone::LASTS, Some(LootKind::Grenade));
+    std::fs::create_dir_all(folder)?;
+    let save = |name: &str, f: &GameFrame| std::fs::write(format!("{folder}/fly_{name}.ppm"), [format!("P6\n{} {}\n255\n", f.width, f.height).into_bytes(), f.rgb.clone()].concat());
+    let act = |keys: &[&str], dx: i32, dy: i32, scroll: i32, steps: u32| StepInput { dx, dy, scroll, ..StepInput::hold(keys, steps) };
+    save("0_before", &g.frame())?;
+    save("1_behind", &g.act(&[act(&["4"], 0, 0, 0, 1), act(&[], 0, 0, 0, 110)])?.frame)?;
+    save("2_round", &g.act(&[act(&[], 24, 4, 0, 30), act(&[], 0, 0, 0, 70)])?.frame)?;
+    save("3_over", &g.act(&[act(&[], -24, 30, -1, 12), act(&[], -24, 24, 0, 18), act(&[], 0, 0, 0, 90)])?.frame)?;
+    // On over the ground to the first of the others, and straight over him.
+    let him = [g.fighters[1].x, g.fighters[1].z];
+    for _ in 0..60 {
+        let Some(d) = g.sees_from_above().copied() else { break };
+        let (dx, dz) = (him[0] - d.about[0], him[1] - d.about[2]);
+        let (along, aside) = (dx * d.round.sin() + dz * d.round.cos(), dx * d.round.cos() - dz * d.round.sin());
+        let mut keys = Vec::new();
+        if along.abs() > 0.5 { keys.push(if along > 0.0 { "w" } else { "s" }); }
+        if aside.abs() > 0.5 { keys.push(if aside > 0.0 { "d" } else { "a" }); }
+        if keys.is_empty() { break; }
+        g.act_unseen(&[act(&keys, 0, 0, 0, 3)])?;
+    }
+    save("4_on_him", &g.act(&[act(&[], 0, 40, 0, 20), act(&[], 0, 0, 0, 100)])?.frame)?;
+    let mut lets = act(&[], 0, 0, 0, 1);
+    lets.buttons = vec!["0".into()];
+    save("5_falls", &g.act(&[lets, act(&[], 0, 0, 0, 30)])?.frame)?;
+    g.act_unseen(&[act(&[], 0, 0, 0, 95)])?;
+    println!("drones {} he has {:.0} health, {:?}", g.drones.len(), g.fighters[1].health, g.box_says());
+    save("6_after", &g.frame())?;
+    save("7_home", &g.act(&[act(&["4"], 0, 0, 0, 1), act(&[], 0, 0, 0, 60)])?.frame)?;
     Ok(())
 }

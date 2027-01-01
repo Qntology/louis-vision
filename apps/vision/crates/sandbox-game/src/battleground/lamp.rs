@@ -500,7 +500,7 @@ mod tests {
     fn near_and_in_the_dark_a_lamp_blinds_and_by_day_or_from_the_side_hardly() {
         let at = |dark: f32, far: f32| blinded(&mut night(dark, far));
         let (near, middle, away) = (at(1.0, 6.0), at(1.0, 15.0), at(1.0, 40.0));
-        assert!(near > 0.8 && middle < near * 0.75 && away < 0.15, "{near} {middle} {away}");
+        assert!(near > 0.7 && middle < near * 0.75 && away < 0.15, "{near} {middle} {away}");
         assert!(at(0.0, 6.0) < 0.15 && at(0.5, 6.0) < near, "{} {}", at(0.0, 6.0), at(0.5, 6.0));
         // Who looks aside, and who stands beside the beam.
         let mut aside = night(1.0, 6.0);

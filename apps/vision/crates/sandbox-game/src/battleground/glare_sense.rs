@@ -12,8 +12,9 @@ use crate::render::GameFrame;
 const DARK: f32 = 62.0;
 /// A lamp may make all of it pale: the place was dark so many steps ago.
 const SINCE: u64 = 90;
-/// White in every colour: a wall in one's own light is warm.
+/// White in every colour. A pale wall in one's own light comes near to it: with the own lamp on it has to be whiter than that.
 const WHITE: u8 = 232;
+const WHITER: u8 = 246;
 /// By squares of so many points.
 const SQUARE: usize = 16;
 /// Round about it, at some distance, three of four places are darker than this. So large a light needs no such proof: several shine at once.
@@ -30,11 +31,12 @@ fn light(p: [u8; 3]) -> f32 {
 }
 
 /// Where a lamp shines out of the dark, in points of the picture; of several that shine together the middle of their light.
-pub fn shines(frame: &GameFrame) -> Option<(f32, f32)> {
+pub fn shines(frame: &GameFrame, own: bool) -> Option<(f32, f32)> {
+    let least = if own { WHITER } else { WHITE };
     let (w, h) = (FRAME_W as usize, H);
     // Not the signs: above, below, the small map with its clock, and the cross.
     let free = |x: usize, y: usize| !(x >= 856 && y >= 384) && !((496..528).contains(&x) && (272..304).contains(&y));
-    let white: Vec<(f32, f32)> = (44..h - 90).flat_map(|y| (12..w - 12).map(move |x| (x, y))).filter(|(x, y)| { let i = (y * w + x) * 3; frame.rgb[i] >= WHITE && frame.rgb[i + 1] >= WHITE && frame.rgb[i + 2] >= WHITE && free(*x, *y) }).map(|(x, y)| (x as f32, y as f32)).collect();
+    let white: Vec<(f32, f32)> = (44..h - 90).flat_map(|y| (12..w - 12).map(move |x| (x, y))).filter(|(x, y)| { let i = (y * w + x) * 3; frame.rgb[i] >= least && frame.rgb[i + 1] >= least && frame.rgb[i + 2] >= least && free(*x, *y) }).map(|(x, y)| (x as f32, y as f32)).collect();
     let mut squares = vec![0u32; (w / SQUARE + 1) * (h / SQUARE + 1)];
     for (x, y) in &white {
         squares[*y as usize / SQUARE * (w / SQUARE + 1) + *x as usize / SQUARE] += 1;
@@ -75,7 +77,7 @@ impl Survivor {
         if self.dark_at == 0 || self.now > self.dark_at + SINCE {
             return;
         }
-        let Some((x, y)) = shines(frame) else { return };
+        let Some((x, y)) = shines(frame, self.hands.shines()) else { return };
         let right = ((x - FRAME_W as f32 / 2.0) / self.focal).atan();
         let up = ((FRAME_H as f32 / 2.0 - y) / self.focal * right.cos()).atan() - UNDER;
         self.lights_seen += 1;
@@ -148,16 +150,34 @@ mod tests {
                 all += 1;
                 let l = b.lamp_of(1).unwrap().at;
                 let at = super::super::senses::pixel_of(&b, l);
-                right += u32::from(shines(&b.frame()).zip(at).is_some_and(|(s, p)| (s.0 - p.0).hypot(s.1 - p.1) < 40.0));
+                right += u32::from(shines(&b.frame(), false).zip(at).is_some_and(|(s, p)| (s.0 - p.0).hypot(s.1 - p.1) < 40.0));
             }
             // Nobody shines but it itself, before walls and grass.
             if let Some(b) = place(seed, far, false, true) {
                 dark += 1;
-                wrong += u32::from(shines(&b.frame()).is_some());
+                wrong += u32::from(shines(&b.frame(), true).is_some());
             }
         }
         println!("lamps found {right} of {all}, and {wrong} in {dark} pictures without one");
         assert!(all > 20 && right * 10 >= all * 8 && wrong * 20 <= dark);
+    }
+
+    #[test]
+    fn its_own_lamp_on_the_walls_of_a_room_is_nobody() {
+        let (mut wrong, mut rooms) = (0, 0);
+        for seed in 0..40u64 {
+            let mut b = Battle::new(985_900 + seed % 4, BattleConfig { size_m: 800.0, bots: 1, like: false, dark: (seed % 2) as f32, graded: seed % 3 > 0, ..BattleConfig::official_close() });
+            (b.config.like, b.air, b.third) = (true, None, false);
+            let Some(h) = b.houses.get((seed * 7) as usize % b.houses.len().max(1)).cloned() else { continue };
+            b.set_down((h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0, seed as f32 * 1.3);
+            b.fighters[1].alive = false;
+            let f = &mut b.fighters[0];
+            (f.y, f.armed, f.mag, f.raised, f.kit.parts, f.kit.lamp_on) = (h.floor, true, 30, 1.0, Parts::default().with(RAIL, LAMP), true);
+            rooms += 1;
+            wrong += u32::from(shines(&b.frame(), true).is_some());
+        }
+        println!("its own lamp taken for one of another in {wrong} of {rooms} rooms");
+        assert!(rooms > 20 && wrong == 0);
     }
 
     #[test]

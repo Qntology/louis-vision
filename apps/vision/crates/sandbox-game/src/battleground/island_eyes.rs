@@ -229,10 +229,6 @@ impl Senses for Learned {
     }
 
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look {
-        // The eye for graded pictures was taught in the dark as well, and finds more in them as they are.
-        if matches!(self.eyes, Eyes::Quick(_, Drawn::Graded)) {
-            return self.look_by(frame, frame);
-        }
         self.look_by(frame, &super::lifts::lifted(frame))
     }
 
