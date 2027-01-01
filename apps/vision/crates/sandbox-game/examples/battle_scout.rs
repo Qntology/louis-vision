@@ -5,7 +5,7 @@
 
 use sandbox_game::battleground::drone_depth::{by_flight, by_twins, errs, ways_of, Erred};
 use sandbox_game::battleground::from_air::{picture, AirCam};
-use sandbox_game::battleground::air_drills::{scouts, set, strays, Scouted, With};
+use sandbox_game::battleground::air_drills::{fights_on, stands_there, scouts, set, strays, Scouted, With};
 use sandbox_game::battleground::drone_depth::{by_a_ruler, TWINS_M};
 use sandbox_game::battleground::map_from_above::{far, whom_it_sees, Above, Kind};
 use sandbox_game::battleground::survivor::from_above::Eyes;
@@ -17,6 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args[1].as_str() {
         "depth" => depth(args[2].parse()?, args[3].parse()?),
         "map" => map(args[2].parse()?, args[3].parse()?, args.get(4).is_some_and(|a| a == "ruler")),
+        "over" => over(args[2].parse()?, args[3].parse()?)?,
         "strays" => strayed(args[2].parse()?, args[3].parse()?, args.get(4).is_some_and(|a| a == "ruler")),
         "fights" => fights(args[2].parse()?, args[3].parse()?, args[4].parse()?, args.get(5).map_or("without,ruler,blind", |s| s))?,
         other => return Err(format!("no such question: {other}").into()),
@@ -108,7 +109,7 @@ fn map(first: u64, places: u64, ruler: bool) {
         }
         let twins = if ruler { Some(by_a_ruler(&g, &cam, TWINS_M, 99)) } else { by_twins(&g, &cam, None) };
         for s in whom_it_sees(&g, &cam) {
-            if let Some(f) = map.stands(&cam, &s, twins.as_ref(), [0.0; 2], g.land.height(at.0, at.1)) {
+            if let Some(f) = map.stands(&cam, &s, twins.as_ref(), None, [0.0; 2], g.land.height(at.0, at.1)) {
                 let d = g.fighters[1..].iter().filter(|f| f.alive).map(|o| far([o.x, o.z], f.at)).min_by(f32::total_cmp).unwrap_or(99.0);
                 stands.push(d);
                 said.push(f.wrong);
@@ -125,6 +126,25 @@ fn map(first: u64, places: u64, ruler: bool) {
     let mut s = stands.clone();
     s.sort_by(f32::total_cmp);
     println!("people: {} placed, off by {:.2} m in the middle, nine of ten within {:.2}; it says {:.2}", s.len(), middle(stands), s.get(s.len() * 9 / 10).copied().unwrap_or(f32::NAN), middle(said));
+}
+
+/// `over FIRST PLACES`: one stands behind something, and he has grenades, or one hangs under his drone: whether he uses it, and how near it bursts.
+fn over(first: u64, places: u64) -> Result<(), Box<dyn std::error::Error>> {
+    for hangs in [true, false] {
+        use rayon::prelude::*;
+        (first..first + places).into_par_iter().for_each(|seed| {
+            let Some(mut b) = stands_there(seed) else { return };
+            if hangs { b.fighters[0].kit.pack.load = Some(sandbox_game::battleground::world::LootKind::Grenade) } else { b.fighters[0].grenades = 3 }
+            let him = (b.fighters[1].x, b.fighters[1].z);
+            let (mut near, mut flying) = (f32::INFINITY, None::<[f32; 3]>);
+            let s = fights_on(b, With::Drone(Eyes::Ruler), false, |b, _| {
+                // Where the last one was before it burst.
+                if let Some(at) = b.flying.first().map(|f| f.at) { flying = Some(at) } else if let Some(at) = flying.take() { near = near.min((at[0] - him.0).hypot(at[2] - him.1)) }
+            }).expect("it runs through");
+            println!("{} {seed} won {} in {:.0} s, threw {} dropped {}, nearest {near:.1} m, flights {}, ways {}", if hangs { "hangs " } else { "throws" }, s.won, s.seconds, s.did.throws, s.did.dropped, s.did.flights, s.did.ways);
+        });
+    }
+    Ok(())
 }
 
 fn strayed(first: u64, places: u64, ruler: bool) {
@@ -155,6 +175,8 @@ fn fights(first: u64, times: u64, others: u32, with: &str) -> Result<(), Box<dyn
         let mut by: Vec<f32> = all.iter().filter_map(|s| s.1.beside).collect();
         by.sort_by(f32::total_cmp);
         println!("{name:8} when the first round came near him he looked beside who fired: {} times, within 10 degrees {}, within 45 {}, farther {}; the middle {:.0}", by.len(), by.iter().filter(|b| **b < 10.0).count(), by.iter().filter(|b| (10.0..45.0).contains(*b)).count(), by.iter().filter(|b| **b >= 45.0).count(), middle(by.clone()));
+        let placed: Vec<f32> = all.iter().filter_map(|s| s.1.placed).collect();
+        println!("{name:8} whom the drone saw it had {:.1} m beside where he stood, in the middle of {} fights; pairs of its flight {}", middle(placed.clone()), placed.len(), of(&|s| s.did.pairs as f32));
         let yes = |f: fn(&Scouted) -> bool| of(&|s| f32::from(u8::from(f(s))));
         println!("{name:8} {n:3} fights: won {}, lived {}, fired first {}, {} s, hit {} times; drone lost {}, flights {}, {} s with the box, showed somebody {}, ways round {}, throws {}, went behind {}, moved itself {}; strayed {} m", yes(|s| s.won), yes(|s| s.alive), yes(|s| s.first), of(&|s| s.seconds), of(&|s| s.taken as f32), yes(|s| s.lost_drone), of(&|s| s.did.flights as f32), of(&|s| s.did.s), of(&|s| s.did.found as f32), of(&|s| s.did.ways as f32), of(&|s| s.did.throws as f32), of(&|s| s.did.hides as f32), of(&|s| s.did.shifts as f32), of(&|s| s.strayed));
     }

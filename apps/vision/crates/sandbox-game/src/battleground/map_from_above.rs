@@ -400,6 +400,11 @@ impl Above {
         self.cell(p).map(|k| self.ground[k]).filter(|g| g.is_finite())
     }
 
+    /// Somebody has looked at the ground there, or right beside it.
+    fn is_seen(&self, p: P) -> bool {
+        self.cell(p).is_some_and(|k| self.what[k] == What::Ground || around(k).filter(|m| self.what[*m] == What::Ground).count() > 2)
+    }
+
     pub fn what_at(&self, p: P) -> What {
         self.cell(p).map_or(What::Unknown, |k| self.what[k])
     }
@@ -589,8 +594,9 @@ impl Above {
     }
 
     /// Where somebody in the picture stands: where the line of sight through his feet meets the ground of this map, and how far off he himself is by the twin
-    /// cameras, which see him at one moment. Where the map knows nothing the ground is taken to lie as high as `level`.
-    pub fn stands(&self, cam: &AirCam, s: &Spotted, twins: Option<&Depth>, off: P, level: f32) -> Option<Fix> {
+    /// cameras, which see him at one moment; and how far off the ground beside his feet is by a pair of the flight, for that does not walk, and from far off it is
+    /// known many times better so than he is by the twins. Where the map knows nothing the ground is taken to lie as high as `level`.
+    pub fn stands(&self, cam: &AirCam, s: &Spotted, twins: Option<&Depth>, flight: Option<&Depth>, off: P, level: f32) -> Option<Fix> {
         let way = from_air::ray(cam, s.x, s.low);
         let eye = [cam.at[0] + off[0], cam.at[1], cam.at[2] + off[1]];
         let at = |t: f32| [eye[0] + way[0] * t, eye[1] + way[1] * t, eye[2] + way[2] * t];
@@ -599,25 +605,41 @@ impl Above {
             let p = at(t);
             let ground = self.ground_at([p[0], p[2]]);
             if p[1] <= ground.unwrap_or(level) + 0.05 {
-                known = ground.is_some();
+                known = self.is_seen([p[0], p[2]]);
                 break;
             }
             t += 0.15;
         }
         let falls = (-way[1]).max(0.03);
-        // A point of the picture more or less, and how well the ground is known.
-        let by_ray = (t < 130.0).then(|| (t, (t / cam.focal + if known { 0.35 } else { 2.5 }) / falls));
+        // A point of the picture more or less, and how well the ground is known. Where nobody has looked it is a guess, and on a slope one that is many metres
+        // beside: he was taken to stand 17 to 24 m too near so.
+        let by_ray = (t < 130.0).then(|| (t, (t / cam.focal + if known { 0.35 } else { 0.5 + 0.12 * t }) / falls));
         let by_twins = twins.and_then(|d| {
             let (x, rows) = ((s.x / 2.0) as usize, (s.top / 2.0) as usize..=(s.low / 2.0) as usize);
             let mut all: Vec<f32> = rows.flat_map(|y| [x, x + 1].map(|x| (x, y))).filter(|(x, y)| *x < 512 && *y < 288).filter_map(|(x, y)| d.metres(x, y)).collect();
             all.sort_by(f32::total_cmp);
             // His points are nearer than the ground behind him.
-            (all.len() >= 4).then(|| all[all.len() * 2 / 5]).map(|m| (m, d.wrong_at(m) * 2.0 + 0.3))
+            (all.len() >= 4).then(|| all[all.len() * 2 / 5]).map(|m| (m, d.wrong_at(m) * 1.2 + 0.3))
         });
+        let by_feet = flight.and_then(|d| {
+            let (x, y) = ((s.x / 2.0) as i32, (s.low / 2.0) as i32);
+            let him = ((s.low - s.top) / 4.0) as i32 + 2;
+            let mut all: Vec<f32> = (0..3).flat_map(|n| (0..12).flat_map(move |k| [(x + him + k, y + n), (x - him - k, y + n)])).filter(|(x, y)| *x >= 0 && *y >= 0 && *x < 512 && *y < 288).filter_map(|(x, y)| d.metres(x as usize, y as usize)).collect();
+            all.sort_by(f32::total_cmp);
+            // Nearly all of it at one distance: else something stands beside him, or a ledge.
+            let (n, m) = (all.len(), *all.get(all.len() / 2)?);
+            let spread = all[n * 3 / 4] - all[n / 4];
+            (n >= 12).then(|| (m, d.wrong_at(m) * 1.2 + 0.3 + spread + 1.5 * m / cam.focal / falls))
+        });
+        // What is known better goes first; a worse one that says something quite different from it is not heard, but for the twins: those see himself.
+        let by_ray = match (by_ray, by_feet) {
+            (Some(a), Some(b)) => Some(if a.1 < b.1 { a } else { b }),
+            (a, b) => b.or(a),
+        };
         let (t, wrong) = match (by_ray, by_twins) {
             (Some(a), Some(b)) if (a.0 - b.0).abs() < 2.0 * (a.1 + b.1) => { let (u, v) = (1.0 / (a.1 * a.1), 1.0 / (b.1 * b.1)); ((a.0 * u + b.0 * v) / (u + v), (1.0 / (u + v)).sqrt()) }
-            // They disagree: his feet are hidden and the ray goes on behind him, or what was matched is not he. The nearer one is he.
-            (Some(a), Some(b)) => (a.0.min(b.0), a.1.max(b.1)),
+            // They disagree: his feet are hidden and the ray goes on behind him, or the ground is not where the map has it. The two cameras see himself.
+            (Some(_), Some(b)) => (b.0, b.1 * 1.5),
             (Some(a), None) | (None, Some(a)) => a,
             (None, None) => return None,
         };
@@ -643,7 +665,9 @@ pub struct Somebody {
     pub goes: P,
     /// He was watched long enough to say how he goes: two looks close together say nothing of it.
     pub paced: bool,
-    first: (P, u64),
+    /// By how much that pace may be wrong: a place known to half a metre walks by itself from look to look.
+    pub pace_wrong: f32,
+    first: (P, u64, f32),
 }
 
 /// Nobody runs faster.
@@ -658,12 +682,14 @@ impl Somebody {
     }
 
     pub fn stands_still(&self) -> bool {
-        self.paced && self.goes[0].hypot(self.goes[1]) < 0.7
+        self.paced && self.goes[0].hypot(self.goes[1]) < 0.7 + self.pace_wrong.min(1.5)
     }
 }
 
 /// Puts a look to what was known of those the camera saw: who is where somebody could have got to is he.
 pub fn follows(known: &mut Vec<Somebody>, news: &[Fix], now: u64) {
+    // Who has not been seen for half a minute is somewhere else.
+    known.retain(|k| now < k.seen + 900);
     let mut taken = vec![false; known.len()];
     for f in news {
         let s = |k: &Somebody| now.saturating_sub(k.seen) as f32 / 30.0;
@@ -672,13 +698,19 @@ pub fn follows(known: &mut Vec<Somebody>, news: &[Fix], now: u64) {
             Some(i) => {
                 taken[i] = true;
                 let k = &mut known[i];
-                // From where he was first seen, or a second and a half ago: two looks close together say nothing of how he goes.
+                // From where he was first seen, or two and a half seconds ago: two looks close together say nothing of how he goes.
+                // The first looks, before the ground under him was known, may be metres beside him: a pace from there would be theirs and not his.
+                if f.wrong < 0.5 * k.first.2 {
+                    k.first = (f.at, now, f.wrong);
+                }
                 let long = now.saturating_sub(k.first.1) as f32 / 30.0;
                 if long > 0.7 {
                     k.paced = true;
+                    // A good part of the error is the same in both looks.
+                    k.pace_wrong = 0.6 * k.first.2.hypot(f.wrong) / long;
                     k.goes = [(f.at[0] - k.first.0[0]) / long, (f.at[1] - k.first.0[1]) / long];
-                    if long > 1.5 {
-                        k.first = (f.at, now);
+                    if long > 2.5 {
+                        k.first = (f.at, now, f.wrong);
                     }
                 }
                 // What is known better weighs more, and the older less.
@@ -688,7 +720,7 @@ pub fn follows(known: &mut Vec<Somebody>, news: &[Fix], now: u64) {
                 (k.y, k.wrong, k.seen, k.looks) = (f.y, (1.0 / (old + new)).sqrt().max(0.3), now, k.looks + 1);
             }
             None => {
-                known.push(Somebody { at: f.at, y: f.y, wrong: f.wrong, seen: now, looks: 1, goes: [0.0; 2], paced: false, first: (f.at, now) });
+                known.push(Somebody { at: f.at, y: f.y, wrong: f.wrong, seen: now, looks: 1, goes: [0.0; 2], paced: false, pace_wrong: 9.0, first: (f.at, now, f.wrong) });
                 taken.push(true);
             }
         }
@@ -701,15 +733,24 @@ pub(super) fn tests_house() -> Above {
 }
 
 #[cfg(test)]
+pub(super) fn tests_low_wall() -> Above {
+    tests::something_as_high(1.9)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// Flat ground all seen, and a house of eight by six metres north of the middle.
     pub(super) fn a_house() -> Above {
+        something_as_high(4.0)
+    }
+
+    pub(super) fn something_as_high(high: f32) -> Above {
         let mut m = Above::about([0.0; 2]);
         for k in 0..N * N {
             let p = m.middle(k);
-            let top = if (p[0]).abs() < 4.0 && (p[1] - 20.0).abs() < 3.0 { 4.0 } else { 0.0 };
+            let top = if (p[0]).abs() < 4.0 && (p[1] - 20.0).abs() < 3.0 { high } else { 0.0 };
             m.cells[k] = Cell { top, low: top, wrong: 0.1, green: 0.0, when: 1, agree: 5 };
         }
         m.sorts(true);
@@ -748,6 +789,28 @@ mod tests {
         assert!(way[..way.len() - 1].iter().all(|p| m.sees(him, *p).by.is_some()), "{way:?}");
     }
 
+    /// The land falls away where nobody has looked yet: the line of sight alone would have him far too near, and says so.
+    #[test]
+    fn over_ground_nobody_has_seen_his_place_is_said_to_be_unsure() {
+        let mut m = Above::about([0.0; 2]);
+        for k in 0..N * N {
+            if m.middle(k)[1] < 10.0 {
+                m.cells[k] = Cell { top: 0.0, low: 0.0, wrong: 0.1, green: 0.0, when: 1, agree: 5 };
+            }
+        }
+        m.sorts(true);
+        let cam = AirCam { at: [0.0, 15.0, -10.0], yaw: 0.0, tilt: -0.6, focal: 512.0, tube: 0 };
+        // He stands at 40 m and eight metres lower.
+        let him = [0.0, -8.0, 40.0];
+        let (x, y, _) = from_air::point_of(&cam, him).unwrap();
+        let fix = m.stands(&cam, &Spotted { x, y: y - 8.0, top: y - 16.0, low: y }, None, None, [0.0; 2], 0.0).unwrap();
+        assert!(far(fix.at, [0.0, 40.0]) < 2.0 * fix.wrong && fix.wrong > 5.0, "{fix:?}");
+        // And by the ground he has seen it is right.
+        let (x, y, _) = from_air::point_of(&cam, [2.0, 0.0, 6.0]).unwrap();
+        let fix = m.stands(&cam, &Spotted { x, y: y - 20.0, top: y - 40.0, low: y }, None, None, [0.0; 2], 0.0).unwrap();
+        assert!(far(fix.at, [2.0, 6.0]) < 0.5 && fix.wrong < 1.5, "{fix:?}");
+    }
+
     #[test]
     fn nobody_has_looked_means_nothing_is_said() {
         let m = Above::about([0.0; 2]);
@@ -777,6 +840,7 @@ mod tests {
         follows(&mut known, &[fix(1.6)], 12);
         assert!(known.len() == 1 && !known[0].paced && !known[0].stands_still());
         follows(&mut known, &[fix(4.0)], 30);
+        assert!(!known[0].stands_still(), "{known:?}");
         assert!(known.len() == 1 && known[0].paced && (known[0].goes[0] - 4.0).abs() < 0.5, "{known:?}");
         follows(&mut known, &[fix(60.0)], 42);
         assert_eq!(known.len(), 2, "nobody runs that fast: another one");

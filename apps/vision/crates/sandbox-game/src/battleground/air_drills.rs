@@ -40,6 +40,8 @@ pub struct Scouted {
     pub beside: Option<f32>,
     pub at_m: f32,
     pub old_s: f32,
+    /// How many metres beside the truth the drone had whom it saw, in the middle of all its looks.
+    pub placed: Option<f32>,
     /// How far his own reckoning is from where he truly stands at the end, in metres.
     pub strayed: f32,
 }
@@ -94,7 +96,20 @@ pub fn set(seed: u64, others: u32) -> Option<Battle> {
 }
 
 /// One of them. `each`: whoever wants to look on.
-pub fn scouts(mut b: Battle, with: With, mut each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
+pub fn scouts(b: Battle, with: With, each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
+    fights_on(b, with, true, each)
+}
+
+/// Somebody who stands unarmed where he is, behind something: what is thrown over that, or let fall on him, has to find him. None: no such place.
+pub fn stands_there(seed: u64) -> Option<Battle> {
+    let mut b = set(seed, 1)?;
+    let f = &mut b.fighters[1];
+    (f.armed, f.goal, f.goal_y) = (false, (f.x, f.z), f.y);
+    Some(b)
+}
+
+/// `comes`: the others go on to where he is thought to be.
+pub fn fights_on(mut b: Battle, with: With, comes: bool, mut each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
     let mut player = Survivor::of(&b.config);
     (player.thinks, player.feet) = (2, Some([b.player().x, b.player().z]));
     player.flies_by(match with { With::Nothing => None, With::Drone(eyes) => Some(eyes) });
@@ -107,15 +122,25 @@ pub fn scouts(mut b: Battle, with: With, mut each: impl FnMut(&Battle, &Survivor
     let others = b.fighters.len();
     let mut mine = None::<u64>;
     let mut old = None::<f32>;
+    let mut beside_him = Vec::new();
     while b.step < LASTS_S * u64::from(STEPS_PER_S) && b.player().alive && b.fighters[1..].iter().any(|f| f.alive) {
         let (was, until) = (b.step, b.step + 1);
+        let stood: Vec<[f32; 2]> = b.fighters[1..].iter().map(|f| [f.x, f.z]).collect();
+        let off = player.behind.stands_at();
+        let off = [off[0] - b.player().x, off[1] - b.player().z];
+        if !comes {
+            // Who bandages himself stands still.
+            b.fighters[1].heal_left = 1000;
+        }
         play_on(&mut b, &mut player, &mut Numb, until, told, std::env::var_os("BATTLE_TRACE").is_some())?;
+        // Beside where he truly stood when the picture was taken, but for what the player's own reckoning is off.
+        beside_him.extend(player.has_seen_from_above(was).iter().filter_map(|p| stood.iter().map(|s| (p[0] - off[0] - s[0]).hypot(p[1] - off[1] - s[1])).min_by(f32::total_cmp)));
         mine = mine.or(b.tally.first_shot);
         if !b.under_fire.is_empty() {
             old = old.or(Some(player.knows_from_above_for().unwrap_or(0.0)));
         }
         // They go on to where he is thought to be, as people do who have heard somebody.
-        if b.step / 240 != was / 240 {
+        if comes && b.step / 240 != was / 240 {
             let (x, z) = (b.player().x, b.player().z);
             for i in 1..others {
                 let goal = (x + b.dice(-9.0, 9.0), z + b.dice(-9.0, 9.0));
@@ -125,7 +150,7 @@ pub fn scouts(mut b: Battle, with: With, mut each: impl FnMut(&Battle, &Survivor
         }
         if std::env::var_os("BATTLE_BOX").is_some() {
             let (f, at) = (b.player(), player.behind.stands_at());
-            eprintln!("[BATTLE BOX] t{} at {:.1},{:.1} takes itself to be at {:.1},{:.1} stance {} health {} box {} hands {} drones {:?} foe at {:.1},{:.1} his shots {:?}", b.step, f.x, f.z, at[0], at[1], f.stance, f.health, f.kit.pack.flies, f.kit.change, b.drones.iter().map(|d| (d.goes, d.health as i32)).collect::<Vec<_>>(), b.fighters[1].x, b.fighters[1].z, b.under_fire.iter().map(|u| (u.step, u.what)).collect::<Vec<_>>());
+            eprintln!("[BATTLE BOX] t{} at {:.1},{:.1} takes itself to be at {:.1},{:.1} stance {} health {} box {} hands {} drones {:?} foe at {:.1},{:.1} his shots {:?} knows {:?}", b.step, f.x, f.z, at[0], at[1], f.stance, f.health, f.kit.pack.flies, f.kit.change, b.drones.iter().map(|d| (d.goes, d.health as i32)).collect::<Vec<_>>(), b.fighters[1].x, b.fighters[1].z, b.under_fire.iter().map(|u| (u.step, u.what)).collect::<Vec<_>>(), player.says_whom_it_knows());
         }
         each(&b, &player);
     }
@@ -146,6 +171,7 @@ pub fn scouts(mut b: Battle, with: With, mut each: impl FnMut(&Battle, &Survivor
         beside: b.under_fire.first().map(|u| u.off.abs()),
         at_m: b.under_fire.first().map_or(0.0, |u| u.far),
         old_s: old.unwrap_or(0.0),
+        placed: { beside_him.sort_by(f32::total_cmp); beside_him.get(beside_him.len() / 2).copied() },
         strayed: (at[0] - me.x).hypot(at[1] - me.z),
     })
 }

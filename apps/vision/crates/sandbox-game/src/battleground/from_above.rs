@@ -11,7 +11,7 @@
 
 use super::super::crossed_views::{self, Ray, Regard};
 use super::super::drone::HANDS_FULL;
-use super::super::drone_depth::{by_a_ruler, by_flight, by_twins, flown, Depth, TWINS_M};
+use super::super::drone_depth::{by_a_ruler, by_flight, by_twins, flown, TWINS_M};
 use super::super::from_air::{picture, AirCam};
 use super::super::map_from_above::{far, CHEST, follows, whom_it_sees, Above, Somebody, What, P};
 use super::*;
@@ -31,13 +31,19 @@ pub enum Eyes {
 /// Seconds in the air at most, and what is enough to know of somebody: how often seen, and how well.
 const LONGEST_S: f32 = 8.0;
 const ENOUGH_LOOKS: u32 = 2;
-const ENOUGH_M: f32 = 3.0;
+const ENOUGH_M: f32 = 2.5;
+const ENOUGH_M_S: f32 = 1.5;
 /// Nobody seen by then: it goes nearer and looks down steeper, behind what may hide him.
 const NEARER_S: f32 = 3.5;
 /// How steep the camera looks down on its point, and from how far; and how far before him that point is led.
-const STEEP: f32 = 0.60;
-const OFF_M: f32 = 30.0;
+const STEEP: f32 = 0.65;
+const OFF_M: f32 = 26.0;
+/// From over his own head it sees and measures so far: two pictures five metres apart say at sixty metres where somebody stands to a quarter of one. Only for
+/// who is farther off does it fly on; there it is out of his reach and back at once.
+const FROM_HERE_M: f32 = 50.0;
 const LEADS_M: f32 = 34.0;
+/// Pictures it keeps for that.
+const KEPT: usize = 4;
 /// Between two flights at least.
 const AGAIN_S: f32 = 14.0;
 /// Steps of somebody, or a shot, so near: the box away at once.
@@ -52,6 +58,8 @@ const BELIEVED_M: f32 = 35.0;
 const COMES_M_S: f32 = 4.0;
 const TOO_NEAR_M: f32 = 34.0;
 /// Where he wants to come into sight of somebody: not so near that he is heard, not so far that he misses.
+/// So far beside him a grenade still does its work.
+const BURSTS_M: f32 = 4.0;
 const NEAR_M: (f32, f32) = (14.0, 48.0);
 /// He stops and looks when a piece of his way is done.
 const PIECE_M: f32 = 6.5;
@@ -115,8 +123,8 @@ pub struct Scout {
     /// What is added to where the drone says it is to have it in his own reckoning; and how high he stood when it went up.
     off: P,
     level: f32,
-    /// The last picture and how it was taken.
-    last: Option<(GameFrame, AirCam)>,
+    /// The last pictures and how each was taken: of these one is the other half of a pair.
+    last: std::collections::VecDeque<(GameFrame, AirCam)>,
     flew_at: Option<u64>,
     /// The way he goes round, and when it was found.
     way: Vec<P>,
@@ -154,7 +162,7 @@ impl Survivor {
         let Some(a) = self.above.as_mut() else { return };
         let (Some(cam), Some(d)) = (AirCam::of(game), game.sees_from_above()) else {
             a.box_ = None;
-            a.last = None;
+            a.last.clear();
             return;
         };
         let begun = Instant::now();
@@ -173,9 +181,11 @@ impl Survivor {
         }
         a.did.looks += 1;
         a.dice = a.dice.wrapping_add(0x9e37_79b9);
+        // The one from farthest away that is still a pair with this.
+        let partner = a.last.iter().enumerate().filter_map(|(i, (_, c))| flown(&cam, c, high).map(|base| (i, base))).max_by(|p, q| p.1.total_cmp(&q.1));
         let people = if told { whom_it_sees(game, &cam) } else { Vec::new() };
         let map = a.map.as_mut().expect("made when it rose");
-        let (off, mut twins) = (a.off, None);
+        let (off, mut twins, mut flight) = (a.off, None, None);
         match a.eyes {
             Eyes::None => {}
             Eyes::Pictures => {
@@ -184,28 +194,30 @@ impl Survivor {
                 if let Some(d) = &twins {
                     map.learns(d, Some(&frame).filter(|_| cam.tube == 0), &people, off, now);
                 }
-                let pair = a.last.as_ref().and_then(|(f, c)| by_flight((&frame, &cam), (f, c), high));
-                let taken = if let Some(d) = &pair { a.did.pairs += 1; map.learns(d, Some(&frame).filter(|_| cam.tube == 0), &people, off, now); true } else { false };
-                // The older one stays until the two lie far enough apart.
-                if taken || a.last.as_ref().is_none_or(|(_, c)| c.at.iter().zip(&cam.at).map(|(p, q)| (p - q).powi(2)).sum::<f32>() > 16.0) {
-                    a.last = Some((frame, cam));
+                if let Some(d) = partner.and_then(|(i, _)| by_flight((&frame, &cam), (&a.last[i].0, &a.last[i].1), high)) {
+                    a.did.pairs += 1;
+                    map.learns(&d, Some(&frame).filter(|_| cam.tube == 0), &people, off, now);
+                    flight = Some(d);
                 }
+                a.last.push_back((frame, cam));
             }
             Eyes::Ruler => {
                 let d = by_a_ruler(game, &cam, TWINS_M, a.dice);
                 map.learns(&d, None, &people, off, now);
-                if let Some(base) = a.last.as_ref().and_then(|(_, c)| flown(&cam, c, high)) {
+                if let Some((_, base)) = partner {
                     a.did.pairs += 1;
-                    map.learns(&Depth { base, ..by_a_ruler(game, &cam, base, a.dice ^ 77) }, None, &people, off, now);
-                    a.last = None;
+                    let d = by_a_ruler(game, &cam, base, a.dice ^ 77);
+                    map.learns(&d, None, &people, off, now);
+                    flight = Some(d);
                 }
-                if a.last.as_ref().is_none_or(|(_, c)| c.at.iter().zip(&cam.at).map(|(p, q)| (p - q).powi(2)).sum::<f32>() > 16.0) {
-                    a.last = Some((GameFrame { width: 0, height: 0, rgb: Vec::new() }, cam));
-                }
+                a.last.push_back((GameFrame { width: 0, height: 0, rgb: Vec::new() }, cam));
                 twins = Some(d);
             }
         }
-        let fixes: Vec<_> = people.iter().filter_map(|s| map.stands(&cam, s, twins.as_ref(), off, a.level)).filter(|f| f.wrong < 12.0).collect();
+        while a.last.len() > KEPT {
+            a.last.pop_front();
+        }
+        let fixes: Vec<_> = people.iter().filter_map(|s| map.stands(&cam, s, twins.as_ref(), flight.as_ref(), off, a.level)).filter(|f| f.wrong < 12.0).collect();
         if !fixes.is_empty() {
             a.saw_from = Some([cam.at[0] + off[0], cam.at[1], cam.at[2] + off[1]]);
         }
@@ -218,6 +230,16 @@ impl Survivor {
         let a = self.above.as_ref()?;
         let at = self.behind.stands_at();
         a.known.iter().filter(|s| self.now.saturating_sub(s.seen) as f32 / (STEPS_PER_S as f32) < BELIEVED_S).map(|s| { let (p, wrong) = s.by_now(self.now); (*s, p, wrong) }).filter(|k| k.2 < BELIEVED_M).min_by(|a, b| (far(a.1, at) + 2.0 * a.2).total_cmp(&(far(b.1, at) + 2.0 * b.2)))
+    }
+
+    /// For the log: whom the drone has shown, and how well it knows them.
+    pub fn says_whom_it_knows(&self) -> String {
+        self.above.as_ref().map_or(String::new(), |a| a.known.iter().map(|k| format!("({:.1},{:.1} +-{:.1} seen {} looks {} goes {:.1} +-{:.1} still {}) ", k.at[0], k.at[1], k.wrong, k.seen, k.looks, k.goes[0].hypot(k.goes[1]), k.pace_wrong, k.stands_still())).collect())
+    }
+
+    /// For the log: whom it has seen from above since then, and where.
+    pub fn has_seen_from_above(&self, since: u64) -> Vec<[f32; 2]> {
+        self.above.as_ref().map_or(Vec::new(), |a| a.known.iter().filter(|k| a.box_.is_some() && k.seen >= since).map(|k| k.at).collect())
     }
 
     /// For the log: how many seconds ago the drone, or his own eye after it, saw whom he goes by.
@@ -244,8 +266,7 @@ impl Survivor {
         let shot = self.sounds.beliefs(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age < 7.0 && b.metres > HEARD_M.0 && b.metres < HEARD_M.1 && b.sure > 0.5 && b.metres - COMES_M_S * b.age > TOO_NEAR_M).min_by(|a, b| a.metres.total_cmp(&b.metres));
         // Open ground before a house or a village, or the way into the next zone.
         let crosses = self.want.filter(|_| self.hurry || self.house_m.is_some_and(|m| m > 30.0));
-        // Short of him: the camera looks on beyond its point, and the nearer the drone is the sooner it is shot down.
-        let short = |metres: f32| (metres - 26.0).clamp(10.0, 60.0);
+        let short = |metres: f32| OFF_M * STEEP.cos() + (metres - FROM_HERE_M).clamp(0.0, 35.0);
         shot.map(|b| (b.at, short(b.metres))).or(crosses.map(|w| (w, LEADS_M))).or_else(|| self.danger().filter(|d| d.2 > 4.0 && d.2 < 20.0 && d.1 - COMES_M_S * d.2 > TOO_NEAR_M).map(|d| (d.0, short(d.1))))
     }
 
@@ -314,7 +335,7 @@ impl Survivor {
         if let Some(h) = him.filter(|h| b.load && h.stands_still() && !pressed && s < 2.5 * LONGEST_S && b.left > 25 * STEPS_PER_S) {
             return Some(self.drops_it_on(h, b));
         }
-        let enough = him.is_some_and(|h| h.paced && h.looks >= ENOUGH_LOOKS && h.wrong < ENOUGH_M);
+        let enough = him.is_some_and(|h| h.paced && h.pace_wrong < ENOUGH_M_S && h.looks >= ENOUGH_LOOKS && h.wrong < ENOUGH_M);
         if pressed || enough || s > LONGEST_S || b.left < 22 * STEPS_PER_S {
             return Some(self.puts_it_away());
         }
@@ -330,10 +351,10 @@ impl Survivor {
         first.dx = first.dx.clamp(-super::super::MAX_DX, super::super::MAX_DX);
         first.dy = first.dy.clamp(-MAX_DY, MAX_DY);
         let mut act = vec![first];
-        // Sideways one way and then back: that is where its depth comes from.
+        // Straight there, and then sideways one way and back: that is where its depth comes from. Aslant it gives neither.
         let side = if (s / 3.2) as u32 % 2 == 0 { "d" } else { "a" };
-        let keys: &[&str] = if goes && b.high < 9.0 { &["w"] } else if goes { &["w", side] } else { &[side] };
-        act.push(StepInput { scroll: -more, ..StepInput::hold(keys, 9) });
+        let keys: &[&str] = if goes { &["w"] } else { &[side] };
+        act.push(StepInput { scroll: -more, ..StepInput::hold(keys, if goes { 9 } else { 6 }) });
         self.meant = 0.0;
         Some(act)
     }
@@ -550,7 +571,7 @@ impl Survivor {
         let (at, now) = (self.behind.stands_at(), self.now);
         let (somebody, _, _) = self.knows_from_above()?;
         let a = self.above.as_ref()?;
-        let fit = signs.grenades > 0 && self.like && self.real && somebody.stands_still() && wrong < 2.6 && (12.0..36.0).contains(&said.metres) && matches!(said.behind, Some(What::Hard)) && (a.threw_at == 0 || now > a.threw_at + 240);
+        let fit = signs.grenades > 0 && self.like && self.real && somebody.stands_still() && wrong < BURSTS_M && (12.0..36.0).contains(&said.metres) && matches!(said.behind, Some(What::Hard)) && (a.threw_at == 0 || now > a.threw_at + 240);
         if !fit {
             return None;
         }
@@ -669,5 +690,74 @@ impl Survivor {
 impl Box_ {
     fn round(&self) -> f32 {
         self.cam.yaw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::map_from_above::{tests_house, tests_low_wall, Fix};
+    use super::super::super::BattleConfig;
+    use super::*;
+
+    /// One who knows the house north of him by his drone, and somebody behind it who was seen twice, a second apart.
+    fn knows(him: P, goes: P) -> Survivor {
+        let mut p = Survivor::of(&BattleConfig { drones: true, ..BattleConfig::official_close() });
+        p.now = 400;
+        let mut a = Scout { map: Some(tests_house()), ..Scout::default() };
+        a.did.looks = 5;
+        for (k, when) in [(0.0f32, 330), (1.0, 360), (2.0, 390)] {
+            follows(&mut a.known, &[Fix { at: [him[0] + goes[0] * k, him[1] + goes[1] * k], y: 0.0, wrong: 0.5 }], when);
+        }
+        p.above = Some(Box::new(a));
+        p.behind.is_back_at([0.0, 4.0]);
+        p
+    }
+
+    fn signs() -> Signs {
+        Signs { heading: Some(0.0), mag: Some(30), spare: 90, health: 100.0, grenades: 2, ..Signs::default() }
+    }
+
+    #[test]
+    fn who_stands_still_behind_something_gets_a_grenade_over_it_if_an_arm_can_throw_so() {
+        // Over four metres of house nothing comes down right behind it: there is one strength to a throw.
+        let mut p = knows([0.0, 28.0], [0.0; 2]);
+        let (_, him, wrong) = p.knows_from_above().unwrap();
+        let said = crossed_views::regards(p.above.as_ref().unwrap().map.as_ref().unwrap(), [0.0, 4.0], him);
+        assert_eq!(said.behind, Some(What::Hard));
+        assert!(p.throws_by_the_map(&signs(), 0.0, him, wrong, &said).is_none());
+        p.above.as_mut().unwrap().map = Some(tests_low_wall());
+        let said = crossed_views::regards(p.above.as_ref().unwrap().map.as_ref().unwrap(), [0.0, 4.0], him);
+        assert_eq!(said.behind, Some(What::Hard));
+        let act = p.throws_by_the_map(&signs(), 0.0, him, wrong, &said).expect("24 metres, over what is as high as a man");
+        assert!(act.iter().any(|s| s.presses("0")) && p.box_did().throws == 1);
+        assert!(p.throws_by_the_map(&signs(), 0.0, him, wrong, &said).is_none(), "not two at once");
+        let mut p = knows([0.0, 28.0], [3.0, 0.0]);
+        p.above.as_mut().unwrap().map = Some(tests_low_wall());
+        let (_, him, wrong) = p.knows_from_above().unwrap();
+        assert!(p.throws_by_the_map(&signs(), 0.0, him, wrong, &said).is_none(), "who walks is not there any more");
+    }
+
+    #[test]
+    fn who_comes_round_the_house_is_waited_for_at_the_edge_he_comes_to() {
+        let p = knows([0.0, 28.0], [3.0, -1.5]);
+        let (_, him, _) = p.knows_from_above().unwrap();
+        let said = crossed_views::regards(p.above.as_ref().unwrap().map.as_ref().unwrap(), [0.0, 4.0], him);
+        let way = p.where_he_will_appear(him, true, &said).unwrap();
+        assert!((0.1..0.8).contains(&way), "to the right, where he goes: {way}");
+    }
+
+    #[test]
+    fn nobody_fires_at_the_wall_he_is_behind() {
+        let p = knows([0.0, 28.0], [0.0; 2]);
+        assert!(p.is_behind_a_wall_there(0.0) && !p.is_behind_a_wall_there(0.5));
+    }
+
+    #[test]
+    fn the_box_is_not_taken_with_steps_close_by() {
+        let mut p = knows([0.0, 28.0], [0.0; 2]);
+        assert!(!p.is_pressed(&signs()));
+        assert!(p.is_pressed(&Signs { hurt: true, ..signs() }));
+        p.above.as_mut().unwrap().known.clear();
+        assert!(p.wants_to_know(&signs()).is_none(), "and not without a reason");
     }
 }

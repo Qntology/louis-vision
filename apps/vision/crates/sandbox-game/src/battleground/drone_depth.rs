@@ -23,11 +23,12 @@ use crate::render::GameFrame;
 pub const TWINS_M: f32 = 0.28;
 /// Two pictures of its flight are a pair if they were taken so far apart, if the way between goes across the look and not along it, and if both look nearly
 /// the same way: what one sees the other has to see too.
-const FLOWN_M: (f32, f32) = (0.8, 4.0);
+const FLOWN_M: (f32, f32) = (0.8, 7.0);
 const FORWARD: f32 = 0.45;
 const SLANTS: f32 = 0.6;
-const TURNED: f32 = 0.20;
-/// The nearest thing may be so many times nearer than half its height for a pair that lies far apart: what shifts by more points than this is not asked for.
+const TURNED: f32 = 0.40;
+/// What shifts by more points than this is not asked for. Of two places far apart the nearest thing in the picture, which is somewhat nearer than the ground
+/// straight below, still has to be within that.
 const MOST_PX: f32 = 120.0;
 /// Farther than this nothing is asked for.
 pub const ASKED_M: f32 = 90.0;
@@ -72,7 +73,7 @@ pub fn flown(a: &AirCam, b: &AirCam, high: f32) -> Option<f32> {
     let ([right, up, ahead], other) = (ways_of(a), ways_of(b)[2]);
     let d = [0, 1, 2].map(|k| b.at[k] - a.at[k]);
     let base = dot(d, d).sqrt();
-    let most = FLOWN_M.1.min(high * 0.5 * MOST_PX / (a.focal / 2.0));
+    let most = FLOWN_M.1.min(high * 0.7 * MOST_PX / (a.focal / 2.0));
     (base > FLOWN_M.0 && base < most && dot(ahead, d).abs() < FORWARD * base && dot(up, d).abs() < SLANTS * base && dot(right, d).abs() > 0.5 * base && dot(ahead, other) > TURNED.cos()).then_some(base)
 }
 
@@ -281,6 +282,16 @@ mod tests {
         assert!(e.middle < 1.5 && e.filled > 0.4, "{e:?}");
     }
 
+    /// The drone swings after its point: turned by nearly as much as is allowed it is still the other half of a good pair, only less of it is in both.
+    #[test]
+    fn a_pair_turned_as_far_as_is_allowed_is_still_a_good_one() {
+        let (g, cam) = over_a_village();
+        let right = ways_of(&cam)[0];
+        let other = AirCam { at: [0, 1, 2].map(|k| cam.at[k] + right[k] * 2.0), yaw: cam.yaw + 0.5, tilt: cam.tilt + 0.15, ..cam };
+        let e = errs(&g, &by_flight((&from_air::picture(&g, &cam), &cam), (&from_air::picture(&g, &other), &other), 15.0).unwrap());
+        assert!(e.middle < 1.5 && e.filled > 0.25, "{e:?}");
+    }
+
     #[test]
     fn who_flies_straight_ahead_or_has_turned_away_has_no_pair() {
         let (_, cam) = over_a_village();
@@ -288,8 +299,8 @@ mod tests {
         let at = |way: [f32; 3], by: f32| AirCam { at: [0, 1, 2].map(|k| cam.at[k] + way[k] * by), ..cam };
         assert!(flown(&cam, &at(right, 2.0), 15.0).is_some());
         assert!(flown(&cam, &at(ahead, 2.0), 15.0).is_none());
-        assert!(flown(&cam, &at(right, 0.3), 15.0).is_none() && flown(&cam, &at(right, 6.0), 30.0).is_none());
-        assert!(flown(&cam, &AirCam { yaw: cam.yaw + 0.5, ..at(right, 2.0) }, 15.0).is_none());
+        assert!(flown(&cam, &at(right, 0.3), 15.0).is_none() && flown(&cam, &at(right, 8.0), 40.0).is_none() && flown(&cam, &at(right, 6.0), 8.0).is_none());
+        assert!(flown(&cam, &AirCam { yaw: cam.yaw + 1.1, ..at(right, 2.0) }, 15.0).is_none());
     }
 
     #[test]
