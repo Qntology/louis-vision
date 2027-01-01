@@ -478,6 +478,20 @@ mod tests {
     }
 
     #[test]
+    fn the_player_takes_a_sight_for_its_short_gun_and_passes_one_that_does_not_go_on_it() {
+        for (kind, make, takes) in [(DOT, RAILED, true), (HOLO, RAILED, true), (DOT, 1, false), (FOUR, RAILED, false)] {
+            let mut b = plain();
+            b.third = false;
+            (b.fighters[0].gun, b.fighters[0].mag, b.fighters[0].spare) = (2, 25, 75);
+            let at = [201.8, b.player().y, 65.0];
+            b.lays(Find::Part { slot: SIGHT as u8, kind }, Some(make), at);
+            let mut player = Survivor::of(&b.config);
+            play_on(&mut b, &mut player, &mut Numb, 600, ALL, false).unwrap();
+            assert_eq!(b.player().kit.parts.0[SIGHT] == kind, takes, "sight {kind} made for {make}: {:?}", player.hands.counts);
+        }
+    }
+
+    #[test]
     fn who_is_out_of_rounds_takes_any_gun_that_has_some() {
         let piece = |gun: u8, mag: u32| Piece { gun, mag, parts: usual(gun) };
         let holds = |spare: [u32; 4]| Holds { hand: Some(piece(0, 0)), other: Some(piece(1, 0)), rounds: Some(spare), fit: true, two: true, ..Holds::default() };
