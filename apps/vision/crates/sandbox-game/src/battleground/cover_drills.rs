@@ -373,6 +373,10 @@ pub struct Fought {
     /// Of its four sides so many were truly covered while it was behind something, in the mean of so many looks.
     pub sides: f32,
     pub sides_n: u32,
+    /// Of a drone that followed him: how often it showed somebody where he is, how often it was shot down, and his glances at its picture.
+    pub given_away: u32,
+    pub drones_lost: u32,
+    pub glances: super::survivor::by_his_drone::Did,
 }
 
 /// How much of the body of `i` lies open to a round from an eye.
@@ -479,6 +483,9 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     // With what `BATTLE_TRY` says besides, as in a match.
     with_rules(&mut player, &b.config, &[how.words(), &std::env::var("BATTLE_TRY").unwrap_or_default()].join(","));
     player.behind.told = begins.told;
+    if player.has_a_follower() {
+        (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, super::drone::LASTS);
+    }
     let (far, way) = { let (a, c) = (&b.fighters[0], &b.fighters[1]); ((a.x - c.x).hypot(a.z - c.z), (c.x - a.x).atan2(c.z - a.z)) };
     player.has_heard_a_shot(way, far);
     let mut end = Fought { seed, kind: cover.kind, r: cover.place.r, far, ..Fought::default() };
@@ -526,6 +533,7 @@ pub fn at_cover(seed: u64, config: BattleConfig, level: super::Level, how: How, 
     let (open, much) = b.lies_open.unwrap_or_default();
     (end.showed_s, end.showed) = (open as f32 / 30.0, much / open.max(1) as f32);
     (end.outs, end.came, end.pairs, end.ms, end.did) = (did.outs, did.came, did.pairs, did.ms / did.pairs.max(1) as f32, did);
+    (end.given_away, end.drones_lost, end.glances) = (b.tally.given_away, b.tally.drones_lost, player.followed_did());
     (end.outs_left, end.first_shot, end.into_cover) = (did.outs_left, b.tally.first_shot, b.tally.into_cover);
     (end.sides, end.sides_n) = (sides.0 as f32 / sides.1.max(1) as f32, sides.1);
     Ok(end)

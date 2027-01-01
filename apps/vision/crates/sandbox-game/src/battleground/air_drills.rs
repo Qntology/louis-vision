@@ -18,6 +18,8 @@ use super::{BattleConfig, Level, SoundKind, StepInput, STEPS_PER_S};
 pub enum With {
     Nothing,
     Drone(Eyes, Rules),
+    /// One that follows him; whether he takes its depth.
+    Follower(bool),
 }
 
 /// Seconds a fight lasts at most.
@@ -35,6 +37,10 @@ pub struct Scouted {
     pub taken: u32,
     pub lost_drone: bool,
     pub did: Did,
+    /// Of one that followed him, as in cover_drills.rs.
+    pub given_away: u32,
+    pub drones_lost: u32,
+    pub glances: super::survivor::by_his_drone::Did,
     /// When the first round came near him: how many degrees beside whoever fired he looked, how far off that was, and how old his knowledge from above was, in
     /// seconds (0: none).
     pub beside: Option<f32>,
@@ -54,7 +60,16 @@ pub fn rules(others: u32) -> BattleConfig {
 
 /// The place: both on dry ground, something solid about, and no look from one to the other. None: this island has no such place.
 pub fn set(seed: u64, others: u32) -> Option<Battle> {
-    let mut b = Battle::new(seed ^ 0x6169_7262, rules(others));
+    set_by(seed, others, rules(others))
+}
+
+/// By all the rules of the field, with the camera on his chest.
+pub fn field_rules(others: u32) -> BattleConfig {
+    BattleConfig { size_m: 500.0, bots: others, bots_play: Level::High, like: false, ..BattleConfig::field() }
+}
+
+pub fn set_by(seed: u64, others: u32, rules: BattleConfig) -> Option<Battle> {
+    let mut b = Battle::new(seed ^ 0x6169_7262, rules);
     (b.config.like, b.goes_on, b.air) = (true, true, None);
     // Its rim has to be on the map, or the player asks the map for ever where it is.
     let whole = Zone { x: 250.0, z: 250.0, r: 235.0 };
@@ -117,8 +132,8 @@ pub fn fights_on(b: Battle, with: With, comes: bool, each: impl FnMut(&Battle, &
 
 /// One who waits behind a house, a rock or a wall, armed and looking the way the player has to come: the next zone lies beyond him and the time is short.
 /// None: no such place.
-pub fn waits_there(seed: u64) -> Option<Battle> {
-    let mut b = set(seed, 1)?;
+pub fn waits_there(seed: u64, rules: BattleConfig) -> Option<Battle> {
+    let mut b = set_by(seed, 1, rules)?;
     let (me, him) = ((b.fighters[0].x, b.fighters[0].z), (b.fighters[1].x, b.fighters[1].z));
     let far = (him.0 - me.0).hypot(him.1 - me.1);
     let way = ((him.0 - me.0) / far, (him.1 - me.1) / far);
@@ -145,7 +160,8 @@ pub fn waits(b: Battle, with: With) -> Result<Scouted, String> {
 fn runs(mut b: Battle, with: With, foe: Foe, mut each: impl FnMut(&Battle, &Survivor)) -> Result<Scouted, String> {
     let mut player = Survivor::of(&b.config);
     player.thinks = 2;
-    player.flies_by(match with { With::Nothing => None, With::Drone(eyes, rules) => Some((eyes, rules)) });
+    player.is_followed(match with { With::Follower(sees) => Some(sees), _ => None });
+    player.flies_by(match with { With::Nothing | With::Follower(_) => None, With::Drone(eyes, rules) => Some((eyes, rules)) });
     if with != With::Nothing {
         (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, LASTS);
     }
@@ -206,6 +222,9 @@ fn runs(mut b: Battle, with: With, foe: Foe, mut each: impl FnMut(&Battle, &Surv
         taken: b.under_fire.iter().filter(|u| u.what == "hit").count() as u32,
         lost_drone: with != With::Nothing && me.alive && me.kit.pack.drone == 0 && !b.drones.iter().any(|d| d.by == 0 && d.is_whole()),
         did: player.box_did(),
+        given_away: b.tally.given_away,
+        drones_lost: b.tally.drones_lost,
+        glances: player.followed_did(),
         beside: b.under_fire.first().map(|u| u.off.abs()),
         at_m: b.under_fire.first().map_or(0.0, |u| u.far),
         old_s: old.unwrap_or(0.0),

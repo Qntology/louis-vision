@@ -5,7 +5,7 @@
 
 use sandbox_game::battleground::drone_depth::{by_flight, by_twins, errs, ways_of, Erred};
 use sandbox_game::battleground::from_air::{picture, AirCam};
-use sandbox_game::battleground::air_drills::{fights_on, stands_there, waits, waits_there, scouts, set, strays, Scouted, With};
+use sandbox_game::battleground::air_drills::{field_rules, fights_on, rules, set_by, stands_there, waits, waits_there, scouts, set, strays, Scouted, With};
 use sandbox_game::battleground::drone_depth::{by_a_ruler, TWINS_M};
 use sandbox_game::battleground::map_from_above::{far, whom_it_sees, Above, Kind};
 use sandbox_game::battleground::survivor::from_above::{Eyes, Rules};
@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "map" => map(args[2].parse()?, args[3].parse()?, args.get(4).is_some_and(|a| a == "ruler")),
         "follow" => follow(&args[2])?,
         "sight" => sight(args[2].parse()?, args[3].parse()?, args.get(4).map(String::as_str))?,
+        "duel" => duel(args[2].parse()?, args[3].parse()?, &args[4], &args[5])?,
         "over" => over(args[2].parse()?, args[3].parse()?)?,
         "strays" => strayed(args[2].parse()?, args[3].parse()?, args.get(4).is_some_and(|a| a == "ruler")),
         "fights" => fights(args[2].parse()?, args[3].parse()?, args[4].parse()?, args.get(5).map_or("without,ruler,blind", |s| s))?,
@@ -170,7 +171,8 @@ fn sight(first: u64, places: u64, folder: Option<&str>) -> Result<(), Box<dyn st
     use rayon::prelude::*;
     let at = [("1-4", 1.0f32, 4.0f32), ("8", 6.5, 9.5), ("15", 12.0, 18.0), ("25", 20.0, 30.0), ("40", 33.0, 47.0)];
     let arms = ["alone", "twins", "weave", "fused"];
-    for (hour, dark) in [("day", 0.0f32), ("dusk", 0.5), ("night", 1.0)] {
+    let hours = std::env::var("HOURS").unwrap_or("day,dusk,night".into());
+    for (hour, dark) in [("day", 0.0f32), ("dusk", 0.5), ("night", 1.0)].into_iter().filter(|h| hours.split(',').any(|w| w == h.0)) {
         for does in [Does::Stands, Does::Walks, Does::Runs] {
             if folder.is_some() && dark > 0.0 && folder != Some("cover") || folder.is_some() && does != Does::Stands { continue; }
             let all: Vec<_> = (0..places).into_par_iter().filter_map(|k| {
@@ -236,6 +238,35 @@ fn paint(folder: &str, seed: u64, frame: &sandbox_game::render::GameFrame, all: 
     std::fs::write(std::path::Path::new(folder).join(format!("depth{seed}.ppm")), all)
 }
 
+/// `duel FIRST TIMES cover|open|waits none|hum|sight`: fights by all rules of the field, a line of JSON for each (scripts/pairs.py): at a cover three metres off
+/// that he has to find, one against one from forty metres, and against one who waits; without a drone, with one that only follows, and with its depth.
+fn duel(first: u64, times: u64, what: &str, arm: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use rayon::prelude::*;
+    use sandbox_game::battleground::cover_drills::{at_cover, Begins, How};
+    use sandbox_game::battleground::Level;
+    // The words have to be there before anybody asks for them.
+    std::env::set_var("BATTLE_TRY", match arm { "none" => "", "hum" => "follow-hum", "sight" => "follow-sight", _ => return Err("none, hum or sight".into()) });
+    let with = match arm { "none" => With::Nothing, "hum" => With::Follower(false), _ => With::Follower(true) };
+    let lines: Vec<String> = (first..first + times).into_par_iter().filter_map(|seed| {
+        let line = match what {
+            "cover" => serde_json::to_value(at_cover(seed, field_rules(1), Level::High, How::Leans, Begins { beside: 3.0, told: false, after_s: std::env::var("COVER_AFTER").map_or(8.0, |v| v.parse().expect("seconds")) }, |b, _| {
+                if std::env::var_os("SAY").is_some() {
+                    let (me, he) = (b.player(), &b.fighters[1]);
+                    eprintln!("{seed} t{} me {:.1},{:.1} yaw {:.2} stance {} lean {:.1} hp {:.0} box {:?} | he {} {:.1},{:.1} hp {:.0} | drone {:?} shows {}", b.step, me.x, me.z, me.yaw, me.stance, me.lean, me.health, me.kit.change, he.alive, he.x, he.z, he.health, b.follower().map(|d| d.at), me.kit.pack.shows);
+                }
+            }).ok()?),
+            "open" => serde_json::to_value(scouts(set_by(seed, 1, field_rules(1))?, with, |_, _| {}).ok()?),
+            _ => serde_json::to_value(waits(waits_there(seed, field_rules(1))?, with).ok()?),
+        };
+        let mut line = line.ok()?;
+        line["seed"] = seed.into();
+        println!("{line}");
+        Some(line.to_string())
+    }).collect();
+    eprintln!("{what} {arm}: {} fights", lines.len());
+    Ok(())
+}
+
 /// `over FIRST PLACES`: one stands behind something, and he has grenades, or one hangs under his drone: whether he uses it, and how near it bursts.
 fn over(first: u64, places: u64) -> Result<(), Box<dyn std::error::Error>> {
     for hangs in [true, false] {
@@ -282,7 +313,7 @@ fn fights(first: u64, times: u64, others: u32, with: &str) -> Result<(), Box<dyn
         // One seed beside the other: each is its own island, so the count is the same.
         let mut all: Vec<(u64, Scouted)> = (first..first + times).into_par_iter().filter_map(|seed| {
             let begun = std::time::Instant::now();
-            let s = if others == 0 { waits(waits_there(seed)?, with) } else { scouts(set(seed, others)?, with, |_, _| {}) }.expect("a fight runs through");
+            let s = if others == 0 { waits(waits_there(seed, rules(1))?, with) } else { scouts(set(seed, others)?, with, |_, _| {}) }.expect("a fight runs through");
             if std::env::var_os("SAY").is_some() { println!("  {name} {seed} {:.0} s {s:?}", begun.elapsed().as_secs_f32()); }
             Some((seed, s))
         }).collect();

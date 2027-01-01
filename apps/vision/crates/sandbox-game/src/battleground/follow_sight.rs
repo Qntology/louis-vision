@@ -146,6 +146,98 @@ pub fn plain(k: &Known) -> Vec<f32> {
     k.iter().map(|k| k.map_or(f32::NAN, |k| k.0)).collect()
 }
 
+/// What one moment of a glance shows: its picture and where it was, beside his feet as its instruments and his beacon have it; of the second moment also the
+/// picture of its other camera.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    /// As its own instruments have it, which know a small move well; and the same beside him, which is known less well.
+    cam: AirCam,
+    believes: AirCam,
+    picture: GameFrame,
+    other: Option<GameFrame>,
+}
+
+/// The pictures of the drone that follows him, if they are on his screen now.
+pub fn glances(game: &Battle, both: bool) -> Option<Shown> {
+    game.sees_from_above()?;
+    let cam = its_camera(game)?;
+    let me = game.player();
+    let mut rolls = Dice(game.seed ^ game.step.wrapping_mul(0x9e37_79b9_7f4a_7c15), 0);
+    let picture = picture(game, &cam);
+    let other = both.then(|| from_air::picture(game, &super::drone_depth::twins(&cam)[1]));
+    // From his feet, his own way being ahead: his compass and its are as good as one.
+    let beside = AirCam { at: [cam.at[0] - me.x, cam.at[1] - me.y, cam.at[2] - me.z], yaw: cam.yaw - me.yaw, ..cam };
+    let (s, c) = me.yaw.sin_cos();
+    let at = [beside.at[0] * c - beside.at[2] * s, beside.at[1], beside.at[0] * s + beside.at[2] * c];
+    let cam = rolls.beside(&AirCam { at, ..beside }, MOVED_M, 0.001);
+    Some(Shown { cam, believes: rolls.beside(&cam, BESIDE_M, TURNED), picture, other })
+}
+
+/// What a whole glance says of how far everything is, and the picture that is of.
+pub struct Glanced<'a> {
+    last: &'a Shown,
+    depths: Vec<Depth>,
+}
+
+pub fn of_a_glance(shown: &[Shown]) -> Option<Glanced<'_>> {
+    let last = shown.iter().rev().find(|s| s.other.is_some())?;
+    let twins = matched(&last.picture, last.other.as_ref()?, &last.cam, &super::drone_depth::twins(&last.cam)[1], false)?;
+    let pair = shown.iter().filter(|s| s.other.is_none()).find_map(|s| {
+        let base = [0, 1, 2].map(|k| s.cam.at[k] - last.cam.at[k]).iter().map(|v| v * v).sum::<f32>().sqrt();
+        (base > 0.25).then(|| matched(&last.picture, &s.picture, &last.cam, &s.cam, true)).flatten()
+    });
+    let pair = pair.map(|mut p| { set_right(&mut p, &twins); p });
+    let depths = std::iter::once(twins).chain(pair).map(|d| without_him(&Depth { cam: last.believes, ..d })).collect();
+    Some(Glanced { last, depths })
+}
+
+/// The same as he would see it if he stood so and looked so far to the right of where he does: how far everything is, and a picture of it in the colours the
+/// drone has.
+pub fn his_view(all: &Glanced, stance: usize, right: f32) -> (Vec<f32>, GameFrame) {
+    let last = all.last;
+    let him = AirCam { at: [right.sin() * super::bodycam::BEFORE, super::bodycam::HIGH[stance.min(2)], right.cos() * super::bodycam::BEFORE], yaw: right, tilt: 0.0, focal: 512.0, tube: 0 };
+    let known: Vec<Known> = all.depths.iter().map(|d| into_his_picture(d, &him, BESIDE_M)).collect();
+    let depth = plain(&together(&known.iter().collect::<Vec<_>>()));
+    // The colours: every point asks the picture of the drone where it lies there.
+    let to_him = ways_of(&him);
+    let mut frame = GameFrame { width: super::FRAME_W, height: super::FRAME_H, rgb: vec![0; 2 * W * 2 * H * 3] };
+    let colours: Vec<[u8; 3]> = (0..W * H).into_par_iter().map(|i| {
+        let z = depth[i];
+        if !z.is_finite() {
+            return [0; 3];
+        }
+        let (a, b) = (((i % W) as f32 + 0.5 - W as f32 / 2.0) / 256.0 * z, (H as f32 / 2.0 - (i / W) as f32 - 0.5) / 256.0 * z);
+        let p = [0, 1, 2].map(|k| him.at[k] + to_him[2][k] * z + to_him[0][k] * a + to_him[1][k] * b);
+        match from_air::point_of(&last.believes, p) {
+            Some((x, y, _)) if x >= 0.0 && y >= 0.0 && x < 2.0 * W as f32 && y < 2.0 * H as f32 => last.picture.pixel(x as u32, y as u32),
+            _ => [0; 3],
+        }
+    }).collect();
+    let mut was = [96u8, 100, 84];
+    for i in 0..W * H {
+        // Where nothing is known it goes on as beside it.
+        if colours[i] != [0; 3] { was = colours[i] }
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let at = ((i / W * 2 + dy) * 2 * W + i % W * 2 + dx) * 3;
+            frame.rgb[at..at + 3].copy_from_slice(&was);
+        }
+    }
+    (depth, frame)
+}
+
+/// He stands in its picture himself, and is nothing that stands before him.
+fn without_him(d: &Depth) -> Depth {
+    let mut d = d.clone();
+    for y in 0..H {
+        for x in 0..W {
+            if d.place(x, y).is_some_and(|p| p[0].hypot(p[2]) < 0.75 && p[1] > 0.05) {
+                d.ahead[y * W + x] = f32::NAN;
+            }
+        }
+    }
+    d
+}
+
 /// What he does meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Does {
@@ -318,6 +410,30 @@ mod tests {
         let mut off: Vec<f32> = pair.ahead.iter().zip(&truly).map(|(z, t)| (z - t).abs() / t).collect();
         off.sort_by(f32::total_cmp);
         assert!(off[off.len() / 2] < 0.01, "{}", off[off.len() / 2]);
+    }
+
+    /// From one place right beside a rock, by all rules, with nothing but the two moments of a glance: he has it before him as the truth has it.
+    #[test]
+    fn a_glance_shows_him_what_stands_before_him() {
+        let (mut asked, mut found) = (0, 0);
+        for seed in 981_401..981_411 {
+            let Some(mut b) = sets(seed, true, 0.0) else { continue };
+            let him = his_camera(&b);
+            let t = from_air::metres_to_all(&b, &him);
+            let d = Depth { cam: him, base: 1.0, ahead: Vec::new(), flown: false };
+            let truth: Vec<f32> = (0..W * H).map(|i| t[i] * d.along((i % W) as f32, (i / W) as f32)).collect();
+            let stood = super::super::cover_drills::stood(&b);
+            let near = |depth: Vec<f32>, f: &GameFrame| reads_a_depth(depth, f, &stood).and_then(|s| s.uprights.iter().filter(|u| u.high > 0.7 && u.way().1 < 4.0 && u.ends[0][0] < 0.8 && u.ends[1][0] > -0.8).min_by(|a, b| a.way().1.total_cmp(&b.way().1)).copied());
+            let Some(there) = near(truth, &super::super::cover_drills::looks_at(&b)) else { continue };
+            b.act_unseen(&[StepInput::hold(&[super::super::drone_follow::SHOWS], 1)]).unwrap();
+            let mut shown = vec![glances(&b, false).unwrap()];
+            b.act_unseen(&[StepInput::wait(9)]).unwrap();
+            shown.push(glances(&b, true).unwrap());
+            let (depth, frame) = his_view(&of_a_glance(&shown).unwrap(), 0, 0.0);
+            asked += 1;
+            found += usize::from(near(depth, &frame).is_some_and(|u| (u.way().1 - there.way().1).abs() < 0.35 && (u.high - there.high).abs() < 0.45));
+        }
+        assert!(asked >= 6 && found * 4 >= asked * 3, "{found} of {asked}");
     }
 
     #[test]

@@ -457,6 +457,7 @@ impl Battle {
         if sees {
             if let Some(known) = self.drone_shows_its_owner(k) {
                 self.fighters[i].mind.known = Some(known);
+                self.tally.given_away += u32::from(known.who == self.me);
                 return false;
             }
         }

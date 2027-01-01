@@ -299,7 +299,7 @@ impl Covers {
 
     /// After a look: what is there is written down or put right, and what should have been there and was not is forgotten.
     /// `people`: columns of the later picture where somebody stood in either of the two; `foe`: where one it saw a moment ago is.
-    fn looked(&mut self, seen: &Seen, yaw: f32, s: &Stood, now: u64, people: &[f32], foe: Option<P>) {
+    pub(super) fn looked(&mut self, seen: &Seen, yaw: f32, s: &Stood, now: u64, people: &[f32], foe: Option<P>) {
         // Somebody stands up from the ground as a trunk does, and what stops rounds does not run. As wide as he is and where he was, it is he.
         let nobody = |u: &Upright| u.wide() > 1.4 || people.iter().all(|x| *x < u.looks.shown[0] as f32 - 7.0 || *x > u.looks.shown[2] as f32 + 7.0);
         let is_he = |p: &Place| p.r < 0.7 && foe.is_some_and(|f| far(sub(f, p.middle)) < 2.0);
@@ -712,6 +712,11 @@ impl Behind {
     /// The map lies open: so far from where it stands is the middle of the next zone.
     pub fn knows_the_zone(&mut self, off: P, r: f32) {
         self.zone = Some((on(self.covers.at, off, 1.0), r));
+    }
+
+    /// Where he is whom it saw a moment ago.
+    pub(super) fn seen_foe(&self, now: u64) -> Option<P> {
+        self.foe.filter(|f| f.3 && now < f.2 + 120).map(|f| f.0)
     }
 
     /// Somebody was seen there from above.
@@ -1313,6 +1318,13 @@ impl Survivor {
         }
         match self.behind.task.take()? {
             Task::Looks { mut left, way, why } => {
+                if self.has_glanced() {
+                    // His drone has shown him what stands about: no steps aside, no turns.
+                    left.clear();
+                } else if !left.is_empty() && self.may_glance() {
+                    self.behind.task = Some(Task::Looks { left, way, why });
+                    return Some(self.begins_a_glance(yaw, way));
+                }
                 // Not where something behind it pushes the camera: up or down does not help there.
                 if let Some(at) = self.behind.no_room.take().filter(|_| self.behind.refused.is_some_and(|r| r != Refused::Pushed)) {
                     if turn_between(yaw, at).abs() < 0.05 && self.behind.whole {
@@ -1492,6 +1504,11 @@ impl Survivor {
         kept.spot = spot;
         kept.leaned = false;
         kept.waited += 1;
+        if !comes && kept.waited < 3 && self.may_glance() {
+            // Just come behind it: where its edges are and how high it is it says better than his own chest right before it.
+            self.behind.kept = Some(kept);
+            return Some(self.begins_a_glance(yaw, way));
+        }
         // By the camera on its chest nothing of its own stands before the edge.
         let faces = if self.chest { way } else { way - BESIDE_ITS_BACK };
         let off = turn_between(yaw, faces);

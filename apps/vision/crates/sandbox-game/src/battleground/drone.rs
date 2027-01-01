@@ -465,6 +465,7 @@ impl Battle {
         let (at, whose) = (d.at, d.by);
         self.sound(SoundKind::Crack, usize::MAX, at);
         self.loses_it(whose);
+        self.tally.drones_lost += u32::from(whose == self.me);
         self.in_his_seat(by, |b| b.tally.drones_shot += 1);
     }
 

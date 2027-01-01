@@ -29,6 +29,9 @@ mod doubts;
 /// What it does with a drone.
 #[path = "from_above.rs"]
 pub mod from_above;
+/// The drone that follows him, and what he has of it.
+#[path = "by_his_drone.rs"]
+pub mod by_his_drone;
 #[path = "knows_areas.rs"]
 mod knows_areas;
 #[path = "with_others.rs"]
@@ -489,6 +492,7 @@ pub struct Survivor {
     middle_way: Option<f32>,
     /// What a drone has shown it, where the rules know of drones.
     above: Option<Box<from_above::Scout>>,
+    follower: Option<Box<by_his_drone::Follower>>,
     /// Where his feet stand, told only while his picture is not painted, and only to know whether they have moved at all: two pictures of
     /// nothing are alike, and by those he would take himself to be caught at every step.
     feet: Option<[f32; 2]>,
@@ -547,7 +551,7 @@ impl Default for Survivor {
             chest: false, lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, by_map: None, slid: 0, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), rooms: Default::default(), middle_way: None, above: None, feet: None,
+            caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, by_map: None, slid: 0, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), rooms: Default::default(), middle_way: None, above: None, follower: None, feet: None,
         }
     }
 }
@@ -577,7 +581,7 @@ impl Survivor {
         let views = if config.body_camera { 0 } else { views };
         let shoulders = config.official_screen && !on_trial("fires-by-eye");
         let kneels = config.official_screen && on_trial("kneel");
-        Survivor { above: (config.drones && on_trial("scouts")).then(Default::default), throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), rooms: rooms_in::Rooms::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen && !config.body_camera, chest: config.body_camera, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
+        Survivor { above: (config.drones && on_trial("scouts")).then(Default::default), follower: by_his_drone::Follower::by_trial().filter(|_| config.drones), throws: config.throwables && config.official_screen && on_trial("throws-over"), behind: behind::Behind::of(config), rooms: rooms_in::Rooms::of(config), boots: config.kicks_doors && !on_trial("opens-softly"), own: super::arms::Own::of(config), hands: super::own_kit::Hands::of(config), vaults: config.close && !on_trial("no-vault"), views, shoulders, kneels, focal: if config.official_screen { super::view::OFFICIAL_FOCAL } else { super::view::focal() }, third: config.official_screen && !config.body_camera, chest: config.body_camera, like: config.like, real: config.real, size_m: config.size_m, ..Survivor::trained() }
     }
 
     /// Metres of a cell of the map it finds its way on.
@@ -1687,6 +1691,10 @@ impl Survivor {
             look
         };
         self.learns_of_cover(frame, signs);
+        if let Some(act) = self.minds_his_drone(frame, signs) {
+            self.tells_the_others(signs, &act);
+            return act;
+        }
         if let Some(act) = self.minds_the_box(signs, look) {
             // His feet stand still, and the mouse turns the drone and not him.
             self.tells_the_others(signs, &act);
@@ -2424,6 +2432,11 @@ impl Survivor {
         self.behind.moved = false;
         self.behind.fresh.clear();
         self.looks_from_above(game, told.people);
+        if self.glances_now() {
+            // One screen: of what is before him he sees nothing now.
+            self.takes_its_pictures(game);
+            look = Look { ways: std::mem::take(&mut look.ways), ..Look::default() };
+        }
         let held = self.leans_meanwhile();
         let mut act = self.decide(frame, &signs, &look);
         if trace && !self.behind.fresh.is_empty() {
