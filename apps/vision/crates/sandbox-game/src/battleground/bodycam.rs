@@ -1354,6 +1354,16 @@ pub(super) mod tests {
         drop(arms);
         shows(&mut b, 30.0, at.expect("somewhere they are wide"));
         assert!(free == 1 && people_shown(&b).is_empty());
+        // Nor is he told of whom where no picture is painted for him, by either way of counting: he saw through his own gun there.
+        b.signs_only = true;
+        let was = b.config.rooms;
+        for quick in [false, true] {
+            b.config.rooms = quick;
+            assert!(people_shown(&b).is_empty(), "quick {quick}");
+        }
+        shows(&mut b, 30.0, 0.0);
+        assert_eq!(people_shown(&b).len(), 1, "who stands free is told of");
+        b.config.rooms = was;
     }
 
     #[test]

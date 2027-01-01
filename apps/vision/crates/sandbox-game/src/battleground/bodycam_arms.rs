@@ -199,7 +199,8 @@ impl Battle {
     /// The same, all of it set off by so much.
     fn arms_moved<'a>(&'a self, pose: &Pose, by: V) -> Option<Arms<'a>> {
         let f = self.player();
-        if self.signs_only || f.blind > 0 || f.is_kicking() {
+        // Also where no picture is painted: whoever is told what there is to be seen does not see through his own gun (2027-01-01: he did).
+        if f.blind > 0 || f.is_kicking() {
             return None;
         }
         let w = self.worn_by(self.me);

@@ -78,6 +78,9 @@ fn arms(b: &mut Battle, i: usize, spare: u32) {
 /// places of everybody, and he is aimed at as the painter's count has it, a third of the way down what shows of him.
 pub(super) fn shown_by_lines(game: &Battle, eye: [f32; 3]) -> Vec<super::senses::Shown> {
     let mut all = Vec::new();
+    let arms = game.worn_camera().and_then(|pose| game.arms_before(&pose));
+    // His own gun and hands stand before much of it.
+    let free = |p: &[f32; 3]| arms.as_ref().is_none_or(|a| super::senses::pixel_of(game, *p).is_some_and(|(x, y, _)| !a.covers(x, y)));
     for (who, f) in game.fighters.iter().enumerate().filter(|(i, f)| *i != game.me && f.alive) {
         let (dx, dz) = (f.x - eye[0], f.z - eye[2]);
         let (far, head) = (dx.hypot(dz).max(0.1), f.eye());
@@ -88,7 +91,7 @@ pub(super) fn shown_by_lines(game: &Battle, eye: [f32; 3]) -> Vec<super::senses:
             let lean = if part > 0.5 { 1.0 } else { 0.0 };
             [f.x + (head[0] - f.x) * lean + dz / far * aside, f.y + (head[1] - f.y) * part, f.z + (head[2] - f.z) * lean - dx / far * aside]
         }));
-        let seen: Vec<[f32; 3]> = places.filter(|p| !game.blocked(eye, *p)).collect();
+        let seen: Vec<[f32; 3]> = places.filter(|p| !game.blocked(eye, *p) && free(p)).collect();
         let Some(top) = seen.iter().map(|p| p[1]).max_by(f32::total_cmp) else { continue };
         let low = seen.iter().map(|p| p[1]).fold(top, f32::min);
         let n = seen.len() as f32;
