@@ -174,7 +174,7 @@ pub fn picture(game: &Battle, cam: &AirCam) -> GameFrame {
     });
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
     if game.homes.is_some() && !warm {
-        house_lamps::hung(game, cam.at, frame.focal, &at, &mut rgb);
+        house_lamps::hung(game, cam.at, frame.focal, false, &at, &mut rgb);
     }
     if warm {
         lukewarm(&mut rgb, &whose);
@@ -232,7 +232,7 @@ fn through_the_tube(game: &Battle, cam: &AirCam, frame: &Frame, at: &dyn Fn(V) -
     let lamps = if t.gain <= 1.0 { Vec::new() } else { (0..game.fighters.len()).filter_map(|j| game.own_lamp(j)).filter(|l| night_sights::shows(l, frame.at) && !game.blocked(frame.at, l.at) && !game.smoked(frame.at, l.at)).filter_map(|l| at(l.at)).filter(|p| p.2 < night_sights::OWN_LAMP_SEEN_M).collect() };
     let round = 512.0 * t.wide.tan() * WIDER;
     let sky = |x: usize, y: usize| whose[y * W + x] == SKY;
-    Held { game, eye: frame.at, t, by_day, round, lamps, warm, whose: &|x, y| if sky(x, y) { 0 } else { whose[y * W + x] }, sky: &|x, y, _| sky(x, y) }.shows(rgb);
+    Held { game, eye: frame.at, t, by_day, round, worn: false, lamps, warm, whose: &|x, y| if sky(x, y) { 0 } else { whose[y * W + x] }, sky: &|x, y, _| sky(x, y) }.shows(rgb);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -443,7 +443,7 @@ impl<'a> Scene<'a> {
     }
 
     fn eye(&self) -> View<'a> {
-        View { game: self.game, eye: self.frame.at, yaw: self.yaw, focal: self.frame.focal, horizon: H as f32 / 2.0, rgb: Vec::new(), style: Some(*self.style), gloom: None }
+        View { game: self.game, eye: self.frame.at, yaw: self.yaw, focal: self.frame.focal, horizon: H as f32 / 2.0, rgb: Vec::new(), fars: None, worn: None, style: Some(*self.style), gloom: None }
     }
 
     /// The numbers of the blocks and of the bushes in the squares of the island that may be in the picture.

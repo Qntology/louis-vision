@@ -206,13 +206,13 @@ impl Battle {
         }
     }
 
-    /// Every lamp that shines into the eyes of somebody: how much, and where in his view.
-    pub(super) fn lamps_into(&self, j: usize) -> Vec<(f32, [f32; 2])> {
+    /// Every lamp that shines into the eyes of somebody: how much, where in his view, and where on the island.
+    pub(super) fn lamps_into(&self, j: usize) -> Vec<(f32, [f32; 2], [f32; 3])> {
         let (eye, gaze) = (self.fighters[j].eye(), self.gaze(j));
         self.lamps().iter().filter(|l| l.who != j && (eye[0] - l.at[0]).abs() < 45.0 && (eye[2] - l.at[2]).abs() < 45.0).map(|l| {
             let (dx, dy, dz) = (l.at[0] - eye[0], l.at[1] - eye[1], l.at[2] - eye[2]);
-            (ONE_LAMP * self.glares_at(l, j), [turn_between(gaze.0, dx.atan2(dz)), (dy / dx.hypot(dz).max(0.05)).atan() - gaze.1])
-        }).filter(|(much, _)| *much > 0.04).collect()
+            (ONE_LAMP * self.glares_at(l, j), [turn_between(gaze.0, dx.atan2(dz)), (dy / dx.hypot(dz).max(0.05)).atan() - gaze.1], l.at)
+        }).filter(|(much, _, _)| *much > 0.04).collect()
     }
 
     /// Where lamps are fired at, each counts: one leaves him what is beside it, and only several together take all from him. (The user's, 2027-01-01, by what
@@ -226,9 +226,9 @@ impl Battle {
             if into.is_empty() {
                 continue;
             }
-            let all = 1.0 - into.iter().map(|(much, _)| 1.0 - much).product::<f32>();
+            let all = 1.0 - into.iter().map(|(much, _, _)| 1.0 - much).product::<f32>();
             let sum = into.iter().map(|l| l.0).sum::<f32>();
-            let at = [0, 1].map(|k| into.iter().map(|(much, at)| much * at[k]).sum::<f32>() / sum);
+            let at = [0, 1].map(|k| into.iter().map(|(much, at, _)| much * at[k]).sum::<f32>() / sum);
             let kit = &mut self.fighters[j].kit;
             if all >= kit.dazzled {
                 kit.dazzled += (all - kit.dazzled) * 0.5;
@@ -387,6 +387,7 @@ fn stands_in(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<f32> {
 }
 
 /// How far a lamp reaches in every direction about its axis: what stands in its way throws a shadow. As the picture asks for it.
+#[derive(Clone)]
 pub struct Reaches {
     pub lamp: Lamp,
     /// To the right of its axis and up, as the rows of the net go.

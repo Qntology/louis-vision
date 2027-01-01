@@ -12,7 +12,7 @@ const WHITE: [f32; 3] = [240.0; 3];
 const INK: [u8; 3] = [240; 3];
 
 /// On the left of what he can throw, where neither the open map nor the plates of helmet and vest reach: two rows, one for each gun, and beside them the power of the sight and the lamp.
-const PLATE_AT: (usize, usize, usize, usize) = (112, 534, 134, 40);
+pub(super) const PLATE_AT: (usize, usize, usize, usize) = (112, 534, 134, 40);
 /// Right end of the first number of a row, of the second, of the third, the tops of both rows and the size of a dot.
 const FIRST: usize = PLATE_AT.0 + 32;
 const REST: usize = FIRST + 50;

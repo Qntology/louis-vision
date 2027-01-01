@@ -33,6 +33,7 @@ pub struct Dusk<'l> {
 }
 
 /// The darkness of one picture.
+#[derive(Clone)]
 pub struct Gloom<'a> {
     game: &'a Battle,
     eye: [f32; 3],
@@ -234,10 +235,20 @@ impl View<'_> {
 
     /// Where something is in the picture, and how far before the eye.
     pub(super) fn point_of(&self, p: [f32; 3]) -> Option<(f32, f32, f32)> {
+        if let Some(pose) = &self.worn {
+            return pose.pixel_of(p).filter(|p| p.2 > 0.2);
+        }
         let (dx, dz) = (p[0] - self.eye[0], p[2] - self.eye[2]);
         let off = turn_between(self.yaw, dx.atan2(dz));
         let ahead = dx.hypot(dz) * off.cos();
         (off.abs() < 1.3 && ahead > 0.2).then(|| (W as f32 / 2.0 + self.focal * off.tan(), self.horizon - self.focal * (p[1] - self.eye[1]) / ahead, ahead))
+    }
+
+    /// Where on the picture a way is that is said from the middle of his view.
+    fn in_his_view(&self, at: [f32; 2]) -> (f32, f32) {
+        let game = self.game;
+        let bent = self.worn.and_then(|pose| pose.falls_on(heading(game.looks() + at[0].clamp(-1.2, 1.2), (game.looks_up() + at[1]).clamp(-1.4, 1.4))));
+        bent.unwrap_or_else(|| (W as f32 / 2.0 + self.focal * at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * at[1].clamp(-1.2, 1.2).tan()))
     }
 
     /// Lamps straight into the eyes, as public pictures of such moments show it (read in numbers, no picture kept; docs/battleground_field_rules.md of the
@@ -249,8 +260,10 @@ impl View<'_> {
         // What his eyes have taken in by now, of what shines.
         let into = self.game.lamps_into(self.game.me);
         let taken = (all / (1.0 - into.iter().map(|l| 1.0 - l.0).product::<f32>()).max(0.05)).min(1.0);
-        let stars: Vec<[f32; 5]> = into.iter().map(|(much, at)| {
-            let (x, y) = (W as f32 / 2.0 + self.focal * at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * at[1].clamp(-1.2, 1.2).tan());
+        let stars: Vec<[f32; 5]> = into.iter().map(|(much, at, lamp)| {
+            // Through the bent lens it stands where that shows the lamp.
+            let bent = self.worn.and_then(|pose| pose.falls_on([0, 1, 2].map(|k| lamp[k] - pose.at[k])));
+            let (x, y) = bent.unwrap_or_else(|| self.in_his_view(*at));
             let much = much * taken;
             [x, y, (30.0 + 190.0 * much.powf(1.15)) * wide, 0.72 + 0.5 * much, x * 0.07]
         }).collect();
@@ -291,11 +304,20 @@ impl View<'_> {
             return;
         }
         shines(game, self.eye, self.focal, Some(game.me), &|p| self.point_of(p), rgb);
+        // Of the camera on his chest that comes after its film: the light is in the eyes behind it as well.
+        if self.worn.is_none() {
+            self.dazzles(rgb);
+        }
+    }
+
+    /// What a lamp in the eyes leaves of the picture.
+    pub(super) fn dazzles(&self, rgb: &mut [u8]) {
+        let game = self.game;
         let kit = game.player().kit;
         if kit.dazzled > 0.04 && kit.glares && game.config.lamps_draw_fire {
             self.burns_the_eyes(rgb, kit.dazzled);
         } else if kit.dazzled > 0.04 {
-            let (x, y) = (W as f32 / 2.0 + self.focal * kit.glare_at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * kit.glare_at[1].clamp(-1.2, 1.2).tan());
+            let (x, y) = self.in_his_view(kit.glare_at);
             let much = kit.dazzled;
             // While it shines all is washed out about it. After that a pale spot stays before the eye, wherever that looks.
             let (wide, ink, all, middle) = if kit.glares { (300.0 + 420.0 * much, [252.0, 250.0, 240.0], 0.45 * much, 1.25 * much) } else { (150.0 + 260.0 * much, [150.0, 164.0, 132.0], 0.18 * much, 1.1 * much) };

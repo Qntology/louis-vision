@@ -195,6 +195,10 @@ pub struct BattleConfig {
     /// Sights for the night lie about (night_sights.rs). With `parts`.
     #[serde(default)]
     pub night_sights: bool,
+    /// On foot the picture comes from a camera worn on the chest, through its lens (bodycam.rs), and not from the eye. With `close`; behind the shoulder, in
+    /// the air, at a wheel, in the water and through a scope all is as without it.
+    #[serde(default)]
+    pub body_camera: bool,
 }
 
 fn yes() -> bool {
@@ -214,7 +218,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, body_camera: false }
     }
 }
 
@@ -652,6 +656,8 @@ pub struct Battle {
     /// The rifle at the shoulder with the view still behind it: the right button held in the third person. A tap of it takes the sights.
     pub shouldered: bool,
     pub(super) sights: bool,
+    /// How the camera on his chest swings just now (bodycam.rs).
+    pub(super) worn: super::bodycam::Worn,
     pub(super) right_for: u32,
     /// The mouse moved while the wheel was open.
     pub(super) picked: bool,
@@ -839,7 +845,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen, picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -1458,6 +1464,9 @@ impl Battle {
         let now = self.step;
         self.noises.retain(|n| now - n.step < 45);
         self.each_in_his_seat(|b, _| b.counts_him());
+        if self.config.body_camera {
+            self.each_in_his_seat(|b, _| b.camera_swings());
+        }
         let left = (0..self.players()).any(|i| self.fighters[i].alive);
         if self.raid.is_some() && self.raid_goes_on() || !left || !self.goes_on && !self.somebody_else_lives() {
             self.over = true;
@@ -1477,7 +1486,7 @@ impl Battle {
             return;
         }
         // In the air and at a wheel as well: a player who pressed it there took itself to look by the eye for the whole match, and it was the other way about.
-        self.third ^= self.pressed(input, "v");
+        self.third ^= self.pressed(input, "v") && !self.config.body_camera;
         match (self.air, self.drives) {
             (Some(air), _) => self.fly_in(input, air),
             (None, Some(car)) => {
@@ -1702,7 +1711,7 @@ impl Battle {
 
     /// Yaw and pitch of a round of the player: to what the cross in the middle of the picture lies on. From behind the shoulder that is not
     /// straight on from the eye.
-    fn to_the_cross(&self) -> (f32, f32) {
+    pub(super) fn to_the_cross(&self) -> (f32, f32) {
         let me = &self.fighters[self.me];
         let (eye, cam) = (me.eye(), self.camera());
         // By the rules of the old island, and with the head turned aside, it goes where the body looks.
