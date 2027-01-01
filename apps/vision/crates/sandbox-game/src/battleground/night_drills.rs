@@ -161,9 +161,12 @@ mod tests {
     #[test]
     fn a_lamp_gives_him_away_from_afar_and_shields_him_near_by() {
         // From where nobody would be seen in the dark a lamp draws rounds, also when it looks past.
-        let (off, on, past) = (of(60.0, Shines::Off), of(60.0, Shines::AtHim), of(35.0, Shines::Past));
-        println!("60 m: hit {} times with it off, {} with it on; 35 m past him {}", off.0, on.0, past.0);
-        assert!(on.0 > off.0 + 0.5, "{off:?} {on:?}");
+        let first = |far: f32, shines: Shines| (0..10).map(|s| shot_at(990_800 + s, 1.0, far, shines).first).sum::<f32>() / 10.0;
+        for far in [50.0, 70.0] {
+            let (off, on) = (first(far, Shines::Off), first(far, Shines::AtHim));
+            println!("{far} m: hit first after {off:.1} s with it off, {on:.1} s with it on");
+            assert!(on < off * 0.6, "{far} m: {off} {on}");
+        }
         // Near by who has it in his face fires on, and hits less often.
         for far in [8.0, 14.0] {
             let (off, on) = (of(far, Shines::Off), of(far, Shines::AtHim));
@@ -183,6 +186,7 @@ mod tests {
             arms(&mut b, 0, true);
             arms(&mut b, 1, false);
             (b.fighters[1].yaw, b.fighters[0].kit.lamp_on, b.fighters[0].raised) = (std::f32::consts::PI, true, 1.0);
+            (b.fighters[1].goal, b.fighters[0].yaw) = ((400.0, 400.0), 0.0);
             (0..150).for_each(|_| b.advance(&StepInput::wait(1)));
             (b.fighters[1].fired_at.is_some(), off(&b, 1, 0).abs() < 0.2)
         };

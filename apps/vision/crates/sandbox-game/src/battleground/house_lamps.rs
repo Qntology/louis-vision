@@ -302,7 +302,7 @@ impl View<'_> {
             let (long, r) = (half * one, (if l.kind == Fixture::Tube { 0.03 } else if l.broke.is_some() { 0.035 } else { 0.08 }) * one);
             let halo = if much > 0.0 { (10.0 + 0.5 * one * dark) * much } else { 0.0 };
             let ink = if much > 0.0 { INKS[l.kind as usize].map(|k| 250.0 * k) } else if l.broke.is_some() { [38.0, 36.0, 34.0] } else { [176.0, 176.0, 170.0] };
-            let ink = if much > 0.0 { ink } else { let light = game.light_at(l.at); ink.map(|v| v * light) };
+            let ink = if much > 0.0 { ink } else { let light = game.light_at(l.at) * if self.worn.is_some() { 0.12 } else { 1.0 }; ink.map(|v| v * light) };
             let reach = (r + 2.4 * halo + 1.5).min(200.0);
             for row in (y - reach).max(0.0) as usize..((y + reach + 1.0).max(0.0) as usize).min(H) {
                 for column in (x - long - reach).max(0.0) as usize..((x + long + reach + 1.0).max(0.0) as usize).min(W) {

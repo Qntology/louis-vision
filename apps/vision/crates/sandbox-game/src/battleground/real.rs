@@ -123,7 +123,12 @@ impl Battle {
         let wall = self.first_block(b.at, d, long);
         self.breaks_panes(b.at, d, long.min(wall), b.by);
         let struck = (0..self.fighters.len()).filter(|&j| j != b.by && self.fighters[j].alive).filter_map(|j| hits(b.at, d, &self.fighters[j]).filter(|(t, _)| *t < long && *t < wall).map(|(t, head)| (t, j, head)));
-        if let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) {
+        let struck = struck.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((k, _)) = self.drone_in_the_way(b.at, d, long.min(wall)).filter(|(_, t)| struck.is_none_or(|s| *t < s.0)) {
+            self.strikes_drone(k, b.by, b.gun.damage * falls_off(b.gone));
+            return false;
+        }
+        if let Some((t, j, head)) = struck {
             let high = b.at[1] + d[1] * t - self.fighters[j].y;
             let legs = !head && self.fighters[j].stance < 2 && high < TALL[self.fighters[j].stance] * 0.47;
             let part = head.then(|| super::armour::HeadPart::of(&self.fighters[j], [0, 1, 2].map(|k| b.at[k] + d[k] * t), d));

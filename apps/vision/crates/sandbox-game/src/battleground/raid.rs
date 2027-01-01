@@ -104,7 +104,7 @@ pub fn ware_of(what: &Find) -> Option<u8> {
     match what {
         Find::Gun(p) => Some(wares::GUN + p.gun % 4),
         Find::Part { slot, kind } => Some(wares::PART + KINDS[..*slot as usize].iter().sum::<u8>() + kind - 1),
-        Find::Wear(_) => None,
+        Find::Wear(_) | Find::Drone { .. } | Find::Wire => None,
     }
 }
 

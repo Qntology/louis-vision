@@ -65,6 +65,9 @@ pub struct Hands {
     /// It has seen daylight in this match: then what is dark is a room.
     day: bool,
     changed_at: Option<u64>,
+    /// Drones and wires are of these rules, and what the plate says it has of them.
+    flies: bool,
+    pub pack: super::drone_signs::Has,
     /// What it has before its eyes, and when it wants its hands for that (wear.rs).
     pub eyes: super::wear::Eyes,
     /// For the log: how often it took something of all this up, left it, changed guns, put the lamp on and took the sights.
@@ -81,7 +84,7 @@ pub fn lightness(frame: &GameFrame) -> f32 {
 
 impl Hands {
     pub fn of(config: &super::BattleConfig) -> Self {
-        Hands { on: config.two_guns || config.parts, lamps: config.lamps, by: if on_trial("lamp-by-eye") { LampBy::Eye } else if on_trial("lamp-by-ear") { LampBy::Ear } else { LampBy::default() }, light: 255.0, mags: [30; 2], ..Hands::default() }
+        Hands { on: config.two_guns || config.parts, lamps: config.lamps, by: if on_trial("lamp-by-eye") { LampBy::Eye } else if on_trial("lamp-by-ear") { LampBy::Ear } else { LampBy::default() }, light: 255.0, flies: config.drones, mags: [30; 2], ..Hands::default() }
     }
 
     /// Before it decides.
@@ -91,6 +94,7 @@ impl Hands {
         }
         let said = kit_signs::read(frame);
         self.eyes.looks(frame);
+        self.pack = super::drone_signs::read_pack(frame).unwrap_or_default();
         self.eyes.helmet = signs.helmet.is_some();
         self.eyes.tight = signs.helmet.is_some_and(|p| p.level > 2);
         if signs.mag.is_none() {
@@ -121,7 +125,7 @@ impl Hands {
     }
 
     fn holds(&self) -> Holds {
-        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true, gear: self.eyes.gear(), tight: self.eyes.tight }
+        Holds { hand: self.piece(self.said.hand), other: self.piece(1 - self.said.hand), spare: self.spare, two: true, gear: self.eyes.gear(), tight: self.eyes.tight, flier: self.flies.then_some((self.pack.drone, self.pack.wires)) }
     }
 
     fn piece(&self, k: usize) -> Option<Piece> {
@@ -215,6 +219,11 @@ impl Hands {
         let wants = dark && self.eyes.said.before != Before::Night && wanted;
         self.counts[3] += u32::from(wants && !on);
         wants != on
+    }
+
+    /// There are lamps on guns by these rules.
+    pub(super) fn minds_lamps(&self) -> bool {
+        self.lamps
     }
 
     /// Whether what lies there is something of the kind it has to think about.

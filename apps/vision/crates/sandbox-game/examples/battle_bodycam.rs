@@ -12,7 +12,7 @@ use sandbox_game::render::GameFrame;
 type Any = Box<dyn std::error::Error>;
 
 fn island(seed: u64, dark: f32) -> Battle {
-    let mut g = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 3, like: false, dark, body_camera: true, graded: true, night_sights: true, ..BattleConfig::official_close() });
+    let mut g = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 3, like: false, dark, drones: false, ..BattleConfig::field() });
     g.config.like = true;
     away(&mut g);
     let me = &mut g.fighters[0];
@@ -79,6 +79,7 @@ struct Seen {
     full: f32,
     middle: f32,
     corner: f32,
+    ground: f32,
 }
 
 fn seen(f: &GameFrame) -> Seen {
@@ -92,8 +93,11 @@ fn seen(f: &GameFrame) -> Seen {
     let corner = [(0, 0), (0, h - c)].iter().map(|(a, b)| over(*a..a + c, *b..b + c)).sum::<f32>() / 2.0;
     let mean = [0, 1, 2].map(|k| f.rgb.iter().skip(k).step_by(3).map(|v| f32::from(*v)).sum::<f32>() / (w * h) as f32);
     let full = f.rgb.chunks_exact(3).map(|p| { let (a, b) = (p.iter().max().map_or(0, |v| *v), p.iter().min().map_or(0, |v| *v)); f32::from(a - b) / f32::from(a.max(1)) }).sum::<f32>() / (w * h) as f32;
+    // How full the colours are on the ground alone, without what is written there.
+    let low: Vec<usize> = (300 * w..480 * w).filter(|i| i % w < 840).collect();
+    let ground = low.iter().map(|i| { let p = &f.rgb[i * 3..i * 3 + 3]; let (a, b) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2])); f32::from(a - b) / f32::from(a.max(1)) }).sum::<f32>() / low.len() as f32;
     all.sort_by(f32::total_cmp);
-    Seen { light: [0.05, 0.25, 0.5, 0.75, 0.95].map(|p| all[((all.len() - 1) as f32 * p) as usize]), mean, full, middle, corner }
+    Seen { ground, light: [0.05, 0.25, 0.5, 0.75, 0.95].map(|p| all[((all.len() - 1) as f32 * p) as usize]), mean, full, middle, corner }
 }
 
 /// Measured on footage: what kind of place, and the numbers in words.
@@ -131,7 +135,7 @@ impl Shoot {
         }
         let s = seen(&f);
         let said = FOOTAGE.iter().find(|m| m.0 == like).map_or("", |m| m.1);
-        println!("{name:<16} {}  rgb {}  full {:.2}  middle {:.0} corner {:.0}   | {like}: {said}", s.light.map(|v| format!("{v:.0}")).join("/"), s.mean.map(|v| format!("{v:.0}")).join("/"), s.full, s.middle, s.corner);
+        println!("{name:<16} {}  rgb {}  full {:.2} ({:.2} low)  middle {:.0} corner {:.0}   | {like}: {said}", s.light.map(|v| format!("{v:.0}")).join("/"), s.mean.map(|v| format!("{v:.0}")).join("/"), s.full, s.ground, s.middle, s.corner);
         Ok(())
     }
 }
@@ -181,7 +185,9 @@ fn main() -> Result<(), Any> {
         let mut a = g.clone();
         a.fighters[0].mag = 3;
         does(&mut a, &["r"], &[], 0, 1)?;
-        does(&mut a, &[], &[], 0, 28)?;
+        does(&mut a, &[], &[], 0, 16)?;
+        shoot.takes("day_loads_first", "yard", &a)?;
+        does(&mut a, &[], &[], 0, 12)?;
         shoot.takes("day_loads", "yard", &a)?;
         let mut a = g.clone();
         does(&mut a, &[], &[], 90, 5)?;
@@ -195,6 +201,44 @@ fn main() -> Result<(), Any> {
         does(&mut a, &[], &[], 0, 20)?;
         shoot.takes("day_looks_down", "yard", &a)?;
     }
+    if shoot.wants("air") {
+        // From the plane to the ground, by nobody's eye but his own.
+        let mut g = Battle::new(seed, BattleConfig { bots: 3, ..BattleConfig::field() });
+        does(&mut g, &["w"], &[], 0, 70)?;
+        shoot.takes("air_plane", "yard", &g)?;
+        does(&mut g, &["f"], &[], 0, 1)?;
+        does(&mut g, &["w"], &[], 0, 90)?;
+        g.fighters[0].pitch = -0.5;
+        shoot.takes("air_falls", "yard", &g)?;
+        for _ in 0..60 {
+            if g.aloft().is_some_and(|m| m > 90.0) {
+                does(&mut g, &["w"], &[], 0, 30)?;
+            }
+        }
+        g.fighters[0].pitch = -0.2;
+        shoot.takes("air_canopy", "yard", &g)?;
+    }
+    if shoot.wants("star") {
+        let base = island(seed, 1.0);
+        let (at, yaw) = before_a_village(&base, 1.15, 0).ok_or("no place")?;
+        for (name, far, many) in [("star_one_9", 9.0, 1), ("star_one_22", 22.0, 1), ("star_one_45", 45.0, 1), ("star_three_9", 9.0, 3)] {
+            let mut g = base.clone();
+            // Where nothing stands between.
+            let clear = |w: f32| { let (x, z) = (at[0] + w.sin() * far, at[2] + w.cos() * far); g.free(x, z) && g.land.height(x, z) > 0.5 && !g.blocked([at[0], at[1] + 1.5, at[2]], [x, g.land.surface(x, z) + 1.3, z]) };
+            let yaw = (0..60).map(|k| yaw + 0.105 * k as f32).find(|w| clear(w - 0.12)).unwrap_or(yaw);
+            look(&mut g, at, yaw)?;
+            for i in 1..=many {
+                put(&mut g, i, far, -0.16 + 0.16 * i as f32 - if many == 1 { 0.12 } else { 0.0 }, 0.0);
+                let (me, eye) = ((g.player().x, g.player().z), g.player().eye());
+                let f = &mut g.fighters[i];
+                (f.yaw, f.pitch, f.kit.parts, f.kit.lamp_on) = ((me.0 - f.x).atan2(me.1 - f.z), ((eye[1] - f.y - 1.5) / far).atan(), Parts([1, 0, 0, 0, 1]), true);
+            }
+            g.blinds_for(12);
+            shoot.takes(name, "lamp", &g)?;
+            g.config.body_camera = false;
+            shoot.save(&format!("{name}_eye"), &g.frame())?;
+        }
+    }
     if shoot.wants("door") {
         let mut g = island(seed, 0.0);
         let (door, yaw, middle) = house(&g, false, 1).ok_or("no house")?;
@@ -204,6 +248,8 @@ fn main() -> Result<(), Any> {
         shoot.takes("door_before", "street", &g)?;
         look(&mut g, [middle[0] - 1.5 * yaw.sin(), middle[1], middle[2] - 1.5 * yaw.cos()], yaw + 0.4)?;
         shoot.takes("door_inside", "house", &g)?;
+        look(&mut g, [middle[0] + 1.5 * yaw.sin(), middle[1], middle[2] + 1.5 * yaw.cos()], yaw + 3.6)?;
+        shoot.takes("door_inside_back", "house", &g)?;
         // Out of the dark into the day, before the camera has followed.
         g.set_down(door[0] - 2.0 * yaw.sin(), door[2] - 2.0 * yaw.cos(), yaw + 3.1);
         does(&mut g, &[], &[], 0, 3)?;
@@ -215,6 +261,9 @@ fn main() -> Result<(), Any> {
         look(&mut g, [middle[0] - 2.0 * yaw.sin(), middle[1], middle[2] - 2.0 * yaw.cos()], yaw + 0.3)?;
         put(&mut g, 1, 3.5, 0.25, 2.8);
         shoot.takes("dim_room", "black", &g)?;
+        let mut eye = g.clone();
+        eye.config.body_camera = false;
+        shoot.save("dim_room_eye", &eye.frame())?;
         g.fighters[0].kit.lamp_on = true;
         shoot.takes("dim_room_lamp", "lamp", &g)?;
         does(&mut g, &[], &["1"], 0, 20)?;

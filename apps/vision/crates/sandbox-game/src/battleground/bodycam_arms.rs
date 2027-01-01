@@ -22,8 +22,10 @@ const ACROSS: usize = W / TILE;
 
 /// Where the pivot of the rifle is before the camera: to its right, up and ahead, low and at the shoulder; and so far from there to its grip.
 const LOW: V = [0.13, -0.185, 0.07];
-const UP: V = [0.122, -0.012, -0.015];
+const UP: V = [0.118, -0.03, 0.03];
 const RUNS: V = [0.17, -0.19, 0.09];
+/// While he loads it he lifts it, so that he sees what his hands do.
+const LOADS: V = [0.05, -0.085, 0.10];
 const TO_GRIP: f32 = 0.27;
 /// How far before its grip the left hand holds each gun.
 const FORE_HAND: [f32; 4] = [0.225, 0.215, 0.165, 0.235];
@@ -66,14 +68,14 @@ fn held(f: &Fighter, w: &Worn, pose: &Pose) -> Held {
     let body = tilted(pose.axes(), pose.roll * 0.75);
     let (up, low, loads) = (soft(0.0, 1.0, w.up), soft(0.0, 1.0, w.low), soft(0.0, 1.0, w.loads));
     let aim = heading(f.yaw, f.pitch);
-    let at = lerp(lerp(LOW, UP, up), RUNS, low);
+    let at = lerp(lerp(lerp(LOW, UP, up), RUNS, low), LOADS, loads);
     // While he runs it swings with his steps.
     let s = (f.legs.turn * std::f32::consts::TAU).sin() * f.legs.goes;
     let at = add(at, [0.012 * s, 0.006 * (2.0 * s * s - 1.0) * f.legs.goes, 0.0]);
     let dir = if low > 0.0 { unit(lerp(aim, place(&body, unit([-0.66, 0.30 + 0.05 * s, 0.62])), low)) } else { aim };
     // Loading he draws it in and lays it over.
-    let dir = if loads > 0.0 { unit(lerp(dir, unit(add(dir, place(&body, [-0.22, 0.30, 0.0]))), loads)) } else { dir };
-    let lies = 0.5 * loads + 0.25 * low - 0.05 * (1.0 - up);
+    let dir = if loads > 0.0 { unit(lerp(dir, unit(add(dir, place(&body, [-0.30, 0.34, 0.0]))), loads)) } else { dir };
+    let lies = 0.55 * loads + 0.25 * low - 0.05 * (1.0 - up);
     let axes = tilted(frame(dir, body[1]), -lies);
     // A shot drives it back, and before a wall there is no room for it.
     let back = 0.17 * w.near + 1.6 * w.recoil() + 0.05 * loads;
@@ -170,6 +172,9 @@ impl Battle {
         let shoulders = SHOULDERS.map(|p| place(&body, p));
         let down = [place(&body, [-0.55, -1.0, 0.1]), place(&body, [0.75, -1.0, -0.1])];
         let mut flash = None;
+        if self.air.is_some() || self.drives.is_some() || f.swims {
+            return None;
+        }
         if f.armed && f.vault.is_none() {
             let h = held(f, &w, pose);
             let axes = frame(h.dir, h.up);
@@ -177,6 +182,11 @@ impl Battle {
             let gun = f.gun as usize % 4;
             let odd = sandbox_world::rng::hash2(self.seed, self.me as i32, 5);
             people::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.scope, odd);
+            let in_gun = |p: V| { let d = sub(p, h.grip); [0, 1, 2].map(|k| dot(axes[k], d)) };
+            let middle = |s: &Solid| in_gun(lerp(s.ends[0].0, s.ends[1].0, 0.5));
+            // So near the glass a whole stock would hide half of the world: a thin one, as it can be drawn out and in.
+            all.all.retain(|s| middle(s)[2] > -0.085 || middle(s)[1] < -0.05 && middle(s)[2] > -0.1);
+            all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, paint(Kind::Metal, [44.0, 45.0, 48.0]));
             fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
             close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
             let busy = soft(0.0, 1.0, w.loads);
@@ -185,13 +195,18 @@ impl Battle {
             if busy > 0.0 {
                 // At the magazine, down to the belt and up again with another, as others see him do it.
                 let away = (f.reload_left as f32 * 0.16).sin().abs();
-                let mag = add(at(-0.01, -0.15, 0.10), place(&body, [-0.05 * away, -0.20 * away, -0.05 * away]));
+                let gone = if f.reload_left > 0 { soft(0.25, 1.0, away) } else { 0.0 };
+                if gone > 0.0 {
+                    // What he has in his hand is not in the gun.
+                    all.all.retain(|s| { let m = middle(s); !(m[1] < -0.055 && (0.06..0.20).contains(&m[2]) && m[0].abs() < 0.008) });
+                }
+                let mag = add(at(-0.01, -0.13, 0.10), place(&body, [-0.10 * gone, -0.17 * gone, -0.08 * gone]));
                 let to = lerp(at(-0.004, -0.053, FORE_HAND[gun]), mag, busy);
                 left = lerp(left, add(to, place(&body, [-0.045, -0.045, -0.07])), busy);
                 fist(&mut all, left, to);
-                if f.reload_left > 0 && away > 0.35 {
-                    let black = paint(Kind::Metal, [40.0, 41.0, 44.0]);
-                    all.flat_limb(add(to, mul(axes[1], 0.02)), add(to, mul(axes[1], 0.13)), 0.027, 0.027, axes[2], 0.4, black);
+                if gone > 0.0 {
+                    let black = paint(Kind::Metal, [52.0, 53.0, 56.0]);
+                    all.flat_limb(add(to, mul(axes[1], 0.015)), add(to, mul(axes[1], 0.135)), 0.028, 0.028, axes[2], 0.4, black);
                 }
             }
             forearm(&mut all, shoulders[0], left, down[0], 3);
@@ -235,9 +250,12 @@ fn fist(all: &mut Heap, wrist: V, to: V) {
     }
 }
 
+/// From the middle of a square to its corner, wherever it lies in the picture (radians).
+const HALF_SQUARE: f32 = 0.030;
+
 /// Which solids may be met in each square of the picture: those of whose balls one comes near enough to the way through its middle.
 fn squares(all: &[Solid], pose: &Pose) -> Vec<Vec<u16>> {
-    let balls: Vec<Vec<(V, f32, f32)>> = all.iter().map(|s| {
+    let balls: Vec<Vec<(V, f32)>> = all.iter().map(|s| {
         let [(a, ra), (b, rb)] = s.ends;
         let (long, r) = (len(sub(b, a)), ra.max(rb));
         let n = (long / r.max(0.01)).ceil().min(12.0) as usize + 1;
@@ -246,15 +264,15 @@ fn squares(all: &[Solid], pose: &Pose) -> Vec<Vec<u16>> {
             let far = len(p).max(1e-4);
             // Between two of them its skin is no farther out than this.
             let r = r.hypot(long / (n - 1).max(1) as f32 / 2.0) * 1.03;
-            (mul(p, 1.0 / far), if r >= far { 9.0 } else { (r / far).asin() }, far)
+            // By the cosine of how wide it is and half of a square beside it: 0 is a quarter of the way round.
+            (mul(p, 1.0 / far), if r >= far { -2.0 } else { ((r / far).asin() + HALF_SQUARE).cos() })
         }).collect()
     }).collect();
     (0..ACROSS * (H / TILE)).into_par_iter().map(|k| {
         let (x, y) = ((k % ACROSS * TILE) as f32, (k / ACROSS * TILE) as f32);
         let t = TILE as f32;
         let mid = pose.way(x + t / 2.0, y + t / 2.0);
-        let wide = [(0.0, 0.0), (t, 0.0), (0.0, t), (t, t)].iter().map(|(a, b)| dot(mid, pose.way(x + a, y + b)).min(1.0).acos()).fold(0.0, f32::max) * 1.05;
-        (0..all.len() as u16).filter(|i| balls[*i as usize].iter().any(|(d, r, _)| dot(*d, mid).clamp(-1.0, 1.0).acos() < r + wide)).collect()
+        (0..all.len() as u16).filter(|i| balls[*i as usize].iter().any(|(d, least)| dot(*d, mid) > *least)).collect()
     }).collect()
 }
 
@@ -285,14 +303,18 @@ impl Arms<'_> {
     }
 
     /// Into the picture as it comes through the lens, before the film has it. What was somebody's there is nobody's then.
-    pub fn paint(&self, rgb: &mut [u8], whose: &mut [[u16; H]]) {
+    /// `kept`: the picture holds the light that comes onto the film and not paint (bodycam.rs).
+    pub fn paint(&self, rgb: &mut [u8], whose: &mut [[u16; H]], kept: bool) {
         let game = self.game;
         let tone = Tone::new();
         // The light where he stands, and what comes back of his own lamp from whatever it shines on.
         let dark = game.config.dark.clamp(0.0, 1.0);
         let here = game.light_at(self.pose.at);
         let tint = [0.78, 0.92, 1.24].map(|v: f32| 1.0 + (v - 1.0) * dark);
-        let back = game.lamp_of(game.me).map_or(0.0, |l| 0.16 / (1.0 + 0.35 * game.first_solid(l.at, l.way, 12.0)));
+        let back = game.lamp_of(game.me).map_or(0.0, |l| 0.42 / (1.0 + 0.30 * game.first_solid(l.at, l.way, 12.0)));
+        // In a room as light as it is there by day. Under the sky at night a little more comes to him than the ground gives back.
+        let about = if kept { super::falling_light::Falling::about(game, self.pose.at, self.style.sun, super::bodycam::is_overcast(game)).at_his_hands(self.pose.at).max(0.5) } else { 1.0 };
+        let here = if dark > 0.0 && game.room_of(self.pose.at).is_none() { here * 1.7 } else { here };
         let fire = if self.flash.is_some() { 0.8 } else { 0.0 };
         let gain = super::view::View::tube_light(game).0;
         let shine = [0, 1, 2].map(|k| super::night_sights::made_lighter(here * tint[k] + (1.0 - here) * (back + fire * [1.0, 0.72, 0.42][k]), gain).min(1.2));
@@ -311,7 +333,7 @@ impl Arms<'_> {
             let shut = 0.78 + 0.22 * bare[1];
             let c = lights(&self.style, s.paint.kind, c, n, gloss, if shaded { 0.0 } else { open }, shut, mul(d, -1.0));
             // So near the glass what is dark is not as black as from afar.
-            [0, 1, 2].map(|k| (c[k] * 1.35 + 7.0) * shine[k])
+            [0, 1, 2].map(|k| (c[k] * 1.35 + 9.0) * shine[k])
         };
         rgb.par_chunks_mut(W * 3 * TILE).enumerate().for_each(|(band, rows)| {
             for across in 0..ACROSS {
@@ -350,6 +372,7 @@ impl Arms<'_> {
                     }
                     if fills > 0.0 {
                         let c = tone.of(mul(sum, 0.25 / fills).map(|v| v.clamp(0.0, 255.0) as u8));
+                        let c = if kept { c.map(|v| super::bodycam::kept(f32::from(v) * about) as u8) } else { c };
                         (0..3).for_each(|k| rows[i + k] = (f32::from(rows[i + k]) * (1.0 - fills) + f32::from(c[k]) * fills) as u8);
                     }
                 }

@@ -53,7 +53,7 @@ pub(super) fn blast_at(far: f32) -> f32 {
     BLAST.windows(2).find(|w| far <= w[1].0).map_or(0.0, |w| w[0].1 + (w[1].1 - w[0].1) * (far - w[0].0) / (w[1].0 - w[0].0))
 }
 /// The player's view rises with every shot and has to be brought down again.
-const TRAIL: usize = 16;
+pub(super) const TRAIL: usize = 16;
 const KICK: f32 = 0.0045;
 /// How far rounds stray from the hip, at the shoulder and through the sights. Public tables name a part for each of the three, but none could be
 /// read: that at the shoulder is assumed to lie between the others.
@@ -165,6 +165,9 @@ pub struct BattleConfig {
     /// With `lamps`: a lamp that is on is fired at by whoever sees it, and whoever it blinds fires on, wide of him who holds it.
     #[serde(default)]
     pub lamps_draw_fire: bool,
+    /// Drones with cameras and rolls of wire lie about (drone.rs, tripwire.rs). With `parts`.
+    #[serde(default)]
+    pub drones: bool,
     /// Rooms without windows are dim by day while their doors are shut.
     #[serde(default)]
     pub dim_rooms: bool,
@@ -215,7 +218,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, body_camera: false }
     }
 }
 
@@ -447,10 +450,10 @@ impl Zone {
 pub struct Flying {
     pub kind: LootKind,
     pub at: [f32; 3],
-    speed: [f32; 3],
-    left: u32,
-    by: usize,
-    touched: bool,
+    pub(super) speed: [f32; 3],
+    pub(super) left: u32,
+    pub(super) by: usize,
+    pub(super) touched: bool,
 }
 
 /// A pane that broke: its number among the blocks, when, and which way it was struck, over the ground.
@@ -560,6 +563,9 @@ pub struct BattleTruth {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Tally {
+    /// What he let fall from a drone, and how many drones he shot down.
+    pub dropped: u32,
+    pub drones_shot: u32,
     pub damage: f32,
     shots: u32,
     at_dead: u32,
@@ -658,6 +664,11 @@ pub struct Battle {
     pub flying: Vec<Flying>,
     pub clouds: Vec<Cloud>,
     pub bullets: Vec<real::Bullet>,
+    pub drones: Vec<super::drone::Drone>,
+    /// Where drones came down.
+    pub wrecks: Vec<[f32; 3]>,
+    /// Wires that are stretched.
+    pub trips: Vec<super::tripwire::Trip>,
     /// Sounds of the last moments, for the bots: each hears by its own distance.
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
@@ -834,7 +845,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -852,6 +863,7 @@ impl Battle {
         }
         battle.deals_armour();
         battle.strews_wear();
+        battle.strews_drones();
         battle.hangs_lamps();
         battle.next_zone = battle.smaller_zone();
         if config.like {
@@ -1274,6 +1286,11 @@ impl Battle {
     }
 
     /// How high a thing lies that was dropped at this height: on the floor, the ground or the water.
+    /// Whether a place is inside of something solid.
+    pub(super) fn stands_in_something(&self, at: [f32; 3]) -> bool {
+        self.cell_of(at[0], at[2]).is_some_and(|c| self.grid[c].iter().any(|i| { let b = &self.blocks[*i as usize]; !self.broken.contains(i) && (b.lo[0]..b.hi[0]).contains(&at[0]) && (b.lo[1]..b.hi[1]).contains(&at[2]) && (b.y[0]..b.y[1]).contains(&at[1]) }))
+    }
+
     pub(super) fn lies_at(&self, x: f32, z: f32, from: f32) -> f32 {
         self.support(x, z, from).max(self.land.surface(x, z))
     }
@@ -1431,6 +1448,8 @@ impl Battle {
             if i != self.me && self.is_a_player(i) { self.in_his_seat(i, |b| b.wear(i)) } else { self.wear(i) }
         }
         self.fly();
+        self.drones_go_on();
+        self.wires_go_on();
         if self.config.close {
             let at_once = self.ducks_at_once;
             let air: Vec<bool> = (0..self.players()).map(|i| self.is_in_the_air(i)).collect();
@@ -1467,7 +1486,7 @@ impl Battle {
             return;
         }
         // In the air and at a wheel as well: a player who pressed it there took itself to look by the eye for the whole match, and it was the other way about.
-        self.third ^= self.pressed(input, "v");
+        self.third ^= self.pressed(input, "v") && !self.config.body_camera;
         match (self.air, self.drives) {
             (Some(air), _) => self.fly_in(input, air),
             (None, Some(car)) => {
@@ -1672,6 +1691,9 @@ impl Battle {
     fn camera_on_foot(&self) -> [f32; 3] {
         let me = &self.fighters[self.me];
         let eye = me.eye();
+        if let Some(d) = self.sees_from_above() {
+            return d.at;
+        }
         if !self.third || self.aiming || self.drives.is_some() || self.air.is_some() || !me.alive {
             return eye;
         }
@@ -1727,6 +1749,10 @@ impl Battle {
     }
 
     fn play(&mut self, input: &StepInput) {
+        if self.flies_the_drone(input) {
+            return;
+        }
+        self.wire_keys(input);
         let (crouch, prone) = (self.pressed(input, "c"), self.pressed(input, "z"));
         self.turn_map(input);
         let (mut reload, mut pick, mut heal) = (self.pressed(input, "r"), self.pressed(input, "f"), self.pressed(input, "7"));
@@ -2070,6 +2096,10 @@ impl Battle {
             return;
         }
         self.blast_puts_out(at, g.by);
+        if self.config.drones {
+            self.blast_meets_drones(at, g.by);
+            self.blast_shakes_wires(at);
+        }
         for j in 0..self.fighters.len() {
             let v = &self.fighters[j];
             let far = (v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]);
@@ -2268,7 +2298,11 @@ impl Battle {
         let wall = self.first_block(o, d, 400.0);
         self.breaks_panes(o, d, wall, i);
         let struck = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive).filter_map(|j| hits(o, d, &self.fighters[j]).map(|(t, head)| (t, j, head)));
-        let Some((t, j, head)) = struck.min_by(|a, b| a.0.total_cmp(&b.0)) else { return };
+        let struck = struck.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((k, _)) = self.drone_in_the_way(o, d, wall).filter(|(_, t)| struck.is_none_or(|s| *t < s.0)) {
+            return self.strikes_drone(k, i, gun.damage);
+        }
+        let Some((t, j, head)) = struck else { return };
         if t >= wall {
             return;
         }

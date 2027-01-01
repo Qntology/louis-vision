@@ -17,7 +17,8 @@ use std::sync::OnceLock;
 use rayon::prelude::*;
 
 use super::moves::soft;
-use super::night_sights::Coarse;
+use super::falling_light::Falling;
+use super::look::Style;
 use super::outdoors::Tone;
 use super::view::{View, FRAME_H, FRAME_W};
 use super::world::{turn_between, Battle, Fighter, EYE};
@@ -52,7 +53,7 @@ pub struct Lens {
 }
 
 const HALF: f32 = W as f32 / 2.0;
-const MIDDLE: (f32, f32) = (W as f32 / 2.0, H as f32 / 2.0);
+pub(super) const MIDDLE: (f32, f32) = (W as f32 / 2.0, H as f32 / 2.0);
 
 impl Lens {
     /// 124 degrees across and 76 high, as measured; from corner to corner that makes 136 and not the 141 of the real ones, and there it is black.
@@ -130,7 +131,7 @@ impl Lens {
 }
 
 /// The colour at a place between the middles of four points.
-fn between(rgb: &[u8], x: f32, y: f32) -> V {
+pub(super) fn between(rgb: &[u8], x: f32, y: f32) -> V {
     let (x, y) = ((x - 0.5).clamp(0.0, W as f32 - 1.001), (y - 0.5).clamp(0.0, H as f32 - 1.001));
     let (i, j) = (x as usize, y as usize);
     let (u, v) = (x - i as f32, y - j as f32);
@@ -211,7 +212,8 @@ fn round(d: V, by: f32) -> V {
 }
 
 /// How high it sits, by how high the eye is of who stands, crouches and lies. Standing 1.35 m, on the breastbone; all assumed.
-const HIGH: V = [1.35, 0.86, 0.30];
+pub const STANDS_HIGH: f32 = 1.35;
+const HIGH: V = [STANDS_HIGH, 0.86, 0.30];
 /// So far before the middle of him.
 const BEFORE: f32 = 0.13;
 /// Seconds after which a third of a turn is still to come, with the rifle low and at the shoulder; and the most it stays behind.
@@ -306,11 +308,10 @@ fn steps(f: &Fighter) -> [f32; 5] {
 }
 
 impl Battle {
-    /// The camera on his chest, if that is where the picture comes from just now.
+    /// The camera on his chest, if that is where the picture comes from just now: always, but for a scope before his eye and for a drone he flies.
     pub fn worn_camera(&self) -> Option<Pose> {
         let me = self.player();
-        let afoot = me.alive && self.air.is_none() && self.drives.is_none() && !me.swims;
-        if !self.config.body_camera || self.third || !afoot || self.aiming && me.scope || self.camera_aloft(|b| b.player().eye()).is_some() {
+        if !self.config.body_camera || !me.alive || self.aiming && me.scope || self.sees_from_above().is_some() {
             return None;
         }
         Some(self.body_camera(self.me))
@@ -373,7 +374,8 @@ impl Battle {
         goes_to(&mut w.up, wants_up && !busy, 0.22);
         goes_to(&mut w.low, busy || sprints && !wants_up, 0.25);
         goes_to(&mut w.loads, f.reload_left > 0, 0.2);
-        goes_to(&mut w.lifted, f.vault.is_some(), 0.2);
+        // In the water, at a wheel and in the air it is as high as his eye: nothing of him and of his seat shall fill it.
+        goes_to(&mut w.lifted, f.vault.is_some() || f.swims || self.drives.is_some() || self.air.is_some(), 0.2);
         let ahead = super::world::heading(f.yaw, f.pitch);
         let near = 1.0 - ((self.first_solid(f.eye(), ahead, 1.1) - 0.45) / 0.6).clamp(0.0, 1.0);
         w.near += (near - w.near) * 0.35;
@@ -413,7 +415,7 @@ impl Battle {
 /// From here on it is black in the corners, and from where on it begins to be, in points from the middle.
 const BLACK: [f32; 2] = [574.0, 538.0];
 /// Focal length of the narrow one of the two paintings, and the widest of the other.
-const NARROW: f32 = 372.0;
+const NARROW: f32 = 354.0;
 const WIDE: f32 = 278.0;
 /// To the side the wide one reaches this far (as a tangent): what lies beyond is in the black, or in what is smeared.
 const REACH: f32 = 2.0;
@@ -426,6 +428,8 @@ const SEAM: f32 = 10.0;
 struct Gathers<'a> {
     narrow: View<'a>,
     wide: View<'a>,
+    /// How much lighter or darker than its paint every place is.
+    light: Falling<'a>,
     /// Which upright lines of the wide one are asked for at all.
     asked: Vec<bool>,
 }
@@ -436,7 +440,7 @@ fn tangents(d: V) -> Option<(f32, f32)> {
 }
 
 impl<'a> Gathers<'a> {
-    fn new(game: &'a Battle, pose: Pose) -> Self {
+    fn new(game: &'a Battle, pose: Pose, people: bool) -> Self {
         let (mut top, mut low) = (f32::NEG_INFINITY, f32::INFINITY);
         let turned = Turned::of(&pose);
         let edge = |x: usize, y: usize| (x as f32 + 0.5 - MIDDLE.0).hypot(y as f32 + 0.5 - MIDDLE.1) < BLACK[0];
@@ -448,11 +452,20 @@ impl<'a> Gathers<'a> {
         let (top, low) = (top.min(7.0), low.max(-7.0));
         let focal = ((H as f32 - 6.0) / (top - low).max(0.1)).clamp(60.0, WIDE);
         let up = MIDDLE.1;
+        let narrow = View::from_the_chest(game, pose, true, NARROW, up + NARROW * pose.pitch.tan());
+        let mut wide = View::from_the_chest(game, pose, false, focal, up + focal * (top + low) / 2.0);
+        // It is as dark for the one as for the other.
+        wide.gloom = narrow.gloom.clone();
         let mut all = Gathers {
-            narrow: View::from_the_chest(game, pose, true, NARROW, up + NARROW * pose.pitch.tan()),
-            wide: View::from_the_chest(game, pose, true, focal, up + focal * (top + low) / 2.0),
+            narrow,
+            wide,
             asked: vec![false; W],
+            light: Falling::about(game, pose.at, Style::of(game.seed, game.config.strange).sun, is_overcast(game)),
         };
+        if !people && game.config.close {
+            let lines = || Some(std::sync::Arc::new((0..W).map(|_| OnceLock::new()).collect::<Vec<_>>()));
+            (all.narrow.fars, all.wide.fars) = (lines(), lines());
+        }
         for (u, v) in net {
             if all.of_the_narrow(u, v) < 1.0 {
                 let x = (MIDDLE.0 + focal * u).clamp(0.0, W as f32 - 1.0) as usize;
@@ -496,59 +509,150 @@ impl Turned {
 }
 
 type Lines = (Vec<[[u8; 3]; H]>, Vec<[u16; H]>);
+/// Of every point how much lighter or darker than its paint it is, and how much of it is sky, each in steps of 255.
+type Lit = Vec<[[u8; 2]; H]>;
 
 /// Which lines of the wide painting are painted at all. It lies close at the sides, where the lens draws it together and is out of focus, and over and under the
 /// narrow one only a strip of it is seen: every second and every fourth line do there. Who stands there is counted by all of them.
 fn sparse(asked: &[bool], focal: f32, people: bool) -> Vec<bool> {
-    let each = |x: usize| if people { 1 } else if (x as f32 - MIDDLE.0).abs() > 0.85 * focal { 2 } else { 4 };
+    let each = |x: usize| { let off = (x as f32 - MIDDLE.0).abs() / focal; if people { 1 } else if off > 1.45 { 3 } else if off > 0.85 { 2 } else { 4 } };
     (0..W).map(|x| asked[x] && (x % each(x) == 0 || x == 0 || x + 1 == W || !asked[x - 1] || !asked[x + 1])).collect()
 }
 
 /// Puts between the lines that were painted what lies between them.
-fn fills(lines: &mut Lines, painted: &[bool], asked: &[bool]) {
+fn fills(lines: &mut Lines, lit: &mut Lit, painted: &[bool], asked: &[bool]) {
     let have: Vec<usize> = (0..W).filter(|x| painted[*x]).collect();
     let gaps: Vec<(usize, usize)> = have.windows(2).map(|p| (p[0], p[1])).filter(|(a, b)| b - a > 1 && asked[a + 1]).collect();
-    let new: Vec<(usize, [[u8; 3]; H], [u16; H])> = gaps.par_iter().flat_map_iter(|&(a, b)| (a + 1..b).map(move |x| (a, b, x))).map(|(a, b, x)| {
+    fn mixed<const N: usize>(one: &[[u8; N]; H], two: &[[u8; N]; H], t: u32) -> [[u8; N]; H] {
+        std::array::from_fn(|y| std::array::from_fn(|k| ((u32::from(one[y][k]) * (256 - t) + u32::from(two[y][k]) * t) >> 8) as u8))
+    }
+    let new: Vec<_> = gaps.par_iter().flat_map_iter(|&(a, b)| (a + 1..b).map(move |x| (a, b, x))).map(|(a, b, x)| {
         let t = ((x - a) * 256 / (b - a)) as u32;
-        let (one, two) = (&lines.0[a], &lines.0[b]);
-        let c = std::array::from_fn(|y| std::array::from_fn(|k| ((u32::from(one[y][k]) * (256 - t) + u32::from(two[y][k]) * t) >> 8) as u8));
-        (x, c, lines.1[if t < 128 { a } else { b }])
+        (x, mixed(&lines.0[a], &lines.0[b], t), lines.1[if t < 128 { a } else { b }], (!lit.is_empty()).then(|| mixed(&lit[a], &lit[b], t)))
     }).collect();
-    for (x, c, who) in new {
+    for (x, c, who, light) in new {
         (lines.0[x], lines.1[x]) = (c, who);
+        if let Some(light) = light {
+            lit[x] = light;
+        }
     }
 }
 
-fn found_in(lines: &[[[u8; 3]; H]], x: f32, y: f32) -> V {
+fn found_in<const N: usize>(lines: &[[[u8; N]; H]], x: f32, y: f32) -> [f32; N] {
     let (x, y) = ((x - 0.5).clamp(0.0, W as f32 - 1.001), (y - 0.5).clamp(0.0, H as f32 - 1.001));
     let (i, j) = (x as usize, y as usize);
     let (u, v) = (x - i as f32, y - j as f32);
     let (a, b) = (&lines[i], &lines[i + 1]);
-    [0, 1, 2].map(|k| (f32::from(a[j][k]) * (1.0 - v) + f32::from(a[j + 1][k]) * v) * (1.0 - u) + (f32::from(b[j][k]) * (1.0 - v) + f32::from(b[j + 1][k]) * v) * u)
+    std::array::from_fn(|k| (f32::from(a[j][k]) * (1.0 - v) + f32::from(a[j + 1][k]) * v) * (1.0 - u) + (f32::from(b[j][k]) * (1.0 - v) + f32::from(b[j + 1][k]) * v) * u)
 }
 
-/// What the lens gathers: the picture, and whose every point is, line by line from the left, where somebody asks for that.
-fn gathered(game: &Battle, pose: Pose, people: bool) -> (Vec<u8>, Vec<[u16; H]>) {
-    let g = Gathers::new(game, pose);
+/// The steps in which it is told how light a place is: from a tenth of its paint to eight times.
+const DARKEST: f32 = 0.1;
+const STEPS: f32 = 4.382;
+
+fn in_steps(much: f32) -> u8 {
+    ((much.max(DARKEST) / DARKEST).ln() / STEPS * 255.0).min(255.0) as u8
+}
+
+/// Asks of every line that was painted how light its places are: by how far away they are, one in a few rows where they lie on one surface.
+fn lights(view: &View, light: &Falling) -> Lit {
+    let Some(fars) = &view.fars else { return Vec::new() };
+    let (asks, one) = (light.asks(), in_steps(1.0));
+    fars.par_iter().enumerate().map(|(x, far)| {
+        let mut out = [[one, 0u8]; H];
+        let Some(far) = far.get() else { return out };
+        let u = (x as f32 + 0.5 - MIDDLE.0) / view.focal;
+        let (s, c) = (view.yaw + u.atan()).sin_cos();
+        let square = 1.0 / (1.0 + u * u).sqrt();
+        let place = |y: usize| [view.eye[0] + s * far[y], view.eye[1] + (view.horizon - y as f32 - 0.5) * far[y] * square / view.focal, view.eye[2] + c * far[y]];
+        let sky = light.at([view.eye[0] + s * 900.0, view.eye[1] + 300.0, view.eye[2] + c * 900.0]);
+        let (mut y, mut known) = (0, None);
+        while y < H {
+            if !far[y].is_finite() {
+                out[y] = [if asks { in_steps(sky) } else { one }, 255];
+                y += 1;
+            } else if asks {
+                let next = (y + 3).min(H - 1);
+                let a = known.take().unwrap_or_else(|| light.at(place(y)));
+                let b = if far[next].is_finite() { light.at(place(next)) } else { f32::NAN };
+                // Between two rows that are as light and as far nothing else is.
+                let alike = next > y && (a - b).abs() < 0.12 * a && (far[next] - far[y]).abs() < 0.08 * far[y];
+                let n = if alike { next - y } else { 1 };
+                out[y..y + n].fill([in_steps(a), 0]);
+                known = (alike && b.is_finite()).then_some(b);
+                y += n;
+            } else {
+                y += 1;
+            }
+        }
+        out
+    }).collect()
+}
+
+/// A day of its own for every match: under three skies of ten there are no shadows to speak of, and it is pale grey and not white.
+pub(super) fn is_overcast(game: &Battle) -> bool {
+    Style::of(game.seed, game.config.strange).skylight[0] > 0.388
+}
+
+/// What the lens gathers.
+struct Gathered {
+    rgb: Vec<u8>,
+    /// Whose every point is, line by line from the left, where somebody asks for that.
+    whose: Vec<[u16; H]>,
+    /// How the film has to be set, if the picture holds the light that comes onto it and not paint.
+    scene: Option<Scene>,
+}
+
+/// `film`: it is for the film, by how light every place is; else the paint as it is.
+fn gathered(game: &Battle, pose: Pose, people: bool, film: bool) -> Gathered {
+    let g = Gathers::new(game, pose, people);
     let painted = sparse(&g.asked, g.wide.focal, people);
-    let (narrow, mut wide): (Lines, Lines) = rayon::join(|| g.narrow.columns(people, &|x| (x as f32 + 0.5 - MIDDLE.0).abs() < SHARP * NARROW + 2.0), || g.wide.columns(people, &|x| painted[x]));
-    fills(&mut wide, &painted, &g.asked);
+    let ((narrow, near_lit), (wide, far_lit)) = rayon::join(
+        || {
+            let lines: Lines = g.narrow.columns(people, &|x| (x as f32 + 0.5 - MIDDLE.0).abs() < SHARP * NARROW + 2.0);
+            (lines, lights(&g.narrow, &g.light))
+        },
+        || {
+            let mut lines: Lines = g.wide.columns(people, &|x| painted[x]);
+            let mut lit = lights(&g.wide, &g.light);
+            fills(&mut lines, &mut lit, &painted, &g.asked);
+            (lines, lit)
+        },
+    );
     let turned = Turned::of(&pose);
     let tone = game.config.close.then(Tone::new);
+    // What falls on a point: its paint, how light its place is, and how much of it is sky.
+    let falls = |x: usize, y: usize| -> Option<([u8; 3], [u8; 2])> {
+        let (u, v) = tangents(turned.way(x, y))?;
+        let part = g.of_the_narrow(u, v);
+        let (a, b) = ((MIDDLE.0 + NARROW * u, g.narrow.horizon - NARROW * v), (MIDDLE.0 + g.wide.focal * u, g.wide.horizon - g.wide.focal * v));
+        let near = (part > 0.0).then(|| found_in(&narrow.0, a.0, a.1));
+        let far = (part < 1.0).then(|| found_in(&wide.0, b.0, b.1));
+        let c = match (near, far) { (Some(a), Some(b)) => [0, 1, 2].map(|k| b[k] + (a[k] - b[k]) * part), (a, b) => a.or(b)? };
+        let c = c.map(|v| (v + 0.5) as u8);
+        let c = tone.as_ref().map_or(c, |t| t.of(c));
+        if near_lit.is_empty() || !film {
+            return Some((c, [in_steps(1.0), 0]));
+        }
+        let (from, (i, j)) = if part > 0.5 { (&near_lit, a) } else { (&far_lit, b) };
+        // Nearly everywhere the four about it say the same.
+        let (p, q) = ((i - 0.5).clamp(0.0, W as f32 - 2.0) as usize, (j - 0.5).clamp(0.0, H as f32 - 2.0) as usize);
+        let one = from[p][q];
+        let same = one == from[p][q + 1] && one == from[p + 1][q] && one == from[p + 1][q + 1];
+        Some((c, if same { one } else { found_in(from, i, j).map(|v| (v + 0.5) as u8) }))
+    };
+    let sets = (film && !people).then(|| Exposes::new(game, &pose, &falls));
     let mut rgb = vec![0u8; if people { 0 } else { W * H * 3 }];
     rgb.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| {
         for (x, out) in row.chunks_exact_mut(3).enumerate() {
-            let Some((u, v)) = tangents(turned.way(x, y)) else { continue };
-            let part = g.of_the_narrow(u, v);
-            let near = (part > 0.0).then(|| found_in(&narrow.0, MIDDLE.0 + NARROW * u, g.narrow.horizon - NARROW * v));
-            let far = (part < 1.0).then(|| found_in(&wide.0, MIDDLE.0 + g.wide.focal * u, g.wide.horizon - g.wide.focal * v));
-            let c = match (near, far) { (Some(a), Some(b)) => [0, 1, 2].map(|k| b[k] + (a[k] - b[k]) * part), (a, b) => a.or(b).unwrap_or([0.0; 3]) };
-            let c = c.map(|v| (v + 0.5) as u8);
-            out.copy_from_slice(&tone.as_ref().map_or(c, |t| t.of(c)));
+            if let Some((c, lit)) = falls(x, y) {
+                out.copy_from_slice(&sets.as_ref().map_or(c, |s| s.on(c, lit)));
+            }
         }
     });
+    let scene = sets.map(|s| s.scene);
     if !people && game.player().looks_through().is_none() {
-        return (rgb, Vec::new());
+        return Gathered { rgb, whose: Vec::new(), scene };
     }
     let whose = (0..W).into_par_iter().map(|x| std::array::from_fn(|y| {
         let Some((u, v)) = tangents(turned.way(x, y)) else { return 0 };
@@ -556,12 +660,12 @@ fn gathered(game: &Battle, pose: Pose, people: bool) -> (Vec<u8>, Vec<[u16; H]>)
         let (i, j) = (MIDDLE.0 + view.focal * u, view.horizon - view.focal * v);
         if i < 0.0 || j < 0.0 || i >= W as f32 || j >= H as f32 { 0 } else { from[i as usize][j as usize] }
     })).collect();
-    (rgb, whose)
+    Gathered { rgb, whose, scene }
 }
 
 /// As [`View::shown`] says it, in the bent picture and behind his own arms: who, how many points, the middle of them across, the highest and the lowest row.
 pub(super) fn shown(game: &Battle, pose: Pose) -> Vec<(usize, u32, f32, usize, usize)> {
-    let (_, whose) = gathered(game, pose, true);
+    let whose = gathered(game, pose, true, false).whose;
     let arms = game.arms_before(&pose);
     let mut found: std::collections::BTreeMap<u16, (u32, f32, usize, usize)> = Default::default();
     for (x, line) in whose.iter().enumerate() {
@@ -588,32 +692,96 @@ pub(super) fn draw(game: &Battle, pose: Pose) -> GameFrame {
     GameFrame { width: FRAME_W, height: FRAME_H, rgb }
 }
 
-/// How light every point is for the film, 0 to 255. It sees more of the blue than an eye does, so that the sky stands out from the ground.
+/// How light every point is, 0 to 255.
 fn light(p: &[u8]) -> f32 {
-    (f32::from(p[0]) * 2.0 + f32::from(p[1]) * 3.0 + f32::from(p[2]) * 3.0) / 8.0
+    (f32::from(p[0]) * 2.0 + f32::from(p[1]) * 5.0 + f32::from(p[2])) / 8.0
+}
+
+/// The light that comes onto the film is kept as its root, so that a window and a dark corner have room in one picture: 255 is ten times white paint.
+const BRIGHTEST: f32 = 2550.0;
+
+pub(super) fn kept(light: f32) -> f32 {
+    255.0 * (light.max(0.0) / BRIGHTEST).sqrt()
+}
+
+fn taken_out(kept: f32) -> f32 {
+    (kept / 255.0).powi(2) * BRIGHTEST
+}
+
+/// For what the film sets itself: what is usual on the ground, or in the room; and how he stands to the light.
+#[derive(Clone, Copy, Debug)]
+struct Scene {
+    usual: f32,
+    roofed: bool,
+    lamp: bool,
+    overcast: bool,
+}
+
+/// Turns paint and how light its place is into the light that comes onto the film. By day the sky is not as it is painted: the sun makes all of it far lighter
+/// than the ground, and behind clouds it is an even grey.
+struct Exposes {
+    scene: Scene,
+    day: bool,
+    /// How much lighter the sky is, seen out of a room.
+    out: f32,
+    /// How light each step is; what is left of it for a point that is as light as this already; and paint by light.
+    much: Vec<f32>,
+    less: Vec<u8>,
+    plain: Vec<u8>,
+}
+
+impl Exposes {
+    fn new(game: &Battle, pose: &Pose, falls: &dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])>) -> Self {
+        let much: Vec<f32> = (0..256).map(|k| DARKEST * (k as f32 / 255.0 * STEPS).exp()).collect();
+        let (roofed, day) = (game.room_of(pose.at).is_some(), game.config.dark < 0.25);
+        let lamp = game.light_without_lamps(pose.at) < 0.5 && game.lamp_of(game.me).is_some();
+        // Set by what is not sky, off some points and not near the corners.
+        let some = (0..W * H).step_by(91).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
+        let mut some: Vec<f32> = some.filter(|(_, lit)| !day || lit[1] < 128).map(|(c, lit)| light(&c) * much[lit[0] as usize]).collect();
+        some.sort_by(f32::total_cmp);
+        let usual = some.get(some.len() / 2).copied().unwrap_or(100.0).max(1.5);
+        // What is light already gets less of what a lamp gives back.
+        let less = |k: usize| { let (was, e) = ((k & 255) as f32, much[k >> 8]); if lamp && e > 1.0 { in_steps(1.0 + (e - 1.0) * (1.0 - was / 210.0).max(0.0) + 1e-3) } else { (k >> 8) as u8 } };
+        let less = (0..65536).map(less).collect();
+        let plain = (0..65536).map(|k| (kept((k & 255) as f32 * much[k >> 8]) + 0.5).min(255.0) as u8).collect();
+        Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game) }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
+    }
+
+    #[inline]
+    fn on(&self, c: [u8; 3], lit: [u8; 2]) -> [u8; 3] {
+        let code = if self.scene.lamp { self.less[usize::from(lit[0]) << 8 | light(&c) as usize] } else { lit[0] };
+        if !self.day || lit[1] == 0 {
+            let row = &self.plain[usize::from(code) << 8..][..256];
+            return c.map(|v| row[v as usize]);
+        }
+        let (was, e, sky, usual) = (light(&c).max(1.0), self.much[code as usize], f32::from(lit[1]) / 255.0, self.scene.usual);
+        c.map(|v| {
+            let (ground, aside) = (f32::from(v) * e, f32::from(v) / was - 1.0);
+            let above = self.out * usual * if self.scene.overcast { (1.62 + 0.0035 * (was - 190.0)) * (1.0 + 0.10 * aside) } else { (2.60 + 0.011 * (was - 150.0)) * (1.0 + 0.45 * aside) };
+            (kept(ground + (above.max(0.0) - ground) * sky) + 0.5).min(255.0) as u8
+        })
+    }
 }
 
 /// The world before the camera, as its film has it, without the signs.
 fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     let me = game.player();
-    let blind = me.blind > 0;
-    let smoke = || game.clouds.iter().any(|c| (0..3).map(|k| (c.at[k] - pose.at[k]).powi(2)).sum::<f32>().sqrt() < c.radius() * 0.85 * game.smoke_part(game.me));
-    let (mut whose, mut foggy) = (Vec::new(), false);
-    let mut rgb = if blind {
-        vec![250; W * H * 3]
-    } else if smoke() {
-        foggy = true;
-        vec![(196.0 * over.gloom.as_ref().map_or(1.0, |g| g.in_smoke())) as u8; W * H * 3]
-    } else {
-        let (rgb, who) = gathered(game, pose, false);
-        whose = who;
-        rgb
-    };
-    if blind {
+    if me.blind > 0 {
+        let mut rgb = vec![250; W * H * 3];
         super::dazed::veils(&mut rgb, me.kit.dazed.veil());
         return rgb;
     }
-    if over.style.is_some() && !foggy {
+    let smoke = game.clouds.iter().any(|c| (0..3).map(|k| (c.at[k] - pose.at[k]).powi(2)).sum::<f32>().sqrt() < c.radius() * 0.85 * game.smoke_part(game.me));
+    let film = me.looks_through().map(|t| t.on_film());
+    // A tube has made its own light of it.
+    let Gathered { mut rgb, mut whose, scene } = if smoke {
+        let shade = 196.0 * over.gloom.as_ref().map_or(1.0, |g| g.in_smoke());
+        let scene = film.is_none().then(|| Scene { usual: shade.max(1.5), roofed: false, lamp: false, overcast: true });
+        Gathered { rgb: vec![if scene.is_some() { kept(shade) } else { shade } as u8; W * H * 3], whose: Vec::new(), scene }
+    } else {
+        gathered(game, pose, false, film.is_none())
+    };
+    if over.style.is_some() && !smoke {
         if game.homes.is_some() {
             over.house_lamps(&mut rgb);
         }
@@ -622,10 +790,8 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     let w = game.worn_by(game.me);
     let mut rgb = smeared(rgb, &w);
     if let Some(arms) = game.arms_before(&pose) {
-        arms.paint(&mut rgb, &mut whose);
+        arms.paint(&mut rgb, &mut whose, scene.is_some());
     }
-    game.through_glasses(&mut rgb);
-    let film = me.looks_through().map(|t| t.on_film());
     if film.is_some() {
         if whose.is_empty() {
             whose = vec![[0; H]; W];
@@ -633,15 +799,20 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
         over.through_the_tube(&mut rgb, &whose);
     }
     let here = game.light_about(pose.at).ln();
-    let mut rgb = match film {
+    let mut rgb = match (film, scene) {
+        (None, Some(scene)) => Film::by_light(&scene, if w.set { here - w.used_to } else { 0.0 }).on(&rgb, game.step),
+        (Some(Some(ink)), _) => Film::through_a_tube(&rgb, ink).on(&rgb, game.step),
         // One of warmth has its picture already.
-        Some(None) => rgb,
-        Some(Some(ink)) => Film::through_a_tube(&rgb, ink).on(&rgb, game.step),
-        None => Film::by_light(&rgb, if w.set { here - w.used_to } else { 0.0 }, game.room_of(pose.at).is_some(), game.light_at(pose.at) < 0.5 && game.lamp_of(game.me).is_some()).on(&rgb, game.step),
+        _ => rgb,
     };
+    game.through_glasses(&mut rgb);
+    if over.style.is_some() {
+        over.dazzles(&mut rgb);
+    }
     super::dazed::veils(&mut rgb, me.kit.dazed.veil());
     shades_the_signs(&mut rgb);
     recording(&mut rgb, game);
+    super::bodycam_eyes::Level::of(&pose, game.looks(), game.looks_up()).write(&mut rgb);
     rgb
 }
 
@@ -673,6 +844,39 @@ fn smeared(rgb: Vec<u8>, w: &Worn) -> Vec<u8> {
     out
 }
 
+/// The light of what burns out, run over into what is about it: near by much, and a little of it far.
+struct Halo(Vec<f32>);
+
+impl Halo {
+    const EACH: usize = 8;
+    const WIDE: usize = W / Self::EACH;
+    const HIGH: usize = H / Self::EACH;
+
+    fn of(lit: &(dyn Fn(usize) -> f32 + Sync), burns: f32) -> Halo {
+        let all: Vec<f32> = (0..Self::WIDE * Self::HIGH).into_par_iter().map(|i| {
+            let (x, y) = (i % Self::WIDE * Self::EACH, i / Self::WIDE * Self::EACH);
+            (0..16).map(|k| (lit((y + k / 4 * 2) * W + x + k % 4 * 2) - burns).max(0.0)).sum::<f32>() / 16.0
+        }).collect();
+        let (near, far) = (Self::run_over(Self::run_over(all.clone(), 1), 1), Self::run_over(Self::run_over(all, 6), 5));
+        Halo(near.iter().zip(far).map(|(a, b)| 0.55 * a + 0.75 * b).collect())
+    }
+
+    /// The mean of so many on every side, first along and then across.
+    fn run_over(all: Vec<f32>, by: usize) -> Vec<f32> {
+        let mean = |all: &[f32], n: usize, at: &dyn Fn(usize) -> usize, i: usize| { let (a, b) = (i.saturating_sub(by), (i + by + 1).min(n)); (a..b).map(|k| all[at(k)]).sum::<f32>() / (2 * by + 1) as f32 };
+        let along: Vec<f32> = (0..all.len()).map(|i| mean(&all, Self::WIDE, &|k| i / Self::WIDE * Self::WIDE + k, i % Self::WIDE)).collect();
+        (0..all.len()).map(|i| mean(&along, Self::HIGH, &|k| k * Self::WIDE + i % Self::WIDE, i / Self::WIDE)).collect()
+    }
+
+    fn at(&self, x: usize, y: usize) -> f32 {
+        let (fx, fy) = (((x as f32 + 0.5) / 8.0 - 0.5).clamp(0.0, Self::WIDE as f32 - 1.001), ((y as f32 + 0.5) / 8.0 - 0.5).clamp(0.0, Self::HIGH as f32 - 1.001));
+        let (a, b) = (fx as usize, fy as usize);
+        let (u, v) = (fx - a as f32, fy - b as f32);
+        let get = |x: usize, y: usize| self.0[y * Self::WIDE + x];
+        (get(a, b) * (1.0 - u) + get(a + 1, b) * u) * (1.0 - v) + (get(a, b + 1) * (1.0 - u) + get(a + 1, b + 1) * u) * v
+    }
+}
+
 /// From here outwards it is out of focus, in points from the middle.
 const SOFT_FROM: f32 = 395.0;
 
@@ -702,23 +906,17 @@ fn parts(rgb: &[u8]) -> impl Fn(f32) -> f32 {
 
 impl Film {
     /// It sets itself for the place he is in, but not all the way: a dark house stays dark. `lighter`: by how much (as a logarithm) it is lighter here than
-    /// where the camera has got used to. `roofed`: he is in a room, which is painted as light as the yard and filmed much darker. `lamp`: by his own lamp.
-    fn by_light(rgb: &[u8], lighter: f32, roofed: bool, lamp: bool) -> Self {
-        let part = parts(rgb);
-        let usual = part(0.5).max(1.5);
-        let to = 72.0 * (usual / 130.0).powf(1.05) * if roofed { 0.45 } else { 1.0 } * if lamp { 1.6 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
-        // What a lamp shines on would burn out altogether.
-        let steep = if lamp { 1.6 } else if roofed { 2.2 } else { 1.7 };
-        // Set for the ground, it burns out the lightest part of a sky.
-        let (high, top) = (part(0.72).max(1.08 * usual), part(0.99));
-        let burnt = if lamp { 0.35 * soft(60.0, 130.0, top) } else { soft(150.0, 195.0, top) * if roofed { soft(1.28, 1.55, top / usual) } else { soft(1.10, 1.40, top / usual) } };
+    /// where the camera has got used to.
+    fn by_light(scene: &Scene, lighter: f32) -> Self {
+        let Scene { usual, roofed, lamp, overcast, .. } = *scene;
+        let to = if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
+        let steep = if lamp { 1.45 } else if overcast && !roofed { 1.45 } else { 1.65 };
         let curve = std::array::from_fn(|v| {
-            let v = v as f32;
-            let x = to / 255.0 * (v / usual).powf(steep) + burnt * 1.6 * soft(high, top.max(high + 12.0), v);
+            let x = to / 255.0 * (taken_out(v as f32) / usual).powf(steep);
             255.0 * (1.0 - (-x * (1.0 + 0.6 * x)).exp())
         });
-        let light = if lamp { [1.05, 1.0, 0.90] } else { [0.935, 1.0, 1.065] };
-        Film { curve, full: 0.32, tint: [[0.93, 1.0, 1.08], light], falls: 0.5, rim: true, grain: 3.0, burns: 200.0, one: false }
+        let light = if lamp { [1.05, 1.0, 0.90] } else { [0.95, 1.0, 1.05] };
+        Film { curve, full: 0.85, tint: [[0.94, 1.0, 1.07], light], falls: 0.5, rim: true, grain: 3.0, burns: 190.0, one: false }
     }
 
     /// Through a green or white tube: even, light and grainy.
@@ -735,8 +933,7 @@ impl Film {
 
     fn on(&self, rgb: &[u8], step: u64) -> Vec<u8> {
         let curve = &self.curve;
-        let lit: Vec<f32> = rgb.par_chunks_exact(3).map(|p| curve[light(p) as usize]).collect();
-        let glow = (self.burns < 255.0).then(|| Coarse::of(&lit, |v| (v - self.burns).max(0.0)));
+        let glow = (self.burns < 255.0).then(|| Halo::of(&|i| curve[light(&rgb[i * 3..i * 3 + 3]) as usize], self.burns));
         let mut out = vec![0u8; W * H * 3];
         out.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| {
             let mut dice = (step as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32 + 1).wrapping_mul(0x85eb_ca6b) | 1;
@@ -748,7 +945,7 @@ impl Film {
                     continue;
                 }
                 let c = if r > SOFT_FROM { out_of_focus(rgb, x, y, (dx / r, dy / r), (r - SOFT_FROM) / (BLACK[0] - SOFT_FROM)) } else { let i = (y * W + x) * 3; [0, 1, 2].map(|k| f32::from(rgb[i + k])) };
-                let was = ((c[0] * 2.0 + (c[1] + c[2]) * 3.0) / 8.0).max(0.5);
+                let was = ((c[0] * 2.0 + c[1] * 5.0 + c[2]) / 8.0).max(0.5);
                 let much = { let k = was.min(254.0); let i = k as usize; curve[i] + (curve[i + 1] - curve[i]) * (k - i as f32) };
                 // The lighter, the paler: what burns out is white.
                 // On a screen of one colour only the outline of what is warm has another.
@@ -760,11 +957,12 @@ impl Film {
                 let noise = ((dice & 255) as f32 + (dice >> 8 & 255) as f32 - 255.0) / 255.0 * self.grain * (0.35 + (much / 70.0).min(0.65));
                 let s = r / 587.0;
                 let open = (1.0 - self.falls * s * s * s) * if self.rim { soft(BLACK[0], BLACK[1], r) } else { 1.0 };
-                let more = glow.as_ref().map_or(0.0, |g| g.at(x, y) * 0.9);
+                let more = glow.as_ref().map_or(0.0, |g| g.at(x, y));
                 for k in 0..3 {
-                    let v = much + (c[k] / was - 1.0) * much * pale;
+                    let v = much + (c[k] / was - 1.0) * much * pale * if self.one { 1.0 } else { 2.0 };
                     let tint = self.tint[0][k] + (self.tint[1][k] - self.tint[0][k]) * t;
-                    p[k] = ((v * tint + more + noise) * open).clamp(0.0, 255.0) as u8;
+                    let v = v * tint;
+                    p[k] = ((v + more * (1.0 - v / 262.0).max(0.0) + noise) * open).clamp(0.0, 255.0) as u8;
                 }
             }
         });
@@ -795,7 +993,7 @@ pub const RECORDS_AT: (usize, usize) = (W - 22, 50);
 /// Before a sky that is burnt out nobody could read the white numbers over it: where he looks, and the line of the recording, stand on a darker strip.
 fn shades_the_signs(rgb: &mut [u8]) {
     let (right, top, px) = super::view::HEADING_AT;
-    for (left, top, wide, high) in [(right - 16 * px - 4, top - 5, 16 * px + 6, 5 * px + 10), (RECORDS_AT.0 - 140, RECORDS_AT.1 - 3, 144, 15)] {
+    for (left, top, wide, high) in [(right - 16 * px - 4, top - 5, 16 * px + 6, 5 * px + 10), (super::bodycam_eyes::RECORD[0], super::bodycam_eyes::RECORD[1], super::bodycam_eyes::RECORD[2], super::bodycam_eyes::RECORD[3])] {
         for y in top..top + high {
             rgb[(y * W + left) * 3..(y * W + left + wide) * 3].iter_mut().for_each(|v| *v = (f32::from(*v) * 0.42) as u8);
         }
@@ -836,15 +1034,15 @@ fn recording(rgb: &mut [u8], game: &Battle) {
 /// For setting the film beside footage: what comes through the lens before the film has it.
 pub fn before_the_film(game: &Battle) -> Option<GameFrame> {
     let pose = game.worn_camera()?;
-    let mut rgb = smeared(gathered(game, pose, false).0, &game.worn_by(game.me));
+    let mut rgb = smeared(gathered(game, pose, false, false).rgb, &game.worn_by(game.me));
     if let Some(arms) = game.arms_before(&pose) {
-        arms.paint(&mut rgb, &mut Vec::new());
+        arms.paint(&mut rgb, &mut Vec::new(), false);
     }
     Some(GameFrame { width: FRAME_W, height: FRAME_H, rgb })
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::kit::Parts;
     use super::super::player::read_signs;
     use super::super::senses::{in_picture, people_shown, pixel_of, turn_to, SightKind};
@@ -854,7 +1052,7 @@ mod tests {
     use super::*;
 
     /// The player on a plain with his camera on, and one other out of his sight.
-    fn plain(dark: f32) -> Battle {
+    pub fn plain(dark: f32) -> Battle {
         let mut b = field(dark);
         (b.config.body_camera, b.config.graded, b.third, b.goes_on) = (true, true, false, true);
         let me = &mut b.fighters[0];
@@ -862,12 +1060,12 @@ mod tests {
         b
     }
 
-    fn does(b: &mut Battle, keys: &[&str], buttons: &[&str], dx: i32, steps: u32) {
+    pub fn does(b: &mut Battle, keys: &[&str], buttons: &[&str], dx: i32, steps: u32) {
         b.act_unseen(&[StepInput { buttons: buttons.iter().map(|k| k.to_string()).collect(), dx, ..StepInput::hold(keys, steps) }]).unwrap();
     }
 
     /// The other one so far off and so much to the right of where he looks.
-    fn shows(b: &mut Battle, far: f32, aside: f32) {
+    pub fn shows(b: &mut Battle, far: f32, aside: f32) {
         let (x, z, yaw) = (b.player().x, b.player().z, b.player().yaw + aside);
         b.fighters[1].alive = true;
         b.stand(1, (x + yaw.sin() * far, z + yaw.cos() * far), 0);
@@ -997,15 +1195,97 @@ mod tests {
     }
 
     #[test]
-    fn behind_the_shoulder_all_is_as_without_it() {
+    fn nobody_sees_himself_from_outside_but_by_a_drone() {
+        let mut b = Battle::new(977_104, BattleConfig { bots: 3, ..BattleConfig::field() });
+        b.seats_for(2);
+        let mut heard = vec![Vec::new(), Vec::new()];
+        for k in 0..6000 {
+            if b.air.is_none() && k > 400 {
+                break;
+            }
+            let keys: &[&str] = if k % 7 == 3 { &["v"] } else if k > 120 && k % 50 == 9 { &["f"] } else { &["w"] };
+            b.step_together(&[StepInput::hold(keys, 1), StepInput::hold(keys, 1)], &mut heard).unwrap();
+            for i in 0..2 {
+                b.sits(i);
+                assert!(!b.third && (b.worn_camera().is_some() || !b.player().alive) && b.camera() == b.player().eye(), "step {k}, seat {i}");
+            }
+            b.sits(0);
+        }
+        assert!(b.aloft().is_none(), "he is down by now");
+        // The one exception.
         let mut b = plain(0.0);
-        (b.third, b.config.graded) = (true, false);
-        let mut other = b.clone();
-        other.config.body_camera = false;
-        assert!(b.frame().rgb == other.frame().rgb);
-        b.third = false;
-        other.third = false;
-        assert!(b.frame().rgb != other.frame().rgb);
+        b.config.drones = true;
+        (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, super::super::drone::LASTS);
+        does(&mut b, &[super::super::drone::KEY], &[], 0, 1);
+        does(&mut b, &[], &[], 0, 60);
+        assert!(b.sees_from_above().is_some() && b.worn_camera().is_none() && b.camera() != b.player().eye());
+        // By the other rules nothing has changed.
+        let close = Battle::new(3, BattleConfig { bots: 1, ..BattleConfig::official_close() });
+        assert!(close.third && !close.config.body_camera && BattleConfig::field().body_camera);
+    }
+
+    #[test]
+    fn a_lamp_in_the_eyes_stands_where_the_bent_picture_shows_it_and_is_found_there() {
+        use super::super::bodycam_eyes::{for_the_eye, level_on, turn_in_it};
+        use super::super::glare_sense::shines;
+        let (mut found, mut all) = (0, Vec::new());
+        for (far, aside) in [9.0f32, 14.0, 22.0].into_iter().flat_map(|far| [-0.5f32, -0.3, 0.0, 0.2, 0.35].map(|aside| (far, aside))) {
+            let mut b = plain(1.0);
+            b.config.lamps_draw_fire = true;
+            shows(&mut b, far, aside);
+            let me = (b.player().x, b.player().z);
+            let f = &mut b.fighters[1];
+            (f.yaw, f.raised, f.kit.parts, f.kit.lamp_on) = ((me.0 - f.x).atan2(me.1 - f.z), 1.0, Parts([0, 0, 0, 0, 1]), true);
+            b.blinds_for(12);
+            let (x, y, _) = pixel_of(&b, b.lamp_of(1).unwrap().at).unwrap();
+            let frame = b.frame();
+            let light = |x: f32, y: f32| { let p = frame.pixel(x as u32, y as u32); u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) };
+            assert!(light(x, y) > 560 && light(x, y) >= light(x + 60.0, y) && light(x, y) >= light(x - 60.0, y) && light(x, y) >= light(x, y - 40.0), "{far} {aside}: {} at {x} {y}", light(x, y));
+            // As a player asks for it: in the straight picture, and as a turn.
+            let (right, up) = turn_to(&b, x, y);
+            let said = shines(&for_the_eye(&frame, &level_on(&frame).unwrap(), 0.0)).map(|(x, y)| turn_in_it(x, y, 0.0));
+            found += usize::from(said.is_some_and(|(r, u)| (r - right).hypot(u - up) < 0.07));
+            all.push((far, aside, right, up, said));
+        }
+        assert!(found * 10 >= all.len() * 8, "{found} of {}: {all:.2?}", all.len());
+    }
+
+    #[test]
+    fn a_player_comes_down_and_plays_by_it() {
+        use super::super::senses::Numb;
+        use super::super::survivor::{play_on, Survivor, Told};
+        let mut b = Battle::new(977_102, BattleConfig { bots_play: Level::High, ..BattleConfig::field() });
+        let mut p = Survivor::of(&b.config);
+        play_on(&mut b, &mut p, &mut Numb, 5400, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
+        let t = b.truth();
+        assert!(t.landed_s.is_some() && t.walked_m > 60.0 && !b.third, "down after {:?} s, went {} m", t.landed_s, t.walked_m);
+        println!("down after {:?} s, went {:.0} m, armed {}, kills {}", t.landed_s, t.walked_m, t.armed, t.kills);
+    }
+
+    #[test]
+    fn who_plays_by_that_picture_aims_where_somebody_stands() {
+        use super::super::senses::Numb;
+        use super::super::survivor::{Survivor, Told};
+        let all = Told { people: true, things: true, ways: true, sounds: true };
+        for (far, aside) in [(4.0f32, 0.3f32), (9.0, -0.5), (18.0, 0.1), (35.0, 0.45), (35.0, -0.2)] {
+            let mut b = plain(0.0);
+            does(&mut b, &[], &[], 0, 3);
+            let mut p = Survivor::of(&b.config);
+            shows(&mut b, far, aside);
+            b.fighters[1].armed = false;
+            let (known, frame) = (b.mixer.heard.len(), b.frame());
+            let (yaw, health) = (b.player().yaw, b.fighters[1].health);
+            let mut hit = false;
+            let (mut frame, mut known) = (frame, known);
+            // He may step aside, and not every burst tells so far off.
+            for _ in 0..if far > 20.0 { 9 } else { 4 } {
+                let now = b.mixer.heard.len();
+                let shown = p.turn_of(&mut b, &mut Numb, &frame, &[], known, all, false).unwrap();
+                (frame, known) = (shown.frame, now);
+                hit |= b.fighters[1].health < health || !b.fighters[1].alive;
+            }
+            assert!(hit, "{far} m off, {aside} to the right: turned by {}", turn_between(yaw, b.player().yaw));
+        }
     }
 
     #[test]
@@ -1066,16 +1346,20 @@ mod tests {
         works(&mut b, "stands in smoke");
         let mut b = plain(0.0);
         b.fighters[0].swims = true;
-        assert!(b.worn_camera().is_none());
         works(&mut b, "swims");
         let mut b = plain(0.0);
         let (x, z) = (b.player().x, b.player().z);
         b.cars.push(super::super::cars::Car { x, z, yaw: 0.0, speed: 0.0 });
         b.drives = Some(0);
-        assert!(b.worn_camera().is_none());
         works(&mut b, "drives");
         let mut b = Battle::new(3, BattleConfig { bots: 1, body_camera: true, ..BattleConfig::official_close() });
-        assert!(b.worn_camera().is_none());
-        works(&mut b, "is in the air");
+        works(&mut b, "is in the plane");
+        for _ in 0..40 {
+            does(&mut b, &["f", "w"], &[], 20, 60);
+            does(&mut b, &["w"], &[], 0, 60);
+            assert!(b.worn_camera().is_some() && !b.third);
+            works(&mut b, "falls, hangs and lands");
+        }
+        assert!(b.aloft().is_none());
     }
 }

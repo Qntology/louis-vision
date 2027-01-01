@@ -33,6 +33,7 @@ pub struct Dusk<'l> {
 }
 
 /// The darkness of one picture.
+#[derive(Clone)]
 pub struct Gloom<'a> {
     game: &'a Battle,
     eye: [f32; 3],
@@ -139,6 +140,14 @@ pub(super) fn over(p: &mut [u8], c: [f32; 3], part: f32) {
     }
 }
 
+/// How light it is so far from the middle of a lamp that shines into the eyes: read off such a picture ring by ring, the middle 1, half of it at 1.1.
+fn glow(far: f32) -> f32 {
+    const RINGS: [f32; 13] = [1.0, 0.98, 0.955, 0.91, 0.85, 0.72, 0.56, 0.43, 0.33, 0.25, 0.17, 0.10, 0.05];
+    let at = far / 0.2;
+    let (i, part) = (at as usize, at.fract());
+    if i + 1 < RINGS.len() { RINGS[i] + (RINGS[i + 1] - RINGS[i]) * part } else { RINGS[12] * (1.0 - (at - 12.0) / 5.0).max(0.0) }
+}
+
 impl View<'_> {
     /// One line of a cloud at dusk or at night, where flat grey would show as a cut-out in the light of a lamp. By day smoke is drawn as ever.
     #[allow(clippy::too_many_arguments)]
@@ -178,6 +187,59 @@ impl View<'_> {
         let off = turn_between(self.yaw, dx.atan2(dz));
         let ahead = dx.hypot(dz) * off.cos();
         (off.abs() < 1.3 && ahead > 0.2).then(|| (W as f32 / 2.0 + self.focal * off.tan(), self.horizon - self.focal * (p[1] - self.eye[1]) / ahead, ahead))
+    }
+
+    /// Where on the picture a way is that is said from the middle of his view.
+    fn in_his_view(&self, at: [f32; 2]) -> (f32, f32) {
+        let game = self.game;
+        let bent = self.worn.and_then(|pose| pose.falls_on(heading(game.looks() + at[0].clamp(-1.2, 1.2), (game.looks_up() + at[1]).clamp(-1.4, 1.4))));
+        bent.unwrap_or_else(|| (W as f32 / 2.0 + self.focal * at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * at[1].clamp(-1.2, 1.2).tan()))
+    }
+
+    /// Lamps straight into the eyes, as public pictures of such moments show it (read in numbers, no picture kept; docs/battleground_field_rules.md of the
+    /// benchmark repository). One lamp is a star: a white heart that bursts into rays, cooler outwards, down to a half at a ninth of the width of the picture
+    /// and to nothing at a quarter. Of several the light adds up: where their stars run into one another all is burnt out to white, with a thin warm rim. And
+    /// the rest of the picture does not get lighter but much darker, for the eye shuts itself against the light.
+    fn burns_the_eyes(&self, rgb: &mut [u8], all: f32) {
+        let wide = (self.focal / self.game.focal()).max(1.0);
+        // What his eyes have taken in by now, of what shines.
+        let into = self.game.lamps_into(self.game.me);
+        let taken = (all / (1.0 - into.iter().map(|l| 1.0 - l.0).product::<f32>()).max(0.05)).min(1.0);
+        let stars: Vec<[f32; 5]> = into.iter().map(|(much, at, lamp)| {
+            // Through the bent lens it stands where that shows the lamp.
+            let bent = self.worn.and_then(|pose| pose.falls_on([0, 1, 2].map(|k| lamp[k] - pose.at[k])));
+            let (x, y) = bent.unwrap_or_else(|| self.in_his_view(*at));
+            let much = much * taken;
+            [x, y, (30.0 + 190.0 * much.powf(1.15)) * wide, 0.72 + 0.5 * much, x * 0.07]
+        }).collect();
+        let dimmed = 1.0 - 0.78 * soft(0.05, 0.7, all);
+        let odd = (self.game.step / 3) as f32;
+        rgb.par_chunks_mut(W * 3).enumerate().for_each(|(row, line)| {
+            for (column, p) in line.chunks_exact_mut(3).enumerate() {
+                let (mut shine, mut whose) = (0.0f32, 0.0f32);
+                for [x, y, r, burns, turned] in &stars {
+                    let (dx, dy) = (column as f32 + 0.5 - x, row as f32 + 0.5 - y);
+                    let far = dx.hypot(dy) / r;
+                    if far > 4.0 {
+                        continue;
+                    }
+                    // Its rays stand where they stood a step ago, and tremble a little.
+                    let a = dy.atan2(dx) + turned;
+                    let ray = 0.42 * (a * 7.0 + 0.7).cos() + 0.34 * (a * 11.0 + 2.1).cos() + 0.24 * (a * 17.0 + 0.5 * (odd * 1.7).sin()).cos();
+                    let of_it = burns * glow(far / (1.0 + 0.19 * soft(0.25, 1.1, far) * ray).max(0.3));
+                    shine += of_it;
+                    whose = whose.max(of_it);
+                }
+                // Where more than one lights it the film is burnt: the sum climbs to white at once, and its rim is warm.
+                let burnt = soft(0.04, 0.42, shine - whose);
+                let (light, edge) = ((shine * (1.0 + 1.6 * burnt)).min(1.6), 1.0 - soft(0.5, 1.05, shine));
+                let (cool, warm) = ([0.84, 0.94, 1.06], [1.04, 0.90, 0.46]);
+                for k in 0..3 {
+                    let tint = 1.0 + (cool[k] - 1.0 + (warm[k] - cool[k]) * burnt) * edge;
+                    p[k] = (f32::from(p[k]) * dimmed * (1.0 - 0.9 * shine.min(1.0)) + 255.0 * light * tint).min(255.0) as u8;
+                }
+            }
+        });
     }
 
     /// Lamps that look this way, the points of lasers, and what a lamp in the eyes leaves of the picture. After the picture has its tone.
@@ -237,9 +299,20 @@ impl View<'_> {
                 }
             }
         }
+        // Of the camera on his chest that comes after its film: the light is in the eyes behind it as well.
+        if self.worn.is_none() {
+            self.dazzles(rgb);
+        }
+    }
+
+    /// What a lamp in the eyes leaves of the picture.
+    pub(super) fn dazzles(&self, rgb: &mut [u8]) {
+        let game = self.game;
         let kit = game.player().kit;
-        if kit.dazzled > 0.04 {
-            let (x, y) = (W as f32 / 2.0 + self.focal * kit.glare_at[0].clamp(-1.2, 1.2).tan(), H as f32 / 2.0 - self.focal * kit.glare_at[1].clamp(-1.2, 1.2).tan());
+        if kit.dazzled > 0.04 && kit.glares && game.config.lamps_draw_fire {
+            self.burns_the_eyes(rgb, kit.dazzled);
+        } else if kit.dazzled > 0.04 {
+            let (x, y) = self.in_his_view(kit.glare_at);
             let much = kit.dazzled;
             // While it shines all is washed out about it. After that a pale spot stays before the eye, wherever that looks.
             let (wide, ink, all, middle) = if kit.glares { (300.0 + 420.0 * much, [252.0, 250.0, 240.0], 0.45 * much, 1.25 * much) } else { (150.0 + 260.0 * much, [150.0, 164.0, 132.0], 0.18 * much, 1.1 * much) };
