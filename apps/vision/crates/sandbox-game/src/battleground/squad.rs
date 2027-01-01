@@ -68,6 +68,8 @@ pub enum RoomState {
     Clear,
     /// His drone is in there: nobody goes yet.
     Looks,
+    /// He gives his part up: the others go on without him.
+    Leaves,
 }
 
 /// What they do about one room, made by one and said by all: where the door is, which way is out, on which side of it the first stands (1: to the right of who
@@ -160,6 +162,9 @@ pub struct Squad {
     /// What each last said of a room, and when; and whom they said they see.
     pub rooms: [Option<(RoomWord, u64)>; MOST],
     pub there: Vec<(P, u64)>,
+    /// Who had his mark over his head at the last look; and when somebody's was gone.
+    marks: [bool; MOST],
+    fell: [Option<u64>; MOST],
 }
 
 fn far(a: P, b: P) -> f32 {
@@ -180,6 +185,9 @@ impl Squad {
             Word::Hears { from, way, metres } => self.heard.push((*from, *way, *metres, said.when)),
             Word::Me { at, doing, to, health, rounds } => {
                 let old = self.mates[said.by];
+                if self.fell[said.by].is_some_and(|f| said.when <= f) {
+                    return None;
+                }
                 if old.is_none_or(|m| m.told <= said.when) {
                     // The mark over him is newer than his word.
                     let (at, when) = old.filter(|m| m.when > said.when).map_or((*at, said.when), |m| (m.at, m.when));
@@ -193,10 +201,23 @@ impl Squad {
     /// His mark is there. What he said of himself counts as long as it is not old.
     pub fn marked(&mut self, who: usize, at: P, now: u64) {
         let old = self.mates[who].filter(|m| m.told > 0 && now.saturating_sub(m.told) as f32 / 30.0 < OLD_S);
+        (self.marks[who], self.fell[who]) = (true, None);
         self.mates[who] = Some(match old {
-            Some(m) => Mate { at, when: now, ..m },
+            Some(m) => Mate { at, when: now, doing: if m.doing == Doing::Down { Doing::Holds } else { m.doing }, ..m },
             None => Mate { at, doing: Doing::Holds, to: None, health: 100.0, rounds: 0, when: now, told: 0 },
         });
+    }
+
+    /// These marks are to be seen and no others: whoever had one at the look before is down. He stands in nobody's line any more.
+    pub fn marked_alone(&mut self, those: impl Fn(usize) -> bool, now: u64) {
+        for k in (0..MOST).filter(|k| !those(*k)) {
+            if std::mem::take(&mut self.marks[k]) {
+                self.fell[k] = Some(now);
+                if let Some(m) = &mut self.mates[k] {
+                    m.doing = Doing::Down;
+                }
+            }
+        }
     }
 
     /// Those of whom one knows where they are.
@@ -339,6 +360,22 @@ mod tests {
         let runs = told(0, &[(1, [4.0, 20.0], Doing::Goes)]);
         assert!(runs.may_fire([0.0, 0.0], 0.0, 40.0, 101) && !runs.may_fire([0.0, 0.0], 0.0, 40.0, 130));
         assert!(s.may_fire([0.0, 0.0], 0.0, 40.0, 100 + 400));
+    }
+
+    #[test]
+    fn who_fell_stands_in_nobodys_line_and_a_late_word_of_his_does_not_raise_him() {
+        let mut s = Squad::of(0);
+        s.marked(1, [0.0, 3.0], 300);
+        assert!(!s.may_fire_in_a_room([0.0; 2], 0.0, 300) && !s.may_fire([0.0; 2], 0.0, 30.0, 300));
+        s.marked_alone(|_| false, 305);
+        assert!(s.may_fire_in_a_room([0.0; 2], 0.0, 305) && s.may_fire([0.0; 2], 0.0, 30.0, 305));
+        s.takes(&Said { by: 1, when: 304, word: me_word([0.0, 3.0], Doing::Goes) });
+        assert!(s.may_fire_in_a_room([0.0; 2], 0.0, 306));
+        // His mark is there again: he lives. And of whom there never was a mark nothing is concluded.
+        s.marked(1, [0.0, 3.0], 310);
+        s.takes(&Said { by: 2, when: 310, word: me_word([0.0, 4.0], Doing::Holds) });
+        s.marked_alone(|k| k == 1, 310);
+        assert!(!s.may_fire_in_a_room([0.0; 2], 0.0, 311) && s.mates[2].unwrap().doing == Doing::Holds);
     }
 
     #[test]

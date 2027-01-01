@@ -71,6 +71,11 @@ pub trait Senses {
     /// How the pictures that come now are drawn: some look at each kind with another eye.
     fn painted(&mut self, _drawn: Drawn) {}
     fn look_at_picture(&mut self, frame: &GameFrame) -> Look;
+    /// The same of the picture of a drone he flies, straightened (bodycam_eyes.rs): how far right and up of the middle of that picture, as if its camera looked
+    /// level. Nothing until an eye is taught for it; the eye for what the chest sees is not asked instead, for it has never seen anybody from above.
+    fn look_from_above(&mut self, _frame: &GameFrame) -> Look {
+        Look::default()
+    }
     /// `audio`: at most a second, left and right in turn, heard with a still head.
     fn listen_to_piece(&mut self, audio: &[i16]) -> Vec<Noise>;
 }
