@@ -36,6 +36,8 @@ const GATHERS: f32 = 9.0;
 const STANDS_OFF: f32 = 0.45;
 /// How far from the point the camera may be, and where it begins.
 const NEAR_M: f32 = 4.0;
+/// In rooms, where the rules have them ([`BattleConfig::rooms`]): through a door and from corner to corner.
+const IN_A_ROOM: (f32, f32) = (0.35, 1.0);
 const FAR_M: f32 = 60.0;
 const BEGINS: (f32, f32) = (9.0, 0.6);
 /// From level to straight down.
@@ -284,7 +286,7 @@ impl Battle {
         let d = &mut self.drones[k];
         d.round = turn_between(0.0, d.round + input.dx as f32 * RAD_PER_COUNT);
         d.steep = (d.steep + input.dy as f32 * RAD_PER_COUNT).clamp(LEVEL, std::f32::consts::FRAC_PI_2);
-        d.far = (d.far * [1.08, 1.0, 1.0 / 1.08][(input.scroll.clamp(-1, 1) + 1) as usize]).clamp(NEAR_M, FAR_M);
+        d.far = (d.far * [1.08, 1.0, 1.0 / 1.08][(input.scroll.clamp(-1, 1) + 1) as usize]).clamp(if self.config.rooms { IN_A_ROOM.1 } else { NEAR_M }, FAR_M);
         let along = f32::from(input.has("w")) - f32::from(input.has("s"));
         let aside = f32::from(input.has("d")) - f32::from(input.has("a"));
         if along != 0.0 || aside != 0.0 {
@@ -401,7 +403,8 @@ impl Battle {
             let by = d.speed[k] * STEP_S;
             let mut way = [0.0; 3];
             way[k] = by.signum();
-            let free = self.first_solid(d.at, way, by.abs() + STANDS_OFF) - STANDS_OFF;
+            let off = if self.config.rooms { IN_A_ROOM.0 } else { STANDS_OFF };
+            let free = self.first_solid(d.at, way, by.abs() + off) - off;
             if free < by.abs() - 1e-3 {
                 d.at[k] += way[k] * free.max(0.0);
                 d.speed[k] = 0.0;

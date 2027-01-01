@@ -811,7 +811,7 @@ impl Survivor {
 
     /// After it has decided.
     pub(super) fn remembers_its_steps(&mut self, act: &[StepInput], signs: &Signs, stance: usize) {
-        if self.behind.any() {
+        if self.behind.any() && !self.flies_now() {
             self.behind.acted = Some((act.to_vec(), self.faces.or(signs.heading).unwrap_or(0.0), stance, self.now, self.own.can_run()));
         }
     }

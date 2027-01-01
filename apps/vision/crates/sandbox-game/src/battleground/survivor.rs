@@ -2198,7 +2198,7 @@ impl Survivor {
         let act = self.decide(frame, &signs, &look);
         self.keeps_still_picture(frame, &signs, &act);
         self.spent.push([eyes, ears, read + chooses.elapsed().as_secs_f32() * 1000.0]);
-        self.went = heads(&act);
+        self.went = if self.flies_now() { vec![0.0; act.iter().map(|s| s.repeat.0 as usize).sum()] } else { heads(&act) };
         self.loud = act.iter().any(|s| s.presses("0") || ["w", "a", "s", "d"].iter().any(|k| s.has(k)));
         act
     }
@@ -2290,6 +2290,7 @@ impl Survivor {
         }
         if told.ways {
             look.ways = told_ways(game);
+            self.rooms.from_above = rooms_drone::told_from_above(game);
             self.rooms.told = self.rooms.places.then(|| rooms_in::told_gaps(game));
         }
         let listens = Instant::now();
@@ -2378,7 +2379,7 @@ impl Survivor {
         if self.thinks > 0 {
             act.insert(0, StepInput::wait(self.thinks));
         }
-        self.went = heads(&act);
+        self.went = if self.flies_now() { vec![0.0; act.iter().map(|s| s.repeat.0 as usize).sum()] } else { heads(&act) };
         if trace && self.knew.is_some() {
             eprintln!("[BATTLE ADVICE] t{} {:?}", game.step, self.chose);
         }

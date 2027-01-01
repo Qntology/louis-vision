@@ -11,6 +11,8 @@ use super::*;
 
 /// The first waits so long at most until the next one is ready.
 const WAITS: u64 = 4 * STEPS_PER_S as u64;
+/// And so long for one whose drone is in there.
+const LOOKS: u64 = 18 * STEPS_PER_S as u64;
 /// Steps between two words about the same, and how old a plan may be.
 const SAYS_EVERY: u64 = 24;
 const OLD: u64 = 5 * STEPS_PER_S as u64;
@@ -31,6 +33,8 @@ pub(super) struct Says {
     /// Somebody in the part of the room that another watches, and since when it sees him.
     his: Option<u64>,
     clear: Option<u64>,
+    /// The drone of one of them has been in the room.
+    looks: bool,
 }
 
 impl Survivor {
@@ -48,8 +52,30 @@ impl Survivor {
     /// 1 the first, and so on: who falls leaves his part to the next. Alone it is the first and the last.
     pub(super) fn my_rank(&self) -> usize {
         let Some(plan) = self.rooms.says.plan else { return 1 };
-        let mine = plan.parts[self.my_number()];
-        1 + self.mates_about().iter().filter(|(k, _, _)| (1..mine).contains(&plan.parts[*k])).count()
+        let mine = self.part_of(&plan, self.my_number());
+        1 + self.mates_about().iter().filter(|(k, _, _)| plan.parts[*k] > 0 && self.part_of(&plan, *k) < mine).count()
+    }
+
+    /// He who has the drone is the safety, whoever is nearer: nobody flies and goes in.
+    fn part_of(&self, plan: &RoomWord, k: usize) -> usize {
+        plan.parts[k] as usize + if self.is_the_flier(k) { MOST } else { 0 }
+    }
+
+    fn is_the_flier(&self, k: usize) -> bool {
+        if k == self.my_number() { self.has_a_drone() || self.flies_now() || self.rooms.scouted } else { self.others.as_ref().is_some_and(|o| o.squad.rooms[k].is_some_and(|(w, _)| w.drone)) }
+    }
+
+    /// Whether the first still has to wait for what the drone shows.
+    fn waits_for_the_drone(&mut self, since: u64) -> bool {
+        let flier = self.mates_about().iter().map(|m| m.0).find(|k| self.is_the_flier(*k));
+        let Some(state) = flier.and_then(|k| self.others.as_ref().and_then(|o| o.squad.rooms[k])).map(|(w, _)| w.state) else { return false };
+        self.rooms.says.looks |= state == RoomState::Looks;
+        if self.rooms.says.looks { state == RoomState::Looks && self.now < since + LOOKS } else { self.now < since + WAITS + 60 }
+    }
+
+    /// Others of its side are at this door with it.
+    pub(super) fn has_others_at_it(&self) -> bool {
+        self.how_many() > 1
     }
 
     fn how_many(&self) -> usize {
@@ -71,7 +97,7 @@ impl Survivor {
         all.iter().enumerate().for_each(|(n, (k, _))| parts[*k] = n as u8 + 1);
         let g = task.gap;
         let door = [g.at[0] - at[0] + me[0], g.at[1] - at[1] + me[1]];
-        self.rooms.says = Says { plan: Some(RoomWord { by: self.my_number(), since: self.now, door, out: g.out, half: g.half, storey: 0, side: task.side, parts, state: RoomState::Gathers }), done: std::mem::take(&mut self.rooms.says.done), ..Says::default() };
+        self.rooms.says = Says { plan: Some(RoomWord { by: self.my_number(), since: self.now, door, out: g.out, half: g.half, storey: 0, side: task.side, parts, state: RoomState::Gathers, drone: false }), done: std::mem::take(&mut self.rooms.says.done), ..Says::default() };
         self.stands_on_its_side();
         self.says_how_far(RoomState::Gathers);
     }
@@ -80,6 +106,14 @@ impl Survivor {
     pub(super) fn minds_the_plan(&mut self, _yaw: f32) {
         let Some(o) = &self.others else { return };
         let (now, me) = (self.now, o.squad.me);
+        let (mine, at) = (self.own_place(), self.behind.stands_at());
+        for (p, when) in &o.squad.there {
+            let place = [p[0] - mine[0] + at[0], p[1] - mine[1] + at[1]];
+            if !self.rooms.him.iter().any(|h| away(h.0, place) < 1.5 && h.1 >= *when) {
+                self.rooms.him.retain(|h| away(h.0, place) > 1.5);
+                self.rooms.him.push((place, *when));
+            }
+        }
         let words: Vec<RoomWord> = o.squad.rooms.iter().enumerate().filter(|(k, _)| *k != me).filter_map(|(_, w)| w.filter(|w| now < w.1 + OLD).map(|w| w.0)).collect();
         if words.iter().any(|w| w.state == RoomState::Clear && self.rooms.says.plan.is_some_and(|p| (p.by, p.since) == (w.by, w.since))) {
             self.rooms.says.clear.get_or_insert(now);
@@ -126,7 +160,7 @@ impl Survivor {
     pub(super) fn says_how_far(&mut self, state: RoomState) {
         let now = self.now;
         let Some(mut plan) = self.rooms.says.plan else { return };
-        plan.state = state;
+        (plan.state, plan.drone) = (state, self.has_a_drone() || self.flies_now());
         if state == RoomState::Ready {
             self.rooms.says.ready_since.get_or_insert(now);
         }
@@ -171,6 +205,9 @@ impl Survivor {
             self.says_how_far(RoomState::Ready);
         }
         let since = self.rooms.says.ready_since.unwrap_or(self.now);
+        if self.waits_for_the_drone(since) {
+            return false;
+        }
         let Some(o) = &self.others else { return true };
         let ready = |k: usize| o.squad.rooms[k].is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && w.state != RoomState::Gathers);
         let next: Vec<usize> = self.mates_about().iter().map(|m| m.0).filter(|k| plan.parts[*k] > 0 && (plan.parts[*k] as usize) < 4).collect();
@@ -200,7 +237,14 @@ impl Survivor {
             (self.rooms.says.plan, self.rooms.task) = (None, None);
             return Some(vec![StepInput::wait(1)]);
         }
-        let before = self.mates_about().into_iter().filter(|(k, _, _)| (1..plan.parts[self.my_number()]).contains(&plan.parts[*k]));
+        let before = self.mates_about().into_iter().filter(|(k, _, _)| plan.parts[*k] > 0 && self.part_of(&plan, *k) < self.part_of(&plan, self.my_number()));
+        // The door stands open when the first says that he is ready.
+        let first = (0..MOST).find(|k| *k != self.my_number() && self.part_of(&plan, *k) == 1);
+        let open = !gap.shut || first.and_then(|k| self.others.as_ref().and_then(|o| o.squad.rooms[k])).is_some_and(|(w, _)| (w.by, w.since) == (plan.by, plan.since) && matches!(w.state, RoomState::Ready));
+        if open && self.has_a_drone() && !self.rooms.scouted {
+            self.now_does(Stage::Flies);
+            return self.goes_back_to_fly(yaw);
+        }
         let goes_ahead = before.map(|(_, _, p)| gap.of(p)).filter(|(out, along)| *out < 0.0 || *out < 0.75 && along.abs() < gap.half + 0.1).count() + 1 >= rank;
         if goes_ahead && self.goes_in(rank) && !(signs.mag.is_some_and(|m| m < 6)) {
             self.rooms.did.went_in += 1;

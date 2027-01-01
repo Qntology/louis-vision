@@ -1,6 +1,7 @@
 //! Going into rooms: `battle_rooms FIRST SEEDS [SCENES]` plays every scene with the rules for rooms and without on the same seeds and prints means with their
 //! standard errors. SCENES: letters of a (one against one), e (one, and nobody inside), b (two against two), c (four against three), d (the same with a drone),
 //! f (one with a drone); capitals: at night. None: all. `battle_rooms watch SEED SCENE [old]` writes out what happens.
+//! ONLY=1: with the rules alone.
 //! The players are told people, ways and sounds: no score of anybody's eyes. OLD_BOTS=1: the bots do as before.
 
 use rayon::prelude::*;
@@ -42,10 +43,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{came:?}");
         return Ok(());
     }
+    let only = std::env::var_os("ONLY").is_some();
     let (first, seeds) = (args[1].parse::<u64>()?, args[2].parse::<u64>()?);
     for c in args.get(3).map_or("aefbcdAEFBCD", String::as_str).chars() {
         let s = scene(c);
-        let all: Vec<[Came; 2]> = (first..first + seeds).into_par_iter().filter_map(|seed| { let (b, h) = set(seed, s)?; Some([true, false].map(|rules| Came { seed, ..play(s, b.clone(), h, rules, &mut Numb, told, false).expect("lawful acts") })) }).collect();
+        let all: Vec<[Came; 2]> = (first..first + seeds).into_par_iter().filter_map(|seed| { let (b, h) = set(seed, s)?; Some([true, false].map(|rules| if !rules && only { Came::default() } else { Came { seed, ..play(s, b.clone(), h, rules, &mut Numb, told, false).expect("lawful acts") } })) }).collect();
         println!("scene {c}: {} against {}{}{}, {} seeds", s.players, s.inside, if s.drone { ", a drone" } else { "" }, if s.dark > 0.5 { ", night" } else { "" }, all.len());
         for (k, name) in ["rules", "without"].iter().enumerate() {
             let of = |f: &dyn Fn(&Came) -> f32| { let (m, e) = mean(&all.iter().map(|a| f(&a[k])).collect::<Vec<_>>()); format!("{m:5.2} +- {e:.2}") };

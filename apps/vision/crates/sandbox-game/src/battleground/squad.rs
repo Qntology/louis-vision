@@ -79,6 +79,8 @@ pub struct RoomWord {
     pub side: f32,
     pub parts: [u8; MOST],
     pub state: RoomState,
+    /// He who says it has a drone with him, or in the air.
+    pub drone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

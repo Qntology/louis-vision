@@ -12,15 +12,15 @@ use super::*;
 pub(super) type P = [f32; 2];
 
 /// Beside the frame: so far past its edge and so far out of the wall. Any nearer the shoulder rubs on the wall.
-const PAST_IT: f32 = 0.75;
-const OFF_IT: f32 = 0.8;
+const PAST_IT: f32 = 1.0;
+const OFF_IT: f32 = 0.55;
 /// The arc about the edge of the frame on which it opens the angle: how wide, where it begins and ends (0 along the wall, a quarter turn straight out).
 const ARC_M: f32 = 1.15;
 const BEGINS: f32 = 0.5;
 const ENDS: f32 = 1.75;
 /// One piece of it, and steps it stands still after each.
 const PIECE: f32 = 0.16;
-const STILL: u32 = 2;
+const STILL: u32 = 1;
 /// From here on to the door it goes softly; farther off running feet are heard as far as walking ones matter.
 const SOFTLY_M: f32 = 5.0;
 /// Who was seen there is met again from the same edge for so long: out, a burst at where he was, and back before he has found it.
@@ -28,10 +28,12 @@ const KNOWN: u64 = 7 * STEPS_PER_S as u64;
 const SHOOTS: u32 = 8;
 /// So far past the edge the eye has to be to see him, and so far behind it the shoulder to be hidden.
 const SEES_M: f32 = 0.14;
-const HIDDEN_M: f32 = 0.42;
+const HIDDEN_M: f32 = 0.6;
 /// Where it stands inside: so far off the wall, and so far past the frame.
 const IN_M: f32 = 0.85;
 const ALONG_M: f32 = 1.5;
+/// So far aside of straight in it looks to have a corner beside the door at the edge of its picture: from the one to the other is less of a turn then.
+const CORNER: f32 = 0.9;
 /// It is given up after so long, and not tried again at the same door for so long.
 const LASTS: u64 = 40 * STEPS_PER_S as u64;
 const AGAIN: u64 = 25 * STEPS_PER_S as u64;
@@ -91,6 +93,8 @@ pub(super) enum Stage {
     GoesIn,
     /// Inside, by the wall: how many looks are left.
     Sweeps(u32),
+    /// Back along the wall, and the drone goes in first (rooms_drone.rs).
+    Flies,
     /// It keeps its place and its side (rooms_together.rs).
     Keeps,
 }
@@ -110,6 +114,8 @@ pub(super) struct Task {
     from: P,
     /// Times it came out at him whom it knows there.
     peeks: u32,
+    /// When it last pressed the key for the door.
+    pressed: Option<u64>,
     /// It goes out into the open and not in.
     pub leaves: bool,
 }
@@ -139,9 +145,19 @@ pub struct Rooms {
     was_told: Option<Vec<Gap>>,
     pub(super) task: Option<Task>,
     left: Vec<(P, u64)>,
+    /// Its drone is out and the box in its hands; whom that shows, from where the player stands: told in a diagnosis, and the place for the answer of the eye
+    /// that looks at its pictures; and it has looked into this room.
+    pub(super) flight: Option<super::rooms_drone::Flight>,
+    pub from_above: Option<Vec<P>>,
+    pub(super) scouted: bool,
     /// Where somebody was last seen, by itself, by a drone or by another of its side.
     pub(super) him: Vec<(P, u64)>,
     pub did: Did,
+    /// How it leaned at the end of its last act, to the right; and how high it looked at him whom it saw last.
+    leaned: f32,
+    his_up: f32,
+    /// Its walk round a house to find a door: the middle of it, which sides it has looked at, and since when.
+    round: Option<(P, [bool; 4], u64)>,
     /// The room was seen from corner to corner and nobody was there.
     pub clear_at: Option<u64>,
     pub(super) says: super::rooms_together::Says,
@@ -180,6 +196,7 @@ impl Rooms {
         if let Some(off) = off.filter(|o| o[0].hypot(o[1]) < 1.6) {
             self.gaps.iter_mut().for_each(|g| g.at = [g.at[0] + off[0], g.at[1] + off[1]]);
             self.him.iter_mut().for_each(|h| h.0 = [h.0[0] + off[0], h.0[1] + off[1]]);
+            if let Some(r) = &mut self.round { r.0 = [r.0[0] + off[0], r.0[1] + off[1]]; }
         }
         for n in &new {
             self.gaps.retain(|g| !g.is(n));
@@ -238,6 +255,11 @@ impl Survivor {
         if !self.rooms.on {
             return None;
         }
+        if self.rooms.flight.is_some() {
+            if let Some(act) = self.flies_on(frame, signs) {
+                return Some(act);
+            }
+        }
         let fit = !signs.map_open && signs.aloft.is_none() && signs.speed.is_none() && signs.mag.is_some();
         let yaw = signs.heading.filter(|_| fit)?;
         let told = self.rooms.told.take();
@@ -249,12 +271,14 @@ impl Survivor {
         });
         self.rooms.learns(seen, self.behind.stands_at(), self.now);
         let foe = self.whom_to_fire_at(look, yaw);
-        if let Some(act) = self.looks_with_the_drone(signs, yaw) {
-            return Some(self.keeps_rooms(act));
-        }
         self.minds_the_plan(yaw);
         if self.rooms.task.is_none() {
             self.begins_a_room(signs, yaw, foe);
+        }
+        if self.rooms.task.is_none() && foe.is_none() {
+            if let Some(act) = self.looks_for_a_door(signs, yaw, look) {
+                return Some(self.keeps_rooms(act));
+            }
         }
         let Some(task) = self.rooms.task else {
             // In a room whoever is seen is fired at at once, and not through magnifying sights.
@@ -288,6 +312,9 @@ impl Survivor {
             act = up;
         }
         self.turns_past_the_others(&mut act);
+        // It takes some steps to lean: the end of the act says how it stands at the next look.
+        let held = |key: &str| act.iter().rev().take_while(|s| s.has(key)).map(|s| s.repeat.0).sum::<u32>() as f32 / super::super::lean::STEPS as f32;
+        self.rooms.leaned = if held("e") > 0.0 { (self.rooms.leaned.max(0.0) + held("e")).min(1.0) } else if held("q") > 0.0 { (self.rooms.leaned.min(0.0) - held("q")).max(-1.0) } else { 0.0 };
         act
     }
 
@@ -333,13 +360,49 @@ impl Survivor {
         }
     }
 
+    /// Only windows on this side of the house it wants into: on to the next side, some metres off the wall, and it looks at that.
+    fn looks_for_a_door(&mut self, signs: &Signs, yaw: f32, look: &Look) -> Option<Vec<StepInput>> {
+        const ROUND_M: f32 = 11.5;
+        if self.indoors || self.hurry || signs.hurt || signs.health < 35.0 || look.ways.is_empty() {
+            return None;
+        }
+        let (at, cell) = (self.behind.stands_at(), self.cell_m());
+        let (house, me) = (self.wants_into.filter(|_| self.house_m.is_some())?, self.here()?);
+        let middle = [at[0] + (house.0 - me.0) * cell, at[1] + (house.1 - me.1) * cell];
+        if away(middle, at) > 19.0 {
+            return None;
+        }
+        if self.rooms.round.is_none_or(|r| away(r.0, middle) > 5.0) {
+            self.rooms.round = Some((middle, [false; 4], self.now));
+        }
+        let (_, seen, since) = self.rooms.round.as_mut()?;
+        if self.now > *since + 30 * STEPS_PER_S as u64 || seen.iter().all(|s| *s) {
+            return None;
+        }
+        let side = |p: P| (way(middle, p) / (PI / 2.0)).round().rem_euclid(4.0) as usize;
+        let square = turn_between(way(middle, at), side(at) as f32 * PI / 2.0);
+        let off = turn_between(yaw, way(at, middle));
+        if !seen[side(at)] && square.abs() < 0.6 {
+            if off.abs() > 0.3 {
+                return Some(self.aim(off, -self.pitch));
+            }
+            seen[side(at)] = true;
+        }
+        let (next, over) = (1..4).flat_map(|k| [(side(at) + k) % 4, (side(at) + 4 - k) % 4]).filter(|k| !seen[*k]).map(|k| (k, turn_between(way(middle, at), k as f32 * PI / 2.0))).min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+        let _ = next;
+        // Round the corner and not through it.
+        let to = way(middle, at) + over.clamp(-0.7, 0.7);
+        let goal = [middle[0] + to.sin() * ROUND_M, middle[1] + to.cos() * ROUND_M];
+        Some(self.goes_to(yaw, goal, &look.ways, false))
+    }
+
     pub(super) fn sets_out_for(&mut self, gap: Gap, leaves: bool) {
         let at = self.behind.stands_at();
         let along = gap.of(at).1;
         let side = if along < 0.0 { -1.0 } else { 1.0 };
         self.rooms.did.begun += 1;
-        self.rooms.clear_at = None;
-        self.rooms.task = Some(Task { gap, side, to: side, stage: Stage::Comes, since: self.now, stage_since: self.now, angle: BEGINS, held: 0, from: at, peeks: 0, leaves });
+        (self.rooms.clear_at, self.rooms.scouted) = (None, false);
+        self.rooms.task = Some(Task { gap, side, to: side, stage: Stage::Comes, since: self.now, stage_since: self.now, angle: BEGINS, held: 0, from: at, peeks: 0, pressed: None, leaves });
     }
 
     /// Out of a room when it is not sure that nobody is out there: as into one.
@@ -365,7 +428,10 @@ impl Survivor {
         let all = look.sights.iter().filter(|s| s.kind == SightKind::Person).copied();
         let foe = all.filter(|s| self.is_my_business(yaw + s.right)).min_by(|a, b| a.right.abs().total_cmp(&b.right.abs()))?;
         // How far off he is says where he stands in the picture.
-        let (far, at) = (self.own.away().clamp(1.0, 40.0), self.behind.stands_at());
+        // And it saw him from where its head was: leaning that is beside its feet.
+        let (far, feet, lean) = (self.own.away().clamp(1.0, 40.0), self.behind.stands_at(), self.rooms.leaned * super::super::lean::eye_goes(false)[0]);
+        let at = [feet[0] + yaw.cos() * lean, feet[1] - yaw.sin() * lean];
+        self.rooms.his_up = self.pitch + foe.up;
         let place = [at[0] + (yaw + foe.right).sin() * far, at[1] + (yaw + foe.right).cos() * far];
         self.rooms.him.retain(|h| away(h.0, place) > 2.5);
         self.rooms.him.push((place, self.now));
@@ -409,7 +475,7 @@ impl Survivor {
         }
         let lean = if edge { self.leans_over(&task) } else { None };
         // Without an edge it does not stand still before his rifle.
-        let (aside, drift) = if edge || on_trial("stands") { (None, 0.0) } else { self.steps_out_of_his_line(foe) };
+        let (aside, drift) = if edge || !on_trial("strafes") { (None, 0.0) } else { self.steps_out_of_his_line(foe) };
         let keys: Vec<&str> = lean.into_iter().chain(aside).collect();
         let mut act = self.fires_in_a_room(signs, foe, yaw, &keys)?;
         if aside.is_some() {
@@ -431,7 +497,7 @@ impl Survivor {
         let far = self.own.away().clamp(1.5, 30.0);
         let right = self.rooms.did.bursts / 2 % 2 == 0;
         let _ = foe;
-        let each = real::SPEED[0] * 0.5 / STEPS_PER_S as f32 / far;
+        let each = real::SPEED[0] / STEPS_PER_S as f32 / far;
         (Some(if right { "d" } else { "a" }), if right { -each } else { each })
     }
 
@@ -466,25 +532,27 @@ impl Survivor {
             self.rooms.task.as_mut()?.peeks += 1;
             return Some(self.sidles(yaw, on(back - 0.05), look, false, 10, &[]));
         }
+        if signs.health < 50.0 && signs.health_read && signs.medkits > 0 && !signs.hurt {
+            self.now_does(Stage::Beside);
+            return Some(self.sidles(yaw, self.beside(&task), look, false, 10, &[]));
+        }
         let lean = if self.behind.out == behind::Out::Leans { super::super::lean::eye_goes(false)[0] } else { 0.0 };
         let step = (0..36).map(|k| 0.05 * k as f32).find(|by| Self::past_the_edge(&gap, side, on(by + lean), him) < -SEES_M)?;
         self.rooms.task.as_mut()?.peeks += 1;
         self.rooms.did.peeks += 1;
         let keys: Vec<&str> = self.leans_over(&task).into_iter().collect();
         let eye = on(step + lean);
-        let far = away(eye, him);
         if !self.may_fire_here(way(eye, him)) {
             return Some(vec![StepInput::wait(4)]);
         }
         // His chest lies under the eye.
-        let mut act = self.aim(turn_between(yaw, way(eye, him)), -(0.42f32 / far.max(1.0)).atan() - self.pitch);
+        let mut act = self.aim(turn_between(yaw, way(eye, him)), self.rooms.his_up - self.pitch);
         let pace = real::SPEED[0] / STEPS_PER_S as f32;
         let steps = (step / pace).round() as u32;
         let go = |dir: &str, n: u32, lean: bool, buttons: &[&str]| StepInput { keys: lean.then(|| keys.iter().map(|k| k.to_string())).into_iter().flatten().chain((!dir.is_empty()).then(|| dir.to_string())).collect(), buttons: buttons.iter().map(|b| b.to_string()).collect(), repeat: Repeat(n), ..Default::default() };
         let (there, back) = if side > 0.0 { ("d", "a") } else { ("a", "d") };
-        if steps < 5 {
-            act.push(go("", 5 - steps, true, &["1"]));
-        }
+        // It leans while the wall still hides it, and then it takes the step.
+        act.push(go("", 5, true, &["1"]));
         if steps > 0 {
             act.push(go(there, steps, true, &["1"]));
         }
@@ -522,6 +590,7 @@ impl Survivor {
             Stage::Opens => self.opens_the_angle(signs, yaw),
             Stage::GoesIn => self.goes_through(yaw, look),
             Stage::Sweeps(left) => Some(self.sweeps(signs, yaw, left)),
+            Stage::Flies => self.goes_back_to_fly(yaw),
             Stage::Keeps => self.keeps_his_place(signs, yaw),
         }
     }
@@ -542,18 +611,38 @@ impl Survivor {
         if signs.mag.is_some_and(|m| m < 15) && signs.spare > 0 {
             return Some(press("r", if signs.mag == Some(0) { 95 } else { 74 }));
         }
+        if signs.health < 50.0 && signs.health_read && signs.medkits > 0 && !signs.hurt && self.now > task.stage_since + 8 {
+            return Some(vec![StepInput::hold(&["7"], 1), StepInput::wait(real::HEAL_STEPS + 3)]);
+        }
         let leaf = task.gap.place(0.0, if task.gap.half > 0.8 { task.side * task.gap.half / 2.0 } else { 0.0 });
         let off = turn_between(yaw, way(at, leaf));
+        if task.gap.shut && task.pressed.is_some_and(|at| self.now < at + 40) && signs.door != Some(true) {
+            // No sign says any more that a shut door is here: the leaf it moved stands open, though from beside the frame it may hide the doorway.
+            let t = self.rooms.task.as_mut()?;
+            let g = t.gap;
+            t.gap = if g.half > 0.8 { Gap { at: leaf, half: g.half / 2.0, shut: false, ..g } } else { Gap { shut: false, ..g } };
+            return Some(vec![StepInput::wait(1)]);
+        }
         if task.gap.shut {
+            self.rooms.task.as_mut()?.pressed = Some(self.now);
             self.rooms.did.opened += 1;
             self.opened += 1;
             let mut act = self.aim(off, -self.pitch);
-            act.extend([StepInput::hold(&["f"], 1), StepInput::wait(15)]);
+            // And a pace back along the wall while it swings: whoever aims at it from inside sees what stands close beside it.
+            let back = if task.side > 0.0 { "a" } else { "d" };
+            act.extend([StepInput::hold(&["f"], 1), StepInput::hold(&[back], 2), StepInput::wait(8)]);
             if self.rooms.did.opened % 4 == 0 {
                 // The key did not move it: not near enough, or something else took it.
                 self.rooms.task.as_mut()?.held += 2;
             }
             return Some(act);
+        }
+        if self.has_a_drone() && !self.rooms.scouted && !task.leaves && !self.has_others_at_it() {
+            self.now_does(Stage::Flies);
+            return self.goes_back_to_fly(yaw);
+        }
+        if self.rooms.scouted && away(at, self.beside(&task)) > 0.5 && self.now < task.stage_since + 60 {
+            return Some(self.sidles(yaw, self.beside(&task), way(self.beside(&task), leaf), false, 10, &[]));
         }
         if let Some(act) = self.throws_it_in(signs, yaw, &task) {
             return Some(act);
@@ -570,6 +659,10 @@ impl Survivor {
             return Some(act);
         }
         self.now_does(Stage::Opens);
+        if self.rooms.scouted && self.him_behind(&task.gap).is_some() {
+            // It knows where he is: with the rifle on him from the first.
+            self.rooms.task.as_mut()?.peeks = 1;
+        }
         self.opens_the_angle(signs, yaw)
     }
 
@@ -632,20 +725,25 @@ impl Survivor {
         }
         task.from = at;
         self.rooms.task = Some(task);
-        let corner = gap.place(-IN_M, task.to * (gap.half + 4.0));
-        if out > -0.45 {
-            // To the middle of it first, or the frame holds the shoulder.
-            let free = (gap.half - 0.38).max(0.0);
-            let to = if along.abs() > free && out > 0.35 { gap.place(0.45, along.clamp(-free, free)) } else { gap.place(-IN_M, along.clamp(-free, free)) };
-            return Some(self.sidles(yaw, to, if out > 0.3 { gap.out + PI } else { way(at, corner) }, false, 9, &[]));
+        // Looking in, what lies to the right of who comes out is on the left.
+        let (in_, left) = (gap.out + PI, -task.to);
+        let free = (gap.half - 0.38).max(0.0);
+        if out > 0.5 && along.abs() > free {
+            // Square before it first, or the frame holds the shoulder.
+            return Some(self.sidles(yaw, gap.place(0.45, along.clamp(-free, free)), in_ + left * 0.5, false, 8, &[]));
         }
-        let to = gap.place(-IN_M, task.to * (gap.half + ALONG_M));
-        if (along * task.to) < gap.half + ALONG_M - 0.3 && self.now < task.stage_since + 75 {
-            return Some(self.sidles(yaw, to, way(at, corner), false, 8, &[]));
+        if out > -0.35 {
+            // Sideways in, with the rifle on the first corner as the wall goes by.
+            return Some(self.sidles(yaw, gap.place(-IN_M, along.clamp(-free, free)), in_ + left * CORNER, false, if out > 0.2 { 4 } else { 3 }, &[]));
         }
+        // Nobody there: round to the other at once, and out of the doorway backwards along the wall.
         self.is_through(task.leaves);
-        self.now_does(Stage::Sweeps(4));
-        Some(self.aim(turn_between(yaw, way(at, corner)), -self.pitch))
+        self.now_does(Stage::Sweeps(3));
+        let side = if self.others.is_some() { task.to.signum() * task.to.abs().max(0.3) } else { task.to };
+        let to = gap.place(-IN_M, side * (gap.half + ALONG_M));
+        let act = self.sidles(in_ + left * CORNER, to, in_ - left * CORNER, false, 5, &[]);
+        let first = turn_between(yaw, in_ + left * CORNER);
+        Some(if first.abs() > 0.1 { self.aim(first, -self.pitch).into_iter().chain(act).collect() } else { act })
     }
 
     /// It stands on the other side of the wall, and every other rule is to know.
@@ -660,7 +758,7 @@ impl Survivor {
         let (gap, in_) = (task.gap, task.gap.out + PI);
         // Looking in, what lies on the side it went to is on its left when that is the right of who comes out.
         let corner = -task.to;
-        let ways = [-corner * 1.15, 0.0, corner * 0.6, corner * 1.2];
+        let ways = [corner * 1.1, corner * 0.2, -corner * 0.6];
         if left == 0 || signs.mag == Some(0) {
             self.rooms.did.cleared += 1;
             self.rooms.clear_at = Some(self.now);
@@ -710,20 +808,25 @@ impl Survivor {
         let at = self.behind.stands_at();
         let far = away(at, to);
         let mut act = self.aim(turn_between(yaw, look), -self.pitch);
+        let (pace, towards) = (if softly { real::WALK } else { real::SPEED[0] }, way(at, to));
+        let steps = if far < 0.1 { 0 } else { ((far / pace * STEPS_PER_S as f32).round() as u32).clamp(1, most) };
+        let go = |heading: f32| {
+            let k = (turn_between(heading, towards) / (PI / 4.0)).round() as i32;
+            WAYS8[k.rem_euclid(8) as usize].iter().map(|k| k.to_string()).chain(softly.then(|| "LeftControl".to_string())).collect::<Vec<_>>()
+        };
+        // The feet do not wait for the head: while it turns they go the same way with other keys.
+        let (mut heading, mut left) = (yaw, steps);
+        for s in act.iter_mut() {
+            heading += s.dx as f32 * RAD_PER_COUNT;
+            if left > 0 {
+                (s.keys, left) = (go(heading), left - 1);
+            }
+        }
+        if left > 0 {
+            act.push(StepInput { keys: go(look), repeat: Repeat(left), ..Default::default() });
+        }
         act.iter_mut().for_each(|s| s.keys.extend(keys.iter().map(|k| k.to_string())));
-        if far < 0.1 {
-            return act;
-        }
-        let k = (turn_between(look, way(at, to)) / (PI / 4.0)).round() as i32;
-        let pace = if softly { real::WALK } else { real::SPEED[0] };
-        let steps = ((far / pace * STEPS_PER_S as f32).round() as u32).clamp(1, most);
-        let mut go = StepInput::hold(WAYS8[k.rem_euclid(8) as usize], steps);
-        go.keys.extend(keys.iter().map(|k| k.to_string()));
-        if softly {
-            go.keys.push("LeftControl".into());
-        }
-        act.push(go);
-        self.goes_by_its_own_steps(way(at, to), steps as f32 / STEPS_PER_S as f32 * pace);
+        self.goes_by_its_own_steps(towards, steps as f32 / STEPS_PER_S as f32 * pace);
         act
     }
 
