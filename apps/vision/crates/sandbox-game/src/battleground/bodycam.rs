@@ -547,7 +547,7 @@ type Lit = Vec<[[u8; 2]; H]>;
 /// Which lines of the wide painting are painted at all. It lies close at the sides, where the lens draws it together and is out of focus, and over and under the
 /// narrow one only a strip of it is seen: every second and every fourth line do there. Who stands there is counted by all of them.
 fn sparse(asked: &[bool], focal: f32, people: bool) -> Vec<bool> {
-    let each = |x: usize| { let off = (x as f32 - MIDDLE.0).abs() / focal; if people { 1 } else if off > 1.45 { 3 } else if off > 0.85 { 2 } else { 4 } };
+    let each = |x: usize| { let off = (x as f32 - MIDDLE.0).abs() / focal; if people { 1 } else if off > 1.25 { 3 } else if off > SHARP - 0.06 { 2 } else { 4 } };
     (0..W).map(|x| asked[x] && (x % each(x) == 0 || x == 0 || x + 1 == W || !asked[x - 1] || !asked[x + 1])).collect()
 }
 
@@ -675,10 +675,13 @@ fn gathered(game: &Battle, pose: Pose, people: bool, film: bool) -> Gathered {
     };
     let sets = (film && !people).then(|| Exposes::new(game, &pose, &falls));
     let mut rgb = vec![0u8; if people { 0 } else { W * H * 3 }];
-    rgb.par_chunks_mut(W * 3).enumerate().for_each(|(y, row)| {
-        for (x, out) in row.chunks_exact_mut(3).enumerate() {
-            if let Some((c, lit)) = falls(x, y) {
-                out.copy_from_slice(&sets.as_ref().map_or(c, |s| s.on(c, lit)));
+    // The paintings lie line by line from the left: some rows at a time and down in each, what follows lies near at hand.
+    const BAND: usize = 16;
+    rgb.par_chunks_mut(W * 3 * BAND).enumerate().for_each(|(band, rows)| {
+        let high = rows.len() / (W * 3);
+        for (x, y) in (0..W).flat_map(|x| (0..high).map(move |y| (x, y))) {
+            if let Some((c, lit)) = falls(x, band * BAND + y) {
+                rows[(y * W + x) * 3..][..3].copy_from_slice(&sets.as_ref().map_or(c, |s| s.on(c, lit)));
             }
         }
     });
@@ -763,22 +766,22 @@ struct Exposes {
 }
 
 impl Exposes {
-    fn new(game: &Battle, pose: &Pose, falls: &dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])>) -> Self {
+    fn new(game: &Battle, pose: &Pose, falls: &(dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])> + Sync)) -> Self {
         let lamp = game.light_without_lamps(pose.at) < 0.5 && game.lamp_of(game.me).is_some();
         Self::by(game, (game.room_of(pose.at).is_some(), lamp), falls)
     }
 
-    fn by(game: &Battle, (roofed, lamp): (bool, bool), falls: &dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])>) -> Self {
+    fn by(game: &Battle, (roofed, lamp): (bool, bool), falls: &(dyn Fn(usize, usize) -> Option<([u8; 3], [u8; 2])> + Sync)) -> Self {
         let much: Vec<f32> = (0..256).map(|k| DARKEST * (k as f32 / 255.0 * STEPS).exp()).collect();
         let day = game.config.dark < 0.25;
         // Set by what is not sky, off some points and not near the corners.
-        let some = (0..W * H).step_by(91).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
+        let some = (0..W * H / 91).into_par_iter().map(|i| i * 91).map(|i| (i % W, i / W)).filter(|(x, y)| (*x as f32 - MIDDLE.0).hypot(*y as f32 - MIDDLE.1) < 470.0).filter_map(|(x, y)| falls(x, y));
         let mut some: Vec<f32> = some.filter(|(_, lit)| !day || lit[1] < 128).map(|(c, lit)| light(&c) * much[lit[0] as usize]).collect();
         some.sort_by(f32::total_cmp);
         let usual = some.get(some.len() / 2).copied().unwrap_or(100.0).max(1.5);
         // What is light already gets less of what a lamp gives back.
         let less = |k: usize| { let (was, e) = ((k & 255) as f32, much[k >> 8]); if lamp && e > 1.0 { in_steps(1.0 + (e - 1.0) * (1.0 - was / 210.0).max(0.0) + 1e-3) } else { (k >> 8) as u8 } };
-        let less = (0..65536).map(less).collect();
+        let less = if lamp { (0..65536).map(less).collect() } else { Vec::new() };
         let plain = (0..65536).map(|k| (kept((k & 255) as f32 * much[k >> 8]) + 0.5).min(255.0) as u8).collect();
         Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game) }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
     }
@@ -1330,6 +1333,69 @@ pub(super) mod tests {
             all.push((far, aside, right, up, said));
         }
         assert!(found * 10 >= all.len() * 8, "{found} of {}: {all:.2?}", all.len());
+    }
+
+    /// A drone over the plain, and one on the ground under it.
+    fn flown(keys: &[&str], dx: i32, dy: i32) -> Battle {
+        let mut b = plain(0.0);
+        b.config.drones = true;
+        (b.fighters[0].kit.pack.drone, b.fighters[0].kit.pack.left) = (1, super::super::drone::LASTS);
+        does(&mut b, &[super::super::drone::KEY], &[], 0, 1);
+        does(&mut b, &[], &[], 0, 90);
+        b.act_unseen(&[StepInput { dx, dy, ..StepInput::hold(keys, 6) }, StepInput { dx, ..StepInput::hold(keys, 3) }]).unwrap();
+        b
+    }
+
+    #[test]
+    fn a_drone_films_through_the_same_glass_and_the_senses_know_where() {
+        use super::super::bodycam_eyes::{for_the_eye_in_the_air, level_on, turn_in_the_air};
+        use super::super::from_air::{AirCam, Hung};
+        for (keys, dx, dy) in [(&[][..], 0, 0), (&["d", "LeftShift"], 40, -30), (&["w"], -60, 60)] {
+            let mut b = flown(keys, dx, dy);
+            let hung = Hung::of(&b).expect("it flies");
+            assert!(hung.roll.abs() < 0.08 && hung.cam.at == AirCam::of(&b).unwrap().at);
+            let (frame, me) = (b.frame(), b.player().clone());
+            let all = people_shown(&b);
+            let seen = all.iter().find(|s| s.who == 0).unwrap_or_else(|| panic!("he sees himself: {all:?}"));
+            let (x, y, _) = pixel_of(&b, [me.x, me.y + 0.95, me.z]).unwrap();
+            assert!((seen.x - x).hypot(seen.y - y) < 30.0, "{} {} and {x} {y}", seen.x, seen.y);
+            // He is dark before pale ground there.
+            b.fighters[0].x += 40.0;
+            let without = b.frame();
+            let at = (seen.x as u32, seen.y as u32);
+            assert!((0..7).any(|k| frame.pixel(at.0 + k - 3, at.1) != without.pixel(at.0 + k - 3, at.1)));
+            // Straight again, its turn says the way to him.
+            let level = level_on(&frame).expect("it says how it hangs");
+            assert!((level.roll - hung.roll).abs() < 0.003);
+            let _ = for_the_eye_in_the_air(&frame, &level);
+            let d = [0, 1, 2].map(|k| [me.x, me.y + 0.95, me.z][k] - hung.cam.at[k]);
+            let pin = AirCam { focal: 512.0, ..hung.cam };
+            let (px, py, _) = super::super::from_air::point_of(&pin, [me.x, me.y + 0.95, me.z]).unwrap();
+            let (right, up) = turn_in_the_air(px, py, hung.cam.tilt);
+            let way = turn_between(hung.cam.yaw, d[0].atan2(d[2]));
+            assert!((d[0].hypot(d[2]) < 0.6 || turn_between(right, way).abs() < 0.01) && (up - d[1].atan2(d[0].hypot(d[2]))).abs() < 0.01, "{right} {up}");
+        }
+    }
+
+    #[test]
+    fn the_straight_picture_of_a_drone_is_that_of_a_pinhole() {
+        use super::super::bodycam_eyes::{for_the_eye_in_the_air, level_on};
+        use super::super::from_air::{picture, AirCam, Hung};
+        let b = flown(&["d"], 30, 20);
+        let hung = Hung::of(&b).unwrap();
+        let frame = b.frame();
+        let (bent, pin) = (for_the_eye_in_the_air(&frame, &level_on(&frame).unwrap()), picture(&b, &AirCam { focal: 512.0, ..hung.cam }));
+        // Himself is the darkest thing about the middle of both: how far apart are the two.
+        let dark = |f: &GameFrame| {
+            let all: Vec<(f32, f32, f32)> = (200..420u32).flat_map(|y| (360..664u32).map(move |x| (x, y))).filter(|(x, y)| !((500..525).contains(x) && (275..302).contains(y))).map(|(x, y)| (light(&f.pixel(x, y)), x as f32, y as f32)).collect();
+            let mut lights: Vec<f32> = all.iter().map(|a| a.0).collect();
+            lights.sort_by(f32::total_cmp);
+            let least = lights[lights.len() / 200];
+            let some: Vec<_> = all.iter().filter(|a| a.0 <= least).collect();
+            (some.iter().map(|a| a.1).sum::<f32>() / some.len() as f32, some.iter().map(|a| a.2).sum::<f32>() / some.len() as f32)
+        };
+        let (a, c) = (dark(&bent), dark(&pin));
+        assert!((a.0 - c.0).hypot(a.1 - c.1) < 14.0, "{a:?} {c:?}");
     }
 
     #[test]
