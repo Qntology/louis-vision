@@ -20,7 +20,7 @@ use super::body::Body;
 use super::crew::Crew;
 use super::foundry::{self, Plan, Stand};
 use super::kit::{Find, Lying, Near, Parts, KINDS, Piece, Want, LAMP, RAIL};
-use super::rounds::{Origin, Pouch, ROUNDS};
+use super::rounds::{Origin, Pouch, CODES, KINDS as ROUND_KINDS};
 use super::wares::{self, of, Sort, CARTON, MEDKIT};
 use super::ways::Ways;
 use super::sound::Floor;
@@ -250,7 +250,15 @@ impl Battle {
             let at = dice.below(chests[n].left.len() as u32 + 1) as usize;
             chests[n].left.insert(at, key);
         }
-        let lying = plan.floors.iter().map(|(at, room)| { let ware = room.deals(&mut dice); Lies { ware, at: *at, found: true, left: wares::whole(ware), taken: false } }).collect();
+        let lying: Vec<Lies> = plan.floors.iter().map(|(at, room)| { let ware = room.deals(&mut dice); Lies { ware, at: *at, found: true, left: wares::whole(ware), taken: false } }).collect();
+        let mut lying: Vec<Lies> = lying;
+        if self.config.parts_fit {
+            // Cartons are for the guns that are here, with dice of their own: nothing lies elsewhere for it. Nobody has the long rifle.
+            let mut dice = Rng::new(self.seed ^ 0x6361_7274);
+            let mut of_a_gun = |ware: &mut u8| if let Sort::Rounds(kind) = of(*ware).sort { *ware = wares::carton(kind, [0, 0, 0, 0, 1, 1, 2, 2, 2][dice.below(9) as usize]); };
+            lying.iter_mut().for_each(|l| of_a_gun(&mut l.ware));
+            chests.iter_mut().flat_map(|c| &mut c.left).for_each(of_a_gun);
+        }
         // Nobody begins shut in behind a door that is locked.
         let shut: Vec<u32> = locks.iter().map(|l| l.0).collect();
         let comes = ways.reach(start, &shut).unwrap_or_else(|| vec![0.0; ways.places.len()]);
@@ -543,7 +551,7 @@ impl Battle {
                 LootKind::Ammo => {
                     let whose = self.fighters.iter().enumerate().filter(|(_, f)| !f.alive).min_by(|a, b| (a.1.x - l.x).hypot(a.1.z - l.z).total_cmp(&(b.1.x - l.x).hypot(b.1.z - l.z)));
                     in_it = whose.map(|(_, f)| f.spare.min(wares::CARTON_HOLDS) as u8);
-                    whose.and_then(|(i, _)| ROUNDS.get(*r.kinds.get(i)? as usize)).map_or(CARTON, |k| k.carton)
+                    whose.and_then(|(i, f)| Some(wares::carton(*r.kinds.get(i)?, if self.config.parts_fit { f.gun } else { 0 }))).unwrap_or(CARTON)
                 }
                 LootKind::Medkit => MEDKIT,
                 LootKind::Grenade => wares::GRENADE,
@@ -557,8 +565,8 @@ impl Battle {
         let me = self.player();
         // An empty carton is thrown away, and so is a medkit that was used and a grenade that flew.
         let spare = |kind: u8| if r.pouch.chosen == kind { me.spare } else { r.pouch.others[kind as usize] };
-        let cartons = [0u8, 1, 2].map(|k| (ROUNDS[k as usize].carton, spare(k).div_ceil(wares::CARTON_HOLDS)));
-        for (ware, has) in cartons.into_iter().chain([(MEDKIT, me.medkits), (wares::GRENADE, me.grenades), (wares::SMOKE, me.smokes), (wares::STUN, me.stuns)]) {
+        let cartons = (0..CODES as u8).map(|c| (wares::carton(c % ROUND_KINDS as u8, c / ROUND_KINDS as u8), spare(c).div_ceil(wares::CARTON_HOLDS)));
+        for (ware, has) in cartons.chain([(MEDKIT, me.medkits), (wares::GRENADE, me.grenades), (wares::SMOKE, me.smokes), (wares::STUN, me.stuns)]) {
             while r.bag.count(ware) > has && r.bag.uses_up(ware) {}
         }
         r.chosen = r.chosen.min(r.bag.all.len().saturating_sub(1));
@@ -980,7 +988,9 @@ mod tests {
         b.hurt(1, 0, 500.0);
         b.act_unseen(&[StepInput::wait(1)]).unwrap();
         let f = &b.fighters[1];
-        assert!(state(&b).lying.iter().any(|l| l.ware == CARTON && !l.taken && (l.at[0] - f.x).hypot(l.at[2] - f.z) < 1.0));
+        // Of his kind, and for his gun.
+        let carton = wares::carton(state(&b).kinds[1], f.gun);
+        assert!(state(&b).lying.iter().any(|l| l.ware == carton && !l.taken && (l.at[0] - f.x).hypot(l.at[2] - f.z) < 1.0));
         assert!(b.loot.iter().all(|l| l.taken || l.kind != LootKind::Ammo) && b.lying.iter().any(|l| !l.taken), "and his gun as ever");
         assert!(!b.over(), "it goes on when others fall");
     }

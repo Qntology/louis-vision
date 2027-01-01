@@ -64,9 +64,6 @@ const PART_KG: [[f32; 7]; SLOTS] = [[0.0, 0.15, 0.30, 0.25, 0.30, 0.34, 0.65], [
 /// The mount at the side of the AK, and its railed fore-end in place of the wood. Assumed.
 const MOUNT_KG: f32 = 0.18;
 
-/// Metres at which a round is still good for one man, published: 500, 300, 65 and 800.
-const REACHES_M: [f32; CALIBRES] = [500.0, 300.0, 65.0, 800.0];
-
 pub fn kg(gun: u8, parts: Parts) -> f32 {
     let on: f32 = (0..SLOTS).map(|s| PART_KG[s][parts.0[s] as usize % 7]).sum();
     let mounts = if gun == 1 { f32::from(u8::from(parts.0[SIGHT] > 0) + u8::from(parts.0[GRIP] > 0)) * MOUNT_KG } else { 0.0 };
@@ -79,12 +76,12 @@ pub fn carries(gun: u8) -> f32 {
     if gun == 2 { 0.15 } else { 0.45 }
 }
 
-/// What is left at a distance of what a gun is worth. Beyond its reach little: half of it at one and a half times that, assumed, for the harm of a round in this
-/// world does not say so. And the farther, the less of its time a gun that fires on can fire on: some rounds, and the aim is taken again. From 40 to 120 m it
-/// goes down to 0.55, after bursts of three rounds and the time their climb needs to settle (arms.rs).
+/// What is left at a distance of what a gun is worth, beyond what the flight of its rounds takes: their harm, and the farther, the less of its time a gun that
+/// fires on can fire on: some rounds, and the aim is taken again. From 40 to 120 m it goes down to 0.55, after bursts of three rounds and the time their
+/// climb needs to settle (arms.rs).
 pub fn reaches(gun: u8, metres: f32) -> f32 {
     let bursts = if super::real::GUNS[gun as usize % CALIBRES].auto { 1.0 - 0.45 * ((metres - 40.0) / 80.0).clamp(0.0, 1.0) } else { 1.0 };
-    bursts / (1.0 + (metres / (1.5 * REACHES_M[gun as usize % CALIBRES])).powi(2))
+    bursts * super::fly::Flies::of(gun).harm_left(metres)
 }
 
 /// From where and how far somebody uses the sights of a gun of the class. Assumed.
@@ -194,6 +191,19 @@ impl Battle {
 
     pub(super) fn make_of_loot(&self, l: &Loot) -> Option<u8> {
         (l.kind == LootKind::Ammo && self.config.calibres() || l.kind == LootKind::Scope && self.config.parts_fit).then_some(l.gun)
+    }
+
+    /// Whether somebody would take up what lies there, by the rule that the bots and the player go by.
+    pub fn has_use_for(&self, i: usize, lying: usize) -> bool {
+        self.holds(i).wants_made(&self.lying[lying].what, self.make_of(Near::Lying(lying))) != super::kit::Want::Leave
+    }
+
+    /// Lays a part or a thing of before at a place, for a picture or a count; `make`: for what it is.
+    pub fn lays(&mut self, what: Find, make: Option<u8>, at: [f32; 3]) {
+        if let Some(m) = make {
+            self.makes.insert(self.lying.len(), m);
+        }
+        self.lying.push(Lying { what, at, taken: false });
     }
 
     /// The part that is about to fall off a gun: whoever finds it is told for what it is.
@@ -391,6 +401,12 @@ mod tests {
             (all, wrong) = (all + 1, wrong + u32::from(blurred.make != Some(make)));
         }
         assert!(wrong * 20 <= all, "{wrong} of {all} read wrong through a stream");
+        // A part whose mark is not known has none, and its own number is not taken for one.
+        let mut b = plain();
+        let at = [b.fighters[0].x, b.fighters[0].y, b.fighters[0].z + 0.3];
+        b.lays(Find::Part { slot: RAIL as u8, kind: LAMP }, None, at);
+        let said = kit_signs::read(&b.frame());
+        assert!(said.make.is_none() && said.found.is_some(), "{said:?}");
         let mut bare = plain();
         assert_eq!(kit_signs::read(&bare.frame()).make, None);
         bare.fighters[0].armed = false;
@@ -459,6 +475,20 @@ mod tests {
             b.silenced(1)
         };
         assert!(carried(2, SILENCER) < 0.5 * carried(0, SILENCER) && carried(0, SILENCER) < 0.6 && carried(2, 0) == 1.0);
+    }
+
+    #[test]
+    fn the_player_takes_a_sight_for_its_short_gun_and_passes_one_that_does_not_go_on_it() {
+        for (kind, make, takes) in [(DOT, RAILED, true), (HOLO, RAILED, true), (DOT, 1, false), (FOUR, RAILED, false)] {
+            let mut b = plain();
+            b.third = false;
+            (b.fighters[0].gun, b.fighters[0].mag, b.fighters[0].spare) = (2, 25, 75);
+            let at = [201.8, b.player().y, 65.0];
+            b.lays(Find::Part { slot: SIGHT as u8, kind }, Some(make), at);
+            let mut player = Survivor::of(&b.config);
+            play_on(&mut b, &mut player, &mut Numb, 600, ALL, false).unwrap();
+            assert_eq!(b.player().kit.parts.0[SIGHT] == kind, takes, "sight {kind} made for {make}: {:?}", player.hands.counts);
+        }
     }
 
     #[test]

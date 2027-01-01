@@ -146,6 +146,16 @@ impl Hands {
         self.said.hand
     }
 
+    /// How the rounds of the gun in its hands fly, as its plate names it: by the rules under which that differs (fly.rs).
+    pub(super) fn flies(&self) -> Option<&'static super::fly::Flies> {
+        self.said.guns[self.said.hand].filter(|_| self.fit).map(|(gun, _)| super::fly::Flies::of(gun))
+    }
+
+    /// So far over him it has to look, as an angle, for somebody so far away.
+    pub(super) fn holds_over(&self, metres: f32) -> f32 {
+        self.flies().map_or(0.0, |f| f.hold_over(metres) / metres.max(5.0))
+    }
+
     fn other_key(&self) -> &'static str {
         ["2", "1"][self.said.hand]
     }

@@ -2340,7 +2340,8 @@ impl Battle {
             self.tally.into_cover += u32::from(self.first_solid(o, d, 3.0) < 3.0 - 1e-3);
         }
         if self.config.real {
-            self.bullets.push(real::Bullet::leaves(i, o, d, gun));
+            let flies = self.flies(i);
+            self.bullets.push(real::Bullet::leaves(i, o, d, gun).of_its_class(flies, d));
             return;
         }
         let wall = self.first_block(o, d, 400.0);

@@ -1925,7 +1925,7 @@ impl Survivor {
                     // As far as he is by the ear, else as fights usually are. The time it thinks passes as well.
                     let far = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp).unwrap_or(50.0);
                     let each = turn_between(was, at) / (self.now - when) as f32;
-                    lead = (each * (super::real::flight_s(far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
+                    lead = (each * (super::fly::flight_s(self.hands.flies(), far) * STEPS_PER_S as f32 + self.thinks as f32 + 4.0)).clamp(-0.12, 0.12);
                 }
                 // From behind the shoulder the camera goes round the head as it turns. The sights take half a second and lost more fights than they
                 // won: 153 of 480 lived with them, 195 without (told drills, 2026-12-29).
@@ -1951,7 +1951,10 @@ impl Survivor {
                         (self.bursts.0, self.by_eye, self.shot_at) = (0, self.now + 75, Some((at, self.now)));
                     }
                 }
-                let mut act = self.aim(foe.right + lead, foe.up);
+                // As far as the ear has him, else as he stands in the picture: a slow round falls.
+                let over = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp);
+                let over = self.hands.holds_over(over.unwrap_or(self.own.away()));
+                let mut act = self.aim(foe.right + lead, foe.up + over);
                 // The rifle climbs: it is drawn down as it fires. The last step lets the sight go, so that the next look is not magnified.
                 // Standing: shooting while it steps aside, or stepping aside between bursts, lost more duels than it won (288 told duels, 2026-12-28).
                 if self.own.knows() {

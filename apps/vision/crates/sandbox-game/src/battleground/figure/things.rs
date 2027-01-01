@@ -104,6 +104,80 @@ pub fn crate_of(at: V, yaw: f32, seed: u64, who: usize, point: f32) -> Model {
     model(at, yaw + (odd % 100) as f32 * 0.012 - 0.6, all, vec![patch([-0.18, 0.0], [0.18, 0.0], 0.29, 0.14, 0.5)])
 }
 
+/// What rounds are for, as their cartons show it: every one has an outline, a colour and a cartridge of its own, so that they are told apart before any sign says it.
+struct Calibre {
+    /// Half of the shut box: across, high and along; its card, and the band round it with its ink.
+    half: V,
+    card: V,
+    band: V,
+    ink: V,
+    /// Of one round in metres: how thick the case is, how long it is, how long it is with the bullet, and how much of the bullet's width its tip has.
+    round: [f32; 4],
+    case: V,
+    bullet: V,
+    /// Rounds across and along in the tray.
+    rows: (u32, u32),
+}
+
+/// By the number of the gun. The cartridges are as long and as thick as the real ones; the boxes are ours.
+const CALIBRES: [Calibre; 4] = [
+    // Tall and narrow, green, slender rounds.
+    Calibre { half: [0.040, 0.070, 0.090], card: [92.0, 112.0, 76.0], band: [206.0, 214.0, 160.0], ink: [40.0, 46.0, 32.0], round: [0.0048, 0.0445, 0.057, 0.15], case: [206.0, 158.0, 78.0], bullet: [184.0, 108.0, 68.0], rows: (4, 7) },
+    // A low square packet of brown paper, short rounds in dull steel.
+    Calibre { half: [0.066, 0.040, 0.066], card: [164.0, 112.0, 68.0], band: [150.0, 46.0, 36.0], ink: [236.0, 222.0, 190.0], round: [0.0057, 0.0387, 0.056, 0.2], case: [112.0, 116.0, 96.0], bullet: [190.0, 120.0, 78.0], rows: (5, 5) },
+    // Flat, long and blue, thick and blunt rounds.
+    Calibre { half: [0.052, 0.022, 0.100], card: [58.0, 92.0, 138.0], band: [222.0, 226.0, 230.0], ink: [34.0, 48.0, 80.0], round: [0.0061, 0.0228, 0.0324, 0.55], case: [212.0, 168.0, 88.0], bullet: [196.0, 124.0, 80.0], rows: (5, 7) },
+    // The largest, pale, with a black band, and the longest rounds.
+    Calibre { half: [0.062, 0.078, 0.100], card: [202.0, 194.0, 166.0], band: [48.0, 46.0, 44.0], ink: [230.0, 224.0, 204.0], round: [0.0060, 0.0512, 0.071, 0.15], case: [206.0, 158.0, 78.0], bullet: [184.0, 108.0, 68.0], rows: (4, 5) },
+];
+
+/// One round standing on its case, `big` times as large as it is.
+fn cartridge(all: &mut Heap, foot: V, up: V, c: &Calibre, big: f32) {
+    let at = |t: f32| add(foot, mul(up, t * big));
+    let [r, case, whole, tip] = c.round;
+    // A rifle's case has a shoulder and a neck, that of the short gun goes straight up.
+    let neck = if tip < 0.5 { 0.72 } else { 1.0 };
+    let (metal, copper) = (of(Kind::Brass, c.case, 2), of(Kind::Brass, c.bullet, 2));
+    all.drum(at(0.0), at(case * if neck < 1.0 { 0.82 } else { 1.0 }), r * big, metal);
+    if neck < 1.0 {
+        all.drum(at(case * 0.80), at(case), r * neck * big, metal);
+    }
+    all.limb(at(case * 0.97), at(whole), r * neck * 0.92 * big, r * neck * tip * big, copper);
+}
+
+/// The cartons of one calibre: one that is shut and a tray with the rounds standing in it.
+fn cartons_of(all: &mut Heap, c: &Calibre, odd: u64, point: f32) {
+    let [a, h, b] = c.half;
+    let shell = of(Kind::Hide, c.card, 4);
+    let shut = -0.016 - a;
+    all.cube([shut, h, 0.0], c.half, UPRIGHT, shell);
+    all.fine = true;
+    all.cube([shut, h * 1.15, 0.0], [a + 0.0012, h * 0.42, b + 0.0012], UPRIGHT, label(c.band, c.ink, odd as u32 & 15));
+    all.cube([shut, 2.0 * h + 0.0002, 0.0], [a * 0.82, 0.0006, b * 0.70], UPRIGHT, label(mul(c.card, 1.15), c.ink, odd as u32 & 15));
+    all.fine = false;
+    // The tray, as high as half a round stands.
+    let turned = frame([0.35, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    let (wide, long) = (0.056, 0.080);
+    let high = (c.round[1] * 0.55).max(0.012);
+    let tray = [0.085, high, 0.020];
+    all.cube(tray, [wide, high, long], turned, shell);
+    all.fine = true;
+    all.cube([0.085, 2.0 * high + 0.0005, 0.020], [wide - 0.004, 0.0008, long - 0.004], turned, of(Kind::Plain, [46.0, 40.0, 30.0], 1));
+    // From farther off fewer and larger ones say the same.
+    let (across, along, big) = if point < 0.0035 { (c.rows.0, c.rows.1, 1.28) } else { (2, 4, 1.9) };
+    for (i, k) in (0..across).flat_map(|i| (0..along).map(move |k| (i, k))) {
+        if (odd >> ((i * 7 + k) % 40) & 7) == 0 {
+            continue;
+        }
+        let (x, z) = ((i as f32 + 0.5) / across as f32 - 0.5, (k as f32 + 0.5) / along as f32 - 0.5);
+        cartridge(all, add([0.085, high * 1.1, 0.020], add(mul(turned[0], x * 0.100), mul(turned[2], z * 0.148))), [0.0, 1.0, 0.0], c, big);
+    }
+    for (x, z, a) in [(0.015f32, 0.128f32, 0.5f32), (0.052, 0.140, 2.0)] {
+        cartridge(all, [x, c.round[0] * 1.3, z], [a.sin(), 0.0, a.cos()], c, 1.3);
+    }
+    all.fine = false;
+}
+
 /// A carton of rounds with print on all its sides, and its tray drawn out with the rounds standing in it.
 fn cartons(all: &mut Heap, odd: u64, point: f32) {
     let kind = (odd % 3) as usize;
@@ -157,7 +231,8 @@ fn fuze(b: &mut Bench, y: f32, r: f32, odd: u64) {
     }
 }
 
-/// Something that lies there to be picked up, as [`super::goods::thing`]; `kit`: what is known of a helmet or a vest.
+/// Something that lies there to be picked up, as [`super::goods::thing`]; `gun`: of a rifle which it is, and of rounds the gun they are for and one more, or 0
+/// where a gun takes them all; `kit`: what is known of a helmet or a vest.
 pub fn thing(kind: LootKind, gun: u8, kit: Option<Kit>, at: V, seed: u64, point: f32) -> Model {
     let odd = hash2(seed ^ 0x7468_696e, (at[0] * 50.0) as i32, (at[2] * 50.0) as i32);
     if matches!(kind, LootKind::Helmet | LootKind::Vest) {
@@ -173,7 +248,10 @@ pub fn thing(kind: LootKind, gun: u8, kit: Option<Kit>, at: V, seed: u64, point:
             lies.push(([0.0, -0.36], [0.0, 0.3], 0.03));
         }
         LootKind::Ammo => {
-            cartons(&mut all, odd, point);
+            match gun.checked_sub(1).and_then(|g| CALIBRES.get(g as usize)) {
+                Some(c) => cartons_of(&mut all, c, odd, point),
+                None => cartons(&mut all, odd, point),
+            }
             lies.extend([([-0.065, -0.03], [-0.065, 0.03], 0.062), ([0.075, -0.01], [0.095, 0.05], 0.058)]);
         }
         LootKind::Grenade => {
@@ -573,6 +651,19 @@ pub fn ware(n: u8, at: V, seed: u64, point: f32) -> Model {
         (Sort::Rounds(_), _) | (_, Form::Box) => {
             // A carton with a flap that is glued over, and print round it.
             let c = of(Kind::Hide, w.paint, odd as u32);
+            // Those for another gun than the first have the outline and the rounds of their calibre.
+            if let Sort::Rounds(code @ 3..) = w.sort {
+                let own = &CALIBRES[code as usize / 3 % 4];
+                let [a, h, b] = own.half;
+                all.cube([0.0, h, 0.0], own.half, UPRIGHT, c);
+                all.fine = true;
+                all.cube([0.0, h * 1.1, 0.0], [a + 0.0010, h * 0.45, b + 0.0010], UPRIGHT, label(lerp(w.paint, [236.0, 228.0, 200.0], 0.72), [44.0, 40.0, 36.0], print));
+                all.cube([0.0, 2.0 * h + 0.0008, 0.0], [a * 0.98, 0.0010, 0.016], UPRIGHT, of(Kind::Hide, [186.0, 160.0, 112.0], 2));
+                for k in 0..3 {
+                    cartridge(&mut all, [a + 0.022 + 0.004 * k as f32, 0.0, b * 0.5 - 0.034 * k as f32], [0.0, 1.0, 0.0], own, 1.7);
+                }
+                return model(at, (odd % 628) as f32 * 0.01, all, vec![patch([-a * 0.6, 0.0], [a * 0.6, 0.0], b * 0.9, 0.09, 0.5)]);
+            }
             all.cube([0.0, 0.070, 0.0], [a, 0.070, b], UPRIGHT, c);
             all.fine = true;
             all.cube([0.0, 0.074, 0.0], [a + 0.0010, 0.034, b + 0.0010], UPRIGHT, label(lerp(w.paint, [236.0, 228.0, 200.0], 0.72), [44.0, 40.0, 36.0], print));
@@ -738,6 +829,27 @@ mod tests {
         for n in 0..WARES.len() as u8 {
             let (one, two) = (covers(&ware(n, at, 3, 0.0)), covers(&super::super::wares::ware(n, at, 3, 0.0)));
             assert!(one.0 > 0.004 && one.0 < two.0 * 2.2 + 0.03 && one.1 < 0.5 && one.1 > 0.01, "{}: {one:?} and {two:?}", WARES[n as usize].name);
+        }
+    }
+
+    #[test]
+    fn cartons_of_every_calibre_have_an_outline_and_a_colour_of_their_own() {
+        let at = [12.0, 0.0, 7.0];
+        let look = |gun: u8, point: f32| {
+            let m = thing(LootKind::Ammo, gun, None, at, 3, point);
+            let largest = m.all.iter().max_by(|a, b| a.thick().total_cmp(&b.thick())).unwrap().paint.c;
+            (covers(&m), largest)
+        };
+        // Close by, and as from fifteen metres.
+        for point in [0.0, 0.02] {
+            let all: Vec<_> = (1..=4).map(|g| look(g, point)).collect();
+            for (i, j) in (0..4).flat_map(|i| (i + 1..4).map(move |j| (i, j))) {
+                let off: f32 = (0..3).map(|k| (all[i].1[k] - all[j].1[k]).powi(2)).sum::<f32>().sqrt();
+                assert!(off > 40.0, "{i} and {j} at {point}: {:?} {:?}", all[i].1, all[j].1);
+                let (p, q) = (all[i].0, all[j].0);
+                assert!((p.0 / q.0 - 1.0).abs() > 0.05 || (p.1 - q.1).abs() > 0.008, "{i} and {j} at {point}: {p:?} {q:?}");
+            }
+            assert!(all.iter().all(|a| (0.02..0.10).contains(&a.0.0) && (0.05..0.20).contains(&a.0.1)), "{all:?}");
         }
     }
 

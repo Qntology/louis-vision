@@ -92,9 +92,10 @@ impl Runner {
         let raid = b.raid.as_ref().expect("it plays raids");
         // The hard ones first: whoever is worth fearing wears something.
         let loaded = raid.pouch.loaded[usize::from(me.kit.second)];
-        let best = [HARD, PLAIN, SOFT].into_iter().find(|k| b.rounds_of(*k) + if loaded == *k { me.mag } else { 0 } >= 15).unwrap_or(raid.pouch.chosen);
+        let kinds = [HARD, PLAIN, SOFT].map(|k| b.code_of(k, me.gun));
+        let best = kinds.into_iter().find(|k| b.rounds_of(*k) + if loaded == *k { me.mag } else { 0 } >= 15).unwrap_or(raid.pouch.chosen);
         // While the best is in the gun there is nothing to do till it runs low; then whatever there is comes next.
-        let next = if best == loaded && b.rounds_of(best) == 0 { [HARD, PLAIN, SOFT].into_iter().find(|k| b.rounds_of(*k) > 0).unwrap_or(best) } else { best };
+        let next = if best == loaded && b.rounds_of(best) == 0 { kinds.into_iter().find(|k| b.rounds_of(*k) > 0).unwrap_or(best) } else { best };
         if raid.pouch.chosen != next && b.rounds_of(next) > 0 {
             return press("b");
         }
@@ -347,8 +348,10 @@ mod tests {
         // About four of ten come out (140 seeds of the drill, 52 with the guns fitted by their class and 52 without): fewer than fourteen of sixty would be
         // another game. Of the first thirty alone 6 come out with them and 8 without: too few to say anything.
         assert!(out >= 14 && ends.iter().filter(|e| e.1 > 1500).count() >= 10, "{ends:?}");
-        let straight = raids(BOTS, 12, Runner::straight);
-        assert!(straight.iter().filter(|e| e.0 == End::Out).count() >= 7 && straight.iter().all(|e| e.1 == 0), "{straight:?}");
+        // Three of four (200 seeds, 151 and 150). Of the first twelve alone it was 7 and is 5 since rounds fly by their class.
+        // One of a hundred has a carton with him that lay before a door: the same key takes it.
+        let straight = raids(BOTS, 40, Runner::straight);
+        assert!(straight.iter().filter(|e| e.0 == End::Out).count() >= 24 && straight.iter().filter(|e| e.1 > 0).count() <= 1, "{straight:?}");
     }
 
     #[test]

@@ -259,7 +259,8 @@ impl View<'_> {
             self.fill(x, y, w, h, DARK);
             let gun = usize::from(game.player().kit.second);
             for (right, kind) in [(x + 18, p.pouch.loaded[gun]), (x + 36, p.pouch.chosen)] {
-                self.number(right, y + 6, u32::from(kind) + 1, DOT, WHITE);
+                // For which gun says the plate of the guns.
+                self.number(right, y + 6, u32::from(kind) % super::rounds::KINDS as u32 + 1, DOT, WHITE);
             }
         }
         let Some(AtFeet { ware, room, stow, .. }) = game.ware_at_his_feet() else { return false };
@@ -466,7 +467,7 @@ mod tests {
             assert!(super::super::player::read_signs(&b.frame()).can_pick);
         }
         while b.raid.as_mut().unwrap().bag.takes(12, true, 0.0) {}
-        b.raid.as_mut().unwrap().pouch = super::super::rounds::Pouch { others: [0; 3], chosen: 2, loaded: [1, 0] };
+        b.raid.as_mut().unwrap().pouch = super::super::rounds::Pouch { others: [0; super::super::rounds::CODES], chosen: 2, loaded: [1, 0] };
         assert_eq!(both(&b, "other rounds").rounds, Some([1, 2]));
         lay(&mut b, 12);
         assert_eq!(both(&b, "too heavy").thing.map(|t| t.room), Some(false));
