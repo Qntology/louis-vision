@@ -114,7 +114,7 @@ impl Survivor {
             f.danger_at = now;
         }
         match f.glance {
-            Glance::First(since) => {
+            Glance::First(_) => {
                 if read_box(frame).is_none() {
                     // No picture from it: it is gone, and his own is there again.
                     (f.glance, f.up) = (Glance::No, None);
@@ -122,7 +122,8 @@ impl Survivor {
                     f.shown.clear();
                     return None;
                 }
-                f.glance = Glance::Second(since);
+                // His own picture has been gone for the one step of the key.
+                f.glance = Glance::Second(now.saturating_sub(1));
                 self.meant = 0.0;
                 return Some(vec![StepInput::wait(BETWEEN)]);
             }
