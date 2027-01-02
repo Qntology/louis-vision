@@ -744,7 +744,11 @@ impl super::Battle {
         out.extend(plan.starts.iter().filter(|s| !comes(**s)).map(|s| format!("a start {s:?}")));
         out.extend(plan.chests.iter().filter(|c| !comes(c.before) || !self.room_for(c.before)).map(|c| format!("{c:?}")));
         out.extend(plan.floors.iter().filter(|f| !comes(f.0)).map(|f| format!("a thing {f:?}")));
-        out.extend(plan.rooms.iter().filter(|r| ways.places.iter().filter(|p| r.1.holds(**p)).count() < 100).map(|r| format!("a room {r:?}")));
+        out.extend(plan.rooms.iter().filter(|r| {
+            // A large one has room for a fight; of a small one that is furnished a fifth is left to walk on.
+            let squares = ((r.1.hi[0] - r.1.lo[0]) * (r.1.hi[1] - r.1.lo[1]) * 4.0) as usize;
+            ways.places.iter().filter(|p| r.1.holds(**p)).count() < (squares / 5).min(100)
+        }).map(|r| format!("a room {r:?}")));
         // All along the outer wall, on both floors, at the height of a knee and of a head.
         let ([low, high], open) = (plan.bounds, self.is_open());
         for (k, side) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
