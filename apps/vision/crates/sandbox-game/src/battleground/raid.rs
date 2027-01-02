@@ -371,6 +371,7 @@ impl Battle {
         (self.phase_left, self.goes_on) = (LASTS as u32 - 1, true);
         if let Some(homes) = self.homes.as_mut().and_then(Arc::get_mut) {
             homes.paint = plan.paint.clone();
+            homes.matter = plan.matter.clone();
         }
         let mut dice = Rng::new(self.seed ^ 0x7261_6964);
         let exit = plan.gate().middle();

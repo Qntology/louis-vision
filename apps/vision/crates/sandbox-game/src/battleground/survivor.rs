@@ -2642,8 +2642,14 @@ impl Survivor {
         }
         if self.meant > 0.0 {
             let me = game.player();
-            self.looks.runs.0 += u32::from((me.x - before[0]).hypot(me.z - before[1]) > self.meant * 0.5);
+            let came = (me.x - before[0]).hypot(me.z - before[1]);
+            self.looks.runs.0 += u32::from(came > self.meant * 0.5);
             self.looks.runs.1 += 1;
+            // Who plays by pictures sees that the next is as the last was, and asks the map. For who is told everything none is painted: he is told that as well. Without
+            // it he ran against a desk for a minute and a half in three of 24 matches, as soon as rooms had furniture.
+            if self.told_all && game.signs_only && self.meant > 0.8 && came < 0.15 && !me.swims && game.player().alive {
+                (self.failed, self.legs, self.want, self.glance) = (self.last_way, 0, None, None);
+            }
         }
     }
 

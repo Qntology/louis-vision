@@ -362,6 +362,24 @@ impl Out {
         Standing { what: self, at, y, x: [c, s], z: [-s, c] }
     }
 
+    /// What a round finds in it (through_walls.rs).
+    pub(super) fn matter(&self) -> super::through_walls::Matter {
+        use super::through_walls::{Matter, CONCRETE, STEEL};
+        match self {
+            // Two doors and a seat, or two skins of a box.
+            Out::Car { .. } | Out::Lorry { .. } | Out::Bus { .. } | Out::Tram { .. } | Out::Wagon { .. } | Out::Container { .. } | Out::Skip { .. } | Out::CementMixer { .. } | Out::ForkLift { .. } => Matter::Hollow(0.3),
+            Out::Tank { .. } | Out::Carrier { .. } | Out::Locomotive { .. } => Matter::Stops,
+            Out::Excavator { .. } | Out::Transformer { .. } | Out::PipeStack { .. } | Out::Beams { .. } | Out::BufferStop { .. } => STEEL,
+            Out::Panel { .. } | Out::ConcreteBlock { .. } | Out::Chimney { .. } | Out::WaterTower { .. } | Out::Monument { .. } | Out::NoticePillar { .. } | Out::RadarDome { .. } => CONCRETE,
+            Out::SandbagWall { .. } | Out::Heap { .. } => Matter::Full(8.0),
+            Out::Pallets { .. } | Out::Crates { .. } | Out::Planks { .. } => Matter::Full(1.3),
+            Out::CableDrum { .. } | Out::Tyres { .. } => Matter::Full(1.8),
+            Out::ChainLink { .. } | Out::IronFence { .. } | Out::RazorCoil { .. } | Out::Scaffold { .. } | Out::Gate { .. } | Out::CamoNet { .. } | Out::Tent { .. } | Out::Trolley { .. } => Matter::Hollow(0.03),
+            Out::Within { what, .. } => what.matter(),
+            _ => Matter::Hollow(0.25),
+        }
+    }
+
     /// From how far it is drawn as it is.
     fn reach(&self) -> f32 {
         match self {

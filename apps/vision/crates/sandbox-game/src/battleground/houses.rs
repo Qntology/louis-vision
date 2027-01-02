@@ -174,6 +174,15 @@ struct Stands {
     shade: f32,
 }
 
+/// What is under the paint of a wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Within {
+    Bricks,
+    Blocks,
+    Boards,
+    Sheets,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Made {
     Plaster,
@@ -633,6 +642,8 @@ pub struct Homes {
     pub(super) paint: std::collections::HashMap<u32, C>,
     /// What people live with, box by box (furniture.rs).
     pub(super) pieces: std::collections::HashMap<u32, super::furniture::Piece>,
+    /// What a round finds in things whose looks do not say it (through_walls.rs).
+    pub(super) matter: std::collections::HashMap<u32, super::through_walls::Matter>,
     /// Where furniture keeps the light from the floor, by house and storey.
     pub(super) shades: std::collections::HashMap<(u32, u32), Vec<super::furniture::Shade>>,
     /// What of the houses is only drawn (props.rs).
@@ -754,7 +765,7 @@ impl Homes {
                 }
             }
         }
-        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), pieces: Default::default(), shades: Default::default(), props: Vec::new(), near, cells }
+        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), pieces: Default::default(), matter: Default::default(), shades: Default::default(), props: Vec::new(), near, cells }
     }
 
     /// Slabs are not drawn themselves: the roof on them is.
@@ -831,6 +842,16 @@ impl Homes {
     pub(super) fn holds(&self, house: u32, y: f32) -> bool {
         let d = &self.designs[house as usize];
         y > d.floor - 0.3 && y < d.ends_at()
+    }
+
+    /// What the wall is made of that a block belongs to.
+    pub(super) fn made_of(&self, i: u32) -> Option<Within> {
+        self.design(i).map(|d| match d.made {
+            Made::Plaster => Within::Bricks,
+            Made::Blocks => Within::Blocks,
+            Made::Timber(_) => Within::Boards,
+            Made::Metal => Within::Sheets,
+        })
     }
 
     pub(super) fn design(&self, i: u32) -> Option<&Design> {

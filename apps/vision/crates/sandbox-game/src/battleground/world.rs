@@ -210,6 +210,15 @@ pub struct BattleConfig {
     /// Tables, beds, shelves and what else people live with stand in the houses (furniture.rs). With `close`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub furnished: bool,
+    /// Rounds go through what is thin or soft enough (through_walls.rs).
+    #[serde(default)]
+    pub pierces: bool,
+    /// Who stands near a blast, also behind a wall, or in a room with a stun grenade, has not the full command of his body for a while (shaken.rs).
+    #[serde(default)]
+    pub shakes: bool,
+    /// Barbed wire rattles, catches and cuts (barbed.rs).
+    #[serde(default)]
+    pub wire_cuts: bool,
     /// After a stun grenade eyes come back bit by bit (dazed.rs).
     #[serde(default)]
     pub eyes_come_back: bool,
@@ -255,7 +264,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, misty: false, whole: false, inertia: false, treads: false, furnished: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, misty: false, whole: false, inertia: false, treads: false, furnished: false, pierces: false, shakes: false, wire_cuts: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -649,6 +658,8 @@ pub(super) struct Tally {
     covered: u32,
     /// For a drill: when the player fired first, and how many of his rounds something solid took within three metres.
     pub first_shot: Option<u64>,
+    /// Rounds of his that went through something (through_walls.rs).
+    pub pierced: u32,
     pub into_cover: u32,
 }
 
@@ -862,6 +873,7 @@ impl Battle {
             for t in &p.things {
                 for (b, paint) in t.hull(&land) {
                     p.paint.insert(p.blocks.len() as u32, paint);
+                    p.matter.insert(p.blocks.len() as u32, t.what.matter());
                     p.blocks.push(b);
                 }
             }
@@ -1254,6 +1266,24 @@ impl Battle {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         far > 1e-3 && self.first_block(a, d.map(|v| v / far), far) < far - 1e-3
+    }
+
+    /// Puts something solid onto a field, for a drill.
+    #[cfg(test)]
+    pub(super) fn adds_block(&mut self, b: Block) {
+        let mut all = self.blocks.to_vec();
+        all.push(b);
+        self.blocks = Arc::new(all);
+        let n = self.blocks.len() as u32 - 1;
+        let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(self.cells - 1);
+        let (xs, zs) = (cell(b.lo[0])..=cell(b.hi[0]), cell(b.lo[1])..=cell(b.hi[1]));
+        let mut grid = (*self.grid).clone();
+        for cz in zs {
+            for cx in xs.clone() {
+                grid[cz * self.cells + cx].push(n);
+            }
+        }
+        self.grid = grid.into();
     }
 
     /// The house and the storey a place is in.
@@ -2511,7 +2541,8 @@ impl Battle {
         }
         if self.config.real {
             let flies = self.flies(i);
-            self.bullets.push(real::Bullet::leaves(i, o, d, gun).of_its_class(flies, d));
+            let power = self.power_of(i);
+            self.bullets.push(real::Bullet::leaves(i, o, d, gun).of_its_class(flies, d).of_power(power));
             return;
         }
         let wall = self.first_for_rounds(o, d, 400.0);
