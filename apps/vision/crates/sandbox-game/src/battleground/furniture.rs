@@ -461,7 +461,7 @@ fn off_the_way(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// From the line of a wall to what stands before it; and what somebody needs who goes through a room.
 const OFF_M: f32 = 0.14;
-const WAY_M: f32 = 0.55;
+const WAY_M: f32 = 0.6;
 
 /// The inner face of a wall, from the line of its house.
 const FACE_M: f32 = 0.1;
@@ -510,7 +510,7 @@ impl Room<'_> {
         let taken = self.stands.iter().any(|(a, b)| a[0] < hi[0] + 0.04 && b[0] > lo[0] - 0.04 && a[1] < hi[1] + 0.04 && b[1] > lo[1] - 0.04);
         let spots = || (0..=6).flat_map(|i| (0..=4).map(move |j| (i as f32 / 6.0, j as f32 / 4.0))).map(|(u, v)| [lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v]);
         let shuts = self.doors.iter().any(|d| gap(*d) < 1.15)
-            || self.windows.iter().any(|w| gap(*w) < if high > 0.95 { 0.85 } else { 0.0 })
+            || self.windows.iter().any(|w| gap(*w) < if high > 0.95 { 0.85 } else { 0.65 })
             || spots().any(|p| self.ways.iter().any(|(a, b)| off_the_way(p, *a, *b) < WAY_M) || self.flights.iter().any(|(a, b)| off_the_way(p, *a, *b) < 0.95));
         (!taken && !shuts).then_some((lo, hi))
     }
