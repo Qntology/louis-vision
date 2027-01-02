@@ -219,6 +219,8 @@ pub struct BattleConfig {
     /// Barbed wire rattles, catches and cuts (barbed.rs).
     #[serde(default)]
     pub wire_cuts: bool,
+    /// Magazines are things with rounds of their own, and loose rounds have to be pressed into them (magazines.rs).
+    pub magazines: bool,
     /// After a stun grenade eyes come back bit by bit (dazed.rs).
     #[serde(default)]
     pub eyes_come_back: bool,
@@ -264,7 +266,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, misty: false, whole: false, inertia: false, treads: false, furnished: false, pierces: false, shakes: false, wire_cuts: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, misty: false, whole: false, inertia: false, treads: false, furnished: false, pierces: false, shakes: false, wire_cuts: false, magazines: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -391,6 +393,8 @@ pub struct Fighter {
     pub shaken: super::shaken::Shaken,
     /// Barbed wire he went into (barbed.rs).
     pub barbs: super::barbed::Barbs,
+    /// What he can put into his guns (magazines.rs).
+    pub mags: super::magazines::Magazines,
     cooldown: u32,
     recoil: f32,
     /// Strength, breath and what the rifle does to its aim, with the closer look.
@@ -490,7 +494,7 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, side: 0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0, worn: Default::default(), boots: Default::default(),
-            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, throw_flight: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, shaken: Default::default(), barbs: Default::default(), cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
+            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, throw_flight: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, shaken: Default::default(), barbs: Default::default(), mags: Default::default(), cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
             momentum: Default::default(), stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, lean: 0.0, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
@@ -639,7 +643,7 @@ pub(super) struct Tally {
     shots: u32,
     at_dead: u32,
     pub hits: u32,
-    reloads: u32,
+    pub(super) reloads: u32,
     picked: u32,
     outside: u32,
     pub walked: f32,
@@ -1768,6 +1772,9 @@ impl Battle {
         self.lands_on(i);
         self.tires(i);
         self.sways(i);
+        if self.has_magazines(i) {
+            self.in_his_seat(i, |b| { b.sorts_magazines(i); b.presses_rounds(i); });
+        }
         let f = &mut self.fighters[i];
         f.cooldown = f.cooldown.saturating_sub(1);
         f.flash_left = f.flash_left.saturating_sub(1);
@@ -1778,12 +1785,15 @@ impl Battle {
         f.throw_left = f.throw_left.saturating_sub(1);
         if f.reload_left > 0 {
             f.reload_left -= 1;
-            if f.reload_left == 0 {
+            if f.reload_left == 0 && f.mags.taking.is_some() {
+                self.in_his_seat(i, |b| b.magazine_is_in(i));
+            } else if f.reload_left == 0 {
                 let taken = f.kit.parts.holds(f.gun).saturating_sub(f.mag).min(f.spare);
                 f.mag += taken;
                 f.spare -= taken;
             }
         }
+        let f = &mut self.fighters[i];
         let treated = bodies && f.heal_left == 1;
         if f.heal_left > 0 {
             f.heal_left -= 1;
@@ -2391,6 +2401,10 @@ impl Battle {
     }
 
     pub(super) fn reload(&mut self, i: usize) {
+        if self.has_magazines(i) {
+            let hurts = self.wounds_load(i);
+            return self.loads_a_magazine(i, |f| { let gun = real::GUNS[f.gun as usize]; (if f.mag == 0 { gun.reload_empty } else { gun.reload } as f32 * f.does().loads * hurts).round() as u32 });
+        }
         self.empties_for_another_kind(i);
         let (close, hurts) = (self.config.close, self.wounds_load(i));
         let f = &mut self.fighters[i];
@@ -2527,6 +2541,11 @@ impl Battle {
     pub(super) fn fire(&mut self, i: usize, spread: f32) {
         let f = &self.fighters[i];
         if !f.armed || f.swims || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 || f.kit.change > 0 || self.config.close && f.has_no_hand() {
+            return;
+        }
+        if f.mags.pressing.is_some() {
+            // First he lets go of magazine and carton.
+            (self.fighters[i].mags.pressing, self.fighters[i].cooldown) = (None, STEPS_PER_S / 3);
             return;
         }
         let o = f.eye();

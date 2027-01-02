@@ -1376,6 +1376,7 @@ impl<'a> View<'a> {
             self.number(MAG_AT.0, MAG_AT.1, me.mag, MAG_AT.2, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
             self.number(SPARE_AT.0, SPARE_AT.1, me.spare, SPARE_AT.2, [190.0; 3]);
         }
+        self.magazine_signs();
         if me.armed && game.config.like {
             self.fill(MODE_AT.0 - 4, MODE_AT.1 - 4, 40, 16, [30.0; 3]);
             for k in 0..if super::real::GUNS[me.gun as usize].auto { 3 } else { 1 } {

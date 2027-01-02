@@ -42,6 +42,7 @@ pub mod throw_plans;
 pub mod through_walls;
 mod shaken;
 mod barbed;
+pub mod magazines;
 mod mosaic;
 pub mod bodycam_eyes;
 mod falling_light;

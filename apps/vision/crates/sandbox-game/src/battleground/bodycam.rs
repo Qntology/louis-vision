@@ -1570,7 +1570,9 @@ pub(super) mod tests {
         let Some(n) = std::env::var("PLAYS").ok().and_then(|n| n.parse::<u64>().ok()) else { return };
         let from = std::env::var("FROM").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(977_200);
         let all: Vec<[[f32; 5]; 2]> = (from..from + n).into_par_iter().map(|seed| [false, true].map(|furnished| {
-            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished, ..BattleConfig::field() });
+            // With OF=magazines the same is asked of these.
+            let of = std::env::var("OF").is_ok_and(|v| v == "magazines");
+            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished: furnished || of, magazines: furnished && of, ..BattleConfig::field() });
             let mut p = Survivor::of(&b.config);
             let (mut still, mut armed, mut before, mut since) = (0.0f32, 180.0f32, [0.0f32; 3], 0.0f32);
             // How long it lived and how long of that it was within.
@@ -1589,6 +1591,7 @@ pub(super) mod tests {
                 before = at;
                 if f.alive { lived = step as f32 / 30.0; within += if b.room_of(at).is_some() { 0.5 } else { 0.0 }; }
             }
+            if of { println!("{seed} {furnished}: did {:?} kills {}", b.player().mags.did, b.truth().kills); }
             [armed, b.truth().walked_m, still, lived, within]
         })).collect();
         for (k, [a, c]) in all.iter().enumerate() { println!("{}: gun {:.0} {:.0} went {:.0} {:.0} still {:.1} {:.1} lived {:.0} {:.0} within {:.0} {:.0}", from + k as u64, a[0], c[0], a[1], c[1], a[2], c[2], a[3], c[3], a[4], c[4]); }
