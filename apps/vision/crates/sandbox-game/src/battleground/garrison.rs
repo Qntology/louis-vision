@@ -491,6 +491,23 @@ fn barrack(p: &mut Plan, dice: &mut Rng, f: Frame) {
         }
         f.partition(p, floor, false, HALL_V[1], [5.0, 39.0], &rear);
         doors.truncate(4);
+        // Frames about the doorways of the corridor, and the leaves that were left open, flat against the wall within.
+        for (side, v) in [HALL_V[0], HALL_V[1]].into_iter().enumerate() {
+            let within = if side == 0 { -1.0 } else { 1.0 };
+            for (n, d) in (if side == 0 { &doors } else { &rear }).iter().enumerate() {
+                if s == 0 && side == 0 && n == 2 {
+                    continue;
+                }
+                for e in [d - 0.68, d + 0.6] {
+                    f.put(p, [e, e + 0.08], [v - 0.11, v + 0.11], [floor, floor + 2.2], FRAME);
+                }
+                if (n + s as usize + side) % 3 != 0 {
+                    let a = v + within * 0.1;
+                    let b = v + within * 0.15;
+                    f.put(p, [d + 0.7, d + 1.75], [a.min(b), a.max(b)], [floor + 0.02, floor + 2.1], [104.0, 98.0, 82.0]);
+                }
+            }
+        }
         // Between the rooms, and towards the stairwells, each with a way through into the next.
         for u in [BAYS[0][0], BAYS[0][1], BAYS[1][1], BAYS[2][1], BAYS[3][1]] {
             let ways: &[f32] = if u == 5.0 || u == 39.0 { &[] } else { &[1.6] };
@@ -799,6 +816,48 @@ fn bunkers(p: &mut Plan, dice: &mut Rng, barracks: [Frame; 4]) {
             g(p, [a, a + 0.05], [114.3, 114.36], [0.0, 1.9], [54.0, 56.0, 58.0]);
         }
     }
+    // The hall of stores in the middle: pallets with their loads, drums, a hand cart.
+    for (x, z) in [(136.0, 137.0), (139.5, 137.0), (143.0, 137.5), (136.5, 147.5), (143.5, 147.0)] {
+        g(p, [x, x + 1.2], [z, z + 1.0], [0.0, 0.14], [128.0, 104.0, 74.0]);
+        let high = dice.range_f32(0.5, 1.3);
+        let c = if dice.below(2) == 0 { OLIVE } else { [140.0, 116.0, 82.0] };
+        let c = shade(dice, c, 0.1);
+        g(p, [x + 0.05, x + 1.15], [z + 0.05, z + 0.95], [0.14, 0.14 + high], c);
+        g(p, [x + 0.03, x + 1.17], [z + 0.45, z + 0.55], [0.14, 0.16 + high], [60.0, 52.0, 40.0]);
+    }
+    for (k, (x, z)) in [(137.0, 142.5), (137.7, 142.6), (137.3, 143.2), (144.2, 141.5), (144.3, 142.2)].into_iter().enumerate() {
+        let s = lot(dice);
+        thing_on(p, Out::Barrel { c: [[60.0, 84.0, 110.0], [128.0, 62.0, 40.0]][k % 2] }, [x, z], UNDER, s % 4);
+    }
+    // Lockers of the shelter along its far wall, benches, and crates of masks.
+    for k in 0..14 {
+        let x = 137.0 + 0.62 * k as f32 + if k > 6 { 12.0 } else { 0.0 };
+        let c = shade(dice, [84.0, 100.0, 108.0], 0.1);
+        g(p, [x, x + 0.58], [129.2, 129.7], [0.0, 1.85], c);
+        g(p, [x + 0.22, x + 0.36], [129.17, 129.2], [1.45, 1.6], TYRE);
+    }
+    for x in [139.0, 152.0, 160.0] {
+        p.stands([x, 121.5], [x + 2.6, 122.3], [UNDER, UNDER + 0.76], Solid::Wall, TABLE);
+        for z in [120.9, 122.6] {
+            g(p, [x + 0.1, x + 2.5], [z, z + 0.3], [0.0, 0.45], [110.0, 90.0, 68.0]);
+        }
+    }
+    // The store by the command room: stacks of sacks and of cases.
+    for (x, z) in [(122.0, 119.0), (125.5, 119.0), (122.0, 124.5), (126.0, 125.0)] {
+        for k in 0..3 {
+            let inset = 0.12 * k as f32;
+            g(p, [x + inset, x + 1.9 - inset], [z + inset, z + 1.1 - inset], [0.3 * k as f32, 0.3 * k as f32 + 0.28], shade(dice, [138.0, 122.0, 90.0], 0.14));
+        }
+    }
+    // The shop: a lathe, a drill on its column, steel in a rack.
+    g(p, [123.0, 126.2], [139.0, 139.9], [0.0, 0.85], PRESS[0]);
+    g(p, [123.1, 123.9], [139.05, 139.85], [0.85, 1.35], PRESS[0].map(|v| v * 0.85));
+    g(p, [124.1, 125.9], [139.35, 139.55], [1.05, 1.17], STEEL);
+    g(p, [127.5, 127.7], [143.0, 143.2], [0.0, 1.8], STEEL);
+    g(p, [127.2, 128.0], [142.8, 143.5], [1.55, 2.0], PRESS[2]);
+    for k in 0..4 {
+        g(p, [117.0, 117.6], [139.0, 142.5], [0.35 + 0.4 * k as f32, 0.41 + 0.4 * k as f32], RUST);
+    }
     // The shop below and the generator.
     g(p, [118.0, 121.0], [147.4, 148.8], [0.0, 1.6], [110.0, 104.0, 60.0]);
     g(p, [118.3, 120.6], [147.2, 147.4], [0.4, 1.4], TYRE);
@@ -960,7 +1019,7 @@ fn park(p: &mut Plan, dice: &mut Rng) {
     for (x, z, q) in [(40.0, 56.0, 1u32), (46.0, 56.5, 1), (52.0, 55.5, 1), (84.0, 58.0, 3)] {
         lorry(p, dice, [x, z], q);
     }
-    for (x, z) in [(61.5, 58.0), (69.5, 59.0)] {
+    for (x, z) in [(66.0, 58.0), (72.5, 59.0)] {
         let (c, state, s) = (olive(dice), state(dice), lot(dice));
         thing(p, Out::Tank { c, state, seed: s }, [x, z], 1);
     }
@@ -1184,6 +1243,29 @@ fn parade(p: &mut Plan, dice: &mut Rng) {
                 let s = lot(dice);
                 thing(p, Out::SandbagWall { line: Sandbags::Curved, seed: s }, [x, z], s % 4);
                 clutter(p, dice, [x, z - 0.2]);
+            }
+        }
+    }
+    // Nowhere on the yard is it more than a few strides to something: what was being loaded when they left.
+    for (n, (x, z)) in [(112.0, 123.0), (132.0, 112.0), (134.0, 129.0), (122.0, 114.0), (143.0, 122.0), (158.0, 137.0), (108.0, 148.0), (133.0, 147.0), (145.0, 155.0), (112.0, 156.0), (160.0, 112.0), (124.0, 134.0)].into_iter().enumerate() {
+        let s = lot(dice);
+        match n % 6 {
+            0 => thing(p, Out::Container { long: false, c: [[96.0, 104.0, 80.0], [110.0, 70.0, 50.0]][n / 6], open: true, seed: s }, [x, z], s % 2),
+            1 => {
+                thing(p, Out::Pallets { n: 4 + s % 3, seed: s }, [x, z], s % 4);
+                clutter(p, dice, [x + 1.8, z + 0.6]);
+            }
+            2 => thing(p, Out::Skip { c: [120.0, 92.0, 52.0], seed: s }, [x, z], s % 2),
+            3 => {
+                block(p, dice, [x, z], 0);
+                block(p, dice, [x + 2.4, z - 0.3], 0);
+                let s = lot(dice);
+                p.things.push(Out::Hedgehog { seed: s }.leans([x - 2.0, z + 0.6], Some(GROUND), dice.range_f32(0.0, 3.0)));
+            }
+            4 => thing(p, Out::Car { body: Body::Pickup, c: car_colour(s), state: state(dice), seed: s }, [x, z], s % 4),
+            _ => {
+                clutter(p, dice, [x, z]);
+                clutter(p, dice, [x + 1.6, z + 1.5]);
             }
         }
     }
