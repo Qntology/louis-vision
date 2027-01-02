@@ -1494,7 +1494,7 @@ fn in_a_room(style: &Style, n: [f32; 3], sun: f32, day: f32) -> C {
     let (sky, all) = (style.light(n, 0.0), style.light(n, 1.0));
     // One wall of a room is always nearer to its window than the next.
     let turned = (1.0 + 0.08 * n[0] - 0.05 * n[2]) * day;
-    [0, 1, 2].map(|k| ([0.6, 0.565, 0.51][k] + 0.66 * sky[k]) * turned + (all[k] - sky[k]) * sun)
+    [0, 1, 2].map(|k| ([0.6, 0.565, 0.51][k] + 0.66 * sky[k]) * turned * style.indoors + (all[k] - sky[k]) * sun)
 }
 
 impl View<'_> {
