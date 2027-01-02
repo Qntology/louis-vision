@@ -26,8 +26,8 @@ pub const ABOUT: About = About { id: "undercroft", built: true, size_m: SIZE, op
 type C = [f32; 3];
 const WHITE: C = [208.0, 212.0, 212.0];
 const PANEL: C = [184.0, 192.0, 196.0];
-const FLOOR: C = [158.0, 162.0, 160.0];
-const CEILING: C = [132.0, 136.0, 140.0];
+const FLOOR: C = super::maps::TILES;
+const CEILING: C = super::maps::PLATES;
 const GROUT: C = [92.0, 98.0, 102.0];
 const UNDERSIDE: C = [78.0, 80.0, 84.0];
 const DARK: C = [52.0, 56.0, 62.0];
@@ -296,8 +296,8 @@ fn chambers(dice: &mut Rng) -> Vec<Chamber> {
 impl Chamber {
     fn builds(&self, p: &mut Plan) {
         let gaps: Vec<(u32, usize, Gap)> = self.gaps.iter().map(|(side, g)| (0, *side, laid(*g, side % 2))).collect();
-        let mut home = p.walls(&Room { lo: at(self.lo[0], self.lo[1]), hi: at(self.hi[0], self.hi[1]), floor: GROUND, storeys: self.storeys, works: self.works, gaps: &gaps });
-        lamps(&mut home, &self.lamps(), 0);
+        let home = p.walls(&Room { lo: at(self.lo[0], self.lo[1]), hi: at(self.hi[0], self.hi[1]), floor: GROUND, storeys: self.storeys, works: self.works, gaps: &gaps });
+        lamps(p, home.floor, &self.lamps(), true);
         if self.storeys > 1 { tall(p, home) } else { p.roof(home) }
     }
 
@@ -368,11 +368,10 @@ fn upper(p: &mut Plan, lo: [f32; 2], hi: [f32; 2]) {
     }
 }
 
-/// Lamps of a house. To the painter a lamp is an opening over one's head: it lights what is near and is nothing one gets through.
-fn lamps(home: &mut super::rooms::House, at_: &[[f32; 3]], storey: u32) {
-    // A strong one is three in one place: a bright pool under it and dusk a few steps off.
-    for m in at_.iter().flat_map(|m| [m; 3]) {
-        home.openings.push(Opening { storey, at: on(m[0], home.floor + m[1], m[2]), out: 0.0, window: true, pane: None });
+/// Lamps of a house: real ones, that somebody can shoot out. Each makes a pool of light, and a few steps off it is dusk.
+fn lamps(p: &mut Plan, floor: f32, at_: &[[f32; 3]], burns: bool) {
+    for m in at_ {
+        p.lamps.push(super::foundry::Hangs { at: on(m[0], floor + m[1] - 0.06, m[2]), tube: true, along_x: true, burns });
     }
 }
 
@@ -419,7 +418,7 @@ pub fn build(seed: u64) -> Plan {
         home.openings.push(Opening { storey: 0, at: on(m[0], UNDER + HIGH, m[1]), out: 0.0, window: true, pane: None });
     }
     // Down here hardly anything burns.
-    lamps(&mut home, &DEEP_LAMPS.map(|(x, z)| [x, HIGH - 0.1, z]), 0);
+    lamps(&mut p, home.floor, &DEEP_LAMPS.map(|(x, z)| [x, HIGH - 0.1, z]), true);
     p.solid(at(50.0, DEEP[0][1]), at(50.3, DEEP[1][1]), [UNDER + HIGH - 0.15, UNDER + HIGH], Solid::Roof);
     p.houses.push(home);
 
@@ -433,19 +432,21 @@ pub fn build(seed: u64) -> Plan {
         door(1, 45.0), glazed(1, 49.0, 55.0), door(1, 64.0), door(3, 47.0), glazed(3, 40.0, 44.0), door(3, 64.0),
     ];
     let gaps: Vec<(u32, usize, Gap)> = hall_gaps.iter().map(|(side, g)| (0, *side, laid(*g, side % 2))).collect();
-    let mut home = p.walls(&Room { lo: at(HALL[0][0], HALL[0][1]), hi: at(HALL[1][0], HALL[1][1]), floor: GROUND, storeys: 1, works: Works::Dim, gaps: &gaps });
+    let home = p.walls(&Room { lo: at(HALL[0][0], HALL[0][1]), hi: at(HALL[1][0], HALL[1][1]), floor: GROUND, storeys: 1, works: Works::Dim, gaps: &gaps });
     // Down in the hall it is dusk: a lamp by the column and one under the control room, which itself is bright.
-    lamps(&mut home, &[[44.0, HIGH - 0.1, 45.0], [56.0, HIGH - 0.1, 55.0], [50.0, HIGH - 0.1, 63.0]], 0);
+    lamps(&mut p, home.floor, &[[44.0, HIGH - 0.1, 45.0], [56.0, HIGH - 0.1, 55.0], [50.0, HIGH - 0.1, 63.0]], true);
     tall(&mut p, home);
 
     // The lid over all of them, without a way out; its floor with the holes of the stairs, dark from below and pale from above; and a low ceiling over the corridors.
-    let mut home = p.walls(&Room { lo: whole, hi: end, floor: GROUND, storeys: 2, works: Works::Hall, gaps: &[] });
+    let home = p.walls(&Room { lo: whole, hi: end, floor: GROUND, storeys: 2, works: Works::Hall, gaps: &[] });
     // The lamps of the corridors: far apart, so that light and dusk take turns.
     let burning: Vec<[f32; 3]> = corridor_lamps().filter(|l| l.2).map(|l| [l.0, HIGH - 0.15, l.1]).collect();
-    lamps(&mut home, &burning, 0);
+    lamps(&mut p, home.floor, &burning, true);
+    let dead: Vec<[f32; 3]> = corridor_lamps().filter(|l| !l.2).map(|l| [l.0, HIGH - 0.15, l.1]).collect();
+    lamps(&mut p, home.floor, &dead, false);
     // Those of the control room, upstairs.
     let control: Vec<[f32; 3]> = [42.0, 50.0, 58.0].into_iter().map(|x| [x, STOREY + 2.55, 63.0]).collect();
-    lamps(&mut home, &control, 1);
+    lamps(&mut p, home.floor + STOREY, &control, true);
     p.solid(whole, end, [TOP - SLAB, TOP], Solid::Roof);
     p.houses.push(home);
     let wells: Vec<([f32; 2], [f32; 2])> = STAIRS.iter().map(|(foot, axis, way)| {
