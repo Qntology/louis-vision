@@ -23,6 +23,8 @@ pub struct Style {
     pub worn: f32,
     /// How many of the bushes have turned, 0 to 1.
     pub autumn: f32,
+    /// By how much more of the day comes into rooms than a clear day gives.
+    pub indoors: f32,
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -53,6 +55,7 @@ impl Style {
             leaf,
             worn: dice.next_f32(),
             autumn: 0.0,
+            indoors: 1.0,
         }
     }
 
@@ -81,6 +84,8 @@ impl Style {
             half_gone_m: dice.range_f32(62.0, 125.0),
             leaf: [dice.range_f32(0.96, 1.12), dice.range_f32(0.84, 0.95), dice.range_f32(0.74, 0.88)],
             autumn: dice.range_f32(0.25, 0.5),
+            // The film is set by the pale sky (bodycam.rs): without this the rooms come out black.
+            indoors: 2.1,
             ..was
         }
     }

@@ -229,18 +229,21 @@ impl Design {
                 let tone = |by: f32| if f.tone < 0.93 { 1.0 - (1.0 - f.tone) * (0.25 + 0.75 * worked) * by } else { f.tone };
                 let light = relief(at, f.lean.map(|l| l * (0.45 + 0.35 * worked))) * tone(1.2) * (0.90 + 0.14 * broad + 0.06 * fine);
                 // The last coat of paint has come off in flakes and shows the one below.
-                let from = 0.90 - 0.15 * self.worn;
-                let n = cloud(u / 1.15 + 0.31, v / 1.15, p / 1.15) * 0.62 + 0.10 * (1.0 - at.g / 1.4).clamp(0.0, 1.0) + 0.22 * (flakes - 0.5);
-                let n = if p > 0.06 { n + 0.19 } else if n + 0.38 < from - 0.01 { n } else { n + 0.38 * cloud(u / 0.27, v / 0.27, p / 0.27) };
+                let from = 0.92 - 0.12 * self.worn;
+                // Few and large places: low on the wall and at its corners, and hardly any in the middle.
+                let long = if side % 2 == 0 { self.hi[0] - self.lo[0] } else { self.hi[1] - self.lo[1] };
+                let corner = (1.0 - at.s.min(long - at.s) / 1.6).clamp(0.0, 1.0);
+                let n = cloud(u / 2.9 + 0.31, v / 2.3, p / 2.3) * 0.62 + 0.30 * (1.0 - at.g / 1.5).clamp(0.0, 1.0) + 0.16 * corner + 0.10 * (flakes - 0.5);
+                let n = if p > 0.06 { n + 0.15 } else if n + 0.30 < from - 0.01 { n } else { n + 0.30 * (0.35 + 0.3 * cloud(u / 0.27, v / 0.27, p / 0.27)) };
                 let off = rise(from, from + 0.018 + p, n);
                 let c = mix(c, times([190.0, 181.0, 164.0], 0.92 + 0.16 * fine), off * 0.8);
                 // The edge of what is left stands over it: light on one side and dark on the other.
                 let c = times(c, 1.0 - 0.16 * rise(from - 0.004, from + 0.012, n) * rise(from + 0.05 + p, from + 0.016, n) * seen(0.02, p));
                 let c = times(c, light);
                 // Bricks, where all of it has fallen: as in the plain picture, with the thickness of the plaster about them.
-                let fell = |u: f32, v: f32, g: f32| falls + 0.10 * (cloud(u / 0.37, v / 0.37, p / 0.37) - 0.5) + 0.05 * (cloud(u / 0.11, v / 0.11, p / 0.11) - 0.5) + 0.12 * (1.0 - g / 1.2).clamp(0.0, 1.0) + 0.07 * (at.v / HIGH - 0.75).max(0.0) * 4.0;
-                let from = 0.95 - 0.15 * self.worn;
-                if falls < from - 0.045 - 0.27 {
+                let fell = |u: f32, v: f32, g: f32| falls + 0.035 * (cloud(u / 0.37, v / 0.37, p / 0.37) - 0.5) + 0.015 * (cloud(u / 0.11, v / 0.11, p / 0.11) - 0.5) + 0.16 * (1.0 - g / 1.2).clamp(0.0, 1.0) + 0.10 * corner + 0.07 * (at.v / HIGH - 0.75).max(0.0) * 4.0;
+                let from = 1.0 - 0.14 * self.worn;
+                if falls < from - 0.045 - 0.31 {
                     return c;
                 }
                 let here = fell(u, v, at.g);

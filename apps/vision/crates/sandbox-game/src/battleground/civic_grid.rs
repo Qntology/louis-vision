@@ -161,11 +161,15 @@ fn partition(p: &mut Plan, axis: usize, across: f32, from: f32, to: f32, doors: 
     piece(p, begin, to, [0.0, HIGH]);
 }
 
-/// A doorway of a partition that nothing is put into: a threshold across it.
+/// A doorway of a partition that nothing is put into.
 fn threshold(p: &mut Plan, axis: usize, across: f32, at: f32, floor: f32) {
-    let (mut lo, mut hi) = ([across - 0.8; 2], [across + 0.8; 2]);
-    (lo[axis], hi[axis]) = (amid(at) - 0.6, amid(at) + 0.6);
-    keep(p, lo, hi, floor, BOARDS);
+    for off in [-0.6, -0.2, 0.2, 0.6] {
+        for along in [-0.3, 0.3] {
+            let mut q = [across + off; 2];
+            q[axis] = amid(at) + along;
+            p.clear.push([q[0], floor, q[1]]);
+        }
+    }
 }
 
 /// Windows evenly along a wall from `a` to `b`, about so far apart.
@@ -228,12 +232,12 @@ fn gaps_of(dice: &mut Rng, s: &Spec, c: &Core, base: u32, count: u32) -> Vec<(u3
                 } else if s.shop && side == back {
                     gaps.push((local, side, Gap::Door((r[0] + r[1]) / 2.0)));
                 } else {
-                    for x in row(r[0], r[1], 3.6) {
+                    for x in row(r[0], r[1], 3.2) {
                         gaps.push((local, side, pane(dice, x)));
                     }
                 }
             } else {
-                for x in row(r[0], r[1], if side == s.front { 3.0 } else { 4.2 }) {
+                for x in row(r[0], r[1], if side == s.front { 2.8 } else { 3.6 }) {
                     gaps.push((local, side, pane(dice, x)));
                 }
                 if side == s.front {
@@ -243,7 +247,7 @@ fn gaps_of(dice: &mut Rng, s: &Spec, c: &Core, base: u32, count: u32) -> Vec<(u3
         }
         // The end wall away from the stairs.
         let end = if s.west { 1 } else { 3 };
-        for z in row(s.lo[1], s.hi[1], 6.0) {
+        for z in row(s.lo[1], s.hi[1], 4.4) {
             gaps.push((local, end, Gap::Window(z)));
         }
     }
@@ -258,13 +262,11 @@ fn house(p: &mut Plan, dice: &mut Rng, s: &Spec) {
         let count = most.min(s.storeys - base);
         let floor = GROUND + base as f32 * STOREY;
         let gaps = gaps_of(dice, s, &c, base, count);
-        let mut taken = Vec::new();
         for local in 0..count {
-            taken.extend(flat_rooms(p, dice, s, &c, base + local, floor + local as f32 * STOREY, &gaps, local));
+            flat_rooms(p, dice, s, &c, base + local, floor + local as f32 * STOREY, &gaps, local);
         }
         let from = p.blocks.len();
         let mut home = p.walls(&Room { lo: s.lo, hi: s.hi, floor, storeys: count, works: Works::Lit, gaps: &gaps });
-        home.openings.retain(|o| !o.window || !taken.contains(&o.at));
         // The outer walls in the colour of the house.
         for i in from..p.blocks.len() {
             p.paint.insert(i as u32, FACINGS[s.facing]);
@@ -378,7 +380,7 @@ fn layout(s: &Spec, c: &Core, storey: u32) -> (Vec<Plot>, Vec<Wall>) {
         for high in [false, true] {
             let street = high == (s.front == 0);
             let what = match (k, street) {
-                (0, true) => Use::Office,
+                (0, true) => Use::Living,
                 (0, false) => Use::Lockers,
                 (1, true) => Use::Canteen,
                 (1, false) => Use::FirstAid,
@@ -404,9 +406,8 @@ fn layout(s: &Spec, c: &Core, storey: u32) -> (Vec<Plot>, Vec<Wall>) {
 }
 
 /// The rooms of a storey as houses of their own, before the house that holds them: their doors and windows, what each is for, and a bulb in each. Gives back
-/// where the windows are that the rooms have taken over.
-fn flat_rooms(p: &mut Plan, dice: &mut Rng, s: &Spec, c: &Core, storey: u32, floor: f32, gaps: &[(u32, usize, Gap)], local: u32) -> Vec<[f32; 3]> {
-    let mut taken = Vec::new();
+
+fn flat_rooms(p: &mut Plan, dice: &mut Rng, s: &Spec, c: &Core, storey: u32, floor: f32, gaps: &[(u32, usize, Gap)], local: u32) {
     let r = inner(s, c);
     for room in layout(s, c, storey).0 {
         let (lo, hi) = (room.lo, room.hi);
@@ -417,16 +418,16 @@ fn flat_rooms(p: &mut Plan, dice: &mut Rng, s: &Spec, c: &Core, storey: u32, flo
             let at = if side % 2 == 0 { [along, floor + 1.2, across] } else { [across, floor + 1.2, along] };
             openings.push(Opening { storey: 0, at, out: side as f32 * std::f32::consts::FRAC_PI_2, window: false, pane: None });
         }
-        // The windows of the outer walls that are its own: furniture stands clear of them, day comes in by them, and their glass is the room's.
+        // The windows of the outer walls that are its own: furniture stands clear of them and day comes in by them. Their glass is that of the house, which keeps
+        // them too, as its walls are lit by them: these are said to sit so high that no second pane is put into them.
         for &(_, side, gap) in gaps.iter().filter(|g| g.0 == local) {
             let Gap::Window(at) = gap else { continue };
             let k = side % 2;
             let across = [s.hi[1], s.hi[0], s.lo[1], s.lo[0]][side];
             let edge = [hi[1], hi[0], lo[1], lo[0]][side];
             if (edge - across).abs() < 0.01 && at > lo[k] && at < hi[k] {
-                let at = if k == 0 { [at, floor + 1.6, across] } else { [across, floor + 1.6, at] };
+                let at = if k == 0 { [at, floor + 2.55, across] } else { [across, floor + 2.55, at] };
                 openings.push(Opening { storey: 0, at, out: side as f32 * std::f32::consts::FRAC_PI_2, window: true, pane: None });
-                taken.push(at);
             }
         }
         inner_house(p, lo, hi, floor, openings, Works::Lit);
@@ -434,9 +435,56 @@ fn flat_rooms(p: &mut Plan, dice: &mut Rng, s: &Spec, c: &Core, storey: u32, flo
         let reach = if room.what == Use::Canteen || room.what == Use::FirstAid { 3.4 } else { 1.5 };
         p.rooms.push((room.what, area([(lo[0] - reach).max(r[0]), lo[1] + 0.15], [(hi[0] + reach).min(r[1]), hi[1] - 0.15], floor)));
         let m = [(lo[0] + hi[0]) / 2.0 + 0.4, (lo[1] + hi[1]) / 2.0];
+        // The ways from doorway to doorway stay free: the furniture knows only of the doors with leaves.
+        let doors = doorways(s, c, storey, lo, hi);
+        match doors.as_slice() {
+            [(door, axis)] => {
+                let mut to = *door;
+                to[1 - axis] += 1.4 * ((lo[1 - axis] + hi[1 - axis]) / 2.0 - door[1 - axis]).signum();
+                clear(p, *door, to, *axis, floor);
+            }
+            [(first, _), rest @ ..] => rest.iter().for_each(|(door, axis)| clear(p, *door, *first, *axis, floor)),
+            [] => {}
+        }
         lamp(p, dice, [m[0], floor, m[1]], false);
     }
-    taken
+}
+
+/// The doorways of a room, those with leaves and those without: where, and along which axis their wall runs.
+fn doorways(s: &Spec, c: &Core, storey: u32, lo: [f32; 2], hi: [f32; 2]) -> Vec<([f32; 2], usize)> {
+    let (rooms, walls) = layout(s, c, storey);
+    let mut all = Vec::new();
+    for (side, along) in rooms.into_iter().filter(|q| q.lo == lo).flat_map(|q| q.doors) {
+        let across = [hi[1], hi[0], lo[1], lo[0]][side];
+        all.push((if side % 2 == 0 { [amid(along), across] } else { [across, amid(along)] }, side % 2));
+    }
+    for (axis, across, _, _, doors) in walls {
+        let k = 1 - axis;
+        for along in doors.into_iter().map(amid) {
+            if ((lo[k] - across).abs() < 0.2 || (hi[k] - across).abs() < 0.2) && along > lo[axis] && along < hi[axis] {
+                let mut at = [across; 2];
+                at[axis] = along;
+                if all.iter().all(|(o, _): &([f32; 2], usize)| (o[0] - at[0]).hypot(o[1] - at[1]) > 0.5) {
+                    all.push((at, axis));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Places from a doorway, first straight out of its wall and then along it, that are kept free of furniture. `axis`: along which the wall runs.
+fn clear(p: &mut Plan, door: [f32; 2], to: [f32; 2], axis: usize, floor: f32) {
+    let mut turn = door;
+    turn[1 - axis] = to[1 - axis];
+    // A wall of the same side as that of the door: out of it for a good step before turning.
+    if (turn[1 - axis] - door[1 - axis]).abs() < 1.2 {
+        turn[1 - axis] = door[1 - axis] + if to[1 - axis] >= door[1 - axis] { 1.2 } else { -1.2 };
+    }
+    for (a, b) in [(door, turn), (turn, [to[0], to[1]])] {
+        let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / 0.35).ceil().max(1.0) as usize;
+        p.clear.extend((0..=n).map(|k| { let t = k as f32 / n as f32; [a[0] + (b[0] - a[0]) * t, floor, a[1] + (b[1] - a[1]) * t] }));
+    }
 }
 
 /// A house within a house, without walls of its own: only what ends its blocks, hidden in the ceiling.
@@ -1397,6 +1445,7 @@ fn centres(p: &mut Plan) {
         point(&mut c.before);
     }
     p.floors.iter_mut().for_each(|f| point(&mut f.0));
+    p.clear.iter_mut().for_each(point);
     p.locks.iter_mut().for_each(|l| point(&mut l.0));
     p.starts.iter_mut().for_each(point);
     p.bounds.iter_mut().for_each(flat);

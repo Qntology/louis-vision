@@ -974,6 +974,10 @@ pub(super) fn cartons(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
 /// A sofa before a low table, and the television it looks at. `sofa`: its boxes, at the back.
 pub(super) fn lounge(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build, sofa: Vec<Part>, cloth: C) {
     all.extend(sofa);
+    // A carpet from under the sofa to before the television, with a border of another colour.
+    let pile = [[116.0, 54.0, 46.0], [70.0, 82.0, 104.0], [120.0, 104.0, 74.0]][dice.below(3) as usize];
+    sketch.cube([0.02, 0.0, 0.70], [1.88, 0.008, 2.34], of(Kind::Cloth, times(pile, 0.7)));
+    sketch.cube([0.16, 0.008, 0.84], [1.74, 0.011, 2.20], of(Kind::Cloth, pile));
     let wood = [[120.0, 84.0, 52.0], [86.0, 60.0, 44.0], [170.0, 138.0, 98.0]][dice.below(3) as usize];
     // Cushions that have been thrown about.
     for x in [0.34, 1.52] {

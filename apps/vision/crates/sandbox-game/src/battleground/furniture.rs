@@ -84,6 +84,9 @@ enum Thing {
     Canisters,
     Bathtub,
     Basin,
+    /// A wall of cupboards and shelves with a glass front, as a living room has.
+    WallUnit,
+    TvSet,
     /// From here on what stands free in the middle of a room.
     DeskPair,
     Lounge,
@@ -92,6 +95,7 @@ enum Thing {
     Cartons,
     BedTable,
     FreeBench,
+    LowTable,
 }
 
 /// A box in the measure of its thing: from the left along the wall, from the wall into the room, and up.
@@ -127,6 +131,9 @@ impl Thing {
             Thing::Canisters => [0.93, 0.44],
             Thing::Bathtub => [1.73, 0.86],
             Thing::Basin => [1.25, 0.46],
+            Thing::WallUnit => [2.20, 0.46],
+            Thing::TvSet => [1.20, 0.44],
+            Thing::LowTable => [1.90, 1.60],
             Thing::DeskPair => [1.40, 2.46],
             Thing::Lounge => [1.90, 2.84],
             Thing::RackRow => [2.64, 0.96],
@@ -241,6 +248,56 @@ impl Thing {
                 for x in [0.19, 0.96] {
                     all.push(Part([x, x + 0.75], [0.24, 0.88], [0.30, 0.45], Cloth, dim(cloth, 1.08), true));
                 }
+            }
+            Thing::WallUnit => {
+                let c = WOODS[dice.below(4) as usize];
+                all.push(Part([0.02, 2.18], [0.0, 0.42], [0.0, 0.08], Wood, DARK, true));
+                // A tall cupboard at one end, drawers under the shelves, and a lower cupboard under glass at the other end.
+                all.push(Part([0.0, 0.60], [0.0, 0.44], [0.08, 1.96], Doors, c, false));
+                all.push(Part([0.60, 1.56], [0.0, 0.44], [0.08, 0.56], Doors, dim(c, 0.9), false));
+                all.push(Part([1.56, 2.20], [0.0, 0.44], [0.08, 0.90], Doors, c, false));
+                all.push(Part([0.60, 2.20], [0.0, 0.02], [0.56, 1.96], Wood, dim(c, 0.65), true));
+                for y in [1.02, 1.48, 1.92] {
+                    all.push(Part([0.60, 1.56], [0.02, 0.32], [y, y + 0.03], Wood, c, true));
+                }
+                for x in [1.56, 2.17] {
+                    all.push(Part([x, x + 0.03], [0.02, 0.32], [0.90, 1.96], Wood, c, true));
+                }
+                all.push(Part([1.56, 2.20], [0.0, 0.34], [1.92, 1.96], Wood, dim(c, 1.1), true));
+                all.push(Part([1.60, 2.16], [0.30, 0.312], [0.92, 1.90], Glass, [96.0, 116.0, 120.0], true));
+                for y in [1.02, 1.48] {
+                    let mut x = 0.64;
+                    while x < 1.40 {
+                        let long = dice.range_f32(0.08, 0.20);
+                        if dice.below(3) != 0 {
+                            all.push(Part([x, x + long], [0.06, 0.22], [y + 0.03, y + 0.03 + dice.range_f32(0.18, 0.34)], Books, CLOTHS[dice.below(6) as usize], true));
+                        }
+                        x += long + 0.02;
+                    }
+                }
+                sketch.drum([1.86, 1.40, 0.16], [1.86, 1.62, 0.16], 0.07, room_things_glass());
+            }
+            Thing::TvSet => {
+                let c = WOODS[dice.below(4) as usize];
+                all.push(Part([0.0, 1.20], [0.0, 0.42], [0.06, 0.48], Doors, c, false));
+                for x in [0.04, 1.10] {
+                    all.push(Part([x, x + 0.06], [0.04, 0.38], [0.0, 0.06], Wood, DARK, true));
+                }
+                all.push(Part([0.54, 0.66], [0.14, 0.24], [0.48, 0.58], Steel, DARK, true));
+                all.push(Part([0.17, 1.03], [0.15, 0.23], [0.58, 1.10], Glass, [34.0, 40.0, 48.0], true));
+                all.push(Part([0.15, 1.05], [0.13, 0.15], [0.56, 1.12], Steel, DARK, true));
+            }
+            Thing::LowTable => {
+                // A carpet with its border, and on it a low table with what was left there.
+                let pile = [[116.0, 54.0, 46.0], [70.0, 82.0, 104.0], [120.0, 104.0, 74.0]][dice.below(3) as usize];
+                let cloth = |k: f32| super::props::of(super::figure::solid::Kind::Cloth, dim(pile, k));
+                sketch.cube([0.0, 0.0, 0.0], [1.90, 0.008, 1.60], cloth(0.7));
+                sketch.cube([0.14, 0.008, 0.14], [1.76, 0.011, 1.46], cloth(1.0));
+                let c = WOODS[dice.below(4) as usize];
+                legs(&mut all, [0.45, 1.45], [0.52, 1.08], 0.38, 0.05, dim(c, 0.8));
+                all.push(Part([0.42, 1.48], [0.50, 1.10], [0.38, 0.43], Wood, c, true));
+                all.push(Part([0.62, 0.92], [0.62, 0.86], [0.43, 0.45], Card, WHITE, true));
+                sketch.drum([1.22, 0.43, 0.90], [1.22, 0.54, 0.90], 0.04, super::props::plain([168.0, 60.0, 48.0]));
             }
             Thing::Filing => room_things::filing(dice, &mut all, sketch),
             Thing::Cabinet => room_things::document_cabinet(dice, &mut all, sketch),
@@ -376,7 +433,7 @@ impl Use {
     fn wants(self) -> (&'static [Thing], &'static [Thing]) {
         use Thing::*;
         match self {
-            Use::Living => (&[Sofa, Table, Bookcase], &[Cupboard, Shelf, Bookcase, Sofa, Cupboard, Desk, Boxes]),
+            Use::Living => (&[Sofa, TvSet, WallUnit, Bookcase], &[Cupboard, Shelf, Bookcase, Cupboard, Desk, Boxes]),
             Use::Bedroom => (&[Bed, Wardrobe], &[Bed, Cupboard, Desk, Wardrobe, Bookcase, Shelf, Boxes]),
             Use::Kitchen => (&[Kitchen, Fridge, Table], &[Dispenser, Cupboard, Shelf, Sacks, Cupboard, Canisters, Boxes]),
             Use::Office => (&[OfficeDesk, Filing, Cabinet], &[Filing, Filing, OfficeDesk, Dispenser, Bookcase, Cabinet, Lockers, Shelf, Boxes]),
@@ -390,7 +447,7 @@ impl Use {
     fn middle(self) -> (&'static [Thing], &'static [Thing]) {
         use Thing::*;
         match self {
-            Use::Living => (&[Lounge, Table], &[Cartons, Lounge, Table, Boxes, Cartons]),
+            Use::Living => (&[LowTable], &[Table, Cartons, Boxes]),
             Use::Bedroom => (&[BedTable, BedTable], &[BedTable, Cartons, Lounge, Table, Boxes]),
             Use::Kitchen => (&[Table, Table], &[Cartons, Table, Pallets, Sacks, Boxes]),
             Use::Office => (&[DeskPair, DeskPair], &[DeskPair, Cartons, Table, DeskPair, Boxes]),
@@ -406,7 +463,7 @@ impl Thing {
     fn most(self) -> u32 {
         use Thing::*;
         match self {
-            Kitchen | Fridge | Dispenser | Workbench | Bathtub | Basin => 1,
+            Kitchen | Fridge | Dispenser | Workbench | Bathtub | Basin | WallUnit | TvSet | LowTable => 1,
             Table | Sofa | ToolCabinet | Lockers | Desk | Wardrobe | Sacks | Pallets => 2,
             Rack | Filing => 7,
             _ => 4,

@@ -945,7 +945,7 @@ impl Battle {
                         let mut props = Vec::new();
                         if plan.furnished {
                             // Before what can be searched somebody has to stand, and nothing is put onto what lies there.
-                            let lies: Vec<[f32; 3]> = lies.iter().copied().chain(plan.floors.iter().map(|f| f.0)).chain(plan.chests.iter().flat_map(|c| (1..=3).map(|k| std::array::from_fn(|i| c.at[i] + (c.before[i] - c.at[i]) * k as f32 / 3.0)))).collect();
+                            let lies: Vec<[f32; 3]> = lies.iter().copied().chain(plan.floors.iter().map(|f| f.0)).chain(plan.clear.iter().copied()).chain(plan.chests.iter().flat_map(|c| (1..=3).map(|k| std::array::from_fn(|i| c.at[i] + (c.before[i] - c.at[i]) * k as f32 / 3.0)))).collect();
                             let (more, dark, drawn) = super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|house, storey| Some(plan.use_of(house, storey)));
                             pieces.extend(more);
                             dark.into_iter().for_each(|(at, all)| shades.entry(at).or_default().extend(all));

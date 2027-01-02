@@ -87,6 +87,8 @@ pub struct Plan {
     pub chests: Vec<Stand>,
     /// Places on the floor where something may lie.
     pub floors: Vec<([f32; 3], Use)>,
+    /// Places on a floor that furniture leaves free, as the ways from door to door that its rooms do not know of.
+    pub clear: Vec<[f32; 3]>,
     pub starts: Vec<[f32; 3]>,
     /// The part of the works each of the four keeps to.
     pub parts: Vec<Area>,
@@ -195,6 +197,7 @@ impl Plan {
             Use::Lockers => For::Bedroom,
             Use::FirstAid => For::Bath,
             Use::Workshop => For::Workshop,
+            Use::Living => For::Living,
             _ => For::Store,
         })
     }
@@ -431,7 +434,7 @@ impl Plan {
             point(&mut c.at);
             point(&mut c.before);
         }
-        self.floors.iter_mut().map(|f| &mut f.0).chain(self.locks.iter_mut().map(|l| &mut l.0)).chain(&mut self.starts).for_each(point);
+        self.floors.iter_mut().map(|f| &mut f.0).chain(self.locks.iter_mut().map(|l| &mut l.0)).chain(&mut self.starts).chain(&mut self.clear).for_each(point);
     }
 }
 

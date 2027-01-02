@@ -196,6 +196,8 @@ pub enum Use {
     Passage,
     /// Where the way out is.
     Gate,
+    /// Where a flat is lived in.
+    Living,
 }
 
 impl Use {
@@ -213,6 +215,7 @@ impl Use {
             Use::Pumps => &[(11, 5), (7, 4), (6, 2), (12, 2), (3, 2)],
             Use::Passage => &[(5, 3), (3, 3), (13, 1), (19, 1)],
             Use::Gate => &[(3, 2), (4, 2)],
+            Use::Living => &[(17, 3), (16, 2), (15, 2), (18, 1), (60, 1), (61, 2)],
         }
     }
 
@@ -231,7 +234,7 @@ impl Use {
     /// What stands along its walls to be searched.
     pub fn furniture(self) -> Chest {
         match self {
-            Use::Office | Use::FirstAid | Use::Canteen => Chest::Cabinet,
+            Use::Office | Use::FirstAid | Use::Canteen | Use::Living => Chest::Cabinet,
             Use::Workshop | Use::Pumps => Chest::Tools,
             Use::Lockers => Chest::Locker,
             _ => Chest::Crate,
