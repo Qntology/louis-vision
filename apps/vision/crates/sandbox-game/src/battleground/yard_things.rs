@@ -687,7 +687,7 @@ pub(super) fn trolley_shelter(b: &mut Sketch, seed: u32) {
     let (steel, roof) = (metal(STEEL), glass([128.0, 142.0, 150.0]));
     for x in [-1.6f32, 0.0, 1.6] {
         for z in [-0.65f32, 0.65] {
-            b.tube([x, 0.0, z], [x, 2.05, z], 0.03, steel);
+            b.tube([x, 0.0, z], [x, 2.05, z], 0.045, steel);
         }
         b.tube([x, 2.05, -0.65], [x, 2.28, 0.0], 0.025, steel);
         b.tube([x, 2.28, 0.0], [x, 2.05, 0.65], 0.025, steel);
