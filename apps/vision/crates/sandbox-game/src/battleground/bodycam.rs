@@ -1564,10 +1564,12 @@ pub(super) mod tests {
         use super::super::survivor::{play_on, Survivor, Told};
         let Some(n) = std::env::var("PLAYS").ok().and_then(|n| n.parse::<u64>().ok()) else { return };
         let from = std::env::var("FROM").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(977_200);
-        let all: Vec<[(f32, f32, f32); 2]> = (from..from + n).into_par_iter().map(|seed| [false, true].map(|furnished| {
+        let all: Vec<[[f32; 5]; 2]> = (from..from + n).into_par_iter().map(|seed| [false, true].map(|furnished| {
             let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished, ..BattleConfig::field() });
             let mut p = Survivor::of(&b.config);
             let (mut still, mut armed, mut before, mut since) = (0.0f32, 180.0f32, [0.0f32; 3], 0.0f32);
+            // How long it lived and how long of that it was within.
+            let (mut lived, mut within) = (0.0f32, 0.0f32);
             for step in (0..5400).step_by(15) {
                 play_on(&mut b, &mut p, &mut Numb, step, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
                 let f = b.player();
@@ -1580,12 +1582,11 @@ pub(super) mod tests {
                     println!("t{step} furnished {furnished} at {at:.1?} yaw {:.1} stance {} {}; about {about:?}", f.yaw, f.stance, p.says());
                 }
                 before = at;
+                if f.alive { lived = step as f32 / 30.0; within += if b.room_of(at).is_some() { 0.5 } else { 0.0 }; }
             }
-            (armed, b.truth().walked_m, still)
+            [armed, b.truth().walked_m, still, lived, within]
         })).collect();
-        for (k, a) in all.iter().enumerate() { println!("{}: gun {:.0} {:.0} s, went {:.0} {:.0} m, still {:.1} {:.1} s", from + k as u64, a[0].0, a[1].0, a[0].1, a[1].1, a[0].2, a[1].2); }
-        let mean = |f: &dyn Fn(&[(f32, f32, f32); 2]) -> f32| all.iter().map(f).sum::<f32>() / all.len() as f32;
-        println!("mean: gun {:.1} -> {:.1} s, went {:.0} -> {:.0} m, still without a gun in rooms {:.1} -> {:.1} s", mean(&|a| a[0].0), mean(&|a| a[1].0), mean(&|a| a[0].1), mean(&|a| a[1].1), mean(&|a| a[0].2), mean(&|a| a[1].2));
+        for (k, [a, c]) in all.iter().enumerate() { println!("{}: gun {:.0} {:.0} went {:.0} {:.0} still {:.1} {:.1} lived {:.0} {:.0} within {:.0} {:.0}", from + k as u64, a[0], c[0], a[1], c[1], a[2], c[2], a[3], c[3], a[4], c[4]); }
     }
 
     #[test]
