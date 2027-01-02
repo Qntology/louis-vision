@@ -106,6 +106,10 @@ pub enum Kind {
     Print,
     /// The band that tells a side, with a strip that throws light back.
     Band,
+    /// Painted steel: a smooth enamel, chipped at its edges, dirty below and dusty on top.
+    Enamel,
+    /// Old paint that rust has taken, from the edges and from below: the second colour is the rust, the third bare metal.
+    Weathered,
     // From here on what forms of a gun are finished with (finish.rs).
     /// Steel with a dull grey-black coat.
     Phosphate,

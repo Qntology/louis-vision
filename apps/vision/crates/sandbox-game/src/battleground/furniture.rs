@@ -855,8 +855,8 @@ pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, li
 
 /// Farther off than this the round and aslant parts of furniture are not drawn, nor what hangs on walls or lies on floors.
 const DETAIL_M: f32 = 22.0;
-const WALL_M: f32 = 18.0;
-const LITTER_M: f32 = 13.0;
+const WALL_M: f32 = 22.0;
+const LITTER_M: f32 = 18.0;
 
 /// What hangs on the walls of a room and lies on its floor. `near`: what stood there before the furniture; `stands`: the furniture.
 #[allow(clippy::too_many_arguments)]
@@ -920,7 +920,7 @@ fn decorates(room: &Room, near: &[Block], stands: &[Block], dice: &mut Rng, of: 
                 1 => room_things::blinds(dice, &mut sketch, wide),
                 _ => continue,
             }
-            place(side, from, sketch, 24.0, props);
+            place(side, from, sketch, 30.0, props);
         } else if !o.window {
             // The switch beside the door, on the side of it where the wall goes on.
             let beside = [mid + 1.28, mid - 1.28].into_iter().find(|at| *at > h.lo[along] + 0.2 && *at < h.hi[along] - 0.65);

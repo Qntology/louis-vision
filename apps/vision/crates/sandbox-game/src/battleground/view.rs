@@ -632,10 +632,21 @@ impl<'a> View<'a> {
             };
             model.seen_from(&look, &|p| self.sunny(p));
             if let What::Prop(p) = c.what {
-                self.lights_indoors(p, &mut model);
+                self.dresses_prop(p, &mut model);
             }
             c.model = Some(model);
         });
+    }
+
+    /// What a thing gets before it is looked at: the light of its room, and over the last quarter of the way to where it is no more drawn it thins out.
+    pub(super) fn dresses_prop(&self, p: &super::props::Prop, m: &mut Model) {
+        self.lights_indoors(p, m);
+        let ([x, z], half) = p.middle();
+        let far = (x - self.eye[0]).hypot(z - self.eye[2]) - half;
+        m.fade = ((p.reach - far) / (0.25 * p.reach)).clamp(0.0, 1.0);
+        if m.fade < 1.0 {
+            m.dark.iter_mut().for_each(|d| d.deep *= m.fade);
+        }
     }
 
     /// A thing of a room gets the light of the room, not that of the open shade: its paints are made so much lighter or darker.
@@ -661,6 +672,12 @@ impl<'a> View<'a> {
             What::Prop(p) => p.model(point)?,
             // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
             What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => return None,
+            // What a hurt arm adds to a reload is not for the figure to know: it does all of it, only slower.
+            What::Person(f, i) if game.config.detailed && f.reload_left > 0 && game.wounds_load(i) > 1.0 => {
+                let mut as_if = f.clone();
+                as_if.reload_left = figure::reloads::left_when_sound(f, game.wounds_load(i));
+                figure::people::somebody(game.seed, &as_if, i, game.doing(i), lean(c, f.yaw), point)
+            }
             What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
             What::Body(f, i) if game.config.detailed => figure::persons::fallen(game.seed, f, i, game.band_of(i), lean(c, f.yaw), point),
             What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
@@ -1222,7 +1239,7 @@ impl<'a> View<'a> {
             }
             let glows = dot.far.is_nan();
             // Between the blades the lowest part of him goes over into the grass.
-            let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills };
+            let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills } * m.fade;
             let c = if glows { dot.c } else { self.lit(dot.c, dot.far, curtain) };
             out[y] = ink(mix(out[y].map(f32::from), c, fills));
             if glows && !flares.is_empty() {

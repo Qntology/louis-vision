@@ -66,6 +66,8 @@ pub enum When {
 pub enum Goes {
     Still,
     Bolt,
+    /// A handle that is pulled to draw the bolt and stays where it is when the gun fires.
+    Handle,
 }
 
 pub struct Piece {
@@ -247,13 +249,13 @@ fn carbine(s: &mut Shop) {
         w.brick([0.0100, 0.0135, 0.085], [0.0022, 0.0022, 0.0060], 0.0004);
     });
     // The handle at its back, a T from above, with a latch on its left.
-    s.when(Lower, MID, When::Always, Goes::Bolt, |w| {
+    s.when(Lower, MID, When::Always, Goes::Handle, |w| {
         w.set([0.0, 0.0, 0.0], FLAT, |w| w.slab(&bowed(&[(-0.0885, -0.0205, 0.0025), (-0.0785, -0.0215, 0.0025), (-0.0770, -0.0125, 0.002), (-0.0690, -0.0068, 0.002), (-0.0690, 0.0068, 0.002), (-0.0770, 0.0125, 0.002), (-0.0785, 0.0215, 0.0025), (-0.0885, 0.0205, 0.0025), (-0.0860, 0.0, 0.03)]), [0.0262, 0.0332], 0.0013, 2, &[]));
         for k in 0..4 {
             w.twice(|w, s| w.brick([s * (0.0135 + 0.0020 * k as f32), 0.0297, -0.0882], [0.0006, 0.0030, 0.0010], 0.0003));
         }
     });
-    s.when(Steel, NEAR, When::Always, Goes::Bolt, |w| {
+    s.when(Steel, NEAR, When::Always, Goes::Handle, |w| {
         w.set([0.0; 3], FLAT, |w| w.slab(&bowed(&[(-0.0850, -0.0220, 0.002), (-0.0770, -0.0222, 0.001), (-0.0750, -0.0140, 0.002), (-0.0790, -0.0125, 0.001)]), [0.0275, 0.0320], 0.0008, 1, &[]));
     });
     s.of(Lower, FAR, |w| {
@@ -629,8 +631,7 @@ fn long(s: &mut Shop) {
             w.pin(0.0143, p, 0.0024);
         }
         bent(w, 0.0, &[(0.0200, -0.0290), (0.0220, -0.0390), (0.0270, -0.0480), (0.0350, -0.0550)], (0.0024, 0.0034), 4);
-        // The knob of the handle on its left, the lever that opens it at the back, the one for the thumb, the releases before the guard.
-        w.turned([-0.0130, 0.0205, 0.1540], [-0.0360, 0.0205, 0.1520], &[(0.0, 0.0), (0.0, 0.0034), (0.0060, 0.0034), (0.0080, 0.0062), (0.0200, 0.0068), (0.0220, 0.0058), (0.0230, 0.0040), (0.0230, 0.0)], 18);
+        // The lever that opens it at the back, the one for the thumb, the releases before the guard.
         w.slab(&oblong((0.1540, 0.0205), (0.0120, 0.0034), 0.002), [-0.0168, -0.0120], 0.0010, 1, &[]);
         w.slab(&bowed(&[(-0.0760, -0.0110, 0.003), (-0.0700, -0.0040, 0.003), (-0.0480, -0.0070, 0.002), (-0.0490, -0.0120, 0.002), (-0.0640, -0.0140, 0.003)]), [-0.0172, -0.0140], 0.0010, 2, &[]);
         w.turned([-0.0140, -0.0130, -0.0120], [-0.0178, -0.0130, -0.0120], &[(0.0, 0.0), (0.0, 0.0060), (0.0030, 0.0060), (0.0038, 0.0050), (0.0038, 0.0)], 16);
@@ -643,6 +644,10 @@ fn long(s: &mut Shop) {
     s.of(White, NEAR * 0.55, |w| {
         w.slab(&oblong((0.0060, -0.0200), (0.0008, 0.0020), 0.0003), [-0.01445, -0.0142], 0.0, 1, &[]);
         w.slab(&oblong((0.0150, -0.0040), (0.0008, 0.0020), 0.0003), [-0.01445, -0.0142], 0.0, 1, &[]);
+    });
+    // The knob of the handle on its left.
+    s.when(Steel, MID, When::Always, Goes::Handle, |w| {
+        w.turned([-0.0130, 0.0205, 0.1540], [-0.0360, 0.0205, 0.1520], &[(0.0, 0.0), (0.0, 0.0034), (0.0060, 0.0034), (0.0080, 0.0062), (0.0200, 0.0068), (0.0220, 0.0058), (0.0230, 0.0040), (0.0230, 0.0)], 18);
     });
     s.of(Wood, FAR, |w| {
         let vents = |s: i8| (0..5).map(move |k| pocket(s, oblong((0.2360 + 0.0400 * k as f32, 0.0100), (0.0135, 0.0034), 0.0033), 0.0070, 0.0010));
@@ -701,11 +706,19 @@ pub const LONGER: f32 = 1.32;
 
 /// The magazine of a gun, where it sits in it; `longer`: one that holds more.
 pub fn magazine(gun: usize, longer: bool) -> &'static Body {
-    static ALL: [OnceLock<Body>; 8] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
-    ALL[gun % 4 + if longer { 4 } else { 0 }].get_or_init(|| {
+    magazine_of(gun, if longer { LONGER } else { 1.0 })
+}
+
+/// The same of any length, as so many times the common one of this gun (a tenth apart).
+pub fn magazine_of(gun: usize, length: f32) -> &'static Body {
+    static ALL: [OnceLock<Body>; 64] = [const { OnceLock::new() }; 64];
+    // The common one and the longer one are just so long; the others come in tenths.
+    let tenth = ((length * 10.0).round() as usize).clamp(5, 18);
+    let k = if (length - 1.0).abs() < 0.04 { 0 } else if (length - LONGER).abs() < 0.04 { 1 } else { tenth - 3 };
+    ALL[gun % 4 * 16 + k].get_or_init(|| {
         let g = gun % 4;
         let m = &MAGS[g];
-        let more = if longer { LONGER } else { 1.0 };
+        let more = match k { 0 => 1.0, 1 => LONGER, _ => tenth as f32 / 10.0 };
         let along = |t: f32| [0.0, m.from.1 + (m.to.1 - m.from.1) * t, m.from.0 + (m.to.0 - m.from.0) * t - m.bends * 4.0 * t * (1.0 - t)];
         let n = if g == 1 { 16 } else { 10 };
         let way: Vec<V> = (0..=n).map(|k| along(k as f32 / n as f32 * more)).collect();

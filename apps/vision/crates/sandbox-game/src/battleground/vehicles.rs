@@ -99,12 +99,13 @@ impl Lot {
 
     /// The paint of the body in this state.
     fn body(&self, c: C) -> Paint {
-        let patched = |a: C, b: C| Paint { c: a, c2: b, c3: a, kind: Kind::Rubber, seed: self.seed };
+        // Old paint, the rust that takes it, and where it is bare.
+        let patched = |a: C, b: C, bare: C| Paint { c: a, c2: b, c3: bare, kind: Kind::Weathered, seed: self.seed };
         match self.state {
             // Lacquer: one clean colour with a high shine.
             State::Whole => of(Kind::Lamp, c),
-            State::Wrecked => patched(mix(mix(c, [140.0, 128.0, 112.0], 0.25), RUST, 0.48), mix(RUST, c, 0.2)),
-            State::Burnt => patched([98.0, 70.0, 54.0], [66.0, 54.0, 46.0]),
+            State::Wrecked => patched(mix(c, [150.0, 142.0, 128.0], 0.22), [134.0, 70.0, 36.0], [128.0, 126.0, 120.0]),
+            State::Burnt => patched([52.0, 46.0, 42.0], [142.0, 78.0, 40.0], [112.0, 104.0, 96.0]),
         }
     }
 }
@@ -181,8 +182,10 @@ pub(super) fn car(b: &mut Sketch, body: Body, c: C, state: State, seed: u32) {
             let at = |a: f32| [x + arch * a.cos(), m.wheel - d + arch * a.sin(), side * (w + 0.004)];
             (0..3).for_each(|k| beam(b, at(0.22 + k as f32 * 0.9), at(0.22 + (k + 1) as f32 * 0.9), 0.016, 0.055, trim));
         }
-        // Road dirt along the sill.
-        b.cube([m.rear_axle + arch, sill - 0.01, side * (w - 0.04)], [m.front_axle - arch, sill + 0.13, side * (w + 0.006)], metal(mix(dim(c, 0.6), MUD, 0.6)));
+        // Road dirt along the sill; of a dead one the paint itself is foul there.
+        if !lot.dead() {
+            b.cube([m.rear_axle + arch, sill - 0.01, side * (w - 0.04)], [m.front_axle - arch, sill + 0.13, side * (w + 0.006)], metal(mix(dim(c, 0.6), MUD, 0.6)));
+        }
     }
     // Bumpers, lamps, grille, plate without a word on it.
     let bumper = sill + 0.2;
@@ -283,10 +286,33 @@ fn cabin(b: &mut Sketch, body: Body, m: &Measures, lot: &Lot, c: C, paint: Paint
     let van = matches!(body, Body::Van | Body::Minibus);
     let (low, high) = (w - 0.07, w - if van { 0.12 } else { 0.22 });
     let ([foot, head], [tail_head, tail_foot]) = (m.screen, m.back);
-    // The roof with rounded edges.
-    b.cube([tail_head, roof - 0.07, -high], [head, roof, high], paint);
-    for side in [-1.0f32, 1.0] {
-        b.tube([tail_head + 0.02, roof - 0.045, side * high], [head - 0.02, roof - 0.045, side * high], 0.048, paint);
+    // The roof with rounded edges. Of a dead one it has sunk in the middle.
+    let sag = match lot.state { State::Whole => 0.0, State::Wrecked => 0.07, State::Burnt => 0.12 };
+    if sag == 0.0 {
+        b.cube([tail_head, roof - 0.07, -high], [head, roof, high], paint);
+    } else {
+        let middle = (tail_head + head) / 2.0 - 0.15;
+        slant(b, [tail_head, roof - 0.035], [middle, roof - 0.035 - sag], -high, high, 0.06, paint);
+        slant(b, [middle, roof - 0.035 - sag], [head, roof - 0.035], -high, high, 0.06, paint);
+        // Soot that came out of the holes of the windows lies black above them.
+        if lot.state == State::Burnt {
+            for side in [-1.0f32, 1.0] {
+                b.cube([head - 0.55, roof - 0.085, side * (high + 0.03)], [head - 0.08, roof - 0.01, side * (high + 0.052)], metal(SOOT));
+            }
+        }
+        // Their glass lies about its foot.
+        let mut dice = Rng::new(u64::from(lot.seed) ^ 0x676c_6173);
+        for _ in 0..3 {
+            let (x, side) = (dice.range_f32(tail_foot, foot), if dice.below(2) == 0 { -1.0 } else { 1.0 });
+            let z = side * (w + dice.range_f32(0.05, 0.5));
+            b.leaning([x, 0.012, z], [dice.range_f32(0.025, 0.08), 0.006, dice.range_f32(0.02, 0.05)], [[0.8, 0.0, 0.6], [0.0, 1.0, 0.0], [-0.6, 0.0, 0.8]], glass([150.0, 176.0, 180.0]));
+        }
+    }
+    // The edges along it are straight only as long as it is.
+    if !lot.dead() {
+        for side in [-1.0f32, 1.0] {
+            b.tube([tail_head + 0.02, roof - 0.045, side * high], [head - 0.02, roof - 0.045, side * high], 0.048, paint);
+        }
     }
     b.tube([head - 0.02, roof - 0.045, -high], [head - 0.02, roof - 0.045, high], 0.048, paint);
     b.tube([tail_head + 0.02, roof - 0.045, -high], [tail_head + 0.02, roof - 0.045, high], 0.048, paint);

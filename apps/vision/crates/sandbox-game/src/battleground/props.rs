@@ -20,6 +20,8 @@ pub struct Prop {
     pub reach: f32,
     /// About its place, in the ways of the world.
     pub solids: Vec<super::figure::solid::Solid>,
+    /// Where the ground is dark under it and a hand about it, from its place, so that it does not seem to float.
+    pub dark: Vec<super::figure::Dark>,
 }
 
 impl Prop {
@@ -34,6 +36,7 @@ impl Prop {
         m.in_detail(Vec::new());
         // It stands in a room: no shadow of its own is thrown on the floor, which asks the most of a picture.
         m.from_y = -1.0e9;
+        m.dark = self.dark.clone();
         Some(m)
     }
 
@@ -202,7 +205,7 @@ impl Build {
                 }
             }
         }
-        Prop { house, storey, climbs: false, at: origin, lo, hi, reach, solids: heap.all }
+        Prop { house, storey, climbs: false, at: origin, lo, hi, reach, solids: heap.all, dark: Vec::new() }
     }
 }
 
