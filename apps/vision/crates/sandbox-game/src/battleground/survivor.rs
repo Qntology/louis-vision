@@ -504,6 +504,8 @@ pub struct Survivor {
     pub others: Option<Box<with_others::Together>>,
     /// Whom it hears and does not see it asks who he is before it fires (asks.rs).
     pub asks_first: bool,
+    /// The voices of others come to it.
+    hears_answers: bool,
     pub asks: asks::Asks,
     boots: bool,
     pub kicked: u32,
@@ -580,7 +582,7 @@ impl Default for Survivor {
             chest: false, lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), body: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, presses_till: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
-            asks_first: false, asks: Default::default(), caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, by_map: None, slid: 0, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), rooms: Default::default(), middle_way: None, above: None, follower: None, feet: None,
+            asks_first: false, hears_answers: false, asks: Default::default(), caught: Default::default(), unsure: Default::default(), throws: false, thrown: Default::default(), areas: Default::default(), began_at: None, by_map: None, slid: 0, others: None, placed_at: None, spent: Vec::new(), leads: false, aimed: None, like: false, real: false, below: None, lands_at: None, jumped: false, descent: Default::default(), tile: None, charts: Default::default(), far_zone: None, zone_was: None, place_was: None, since: (0.0, 0.0), runs: None, clock_was: None, legs: 0, towards: 0.0, far_to_go: 0.0, stood: 0, passed: Default::default(), boots: false, kicked: 0, behind: Default::default(), rooms: Default::default(), middle_way: None, above: None, follower: None, feet: None,
         }
     }
 }
@@ -2506,6 +2508,7 @@ impl Survivor {
         }
         let listens = Instant::now();
         let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
+        self.hears_answers = told.sounds;
         if told.sounds && self.others.is_some() {
             self.hears_voices(&game.mixer.heard[known.min(game.mixer.heard.len())..]);
         }
@@ -2882,6 +2885,8 @@ fn loads_as_it_goes(signs: &Signs, act: &mut Vec<StepInput>) {
         act.remove(0);
     }
     first.repeat = Repeat(1);
+    // With the key for haste held the old magazine would be thrown away.
+    first.keys.retain(|k| k != "LeftShift");
     first.keys.push("r".into());
     act.insert(0, first);
 }

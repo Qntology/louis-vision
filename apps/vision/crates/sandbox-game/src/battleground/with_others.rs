@@ -15,7 +15,9 @@ use super::*;
 
 /// Steps between two words about oneself, and between two about places.
 const ME_EVERY: u64 = 45;
-const SELDOM: u64 = 10 * STEPS_PER_S as u64;
+/// Without marks: often enough that the others never forget where one is ([`super::super::squad`] forgets after six seconds, in rooms after one).
+const SELDOM: u64 = 5 * STEPS_PER_S as u64;
+const SELDOM_IN: u64 = 25;
 const AREAS_EVERY: u64 = 90;
 const SHOTS_EVERY: u64 = 15;
 /// Two who run nearer together than this fall under one burst and one grenade.
@@ -363,7 +365,7 @@ impl Survivor {
             o.flew = flies;
             o.says.push(Word::Above { flies, cover, seen });
         }
-        if now >= o.said[0] + if o.seldom { SELDOM } else { ME_EVERY } {
+        if now >= o.said[0] + if !o.seldom { ME_EVERY } else if self.indoors { SELDOM_IN } else { SELDOM } {
             o.said[0] = now;
             o.says.push(Word::Me { at: me, doing, to, health: signs.health, rounds: signs.mag.unwrap_or(0) });
         }

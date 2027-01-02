@@ -33,6 +33,8 @@ struct Open {
     metres: f32,
     since: u64,
     aloud: bool,
+    /// When it was last about this question: one that was left lying is begun anew.
+    seen: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -40,8 +42,10 @@ pub struct Asks {
     open: Option<Open>,
     friends: Vec<(f32, f32, u64)>,
     foe: Option<(f32, f32, u64)>,
-    /// Somebody called, and it is his turn.
-    answers: bool,
+    /// Ways that silence has already spoken for: nobody there is asked again for a while.
+    judged: Vec<(f32, u64)>,
+    /// Somebody called then, and it is his turn.
+    answers: Option<u64>,
     /// Asked over the radio, called aloud, mates that answered, silences that were taken for foes, bursts at them, answers given.
     pub did: [u32; 6],
 }
@@ -98,7 +102,7 @@ impl Survivor {
             match h.kind {
                 SoundKind::Answer => if let Some(o) = self.asks.open.filter(|o| turn_between(o.way, way).abs() < ABOUT) { self.is_a_friend(o) },
                 // Who calls may be a foe: only where one of them can be it is answered.
-                SoundKind::Call if h.distance_m < NEAR_M && self.could_be_a_mate(place(self.own_place(), way, h.distance_m), h.distance_m) => self.asks.answers = true,
+                SoundKind::Call if h.distance_m < NEAR_M && self.could_be_a_mate(place(self.own_place(), way, h.distance_m), h.distance_m) => self.asks.answers = Some(self.now),
                 _ => {}
             }
         }
@@ -111,16 +115,19 @@ impl Survivor {
 
     /// What it does about somebody near whom it hears and does not see. None: nothing.
     pub(super) fn asks_who_is_there(&mut self, signs: &Signs, look: &Look, yaw: f32) -> Option<Vec<StepInput>> {
-        if !self.asks_first || self.others.is_none() {
+        // Who cannot hear an answer takes no silence for one.
+        if !self.asks_first || !self.hears_answers || self.others.is_none() {
             return None;
         }
         let now = self.now;
         self.asks.friends.retain(|f| f.2 > now);
-        if std::mem::take(&mut self.asks.answers) {
+        self.asks.judged.retain(|f| f.1 > now);
+        // An answer to a call of long ago would only give it away.
+        if self.asks.answers.take().is_some_and(|t| now <= t + WAITS[0] - THEN_ALOUD) {
             self.asks.did[5] += 1;
             return Some(vec![StepInput::hold(&[ANSWERS], 1), StepInput::wait(3)]);
         }
-        if !foe_free(look) || signs.hurt || signs.mag.is_none_or(|m| m == 0) {
+        if !foe_free(look) || signs.hurt || self.hurry || signs.mag.is_none_or(|m| m == 0) {
             self.asks.open = None;
             return None;
         }
@@ -140,9 +147,12 @@ impl Survivor {
         }
         let heard = [NoiseKind::Steps, NoiseKind::Reload].into_iter().filter_map(|k| self.sounds.belief(k, now)).filter(|b| b.age < JUST_S && b.sure > SURE && b.metres < NEAR_M).min_by(|a, b| a.metres.total_cmp(&b.metres));
         let me = self.own_place();
+        if self.asks.open.is_some_and(|o| now > o.seen + 30) {
+            self.asks.open = None;
+        }
         let Some(o) = self.asks.open else {
-            let b = heard.filter(|b| !self.has_answered_from(b.at) && self.could_be_a_mate(place(me, b.at, b.metres), b.metres))?;
-            self.asks.open = Some(Open { way: b.at, metres: b.metres, since: now, aloud: false });
+            let b = heard.filter(|b| !self.has_answered_from(b.at) && !self.asks.judged.iter().any(|j| turn_between(j.0, b.at).abs() < ABOUT) && self.could_be_a_mate(place(me, b.at, b.metres), b.metres))?;
+            self.asks.open = Some(Open { way: b.at, metres: b.metres, since: now, aloud: false, seen: now });
             self.asks.did[0] += 1;
             self.others.as_mut()?.says_it(Word::Who { at: place(me, b.at, b.metres) });
             let mut act = self.aim(turn_between(yaw, b.at), -self.pitch);
@@ -152,14 +162,15 @@ impl Survivor {
         };
         // He goes on walking while it waits.
         let o = heard.filter(|b| turn_between(b.at, o.way).abs() < 0.8).map_or(o, |b| Open { way: b.at, metres: b.metres, ..o });
-        self.asks.open = Some(o);
+        self.asks.open = Some(Open { seen: now, ..o });
         let mut act = self.aim(turn_between(yaw, o.way), -self.pitch);
         self.meant = 0.0;
         if now >= o.since + WAITS[usize::from(o.metres > 12.0 && !self.indoors)] {
             (self.asks.open, self.asks.foe) = (None, Some((o.way, o.metres, now + 75)));
+            self.asks.judged.push((o.way, now + BELIEVED));
             self.asks.did[3] += 1;
         } else if now >= o.since + THEN_ALOUD && !o.aloud {
-            self.asks.open = Some(Open { aloud: true, ..o });
+            self.asks.open = Some(Open { aloud: true, seen: now, ..o });
             self.asks.did[1] += 1;
             act.push(StepInput::hold(&[CALLS], 1));
         }

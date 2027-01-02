@@ -932,7 +932,8 @@ impl Battle {
         }
         // Last of all that has a number.
         let (stands, painted) = if config.whole && plan.is_none() && config.close { super::home_chests::furnishes(seed, &houses, &mut blocks) } else { Default::default() };
-        let homes = homes.map(|mut h| { if let Some(h) = Arc::get_mut(&mut h) { h.paint.extend(painted); } h });
+        // The chests of the houses are boards and thin sheet, not the concrete their colours would be taken for.
+        let homes = homes.map(|mut h| { if let Some(h) = Arc::get_mut(&mut h) { h.matter.extend(painted.iter().map(|p| (*p.0, super::through_walls::BOARDS))); h.paint.extend(painted); } h });
         let homes = homes.map(|mut h| {
             if let Some(h) = Arc::get_mut(&mut h).filter(|_| config.furnished) {
                 // What lies on a floor keeps its place, and so does where one stands to open a chest.
@@ -1425,6 +1426,10 @@ impl Battle {
         let beyond = (1..=14).map(|k| first + k as f32 * 0.1).find(|far| over(*far).is_some_and(|o| !o.0.is_finite()));
         let clear = (0..=14).map(|k| first + k as f32 * 0.1).take_while(|far| beyond.is_some_and(|b| *far <= b)).all(|far| over(far).is_some_and(|o| o.1));
         let Some(to) = beyond.filter(|_| clear).map(|far| at(far + BODY_R + 0.12)) else { return false };
+        // Nobody climbs over coils of blades.
+        if self.config.wire_cuts && self.wire_between((x, z), to, feet) {
+            return false;
+        }
         let vault = if self.config.close {
             let Some((over, to)) = self.gets_over([x, feet, z], yaw, first) else { return false };
             Vault { to, left: over.over.how.steps(), over: Some(over) }

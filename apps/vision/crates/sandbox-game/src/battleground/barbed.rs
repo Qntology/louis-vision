@@ -53,6 +53,14 @@ impl Battle {
         if b.cut > 0 && self.step < b.cut + HELD { SLOWED } else { 1.0 }
     }
 
+    /// Whether wire stands between two places, as high as somebody who climbs there.
+    pub(super) fn wire_between(&self, from: (f32, f32), to: (f32, f32), feet: f32) -> bool {
+        (0..=24).map(|k| k as f32 / 24.0).any(|p| {
+            let (x, z) = (from.0 + (to.0 - from.0) * p, from.1 + (to.1 - from.1) * p);
+            self.wires.iter().any(|w| x >= w.lo[0] && x <= w.hi[0] && z >= w.lo[1] && z <= w.hi[1] && w.y[0] < feet + 1.45 && w.y[1] > feet + 0.1)
+        })
+    }
+
     /// Somebody has gone, or tried to go, so far in a step: whether wire is in his way.
     pub(super) fn meets_wire(&mut self, i: usize, [sx, sz]: [f32; 2], speed: f32) {
         if !self.config.wire_cuts || self.wires.is_empty() || sx.hypot(sz) < 1e-4 {
@@ -133,6 +141,15 @@ mod tests {
         let mut b = before_a_coil();
         b.act_unseen(&[StepInput::hold(&["s"], 40)]).unwrap();
         assert!(b.fighters[0].barbs.cuts == 0 && rattles(&b) == 0);
+    }
+
+    #[test]
+    fn nobody_climbs_over_a_coil() {
+        let mut b = before_a_coil();
+        b.fighters[0].z = b.wires[0].lo[1] - BODY_R - 0.1;
+        assert!(!b.vault(0) && b.wire_between((200.0, 101.0), (200.0, 103.5), b.fighters[0].y));
+        b.config.wire_cuts = false;
+        assert!(b.vault(0));
     }
 
     #[test]

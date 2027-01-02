@@ -101,9 +101,12 @@ impl Battle {
             return None;
         }
         let v = &self.fighters[j];
-        let (far, sees) = ((v.x - at[0]).hypot(v.z - at[2]), !self.blocked(at, v.eye()));
+        // Floors between count as metres do.
+        let (far, sees) = ((v.x - at[0]).hypot(v.z - at[2]).hypot(v.chest()[1] - at[1]), !self.blocked(at, v.eye()));
         let room = self.room_of(at);
-        let together = room.is_some() && room == self.room_of([v.x, v.y + 0.3, v.z]);
+        // One storey of a house may hold many rooms: above the furniture and under the lintels no wall is between the two.
+        let level = v.y + 2.05;
+        let together = room.is_some() && room == self.room_of([v.x, v.y + 0.3, v.z]) && !self.blocked([at[0], level, at[2]], [v.x, level, v.z]);
         let before = turn_between(v.yaw, (at[0] - v.x).atan2(at[2] - v.z)).abs() < 0.873;
         if together {
             let part = (1.0 - far / ROOM_M).max(0.0);

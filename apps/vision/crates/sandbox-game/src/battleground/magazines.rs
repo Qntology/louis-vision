@@ -53,7 +53,9 @@ pub struct Magazines {
     /// Those of the vest first.
     pub all: Vec<Magazine>,
     /// How much the one in the gun holds, and for which gun that was said.
-    in_gun: Option<(u8, u8)>,
+    in_gun: [u8; 4],
+    /// The guns he has had magazines for: thrown away, they do not come back.
+    had: u8,
     /// A reload under way: which one it takes, since when, and whether the old one was thrown away.
     pub taking: Option<(usize, u64, bool)>,
     pub pressing: Option<Pressing>,
@@ -70,7 +72,7 @@ impl Magazines {
 
     /// How much goes into the one in the gun.
     pub fn size_in(&self, gun: u8, usual: u32) -> u32 {
-        self.in_gun.filter(|g| g.0 == gun).map_or(usual, |g| u32::from(g.1))
+        match self.in_gun[usize::from(gun % 4)] { 0 => usual, size => u32::from(size) }
     }
 }
 
@@ -100,7 +102,9 @@ impl Battle {
         let odd = (self.seed as usize).wrapping_add(i);
         let f = &mut self.fighters[i];
         let (gun, usual) = (f.gun, f.kit.parts.holds(f.gun) as u8);
-        if f.mags.all.iter().all(|m| m.gun != gun) {
+        let had = f.mags.had & 1 << (gun % 4) != 0;
+        f.mags.had |= 1 << (gun % 4);
+        if !had && f.mags.all.iter().all(|m| m.gun != gun) {
             let sizes = [usual, usual, SIZES[gun as usize % 4][1 + odd % 2]];
             let mut left = f.spare;
             // Whoever had the gun had them filled. The first comes into the vest, also where those of the other gun fill it.
@@ -164,15 +168,24 @@ impl Battle {
             self.sound(SoundKind::Reload, i, at);
             return;
         }
+        if let Some(next) = self.presses_next(i) {
+            self.fighters[i].mags.pressing = Some(next);
+        }
+    }
+
+    /// Where the next rounds would go, if there is anything to do. Never a magazine into the gun: that only the key does.
+    fn presses_next(&mut self, i: usize) -> Option<Pressing> {
+        let (chosen, loaded) = self.kinds_of(i);
+        let f = &self.fighters[i];
+        let begins = |slot| Some(Pressing { slot, left: HANDS_FULL + PRESS });
         // Hardly anything is in the gun and nothing better anywhere: what there is goes into that which was in it.
         let own = loaded == chosen && f.spare > 0 && f.mag < f.mags.size_in(f.gun, f.kit.parts.holds(f.gun));
         let idle = self.loose(i) == 0 && self.donor(i, OF_THE_GUN).is_none();
         if own && (f.mag < ENOUGH || idle) {
-            self.fighters[i].mags.pressing = Some(Pressing { slot: OF_THE_GUN, left: HANDS_FULL + PRESS });
-            return;
+            return begins(OF_THE_GUN);
         }
         if idle {
-            return;
+            return None;
         }
         // Into one that has some of this kind, else into an empty one, else one of another kind is emptied for it.
         let f = &mut self.fighters[i];
@@ -185,11 +198,10 @@ impl Battle {
             if m.kind != chosen {
                 (m.kind, m.rounds) = (chosen, 0);
             }
-            f.mags.pressing = Some(Pressing { slot, left: HANDS_FULL + PRESS });
-        } else if own {
-            // All others are full, or full of another kind.
-            f.mags.pressing = Some(Pressing { slot: OF_THE_GUN, left: HANDS_FULL + PRESS });
+            return begins(slot);
         }
+        // All others are full, or full of another kind.
+        if own { begins(OF_THE_GUN) } else { None }
     }
 
     /// With nothing loose left: the one with the fewest rounds, which go into fuller ones. None if there is no second one that is not full.
@@ -210,7 +222,8 @@ impl Battle {
         let rounds = u32::from(new.rounds).min(f.spare);
         let old = Magazine { gun: f.gun, size: f.mags.size_in(f.gun, f.kit.parts.holds(f.gun)).max(f.mag) as u8, rounds: f.mag as u8, kind: loaded };
         f.spare -= rounds;
-        (f.mag, f.mags.in_gun) = (rounds, Some((f.gun, new.size)));
+        f.mag = rounds;
+        f.mags.in_gun[usize::from(f.gun % 4)] = new.size;
         if quick {
             f.mags.did[2] += 1;
             f.mags.all.remove(slot);
@@ -279,13 +292,9 @@ impl Battle {
         let full = m.rounds == m.size;
         f.mags.pressing = (!full).then_some(Pressing { left: PRESS, ..p });
         self.sound(SoundKind::Press, i, at);
-        if full && self.fighters[i].mag > 0 {
-            // And the next one, as long as there is one.
-            self.loads_a_magazine(i, false, |_| 0);
-            let f = &mut self.fighters[i];
-            if f.mags.taking.is_some() && f.reload_left == 0 {
-                f.mags.taking = None;
-            }
+        if full {
+            // And the next one, as long as there is one: pressed, never put into the gun.
+            self.fighters[i].mags.pressing = self.presses_next(i).map(|p| Pressing { left: PRESS, ..p });
         }
     }
 }
@@ -460,6 +469,26 @@ mod tests {
         }
         let f = &b.fighters[0];
         assert!(f.mag == 13 && f.spare == 0 && f.mags.all.iter().all(|m| m.rounds == 0), "{} {} {:?}", f.mag, f.spare, f.mags);
+    }
+
+    #[test]
+    fn a_magazine_that_is_full_is_not_put_into_the_gun_by_itself() {
+        let mut b = with(&[(30, 27)], 12, 40, true);
+        b.act_unseen(&[StepInput::hold(&["r"], 1)]).unwrap();
+        while b.fighters[0].reload_left > 0 {
+            b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        }
+        // The old one, of twelve, is filled from the thirteen loose ones; the gun keeps what it has.
+        b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(HANDS_FULL + PRESS * 20)]).unwrap();
+        let f = &b.fighters[0];
+        assert!(f.mag == 27 && f.reload_left == 0 && f.mags.taking.is_none() && f.mags.all[0].rounds == 25, "{} {:?}", f.mag, f.mags);
+    }
+
+    #[test]
+    fn thrown_away_magazines_do_not_come_back() {
+        let mut b = with(&[(30, 30)], 3, 30, true);
+        b.act_unseen(&[StepInput::hold(&["LeftShift", "r"], 1), StepInput::wait(200)]).unwrap();
+        assert!(b.fighters[0].mags.all.is_empty() && b.fighters[0].mag == 30, "{:?}", b.fighters[0].mags);
     }
 
     #[test]
