@@ -276,7 +276,7 @@ impl Design {
                 times(c, (0.84 + 0.26 * broad) * relief(at, if upright { [lean[1], lean[0]] } else { lean }))
             }
             Made::Metal => {
-                let c = sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn);
+                let c = if self.within { super::sheets_within(self.seed, self.wall, s, at.up, at.ps, at.pv) } else { sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn) };
                 // Screws along the beams behind it, and under each the rust that the rain has washed down.
                 let (i, j) = (floor(s / 0.44), floor(at.up / 1.2));
                 let (ds, dv) = (s - (i as f32 + 0.5) * 0.44, at.up - (j as f32 + 0.5) * 1.2);
@@ -284,7 +284,8 @@ impl Design {
                 let head = rise(0.014 + p, 0.008, ds.hypot(dv)) * near;
                 let run = if dv < 0.0 { rise(0.02, 0.0, ds.abs() - 0.01 * cloud(0.3, v / 0.3, 0.01)) * (1.0 + dv / (0.15 + 0.5 * dice01(self.seed, i, j))).max(0.0) * near } else { 0.0 };
                 let dent = (cloud(u / 0.8, v / 0.8, p / 0.8) - cloud((u + 0.05) / 0.8, (v + 0.05) / 0.8, p / 0.8)) * 1.6;
-                let c = mix(c, times(RUST, 0.9 + 0.3 * fine), run * 0.6);
+                // Within no rain washes it down.
+                let c = mix(c, times(RUST, 0.9 + 0.3 * fine), run * if self.within { 0.12 } else { 0.6 });
                 times(mix(c, [92.0, 84.0, 76.0], head * 0.8), (0.88 + 0.2 * broad) * (1.0 + dent).clamp(0.7, 1.3) * (0.96 + 0.08 * fine))
             }
         }

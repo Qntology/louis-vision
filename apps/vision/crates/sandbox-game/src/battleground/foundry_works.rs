@@ -103,6 +103,11 @@ pub fn build(seed: u64) -> Plan {
         let (wall, middle) = (rect[usize::from(side_to < 2)][across], (rect[0][across] + rect[1][across]) / 2.0);
         (a[across], b[across]) = (wall.min(middle), wall.max(middle));
         open.push((a, b, GROUND));
+        // And on to the middle of the room, to which the furniture keeps the way from its door.
+        let other = (rect[0][along] + rect[1][along]) / 2.0;
+        (a[across], b[across]) = (middle - 0.65, middle + 0.65);
+        (a[along], b[along]) = (p_at.min(other) - 0.65, p_at.max(other) + 0.65);
+        open.push((a, b, GROUND));
         for g in gaps.iter().filter(|g| g.1 == *side) {
             if let Gap::Hole(from, to, ..) = g.2 {
                 let wall = rect[usize::from(*side < 2)][1 - k];
@@ -232,7 +237,8 @@ pub fn build(seed: u64) -> Plan {
     }
     mats(&mut p, &open);
     spills(&mut p, &mut dice_of_looks, &rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>());
-    lamps(&mut p, &mut dice_of_looks, &rows.iter().map(|r| (r.0, r.1, r.3)).collect::<Vec<_>>());
+    let oven = plain.iter().find_map(|one| if let Plain::Oven(m) = one { Some(*m) } else { None }).expect("an oven");
+    lamps(&mut p, &mut dice_of_looks, &rows.iter().map(|r| (r.0, r.1, r.3)).collect::<Vec<_>>(), oven);
     if dice.below(2) == 0 {
         p.mirrors(0);
     }
@@ -596,6 +602,7 @@ fn loads(p: &mut Plan, dice: &mut Rng, doors: &[[f32; 2]]) {
 /// which the furniture keeps a way from every door by itself. So nothing is walled in.
 fn mats(p: &mut Plan, open: &[([f32; 2], [f32; 2], f32)]) {
     let mut all = open.to_vec();
+    // Upstairs the floor is of boards: what lies on it there is no concrete to the ear.
     for c in p.chests.iter().filter(|c| c.room != Use::Hall && c.room != Use::Passage) {
         let [x, y, z] = c.before;
         let Some(room) = p.rooms.iter().find(|r| r.0 == c.room && (r.1.y - y).abs() < 0.3 && r.1.holds(c.before)) else { continue };
@@ -608,8 +615,15 @@ fn mats(p: &mut Plan, open: &[([f32; 2], [f32; 2], f32)]) {
             all.push(([a[0].min(b[0]) - 0.45, a[1].min(b[1]) - 0.45], [a[0].max(b[0]) + 0.45, a[1].max(b[1]) + 0.45], y));
         }
     }
+    // Seen, they are walkways: concrete between two yellow lines.
     for (a, b, floor) in all {
-        p.stands(a, b, [floor, floor + 0.062], Solid::Floor, [96.0, 92.0, 84.0]);
+        p.stands(a, b, [floor, floor + 0.062], Solid::Floor, if floor > GROUND + 0.1 { [112.0, 100.0, 84.0] } else { super::maps::CONCRETE });
+        let k = usize::from(b[1] - a[1] > b[0] - a[0]);
+        for side in [a[1 - k], b[1 - k] - 0.07] {
+            let (mut c, mut e) = (a, b);
+            (c[1 - k], e[1 - k]) = (side, side + 0.07);
+            p.stands(c, e, [floor, floor + 0.066], Solid::Floor, [192.0, 158.0, 42.0]);
+        }
     }
 }
 
@@ -647,31 +661,56 @@ fn spills(p: &mut Plan, dice: &mut Rng, rooms: &[([f32; 2], [f32; 2])]) {
     }
 }
 
-/// The lamps: a few strong ones over the hall under shades of enamel, some rooms lit and some dead, and two far apart in the passage.
-fn lamps(p: &mut Plan, dice: &mut Rng, rooms: &[([f32; 2], [f32; 2], Use)]) {
+/// Where the lamps of the hall hang, in the works: pools about the floor, clear of the catwalk. In the middle, about the start in the north aisle and over
+/// the passage, it stays dusk: none of them is nearer to those than its light carries.
+const HALL_LAMPS: [(f32, f32); 17] = [(27.0, 17.0), (39.0, 20.0), (51.0, 22.5), (63.0, 20.0), (75.0, 17.0), (27.0, 31.0), (39.0, 32.0), (66.0, 31.0), (77.0, 31.0), (27.0, 49.0), (40.0, 46.0), (65.0, 45.5), (77.0, 49.0), (37.0, 55.5), (66.0, 55.5), (86.0, 22.0), (86.0, 49.0)];
+
+/// The lamps: bright pools over the hall under long shades of enamel and dusk between them, a glow at the doors of the oven, pale patches under the strips of
+/// glass in the roof, rooms warm or cold by what hangs there and one of four dead, and two far apart in the passage.
+fn lamps(p: &mut Plan, dice: &mut Rng, rooms: &[([f32; 2], [f32; 2], Use)], oven: [f32; 2]) {
     let hang = |p: &mut Plan, m: [f32; 2], y: f32, tube: bool, along_x: bool, burns: bool| p.lamps.push(Hangs { at: [m[0], y, m[1]], tube, along_x, burns });
-    // None hangs so near to the middle of the north aisle or of the passage that its light is seen there (lamp light ends after 13 m).
-    for (x, z) in [(30.0, 20.0), (30.0, 50.0), (38.0, 21.0), (54.0, 17.5), (68.0, 55.0), (78.0, 20.5), (78.0, 49.0), (65.0, 17.5)] {
+    for (n, (x, z)) in HALL_LAMPS.into_iter().enumerate() {
         let m = at(x, z);
-        // Three bulbs under one shade: at night one pool that is seen across the hall.
-        for d in [-0.03, 0.0, 0.03] {
-            hang(p, [m[0] + d, m[1]], GROUND + 4.4, false, true, true);
+        // Two tubes in one shade; here and there one fitting is dead.
+        let burns = n % 7 != 3;
+        for d in [-0.06, 0.06] {
+            hang(p, [m[0], m[1] + d], GROUND + 4.4, true, true, burns);
         }
         metal(p, Metal::Shade { rod: TOP - SLAB - GROUND - 4.4 }, m, GROUND + 4.4, 0);
     }
+    // One weak bulb in the middle of it all, that the machines there are told apart.
+    let m = at(52.0, 45.5);
+    hang(p, m, GROUND + 4.4, false, true, true);
+    metal(p, Metal::Shade { rod: TOP - SLAB - GROUND - 4.4 }, m, GROUND + 4.4, 0);
+    // Within the brick of the oven, behind its doors, where nobody sees the lamp: the fire lights the floor before it.
+    for x in [-0.8, 0.8] {
+        hang(p, [oven[0] + x, oven[1] + 2.35], GROUND + 1.25, false, true, true);
+    }
+    // Over the roof, out of sight: what of the day comes through the dirty glass.
+    for (x, z) in [(33.0, 23.5), (55.0, 23.5), (78.0, 23.5), (44.0, 47.0), (68.0, 47.0)] {
+        hang(p, at(x, z), TOP - 0.1, true, true, true);
+    }
+    let mut room = 0;
     for (x, z, what) in rooms {
         let along_x = x[1] - x[0] >= z[1] - z[0];
         let (long, k) = if along_x { (x[1] - x[0], 0) } else { (z[1] - z[0], 1) };
-        let n = if long > 18.0 { 2 } else { 1 };
+        let n = (long / 8.0).round().max(1.0) as usize;
+        // One of four is dead, but never that with the way out.
+        room += 1;
+        let burns = *what == Use::Gate || room % 4 != 0;
+        // Warm bulbs or cold tubes, by what somebody screwed in.
+        let tube = dice.below(2) == 0;
         for i in 0..n {
             let mut m = [(x[0] + x[1]) / 2.0, (z[0] + z[1]) / 2.0];
             m[k] = [x, z][k][0] + long * (i as f32 + 0.5) / n as f32;
-            let burns = *what == Use::Gate || dice.below(4) != 0;
-            hang(p, at(m[0], m[1]), GROUND + HIGH - 0.1, true, along_x, burns);
+            let m = at(m[0], m[1]);
+            hang(p, m, GROUND + HIGH - 0.1, tube, along_x, burns);
+            hang(p, [m[0] + 0.05, m[1]], GROUND + HIGH - 0.1, false, along_x, burns && !tube);
         }
     }
     for (z, y) in [(28.0, GROUND), (44.0, GROUND), (27.0, ABOVE), (45.0, ABOVE)] {
-        hang(p, at(16.0, z), y + HIGH - 0.1, true, false, dice.below(4) != 0);
+        hang(p, at(16.0, z), y + HIGH - 0.1, true, false, true);
+        hang(p, at(16.0, z + 0.05), y + HIGH - 0.1, false, false, true);
     }
     for x in [36.0, 72.5] {
         hang(p, at(x, 35.5), UNDER + HIGH - 0.12, false, true, true);
@@ -696,9 +735,9 @@ mod tests {
     fn strong_lamps_make_pools_in_the_hall_and_burning_ones_stay_out_of_the_passage_but_for_two() {
         for seed in 0..8 {
             let plan = build(seed);
-            let high: Vec<&Hangs> = plan.lamps.iter().filter(|l| l.at[1] > GROUND + 4.0 && l.burns).collect();
+            let high: Vec<&Hangs> = plan.lamps.iter().filter(|l| l.at[1] > GROUND + 4.0 && l.at[1] < GROUND + 5.0 && l.burns).collect();
             let below = plan.lamps.iter().filter(|l| l.at[1] < GROUND && l.burns).count();
-            assert!(high.len() >= 20 && below == 2, "seed {seed}: {} {below}", high.len());
+            assert!(high.len() >= 28 && below == 2, "seed {seed}: {} {below}", high.len());
         }
     }
 

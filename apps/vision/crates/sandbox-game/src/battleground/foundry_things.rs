@@ -206,13 +206,15 @@ impl Metal {
                 }
             }
             Metal::Shade { rod } => {
+                // A trough of enamel over two tubes, on two rods.
                 let enamel = metal([46.0, 74.0, 60.0]);
-                // Wide below, and white within.
-                b.limb([0.0, 0.07, 0.0], [0.0, 0.24, 0.0], 0.1, 0.05, enamel);
-                b.drum([0.0, 0.05, 0.0], [0.0, 0.1, 0.0], 0.33, enamel);
-                b.drum([0.0, 0.1, 0.0], [0.0, 0.14, 0.0], 0.24, enamel);
-                b.drum([0.0, 0.043, 0.0], [0.0, 0.05, 0.0], 0.31, plain([214.0, 210.0, 192.0]));
-                b.tube([0.0, 0.2, 0.0], [0.0, rod, 0.0], 0.016, metal(IRON));
+                b.cube([-0.7, 0.11, -0.16], [0.7, 0.15, 0.16], enamel);
+                for z in [-0.2f32, 0.2] {
+                    b.leaning([0.0, 0.08, z], [0.72, 0.012, 0.07], [[1.0, 0.0, 0.0], [0.0, 0.77, 0.64 * z.signum()], [0.0, -0.64 * z.signum(), 0.77]], enamel);
+                }
+                for x in [-0.5, 0.5] {
+                    b.tube([x, 0.15, 0.0], [x, rod, 0.0], 0.012, metal(IRON));
+                }
             }
             Metal::Cabinet { seed } => {
                 let mut dice = Rng::new(u64::from(seed));

@@ -944,6 +944,21 @@ fn sheets(seed: u64, c: C, x: f32, y: f32, px: f32, py: f32, rust: f32) -> C {
     times(c, (1.0 + 0.2 * wave) * (1.0 - seam))
 }
 
+/// The same under the roof of a works, where no rain falls: paint that holds, and rust in a few large patches that rise from the foot and creep from seams.
+pub(super) fn sheets_within(seed: u64, c: C, x: f32, y: f32, px: f32, py: f32) -> C {
+    let p = px.max(py);
+    let wave = (x / 0.11 * std::f32::consts::TAU).sin() * seen(0.11, px);
+    let (col, row) = (floor(x / 0.88), floor(y / 2.4));
+    let one = 0.5 + (dice01(seed, col, row) - 0.5) * seen(0.88, p);
+    let cloudy = cloud(x / 4.6 + (seed % 97) as f32, y / 2.2, p / 3.0) * 0.8 + 0.2 * cloud(x / 0.7, y / 0.9, p / 0.8);
+    let low = (1.0 - y / 1.1).clamp(0.0, 1.0);
+    let joint = lines(x, 0.88, 0.07, px).max(lines(y, 2.4, 0.09, py));
+    let eaten = rise(0.76, 0.86, cloudy + 0.26 * low + 0.1 * joint * low.max(0.3));
+    let seam = (lines(y, 2.4, 0.03, py) * 0.4).max(lines(x, 0.88, 0.02, px) * 0.3);
+    let c = mix(times(c, 0.94 + 0.12 * one), times(RUST, 0.9 + 0.35 * cloudy), eaten * 0.85);
+    times(c, (1.0 + 0.2 * wave) * (1.0 - seam))
+}
+
 impl Design {
     /// The wall as it is made, without what hangs on it.
     fn bare(&self, side: usize, at: &Spot) -> C {
@@ -981,6 +996,7 @@ impl Design {
                 let c = if upright { boards(self.seed, c, s, at.up, at.ps, at.pv, 0.19, false) } else { boards(self.seed, c, at.up, s, at.pv, at.ps, 0.17, true) };
                 times(c, 0.9 + 0.2 * broad)
             }
+            Made::Metal if self.within => times(sheets_within(self.seed, self.wall, s, at.up, at.ps, at.pv), 0.9 + 0.2 * broad),
             Made::Metal => times(sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn), 0.9 + 0.2 * broad),
         }
     }

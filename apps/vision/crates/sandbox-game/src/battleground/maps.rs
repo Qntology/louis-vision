@@ -177,6 +177,12 @@ impl Map {
         self == Map::Undercroft
     }
 
+    /// All of it lies under one roof and its day comes in dim: a picture shows the pools of its lamps at every hour, as [`super::Battle::light_at`] has them by
+    /// the rules already. How light it is by the rules is not changed by this.
+    pub fn lamps_show_by_day(self) -> bool {
+        self == Map::Foundry
+    }
+
     pub fn from_id(id: &str) -> Option<Map> {
         Map::ALL.into_iter().find(|m| m.about().id == id)
     }

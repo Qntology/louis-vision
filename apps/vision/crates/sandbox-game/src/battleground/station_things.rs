@@ -89,7 +89,7 @@ impl Station {
             Station::Niche { .. } => vec![([-0.9, 0.0, 0.0], [-0.72, 2.3, 0.26], STEEL), ([0.72, 0.0, 0.0], [0.9, 2.3, 0.26], STEEL)],
             Station::OpenDoor => vec![([-0.02, 0.0, 0.04], [0.02, 2.05, 0.74], [118.0, 128.0, 134.0])],
             Station::Rail { long, rise } if rise == 0.0 => {
-                let mut all = vec![([0.0, HAND - 0.01, -0.01], [long, HAND + 0.01, 0.01], STEEL), ([0.0, 0.45, -0.006], [long, 0.462, 0.006], STEEL)];
+                let mut all = vec![([0.0, HAND - 0.01, -0.01], [long, HAND + 0.01, 0.01], STEEL), ([0.0, HAND - 0.266, -0.006], [long, HAND - 0.254, 0.006], STEEL)];
                 // Where railings.rs puts its posts.
                 let (first, last) = (0.07f32.min(long / 2.0), long - 0.07f32.min(long / 2.0));
                 let n = ((last - first) / 1.3).ceil().max(1.0) as usize;
