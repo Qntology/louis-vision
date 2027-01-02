@@ -190,6 +190,8 @@ pub(super) enum What<'a> {
     Drone(u8, f32, bool),
     /// A wire over the ground, and what hangs at its end.
     Trip(&'a super::tripwire::Trip),
+    /// What of a house is only drawn (props.rs).
+    Prop(&'a super::props::Prop),
 }
 
 /// The points of faces in a line, each with the number of its card and its paint; and the number of the card that is being drawn.
@@ -472,7 +474,17 @@ impl<'a> View<'a> {
             let far = dx.hypot(dz).max(0.05);
             if let Some(m) = &card.model {
                 if let Some((a, b)) = m.columns {
-                    by_column[a as usize..=b as usize].iter_mut().for_each(|column| column.push((far, i as u32)));
+                    // A thing of a room stands against walls and furniture: along every line it lies where its box begins, not where its middle is.
+                    for (x, column) in (a as usize..).zip(&mut by_column[a as usize..=b as usize]) {
+                        let far = match card.what {
+                            What::Prop(p) => {
+                                let way = self.yaw + ((x as f32 + 0.5 - W as f32 / 2.0) / self.focal).atan();
+                                p.begins([self.eye[0], self.eye[2]], [way.sin(), way.cos()]).map_or(far, |near| near.max(0.05))
+                            }
+                            _ => far,
+                        };
+                        column.push((far, i as u32));
+                    }
                 }
                 continue;
             }
@@ -579,7 +591,17 @@ impl<'a> View<'a> {
         let drones = game.drones.iter().filter(|d| d.at != self.eye && near(d.at[0], d.at[2], 160.0)).map(|d| Card { x: d.at[0], y: d.at[1] - 0.07, z: d.at[2], half: 0.3, what: What::Drone(d.camera, d.round, d.is_whole()), model: None });
         let wrecks = game.wrecks.iter().filter(|at| near(at[0], at[2], 60.0)).map(|at| Card { x: at[0], y: at[1] - 0.05, z: at[2], half: 0.3, what: What::Drone(0, at[0] * 7.0, false), model: None });
         let trips = game.trips.iter().filter(|t| near(t.ends[0][0], t.ends[0][2], 30.0)).map(|t| Card { x: t.ends[0][0], y: t.ends[0][1], z: t.ends[0][2], half: 5.0, what: What::Trip(t), model: None });
-        people.chain(drones).chain(wrecks).chain(trips).chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+        // What of the houses is only drawn, as far as each is worth it. One storey is hidden from another, and from outside one sees little.
+        let home = (!game.props().is_empty()).then(|| game.room_of(self.eye)).flatten();
+        let seen = move |p: &&super::props::Prop| {
+            let ([x, z], half) = p.middle();
+            let far = (x - self.eye[0]).hypot(z - self.eye[2]);
+            let inside = home.is_some_and(|(h, _)| h == p.house as usize);
+            let same = home.is_some_and(|(_, s)| s == p.storey || p.climbs && s == p.storey + 1);
+            far < p.reach + half && if inside { same } else { far < 30.0 + half && self.eye[1] < p.at[1] + 3.5 + 0.7 * far }
+        };
+        let props = game.props().iter().filter(seen).map(|p| { let ([x, z], half) = p.middle(); Card { x, y: p.at[1], z, half: half + 0.3, what: What::Prop(p), model: None } });
+        props.chain(people).chain(drones).chain(wrecks).chain(trips).chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
     }
 
     fn look(&self) -> Option<Look<'_>> {
@@ -604,8 +626,23 @@ impl<'a> View<'a> {
                 return;
             };
             model.seen_from(&look, &|p| self.sunny(p));
+            if let What::Prop(p) = c.what {
+                self.lights_indoors(p, &mut model);
+            }
             c.model = Some(model);
         });
+    }
+
+    /// A thing of a room gets the light of the room, not that of the open shade: its paints are made so much lighter or darker.
+    pub(super) fn lights_indoors(&self, p: &super::props::Prop, m: &mut Model) {
+        let (Some(style), Some(homes)) = (&self.style, &self.game.homes) else { return };
+        let by = homes.indoors(style, self.game, p.house as usize, p.at);
+        m.open = [0.0; 3];
+        for s in &mut m.all {
+            for c in [&mut s.paint.c, &mut s.paint.c2, &mut s.paint.c3] {
+                *c = std::array::from_fn(|k| c[k] * by[k]);
+            }
+        }
     }
 
     /// The true shape of the `n`th of them, where a point of the picture is `point` metres wide. Smoke has none, nor has he into whose neck the eye was pushed.
@@ -616,6 +653,7 @@ impl<'a> View<'a> {
         let at = [c.x, c.y, c.z];
         Some(match c.what {
             What::Smoke(_) => return None,
+            What::Prop(p) => p.model(point)?,
             // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
             What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => return None,
             What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
@@ -1170,7 +1208,9 @@ impl<'a> View<'a> {
         let square = (1.0 + ((x as f32 + 0.5 - W as f32 / 2.0) / self.focal).powi(2)).sqrt();
         let high = |y: usize, at: f32| self.eye[1] + (self.horizon - y as f32 - 0.5) / self.focal * at / square - card.y;
         let legs = match card.what { What::Person(f, _) => [0.8, 0.45, 0.25][f.stance], _ => 0.0 };
-        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && (depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 || depth_of[y] < at - 0.05 && high(y, at) < legs) } else { depth_of[y] < at - 0.4 };
+        // A floor or a table top hides what of a room lies a finger under it.
+        let under = if matches!(card.what, What::Prop(_)) { 0.06 } else { 0.4 };
+        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && (depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 || depth_of[y] < at - 0.05 && high(y, at) < legs) } else { depth_of[y] < at - under };
         m.draw(&look, x, &hidden, &mut |y, dot| {
             if dot.far >= nearest[y] {
                 return;
@@ -1212,7 +1252,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
-            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) => return,
+            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) | What::Prop(_) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -1227,7 +1267,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
-                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) => None,
+                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) | What::Prop(_) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };

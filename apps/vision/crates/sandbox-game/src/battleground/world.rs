@@ -892,10 +892,16 @@ impl Battle {
         let homes = homes.map(|mut h| {
             if let Some(h) = Arc::get_mut(&mut h).filter(|_| config.furnished) {
                 let lies: Vec<[f32; 3]> = loot.iter().map(|l| [l.x, l.y, l.z]).chain(lying.iter().map(|l| l.at)).collect();
-                (h.pieces, h.shades) = match &plan {
-                    Some(plan) => super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE),
-                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies),
+                (h.pieces, h.shades, h.props) = match &plan {
+                    Some(plan) => {
+                        let (pieces, shades) = super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE);
+                        (pieces, shades, Vec::new())
+                    }
+                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed),
                 };
+                if config.detailed && plan.is_none() {
+                    h.props.extend(houses.iter().enumerate().flat_map(|(n, home)| super::railings::of_a_house(home, n as u32)));
+                }
             }
             h
         });
