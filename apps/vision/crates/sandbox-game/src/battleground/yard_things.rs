@@ -35,7 +35,7 @@ pub enum Bin {
 }
 
 fn worn(c: C, k: f32, seed: u32) -> Paint {
-    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Metal, seed }
+    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Enamel, seed }
 }
 
 fn dice(seed: u32, what: u64) -> Rng {
@@ -52,7 +52,7 @@ pub(super) fn container(b: &mut Sketch, long: bool, c: C, open: bool, seed: u32)
     let mut d = dice(seed, 1);
     let half = if long { 6.095 } else { 3.03 };
     let (w, high) = (1.22f32, 2.59f32);
-    let (skin, frame, rib) = (worn(c, 0.86, seed), metal(dim(c, 0.7)), metal(dim(c, 1.18)));
+    let (skin, frame, rib) = (worn(c, 0.86, seed), metal(dim(c, 0.7)), metal(dim(c, 1.55)));
     // The frame: posts at the corners and rails along the edges, with the blocks by which it is lifted.
     for x in [-half, half - 0.14] {
         for z in [-w, w - 0.12] {
@@ -225,7 +225,8 @@ pub(super) fn pipe_stack(b: &mut Sketch, seed: u32) {
             let y = 0.1 + r + row as f32 * r * 1.74;
             let shift = d.range_f32(-0.2, 0.2);
             let c = if concrete { CONCRETE.map(|v| v * d.range_f32(0.85, 1.08)) } else { mix(STEEL, RUST, d.range_f32(0.1, 0.7)) };
-            b.drum([-long / 2.0 + shift, y, z], [long / 2.0 + shift, y, z], r * 0.99, metal(c));
+            // Concrete keeps its grain; steel is what it is.
+            b.drum([-long / 2.0 + shift, y, z], [long / 2.0 + shift, y, z], r * 0.99, if concrete { of(Kind::Rubber, c) } else { metal(c) });
             // The dark of the bore at both ends.
             for (x, way) in [(-long / 2.0 + shift, -1.0f32), (long / 2.0 + shift, 1.0)] {
                 b.drum([x, y, z], [x + way * 0.006, y, z], r * 0.74, plain([30.0, 28.0, 26.0]));

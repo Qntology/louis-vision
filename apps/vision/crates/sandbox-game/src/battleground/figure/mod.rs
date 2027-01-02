@@ -111,6 +111,8 @@ pub struct Model {
     pub open: [f32; 3],
     /// Nothing of it is seen below this height: the water.
     pub from_y: f32,
+    /// How much of it is there: less than all where it is about to be too far to be drawn, so that it does not vanish at once.
+    pub fade: f32,
     pub(super) tall: f32,
     /// A ball about all of it: its middle and the square of its size.
     round: (V, f32),
@@ -170,7 +172,7 @@ impl Model {
             let r = ends().map(|(p, r)| solid::len(sub(p, mid)) + r).fold(0.0, f32::max);
             ((mid, r * r), some.to_vec())
         }).collect();
-        Model { rows: (0, 0), casts, cast: std::sync::OnceLock::new(), net: (0.0, 0.0), shade: [1.0; 3], turned: yaw.sin_cos(), detailed: false, shades: Vec::new(), face: None, round: (mid, round * round), sun: [0.0, 1.0, 0.0], shadow: [0.0; 3], reach: 0.0, strip: [0.0; 3], at, yaw, lean: [0.0; 2], ground: [0.0; 2], all, dark: Vec::new(), flash: None, stands: true, open: [1.0; 3], from_y: f32::NEG_INFINITY, tall, seen: Vec::new(), order: Vec::new(), columns: None }
+        Model { rows: (0, 0), casts, cast: std::sync::OnceLock::new(), net: (0.0, 0.0), shade: [1.0; 3], turned: yaw.sin_cos(), detailed: false, shades: Vec::new(), face: None, round: (mid, round * round), sun: [0.0, 1.0, 0.0], shadow: [0.0; 3], reach: 0.0, strip: [0.0; 3], at, yaw, lean: [0.0; 2], ground: [0.0; 2], all, dark: Vec::new(), flash: None, stands: true, open: [1.0; 3], from_y: f32::NEG_INFINITY, fade: 1.0, tall, seen: Vec::new(), order: Vec::new(), columns: None }
     }
 
     /// From now on its light is that of stuff.rs.

@@ -730,7 +730,7 @@ impl<'a> Scene<'a> {
         let look = Look { eye: [c.x - as_near * yaw.sin(), c.y + 1.0, c.z - as_near * yaw.cos()], yaw, focal: f.focal * as_near / far, horizon: H as f32 / 2.0, style: self.style };
         m.seen_from(&look, &|p| eye.sunny(p));
         if let What::Prop(p) = c.what {
-            eye.lights_indoors(p, &mut m);
+            eye.dresses_prop(p, &mut m);
         }
         let rects: Vec<Rect> = m.all.iter().map(|s| {
             let [a, b] = s.ends.map(|(p, r)| (m.world(p), r));
@@ -744,7 +744,13 @@ impl<'a> Scene<'a> {
         let s = self.style.sun;
         let long = (m.tall / s[1].max(0.05)).min(6.0);
         let (from, to) = (m.at, [m.at[0] - s[0] * long, m.at[1], m.at[2] - s[2] * long]);
-        let dark = f.holds([from[0].min(to[0]) - 2.2, from[1] - 0.6, from[2].min(to[2]) - 2.2], [from[0].max(to[0]) + 2.2, from[1] + 0.6, from[2].max(to[2]) + 2.2]);
+        // Of a thing only the patches under it darken the ground: as far as they reach, and nowhere if it has none.
+        let dark = if matches!(c.what, What::Prop(_)) {
+            let patches = m.dark.iter().map(|d| ([d.from[0].min(d.to[0]) - d.wide, d.from[1].min(d.to[1]) - d.wide], [d.from[0].max(d.to[0]) + d.wide, d.from[1].max(d.to[1]) + d.wide]));
+            patches.reduce(|a, b| ([a.0[0].min(b.0[0]), a.0[1].min(b.0[1])], [a.1[0].max(b.1[0]), a.1[1].max(b.1[1])])).and_then(|(lo, hi)| f.holds([m.at[0] + lo[0], m.at[1] - 0.5, m.at[2] + lo[1]], [m.at[0] + hi[0], m.at[1] + 0.5, m.at[2] + hi[1]]))
+        } else {
+            f.holds([from[0].min(to[0]) - 2.2, from[1] - 0.6, from[2].min(to[2]) - 2.2], [from[0].max(to[0]) + 2.2, from[1] + 0.6, from[2].max(to[2]) + 2.2])
+        };
         if rect.is_none() && dark.is_none() {
             return None;
         }
@@ -1560,7 +1566,7 @@ impl Scene<'_> {
                 let behind = if f.thing { far[i].min(own[i].t) + 0.04 } else if !things.is_empty() && things[i] { far[i] + 0.05 } else { own[i].t + 0.12 };
                 let Some(dot) = f.dot(&self.frame, x, y, &some).filter(|dot| dot.t < behind) else { continue };
                 let hidden = if own[i].key == 0 && !f.given { self.in_grass(x, y, dot.t) } else { 0.0 };
-                let fills = dot.fills * (1.0 - hidden);
+                let fills = dot.fills * (1.0 - hidden) * f.m.fade;
                 rgb[i] = mix(rgb[i], self.hazy(dot.c, dot.t), fills);
                 if fills >= 0.5 {
                     (whose[i], far[i]) = (f.who, dot.t);

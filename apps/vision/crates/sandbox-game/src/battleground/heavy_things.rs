@@ -23,12 +23,12 @@ const STEEL: C = [40.0, 38.0, 36.0];
 pub const RAIL_TOP: f32 = 0.2;
 
 fn worn(c: C, state: State, seed: u32) -> Paint {
-    let (a, b) = match state {
-        State::Whole => return Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Metal, seed },
-        State::Wrecked => (mix(c, RUST, 0.45), mix(RUST, c, 0.25)),
-        State::Burnt => ([98.0, 70.0, 54.0], [66.0, 54.0, 46.0]),
+    let (a, b, bare) = match state {
+        State::Whole => return Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Enamel, seed },
+        State::Wrecked => (mix(c, [140.0, 134.0, 118.0], 0.2), [134.0, 70.0, 36.0], [124.0, 122.0, 116.0]),
+        State::Burnt => ([52.0, 46.0, 42.0], [142.0, 78.0, 40.0], [112.0, 104.0, 96.0]),
     };
-    Paint { c: a, c2: b, c3: a, kind: Kind::Rubber, seed }
+    Paint { c: a, c2: b, c3: bare, kind: Kind::Weathered, seed }
 }
 
 /// A band of links round two wheels, on one side: from x0 to x1, `high` above the ground, `wide` across from z.
@@ -178,6 +178,26 @@ pub(super) fn carrier(b: &mut Sketch, c: C, state: State, seed: u32) {
         b.ball([3.65, 1.42, side * 0.9], 0.1, glass([150.0, 150.0, 130.0]));
         b.cube([1.75, 2.14, side * 0.3], [2.05, 2.26, side * 0.8], glass([40.0, 52.0, 50.0]));
     }
+    // Rounded edges along the body and the nose, lamps in guards, hooks, hatches and what is strapped outside.
+    for side in [-1.0f32, 1.0] {
+        b.tube([-3.6, 2.16, side * 1.15], [2.08, 2.16, side * 1.15], 0.07, paint);
+        b.tube([-3.72, 1.36, side * 1.36], [3.4, 1.36, side * 1.36], 0.07, shade);
+        b.tube([2.1, 2.16, side * 1.12], [3.72, 1.4, side * 1.15], 0.06, paint);
+        b.tube([3.68, 1.28, side * 0.72], [3.92, 1.18, side * 0.72], 0.03, dark);
+        b.drum([3.52, 1.52, side * 1.05], [3.66, 1.5, side * 1.05], 0.085, metal([190.0, 192.0, 180.0]));
+        b.tube([-3.5, 1.75, side * 1.42], [-2.4, 1.75, side * 1.42], 0.1, of(Kind::Canvas, [96.0, 92.0, 66.0]));
+    }
+    b.tube([3.82, 0.95, -0.9], [3.82, 0.95, 0.9], 0.05, dark);
+    // Behind: two doors with their hinges and grips, lamps, steps up, and the spare wheel strapped beside them.
+    for side in [-1.0f32, 1.0] {
+        b.cube([-3.79, 0.95, side * 0.07], [-3.74, 1.86, side * 0.62], shade);
+        b.tube([-3.81, 1.05, side * 0.6], [-3.81, 1.76, side * 0.6], 0.028, dark);
+        b.tube([-3.82, 1.4, side * 0.14], [-3.82, 1.4, side * 0.3], 0.022, metal([96.0, 96.0, 90.0]));
+        b.drum([-3.8, 1.18, side * 1.05], [-3.74, 1.18, side * 1.05], 0.08, glass([140.0, 36.0, 28.0]));
+        b.tube([-3.84, 0.62, side * 0.5], [-3.84, 0.62, side * 1.0], 0.022, dark);
+    }
+    b.drum([-3.93, 1.95, -0.55], [-3.74, 1.95, -0.55], 0.4, rubber([28.0, 27.0, 26.0]));
+    b.drum([-3.95, 1.95, -0.55], [-3.93, 1.95, -0.55], 0.2, shade);
     // A small turret with a thin gun.
     let turn: f32 = dice.range_f32(-0.8, 0.8);
     let (sin, cos) = turn.sin_cos();
@@ -230,7 +250,7 @@ fn underframe(b: &mut Sketch, half: f32) {
 pub(super) fn wagon(b: &mut Sketch, kind: Wagon, c: C, seed: u32) {
     let mut dice = Rng::new(u64::from(seed) ^ 0x7761_676f);
     let paint = worn(c, State::Whole, seed);
-    let (rib, steel) = (worn(dim(c, 1.28), State::Whole, seed + 1), metal(STEEL));
+    let (rib, steel) = (worn(dim(c, 1.6), State::Whole, seed + 1), metal(STEEL));
     let half = 5.9f32;
     bogie(b, -3.9);
     bogie(b, 3.9);
@@ -529,7 +549,13 @@ pub(super) fn excavator(b: &mut Sketch, c: C, seed: u32) {
     // The house: engine and counterweight behind, the cab on the left before them.
     b.cube([-2.2, 1.05, -1.35], [0.2, 1.95, 1.35], paint);
     b.drum([-2.05, 1.05, -0.0], [-2.05, 1.95, 0.0], 0.62, shade);
-    b.cube([-2.55, 1.05, -1.2], [-2.15, 1.9, 1.2], shade);
+    // The weight behind is rounded off and slopes to the deck.
+    b.trapezoid([-2.62, -2.15], [-2.3, -2.15], 1.05, 1.9, -1.15, 1.15, shade);
+    for side in [-1.0f32, 1.0] {
+        b.tube([-2.46, 1.08, side * 1.12], [-2.22, 1.86, side * 1.12], 0.16, shade);
+        b.drum([-2.63, 1.35, side * 0.72], [-2.5, 1.35, side * 0.72], 0.085, glass([150.0, 40.0, 30.0]));
+    }
+    b.tube([-2.64, 1.12, -0.95], [-2.64, 1.12, 0.95], 0.08, steel);
     b.cube([-2.35, 1.9, -1.15], [-0.6, 2.08, 0.2], paint);
     (0..5).for_each(|k| b.cube([-1.9 + k as f32 * 0.22, 1.25, 1.34], [-1.8 + k as f32 * 0.22, 1.75, 1.365], dark));
     b.tube([-1.7, 2.0, -0.8], [-1.7, 2.6, -0.8], 0.08, dark);
@@ -540,6 +566,27 @@ pub(super) fn excavator(b: &mut Sketch, c: C, seed: u32) {
     b.cube([0.18, 2.82, 0.36], [1.52, 2.98, 1.37], paint);
     b.cube([0.28, 1.3, 0.45], [1.42, 2.82, 1.29], glass([50.0, 60.0, 66.0]));
     b.cube([0.2, 1.3, -1.35], [1.3, 1.6, -0.35], paint);
+    // The edges of the house are rounded, its back is drawn round, and what a walker on it holds on to runs along it.
+    for side in [-1.0f32, 1.0] {
+        b.tube([-2.18, 1.93, side * 1.33], [0.18, 1.93, side * 1.33], 0.075, paint);
+        b.tube([-2.18, 1.1, side * 1.33], [0.18, 1.1, side * 1.33], 0.07, shade);
+        b.tube([-2.3, 1.05, side * 1.18], [-2.3, 1.9, side * 1.18], 0.17, shade);
+        b.tube([-2.0, 2.32, side * 1.22], [-0.7, 2.32, side * 1.22], 0.016, steel);
+        for x in [-2.0f32, -0.7] {
+            b.tube([x, 1.95, side * 1.22], [x, 2.32, side * 1.22], 0.016, steel);
+        }
+    }
+    // The roof of the cab and its lamps, the window frame, hoses to the rams, a step.
+    b.tube([1.5, 2.9, 0.4], [1.5, 2.9, 1.33], 0.075, paint);
+    b.tube([0.22, 2.9, 0.4], [0.22, 2.9, 1.33], 0.07, paint);
+    b.cube([0.28, 2.05, 1.295], [1.42, 2.11, 1.31], paint);
+    for z in [0.55f32, 1.2] {
+        b.drum([1.52, 2.9, z], [1.6, 2.9, z], 0.065, metal([196.0, 198.0, 188.0]));
+    }
+    b.cube([0.3, 0.9, 1.35], [1.1, 0.96, 1.52], steel);
+    let hose = rubber([26.0, 26.0, 26.0]);
+    b.tube([0.75, 1.5, -0.38], [1.35, 2.75, -0.36], 0.024, hose);
+    b.tube([1.35, 2.75, -0.36], [2.35, 3.25, -0.36], 0.024, hose);
     // Boom, stick and bucket: two arms of plate with their rams.
     let (foot, knee, wrist) = ([0.6, 1.25, -0.15], [2.6, 3.5, -0.15], [4.35, 1.15, -0.15]);
     let bend = [1.4, 3.1, -0.15];

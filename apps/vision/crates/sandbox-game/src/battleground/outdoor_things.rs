@@ -5,6 +5,7 @@
 //! A thing says where it is and which way its own x and z go over the land: turned or mirrored maps need nothing else.
 
 use super::figure::solid::{Kind, Paint, V};
+use super::figure::Dark;
 use super::heavy_things::{self, Wagon};
 use super::land::Land;
 use super::props::{metal, of, plain, Build, Prop};
@@ -659,7 +660,54 @@ impl Standing {
             Out::Within { house, storey, .. } => (prop.house, prop.storey) = (*house, *storey),
             _ => {}
         }
+        // Painted steel is smooth: the grain of bare metal made it look like stone.
+        for s in &mut prop.solids {
+            if s.paint.kind == Kind::Metal {
+                s.paint.kind = Kind::Enamel;
+            }
+        }
+        prop.dark = self.contact(land, &prop);
         Some(prop)
+    }
+
+    /// The patches under it: of a vehicle, a container or a shed one under the whole of its hull, of what stands on legs or feet one under each, of what
+    /// is small and has no hull one under its outline. What hangs or lies flat has none.
+    fn contact(&self, land: &Land, prop: &Prop) -> Vec<Dark> {
+        let mut what = &self.what;
+        while let Out::Within { what: inner, .. } = what {
+            what = inner;
+        }
+        if matches!(what, Out::Wire { .. } | Out::Line { .. } | Out::Rails { .. } | Out::Galleria(_) | Out::Station(_)) {
+            return Vec::new();
+        }
+        let foot = self.foot(land);
+        let whole = matches!(what, Out::Car { .. } | Out::Lorry { .. } | Out::Bus { .. } | Out::Tram { .. } | Out::Tank { .. } | Out::Carrier { .. } | Out::Wagon { .. } | Out::Locomotive { .. } | Out::ForkLift { .. } | Out::Excavator { .. }
+            | Out::Container { .. } | Out::Skip { .. } | Out::Booth { .. } | Out::Kiosk { .. } | Out::Tent { .. } | Out::Transformer { .. } | Out::GasTank { .. } | Out::Heap { .. } | Out::Pallets { .. } | Out::Crates { .. } | Out::Bin { .. }
+            | Out::Bench { .. } | Out::CementMixer { .. } | Out::FieldKitchen { .. } | Out::PipeStack { .. } | Out::Beams { .. } | Out::CableDrum { .. } | Out::Tyres { .. } | Out::ConcreteBlock { .. } | Out::SandbagWall { .. });
+        let hull = self.hull(land);
+        let union = |all: &mut dyn Iterator<Item = ([f32; 2], [f32; 2])>| all.reduce(|a, b| ([a.0[0].min(b.0[0]), a.0[1].min(b.0[1])], [a.1[0].max(b.1[0]), a.1[1].max(b.1[1])]));
+        let under: Vec<([f32; 2], [f32; 2])> = if hull.is_empty() {
+            let size = (prop.hi[0] - prop.lo[0]).max(prop.hi[1] - prop.lo[1]);
+            (size < 2.6).then_some((prop.lo, prop.hi)).into_iter().collect()
+        } else if whole {
+            union(&mut hull.iter().map(|(b, _)| (b.lo, b.hi))).into_iter().collect()
+        } else {
+            hull.iter().filter(|(b, _)| b.y[0] - foot[1] < 0.6).take(8).map(|(b, _)| (b.lo, b.hi)).collect()
+        };
+        under.into_iter().flat_map(|(lo, hi)| {
+            let mid = [(lo[0] + hi[0]) / 2.0 - foot[0], (lo[1] + hi[1]) / 2.0 - foot[2]];
+            let k = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
+            let (long, short) = ((hi[k] - lo[k]) / 2.0, (hi[1 - k] - lo[1 - k]) / 2.0);
+            let reach = (long - 0.6 * short).max(0.0);
+            let (mut from, mut to) = (mid, mid);
+            from[k] -= reach;
+            to[k] += reach;
+            let wide = short + 0.28;
+            let hand = crate::battleground::figure::dark(from, to, wide, wide.min(0.5), if short < 0.1 { 0.45 } else { 0.6 });
+            // Where light comes least of all.
+            let core = (short >= 0.1).then(|| crate::battleground::figure::dark(from, to, short * 0.9, short.min(0.35), 0.45));
+            std::iter::once(hand).chain(core)
+        }).collect()
     }
 }
 

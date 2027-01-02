@@ -14,7 +14,7 @@ const WOOD: C = [150.0, 118.0, 80.0];
 const CONCRETE: C = [142.0, 138.0, 128.0];
 
 fn worn(c: C, k: f32, seed: u32) -> Paint {
-    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Metal, seed }
+    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Enamel, seed }
 }
 
 fn dice(seed: u32, what: u64) -> Rng {
@@ -541,22 +541,47 @@ pub(super) fn camo_net(b: &mut Sketch, seed: u32) {
             b.tube(p, out, 0.007, plain([100.0, 94.0, 70.0]));
         }
     }
-    // Each field is hung as strips with gaps between them, leaning from knot to knot, and rags.
+    // The cords of the net from knot to knot, and on them rags of every size that hang every way, so that the sky is seen in ragged holes.
+    let cord = plain([92.0, 86.0, 62.0]);
+    for j in 0..3u32 {
+        (0..4u32).for_each(|i| b.tube(node(i, j), node(i + 1, j), 0.008, cord));
+    }
+    for i in 0..5u32 {
+        (0..2u32).for_each(|j| b.tube(node(i, j), node(i, j + 1), 0.008, cord));
+    }
+    for i in 0..4u32 {
+        fringe(b, &mut d, node(i, 0), node(i + 1, 0), [a, c2]);
+        fringe(b, &mut d, node(i, 2), node(i + 1, 2), [a, c2]);
+    }
+    for j in 0..2u32 {
+        fringe(b, &mut d, node(0, j), node(0, j + 1), [a, c2]);
+    }
     for i in 0..4u32 {
         for j in 0..2u32 {
             let q = [node(i, j), node(i + 1, j), node(i, j + 1), node(i + 1, j + 1)];
             let on = |u: f32, v: f32| -> V { std::array::from_fn(|k| (q[0][k] * (1.0 - u) + q[1][k] * u) * (1.0 - v) + (q[2][k] * (1.0 - u) + q[3][k] * u) * v) };
-            for s in 0..5 {
-                let v = (s as f32 + 0.5) / 5.0;
+            for n in 0..14 {
+                let (u, v) = (((n % 4) as f32 + d.range_f32(0.1, 0.9)) / 4.0, ((n / 4) as f32 + d.range_f32(0.1, 0.9)) / 4.25);
+                let p = on(u.min(1.0), v.min(1.0));
                 let c = if d.below(2) == 0 { a } else { c2 };
-                beam(b, on(0.0, v), on(1.0, v), dz / 5.0 * d.range_f32(0.6, 0.95), 0.012, of(Kind::Cloth, c.map(|k| k * d.range_f32(0.8, 1.15))));
-            }
-            for _ in 0..6 {
-                let p = on(d.next_f32(), d.next_f32());
-                let c = if d.below(2) == 0 { a } else { c2 };
-                b.limb(p, [p[0] + d.range_f32(-0.1, 0.1), p[1] - d.range_f32(0.1, 0.4), p[2] + d.range_f32(-0.1, 0.1)], d.range_f32(0.05, 0.11), 0.02, of(Kind::Cloth, c));
+                let (turn, tip) = (d.range_f32(0.0, 6.28), d.range_f32(-0.45, 0.45));
+                let (s, co) = turn.sin_cos();
+                let (ts, tc) = tip.sin_cos();
+                b.leaning([p[0], p[1] - d.range_f32(0.0, 0.07), p[2]], [d.range_f32(0.18, 0.36), 0.006, d.range_f32(0.11, 0.24)], [[co * tc, ts, s * tc], [-co * ts, tc, -s * ts], [-s, 0.0, co]], of(Kind::Cloth, c.map(|k| k * d.range_f32(0.75, 1.2))));
             }
         }
+    }
+}
+
+/// Rags that hang down from the outer cords.
+fn fringe(b: &mut Sketch, d: &mut Rng, from: V, to: V, colours: [C; 2]) {
+    for n in 0..3 {
+        let t = (n as f32 + d.range_f32(0.15, 0.85)) / 3.0;
+        let p: V = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t);
+        let long = d.range_f32(0.1, 0.34);
+        let turn = d.range_f32(0.0, 3.1);
+        let (s, c) = turn.sin_cos();
+        b.leaning([p[0], p[1] - long * 0.8, p[2]], [d.range_f32(0.1, 0.24), long * 0.8, 0.006], [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], of(Kind::Cloth, colours[d.below(2) as usize].map(|k| k * d.range_f32(0.7, 1.1))));
     }
 }
 
@@ -575,7 +600,14 @@ pub(super) fn camp_fire(b: &mut Sketch, burns: bool, seed: u32) {
     let mut d = dice(seed, 28);
     for k in 0..8 {
         let a = k as f32 * 0.785 + d.range_f32(-0.15, 0.15);
-        b.ball([0.48 * a.cos(), 0.06, 0.48 * a.sin()], d.range_f32(0.08, 0.13), of(Kind::Rubber, [112.0, 106.0, 96.0].map(|v| v * d.range_f32(0.7, 1.1))));
+        // A stone has flat faces and corners: two boxes of it that lie across one another.
+        let (at, r) = ([0.48 * a.cos(), 0.055, 0.48 * a.sin()], d.range_f32(0.08, 0.125));
+        let paint = of(Kind::Rubber, [108.0, 106.0, 102.0].map(|v| v * d.range_f32(0.65, 1.1)));
+        b.egg(at, [r * d.range_f32(0.8, 1.15), r * d.range_f32(0.5, 0.7), r * d.range_f32(0.7, 1.0)], paint);
+        let (turn, tip) = (d.range_f32(0.0, 6.28), d.range_f32(-0.5, 0.5));
+        let (s, c) = turn.sin_cos();
+        let (ts, tc) = tip.sin_cos();
+        b.leaning([at[0] + 0.02 * c, at[1] + 0.012, at[2] + 0.02 * s], [r * 0.6, r * 0.42, r * 0.55], [[c * tc, ts, s * tc], [-c * ts, tc, -s * ts], [-s, 0.0, c]], paint);
     }
     b.drum([0.0, 0.0, 0.0], [0.0, 0.035, 0.0], 0.42, of(Kind::Rubber, [58.0, 54.0, 50.0]));
     for k in 0..4 {

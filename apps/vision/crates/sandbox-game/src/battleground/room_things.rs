@@ -779,11 +779,20 @@ pub(super) fn sacks(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
     let cloth = [[168.0, 150.0, 112.0], [190.0, 188.0, 176.0], [124.0, 120.0, 92.0]][dice.below(3) as usize];
     all.push(Part([0.12, 0.98], [0.10, 0.48], [0.0, 0.20], Stuff::Cloth, times(cloth, 0.85), true));
     let mut sack = |sketch: &mut Build, [x, y, z]: V, k: f32| {
-        let paint = of(Kind::Drab, times(cloth, k * 0.9));
-        // Fat below, slumped over, with its neck tied.
-        sketch.egg([x, y - 0.025, z], [0.22, 0.10, 0.17], paint);
-        sketch.egg([x + dice.range_f32(-0.06, 0.06), y + 0.03, z], [0.15, 0.10, 0.13], paint);
-        sketch.limb([x + 0.19, y, z], [x + 0.27, y + 0.05, z + dice.range_f32(-0.05, 0.05)], 0.05, 0.025, paint);
+        let (paint, seam) = (of(Kind::Drab, times(cloth, k * 0.92)), of(Kind::Drab, times(cloth, k * 0.74)));
+        // Fat below and slumped over; its neck is pinched and flares again above the string.
+        sketch.egg([x, y - 0.025, z], [0.21, 0.10, 0.17], paint);
+        sketch.egg([x + dice.range_f32(-0.05, 0.05), y + 0.025, z], [0.16, 0.095, 0.135], paint);
+        let tip = dice.range_f32(-0.04, 0.04);
+        sketch.limb([x + 0.16, y, z], [x + 0.245, y + 0.03, z + tip], 0.07, 0.022, paint);
+        sketch.limb([x + 0.245, y + 0.03, z + tip], [x + 0.31, y + 0.07, z + tip * 2.0], 0.02, 0.05, paint);
+        sketch.tube([x + 0.245, y + 0.0, z + tip], [x + 0.245, y + 0.062, z + tip], 0.012, of(Kind::Wood, [96.0, 70.0, 40.0]));
+        // The seam along its top, and the creases where it sags.
+        sketch.tube([x - 0.17, y + 0.07, z], [x, y + 0.118, z], 0.009, seam);
+        sketch.tube([x, y + 0.118, z], [x + 0.17, y + 0.075, z], 0.009, seam);
+        for s in [-1.0f32, 1.0] {
+            sketch.tube([x - 0.08, y + 0.035, z + s * 0.155], [x + 0.07, y - 0.03, z + s * 0.17], 0.007, seam);
+        }
     };
     sack(sketch, [0.30, 0.13, 0.19], 0.9);
     sack(sketch, [0.76, 0.13, 0.22], 0.8);
@@ -828,7 +837,7 @@ pub(super) fn bathtub(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
         let x = 1.70 - 0.08 * k as f32;
         let low = if k > 3 { 1.0 } else { 0.35 };
         let turn = if k % 2 == 0 { 0.6 } else { -0.6 };
-        fold(sketch, [x, 0.81], [low, 1.93], turn, times(cloth, 1.0 - 0.12 * (k % 2) as f32));
+        fold(sketch, [x, 0.81], [low + 0.03 * (k % 3) as f32, 1.93], turn, [0.05, 0.03, 0.045][k % 3], times(cloth, 1.0 - 0.1 * (k % 2) as f32));
     }
 }
 
@@ -1036,9 +1045,13 @@ pub(super) fn radiator(dice: &mut Rng, sketch: &mut Build, long: f32) {
 }
 
 /// A fold of hanging cloth: a flat strip from `top` down to `low`, turned a little one way or the other.
-fn fold(sketch: &mut Build, [x, z]: [f32; 2], [low, top]: [f32; 2], turn: f32, cloth: C) {
+fn fold(sketch: &mut Build, [x, z]: [f32; 2], [low, top]: [f32; 2], turn: f32, wide: f32, cloth: C) {
     let (sin, cos) = (turn.sin(), turn.cos());
-    sketch.leaning([x, (low + top) / 2.0, z], [0.042, (top - low) / 2.0, 0.005], [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]], of(Kind::Cloth, cloth));
+    let ways = [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]];
+    sketch.leaning([x, (low + top) / 2.0, z], [wide, (top - low) / 2.0, 0.005], ways, of(Kind::Drab, cloth));
+    // The hem, thicker and darker, and the round of the fold at one edge.
+    sketch.leaning([x, low + 0.03, z], [wide + 0.002, 0.03, 0.009], ways, of(Kind::Drab, times(cloth, 0.72)));
+    sketch.limb([x + wide * cos, top, z + wide * sin], [x + wide * cos, low, z + wide * sin], wide * 0.25, wide * 0.4, of(Kind::Drab, times(cloth, 1.12)));
 }
 
 /// Curtains at both sides of a window `wide` metres across, or blinds in it. `x` 0 is its left edge.
@@ -1052,12 +1065,23 @@ pub(super) fn curtains(dice: &mut Rng, sketch: &mut Build, wide: f32) {
     let torn = dice.below(5);
     for side in 0..2u32 {
         let low = if torn == side { dice.range_f32(1.35, 1.8) } else { dice.range_f32(0.72, 0.9) };
+        let mut off = -0.19;
         for k in 0..4 {
-            let off = -0.17 + 0.068 * k as f32;
+            // No two folds are as wide as one another.
+            let half = dice.range_f32(0.022, 0.052);
+            off += half;
             let x = if side == 0 { off } else { wide - off };
-            let turn = if k % 2 == 0 { 0.55 } else { -0.55 };
-            let low = low + dice.range_f32(0.0, 0.05);
-            fold(sketch, [x, 0.07], [low, 2.29], turn, times(cloth, 1.0 - 0.14 * (k % 2) as f32));
+            let turn = if k % 2 == 0 { dice.range_f32(0.35, 0.75) } else { dice.range_f32(-0.75, -0.35) };
+            let low = low + dice.range_f32(0.0, 0.06);
+            // One corner has come off its rings and hangs.
+            if k == 3 && torn != 4 && side == (torn + 1) % 2 {
+                fold(sketch, [x, 0.08], [low, 1.62], turn, half, times(cloth, 0.9));
+                sketch.leaning([x + if side == 0 { 0.06 } else { -0.06 }, 1.58, 0.09], [0.11, 0.05, 0.006], [[0.8, if side == 0 { -0.6 } else { 0.6 }, 0.0], [if side == 0 { 0.6 } else { -0.6 }, 0.8, 0.0], [0.0, 0.0, 1.0]], of(Kind::Drab, times(cloth, 1.08)));
+            } else {
+                fold(sketch, [x, 0.07], [low, 2.29], turn, half, times(cloth, 1.0 - 0.1 * (k % 2) as f32));
+                sketch.ball([x, 2.30, 0.07], 0.018, rod);
+            }
+            off += half * 0.85;
         }
     }
 }
