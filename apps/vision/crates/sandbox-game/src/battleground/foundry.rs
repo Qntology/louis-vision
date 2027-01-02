@@ -103,8 +103,19 @@ pub struct Plan {
     pub trees: Vec<Tree>,
     /// What stands out of doors, or in halls, and is more than boxes (outdoor_things.rs).
     pub things: Vec<super::outdoor_things::Standing>,
+    /// Lamps under its ceilings, where it says itself where they hang (house_lamps.rs). Each can be shot out.
+    pub lamps: Vec<Hangs>,
     /// Whether its houses are furnished as those of the island are, each room by what it is for.
     pub furnished: bool,
+}
+
+/// A lamp under a ceiling: a tube of 1.2 m or a bulb, and whether it burns. Its light ends after thirteen metres and stays in the house it hangs in.
+#[derive(Clone, Copy, Debug)]
+pub struct Hangs {
+    pub at: [f32; 3],
+    pub tube: bool,
+    pub along_x: bool,
+    pub burns: bool,
 }
 
 /// A piece of real land, from whole metre to whole metre: grass and bushes grow on it by themselves. No slab lies on it, and nothing is under it.
@@ -394,7 +405,7 @@ impl Plan {
                 point(&mut o.at);
                 o.out = if k == 0 { -o.out } else { PI - o.out };
             }
-            if let Some((foot, head)) = &mut h.stairs {
+            for (foot, head) in h.stairs.iter_mut().chain(&mut h.upper) {
                 point(foot);
                 point(head);
             }
@@ -407,6 +418,9 @@ impl Plan {
         }
         for t in &mut self.trees {
             t.at[k] = size - t.at[k];
+        }
+        for l in &mut self.lamps {
+            point(&mut l.at);
         }
         for t in &mut self.things {
             (t.at[k], t.x[k], t.z[k]) = (size - t.at[k], -t.x[k], -t.z[k]);

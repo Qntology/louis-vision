@@ -187,8 +187,8 @@ fn word(seed: u64, many: i32, u: f32, v: f32, p: f32) -> f32 {
 
 impl Design {
     pub(super) fn hung(&self, side: usize, storey: usize, long: f32, s: f32) -> Hung {
-        let gap = self.gaps[storey][side];
-        let clear = |s: f32, half: f32| gap.is_none_or(|g| s + half < g.a - 1.1 || s - half > g.b + 1.1) && s - half > 0.5 && s + half < long - 0.5;
+        let gap = self.gap_near(storey, side, s);
+        let clear = |s: f32, half: f32| self.clear_of_gaps(storey, side, s, half, 1.1) && s - half > 0.5 && s + half < long - 0.5;
         let die = |k: i32| self.die(side, k);
         let mended = (self.made == Made::Plaster && die(1) < 0.5).then(|| [0.9 + die(2) * (long - 1.8), 0.4 + 1.7 * die(3), 0.3 + 0.5 * die(4), 0.16 + 0.34 * die(5)]).filter(|m| clear(m[0], m[2]) && (s - m[0]).abs() < m[2] * 1.2);
         let stone = gap.is_some() && matches!(self.made, Made::Plaster | Made::Blocks);
@@ -293,9 +293,9 @@ impl Design {
     /// What hangs, grows and sticks on the outer side of a wall. `it` is what the plain picture shows there.
     pub(super) fn fine_outside(&self, it: &mut Drawn, side: usize, storey: usize, long: f32, at: &Spot, near: f32, hung: &Hung) {
         let (ps, pv, p) = (at.ps, at.pv, at.ps.max(at.pv));
-        let gap = self.gaps[storey][side];
+        let gap = self.gap_near(storey, side, at.s);
         let (u, w) = (at.s + self.shift[0] + side as f32 * 9.7, at.up + self.shift[1]);
-        let clear = |s: f32, half: f32| gap.is_none_or(|g| s + half < g.a - 1.1 || s - half > g.b + 1.1) && s - half > 0.5 && s + half < long - 0.5;
+        let clear = |s: f32, half: f32| self.clear_of_gaps(storey, side, s, half, 1.1) && s - half > 0.5 && s + half < long - 0.5;
         // They fade out, or a poster would come and go at once.
         if near > DECALS_M {
             return;
@@ -537,7 +537,7 @@ impl Design {
         let [broad, mid, falls, low_damp, high_damp, _] = at.slowly(|up| { let v = up + storey as f32 * 7.7 + self.shift[0]; [cloud(far.0 / 5.0, v / 5.0, p / 5.0), two(far.0, v, p, 1.3, 3.1), two(far.0, v, p, 3.7, 9.1), cloud(far.0 / 2.3 + 0.1, 0.3, ps / 2.3), cloud(far.0 / 2.3 + 0.8, 1.0, ps / 2.3), 0.0] });
         let fine = cloud(far.0 / 0.4, far.1 / 0.4, p / 0.4);
         let paint = self.rooms[storey];
-        let gap = self.gaps[storey][side];
+        let gap = self.gap_near(storey, side, at.s);
         let plain = matches!(self.made, Made::Metal) || matches!(self.made, Made::Timber(_)) && self.boards_above;
         let mut c;
         if plain {
