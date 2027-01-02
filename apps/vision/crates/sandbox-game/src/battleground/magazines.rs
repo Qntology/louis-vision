@@ -37,6 +37,9 @@ pub struct Magazine {
     pub kind: u8,
 }
 
+/// For a place among the magazines: that which was in the gun. He has taken it out to fill it.
+pub const OF_THE_GUN: usize = usize::MAX;
+
 /// Rounds are being pressed into one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pressing {
@@ -161,7 +164,14 @@ impl Battle {
             self.sound(SoundKind::Reload, i, at);
             return;
         }
-        if self.loose(i) == 0 && self.donor(i, usize::MAX).is_none() {
+        // Hardly anything is in the gun and nothing better anywhere: what there is goes into that which was in it.
+        let own = loaded == chosen && f.spare > 0 && f.mag < f.mags.size_in(f.gun, f.kit.parts.holds(f.gun));
+        let idle = self.loose(i) == 0 && self.donor(i, OF_THE_GUN).is_none();
+        if own && (f.mag < ENOUGH || idle) {
+            self.fighters[i].mags.pressing = Some(Pressing { slot: OF_THE_GUN, left: HANDS_FULL + PRESS });
+            return;
+        }
+        if idle {
             return;
         }
         // Into one that has some of this kind, else into an empty one, else one of another kind is emptied for it.
@@ -176,6 +186,9 @@ impl Battle {
                 (m.kind, m.rounds) = (chosen, 0);
             }
             f.mags.pressing = Some(Pressing { slot, left: HANDS_FULL + PRESS });
+        } else if own {
+            // All others are full, or full of another kind.
+            f.mags.pressing = Some(Pressing { slot: OF_THE_GUN, left: HANDS_FULL + PRESS });
         }
     }
 
@@ -214,11 +227,38 @@ impl Battle {
         }
     }
 
+    fn fills_the_guns_own(&mut self, i: usize, p: Pressing) {
+        let (chosen, loaded) = self.kinds_of(i);
+        let loose = self.loose(i);
+        let f = &mut self.fighters[i];
+        if !f.armed || chosen != loaded || f.spare == 0 || f.mag >= f.mags.size_in(f.gun, f.kit.parts.holds(f.gun)) {
+            f.mags.pressing = None;
+            return;
+        }
+        if p.left > 1 {
+            f.mags.pressing = Some(Pressing { left: p.left - 1, ..p });
+            return;
+        }
+        if loose == 0 {
+            let gun = f.gun;
+            if let Some(m) = f.mags.all.iter_mut().filter(|m| m.gun == gun && m.kind == chosen && m.rounds > 0).min_by_key(|m| m.rounds) {
+                m.rounds -= 1;
+            }
+        }
+        (f.mag, f.spare, f.mags.pressing) = (f.mag + 1, f.spare - 1, Some(Pressing { left: PRESS, ..p }));
+        f.mags.did[3] += 1;
+        let at = f.chest();
+        self.sound(SoundKind::Press, i, at);
+    }
+
     /// One step of pressing rounds into a magazine.
     pub(super) fn presses_rounds(&mut self, i: usize) {
         let f = &self.fighters[i];
         let Some(p) = f.mags.pressing else { return };
         let busy = f.reload_left > 0 || f.heal_left > 0 || f.throw_left > 0 || f.kit.change > 0 || f.swims || f.momentum.fast() > 3.6 || f.shaken.hold() > 0.3;
+        if p.slot == OF_THE_GUN && !busy {
+            return self.fills_the_guns_own(i, p);
+        }
         let goes_on = f.armed && f.mags.all.get(p.slot).is_some_and(|m| m.gun == f.gun && m.kind == self.kinds_of(i).0 && m.rounds < m.size);
         let donor = if self.loose(i) == 0 { self.donor(i, p.slot) } else { None };
         if busy || !goes_on || self.loose(i) == 0 && donor.is_none() {
@@ -395,7 +435,7 @@ mod tests {
 
     #[test]
     fn loose_rounds_are_pressed_in_one_by_one_and_a_shot_breaks_it_off() {
-        let mut b = with(&[(30, 0), (20, 0)], 5, 40, true);
+        let mut b = with(&[(30, 0), (20, 0)], 12, 40, true);
         b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(HANDS_FULL + PRESS * 8)]).unwrap();
         let f = &b.fighters[0];
         assert!((7..=9).contains(&f.mags.all[0].rounds) && f.spare == 40 && f.mags.pressing.is_some(), "{:?}", f.mags);
@@ -410,6 +450,16 @@ mod tests {
         let f = &b.fighters[0];
         assert_eq!(f.mag + f.spare, mag + 40, "{:?}", f.mags);
         assert!(f.mag >= 20 && f.mags.all.iter().map(|m| u32::from(m.rounds)).sum::<u32>() == f.spare, "{} {:?}", f.mag, f.mags);
+    }
+
+    #[test]
+    fn with_less_in_the_last_one_than_in_the_gun_all_of_it_goes_into_the_gun() {
+        let mut b = with(&[(30, 5), (30, 0)], 8, 5, true);
+        for _ in 0..12 {
+            b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(12)]).unwrap();
+        }
+        let f = &b.fighters[0];
+        assert!(f.mag == 13 && f.spare == 0 && f.mags.all.iter().all(|m| m.rounds == 0), "{} {} {:?}", f.mag, f.spare, f.mags);
     }
 
     #[test]

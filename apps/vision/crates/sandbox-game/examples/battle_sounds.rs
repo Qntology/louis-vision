@@ -1,5 +1,7 @@
 //! One-second pieces of what a player of the `battleground` hears, with what really sounded:
-//! `battle_sounds SEED PIECES VOICES OUT [field]` writes `OUT.pcm` (32 kHz, 16 bit, left and right in turn) and `OUT.jsonl`.
+//! `battle_sounds SEED PIECES VOICES OUT [field [raids]]` writes `OUT.pcm` (32 kHz, 16 bit, left and right in turn) and `OUT.jsonl`.
+//!
+//! `raids`: half of the pieces come from raids on all six maps, with their rooms, stairs and cellars.
 //!
 //! `field`: by the rules of the field, where steps sound after what one steps on; then half of what is put in are steps on every floor there is.
 //!
@@ -16,6 +18,7 @@ fn main() -> std::io::Result<()> {
     let number = |i: usize| args.get(i).and_then(|s| s.parse::<u64>().ok()).expect("SEED PIECES VOICES OUT");
     let (seed, pieces, voices, out) = (number(1), number(2), number(3) as u32, args.get(4).expect("OUT"));
     let field = args.get(5).is_some_and(|a| a == "field");
+    let raids = args.get(6).is_some_and(|a| a == "raids");
     let rules = || if field { BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, drones: false, like: false, ..BattleConfig::field() } } else { BattleConfig::default() };
     let mut sound = std::io::BufWriter::new(std::fs::File::create(format!("{out}.pcm"))?);
     let mut told = std::io::BufWriter::new(std::fs::File::create(format!("{out}.jsonl"))?);
@@ -27,6 +30,12 @@ fn main() -> std::io::Result<()> {
         // Two of three pieces come from the island matches are played on, where most shots are far away.
         let whole = rng.below(3) > 0;
         let config = if whole { BattleConfig { voices, ..rules() } } else { BattleConfig { size_m: rng.range_f32(90.0, 260.0), bots: 24, first_wait_s: 40.0, voices, ..rules() } };
+        let config = if raids && round % 2 == 0 {
+            BattleConfig { voices, ..BattleConfig::raid_on(sandbox_game::battleground::maps::Map::ALL[(round / 2 % 6) as usize], 0.0) }
+        } else {
+            config
+        };
+        let whole = whole || !config.mode.is_zone();
         let mut game = Battle::new(seed * 10_007 + round, config);
         if whole {
             game.act(&[StepInput { repeat: Repeat(rng.below(300) + 1), ..Default::default() }]).expect("a lawful act");
@@ -75,6 +84,12 @@ fn main() -> std::io::Result<()> {
                     (0..1 + u64::from(rng.below(4))).for_each(|i| game.make_sound(SoundKind::Shot, who_ever + 5, held(at), first + i * every));
                 }
                 _ => {}
+            }
+            // Somebody calls or answers, and wire rattles.
+            if field && rng.below(4) == 0 {
+                let kind = [SoundKind::Call, SoundKind::Answer, SoundKind::Wire][rng.below(3) as usize];
+                let (at, step) = (put(&mut rng, 45.0), game.step + 1 + u64::from(rng.below(18)));
+                game.make_sound(kind, who_ever + 7, if kind == SoundKind::Wire { at } else { [at[0], at[1] + 1.5, at[2]] }, step);
             }
             if field && rng.below(2) == 0 {
                 use sandbox_game::battleground::Floor::{Asphalt, Concrete, Grass, Gravel, Leaves, Mud, Puddle, Sand, Soil, Steel, Tile, Wood};

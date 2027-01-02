@@ -220,8 +220,10 @@ pub struct BattleConfig {
     #[serde(default)]
     pub wire_cuts: bool,
     /// Magazines are things with rounds of their own, and loose rounds have to be pressed into them (magazines.rs).
+    #[serde(default)]
     pub magazines: bool,
     /// Nothing over their heads says who is of one's own side: players know it by words, bands and their eyes (asks.rs).
+    #[serde(default)]
     pub unmarked: bool,
     /// After a stun grenade eyes come back bit by bit (dazed.rs).
     #[serde(default)]
@@ -1158,7 +1160,7 @@ impl Battle {
 
     /// The same without drawing: the step it ends on, the sound, and whether the match is over.
     pub fn act_unseen(&mut self, chunk: &[StepInput]) -> Result<(u64, Vec<i16>, bool), String> {
-        check_act_by(chunk, self.config.drones)?;
+        check_act_by(chunk, self.config.drones || self.config.unmarked)?;
         let mut audio = Vec::new();
         'act: for entry in chunk {
             for _ in 0..entry.repeat.0 {
