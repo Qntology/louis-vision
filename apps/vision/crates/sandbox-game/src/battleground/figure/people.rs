@@ -1113,7 +1113,7 @@ fn carried(mut p: Pose, f: &Fighter, going: Going, goes: f32, raised: f32, low: 
 /// How somebody stands who has nothing to do just now: `still` and with the rifle not `raised`. His elbows hang at his sides and not out like wings, empty hands
 /// beside his thighs or, when he kneels, on them; his weight is on the one leg and after a while on the other, and he breathes. His head stays where a round meets it.
 fn at_rest(mut p: Pose, f: &Fighter, still: f32, raised: f32, low: f32, odd: u64, clock: f32) -> Pose {
-    if f.throw_left > 0 || f.reload_left > 0 {
+    if f.throw_left > 0 {
         return p;
     }
     let (ease, own) = (1.0 - raised, (odd >> 20 & 255) as f32 / 255.0);
