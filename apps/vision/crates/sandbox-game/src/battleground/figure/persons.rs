@@ -772,7 +772,7 @@ fn broad(w: &Wear, m: &More) -> f32 {
 pub fn in_his_hands(all: &mut Heap, (act, grenade, chest): (Option<Moment>, Option<V>, &Frame), f: &Fighter, odd: u64, point: f32) {
     if let Some(a) = act {
         for m in [a.held, a.fallen].into_iter().flatten() {
-            rifles::magazine_by_itself(all, m.top, m.down, m.fore, f.gun, odd, a.length, point, m.rounds > 0);
+            rifles::magazine_by_itself(all, m.top, m.down, m.fore, f.gun, odd, m.length, point, m.rounds > 0);
         }
         let brass = of(Kind::Brass, [206.0, 158.0, 78.0], 2);
         let (copper, small) = (of(Kind::Brass, [176.0, 104.0, 66.0], 2), std::mem::replace(&mut all.fine, true));
@@ -851,7 +851,7 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
     }
     let band = armband::colour(doing.side);
     let act = r.act;
-    let cycle = Cycle { since: doing.since_shot, empty: act.is_some_and(|a| !a.in_gun), bolt: act.map_or(0.0, |a| a.bolt), handle: act.map_or(0.0, |a| a.handle), length: act.map_or(0.0, |a| a.length) };
+    let cycle = Cycle { since: doing.since_shot, empty: act.is_some_and(|a| !a.in_gun), bolt: act.map_or(0.0, |a| a.bolt), handle: act.map_or(0.0, |a| a.handle), length: act.map_or_else(|| super::reloads::own_length(f), |a| a.length) };
     dress(&mut all, &wear, &more, &r, f, !f.swims, band, point);
     let mut flash = None;
     if let Some((grip, dir, up)) = pose.gun {

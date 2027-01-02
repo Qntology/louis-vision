@@ -219,6 +219,12 @@ pub(super) fn rig(pose: Pose, f: &Fighter, doing: Doing, broad: f32) -> Rig {
         pose.crown = unit(add(pose.crown, mul(a[0], 0.14 * r)));
     }
 
+    // After a blast near by his hands tremble, and what they hold with them.
+    let trembles = reloads::trembles(f.shaken.hold(), doing.clock);
+    if let Some(g) = pose.gun {
+        pose.gun = Some((add(g.0, trembles), g.1, g.2));
+    }
+
     // What is done with what is in his hands.
     let mut hand = [Hand::Loose(pose.hand[0]), Hand::Loose(pose.hand[1])];
     if right_on {

@@ -11,6 +11,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use super::super::magazines::{Magazines, FROM_BAG, PRESS};
 use super::super::moves::soft;
 use super::super::real;
 use super::super::world::Fighter;
@@ -37,9 +38,12 @@ pub struct Handled {
     pub act: Act,
     /// 0 to 1: how much of it is done. Of `LoadsRounds` and `Unloads`: of this one cartridge.
     pub part: f32,
-    /// What the magazine holds and what is in it (before a cartridge that is just going in or out).
+    /// What the magazine of the gun holds and what is in it; of `LoadsRounds` and `Unloads` those of the one in his hand, before the cartridge that is just
+    /// going in or out.
     pub size: u32,
     pub rounds: u32,
+    /// What the one that goes into the gun holds and has in it.
+    pub next: (u32, u32),
     /// The gun was shot empty: its bolt or handle has to be worked.
     pub empty: bool,
     /// How long all of it takes, for what falls.
@@ -64,13 +68,32 @@ pub fn now(f: &Fighter) -> Option<Handled> {
     if let Some(h) = SHOWN.with(std::cell::Cell::get) {
         return Some(h);
     }
-    if !f.armed || f.reload_left == 0 {
+    if !f.armed {
         return None;
     }
-    let steps = steps(f);
-    let part = 1.0 - (f.reload_left as f32 / steps as f32).min(1.0);
     let c = carried(f);
-    Some(Handled { act: Act::FromVest { quick: f.mag == 0 }, part, size: c.size, rounds: c.rounds, empty: f.mag == 0, seconds: steps as f32 / real_steps(), settled: 1.0 })
+    if f.reload_left > 0 {
+        let steps = steps(f);
+        let part = 1.0 - (f.reload_left as f32 / steps as f32).min(1.0);
+        // By the rules of magazines he takes one out of a pouch or out of the bag, and drops the old one only in haste. Who has none of that (a bot) drops
+        // an empty one and loads out of his vest.
+        let (act, next) = match f.mags.taking {
+            Some((slot, _, hastes)) => {
+                let next = f.mags.all.get(slot).map_or((c.size, c.size), |m| (u32::from(m.size), u32::from(m.rounds)));
+                let bag = slot >= Magazines::pouches(f.vest);
+                (if bag { Act::FromBag { quick: hastes } } else { Act::FromVest { quick: hastes } }, next)
+            }
+            None => (Act::FromVest { quick: f.mag == 0 }, (c.size, c.size)),
+        };
+        return Some(Handled { act, part, size: c.size, rounds: c.rounds, next, empty: f.mag == 0, seconds: steps as f32 / real_steps(), settled: 1.0 });
+    }
+    let p = f.mags.pressing?;
+    let m = f.mags.all.get(p.slot)?;
+    // Before the first one the magazine and the carton come into his hands.
+    let part = 1.0 - (p.left as f32 / PRESS as f32).min(1.0);
+    let settled = 1.0 - (p.left.saturating_sub(PRESS) as f32 / (2 * PRESS) as f32).min(1.0);
+    let (size, rounds) = (u32::from(m.size), u32::from(m.rounds));
+    Some(Handled { act: Act::LoadsRounds, part, size, rounds, next: (size, rounds), empty: false, seconds: PRESS as f32 / real_steps(), settled })
 }
 
 // For pictures and tests of what nobody's rules ask for yet.
@@ -80,24 +103,50 @@ thread_local! {
 }
 
 pub fn carried(f: &Fighter) -> Carried {
-    Carried { size: f.kit.parts.holds(f.gun), rounds: f.mag, pouches: 3 }
+    let size = f.mags.size_in(f.gun, f.kit.parts.holds(f.gun));
+    // Who has no magazines by the rules has three pouches full of them.
+    let pouches = if f.mags.all.is_empty() { Magazines::pouches(true) } else { f.mags.all.len().min(Magazines::pouches(f.vest)) };
+    Carried { size, rounds: f.mag, pouches: pouches as u32 }
 }
 
 fn real_steps() -> f32 {
     1.0 / super::super::STEP_S
 }
 
-/// Steps a reload takes with this gun, without what a hurt arm adds to it (the caller takes that out of what is left).
+/// So much less it takes when the old magazine is thrown away (magazines.rs).
+const HASTE: f32 = 0.72;
+
+/// Steps this reload takes, without what a hurt arm adds to it.
 pub fn steps(f: &Fighter) -> u32 {
     let gun = real::GUNS[f.gun as usize % 4];
     let of = if f.mag == 0 { gun.reload_empty } else { gun.reload };
-    ((of as f32 * f.does().loads).round() as u32).max(1)
+    let plain = (of as f32 * f.does().loads).round();
+    let taken = match f.mags.taking {
+        Some((slot, _, hastes)) => (plain * if hastes { HASTE } else { 1.0 }) as u32 + if slot >= Magazines::pouches(f.vest) { FROM_BAG } else { 0 },
+        None => plain as u32,
+    };
+    taken.max(1)
+}
+
+/// What is left of it for somebody who is not hurt but as far on: a hurt arm only makes it slower, by so much of what the gun takes.
+pub fn left_when_sound(f: &Fighter, hurts: f32) -> u32 {
+    let gun = real::GUNS[f.gun as usize % 4];
+    let of = if f.mag == 0 { gun.reload_empty } else { gun.reload };
+    let plain = steps(f) as f32;
+    let hurt = plain + of as f32 * f.does().loads * (hurts - 1.0).max(0.0) * f.mags.taking.map_or(1.0, |t| if t.2 { HASTE } else { 1.0 });
+    (f.reload_left as f32 * plain / hurt).ceil() as u32
 }
 
 /// How long a magazine that holds so many is, of the common one of this gun.
 pub fn length(gun: usize, size: u32) -> f32 {
     let of = size as f32 / real::GUNS[gun % 4].mag as f32;
     (if of < 1.0 { 0.28 + 0.72 * of } else { 1.0 + 0.62 * (of - 1.0) }).clamp(0.52, 1.75)
+}
+
+/// The length of the magazine in his gun if it is not the one its parts say, else 0.
+pub fn own_length(f: &Fighter) -> f32 {
+    let c = carried(f);
+    if c.size == f.kit.parts.holds(f.gun) { 0.0 } else { length(usize::from(f.gun), c.size) }
 }
 
 /// A frame to say places in: where its middle is and which way its right, up and fore go.
@@ -161,6 +210,8 @@ pub struct Mag {
     pub fore: V,
     /// How many can be seen at its lips: none in an empty one.
     pub rounds: u32,
+    /// How long it is, of the common one of this gun.
+    pub length: f32,
 }
 
 /// Where the supporting hand is.
@@ -399,7 +450,7 @@ pub fn in_well(gun: usize, out: f32, rock: f32) -> Mag {
     let (s, c) = rock.sin_cos();
     let lip = [0.0, top[1], top[2] + m.half.1];
     let turned = [0.0, lip[1] + s * m.half.1, lip[2] - c * m.half.1];
-    Mag { top: add(turned, mul(well, out)), down: [0.0, -c, s], fore: [0.0, s, c], rounds: 2 }
+    Mag { top: add(turned, mul(well, out)), down: [0.0, -c, s], fore: [0.0, s, c], rounds: 2, length: 1.0 }
 }
 
 /// The left hand that holds a magazine: its palm against the left side of it, the fingers round its front, the thumb up.
@@ -416,11 +467,11 @@ fn in_hand(gun: usize, length: f32, p: Palm) -> Mag {
     let down = unit(cross(p.ahead, p.back));
     let fore = unit(cross(right, mul(down, -1.0)));
     let top = sub(sub(p.at, mul(down, held_below(gun, length))), add(mul(right, -0.028), mul(fore, -0.022)));
-    Mag { top, down, fore, rounds: 2 }
+    Mag { top, down, fore, rounds: 2, length }
 }
 
 fn world(m: Mag, g: &Frame) -> Mag {
-    Mag { top: g.at(m.top), down: g.way(m.down), fore: g.way(m.fore), rounds: m.rounds }
+    Mag { top: g.at(m.top), down: g.way(m.down), fore: g.way(m.fore), rounds: m.rounds, length: m.length }
 }
 
 /// So far round his bag comes (radians).
@@ -497,7 +548,9 @@ fn said_in(b: &Frame, grip: V, dir: V, up: V) -> (V, V, V) {
 pub fn moment(h: &Handled, gun: usize, fore: f32, holds: (V, V, V), b: &Frame, ground: f32, lies: f32) -> Moment {
     let gun = gun % 4;
     let t = h.part.clamp(0.0, 1.0);
-    let length = length(gun, h.size);
+    let (old, new) = (length(gun, h.size), length(gun, h.next.0));
+    // The one in the gun and in the hand: the old one until it is put away, the new one after.
+    let mut length = old;
     // Brought in before him and canted, the mouth of the well turned to him: on his front it stays low and rolls more.
     let carried = said_in(b, lerp([0.095, -0.120, 0.275], [0.100, 0.010, 0.255], lies), lerp([-0.30, 0.42, 0.86], [-0.50, 0.24, 0.83], lies), lerp([0.36, 0.93, 0.0], [0.75, 0.66, 0.0], lies));
     // Hanging on its sling, muzzle down across him.
@@ -507,6 +560,10 @@ pub fn moment(h: &Handled, gun: usize, fore: f32, holds: (V, V, V), b: &Frame, g
         Act::FromVest { .. } | Act::FromBag { .. } => {
             let s = Score::of(gun, h.act, h.empty);
             let bag = matches!(h.act, Act::FromBag { .. });
+            if t >= s.draws.min(if bag { s.bag[0] } else { f32::MAX }) {
+                length = new;
+                m.length = new;
+            }
             let w = soft(0.0, 0.15, t) * (1.0 - soft(0.85, 1.0, t));
             m.gun = if bag {
                 // Down while he is in his bag, up again to load.
@@ -526,14 +583,14 @@ pub fn moment(h: &Handled, gun: usize, fore: f32, holds: (V, V, V), b: &Frame, g
             m.in_gun = t < s.takes.min(s.falls.unwrap_or(f32::MAX)) || t >= s.seats;
             m.held = (first_out || second || from_bag).then(|| {
                 let mut mag = in_hand(gun, length, palm);
-                mag.rounds = if first_out && h.empty { 0 } else { 2 };
+                mag.rounds = if first_out { h.rounds.min(2) } else { h.next.1.min(2) };
                 mag
             });
             if let Some(k) = s.falls.filter(|k| t >= *k) {
                 // It leaves the well as the gun was held at that time.
                 let start = world(if s.takes < 1.0 { in_well(gun, 0.060, 0.5) } else { in_well(gun, 0.004, 0.0) }, &Frame { o: carried.0, a: frame(carried.1, carried.2) });
                 let mut lies = fall(start, (t - k) * h.seconds, ground);
-                lies.rounds = if h.empty { 0 } else { 2 };
+                (lies.rounds, lies.length) = (h.rounds.min(2), old);
                 m.fallen = Some(lies);
             }
             // The bolt stands open after the last round, but for the gun whose bolt shuts on an empty magazine.
@@ -576,16 +633,17 @@ pub fn moment(h: &Handled, gun: usize, fore: f32, holds: (V, V, V), b: &Frame, g
             let down = unit(b.way([0.06, -0.92, 0.38]));
             let fore_way = b.way([0.86, 0.0, 0.50]);
             let mouth = b.at(lerp([-0.020, -0.135, 0.275], [-0.020, -0.020, 0.250], lies));
-            let mag = Mag { top: mouth, down, fore: unit(sub(fore_way, mul(down, dot(fore_way, down)))), rounds: h.rounds.min(2) };
+            let mag = Mag { top: mouth, down, fore: unit(sub(fore_way, mul(down, dot(fore_way, down)))), rounds: h.rounds.min(2), length };
             let holding = on_mag(gun, length, mag);
             let g = Frame { o: holds.0, a: frame(holds.1, holds.2) };
             let on_fore = palm_of(Fore, gun, length, fore, &g, b);
             let lp = Palm::between(on_fore, holding, w);
             m.left = if w <= 0.0 { Left::Fore(fore) } else { Left::Free(lp, true) };
             m.held = (w > 0.25).then(|| in_hand(gun, length, lp)).map(|k| Mag { rounds: mag.rounds, ..k });
-            m.in_gun = w <= 0.25;
+            // The gun keeps its own while another is filled.
+            m.in_gun = true;
             // The firing hand: between the carton at his right and the lips of the magazine.
-            let carton = b.at(lerp([0.165, -0.305, 0.185], [0.200, -0.080, 0.250], lies));
+            let carton = b.at(lerp([0.100, -0.240, 0.245], [0.150, -0.060, 0.270], lies));
             m.carton = (w > 0.9).then_some(carton);
             let up = mul(down, -1.0);
             let nose = mag.fore;
@@ -642,7 +700,7 @@ fn fall(from: Mag, seconds: f32, ground: f32) -> Mag {
     let flat = unit([from.down[0] + 0.5, 0.0, from.down[2] + 0.35]);
     let down = unit(lerp(from.down, flat, part * part));
     let fore = unit(sub(from.fore, mul(down, dot(from.fore, down))));
-    Mag { top, down, fore, rounds: from.rounds }
+    Mag { top, down, fore, rounds: from.rounds, length: from.length }
 }
 
 /// The wrists of the hand that throws, from taking the grenade off his vest until it has left it. `t`: how much of the throw is done.
@@ -669,6 +727,11 @@ pub fn throwing(t: f32, b: &Frame, lies: f32) -> (Palm, V) {
     let elbows = if lies > 0.5 { lying } else { elbows };
     let elbow = unit(lerp(unit(elbows[n - 1]), unit(elbows[n]), u));
     (Palm::new(b.at(lerp(a.1, z.1, u)), b.way(lerp(a.2, z.2, u)), b.way(lerp(a.3, z.3, u))), b.way(elbow))
+}
+
+/// Where trembling hands are off by: `hold` is how much of his command is gone (shaken.rs).
+pub fn trembles(hold: f32, seconds: f32) -> V {
+    mul([(seconds * 47.0).sin() + (seconds * 29.0).sin(), (seconds * 53.0).sin() + (seconds * 31.0).cos(), (seconds * 37.0).sin()], 0.0035 * hold)
 }
 
 /// A small round of the hand that winds a bandage.
@@ -698,7 +761,8 @@ mod tests {
             Act::FromVest { .. } => own,
             Act::FromBag { .. } => own + 75,
             Act::ChecksMagazine => 75,
-            Act::LoadsRounds | Act::Unloads => 24,
+            Act::LoadsRounds => 10,
+            Act::Unloads => 12,
         }
     }
 
@@ -707,7 +771,7 @@ mod tests {
         for (gun, act, empty) in every() {
             let n = steps_of(gun, act);
             let size = real::GUNS[gun].mag;
-            let at = |k: u32| moment(&Handled { act, part: k as f32 / n as f32, size, rounds: 7, empty, seconds: n as f32 / 30.0, settled: 1.0 }, gun, 0.22, HOLDS, &b(), 0.0, 0.0);
+            let at = |k: u32| moment(&Handled { act, part: k as f32 / n as f32, size, rounds: 7, next: (size, 30), empty, seconds: n as f32 / 30.0, settled: 1.0 }, gun, 0.22, HOLDS, &b(), 0.0, 0.0);
             let hand = |m: &Moment| match m.left {
                 Left::Fore(z) => Frame { o: m.gun.0, a: frame(m.gun.1, m.gun.2) }.at([-0.014, -0.052, z - 0.022]),
                 Left::Free(p, _) => p.at,
@@ -738,7 +802,7 @@ mod tests {
     #[test]
     fn the_bolt_stands_open_until_it_is_let_go() {
         for gun in [0, 2, 3] {
-            let m = |part: f32, empty| moment(&Handled { act: Act::FromVest { quick: true }, part, size: 30, rounds: 0, empty, seconds: 3.0, settled: 1.0 }, gun, 0.22, HOLDS, &b(), 0.0, 0.0);
+            let m = |part: f32, empty| moment(&Handled { act: Act::FromVest { quick: true }, part, size: 30, rounds: 0, next: (30, 30), empty, seconds: 3.0, settled: 1.0 }, gun, 0.22, HOLDS, &b(), 0.0, 0.0);
             assert!(m(0.0, true).bolt == 1.0 && m(0.5, true).bolt == 1.0 && m(0.97, true).bolt == 0.0);
             assert!(m(0.5, false).bolt == 0.0);
         }

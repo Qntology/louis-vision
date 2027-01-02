@@ -241,7 +241,7 @@ fn hands_look_films() {
                     let size = if name == "press" { [30, 30, 25, 20][usize::from(gun)] } else { f.kit.parts.holds(gun) };
                     let cycle = matches!(act, Act::LoadsRounds | Act::Unloads);
                     let part = if cycle { k as f32 / 12.0 } else { part * 0.999 + 0.0005 };
-                    SHOWN.with(|s| s.set(Some(Handled { act, part, size, rounds: 7, empty, seconds: 3.0, settled: 1.0 })));
+                    SHOWN.with(|s| s.set(Some(Handled { act, part, size, rounds: 7, next: (30, 30), empty, seconds: 3.0, settled: 1.0 })));
                     (c.fighters[0].reload_left, f.reload_left) = (1, 1);
                 }
             }
@@ -267,7 +267,7 @@ fn acts(gun: u8) -> Vec<(&'static str, Option<(Act, bool)>, u32)> {
         ("bag", Some((Act::FromBag { quick: false }, false)), own.reload + 75),
         ("bag, empty", Some((Act::FromBag { quick: true }, true)), own.reload_empty + 75),
         ("check", Some((Act::ChecksMagazine, false)), 75),
-        ("press", Some((Act::LoadsRounds, false)), 24),
+        ("press", Some((Act::LoadsRounds, false)), 10),
         ("unload", Some((Act::Unloads, false)), 18),
         ("throw", None, 18),
         ("heal", None, 180),
@@ -287,7 +287,7 @@ fn at(b: &Battle, gun: u8, way: Way, name: &str, act: Option<(Act, bool)>, n: u3
     SHOWN.with(|s| {
         s.set(act.map(|(act, empty)| {
             let part = if matches!(act, Act::LoadsRounds | Act::Unloads) { (k % n) as f32 / n as f32 } else { k as f32 / n as f32 };
-            Handled { act, part, size: 30, rounds: 7, empty, seconds: n as f32 / 30.0, settled: 1.0 }
+            Handled { act, part, size: 30, rounds: 7, next: (30, 30), empty, seconds: n as f32 / 30.0, settled: 1.0 }
         }))
     });
     if act.is_some() {
@@ -398,7 +398,7 @@ fn hands_look_low() {
                 let mut f = one(&b, 0, way);
                 f.mag = 0;
                 let part = if act == Act::LoadsRounds { k as f32 / 8.0 } else { (k as f32 + 0.5) / 8.0 };
-                SHOWN.with(|s| s.set(Some(Handled { act, part, size: 30, rounds: 7, empty: act != Act::LoadsRounds, seconds: 3.0, settled: 1.0 })));
+                SHOWN.with(|s| s.set(Some(Handled { act, part, size: 30, rounds: 7, next: (30, 30), empty: act != Act::LoadsRounds, seconds: 3.0, settled: 1.0 })));
                 f.reload_left = 1;
                 let (mid, wide) = if stance == 2 { ([0.0, 0.25, 0.1], 1.4) } else { ([0.0, 0.75, 0.1], 1.25) };
                 of.push(view(&model(&f, way, 3), from, high, mid, wide, SIDE));
@@ -407,4 +407,47 @@ fn hands_look_low() {
         }
         strip(&format!("low_{name}"), SIDE, SIDE, &of);
     }
+}
+
+/// By the rules of magazines themselves: a reload out of the vest, one out of the bag, and rounds pressed in one by one, step by step.
+#[test]
+fn what_the_rules_of_magazines_say_is_what_the_hands_do() {
+    use super::super::magazines::Magazine;
+    use super::super::StepInput;
+    use super::reloads::now;
+    for (keys, mags, vest, wants) in [
+        (vec!["r"], vec![(30u8, 30u8)], true, Act::FromVest { quick: false }),
+        (vec!["LeftShift", "r"], vec![(30, 30)], true, Act::FromVest { quick: true }),
+        (vec!["r"], vec![(30, 0), (20, 20)], false, Act::FromBag { quick: false }),
+    ] {
+        let mut b = plain(0);
+        b.config.magazines = true;
+        let f = &mut b.fighters[0];
+        (f.mag, f.spare, f.vest) = (3, 60, vest);
+        f.mags.all = mags.iter().map(|(size, rounds)| Magazine { gun: 0, size: *size, rounds: *rounds, kind: 0 }).collect();
+        b.act_unseen(&[StepInput::hold(&keys, 1)]).expect("he can");
+        let (mut last, mut steps) = (0.0, 0);
+        while let Some(h) = now(b.player()) {
+            assert_eq!(h.act, wants);
+            assert!(h.part >= last && h.part - last < 0.05, "{} after {last}", h.part);
+            (last, steps) = (h.part, steps + 1);
+            b.act_unseen(&[StepInput::wait(1)]).expect("he can");
+            assert!(steps < 600);
+        }
+        assert!(last > 0.95 && steps > 40, "{wants:?}: {last} after {steps}");
+    }
+    let mut b = plain(0);
+    b.config.magazines = true;
+    let f = &mut b.fighters[0];
+    (f.mag, f.spare) = (30, 10);
+    f.mags.all = vec![Magazine { gun: 0, size: 30, rounds: 0, kind: 0 }];
+    b.act_unseen(&[StepInput::hold(&["r"], 1)]).expect("he can");
+    let mut seen = Vec::new();
+    while let Some(h) = now(b.player()) {
+        assert_eq!(h.act, Act::LoadsRounds);
+        seen.push((h.rounds, h.part, h.settled));
+        b.act_unseen(&[StepInput::wait(1)]).expect("he can");
+        assert!(seen.len() < 600);
+    }
+    assert!(seen[0].2 < 0.2 && seen.last().is_some_and(|s| s.0 >= 9 && s.2 == 1.0), "{seen:?}");
 }

@@ -664,7 +664,7 @@ impl<'a> View<'a> {
             // What a hurt arm adds to a reload is not for the figure to know: it does all of it, only slower.
             What::Person(f, i) if game.config.detailed && f.reload_left > 0 && game.wounds_load(i) > 1.0 => {
                 let mut as_if = f.clone();
-                as_if.reload_left = (f.reload_left as f32 / game.wounds_load(i)).ceil() as u32;
+                as_if.reload_left = figure::reloads::left_when_sound(f, game.wounds_load(i));
                 figure::people::somebody(game.seed, &as_if, i, game.doing(i), lean(c, f.yaw), point)
             }
             What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),

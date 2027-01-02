@@ -297,12 +297,12 @@ impl Battle {
     fn own_hands(&self, all: &mut Heap, pose: &Pose, body: &[V; 3], down: &[V; 2], clothes: (Paint, Paint, Paint, Paint)) -> Option<(Arc<Airs>, [V; 3], V)> {
         let mut f = self.player().clone();
         // What a hurt arm adds to a reload only slows it.
-        f.reload_left = (f.reload_left as f32 / self.wounds_load(self.me)).ceil() as u32;
+        f.reload_left = reloads::left_when_sound(&f, self.wounds_load(self.me));
         let w = self.worn_by(self.me);
         let mut calm = w;
         calm.loads = 0.0;
         let h = held(&f, &calm, pose);
-        let holds = (h.grip, h.dir, h.up);
+        let holds = (add(h.grip, reloads::trembles(f.shaken.hold(), self.step as f32 * super::STEP_S)), h.dir, h.up);
         let chest = reloads::Frame { o: place(body, OWN_CHEST), a: *body };
         let lies = soft(0.0, 1.0, f.level() - 1.0);
         let done = rig::does(&f, holds, &chest, rig::fore_at(f.gun), lies, f.vault.is_none() && !f.is_kicking(), f.y - pose.at[1]);
@@ -311,7 +311,7 @@ impl Battle {
         let at = |p: V| add(gun.0, place(&axes, p));
         let odd = sandbox_world::rng::hash2(self.seed, self.me as i32, 5);
         let since = f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < rifles::THROWN_FOR);
-        let cycle = rifles::Cycle { since, empty: act.is_some_and(|a| !a.in_gun), bolt: act.map_or(0.0, |a| a.bolt), handle: act.map_or(0.0, |a| a.handle), length: act.map_or(0.0, |a| a.length) };
+        let cycle = rifles::Cycle { since, empty: act.is_some_and(|a| !a.in_gun), bolt: act.map_or(0.0, |a| a.bolt), handle: act.map_or(0.0, |a| a.handle), length: act.map_or_else(|| reloads::own_length(&f), |a| a.length) };
         rifles::rifle_before_him(all, gun.0, gun.1, gun.2, f.gun, f.kit.parts, f.scope, odd, AT_HAND, cycle);
         if cycle.empty {
             rifles::fit_without_magazine(all, gun.0, gun.1, gun.2, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
