@@ -161,7 +161,7 @@ impl Battle {
     pub fn step_together(&mut self, inputs: &[StepInput], heard: &mut [Vec<i16>]) -> Result<bool, String> {
         assert!(inputs.len() == self.players() && heard.len() == inputs.len());
         for input in inputs {
-            check_act_by(std::slice::from_ref(input), self.config.drones)?;
+            check_act_by(std::slice::from_ref(input), self.config.drones || self.config.unmarked)?;
         }
         if !self.over() {
             self.advance_all(inputs);

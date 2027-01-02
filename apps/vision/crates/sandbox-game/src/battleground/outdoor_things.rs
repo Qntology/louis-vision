@@ -362,6 +362,24 @@ impl Out {
         Standing { what: self, at, y, x: [c, s], z: [-s, c] }
     }
 
+    /// What a round finds in it (through_walls.rs).
+    pub(super) fn matter(&self) -> super::through_walls::Matter {
+        use super::through_walls::{Matter, CONCRETE, STEEL};
+        match self {
+            // Two doors and a seat, or two skins of a box.
+            Out::Car { .. } | Out::Lorry { .. } | Out::Bus { .. } | Out::Tram { .. } | Out::Wagon { .. } | Out::Container { .. } | Out::Skip { .. } | Out::CementMixer { .. } | Out::ForkLift { .. } => Matter::Hollow(0.3),
+            Out::Tank { .. } | Out::Carrier { .. } | Out::Locomotive { .. } => Matter::Stops,
+            Out::Excavator { .. } | Out::Transformer { .. } | Out::PipeStack { .. } | Out::Beams { .. } | Out::BufferStop { .. } => STEEL,
+            Out::Panel { .. } | Out::ConcreteBlock { .. } | Out::Chimney { .. } | Out::WaterTower { .. } | Out::Monument { .. } | Out::NoticePillar { .. } | Out::RadarDome { .. } => CONCRETE,
+            Out::SandbagWall { .. } | Out::Heap { .. } => Matter::Full(8.0),
+            Out::Pallets { .. } | Out::Crates { .. } | Out::Planks { .. } => Matter::Full(1.3),
+            Out::CableDrum { .. } | Out::Tyres { .. } => Matter::Full(1.8),
+            Out::ChainLink { .. } | Out::IronFence { .. } | Out::RazorCoil { .. } | Out::Scaffold { .. } | Out::Gate { .. } | Out::CamoNet { .. } | Out::Tent { .. } | Out::Trolley { .. } => Matter::Hollow(0.03),
+            Out::Within { what, .. } => what.matter(),
+            _ => Matter::Hollow(0.25),
+        }
+    }
+
     /// From how far it is drawn as it is.
     fn reach(&self) -> f32 {
         match self {
@@ -601,6 +619,20 @@ impl Standing {
             }
             (Block { lo: [p[0].min(q[0]), p[1].min(q[1])], hi: [p[0].max(q[0]), p[1].max(q[1])], y: [foot[1] + a[1], foot[1] + b[1]], solid: Solid::Wall }, c)
         }).collect()
+    }
+
+    /// The barbed wire on it, if it has any.
+    pub(super) fn wire(&self, land: &Land) -> Option<super::barbed::Stretch> {
+        let (a, b): (V, V) = match &self.what {
+            Out::RazorCoil { long, .. } => ([-long / 2.0, 0.0, -0.4], [long / 2.0, 0.85, 0.4]),
+            Out::Panel { stance: wall_things::Stance::Upright, wire: true, .. } => ([-1.25, 2.5, -0.25], [1.25, 3.0, 0.25]),
+            _ => return None,
+        };
+        let foot = self.foot(land);
+        let corners = [[a[0], a[2]], [a[0], b[2]], [b[0], a[2]], [b[0], b[2]]].map(|[u, w]| [0, 1].map(|k| self.at[k] + self.x[k] * u + self.z[k] * w));
+        let low = [0, 1].map(|k| corners.iter().map(|c| c[k]).fold(f32::INFINITY, f32::min));
+        let high = [0, 1].map(|k| corners.iter().map(|c| c[k]).fold(f32::NEG_INFINITY, f32::max));
+        Some(super::barbed::Stretch { lo: low, hi: high, y: [foot[1] + a[1], foot[1] + b[1]] })
     }
 
     pub(super) fn drawn(&self, land: &Land) -> Option<Prop> {

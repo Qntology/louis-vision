@@ -39,6 +39,11 @@ mod garrison;
 mod border_corridor;
 mod civic_grid;
 pub mod throw_plans;
+pub mod through_walls;
+mod shaken;
+mod barbed;
+mod standing;
+pub mod magazines;
 mod mosaic;
 pub mod bodycam_eyes;
 mod falling_light;
@@ -166,7 +171,7 @@ pub const KEYS: [&str; 45] = [
 ];
 
 /// Two more, only where the rules know of drones (drone_follow.rs): never by the published rules, which have none.
-pub const FIELD_KEYS: [&str; 2] = [drone_follow::KEY, drone_follow::SHOWS];
+pub const FIELD_KEYS: [&str; 4] = [drone_follow::KEY, drone_follow::SHOWS, survivor::asks::CALLS, survivor::asks::ANSWERS];
 
 /// What is held for `repeat` steps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

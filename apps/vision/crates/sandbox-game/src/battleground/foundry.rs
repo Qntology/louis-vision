@@ -105,6 +105,8 @@ pub struct Plan {
     pub things: Vec<super::outdoor_things::Standing>,
     /// Lamps under its ceilings, where it says itself where they hang (house_lamps.rs). Each can be shot out.
     pub lamps: Vec<Hangs>,
+    /// What a round finds in blocks whose paint does not say it.
+    pub matter: HashMap<u32, super::through_walls::Matter>,
     /// Whether its houses are furnished as those of the island are, each room by what it is for.
     pub furnished: bool,
 }
@@ -431,6 +433,22 @@ impl Plan {
         }
         self.floors.iter_mut().map(|f| &mut f.0).chain(self.locks.iter_mut().map(|l| &mut l.0)).chain(&mut self.starts).for_each(point);
     }
+}
+
+/// What something loose is made of for a round, by its paint and how thick it is.
+pub(super) fn matter_of(c: &C, thick: f32) -> super::through_walls::Matter {
+    use super::through_walls::{Matter, CONCRETE, STEEL as IRON};
+    if BOXES.contains(c) {
+        return Matter::Full(1.3);
+    }
+    if *c == RACK || *c == TABLE {
+        return Matter::Hollow(0.2);
+    }
+    if *c == STEEL || *c == POST || PRESS.contains(c) {
+        return IRON;
+    }
+    // A panel, a plate, a board: thin things are of wood or sheet iron. Else it is masonry.
+    if thick < 0.07 { Matter::Hollow(0.25) } else { CONCRETE }
 }
 
 /// A place of the works on the land.

@@ -41,6 +41,23 @@ pub(super) struct Piece {
     pub thin: bool,
 }
 
+impl Piece {
+    /// What a round finds in it. Cupboards are boards about air, books are as good as a sand bag.
+    pub(super) fn matter(&self) -> super::through_walls::Matter {
+        use super::through_walls::Matter::{Full, Hollow};
+        match self.stuff {
+            _ if self.thin => Hollow(0.03),
+            Stuff::Cloth => Full(0.35),
+            Stuff::Card => Full(0.5),
+            Stuff::Glass => Hollow(0.02),
+            Stuff::Books => Full(4.5),
+            Stuff::Steel => Hollow(0.3),
+            Stuff::Wood | Stuff::Doors => Hollow(0.28),
+            Stuff::Face(_) => Hollow(0.35),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Thing {
     Bed,

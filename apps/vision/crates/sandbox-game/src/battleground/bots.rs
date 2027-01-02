@@ -324,7 +324,7 @@ impl Battle {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
             // A door that is kicked in says as much as feet, and much farther.
             let kicked = n.kind == super::SoundKind::Kick;
-            let searched = n.kind == super::SoundKind::Search;
+            let searched = matches!(n.kind, super::SoundKind::Search | super::SoundKind::Call | super::SoundKind::Answer);
             let Some(kind) = kind_of(n.kind).or((kicked || searched).then_some(NoiseKind::Steps)) else { continue };
             let reach = n.carries * match kind {
                 NoiseKind::Shot => skill.hears.0,
