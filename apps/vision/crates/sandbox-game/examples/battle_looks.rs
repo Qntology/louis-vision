@@ -21,6 +21,8 @@
 //!
 //! THINGS: looks with things in them, and a few without: of looks with people put into them few show what lies on a floor.
 //!
+//! MAP: in a raid on this map instead of on the island, with FIELD; `MAP=all`: on each of them in turn. Somebody who is told the truth runs it.
+//!
 //! `OUT.rgb`: the rows below the sky, 1024x448. `OUT.jsonl`: people and things (x, y of the whole picture, metres), open ways, seed, step.
 
 use std::io::Write;
@@ -29,6 +31,8 @@ use sandbox_game::battleground::island_eyes::{PATCH, SKY_ROWS};
 use sandbox_game::battleground::bodycam_eyes::{for_the_eye, level_on};
 use sandbox_game::battleground::senses::{turn_to, dead_in_picture, in_picture, people_shown, told_ways, Numb, SightKind};
 use sandbox_game::battleground::survivor::{Survivor, Told};
+use sandbox_game::battleground::maps::Map;
+use sandbox_game::battleground::raid_player::Runner;
 use sandbox_game::battleground::night_sights::{self, DIGITAL, FUSED};
 use sandbox_game::battleground::video::streamed;
 use sandbox_game::battleground::wear::{Before, EYES, NIGHT, SHADES};
@@ -82,7 +86,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let like = std::env::var_os("LIKE").is_some();
         let on = |name: &str| std::env::var_os(name).is_some();
         let config = if on("FIELD") { BattleConfig::field() } else if on("NOW") { BattleConfig::official_close() } else if like { BattleConfig::official_like() } else { BattleConfig::default() };
-        let mut game = Battle::new(seed, BattleConfig { bots_play: level, green: on("GREEN") || on("NOW") || on("FIELD"), close: on("CLOSE") || on("NOW") || on("FIELD"), strange: on("STRANGE"), graded: on("GRADED") || on("FIELD"), dark: if on("DARKS") { [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.7, 1.0, 1.0, 1.0][(seed % 10) as usize] } else { 0.0 }, official_screen: on("OFFICIAL") || on("NOW") || on("FIELD"), ..config });
+        let dark = if on("DARKS") { [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.7, 1.0, 1.0, 1.0][(seed % 10) as usize] } else { 0.0 };
+        let map = std::env::var("MAP").ok().map(|m| if m == "all" { Map::ALL[(seed / 10 % 6) as usize] } else { Map::from_id(&m).expect("the name of a map") });
+        let mut game = Battle::new(seed, if let Some(map) = map { BattleConfig::raid_on(map, dark) } else { BattleConfig { bots_play: level, green: on("GREEN") || on("NOW") || on("FIELD"), close: on("CLOSE") || on("NOW") || on("FIELD"), strange: on("STRANGE"), graded: on("GRADED") || on("FIELD"), dark, official_screen: on("OFFICIAL") || on("NOW") || on("FIELD"), ..config } });
+        let mut runner = map.map(|_| Runner::default());
+        game.third &= map.is_none();
         let mut player = Survivor::of(&game.config);
         game.signs_only = true;
         let (mut frame, mut audio, mut known, mut kept, mut last) = (game.frame(), Vec::new(), 0, 0, 0);
@@ -171,6 +179,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             game.fighters.iter_mut().zip(stood).for_each(|(f, s)| f.stance = s);
             game.fighters.iter_mut().zip(bands).for_each(|(f, s)| f.side = s);
+            if let Some(runner) = &mut runner {
+                let act = runner.act(&game);
+                game.act_unseen(&act)?;
+                continue;
+            }
             let now = game.mixer.heard.len();
             let shown = player.turn_of(&mut game, &mut Numb, &frame, &audio, known, all, false)?;
             (frame, audio, known) = (shown.frame, shown.audio, now);

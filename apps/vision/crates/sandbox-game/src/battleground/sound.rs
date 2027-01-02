@@ -39,10 +39,13 @@ pub enum SoundKind {
     Wire,
     /// A round that is pressed into a magazine (magazines.rs).
     Press,
+    /// Somebody calls who is there, and somebody answers (asks.rs).
+    Call,
+    Answer,
 }
 
 /// Those whose voices come last of all.
-const LATER: [SoundKind; 2] = [SoundKind::Wire, SoundKind::Press];
+const LATER: [SoundKind; 4] = [SoundKind::Wire, SoundKind::Press, SoundKind::Call, SoundKind::Answer];
 
 /// What is under somebody's feet. Of soil and wood there were always voices; steel rings and is heard much farther.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -104,6 +107,8 @@ impl SoundKind {
             SoundKind::Rotor => (0.11, 9.0, 95.0),
             SoundKind::Wire => (0.24, 5.0, 42.0),
             SoundKind::Press => (0.09, 2.5, 12.0),
+            SoundKind::Call => (0.3, 7.0, 62.0),
+            SoundKind::Answer => (0.26, 6.0, 52.0),
         }
     }
 }
@@ -457,6 +462,8 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
         SoundKind::Rotor => 0.34,
         SoundKind::Wire => 0.75,
         SoundKind::Press => 0.12,
+        SoundKind::Call => 0.55,
+        SoundKind::Answer => 0.42,
     } * if kind == SoundKind::Rotor { 1.0 } else { long };
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
@@ -546,6 +553,33 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
                     let t = i as f32 / AUDIO_RATE as f32;
                     let sings: f32 = rings.iter().filter(|(_, at)| t > *at).map(|(hz, at)| (std::f32::consts::TAU * hz * (t - at)).sin() * (-(t - at) / 0.11).exp()).sum();
                     0.22 * sings + 0.5 * cloth[i] * (-t / 0.09).exp()
+                })
+                .collect()
+        }
+        SoundKind::Call | SoundKind::Answer => {
+            // A voice: pulses of the throat through the two hollows of the mouth, which move from one vowel to the next. A question goes up, an answer comes down.
+            let asks = kind == SoundKind::Call;
+            let hz = rng.range_f32(105.0, 150.0) * deep;
+            let (a, b) = if asks { ([480.0, 1900.0], [420.0, 900.0]) } else { ([700.0, 1250.0], [380.0, 2100.0]) };
+            let breath = low_pass(&noise, 3000.0);
+            let (mut turn, mut state) = (0.0f32, [[0.0f32; 2]; 2]);
+            (0..n)
+                .map(|i| {
+                    let part = i as f32 / n as f32;
+                    let pitch = hz * if asks { 1.0 + 0.45 * part } else { 1.25 - 0.35 * part };
+                    turn += pitch / AUDIO_RATE as f32;
+                    if turn > 1.0 { turn -= 1.0; }
+                    let throat = (1.0 - turn * 2.6).max(-0.25) + 0.12 * breath[i];
+                    let mut out = 0.0;
+                    for (k, s) in state.iter_mut().enumerate() {
+                        let f = (a[k] + (b[k] - a[k]) * part) * deep.sqrt();
+                        let (w, r) = (std::f32::consts::TAU * f / AUDIO_RATE as f32, 0.985f32);
+                        let v = throat * (1.0 - r) * 2.0 + 2.0 * r * w.cos() * s[0] - r * r * s[1];
+                        (s[1], s[0]) = (s[0], v);
+                        out += v * if k == 0 { 1.0 } else { 0.6 };
+                    }
+                    // Two syllables.
+                    out * (std::f32::consts::PI * (part * 2.0).fract()).sin().powf(0.6) * (1.0 - part * 0.3)
                 })
                 .collect()
         }

@@ -370,6 +370,19 @@ mod tests {
 
     #[test]
     fn with_nobody_there_it_is_always_out_in_time() {
+        if let Some(seed) = std::env::var("TRACE").ok().and_then(|s| s.parse::<u64>().ok()) {
+            let mut b = Battle::new(seed, BattleConfig { bots: 0, ..BattleConfig::raid(0.0) });
+            let mut p = Runner::default();
+            while !b.over() {
+                let act = p.act(&b);
+                if b.step % 300 < 15 {
+                    let me = b.player();
+                    println!("TRACE {} at {:.1},{:.1},{:.1} mag {} spare {} {:?} loose {} goal {:?} by {:?}", b.step / 30, me.x, me.y, me.z, me.mag, me.spare, me.mags, b.loose(0), p, act.iter().map(|a| (&a.keys, a.dx, a.repeat.0)).collect::<Vec<_>>());
+                }
+                b.act_unseen(&act).unwrap();
+            }
+            return;
+        }
         let ends = raids(0, 12, Runner::default);
         assert!(ends.iter().all(|e| e.0 == End::Out && e.1 > 1000), "{ends:?}");
         // Also when little time is left.

@@ -577,7 +577,7 @@ mod tests {
         b.set_down(200.0, 200.0, 0.4);
         (b.loot.clear(), b.lying.clear());
         (b.fighters[0].armed, b.fighters[0].mag) = (true, 30);
-        let mut same = |b: &mut Battle, what: &str| {
+        let same = |b: &mut Battle, what: &str| {
             let frame = b.frame();
             let (bent, straight) = (read(&frame), read(&for_the_eye(&frame, &level_on(&frame).expect("the camera on his chest"), 0.0)));
             assert_eq!(bent, straight, "{what}");

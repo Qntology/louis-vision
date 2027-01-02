@@ -57,6 +57,9 @@ pub enum Word {
     Room(RoomWord),
     /// Somebody he has before his eyes, or before those of his drone.
     There(P),
+    /// Who is at that place? And: it is I, here.
+    Who { at: P },
+    Mine { at: P },
 }
 
 /// How far one of them is with his part at a door.
@@ -197,6 +200,8 @@ impl Squad {
         match &said.word {
             Word::Areas(all) => return Some(all.clone()),
             Word::Room(word) => self.rooms[said.by] = Some((*word, said.when)),
+            Word::Who { .. } => {}
+            Word::Mine { at } => if let Some(m) = self.mates[said.by].as_mut().filter(|m| m.when <= said.when) { (m.at, m.when) = (*at, said.when) },
             Word::There(at) => self.there.push((*at, said.when)),
             Word::Hears { from, way, metres } => self.heard.push((*from, *way, *metres, said.when)),
             Word::Above { flies, cover, seen } => {
