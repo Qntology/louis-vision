@@ -659,6 +659,12 @@ impl<'a> View<'a> {
             What::Prop(p) => p.model(point)?,
             // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
             What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => return None,
+            // What a hurt arm adds to a reload is not for the figure to know: it does all of it, only slower.
+            What::Person(f, i) if game.config.detailed && f.reload_left > 0 && game.wounds_load(i) > 1.0 => {
+                let mut as_if = f.clone();
+                as_if.reload_left = (f.reload_left as f32 / game.wounds_load(i)).ceil() as u32;
+                figure::people::somebody(game.seed, &as_if, i, game.doing(i), lean(c, f.yaw), point)
+            }
             What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
             What::Body(f, i) if game.config.detailed => figure::persons::fallen(game.seed, f, i, game.band_of(i), lean(c, f.yaw), point),
             What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),

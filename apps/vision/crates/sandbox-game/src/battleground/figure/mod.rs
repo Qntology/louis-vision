@@ -10,8 +10,12 @@ pub mod form;
 pub mod gloves;
 pub mod goods;
 pub mod gun_bodies;
+#[cfg(test)]
+mod hands_look;
 pub mod gun_parts;
 pub mod people;
+pub mod reloads;
+pub mod rig;
 pub mod persons;
 pub mod rifles;
 pub mod stuff;

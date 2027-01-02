@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::super::kit::{Parts, Piece, FOUR, GRIP, LAMP, LONGER, MAGAZINE, MUZZLE as AT_MUZZLE, QUICK, RAIL, SIGHT};
 use super::form::Airs;
-use super::gun_bodies::{body, end_of_magazine, magazine, Body, Dress, Goes, When, MAGS};
+use super::gun_bodies::{body, end_of_magazine, magazine, magazine_of, Body, Dress, Goes, When, MAGS};
 use super::gun_parts::{aside, beside, grip, muzzle, pull, sight, under};
 use super::people::MUZZLE;
 use super::solid::{add, frame, mul, paint, unit, Heap, Kind, Paint, V};
@@ -121,6 +121,11 @@ pub struct Cycle {
     pub since: Option<u32>,
     /// The magazine is out of it.
     pub empty: bool,
+    /// How far the bolt is held back, and the handle that does not go with it: 0 shut, 1 all the way.
+    pub bolt: f32,
+    pub handle: f32,
+    /// How long its magazine is, of the common one; 0: as its parts say.
+    pub length: f32,
 }
 
 /// A sling of webbing that hangs in a bow from behind to before, on its left.
@@ -260,6 +265,7 @@ struct Sets<'a> {
     stock: bool,
     lit: bool,
     back: f32,
+    handle: f32,
     airs: &'a Arc<Airs>,
 }
 
@@ -269,7 +275,7 @@ fn puts(b: &mut Bench, body: &Body, at: V, sets: &Sets, dress: &dyn Fn(Dress) ->
         if !there || b.point > p.until {
             continue;
         }
-        let o = if p.goes == Goes::Bolt { add(at, [0.0, 0.0, -0.048 * sets.back]) } else { at };
+        let o = match p.goes { Goes::Bolt => add(at, [0.0, 0.0, -0.048 * sets.back]), Goes::Handle => add(at, [0.0, 0.0, -0.048 * sets.handle]), Goes::Still => at };
         let o = b.at(o[0], o[1], o[2]);
         let small = b.all.fine;
         b.all.fine = small || p.until < 1.0;
@@ -297,7 +303,7 @@ fn whole(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool
     let small = std::mem::replace(&mut all.fine, false);
     let b = &mut Bench { all, o, axes: frame(dir, up), point };
     let airs = airs(g, parts, scope, does.empty, point);
-    let sets = Sets { bare: parts.0[SIGHT] == 0 && !scope, open: parts.0[AT_MUZZLE] == 0, stock, lit: false, back: match does.since { Some(0) => 1.0, Some(1) => 0.55, _ => 0.0 }, airs: &airs };
+    let sets = Sets { bare: parts.0[SIGHT] == 0 && !scope, open: parts.0[AT_MUZZLE] == 0, stock, lit: false, back: match does.since { Some(0) => 1.0, Some(1) => 0.55, _ => 0.0f32 }.max(does.bolt), handle: does.handle, airs: &airs };
     let dress = |d: Dress| finish(g, odd, d);
     puts(b, body(g), [0.0; 3], &sets, &dress);
     if b.point > CLOSE {
@@ -309,7 +315,8 @@ fn whole(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, scope: bool
     }
     if !does.empty {
         let c = match g { 1 => None, 3 => Some(Paint { kind: Kind::Phosphate, ..finish(g, odd, Dress::Steel) }), _ => Some(Paint { c: if odd >> 9 & 1 == 0 { [68.0, 68.0, 69.0] } else { [122.0, 106.0, 80.0] }, ..finish(g, odd, Dress::Shell) }) };
-        puts(b, magazine(g, parts.0[MAGAZINE] == LONGER), [0.0; 3], &sets, &|d| c.filter(|_| matches!(d, Dress::Shell | Dress::Blued)).unwrap_or_else(|| dress(d)));
+        let length = if does.length > 0.0 { does.length } else if parts.0[MAGAZINE] == LONGER { super::gun_bodies::LONGER } else { 1.0 };
+        puts(b, magazine_of(g, length), [0.0; 3], &sets, &|d| c.filter(|_| matches!(d, Dress::Shell | Dress::Blued)).unwrap_or_else(|| dress(d)));
     }
     if let Some(four) = sight(FOUR).filter(|_| scope && parts.0[SIGHT] == 0) {
         puts(b, four, [0.0; 3], &sets, &|d| if d == Dress::Lens { Paint { c: coat(FOUR), ..dress(d) } } else { dress(d) });
@@ -329,6 +336,14 @@ pub fn fit(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: 
     fixed(all, o, dir, up, gun, parts, lamp_on, point, false);
 }
 
+/// The same while the magazine is out: nothing hangs on it then.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_without_magazine(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: bool, point: f32) {
+    let mut parts = parts;
+    parts.0[MAGAZINE] = 0;
+    fixed(all, o, dir, up, gun, parts, lamp_on, point, false);
+}
+
 /// The same by itself: no gun is there to keep the sky from it.
 pub fn loose_part(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, point: f32) {
     fixed(all, o, dir, up, gun, parts, false, point, true);
@@ -343,7 +358,7 @@ fn fixed(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: bo
     let airs = if alone { Arc::new(Airs { all: all_on(g, parts, false, false).into_iter().filter(|p| p.2 != MAGAZINE).map(|(b, at, _)| (b.air.clone(), at)).collect() }) } else { airs(g, parts, parts.times() > 1.0, false, point) };
     let small = std::mem::replace(&mut all.fine, false);
     let b = &mut Bench { all, o, axes: frame(dir, up), point };
-    let sets = Sets { bare: false, open: false, stock: true, lit: lamp_on, back: 0.0, airs: &airs };
+    let sets = Sets { bare: false, open: false, stock: true, lit: lamp_on, back: 0.0, handle: 0.0, airs: &airs };
     for (body, at, slot) in all_on(g, parts, false, false).into_iter().filter(|p| p.2 != MAGAZINE) {
         puts(b, body, at, &sets, &|d| {
             let own = finish(0, 0, d);
@@ -368,21 +383,27 @@ fn fixed(all: &mut Heap, o: V, dir: V, up: V, gun: u8, parts: Parts, lamp_on: bo
 /// The magazine of this gun by itself, as it is taken out: from its upper end down along `down`, its front towards `fore`.
 #[allow(clippy::too_many_arguments)]
 pub fn loose_magazine(all: &mut Heap, top: V, down: V, fore: V, gun: u8, odd: u64, longer: bool, point: f32) {
+    magazine_by_itself(all, top, down, fore, gun, odd, if longer { super::gun_bodies::LONGER } else { 1.0 }, point, true);
+}
+
+/// The same of any length, and with no rounds at its lips if it is empty.
+#[allow(clippy::too_many_arguments)]
+pub fn magazine_by_itself(all: &mut Heap, top: V, down: V, fore: V, gun: u8, odd: u64, length: f32, point: f32, rounds: bool) {
     let g = gun as usize % 4;
     let z = unit(super::solid::sub(fore, mul(down, super::solid::dot(fore, down))));
     let y = mul(unit(down), -1.0);
     let axes = [super::solid::cross(y, z), y, z];
     let m = &MAGS[g];
     let o = add(top, add(mul(y, -m.from.1), mul(z, -m.from.0)));
-    let made = magazine(g, longer);
+    let made = magazine_of(g, length);
     let airs = Arc::new(Airs { all: vec![(made.air.clone(), [0.0; 3])] });
-    let sets = Sets { bare: true, open: true, stock: true, lit: false, back: 0.0, airs: &airs };
+    let sets = Sets { bare: true, open: true, stock: true, lit: false, back: 0.0, handle: 0.0, airs: &airs };
     let c = match g { 1 => finish(1, 3, Dress::Blued), 3 => finish(3, 3, Dress::Steel), _ => Paint { c: if odd >> 9 & 1 == 0 { [68.0, 68.0, 69.0] } else { [122.0, 106.0, 80.0] }, ..finish(g, 0, Dress::Shell) } };
     puts(&mut Bench { all, o, axes, point }, made, [0.0; 3], &sets, &|d| if d == Dress::Hole { finish(g, 0, d) } else { c });
     // The uppermost rounds look out of it.
     let b = &mut Bench { all, o: top, axes, point };
     let small = std::mem::replace(&mut b.all.fine, true);
-    for (x, y) in [(0.0035, 0.003), (-0.0035, -0.002)] {
+    for (x, y) in [(0.0035, 0.003), (-0.0035, -0.002)].into_iter().filter(|_| rounds) {
         b.drum([x, y, -m.half.1 * 0.8], [x, y, m.half.1 * 0.35], 0.0055, of(Kind::Brass, [206.0, 158.0, 78.0], 2));
         b.limb([x, y, m.half.1 * 0.35], [x, y, m.half.1 * 0.85], 0.0045, 0.0015, of(Kind::Brass, [176.0, 104.0, 66.0], 2));
     }
@@ -444,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_shot_drives_the_bolt_back_and_throws_a_case_that_falls() {
-        let brass = |since: Option<u32>| one(0, Parts::default(), 0.001, Cycle { since, empty: false }).all.iter().filter(|s| s.paint.kind == Kind::Brass).map(|s| s.ends[0].0).next();
+        let brass = |since: Option<u32>| one(0, Parts::default(), 0.001, Cycle { since, ..Cycle::default() }).all.iter().filter(|s| s.paint.kind == Kind::Brass).map(|s| s.ends[0].0).next();
         assert!(brass(None).is_none() && brass(Some(THROWN_FOR)).is_none());
         let (early, late) = (brass(Some(0)).unwrap(), brass(Some(8)).unwrap());
         assert!(late[0] > early[0] + 0.5 && len(sub(late, early)) < 1.5);

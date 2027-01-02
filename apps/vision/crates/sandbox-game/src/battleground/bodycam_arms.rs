@@ -13,7 +13,8 @@ use super::bodycam::{Lens, Pose, Worn, H, V, W};
 use super::figure::fittings;
 use super::figure::form::Airs;
 use super::figure::people::{self, bend};
-use super::figure::{gloves, persons, rifles};
+use super::figure::{gloves, persons, reloads, rifles, rig};
+use super::figure::rig::{FOREARM, UPPER_ARM};
 use super::figure::solid::{add, cross, dot, frame, len, lerp, lights, mul, paint, skin, sub, unit, Heap, Hit, Kind, Paint, Solid};
 use super::look::Style;
 use super::moves::soft;
@@ -34,6 +35,8 @@ const LOADS: V = [0.05, -0.085, 0.10];
 const TO_GRIP: f32 = 0.27;
 /// How far before its grip the left hand holds each gun.
 const FORE_HAND: [f32; 4] = [0.225, 0.215, 0.165, 0.235];
+/// Where the middle between his shoulders is taken to be from the camera, for what his hands do.
+const OWN_CHEST: V = [0.0, 0.06, -0.03];
 /// His shoulders beside the camera, left and right.
 const SHOULDERS: [V; 2] = [[-0.16, 0.0, 0.06], [0.21, 0.03, -0.10]];
 const ARM: f32 = 0.31;
@@ -106,8 +109,15 @@ fn forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, seed: u32) {
 }
 
 /// The same in his own clothes, with `detailed`.
-fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, strap): (Paint, Paint, Paint, Paint)) {
-    let elbow = bend(shoulder, &mut wrist, ARM, ARM, down);
+fn own_forearm(all: &mut Heap, mut shoulder: V, mut wrist: V, down: V, (sleeve, cuff, glove, strap): (Paint, Paint, Paint, Paint)) {
+    // His shoulder is never seen: it comes forward as far as the hand needs it, so that the arm is as long as a man's and ends in the glove.
+    let far = len(sub(wrist, shoulder));
+    let most = (UPPER_ARM + FOREARM) * 0.975;
+    if far > most {
+        shoulder = lerp(shoulder, wrist, 1.0 - most / far);
+    }
+    let elbow = bend(shoulder, &mut wrist, UPPER_ARM, FOREARM, down);
+    let long = len(sub(wrist, elbow)) / gloves::FOREARM * 1.10;
     let out = cross(unit(sub(wrist, elbow)), down);
     let y = unit(sub(wrist, elbow));
     let x = unit(sub(out, mul(y, dot(out, y))));
@@ -117,7 +127,7 @@ fn own_forearm(all: &mut Heap, shoulder: V, mut wrist: V, down: V, (sleeve, cuff
     let airs = made.airs();
     let kinds = [Paint { kind: Kind::Woven, ..sleeve }, Paint { kind: Kind::Woven, ..cuff }, Paint { kind: Kind::Glove, ..glove }, Paint { kind: Kind::Pad, ..strap }];
     for (form, c) in made.forms.iter().zip(kinds) {
-        all.made(elbow, axes, form, &airs, c);
+        all.made_as(elbow, axes, [1.0, long, 1.0], form, &airs, c);
         all.fine = true;
     }
     all.fine = false;
@@ -213,73 +223,51 @@ impl Battle {
         if self.air.is_some() || self.drives.is_some() || f.swims {
             return None;
         }
-        if f.armed && f.vault.is_none() {
+        if f.armed && f.vault.is_none() && self.config.detailed {
+            held_at = self.own_hands(&mut all, pose, &body, &down, clothes);
+            let mut calm = w;
+            calm.loads = 0.0;
+            let h = held(f, &calm, pose);
+            flash = f.kit.flashes(f.flash_left).then(|| add(h.grip, mul(h.dir, people::MUZZLE[f.gun as usize % 4] + 0.05)));
+        } else if f.armed && f.vault.is_none() {
             let h = held(f, &w, pose);
             let axes = frame(h.dir, h.up);
             let at = |x: f32, y: f32, z: f32| add(h.grip, place(&axes, [x, y, z]));
             let gun = f.gun as usize % 4;
             let odd = sandbox_world::rng::hash2(self.seed, self.me as i32, 5);
-            let detailed = self.config.detailed;
-            let away = if f.reload_left > 0 { soft(0.25, 1.0, (f.reload_left as f32 * 0.16).sin().abs()) } else { 0.0 };
-            let since = f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < rifles::THROWN_FOR);
-            if detailed {
-                rifles::rifle_before_him(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.scope, odd, AT_HAND, rifles::Cycle { since, empty: away > 0.0 });
-            } else {
-                people::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.scope, odd);
-            }
+            people::rifle(&mut all, h.grip, h.dir, h.up, f.gun, f.scope, odd);
             let in_gun = |p: V| { let d = sub(p, h.grip); [0, 1, 2].map(|k| dot(axes[k], d)) };
             let middle = |s: &Solid| in_gun(lerp(s.ends[0].0, s.ends[1].0, 0.5));
             // So near the glass a whole stock would hide half of the world: a thin one, as it can be drawn out and in.
-            if !detailed {
-                all.all.retain(|s| middle(s)[2] > -0.085 || middle(s)[1] < -0.05 && middle(s)[2] > -0.1);
-                all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, paint(Kind::Metal, [44.0, 45.0, 48.0]));
-            }
+            all.all.retain(|s| middle(s)[2] > -0.085 || middle(s)[1] < -0.05 && middle(s)[2] > -0.1);
+            all.drum(at(0.0, 0.0, -0.07), at(0.0, -0.004, -0.235), 0.0125, paint(Kind::Metal, [44.0, 45.0, 48.0]));
             let busy = soft(0.0, 1.0, w.loads);
             let holds = (busy == 0.0).then_some(FORE_HAND[gun]);
-            if detailed {
-                rifles::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
-                persons::hands(&mut rifles::Bench { all: &mut all, o: h.grip, axes, point: AT_HAND }, holds, clothes.2, clothes.3);
-                // All of it lies in one frame, and each part keeps the sky from the others.
-                let mut airs = all.all.first().and_then(|s| s.air.clone()).map_or_else(Airs::default, |a| (*a).clone());
-                airs.all.push((gloves::at_the_grip().air.clone(), [0.0; 3]));
-                airs.all.extend(holds.map(|z| (gloves::at_the_fore_end().air.clone(), [0.0, 0.0, z])));
-                let airs = Arc::new(airs);
-                all.all.iter_mut().filter(|s| s.air.is_some()).for_each(|s| s.air = Some(airs.clone()));
-            } else {
-                fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
-                close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
-                hands(&mut all, &at, holds);
-            }
+            fittings::fit(&mut all, h.grip, h.dir, h.up, f.gun, f.kit.parts, f.kit.lamp_on);
+            close_by(&mut all, &at, axes, gun, !f.scope && f.kit.parts.0[super::kit::SIGHT] == 0);
+            hands(&mut all, &at, holds);
             let mut left = at(-0.045, -0.088, FORE_HAND[gun] - 0.085);
             if busy > 0.0 {
                 // At the magazine, down to the belt and up again with another, as others see him do it.
                 let away = (f.reload_left as f32 * 0.16).sin().abs();
                 let gone = if f.reload_left > 0 { soft(0.25, 1.0, away) } else { 0.0 };
-                if gone > 0.0 && !detailed {
+                if gone > 0.0 {
                     // What he has in his hand is not in the gun.
                     all.all.retain(|s| { let m = middle(s); !(m[1] < -0.055 && (0.06..0.20).contains(&m[2]) && m[0].abs() < 0.008) });
                 }
                 let mag = add(at(-0.01, -0.13, 0.10), place(&body, [-0.10 * gone, -0.17 * gone, -0.08 * gone]));
                 let to = lerp(at(-0.004, -0.053, FORE_HAND[gun]), mag, busy);
                 left = lerp(left, add(to, place(&body, [-0.045, -0.045, -0.07])), busy);
-                if detailed { persons::shut_hand(&mut all, left, to, clothes.2) } else { fist(&mut all, left, to) }
-                if gone > 0.0 && detailed {
-                    rifles::loose_magazine(&mut all, add(to, mul(axes[1], 0.135)), mul(axes[1], -1.0), axes[2], f.gun, odd, false, AT_HAND);
-                } else if gone > 0.0 {
+                fist(&mut all, left, to);
+                if gone > 0.0 {
                     let black = paint(Kind::Metal, [52.0, 53.0, 56.0]);
                     all.flat_limb(add(to, mul(axes[1], 0.015)), add(to, mul(axes[1], 0.135)), 0.028, 0.028, axes[2], 0.4, black);
                 }
             }
             let right = at(0.03, -0.095, -0.115);
-            if detailed {
-                own_forearm(&mut all, shoulders[0], left, down[0], clothes);
-                own_forearm(&mut all, shoulders[1], right, down[1], clothes);
-            } else {
-                forearm(&mut all, shoulders[0], left, down[0], 3);
-                forearm(&mut all, shoulders[1], right, down[1], 4);
-            }
-            held_at = all.all.iter().find_map(|s| s.air.clone()).filter(|_| detailed).map(|air| (air, axes, h.grip));
-            flash = f.kit.flashes(f.flash_left).then(|| at(0.0, 0.006, people::MUZZLE[gun] + 0.05));
+            forearm(&mut all, shoulders[0], left, down[0], 3);
+            forearm(&mut all, shoulders[1], right, down[1], 4);
+                        flash = f.kit.flashes(f.flash_left).then(|| at(0.0, 0.006, people::MUZZLE[gun] + 0.05));
         } else {
             // Empty hands go with his steps.
             let s = (f.legs.turn * std::f32::consts::TAU).sin() * f.legs.goes * (0.4 + 0.6 * f.legs.run);
@@ -303,6 +291,59 @@ impl Battle {
         }
         let near = squares(&all.all, pose);
         Some(Arms { game: self, pose: *pose, all: all.all, near, flash, held_at, style: Style::of(self.seed, self.config.strange) })
+    }
+
+    /// With `detailed`: the gun and both arms, doing what others see him do (figure/rig.rs). Gives the air about the gun.
+    fn own_hands(&self, all: &mut Heap, pose: &Pose, body: &[V; 3], down: &[V; 2], clothes: (Paint, Paint, Paint, Paint)) -> Option<(Arc<Airs>, [V; 3], V)> {
+        let mut f = self.player().clone();
+        // What a hurt arm adds to a reload only slows it.
+        f.reload_left = (f.reload_left as f32 / self.wounds_load(self.me)).ceil() as u32;
+        let w = self.worn_by(self.me);
+        let mut calm = w;
+        calm.loads = 0.0;
+        let h = held(&f, &calm, pose);
+        let holds = (h.grip, h.dir, h.up);
+        let chest = reloads::Frame { o: place(body, OWN_CHEST), a: *body };
+        let lies = soft(0.0, 1.0, f.level() - 1.0);
+        let done = rig::does(&f, holds, &chest, rig::fore_at(f.gun), lies, f.vault.is_none() && !f.is_kicking(), f.y - pose.at[1]);
+        let (gun, hand, act, grenade) = done.map_or((holds, [rig::Hand::Fore(rig::fore_at(f.gun)), rig::Hand::Grip], None, None), |d| (d.gun, d.hand, d.act, d.grenade));
+        let axes = frame(gun.1, gun.2);
+        let at = |p: V| add(gun.0, place(&axes, p));
+        let odd = sandbox_world::rng::hash2(self.seed, self.me as i32, 5);
+        let since = f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < rifles::THROWN_FOR);
+        let cycle = rifles::Cycle { since, empty: act.is_some_and(|a| !a.in_gun), bolt: act.map_or(0.0, |a| a.bolt), handle: act.map_or(0.0, |a| a.handle), length: act.map_or(0.0, |a| a.length) };
+        rifles::rifle_before_him(all, gun.0, gun.1, gun.2, f.gun, f.kit.parts, f.scope, odd, AT_HAND, cycle);
+        if cycle.empty {
+            rifles::fit_without_magazine(all, gun.0, gun.1, gun.2, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
+        } else {
+            rifles::fit(all, gun.0, gun.1, gun.2, f.gun, f.kit.parts, f.kit.lamp_on, AT_HAND);
+        }
+        let fore = match hand[0] { rig::Hand::Fore(z) => Some(z), _ => None };
+        let grips = matches!(hand[1], rig::Hand::Grip);
+        persons::hands(&mut rifles::Bench { all: &mut *all, o: gun.0, axes, point: AT_HAND }, grips, fore, clothes.2, clothes.3);
+        // All of it lies in one frame, and each part keeps the sky from the others.
+        let mut airs = all.all.first().and_then(|s| s.air.clone()).map_or_else(Airs::default, |a| (*a).clone());
+        airs.all.extend(grips.then(|| (gloves::at_the_grip().air.clone(), [0.0; 3])));
+        airs.all.extend(fore.map(|z| (gloves::at_the_fore_end().air.clone(), [0.0, 0.0, z])));
+        let airs = Arc::new(airs);
+        all.all.iter_mut().filter(|s| s.air.is_some()).for_each(|s| s.air = Some(airs.clone()));
+        for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+            let wrist = match hand[k] {
+                rig::Hand::Grip => at(rig::GRIP_WRIST),
+                rig::Hand::Fore(z) => at(add(rig::FORE_WRIST, [0.0, 0.0, z])),
+                rig::Hand::Free(palm, shut) => {
+                    persons::free_hand(all, palm.at, palm.ahead, palm.back, -side, shut, clothes.2, AT_HAND);
+                    palm.wrist()
+                }
+                rig::Hand::Loose(p) => p,
+            };
+            own_forearm(all, place(body, SHOULDERS[k]), wrist, down[k], clothes);
+        }
+        persons::in_his_hands(all, (act, grenade, &chest), &f, odd, AT_HAND);
+        if let Some(a) = act.filter(|a| a.bag > 0.0) {
+            persons::own_bag(all, self.seed, self.me, &chest, (a.bag, a.open), AT_HAND);
+        }
+        Some((airs, axes, gun.0))
     }
 
     /// How many milliseconds his arms and his gun take by themselves, for who measures it (examples/battle_gunsmith.rs). None: none are seen.
