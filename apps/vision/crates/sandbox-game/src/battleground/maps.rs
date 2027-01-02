@@ -260,6 +260,20 @@ mod tests {
     }
 
     #[test]
+    fn every_window_of_a_wall_has_its_own_glass_and_no_door_has_any() {
+        for map in asked() {
+            let b = Battle::new(2, BattleConfig::raid_on(map, 0.0));
+            for h in b.houses.iter() {
+                for o in h.openings.iter().filter(|o| o.pane.is_some()) {
+                    let p = &b.blocks[o.pane.unwrap() as usize];
+                    let k = if (o.out / std::f32::consts::FRAC_PI_2).round() as i32 % 2 == 0 { 0 } else { 1 };
+                    assert!(o.window != (p.solid == super::super::world::Solid::Door) && (!o.window || ((p.lo[k] + p.hi[k]) / 2.0 - o.at[k * 2]).abs() < 0.05), "{map:?}: {o:?} {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_match_on_it_begins_in_time_and_goes_on() {
         for map in asked() {
             let since = std::time::Instant::now();

@@ -405,7 +405,7 @@ impl Plan {
                 point(&mut o.at);
                 o.out = if k == 0 { -o.out } else { PI - o.out };
             }
-            if let Some((foot, head)) = &mut h.stairs {
+            for (foot, head) in h.stairs.iter_mut().chain(&mut h.upper) {
                 point(foot);
                 point(head);
             }

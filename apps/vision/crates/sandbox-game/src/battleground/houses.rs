@@ -254,6 +254,8 @@ pub(super) struct Design {
     cable: bool,
     /// By storey and side: 0 to z, 1 to x, 2 and 3 the other way.
     gaps: [[Option<Gap>; 4]; 3],
+    /// Where a side of a storey has more than one, as on the maps of the raids: the others, by storey and side.
+    more: Vec<(u8, u8, Gap)>,
     /// Where its clouds begin: no two houses are stained alike.
     shift: [f32; 2],
     /// Whether the plaster has come off in places.
@@ -428,7 +430,8 @@ impl Design {
         let below = (!rough && dice.next_f32() < 0.45).then(|| { let c = [[122.0, 142.0, 132.0], [146.0, 112.0, 88.0], [112.0, 128.0, 142.0], [152.0, 146.0, 132.0]][dice.below(4) as usize]; tint(&mut dice, c, 0.1) });
         let lies = |dice: &mut Rng| match dice.below(5) { 0 | 1 => Floor::Tiles, 2 | 3 => Floor::Planks, _ => Floor::Screed };
         let floors = [if made == Made::Metal { Floor::Screed } else { lies(&mut dice) }, if dice.next_f32() < 0.7 { Floor::Planks } else { Floor::Tiles }];
-        let mut gaps = [[None; 4]; 3];
+        let mut gaps = [[None::<Gap>; 4]; 3];
+        let mut more = Vec::new();
         let doors: Vec<usize> = home.openings.iter().filter(|o| !o.window).map(|o| side_of(o.out)).collect();
         // People live in houses of plaster and in those with two storeys; of what is built of sheets, bare blocks or boards most only keeps things.
         let stores = match made { Made::Metal => 1.0, Made::Blocks => 0.9, Made::Timber(_) => 0.8, Made::Plaster => 0.0 };
@@ -442,7 +445,11 @@ impl Design {
             let k = side_of(o.out);
             let half = if !o.window { doorway } else if !works && doors.contains(&k) { 1.1 } else { 0.9 };
             let s = if k % 2 == 0 { o.at[0] - home.lo[0] } else { o.at[2] - home.lo[1] };
-            gaps[(o.storey as usize).min(2)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
+            let own = &mut gaps[(o.storey as usize).min(2)][k];
+            if let (true, Some(was)) = (works, *own) {
+                more.push((o.storey.min(2) as u8, k as u8, was));
+            }
+            *own = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
         }
         let mut lights = [Vec::new(), Vec::new(), Vec::new()];
         for o in open() {
@@ -492,6 +499,7 @@ impl Design {
             pipe: made != Made::Metal && dice.next_f32() < 0.6,
             cable: dice.next_f32() < 0.6,
             gaps,
+            more,
         };
         if works { look.of_a_works(home) } else { look }
     }
@@ -520,6 +528,19 @@ impl Design {
             })
             .filter(|b| (0..2).all(|k| b.hi[k] - b.lo[k] > 0.05))
             .collect()
+    }
+
+    /// The gap of a side that is nearest to a place along it.
+    fn gap_near(&self, storey: usize, side: usize, s: f32) -> Option<Gap> {
+        let far = |g: &Gap| ((g.a + g.b) / 2.0 - s).abs();
+        let first = self.gaps[storey][side];
+        if self.more.is_empty() { first } else { first.into_iter().chain(self.more.iter().filter(|m| (m.0 as usize, m.1 as usize) == (storey, side)).map(|m| m.2)).min_by(|a, b| far(a).total_cmp(&far(b))) }
+    }
+
+    /// Whether no gap of a side comes nearer than `off` to what is `half` broad on both sides of a place.
+    fn clear_of_gaps(&self, storey: usize, side: usize, s: f32, half: f32, off: f32) -> bool {
+        let clear = |g: &Gap| s + half < g.a - off || s - half > g.b + off;
+        self.gaps[storey][side].as_ref().is_none_or(clear) && self.more.iter().filter(|m| (m.0 as usize, m.1 as usize) == (storey, side)).all(|m| clear(&m.2))
     }
 
     /// Up to where a place is in it. On the roof of a part of a works stands the next.
@@ -563,7 +584,7 @@ impl Design {
         let (tx, tz) = (way(0), way(1));
         let (t, side) = if tx < tz { (tx, if sun[0] > 0.0 { 1 } else { 3 }) } else { (tz, if sun[2] > 0.0 { 0 } else { 2 }) };
         let (v, s) = (p[1] + sun[1] * t - base, if side % 2 == 0 { p[0] + sun[0] * t - self.lo[0] } else { p[2] + sun[2] * t - self.lo[1] });
-        let Some(g) = self.gaps[storey][side].filter(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)])) else { return 0.0 };
+        let Some(g) = self.gap_near(storey, side, s).filter(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)])) else { return 0.0 };
         let soft = 0.006 + 0.0093 * t;
         let past = |off: f32| (off / (2.0 * soft) + 0.5).clamp(0.0, 1.0);
         let whole = past((s - g.a).min(g.b - s)) * past((v - g.low).min(g.high - v));
@@ -585,7 +606,7 @@ impl Design {
         let (tx, tz) = (way(0), way(1));
         let (t, side) = if tx < tz { (tx, if sun[0] > 0.0 { 1 } else { 3 }) } else { (tz, if sun[2] > 0.0 { 0 } else { 2 }) };
         let (v, s) = (p[1] + sun[1] * t - base, if side % 2 == 0 { p[0] + sun[0] * t - self.lo[0] } else { p[2] + sun[2] * t - self.lo[1] });
-        self.gaps[storey][side].is_some_and(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)]) && s > g.a && s < g.b && v > g.low && v < g.high)
+        self.gap_near(storey, side, s).is_some_and(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)]) && s > g.a && s < g.b && v > g.low && v < g.high)
     }
 }
 
@@ -701,8 +722,8 @@ impl Homes {
             let floor = h.floor;
             for o in h.openings.iter_mut().filter(|o| o.window && o.pane.is_none() && !o.is_well(floor)) {
                 let k = side_of(o.out);
-                let Some(g) = designs[i].gaps[(o.storey as usize).min(2)][k] else { continue };
                 let (base, along) = (o.at[1] - 1.6, k % 2);
+                let Some(g) = designs[i].gap_near((o.storey as usize).min(2), k, o.at[along * 2] - h.lo[along]).filter(|g| !g.door) else { continue };
                 let mut b = Block { lo: [o.at[0] - 0.02, o.at[2] - 0.02], hi: [o.at[0] + 0.02, o.at[2] + 0.02], y: [base + g.low, base + g.high], solid: Solid::Glass };
                 (b.lo[along], b.hi[along]) = (h.lo[along] + g.a, h.lo[along] + g.b);
                 o.pane = Some(blocks.len() as u32);
@@ -980,9 +1001,9 @@ impl Design {
         }
         // Rain draws dirt down from the roof and from under every sill.
         let dirty = 0.35 + 0.65 * (0.5 * self.worn + 0.5 * worn);
-        let gap = self.gaps[storey][side];
+        let gap = self.gap_near(storey, side, at.s);
         let under = |g: Gap, below: f32| { let down = g.low + below - at.v; !g.door && down > 0.0 && down < 1.5 && at.s > g.a - 0.3 && at.s < g.b + 0.3 };
-        let above = if storey + 1 < self.storeys.max(if two_storeys { 2 } else { 1 }) { self.gaps[storey + 1][side] } else { None };
+        let above = if storey + 1 < self.storeys.max(if two_storeys { 2 } else { 1 }) { self.gap_near(storey + 1, side, at.s) } else { None };
         let runs = to_eaves < 1.9 || gap.is_some_and(|g| under(g, 0.0)) || above.is_some_and(|g| under(g, STOREY));
         let streak = if !runs { 0.0 } else { 0.5 + 0.72 * (cloud(u / 1.7, w / 19.0, (ps / 1.7).max(pv / 19.0)) + cloud(u / 4.9 + 0.3, w / 27.0, (ps / 4.9).max(pv / 27.0)) - 1.0) };
         let mut stain = rise(0.42, 0.85, streak) * (1.0 - to_eaves / 1.9).clamp(0.0, 1.0);
@@ -1161,7 +1182,7 @@ impl Design {
             c = mix(c, times(self.trim, 0.9), foot);
             c = times(c, 1.0 - 0.3 * band(at.g, 0.12, 0.14, pv));
             let hung = 1.2 + dice01(self.seed, side as i32, 60 + storey as i32) * (long - 2.4);
-            let free = self.gaps[storey][side].is_none_or(|g| hung < g.a - 0.8 || hung > g.b + 0.8);
+            let free = self.clear_of_gaps(storey, side, hung, 0.0, 0.8);
             if free && at.v > 1.2 && (at.s - hung).abs() < 0.7 {
                 let kind = dice01(self.seed, side as i32, 70 + storey as i32);
                 let (w, h) = (0.24 + 0.24 * kind, 0.3 + 0.12 * kind);
@@ -1176,7 +1197,7 @@ impl Design {
             }
         }
         let mut sky = 1.0;
-        if let Some(g) = self.gaps[storey][side] {
+        if let Some(g) = self.gap_near(storey, side, at.s) {
             let frame = band(at.s, g.a - 0.09, g.b + 0.09, ps) * band(at.v, if g.door { -1.0 } else { g.low - 0.05 }, g.high + 0.09, pv);
             c = mix(c, times(self.trim, 0.85 + 0.25 * fine), frame);
             let turn = band(at.s, g.b + 0.22, g.b + 0.31, ps) * band(at.v, 1.15, 1.25, pv);
