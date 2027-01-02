@@ -101,6 +101,10 @@ pub struct Plan {
     /// Where there is real land between the slabs, and the trees on it.
     pub meadows: Vec<Meadow>,
     pub trees: Vec<Tree>,
+    /// What stands out of doors, or in halls, and is more than boxes (outdoor_things.rs).
+    pub things: Vec<super::outdoor_things::Standing>,
+    /// Whether its houses are furnished as those of the island are, each room by what it is for.
+    pub furnished: bool,
 }
 
 /// A piece of real land, from whole metre to whole metre: grass and bushes grow on it by themselves. No slab lies on it, and nothing is under it.
@@ -166,6 +170,22 @@ pub struct Exit {
 }
 
 impl Plan {
+    /// What the rooms on a storey of a house are furnished for, if the plan says what they are.
+    pub(super) fn use_of(&self, house: usize, storey: u32) -> Option<super::furniture::Use> {
+        use super::furniture::Use as For;
+        let (h, y) = (&self.houses[house], self.houses[house].floor + storey as f32 * STOREY);
+        let at = [(h.lo[0] + h.hi[0]) / 2.0, y, (h.lo[1] + h.hi[1]) / 2.0];
+        let room = self.rooms.iter().find(|r| (r.1.y - y).abs() < 0.3 && r.1.holds(at))?.0;
+        Some(match room {
+            Use::Office => For::Office,
+            Use::Canteen => For::Kitchen,
+            Use::Lockers => For::Bedroom,
+            Use::FirstAid => For::Bath,
+            Use::Workshop => For::Workshop,
+            _ => For::Store,
+        })
+    }
+
     /// The gate that is open to everybody.
     pub fn gate(&self) -> Area {
         self.exits[0].area
@@ -387,6 +407,9 @@ impl Plan {
         }
         for t in &mut self.trees {
             t.at[k] = size - t.at[k];
+        }
+        for t in &mut self.things {
+            (t.at[k], t.x[k], t.z[k]) = (size - t.at[k], -t.x[k], -t.z[k]);
         }
         for c in &mut self.chests {
             point(&mut c.at);
