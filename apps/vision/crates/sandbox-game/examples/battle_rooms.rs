@@ -16,8 +16,9 @@ fn mean(v: &[f32]) -> (f32, f32) {
 }
 
 fn scene(c: char) -> Scene {
-    let (players, inside, drone) = match c.to_ascii_lowercase() { 'a' => (1, 1, false), 'e' => (1, 0, false), 'f' => (1, 1, true), 'b' => (2, 2, false), 'g' => (2, 2, true), 's' => (1, 1, false), 'c' => (4, 3, false), _ => (4, 3, true) };
-    Scene { players, inside, dark: if c.is_ascii_uppercase() { 1.0 } else { 0.0 }, drone, old_bots: std::env::var_os("OLD_BOTS").is_some(), above: c.eq_ignore_ascii_case(&'s') }
+    let (players, inside, drone) = match c.to_ascii_lowercase() { 'a' => (1, 1, false), 'e' => (1, 0, false), 'f' => (1, 1, true), 'b' => (2, 2, false), 'g' => (2, 2, true), 's' => (1, 1, false), 'h' => (1, 1, false), 'k' => (2, 2, false), 'c' => (4, 3, false), _ => (4, 3, true) };
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    Scene { players, inside, dark: if c.is_ascii_uppercase() { 1.0 } else { 0.0 }, drone, old_bots: std::env::var_os("OLD_BOTS").is_some(), above: c.eq_ignore_ascii_case(&'s'), holds: matches!(c.to_ascii_lowercase(), 'h' | 'k'), late: number("LATE"), gives: number("GIVES") as u8 }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for (i, f) in b.fighters.iter().enumerate().filter(|(_, f)| f.alive) {
                     let in_ = b.room_of([f.x, f.y + 0.1, f.z]).is_some();
                     let says = all.get(i).map_or(f.bot_says(), |p| p.rooms.says());
-                    println!("t{} {i} at {:.1},{:.1} yaw {:.0} pitch {:.2} lean {:.1} health {:.0} mag {} {} {says}", b.step, f.x, f.z, f.yaw.to_degrees().rem_euclid(360.0), f.pitch, f.lean, f.health, f.mag, if in_ { "in" } else { "out" });
+                    println!("t{} {i} at {:.1},{:.1} yaw {:.0} pitch {:.2} lean {:.1} health {:.0} mag {} {}{} {says}", b.step, f.x, f.z, f.yaw.to_degrees().rem_euclid(360.0), f.pitch, f.lean, f.health, f.mag, if in_ { "in" } else { "out" }, if f.blind > 0 { format!(" blind {}", f.blind) } else { String::new() });
                 }
                 b.drones.iter().for_each(|d| println!("t{} drone of {} at {:.1?} {:?}", b.step, d.by, d.at, d.goes));
             }
@@ -52,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (k, name) in ["rules", "without"].iter().enumerate() {
             let of = |f: &dyn Fn(&Came) -> f32| { let (m, e) = mean(&all.iter().map(|a| f(&a[k])).collect::<Vec<_>>()); format!("{m:5.2} +- {e:.2}") };
             let sum = |f: &dyn Fn(&Came) -> u32| all.iter().map(|a| f(&a[k])).sum::<u32>();
-            println!("  {name:8} won {} lived {} seconds {} first hit {} shown {} | mates hit {} passed {} swept {} | in {} too soon {} | stuns {} flown {} given up {} cleared {}", of(&|c| f32::from(u8::from(c.won))), of(&|c| c.lived), of(&|c| c.seconds), of(&|c| c.first as f32), of(&|c| c.shown_s), sum(&|c| c.mates_hit), sum(&|c| c.mates_passed), sum(&|c| c.swept), sum(&|c| c.went_in), sum(&|c| c.alone_in), sum(&|c| c.stuns), sum(&|c| c.flown), sum(&|c| c.given_up), sum(&|c| u32::from(c.cleared)));
+            println!("  {name:8} won {} lived {} seconds {} first hit {} shown {} | mates hit {} passed {} swept {} | in {} too soon {} | stuns {} flown {} given up {} cleared {} | thrown at them {} blasts {} harm {} blinded {} planned {} off walls {} bursts {} shaken {}", of(&|c| f32::from(u8::from(c.won))), of(&|c| c.lived), of(&|c| c.seconds), of(&|c| c.first as f32), of(&|c| c.shown_s), sum(&|c| c.mates_hit), sum(&|c| c.mates_passed), sum(&|c| c.swept), sum(&|c| c.went_in), sum(&|c| c.alone_in), sum(&|c| c.stuns), sum(&|c| c.flown), sum(&|c| c.given_up), sum(&|c| u32::from(c.cleared)), sum(&|c| c.thrown_at), sum(&|c| c.blasts), sum(&|c| c.blast_harm as u32), sum(&|c| c.blinded), sum(&|c| c.planned), sum(&|c| c.off_walls), sum(&|c| c.bursts), sum(&|c| c.shaken));
         }
         let more = mean(&all.iter().map(|a| f32::from(u8::from(a[0].won)) - f32::from(u8::from(a[1].won))).collect::<Vec<_>>());
         let lives = mean(&all.iter().map(|a| a[0].lived - a[1].lived).collect::<Vec<_>>());

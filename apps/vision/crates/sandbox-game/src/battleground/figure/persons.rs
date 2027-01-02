@@ -756,6 +756,7 @@ fn shouldered(mut p: Pose, f: &Fighter, raised: f32) -> Pose {
 /// As [`super::people::somebody`], who is the plainer one.
 pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2], point: f32) -> Model {
     let mut wear = Wear::of(seed, who);
+    wear.skin = super::people::weathered(wear.skin);
     let more = More::of(seed, who, &wear);
     let (level, pose) = (f.level(), shouldered(pose_of(seed, f, who, doing, lean), f, doing.raised));
     let mut all = heap(point);
@@ -794,7 +795,8 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
 
 /// As [`super::people::fallen`].
 pub fn fallen(seed: u64, f: &Fighter, who: usize, side: u8, lean: [f32; 2], point: f32) -> Model {
-    let wear = Wear::of(seed, who);
+    let mut wear = Wear::of(seed, who);
+    wear.skin = super::people::weathered(wear.skin);
     let more = More::of(seed, who, &wear);
     let odd = hash2(seed ^ 0x6661_6c6c, who as i32, (f.x * 3.0) as i32 ^ (f.z * 7.0) as i32);
     let (mut all, pose) = (heap(point), lies(odd));

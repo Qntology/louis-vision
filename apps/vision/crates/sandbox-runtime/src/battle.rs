@@ -165,20 +165,26 @@ impl Runtime {
 
     /// `battle_act { chunk: [{keys, buttons, dx, dy, scroll, repeat}] }`: 한 번에 1~300걸음(한 걸음 1/30초). 끝난 뒤의 화면과 그동안의 소리를 돌려줍니다.
     /// 빈 `chunk` 는 걸음 없이 지금 화면만 보여 줍니다. `frame: false` 면 그림을 그리지 않고 소리만 돌려줍니다.
+    /// `watch: true` 는 사람이 볼 화면입니다: 규칙이 모자이크를 정했으면(`field`) 머리를 덮어 줍니다. 놀이꾼에게 줄 그림에는 쓰지 않습니다.
     pub fn api_battle_act(&mut self, args: &Value) -> Result<Value, String> {
         let battle = self.battle.as_mut().ok_or(NOT_HERE)?;
         let chunk: Vec<StepInput> = match args.get("chunk") {
             Some(c) => serde_json::from_value(c.clone()).map_err(|e| format!("chunk 를 읽을 수 없습니다: {e}"))?,
             None => Vec::new(),
         };
+        let watch = args.get("watch").and_then(Value::as_bool) == Some(true);
         if chunk.is_empty() {
             let game = &battle.game;
-            return Ok(shown_json(&Shown { step: game.step, frame: game.frame(), audio: Vec::new(), over: game.over() }));
+            return Ok(shown_json(&Shown { step: game.step, frame: if watch { game.for_people() } else { game.frame() }, audio: Vec::new(), over: game.over() }));
         }
         if args.get("frame").and_then(Value::as_bool) == Some(false) {
             let (step, audio, over) = battle.game.act_unseen(&chunk)?;
             let audio: Vec<u8> = audio.iter().flat_map(|v| v.to_le_bytes()).collect();
             return Ok(json!({"ok": true, "step": step, "over": over, "audio_base64": STANDARD.encode(&audio)}));
+        }
+        if watch {
+            let (step, audio, over) = battle.game.act_unseen(&chunk)?;
+            return Ok(shown_json(&Shown { step, frame: battle.game.for_people(), audio, over }));
         }
         battle.game.act(&chunk).map(|shown| shown_json(&shown))
     }
@@ -516,5 +522,23 @@ mod tests {
         assert!(drill["end"]["passed"].is_boolean() && drill["end"]["level"] == "low");
         assert!(rt.api_call("battle_drill", &json!({"drill": "dance", "seed": 4})).is_err());
         assert!(runtime("minecraft_like").api_call("battle_play", &json!({})).unwrap_err().contains("battleground"));
+    }
+
+    #[test]
+    fn who_watches_gets_heads_under_a_mosaic_and_the_player_does_not() {
+        let mut rt = runtime("battleground");
+        let mut game = Battle::new(984_905, BattleConfig { size_m: 400.0, bots: 1, like: false, ..BattleConfig::field() });
+        game.loot.clear();
+        let at = (0..3000u32).map(|n| (60.0 + (n % 56) as f32 * 5.0, 60.0 + (n / 56) as f32 * 5.0)).find(|(x, z)| game.land.height(*x, *z) > 0.8 && game.free(*x, *z) && game.free(*x, *z + 2.5)).unwrap();
+        game.set_down(at.0, at.1, 0.0);
+        let y = game.land.surface(at.0, at.1 + 2.5);
+        let him = &mut game.fighters[1];
+        (him.x, him.y, him.z, him.yaw, him.alive, him.armed, him.helmet) = (at.0, y, at.1 + 2.5, std::f32::consts::PI, true, false, false);
+        rt.battle.as_mut().unwrap().game = game;
+        let mut picture = |args: Value| rt.api_call("battle_act", &args).unwrap()["rgb_base64"].as_str().unwrap().to_string();
+        let (eye, watched) = (picture(json!({})), picture(json!({"watch": true})));
+        assert!(eye != watched && eye.len() == watched.len());
+        assert!(eye == picture(json!({"watch": false})), "the player's picture is the one without");
+        assert!(!picture(json!({"chunk": [{"repeat": 1}], "watch": true})).is_empty());
     }
 }

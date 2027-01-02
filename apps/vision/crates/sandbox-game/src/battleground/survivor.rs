@@ -41,6 +41,10 @@ mod throws;
 /// Into rooms: alone, as a squad, and with the drone first.
 #[path = "rooms_in.rs"]
 pub mod rooms_in;
+#[path = "rooms_throws.rs"]
+mod rooms_throws;
+#[path = "rooms_hold.rs"]
+pub mod rooms_hold;
 #[path = "rooms_together.rs"]
 mod rooms_together;
 #[path = "rooms_drone.rs"]
@@ -231,6 +235,12 @@ struct Scan {
 pub struct Survivor {
     /// It puts what it hears people walk on beside what its map shows.
     reads_the_ground: bool,
+    /// It keeps its rifle at the shoulder, also while it thinks (rooms_in.rs, rooms_hold.rs).
+    ready: bool,
+    ready_before: bool,
+    /// How the head went in the last steps of the act before in which nothing could be heard yet, their sound, and the step they ended with.
+    unheard: (Vec<f32>, Vec<i16>),
+    unheard_to: u64,
     /// Rounds in its rifle and beside it as last read, and how many looks in a row said so.
     rifle: (u32, u32, u32),
     /// Its last act loaded; and for how many steps that act held the trigger.
@@ -544,6 +554,9 @@ const ROUND_A_CORNER_M: f32 = 9.5;
 /// Looks at the map beside a house without getting in.
 const GIVES_UP_AFTER: u32 = 16;
 
+/// Nearer than that it aims at a head, where a body has parts.
+const HEADS_M: f32 = 16.0;
+
 /// Whether a rule is tried: `BATTLE_TRY=settle,cover`. One program then plays both ways, and the island stays the same.
 pub(super) fn on_trial(rule: &str) -> bool {
     std::env::var("BATTLE_TRY").is_ok_and(|names| names.split(',').any(|name| name == rule))
@@ -553,6 +566,10 @@ impl Default for Survivor {
     fn default() -> Self {
         Survivor {
             reads_the_ground: false,
+            ready: false,
+            ready_before: false,
+            unheard: Default::default(),
+            unheard_to: 0,
             chest: false, lights_seen: 0, dark_at: 0, own: Default::default(), hands: Default::default(), body: Default::default(), size_m: 800.0, heals_again_at: 0, rifle: (0, 0, 0), loads: false, faces: None, odd: (0.0, 0), fires: 0, settled: 0, lies: false, pitch: 0.0, chart: Chart::default(), searched: Vec::new(), not_in: Vec::new(), ran: None, last_way: None, want: None, scan: None, sees_ways: false, search: 0, round_it: (0, 0, (0.0, 0.0)), doors_seen: (0, 0), was_outside: None, hold: 0, stuck: 0, hurry: false,
             left_side: false, after_thing: 0, sounds: SoundMap::default(), rounds: Rounds::default(), listens: 0, went: Vec::new(), in_ears: (Vec::new(), 0), loud: false, watched: 0, indoors: false, house_m: None, shoulders: false, kneels: false, low: false, shown: Vec::new(), doubts: on_trial("doubts"), stoops: on_trial("stoops"), quiet: on_trial("quiet"), bursts: (0, 0.0, 0), by_eye: 0, shot_at: None, boxed: 0,
             vaults: false, holes: Vec::new(), openings: Vec::new(), wants_into: None, tried_way: None, wants_house: None, round: Round::default(), went_to: Vec::new(), got_out: false, shut_for: 0, fresh: false, entered: false, came_down: true, boxed_at: None, held: 0, claims: 0, at_door: None, opened: 0, leapt: None, no_window: Vec::new(), leaps: 0, told_all: false, door: None, door_tries: 0, now: 0, pushed_at: 0, meant: 0.0, looks: Looks::default(), left_at: 0, third: false, views: std::env::var("BATTLE_VIEWS").ok().and_then(|v| v.parse().ok()).unwrap_or(0), settles: !on_trial("no-settle"), covers: on_trial("cover"), covered_at: 0, recalls: on_trial("recall"), holds: [false; 3], risk: Risk::Calm, risks: [0; 3], hurt_at: None, looks_out: on_trial("risk"), peeks: on_trial("peek"), peeked: None, peeked_at: 0, peeks_left: false, peeks_done: (0, 0), hushes: on_trial("hush"), hushed: 0, focal: super::view::focal(), no_use: [false; 4], tried: None, waits: on_trial("wait"), ducks: on_trial("duck"), lay_in_wait: (0, 0), waited: 0, on_the_way: false, ran_m: 0.0, few_pictures: on_trial("fps15"), pictures_by_risk: on_trial("fpsrisk"), shut: Vec::new(), shut_at: (0.0, 0.0), failed: None, glance: None, asked: 0, map_at: 0, zone_read: None, threat: None, seen_at: None, knew: None, chose: Order::default(), advice: None, told_to: None, thinks: 0, pace: None,
@@ -778,6 +795,19 @@ impl Survivor {
 
     pub fn advised(advice: Option<std::sync::Arc<Advice>>) -> Self {
         Survivor { advice, ..Survivor::default() }
+    }
+
+    /// Where a body has parts a vest takes most of what strikes the chest, and two rounds on the head are the end of him. Near by it is large enough to be
+    /// aimed at: it is as high as its own eyes, if he stands as it does. How far up that is says how far below its own eyes the place it was told of lies: of one who stands whole before it, of one who crouches,
+    /// or of one who is half hidden or on a higher floor, and of him the place is near the head already.
+    pub(super) fn up_to_his_head(&self, up: f32, heard_m: Option<f32>) -> f32 {
+        let (down, far) = (self.pitch + up, heard_m.unwrap_or(self.own.away()));
+        if !self.body.is_on() || self.third || !(1.0..HEADS_M).contains(&far) || on_trial("chest-only") {
+            return 0.0;
+        }
+        let under = far * down.tan();
+        let more = if under < -0.7 { 0.27 } else if under < -0.25 { (0.02 - under).clamp(0.3, 0.45) } else { 0.12 };
+        ((under + more) / far).atan() - down
     }
 
     /// Turns and looks up or down at once.
@@ -2016,7 +2046,8 @@ impl Survivor {
                 // As far as the ear has him, else as he stands in the picture: a slow round falls.
                 let over = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp);
                 let over = self.hands.holds_over(over.unwrap_or(self.own.away()));
-                let mut act = self.aim(foe.right + lead, foe.up + over);
+                let near = [NoiseKind::Shot, NoiseKind::Steps].into_iter().flat_map(|k| self.sounds.beliefs(k, self.now)).filter(|b| b.age < 2.0 && turn_between(b.at, at).abs() < 0.4).map(|b| b.metres).min_by(f32::total_cmp);
+                let mut act = self.aim(foe.right + lead, foe.up + over + self.up_to_his_head(foe.up, near));
                 // The rifle climbs: it is drawn down as it fires. The last step lets the sight go, so that the next look is not magnified.
                 // Standing: shooting while it steps aside, or stepping aside between bursts, lost more duels than it won (288 told duels, 2026-12-28).
                 if self.own.knows() {
@@ -2432,6 +2463,7 @@ impl Survivor {
             look.ways = told_ways(game);
             self.rooms.told_stairs = if self.rooms.on { rooms_stairs::told_stairs(game) } else { None };
             self.rooms.told = self.rooms.places.then(|| rooms_in::told_gaps(game));
+            self.rooms.place = (self.rooms.places && (self.rooms.task.is_some() || self.rooms.hold.is_some() || self.rooms.climb.is_some())).then(|| super::throw_plans::told_place(game, game.me)).flatten();
         }
         let listens = Instant::now();
         let pieces = self.hear(game, senses, audio, known, told.sounds, signs.heading);
@@ -2480,8 +2512,27 @@ impl Survivor {
         // What comes from a drone has its own ways in, and is never mixed with what lies before him.
         self.scouts_from_above(game, told.people);
         self.takes_its_pictures(game);
-        let held = self.leans_meanwhile();
+        let was_ready = self.ready;
+        let held = if was_ready { StepInput { buttons: vec!["1".into()], ..StepInput::wait(1) } } else { self.leans_meanwhile() };
+        self.ready = false;
         let mut act = self.decide(frame, &signs, &look);
+        // And wherever somebody is before it or was heard close by a moment ago: a rifle that hangs comes too late.
+        let near = self.rooms.places && game.config.inertia && !self.third && signs.mag.is_some() && !self.hurry && self.own.arms > if was_ready { 0.1 } else { 0.3 } && !on_trial("carries-it-low");
+        let heard = || [(NoiseKind::Shot, 45.0), (NoiseKind::Steps, 18.0), (NoiseKind::Reload, 18.0)].into_iter().any(|(k, reach)| self.sounds.beliefs(k, self.now).iter().any(|b| b.age < 3.0 && b.metres < reach));
+        let ready = self.ready || near && (look.sights.iter().any(|s| s.kind == SightKind::Person) || self.hurt_at.is_some_and(|t| self.now < t + 90) || heard());
+        if ready {
+            self.ready = with_the_rifle_up(&mut act, was_ready);
+        }
+        if near {
+            // The first round waits until the rifle is where it looks.
+            if let Some(k) = act.iter().position(|s| s.presses("0")) {
+                let wait = self.own.comes_up_in(act[..k].iter().map(|s| s.repeat.0).sum::<u32>() + if was_ready { self.thinks } else { 0 });
+                if wait > 0 && act[k].presses("1") {
+                    let keys: Vec<String> = act[k].keys.iter().filter(|k| matches!(k.as_str(), "q" | "e")).cloned().collect();
+                    act.insert(k, StepInput { keys, buttons: vec!["1".into()], ..StepInput::wait(wait.min(8)) });
+                }
+            }
+        }
         if trace && !self.behind.fresh.is_empty() {
             // What it takes for cover, and how much of that would stop a round.
             let named: Vec<_> = self.behind.fresh.iter().filter(|u| u.stops && u.way().1 < super::cover_drills::ASKED_M).collect();
@@ -2526,6 +2577,7 @@ impl Survivor {
         if self.thinks > 0 {
             act.insert(0, StepInput { repeat: Repeat(self.thinks), ..held });
         }
+        self.own.counts_its_arms(&act, self.low);
         self.went = if self.holds_the_box() || self.flies_now() { vec![0.0; act.iter().map(|s| s.repeat.0 as usize).sum()] } else { heads(&act) };
         if trace && self.knew.is_some() {
             eprintln!("[BATTLE ADVICE] t{} {:?}", game.step, self.chose);
@@ -2591,18 +2643,40 @@ impl Survivor {
 
     /// `told`: the island that says what sounded, for a diagnosis; else its own ears.
     fn listen(&mut self, told: Option<&Battle>, senses: &mut dyn Senses, audio: &[i16], step: u64, known: usize, heading: Option<f32>) -> usize {
-        let steps = self.went.len();
+        // What was too short a piece to hear anything in goes before this one: who takes one short step after the other would else hear nothing at all.
+        let (rest, old) = std::mem::take(&mut self.unheard);
+        // Samples up to a step: there is no even number of them in one.
+        let upto = |step: u64| step * u64::from(AUDIO_RATE) / u64::from(STEPS_PER_S);
+        let long = |from: u64, to: u64| (upto(to) - upto(from)) as usize * 2;
+        let fits = self.rooms.places && !rest.is_empty() && self.unheard_to + self.went.len() as u64 == step && old.len() == long(self.unheard_to - rest.len() as u64, self.unheard_to);
+        let (went, joined);
+        let (went, audio): (&[f32], &[i16]) = if fits {
+            let end = rest.last().copied().unwrap_or(0.0);
+            went = rest.iter().copied().chain(self.went.iter().map(|w| w + end)).collect::<Vec<_>>();
+            joined = [old.as_slice(), audio].concat();
+            (&went, &joined)
+        } else {
+            (&self.went, audio)
+        };
+        let steps = went.len();
         let begun = step - steps.min(step as usize) as u64;
         self.now = step;
         // The compass is that of the body; with the eyes aside the ears were aside too.
         let Some(heading) = heading.filter(|_| steps > 0).map(|h| h + self.peeked.unwrap_or(0.0)) else { return 0 };
         let sample = |step: usize| (begun + step as u64) * u64::from(AUDIO_RATE) / 30;
-        let pieces = held(&self.went);
+        let pieces = held(went);
+        if self.rooms.places {
+            let from = pieces.last().map_or(0, |p| p.0 + p.1).max(steps.saturating_sub(12));
+            if from < steps && steps as u64 <= step && audio.len() == long(begun, step) {
+                self.unheard = (went[from..].iter().map(|w| w - if from > 0 { went[from - 1] } else { 0.0 }).collect(), audio[long(begun, begun + from as u64)..].to_vec());
+                self.unheard_to = step;
+            }
+        }
         for &(from, n, still_to_turn) in &pieces {
             let yaw = heading - still_to_turn;
             let range = sample(from)..sample(from + n);
             let cut = |s: u64| ((s - sample(0)) as usize * 2).min(audio.len());
-            let noises = if let Some(game) = told { told_noises(&game.mixer.heard[known..], range.clone(), yaw) } else { senses.listen_to_piece(&audio[cut(range.start)..cut(range.end)]) };
+            let noises = if let Some(game) = told { told_noises(&game.mixer.heard[if fits { known.saturating_sub(400) } else { known }..], range.clone(), yaw) } else { senses.listen_to_piece(&audio[cut(range.start)..cut(range.end)]) };
             for noise in noises {
                 if self.is_a_mates_noise(&noise, yaw) {
                     continue;
@@ -2789,6 +2863,32 @@ fn from_his_chest(look: &Look, away: &dyn Fn(f32) -> Option<f32>) -> Look {
 }
 
 /// The way of the head over an act, step by step.
+/// The same act with the rifle kept at the shoulder: the hand is half as fast then, and what it has to do in one step may take two. Let go after a moment the
+/// button would take the sights up instead, so it is held for some steps at the least. False: this act needs both hands, and stays as it is.
+fn with_the_rifle_up(act: &mut Vec<StepInput>, was: bool) -> bool {
+    const AT_LEAST: u32 = 9;
+    let may = |s: &StepInput| s.keys.iter().all(|k| matches!(k.as_str(), "w" | "a" | "s" | "d" | "q" | "e" | "f" | "LeftControl")) && s.buttons.iter().all(|b| b == "0" || b == "1") && s.scroll == 0;
+    if !act.iter().all(may) {
+        return false;
+    }
+    let (dx, dy) = (super::MAX_DX, super::MAX_DY);
+    *act = std::mem::take(act).into_iter().flat_map(|mut s| {
+        if s.presses("1") {
+            return vec![s];
+        }
+        s.buttons.push("1".into());
+        let (x, y) = (s.dx * 2, s.dy * 2);
+        (s.dx, s.dy) = (x.clamp(-dx, dx), y.clamp(-dy, dy));
+        let more = (x - s.dx, y - s.dy);
+        if more == (0, 0) { vec![s] } else { vec![s.clone(), StepInput { dx: more.0, dy: more.1, ..s }] }
+    }).collect();
+    let long: u32 = act.iter().map(|s| s.repeat.0).sum();
+    if !was && long < AT_LEAST {
+        act.push(StepInput { buttons: vec!["1".into()], ..StepInput::wait(AT_LEAST - long) });
+    }
+    true
+}
+
 fn heads(act: &[StepInput]) -> Vec<f32> {
     let mut at = 0.0;
     act.iter()

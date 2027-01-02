@@ -164,6 +164,12 @@ impl Battle {
         &self.homes.as_ref().expect("doors hang in houses").doors[d]
     }
 
+    /// Over the ground, from its hinge to its free edge as it stands now.
+    pub(super) fn leaf_over_the_ground(&self, d: usize) -> Option<([f32; 2], [f32; 2])> {
+        let l = self.leaf_as_it_stands(self.door(d).leaf)?;
+        Some((l.hinge, [0, 1].map(|k| l.hinge[k] + l.along[k] * l.wide)))
+    }
+
     /// Whether feet do not pass: from half of its way on they do.
     pub fn is_shut(&self, d: usize) -> bool {
         self.doors[d].part < 0.5

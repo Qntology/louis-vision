@@ -135,7 +135,8 @@ impl Runner {
         let far = flat(to, eye).max(0.3);
         let off = turn_between(me.yaw, (to[0] - eye[0]).atan2(to[2] - eye[2]));
         let up = ((to[1] - eye[1]) / far).atan() - me.pitch;
-        let turn = StepInput { dx: counts(off, MAX_DX), dy: -counts(up, MAX_DY), ..StepInput::default() };
+        // The rifle stays at the shoulder while somebody is before it, and there the hand is half as fast.
+        let turn = StepInput { dx: counts(off * 2.0, MAX_DX), dy: -counts(up * 2.0, MAX_DY), buttons: vec!["1".into()], ..StepInput::default() };
         if me.reload_left > 0 {
             return Some(vec![turn]);
         }
@@ -143,7 +144,7 @@ impl Runner {
             return Some(vec![StepInput { keys: vec!["r".into()], ..turn }]);
         }
         let aims = off.abs() < 0.2 && up.abs() < 0.1;
-        Some(if aims { vec![turn, StepInput { buttons: vec!["0".into()], repeat: super::Repeat(3), ..StepInput::default() }] } else { vec![turn] })
+        Some(if aims { vec![turn, StepInput { buttons: vec!["0".into(), "1".into()], repeat: super::Repeat(3), ..StepInput::default() }] } else { vec![turn] })
     }
 
     fn decides(&mut self, b: &Battle, here: [f32; 3]) {
@@ -347,6 +348,7 @@ mod tests {
         let out = ends.iter().filter(|e| e.0 == End::Out).count();
         // About four of ten come out (140 seeds of the drill, 52 with the guns fitted by their class and 52 without): fewer than fourteen of sixty would be
         // another game. Of the first thirty alone 6 come out with them and 8 without: too few to say anything.
+        println!("{out} of 60 come out, {} with more than 1500", ends.iter().filter(|e| e.1 > 1500).count());
         assert!(out >= 14 && ends.iter().filter(|e| e.1 > 1500).count() >= 10, "{ends:?}");
         // Three of four (200 seeds, 151 and 150). Of the first twelve alone it was 7 and is 5 since rounds fly by their class.
         // One of a hundred has a carton with him that lay before a door: the same key takes it.

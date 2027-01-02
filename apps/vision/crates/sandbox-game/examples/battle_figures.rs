@@ -109,6 +109,29 @@ fn main() {
             eye(&mut b, 1.45, 0.0);
             studio.save(&name(&format!("hands_{far:02}m")), &b);
         }
+        // ---- Standing about: from before, aslant, from the side and behind; with the rifle low, without one, crouched, and with it up.
+        for (what, armed, stance, up) in [("ease", true, 0usize, 0.0f32), ("bare", false, 0, 0.0), ("crouched", true, 1, 0.0), ("crouchedbare", false, 1, 0.0), ("up", true, 0, 1.0), ("crouchedup", true, 1, 1.0)] {
+            let mut b = studio.stage(config, false);
+            for (k, turned) in [pi, pi * 0.75, pi * 0.5, 0.25].into_iter().enumerate() {
+                puts(&mut b, 1 + k, ((k as f32 - 1.5) * 0.95, 2.5), turned, stance);
+                let f = &mut b.fighters[1 + k];
+                (f.armed, f.raised, f.gun) = (armed, up, [0, 1, 0, 1][k]);
+            }
+            eye(&mut b, if stance == 1 { 1.0 } else { 1.35 }, if stance == 1 { -0.12 } else { -0.16 });
+            studio.save(&name(&format!("idle_{what}")), &b);
+        }
+        // Who has the lightest skin here, and who the darkest: twelve of them in a row, near.
+        {
+            let mut b = studio.stage(config, false);
+            for k in 0..12usize {
+                puts(&mut b, 1 + k, (((k % 6) as f32 - 2.5) * 0.52, 1.75 + 0.9 * (k / 6) as f32), pi + (k as f32 * 1.9).sin() * 0.5, 0);
+                let f = &mut b.fighters[1 + k];
+                (f.armed, f.helmet, f.vest) = (false, false, false);
+                if k > 5 { f.y += 0.55; }
+            }
+            eye(&mut b, 1.75, -0.03);
+            studio.save(&name("idle_skins"), &b);
+        }
         // ---- Things.
         for (place, far) in [("near", 1.5f32), ("far", 6.0)] {
             let mut b = studio.stage(config, false);

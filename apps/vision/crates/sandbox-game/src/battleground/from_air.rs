@@ -310,15 +310,14 @@ fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> G
             }
         }
     });
-    if game.config.faces_blurred {
+    if game.config.faces_blurred && game.watched {
         let skin: Vec<super::mosaic::Skin> = done.iter().enumerate().filter_map(|(k, part)| part.as_ref().map(|p| (k, p))).flat_map(|(k, part)| part.faces.iter().enumerate().filter(|(_, f)| **f > 0).map(move |(i, f)| ((k % PARTS.0 * PART + i % PART) as u32, (k / PARTS.0 * PART + i / PART) as u32, f - 1))).collect();
         let heads = |f: u32| {
-            let m = &scene.figures[f as usize].m;
-            let face = m.world(m.face?.0);
+            let face = scene.figures[f as usize].m.shows_face_to(frame.at)?;
             let [x, y, z] = frame.place(face);
             (z > 0.2).then(|| super::mosaic::Head { at: (x, y), wide: if frame.bent.is_some() { frame.points_to_a_metre(face) * super::mosaic::WIDE_M } else { frame.focal * super::mosaic::WIDE_M / z } })
         };
-        let over = super::mosaic::blurred(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] });
+        let over = super::mosaic::covered(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] }, (W, H));
         over.into_iter().for_each(|(x, y, c)| rgb[(y as usize * W + x as usize) * 3..][..3].copy_from_slice(&c));
     }
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
@@ -1538,7 +1537,7 @@ impl Scene<'_> {
     /// People and things over the ground. Says of whom leaves hide nothing: who has just fired is seen through them, here as everywhere.
     fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16], faces: &mut Vec<(u32, V)>) -> Vec<bool> {
         let mut given = Vec::new();
-        let blurs = self.game.config.faces_blurred && !self.truth;
+        let blurs = self.game.config.faces_blurred && self.game.watched && !self.truth;
         for (n, f) in list.figures.iter().map(|i| (*i, &self.figures[*i as usize])) {
             let (a, b) = ([x0 as f32, y0 as f32], [(x0 + PART) as f32, (y0 + PART) as f32]);
             let some: Vec<u32> = (0..f.rects.len() as u32).filter(|i| { let r = &f.rects[*i as usize]; r[0] < b[0] + 1.0 && r[2] > a[0] - 1.0 && r[1] < b[1] + 1.0 && r[3] > a[1] - 1.0 }).collect();

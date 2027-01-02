@@ -25,9 +25,9 @@ const DOT_PX: usize = 3;
 const PLATE: [f32; 3] = [30.0; 3];
 const INK: [u8; 3] = [240; 3];
 /// Over the plate of what is worn: his drone by its camera, his wires, and whether something hangs under it, each one more than it is.
-const PACK_AT: (usize, usize, usize, usize) = (112, 482, 50, 22);
+pub(super) const PACK_AT: (usize, usize, usize, usize) = (112, 482, 50, 22);
 /// Of the box, under the plate of what is in the bag: battery, metres to him, metres over the ground, one over the other.
-const BOX_AT: (usize, usize, usize, usize) = (20, 84, 66, 80);
+pub(super) const BOX_AT: (usize, usize, usize, usize) = (20, 84, 66, 80);
 /// And a mark while something hangs there.
 const LOAD_AT: (usize, usize, usize, usize) = (72, 142, 10, 14);
 

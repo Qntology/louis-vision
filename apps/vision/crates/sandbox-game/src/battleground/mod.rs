@@ -20,6 +20,7 @@ mod at_his_feet;
 pub mod bodycam;
 mod bodycam_arms;
 pub mod armband;
+pub mod throw_plans;
 mod mosaic;
 pub mod bodycam_eyes;
 mod falling_light;

@@ -223,7 +223,7 @@ impl Battle {
     fn draws(&mut self, t: &Trip) {
         let at = t.ends[0];
         self.sound(SoundKind::Pin, usize::MAX, at);
-        self.flying.push(Flying { kind: t.kind, at, speed: [0.0; 3], left: TRIPPED, by: t.by, touched: true });
+        self.flying.push(Flying { kind: t.kind, at, speed: [0.0; 3], left: TRIPPED, by: t.by, touched: true, flown: 0 });
     }
 
     /// Something burst near by.

@@ -308,6 +308,16 @@ impl Covers {
         all.map(costs).min_by(|a, b| a.0.total_cmp(&b.0)).map_or((first, 0, self.at), |b| (b.1, b.2, b.3))
     }
 
+    /// Where its legs still take it from here, step by step, with no key held.
+    pub(super) fn runs_out(&self) -> impl Iterator<Item = P> {
+        let (legs, mut v, mut at) = (self.legs, if self.legs.gathers { self.v } else { [0.0; 2] }, [0.0; 2]);
+        std::iter::repeat_with(move || {
+            v = legs.next(v, [0.0; 2]);
+            at = on(at, v, 1.0 / STEPS_PER_S as f32);
+            at
+        })
+    }
+
     /// How fast its legs have it on a way already.
     pub(super) fn fast_along(&self, way: f32) -> f32 {
         if self.legs.gathers { dot(self.v, along(way)).max(0.0) } else { 0.0 }
@@ -1731,8 +1741,8 @@ impl Survivor {
         let mut act = Vec::new();
         let has_rounds = signs.mag.is_some_and(|m| m > 0);
         if let Some(foe) = foe.filter(|_| has_rounds) {
-            kept.him = Some((yaw + foe.right, self.pitch + foe.up, self.now, to_right));
-            let over = self.hands.holds_over(self.danger().map_or(30.0, |d| d.1).clamp(5.0, 120.0));
+            let over = self.hands.holds_over(self.danger().map_or(30.0, |d| d.1).clamp(5.0, 120.0)) + self.up_to_his_head(foe.up, self.danger().map(|d| d.1));
+            kept.him = Some((yaw + foe.right, self.pitch + foe.up + over, self.now, to_right));
             act = self.aim(foe.right, foe.up + over);
             // With the rifle at its shoulder the hand is half as fast.
             act.iter_mut().for_each(|s| (s.dx, s.dy) = ((s.dx * 2).clamp(-super::super::MAX_DX, super::super::MAX_DX), (s.dy * 2).clamp(-super::super::MAX_DY, super::super::MAX_DY)));

@@ -76,6 +76,10 @@ const ARMS_STANCE: [f32; 3] = [1.0, 0.6, 0.15];
 const ARMS_RESTING: f32 = 0.15;
 /// Below this part one feels it; steps by which the rifle then comes up later, at most.
 const ARMS_LOW: f32 = 0.35;
+/// Seconds for a rifle from where it hangs to where he looks, with rested arms, and until it has sunk again. Assumed: trained shooters need a quarter to half a second.
+const BRINGS_S: f32 = 0.28;
+const SINKS_S: f32 = 0.6;
+const HASTY: f32 = 9.0;
 const ARMS_LATE: f32 = 9.0;
 
 /// Seconds of a sprint, and until all of it is back standing and going. Assumed. Below the last part whoever ran himself out cannot sprint.
@@ -114,6 +118,8 @@ pub struct Arms {
     puffs: f32,
     /// Steps his rifle has been up; he looks through its sights; it lies on something.
     up_for: u32,
+    /// 0 hanging, 1 on what he looks at: the rifle has a weight and takes a moment to get there.
+    brought: f32,
     pub(super) sights: bool,
     rests: bool,
     /// Rounds of this burst and when the last one went.
@@ -130,13 +136,18 @@ pub struct Arms {
 
 impl Default for Arms {
     fn default() -> Self {
-        Arms { arms: 1.0, legs: 1.0, breath: 1.0, holds: false, gasps: false, spent: false, ran: false, puffs: 0.0, up_for: 0, sights: false, rests: false, round: 0, last: 0, owed: [0.0; 2], hangs: [0.0; 2], drift: [0.0; 2], wide: 0.0 }
+        Arms { arms: 1.0, legs: 1.0, breath: 1.0, holds: false, gasps: false, spent: false, ran: false, puffs: 0.0, up_for: 0, brought: 0.0, sights: false, rests: false, round: 0, last: 0, owed: [0.0; 2], hangs: [0.0; 2], drift: [0.0; 2], wide: 0.0 }
     }
 }
 
 impl Arms {
     fn tired(&self) -> f32 {
         ((ARMS_LOW - self.arms) / ARMS_LOW).max(0.0)
+    }
+
+    /// How much he pants, 0 to 1: it shows.
+    pub(super) fn puffs(&self) -> f32 {
+        self.puffs
     }
 
     /// Steps by which tired arms bring the rifle up later.
@@ -147,6 +158,16 @@ impl Arms {
     /// The rifle is where he wants it at the shoulder.
     pub(super) fn is_up(&self) -> bool {
         self.up_for >= self.late()
+    }
+
+    /// How much farther than from the shoulder his rounds go while the rifle still comes up: who fires before it is there fires into the ground or the wall.
+    pub(super) fn hasty(&self, inertia: bool) -> f32 {
+        if inertia { 1.0 + HASTY * (1.0 - self.brought) } else { 1.0 }
+    }
+
+    /// Waiting with the rifle up: as long as the arms can, and again when they have rested. At a sound he takes it up with what he has left.
+    pub(super) fn can_wait_up(&self, heard: bool) -> bool {
+        self.arms > if heard { 0.08 } else if self.brought > 0.5 { 0.3 } else { 0.8 }
     }
 
     /// How fast the rifle comes up, of what rested arms can.
@@ -208,6 +229,7 @@ impl Battle {
         (f.arms.sights, f.arms.holds) = (sights, far > BOTS_BREATH_M);
         let up = f.arms.is_up();
         let (does, through) = (f.does(), sights && f.arms.up_for > f.sights_up() + f.arms.late());
+        let blind = blind * f.arms.hasty(self.config.inertia);
         super::world::STRAYS[if through { 2 } else if up { 1 } else { 0 }] * super::world::STEADY[f.stance] * pace * does.strays * if through { 1.0 } else { does.blind } * blind
     }
 
@@ -245,7 +267,7 @@ impl Battle {
             return;
         }
         let now = self.step;
-        let up = { let f = &self.fighters[i]; f.armed && f.reload_left == 0 && !f.swims && self.holds_it_up(i).unwrap_or_else(|| f.takes_aim(now)) };
+        let up = { let f = &self.fighters[i]; f.armed && f.reload_left == 0 && !f.swims && self.holds_it_up(i).unwrap_or_else(|| f.takes_aim(now) || c.inertia && f.mind.waits_up) };
         let rests = if !up { false } else if (now + i as u64) % 6 == 0 || self.fighters[i].arms.up_for == 0 { self.has_a_rest(&self.fighters[i]) } else { self.fighters[i].arms.rests };
         let goes = self.goes(i).is_some();
         let aiming = self.aiming;
@@ -263,6 +285,9 @@ impl Battle {
             a.spent = a.legs <= 0.0 || a.spent && a.legs < LEGS_AGAIN;
         }
         (a.up_for, a.rests) = (if up { a.up_for + 1 } else { 0 }, rests);
+        // Who fires from the hip has it where it points as well, after as long.
+        let points = up || a.last > 0 && now - a.last < 12;
+        a.brought = (a.brought + if points { STEP_S / BRINGS_S * a.quick() } else { -STEP_S / SINKS_S }).clamp(0.0, 1.0);
         if c.arms_tire {
             let costs = ARMS_STANCE[stance].min(if rests { ARMS_RESTING } else { 1.0 }) * if a.sights { ARMS_SIGHTS } else { 1.0 } * if goes { ARMS_WALKING } else { 1.0 };
             a.arms = (a.arms + if up { -part(ARMS_S) * costs } else { part(ARMS_BACK_S) }).clamp(0.0, 1.0);
@@ -355,13 +380,16 @@ pub struct Own {
     ran: u32,
     at: u64,
     away: f32,
+    /// What its arms have left, 0 to 1, and how far its rifle is up.
+    pub arms: f32,
+    pub brought: f32,
     /// How often it held its breath, for the log.
     pub held: u32,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Own { handling: false, legs_tire: false, climbs: TAKES_IT_TO_CLIMB, fires: TAKES_IT_TO_FIRE, slot: 0, other: (TAKES_IT_TO_CLIMB, TAKES_IT_TO_FIRE), fired: None, draws: None, legs: 1.0, spent: false, saves: false, ran: 0, at: 0, away: 0.0, held: 0 }
+        Own { handling: false, legs_tire: false, climbs: TAKES_IT_TO_CLIMB, fires: TAKES_IT_TO_FIRE, slot: 0, other: (TAKES_IT_TO_CLIMB, TAKES_IT_TO_FIRE), fired: None, draws: None, legs: 1.0, spent: false, saves: false, ran: 0, at: 0, away: 0.0, arms: 1.0, brought: 0.0, held: 0 }
     }
 }
 
@@ -523,6 +551,21 @@ impl Own {
             self.spent = self.legs <= 0.0 || self.spent && self.legs < LEGS_AGAIN;
         }
         (self.ran, self.at) = (0, now);
+    }
+
+    /// Steps to wait with the rifle on the way up before the first round is worth anything, after so many steps of an act.
+    pub fn comes_up_in(&self, after: u32) -> u32 {
+        ((0.75 - self.brought) * BRINGS_S / STEP_S - after as f32).ceil().max(0.0) as u32
+    }
+
+    /// What its acts take from its arms, as the rules have it: nobody tells it more than the bar on its screen does.
+    pub fn counts_its_arms(&mut self, act: &[StepInput], low: bool) {
+        for s in act {
+            let goes = ["w", "a", "s", "d"].iter().any(|k| s.has(k));
+            let costs = ARMS_STANCE[usize::from(low)] * if goes { ARMS_WALKING } else { 1.0 };
+            self.brought = (self.brought + s.repeat.0 as f32 * if s.buttons.is_empty() { -STEP_S / SINKS_S } else { STEP_S / BRINGS_S }).clamp(0.0, 1.0);
+            self.arms = (self.arms + s.repeat.0 as f32 * if s.presses("1") { -STEP_S / ARMS_S * costs } else { STEP_S / ARMS_BACK_S }).clamp(0.0, 1.0);
+        }
     }
 
     /// How many steps from now on the key for a run makes it run.

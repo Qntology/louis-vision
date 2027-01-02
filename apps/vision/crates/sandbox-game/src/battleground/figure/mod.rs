@@ -21,7 +21,7 @@ pub mod wares;
 
 use super::look::Style;
 use super::view::{FRAME_H, FRAME_W};
-use solid::{add, dot, lights, mul, sub, unit, Hit, Kind, Solid, V};
+use solid::{add, dot, len, lights, mul, sub, unit, Hit, Kind, Solid, V};
 
 const H: usize = FRAME_H as usize;
 /// Nearer than this a figure throws a shadow on itself and on the ground; farther there is only the dark at its feet.
@@ -196,6 +196,14 @@ impl Model {
     pub fn world(&self, p: V) -> V {
         let (s, c) = self.turned;
         add(self.at, [p[0] * c + p[2] * s, p[1] + p[0] * self.lean[0] + p[2] * self.lean[1], p[2] * c - p[0] * s])
+    }
+
+    /// The middle of his head in the world, if his face can be seen from there: before him, or from a side as far as the ear.
+    pub(crate) fn shows_face_to(&self, from: V) -> Option<V> {
+        let (head, axes) = self.face.as_ref()?;
+        let (at, before) = (self.world(*head), self.world(add(*head, axes[2])));
+        let (to, looks) = (sub(from, at), sub(before, at));
+        (dot(to, looks) > -0.34 * len(to)).then_some(at)
     }
 
     /// A way in the world as it is in the model.

@@ -78,6 +78,9 @@ impl Battle {
         let Some(to) = to else { return true };
         self.turn_to(i, (to[0] - here.0).atan2(to[2] - here.1), skill);
         self.fighters[i].pitch = 0.0;
+        // Whom it has just heard it expects at once; else it lets the rifle sink when its arms are heavy.
+        let f = &mut self.fighters[i];
+        f.mind.waits_up = f.arms.can_wait_up(now < known.step + 60);
         true
     }
 
@@ -129,6 +132,23 @@ impl Battle {
         })
     }
 
+    /// Beside an open door, with something to throw and him in there whom it has heard: in it goes, off a wall if it has to (throw_plans.rs).
+    pub(super) fn throws_in_first(&mut self, i: usize, at: &[(f32, f32)]) -> bool {
+        use crate::battleground::throw_plans::{told_place, What};
+        let f = &self.fighters[i];
+        if !self.config.inertia || f.stuns + f.grenades == 0 || f.throw_left > 0 {
+            return false;
+        }
+        let what = if f.stuns > 0 { What::Stun } else { What::Frag };
+        let Some(place) = told_place(self, i) else { return false };
+        let all = at.iter().filter_map(|p| place.throw_at(&[[0.0, 0.0]], [p.0 - f.x, place.floor, p.1 - f.z], what)).filter(|t| !t.shows && t.misses < if what == What::Stun { 5.0 } else { 3.4 });
+        let Some(t) = all.min_by(|a, b| a.misses.total_cmp(&b.misses)) else { return false };
+        let f = &mut self.fighters[i];
+        (f.yaw, f.pitch, f.throw_hard, f.throw_flight, f.moving) = (t.yaw, t.pitch, if t.soft { crate::battleground::throw_plans::SOFT } else { 1.0 }, if what == What::Frag { t.flight } else { 0 }, false);
+        self.pull_pin(i, if what == What::Stun { LootKind::Stun } else { LootKind::Grenade });
+        true
+    }
+
     /// It wants to somebody who is in a house, and is outside itself: by the door nearest to it, along the wall and round the edge. True: it is at that.
     pub(super) fn goes_in_by_the_rules(&mut self, i: usize, known: Known, skill: &Skill) -> bool {
         if !self.config.rooms || self.in_works() {
@@ -165,6 +185,12 @@ impl Battle {
             if off > 0.08 { b.sets_his_feet(i, (to.0 - here.0).atan2(to.1 - here.1), speed.min(off * 30.0)); } else { b.fighters[i].moving = false; }
             off
         };
+        // What it has thrown is not to meet it in the door: back beside the frame until that is over.
+        if self.config.inertia && self.flying.iter().any(|g| g.by == i) {
+            let hides = place(at, out, 0.75, side * (half + PAST_IT + 0.4));
+            goes(self, hides, out + std::f32::consts::PI, 4.3);
+            return true;
+        }
         let frame = place(at, out, 0.0, side * half);
         let look = (frame.0 - here.0).atan2(frame.1 - here.1) + side * 0.2;
         if angle == 0.0 {
@@ -178,6 +204,10 @@ impl Battle {
                     if !self.doors[door].opens {
                         self.turns_door(i, door);
                     }
+                } else if now < known.step + 90 && self.throws_in_first(i, &[known.at]) {
+                    // Heard or seen just now. And when it has burst it goes in at once.
+                    self.fighters[i].mind.at_door.door = Some((door, 10.0, since));
+                    return true;
                 } else {
                     angle = 0.4;
                 }
@@ -187,12 +217,21 @@ impl Battle {
             if goes(self, to, look, SOFTLY) < 0.12 {
                 angle += 0.06;
             }
+        } else if angle < 5.0 && self.config.inertia {
+            // All of the room was before its rifle but the corners beside this door, and he is in there: so he is in one of them.
+            angle = 10.0;
+            self.fighters[i].mind.at_door.door = Some((door, angle, since));
+            let corners = [-1.0f32, 1.0].map(|s| place(at, out, -0.85, s * (half + 1.5)));
+            if self.throws_in_first(i, &corners) {
+                return true;
+            }
         } else {
             // In, and out of the doorway at once: inside other rules have it.
             let to = if far > 0.4 && along.abs() > (half - 0.38).max(0.0) { place(at, out, 0.4, 0.0) } else { place(at, out, -0.9, 0.0) };
             goes(self, to, out + std::f32::consts::PI, 4.7);
         }
-        self.fighters[i].mind.at_door.door = Some((door, angle, since));
+        let f = &mut self.fighters[i];
+        (f.mind.at_door.door, f.mind.waits_up) = (Some((door, angle, since)), angle > 0.0 && f.arms.can_wait_up(true));
         true
     }
 }
@@ -203,7 +242,7 @@ mod tests {
     use super::super::super::StepInput;
     use super::*;
 
-    const ONE: Scene = Scene { players: 1, inside: 1, dark: 0.0, drone: false, old_bots: false, above: false };
+    const ONE: Scene = Scene::ONE;
 
     #[test]
     fn who_has_heard_somebody_come_waits_where_the_shut_door_will_not_show_him() {

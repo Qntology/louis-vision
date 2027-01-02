@@ -461,7 +461,7 @@ impl<'a> View<'a> {
     /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
     /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody, and so do those that are not `asked` for.
     pub(super) fn columns(&self, people: bool, asked: &(dyn Fn(usize) -> bool + Sync)) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
-        let blurs = self.game.config.faces_blurred && !people;
+        let blurs = self.game.config.faces_blurred && self.game.watched && !people;
         let t = took::now();
         let mut cards = self.cards();
         self.shapes(&mut cards);
@@ -507,14 +507,13 @@ impl<'a> View<'a> {
         }).unzip();
         let skin = skin.concat();
         let heads = |c: u32| {
-            let m = cards[c as usize].model.as_ref()?;
-            let p = m.world(m.face?.0);
+            let p = cards[c as usize].model.as_ref()?.shows_face_to(self.eye)?;
             let d = [0, 1, 2].map(|k| p[k] - self.eye[k]);
             let (s, c) = self.yaw.sin_cos();
             let (ahead, aside) = (d[0] * s + d[2] * c, d[0] * c - d[2] * s);
             (ahead > 0.1).then(|| super::mosaic::Head { at: (W as f32 / 2.0 + self.focal * aside / ahead, self.horizon - self.focal * d[1] / ahead), wide: self.focal * super::mosaic::WIDE_M / ahead })
         };
-        let over = super::mosaic::blurred(&skin, &heads, &|x, y| lines.0[x as usize][y as usize]);
+        let over = super::mosaic::covered(&skin, &heads, &|x, y| lines.0[x as usize][y as usize], (W, H));
         over.into_iter().for_each(|(x, y, c)| lines.0[x as usize][y as usize] = c);
         lines
     }

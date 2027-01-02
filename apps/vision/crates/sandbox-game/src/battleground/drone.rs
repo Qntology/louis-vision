@@ -334,7 +334,7 @@ impl Battle {
         let Some(kind) = d.load.take() else { return };
         let (at, speed, by) = ([d.at[0], d.at[1] - 0.25, d.at[2]], d.speed, d.by);
         self.sound(SoundKind::Pin, usize::MAX, at);
-        self.flying.push(Flying { kind, at, speed, left: super::tripwire::burns(kind), by, touched: false });
+        self.flying.push(Flying { kind, at, speed, left: super::tripwire::burns(kind), by, touched: false, flown: 0 });
         self.tally.dropped += 1;
     }
 

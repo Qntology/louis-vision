@@ -32,6 +32,22 @@ pub struct Scene {
     pub old_bots: bool,
     /// They wait on the upper floor, and he stands in the room below.
     pub above: bool,
+    /// The players are inside and the others come for them, so many seconds after it begins.
+    pub holds: bool,
+    pub late: u32,
+    /// What those who come in have to throw, each of them: 0 as the seed has it, 1 nothing, 2 one that blinds, 3 one that kills.
+    pub gives: u8,
+}
+
+impl Scene {
+    /// One against one by day.
+    pub const ONE: Scene = Scene { players: 1, inside: 1, dark: 0.0, drone: false, old_bots: false, above: false, holds: false, late: 0, gives: 0 };
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Scene::ONE
+    }
 }
 
 /// What came of it. Counts of all players together.
@@ -56,6 +72,17 @@ pub struct Came {
     pub stuns: u32,
     pub flown: u32,
     pub given_up: u32,
+    /// Things thrown by those who are against the players, blasts that reached a player and what they took, and steps he was blinded for.
+    pub thrown_at: u32,
+    pub blasts: u32,
+    pub blast_harm: f32,
+    pub blinded: u32,
+    /// What the players threw by a plan, off a wall, and how often it came within three metres of one of them with nothing between.
+    pub planned: u32,
+    pub off_walls: u32,
+    /// Of what those who come in threw: how much burst, and how often that shook who holds the room: he has left his place by a metre, is blind, or hurt.
+    pub bursts: u32,
+    pub shaken: u32,
     /// Everybody went from corner to corner, of an empty house.
     pub cleared: bool,
 }
@@ -176,6 +203,33 @@ pub fn set(seed: u64, scene: Scene) -> Option<(Battle, usize)> {
         f.mind.habits = Level::High.habits();
         f.mind.known = Some(Known { who: 0, at: (me.0 + wrong.0, me.1 + wrong.1), step: 0, seen: false });
     }
+    let comes = if scene.holds { n..b.fighters.len() } else { 0..n };
+    if scene.gives > 0 {
+        b.fighters[comes].iter_mut().for_each(|f| (f.stuns, f.grenades) = (u32::from(scene.gives == 2), u32::from(scene.gives == 3)));
+    }
+    // The other side may have something to throw as well.
+    if scene.gives > 9 {
+        let (gives, n_) = (scene.gives, n);
+        b.fighters.iter_mut().enumerate().for_each(|(i, f)| { let g = if (i < n_) != scene.holds { gives % 10 } else { gives / 10 }; (f.stuns, f.grenades) = (u32::from(g == 2), u32::from(g == 3)); });
+    }
+    if scene.holds {
+        // They change places.
+        for i in 0..n.min(at.len()) {
+            let j = n + i;
+            let ((x, y, z), (ox, oy, oz)) = ((b.fighters[j].x, b.fighters[j].y, b.fighters[j].z), (b.fighters[i].x, b.fighters[i].y, b.fighters[i].z));
+            let yaw = (ox - x).atan2(oz - z);
+            (b.fighters[i].x, b.fighters[i].y, b.fighters[i].z, b.fighters[i].yaw) = (x, y, z, yaw);
+            (b.fighters[j].x, b.fighters[j].y, b.fighters[j].z, b.fighters[j].yaw) = (ox, oy, oz, yaw + std::f32::consts::PI);
+            (b.fighters[j].goal, b.fighters[j].goal_y) = ((x, z), y);
+            b.fighters[i].stays_put();
+            b.fighters[j].stays_put();
+        }
+        for j in n..b.fighters.len() {
+            let he = (b.fighters[(j - n) % n].x, b.fighters[(j - n) % n].z);
+            let wrong = (b.dice(-1.5, 1.5), b.dice(-1.5, 1.5));
+            b.fighters[j].mind.known = Some(Known { who: (j - n) % n, at: (he.0 + wrong.0, he.1 + wrong.1), step: 0, seen: false });
+        }
+    }
     Some((b, which))
 }
 
@@ -190,12 +244,25 @@ struct Counter {
     yaws: Vec<f32>,
     in_for: u32,
     goals: Vec<(f32, f32)>,
+    holds: bool,
+    /// What those who come in have in the air, and how the others stood when it left the hand.
+    air: usize,
+    stood: Vec<(f32, f32, f32)>,
 }
 
 impl Counter {
     fn counts(&mut self, b: &mut Battle, blind: bool, all: &mut [Survivor]) {
         let each = 1.0 / STEPS_PER_S as f32;
         let n = self.players;
+        let (come, stay) = if self.holds { (n..b.fighters.len(), 0..n) } else { (0..n, n..b.fighters.len()) };
+        let air = b.flying.iter().filter(|g| come.contains(&g.by)).count();
+        if air > self.air || self.stood.len() != stay.len() {
+            self.stood = b.fighters[stay.clone()].iter().map(|f| (f.x, f.z, f.health)).collect();
+        } else if air < self.air {
+            self.came.bursts += 1;
+            self.came.shaken += u32::from(b.fighters[stay.clone()].iter().zip(&self.stood).any(|(f, s)| s.2 > 0.0 && (f.blind > 0 || f.health < s.2 || (f.x - s.0).hypot(f.z - s.1) > 1.0)));
+        }
+        self.air = air;
         let home = b.houses[self.which].clone();
         if self.came.first == 0 {
             let hurt = |r: std::ops::Range<usize>| r.into_iter().any(|i| b.fighters[i].health < self.health[i]);
@@ -206,7 +273,7 @@ impl Counter {
         }
         // Who waits in a house has his reason to stay there.
         for i in n..b.fighters.len() {
-            if b.fighters[i].mind.known.is_none() {
+            if b.fighters[i].mind.known.is_none() && !self.holds {
                 b.fighters[i].goal = self.goals[i - n];
             }
         }
@@ -215,6 +282,7 @@ impl Counter {
             if !f.alive {
                 continue;
             }
+            self.came.blinded += u32::from(f.blind > 0);
             let (eye, chest) = (f.eye(), f.chest());
             let room = b.room_of([f.x, f.y + 0.1, f.z]);
             let out = room.is_none_or(|r| r.0 != self.which);
@@ -265,16 +333,36 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
     let mut all: Vec<Survivor> = (0..n).map(|_| Survivor::of(&b.config)).collect();
     // No pictures are painted here, so it takes none to look for cover in the open either, with the rules for rooms or without.
     all.iter_mut().for_each(|p| (p.rooms.on, p.behind.told) = (by_rules, blind_of(told)));
-    if scene.above {
+    if scene.above || scene.holds {
         all.iter_mut().for_each(Survivor::stands_inside);
     }
+    // Those who come stand where they are until it is time.
+    let (late, stand) = (scene.late as u64 * u64::from(STEPS_PER_S), b.fighters[n..].to_vec());
     let count = b.fighters.len();
-    let mut c = Counter { which, players: n, came: Came { seed: b.seed, ..Came::default() }, health: b.fighters.iter().map(|f| f.health).collect(), inside: vec![false; n], was_over: vec![false; n], yaws: vec![0.0; n], in_for: 0, goals: (n..count).map(|i| (b.fighters[i].x, b.fighters[i].z)).collect() };
+    let mut c = Counter { which, players: n, came: Came { seed: b.seed, ..Came::default() }, health: b.fighters.iter().map(|f| f.health).collect(), inside: vec![false; n], was_over: vec![false; n], yaws: vec![0.0; n], in_for: 0, holds: scene.holds, air: 0, stood: Vec::new(), goals: (n..count).map(|i| (b.fighters[i].x, b.fighters[i].z)).collect() };
+    if !scene.holds && scene.gives > 0 {
+        all.iter_mut().for_each(|p| p.rooms.knows_of_him = true);
+    }
     let mut radio = Radio::new(b.seed, true);
     let blind = blind_of(told);
     let (mut over_at, begun) = (None, std::time::Instant::now());
-    play_together_and(&mut b, &mut all, senses, &mut radio, SECONDS * u64::from(STEPS_PER_S), told, trace, &mut |b, all| {
+    play_together_and(&mut b, &mut all, senses, &mut radio, (SECONDS + u64::from(scene.late)) * u64::from(STEPS_PER_S), told, trace, &mut |b, all| {
         each(b, all);
+        if scene.holds {
+            let now = b.step;
+            for (j, was) in stand.iter().enumerate() {
+                let he = (b.fighters[j % n].x, b.fighters[j % n].z);
+                let f = &mut b.fighters[n + j];
+                if now <= late {
+                    *f = was.clone();
+                    f.stays_put();
+                    f.mind.known = f.mind.known.map(|k| Known { step: now.saturating_sub(40), ..k });
+                } else if f.alive && f.mind.known.is_none() {
+                    // They know that somebody is in there.
+                    f.mind.known = Some(Known { who: j % n, at: he, step: now, seen: false });
+                }
+            }
+        }
         if over_at.is_some() {
             return;
         }
@@ -294,6 +382,7 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
         all.iter().for_each(|p| eprintln!("[BATTLE SPENT] {} looks, ms {:?} of {:.0} in all", p.spent.len(), p.spent.iter().fold([0.0f32; 3], |a, s| [a[0] + s[0], a[1] + s[1], a[2] + s[2]]), begun.elapsed().as_secs_f32() * 1000.0));
     }
     let mut came = c.came;
+    came.thrown_at = (n..count).map(|j| (stand[j - n].stuns + stand[j - n].grenades).saturating_sub(b.fighters[j].stuns + b.fighters[j].grenades)).sum();
     came.seconds = over_at.unwrap_or(b.step) as f32 / STEPS_PER_S as f32;
     if over_at.is_none() {
         came.lived = (0..n).filter(|i| b.fighters[*i].alive).count() as f32 / n as f32;
@@ -301,6 +390,8 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
     came.won = scene.inside > 0 && came.lived > 0.0 && (n..count).all(|i| !b.fighters[i].alive);
     for k in 0..n {
         b.sits(k);
+        let blasts: Vec<f32> = b.truth().under_fire.iter().filter(|u| u.who >= n && u.what == "blast").map(|u| u.harm).collect();
+        (came.blasts, came.blast_harm) = (came.blasts + blasts.len() as u32, came.blast_harm + blasts.iter().sum::<f32>());
         let by_mates: Vec<_> = b.truth().under_fire.into_iter().filter(|u| u.who < n && u.who != k).collect();
         if std::env::var_os("BATTLE_MATES").is_some() {
             by_mates.iter().filter(|u| u.what == "hit" || u.misses < 0.5).for_each(|u| eprintln!("[BATTLE MATES] seed {} t{} {} {} {k}, {:.1} m off, {:.2} beside", b.seed ^ 0x726f_6f6d, u.step, u.who, u.what, u.far, u.misses));
@@ -309,6 +400,7 @@ pub fn play_and(scene: Scene, mut b: Battle, which: usize, by_rules: bool, sense
         came.mates_passed += by_mates.iter().filter(|u| u.what == "by" && u.misses < 0.5).count() as u32;
         let did = all[k].rooms.did;
         (came.stuns, came.flown, came.given_up) = (came.stuns + did.stuns, came.flown + did.flown, came.given_up + did.given_up);
+        (came.planned, came.off_walls) = (came.planned + did.planned, came.off_walls + did.off_walls);
     }
     Ok(came)
 }
@@ -326,14 +418,14 @@ mod tests {
 
     #[test]
     fn an_empty_house_is_seen_through_and_takes_no_minute() {
-        let all = came(Scene { players: 1, inside: 0, dark: 0.0, drone: false, old_bots: false, above: false }, 980_501..980_507, true);
+        let all = came(Scene { players: 1, inside: 0, dark: 0.0, drone: false, old_bots: false, above: false, ..Scene::default() }, 980_501..980_507, true);
         println!("{all:?}");
         assert!(all.len() >= 4 && all.iter().filter(|c| c.cleared && c.seconds < 45.0).count() * 4 >= all.len() * 3);
     }
 
     #[test]
     fn the_drone_goes_in_by_the_door_first_and_shows_who_is_there() {
-        let scene = Scene { players: 1, inside: 1, dark: 0.0, drone: true, old_bots: false, above: false };
+        let scene = Scene { players: 1, inside: 1, dark: 0.0, drone: true, old_bots: false, above: false, ..Scene::default() };
         let (mut all, mut in_the_room, mut shown, mut went_before) = (0, 0, 0, 0);
         for seed in 980_501..980_519 {
             let Some((b, house)) = set(seed, scene) else { continue };
@@ -355,7 +447,7 @@ mod tests {
 
     #[test]
     fn in_a_squad_nobody_hits_another() {
-        let all = came(Scene { players: 4, inside: 3, dark: 0.0, drone: false, old_bots: false, above: false }, 980_501..980_507, true);
+        let all = came(Scene { players: 4, inside: 3, dark: 0.0, drone: false, old_bots: false, above: false, ..Scene::default() }, 980_501..980_507, true);
         println!("{all:?}");
         assert!(all.iter().map(|c| c.mates_hit).sum::<u32>() == 0);
     }

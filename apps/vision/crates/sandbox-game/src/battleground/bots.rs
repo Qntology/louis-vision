@@ -205,6 +205,8 @@ pub(super) struct Mind {
     stays_in: u64,
     /// What it is at in a room or before its door.
     at_door: in_rooms::AtDoor,
+    /// It waits for somebody with the rifle at its shoulder; that tires its arms as it does everybody's.
+    pub(super) waits_up: bool,
 }
 
 impl Mind {
@@ -227,8 +229,23 @@ impl super::world::Fighter {
 }
 
 impl Battle {
+    /// Whether he knows of a thing in the air: he has it before his eyes, or it has hit a wall or the floor and a third of a second has gone by. Nobody turns from
+    /// what is still behind a wall. By the rules of old he knew of all of them.
+    fn notices_what_flies(&self, i: usize, g: &super::world::Flying) -> bool {
+        const TAKES: u32 = 10;
+        if !self.config.inertia {
+            return true;
+        }
+        let f = &self.fighters[i];
+        let in_view = turn_between(f.yaw, (g.at[0] - f.x).atan2(g.at[2] - f.z)).abs() < 0.9 && !self.blocked(f.eye(), g.at);
+        let heard = g.touched && (g.kind != LootKind::Stun || g.left + TAKES <= super::world::STUN_AFTER_TOUCH);
+        // What he sees come he has to take for what it is as well.
+        heard || in_view && g.flown > TAKES
+    }
+
     pub(super) fn think_with_skill(&mut self, i: usize) {
         self.fighters[i].mind.leans = 0.0;
+        self.fighters[i].mind.waits_up = false;
         self.does_what_it_can(i);
         self.leans(i, self.fighters[i].mind.leans);
     }
@@ -254,7 +271,7 @@ impl Battle {
         }
         // Away from a grenade that lies near and can be seen or was heard.
         if skill.cover > 0.0 {
-            if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0).map(|g| (g.at[0], g.at[2])) {
+            if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0 && self.notices_what_flies(i, g)).map(|g| (g.at[0], g.at[2])) {
                 let away = (here.0 - g.0).atan2(here.1 - g.1);
                 self.go(i, away, 6.2);
                 return;
@@ -579,8 +596,15 @@ impl Battle {
                 }
                 return;
             }
+            // At walls nothing is thrown: to somebody in a house it has to have a way in, by a door or a window.
+            let walls = self.config.inertia && self.room_of([known.at.0, self.fighters[i].y + 0.6, known.at.1]).is_some() && self.room_of([self.fighters[i].x, self.fighters[i].y + 0.1, self.fighters[i].z]).is_none();
+            if walls && now - known.step > 20 && now - known.step < 150 && self.throws_in_first(i, &[known.at]) {
+                mind.pushed = now + 40;
+                self.fighters[i].mind = mind;
+                return;
+            }
             // Blinds him first, then goes in.
-            if self.fighters[i].stuns > 0 && (7.0..17.0).contains(&far) && now - known.step > 20 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
+            if !walls && self.fighters[i].stuns > 0 && (7.0..17.0).contains(&far) && now - known.step > 20 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
                 self.fighters[i].throw_hard = (far / self.throws_to()).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
                 self.pull_pin(i, LootKind::Stun);
@@ -589,7 +613,7 @@ impl Battle {
                 return;
             }
             // Somebody behind something at the length of a throw, and still there.
-            if grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
+            if !walls && grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
                 self.fighters[i].throw_hard = (far / self.throws_to()).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
                 self.pull_pin(i, LootKind::Grenade);

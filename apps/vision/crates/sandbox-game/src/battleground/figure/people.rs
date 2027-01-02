@@ -25,6 +25,7 @@ pub struct Wear {
     /// How broad and how high he is, of the common size.
     pub(super) broad: f32,
     pub(super) tall: f32,
+    /// What the sun and the wind have made of it, in detail (persons.rs); see [`weathered`].
     pub(super) skin: V,
     pub(super) hair: V,
     pub(super) beard: bool,
@@ -974,6 +975,12 @@ pub enum Aloft {
     Hangs(f32),
 }
 
+/// Nobody who lives out of doors for weeks is pale: the lighter a skin is the more the sun has browned and reddened it, and dark skin stays as it is.
+pub(super) fn weathered(skin: V) -> V {
+    let light = (2.0 * skin[0] + 5.0 * skin[1] + skin[2]) / 8.0;
+    lerp(skin, [158.0, 106.0, 73.0], ((light - 92.0) / 68.0).clamp(0.0, 0.86))
+}
+
 /// What somebody does with his body beyond what the fighter says of himself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Doing {
@@ -991,6 +998,8 @@ pub struct Doing {
     pub detailed: bool,
     pub side: u8,
     pub since_shot: Option<u32>,
+    /// Seconds since the match began: whoever lives breathes and does not stand like a post.
+    pub clock: f32,
 }
 
 /// What somebody always does his own way: how low he lets the muzzle hang, how he sets his feet.
@@ -1048,6 +1057,7 @@ pub(crate) fn pose_of(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f
     }
     if doing.detailed && level < 1.5 && !f.swims {
         pose = carried(pose, f, going, goes, soft(0.0, 1.0, raised), level.min(1.0));
+        pose = at_rest(pose, f, 1.0 - goes, soft(0.0, 1.0, raised), level.min(1.0), odd, doing.clock);
     }
     if level > 1.0 {
         let lies = up(2);
@@ -1097,6 +1107,59 @@ fn carried(mut p: Pose, f: &Fighter, going: Going, goes: f32, raised: f32, low: 
         // The weight is before him.
         p.hips[2] += 0.035 * raised * (1.0 - goes) * (1.0 - low);
     }
+    p
+}
+
+/// How somebody stands who has nothing to do just now: `still` and with the rifle not `raised`. His elbows hang at his sides and not out like wings, empty hands
+/// beside his thighs or, when he kneels, on them; his weight is on the one leg and after a while on the other, and he breathes. His head stays where a round meets it.
+fn at_rest(mut p: Pose, f: &Fighter, still: f32, raised: f32, low: f32, odd: u64, clock: f32) -> Pose {
+    if f.throw_left > 0 || f.reload_left > 0 {
+        return p;
+    }
+    let (ease, own) = (1.0 - raised, (odd >> 20 & 255) as f32 / 255.0);
+    let to = |a: V, b: V, t: f32| lerp(a, b, t);
+    if f.armed {
+        // The grip lies before his right ribs: that elbow hangs behind it, the other one under the fore end.
+        p.elbow_to = [to(p.elbow_to[0], [-0.38, -1.0, -0.10], ease), to(p.elbow_to[1], [0.34, -0.80, -0.75], ease)];
+    } else {
+        let high = p.neck[1];
+        let hangs = [[-0.255, high - 0.625, 0.045], [0.255, high - 0.625, 0.045]];
+        // Kneeling the left hand lies on the knee that is up and the right one on the thigh of the other leg.
+        let lies = [[-0.165, 0.565, 0.27], [0.19, 0.455, 0.11]];
+        for k in 0..2 {
+            p.hand[k] = to(p.hand[k], to(hangs[k], lies[k], low), still);
+            let aside = if k == 0 { -1.0 } else { 1.0 };
+            p.elbow_to[k] = to(p.elbow_to[k], [aside * (0.22 + 0.4 * low), -0.15, -1.0], still);
+        }
+    }
+    // From one leg to the other every five to eight seconds, and a breath every four.
+    let shifts = (clock / (0.8 + 0.5 * own) + own * 6.0).sin();
+    let side = shifts.signum() * shifts.abs().powf(0.35) * still * (1.0 - low) * (1.0 - 0.7 * raised);
+    p.hips[0] += 0.026 * side;
+    p.hips[1] += 0.014 * still * ease * (1.0 - low);
+    if !f.armed {
+        // With nothing in his hands he stands at his full height, the legs straight and the feet beside each other, a little open.
+        let stands = still * (1.0 - low);
+        p.hips[1] += 0.034 * stands;
+        p.hips[2] += 0.012 * stands;
+        for k in 0..2 {
+            let aside = if k == 0 { -1.0 } else { 1.0 };
+            if f.feet().is_none() {
+                p.foot[k] = to(p.foot[k], [aside * 0.115, p.foot[k][1], if k == 0 { 0.012 } else { -0.012 }], stands);
+            }
+            p.toe[k] = unit(to(p.toe[k], [aside * 0.24, 0.0, 1.0], stands));
+            p.knee_to[k] = to(p.knee_to[k], [aside * 0.16, 0.0, 1.0], stands);
+        }
+    }
+    p.across[0] = unit(add(p.across[0], [0.0, 0.07 * side, 0.0]));
+    let breath = 0.0045 * (clock * 1.55 + own * 40.0).sin() * (1.0 + f.arms.puffs());
+    for hand in &mut p.hand {
+        hand[1] += breath;
+    }
+    if let Some((grip, _, _)) = &mut p.gun {
+        grip[1] += breath;
+    }
+    p.neck[1] += 0.5 * breath;
     p
 }
 

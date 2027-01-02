@@ -40,6 +40,8 @@ const ALONG_M: f32 = 1.5;
 const CORNER: f32 = 0.9;
 /// It is given up after so long, and not tried again at the same door for so long.
 const LASTS: u64 = 40 * STEPS_PER_S as u64;
+/// From beside the frame to the doorway it takes so long.
+const DASH: u64 = 9;
 const AGAIN: u64 = 25 * STEPS_PER_S as u64;
 /// Doors farther off than this are none of its business yet.
 const DOORS_M: f32 = 20.0;
@@ -74,7 +76,7 @@ impl Gap {
         Gap { out: turn_between(0.0, self.out + PI), ..self }
     }
 
-    fn is(&self, o: &Gap) -> bool {
+    pub(super) fn is(&self, o: &Gap) -> bool {
         self.window == o.window && away(self.at, o.at) < 1.6 && turn_between(self.out, o.out).abs() < 0.5
     }
 }
@@ -139,6 +141,10 @@ pub struct Did {
     pub stuns: u32,
     pub flown: u32,
     pub climbed: u32,
+    /// Throws by a plan, those that went off a wall, and those out of a window or into another storey.
+    pub planned: u32,
+    pub off_walls: u32,
+    pub storeys: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -176,11 +182,35 @@ pub struct Rooms {
     /// The room was seen from corner to corner and nobody was there.
     pub clear_at: Option<u64>,
     pub(super) says: super::rooms_together::Says,
+    /// The house as far as it is known, from where it stands, and the throw it has made up its mind to: where its feet have to be for it in its own reckoning, and
+    /// since when (rooms_throws.rs).
+    pub place: Option<super::super::throw_plans::Place>,
+    /// Something of its own is in there and bursts then: whoever holds the room is blind, hurt or on his feet for a moment, and that is when it goes in, to the
+    /// side he was on. Going in to one who has the door before his rifle it lost nearly always.
+    pub(super) goes_at: Option<(u64, f32)>,
+    /// It goes in on the heels of that, since then: in one go, and not piece by piece.
+    dashes: Option<u64>,
+    /// The same of something that it threw up the stairs.
+    pub(super) climbs_at: Option<u64>,
+    /// When it last threw something out of a room it holds.
+    pub(super) threw_out: u64,
+    /// How often it went for somebody upstairs of whom it only knew.
+    pub(super) climbed_for: u32,
+    /// It was told that somebody is in there.
+    pub knows_of_him: bool,
+    /// When somebody was last heard or seen in the room it is at.
+    pub(super) heard_in: Option<u64>,
+    pub(super) throws: Option<(super::super::throw_plans::Throw, super::super::throw_plans::What, u64)>,
+    /// It stays in a room and lets him come (rooms_hold.rs): how, and where it is with that.
+    pub holds: Option<super::rooms_hold::Holds>,
+    /// It has nothing to do but that, as in a drill. Else it stays only for as long as it hears him come.
+    pub stays: bool,
+    pub(super) hold: Option<super::rooms_hold::Hold>,
 }
 
 impl Rooms {
     pub fn of(config: &super::super::BattleConfig) -> Self {
-        Rooms { on: config.rooms && !on_trial("no-rooms"), places: config.rooms, ..Rooms::default() }
+        Rooms { on: config.rooms && !on_trial("no-rooms"), places: config.rooms, holds: if !config.rooms || !config.inertia || on_trial("lets-nobody-come") { None } else { super::rooms_hold::Holds::on_trial().or(Some(super::rooms_hold::Holds::Cued)) }, stays: super::rooms_hold::Holds::on_trial().is_some(), ..Rooms::default() }
     }
 
     /// Diagnosis: the shut doors and the windows as a picture would show them (way_in.rs), for whoever is told all else and has no picture drawn.
@@ -299,6 +329,9 @@ impl Survivor {
             return Some(self.ask_map());
         }
         self.minds_the_plan(yaw);
+        if let Some(act) = self.holds_a_room(signs, look, foe, yaw) {
+            return Some(self.keeps_rooms(act));
+        }
         if self.rooms.task.is_none() {
             self.begins_a_room(signs, yaw, foe);
         }
@@ -324,12 +357,16 @@ impl Survivor {
             Some(f) if task.stage != Stage::Comes || f.up > -0.3 => self.answers(signs, task, f, yaw).or_else(|| self.keeps_him_before_it(signs, f, yaw)),
             _ => None,
         };
-        let act = act.or_else(|| self.goes_on_with_the_room(signs, look, yaw))?;
+        let act = act.or_else(|| self.answers_one_it_does_not_see(signs, foe, yaw)).or_else(|| self.goes_on_with_the_room(signs, look, yaw))?;
         Some(self.keeps_rooms(act))
     }
 
     /// Whatever it does here it does by the eye, on its feet, and no other rule's business goes on with it.
     fn keeps_rooms(&mut self, mut act: Vec<StepInput>) -> Vec<StepInput> {
+        // Where somebody may stand behind the next edge the rifle is up before he is seen, as long as the arms carry it.
+        let near = self.rooms.task.is_some_and(|t| matches!(t.stage, Stage::Opens | Stage::GoesIn | Stage::Sweeps(_)) || t.stage == Stage::Beside && !t.gap.shut);
+        self.ready = near && !on_trial("carries-it-low") && self.own.arms > if self.ready_before { 0.1 } else { 0.35 } || self.rooms.hold.is_some_and(|h| h.up);
+        self.ready_before = self.ready;
         self.behind.leaves();
         (self.by_eye, self.want, self.scan, self.last_way, self.hold) = (self.now + 45, None, None, None, 0);
         if self.lies || self.low {
@@ -366,7 +403,7 @@ impl Survivor {
     }
 
     /// Where it believes somebody behind this wall: seen, or said, or heard.
-    fn him_behind(&self, gap: &Gap) -> Option<P> {
+    pub(super) fn him_behind(&self, gap: &Gap) -> Option<P> {
         self.rooms.him.iter().filter(|h| { let (out, along) = gap.of(h.0); (-13.0..0.2).contains(&out) && along.abs() < 11.0 }).max_by_key(|h| h.1).map(|h| h.0)
     }
 
@@ -468,7 +505,7 @@ impl Survivor {
         // And it saw him from where its head was: leaning that is beside its feet.
         let (far, feet, lean) = (self.own.away().clamp(1.0, 40.0), self.behind.stands_at(), self.rooms.leaned * super::super::lean::eye_goes(false)[0]);
         let at = [feet[0] + yaw.cos() * lean, feet[1] - yaw.sin() * lean];
-        self.rooms.his_up = self.pitch + foe.up;
+        self.rooms.his_up = self.pitch + foe.up + self.up_to_his_head(foe.up, self.heard_at(yaw + foe.right));
         let place = [at[0] + (yaw + foe.right).sin() * far, at[1] + (yaw + foe.right).cos() * far];
         self.rooms.him.retain(|h| away(h.0, place) > 2.5);
         self.rooms.him.push((place, self.now));
@@ -485,16 +522,45 @@ impl Survivor {
             return None;
         }
         self.rooms.did.bursts += 1;
-        let mut act = self.aim(foe.right, foe.up);
+        let more = self.up_to_his_head(foe.up, self.heard_at(yaw + foe.right));
+        let mut act = self.aim(foe.right, foe.up + more);
         if self.own.knows() {
             act.extend(self.own.burst(signs.single, false, 1.0));
         } else {
             act.push(StepInput { buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() });
         }
+        if !on_trial("slides-blindly") {
+            let far = self.heard_at(yaw + foe.right).unwrap_or(self.own.away()).clamp(1.5, 40.0);
+            self.keeps_on_him_as_it_runs_out(&mut act, keys, [(yaw + foe.right).sin() * far, (yaw + foe.right).cos() * far]);
+        }
         self.fires_short_near_the_others(&mut act, yaw + foe.right);
         act.iter_mut().for_each(|s| s.keys.extend(keys.iter().map(|k| k.to_string())));
         self.meant = 0.0;
         Some(act)
+    }
+
+    /// Who lets go of the keys in a run slides on for more than a metre, and who stands five metres before it is then a good way beside where it looked. The
+    /// rifle goes round by as much, from the moment it thinks to the last round; and so it does while the head goes aside to lean. `him`: from where it is now.
+    fn keeps_on_him_as_it_runs_out(&self, act: &mut [StepInput], keys: &[&str], him: P) {
+        let leans_to = if keys.contains(&"e") { 1.0 } else if keys.contains(&"q") { -1.0 } else { 0.0 };
+        let (reach, step) = (super::super::lean::eye_goes(false)[0], 1.0 / super::super::lean::STEPS as f32);
+        let (off, from) = (way([0.0; 2], him), self.rooms.leaned);
+        let mut lean = from;
+        let mut slides = self.behind.covers.runs_out().skip(self.thinks as usize);
+        let (mut before, mut owed) = (way([0.0; 2], him), 0.0f32);
+        for s in act {
+            lean += (leans_to - lean).clamp(-step * s.repeat.0.max(1) as f32, step * s.repeat.0.max(1) as f32);
+            let (feet, aside) = (slides.nth(s.repeat.0.max(1) as usize - 1).unwrap_or_default(), (lean - from) * reach);
+            let now = way([feet[0] + off.cos() * aside, feet[1] - off.sin() * aside], him);
+            // At the shoulder the hand is half as fast.
+            owed += turn_between(before, now) / (RAD_PER_COUNT * if s.presses("1") { 0.5 } else { 1.0 });
+            before = now;
+            // No more than a hand can do in one step: what is left over comes with the next.
+            let most = super::super::MAX_DX;
+            let each = ((owed / s.repeat.0.max(1) as f32).round() as i32).clamp((-most - s.dx).min(0), (most - s.dx).max(0));
+            s.dx += each;
+            owed -= each as f32 * s.repeat.0.max(1) as f32;
+        }
     }
 
     /// Somebody is in the picture.
@@ -506,8 +572,10 @@ impl Survivor {
             return None;
         }
         let edge = matches!(task.stage, Stage::Opens | Stage::Beside);
-        // Before it is through the door it does not stand and fire in it: back to the edge, and from there.
-        if task.stage == Stage::GoesIn && task.peeks < 3 && self.my_rank() == 1 && self.may_go_back(&task) && !on_trial("fires-in-the-door") {
+        // Before it is through the door it does not stand and fire in it: back to the edge, and from there. But on the heels of what it threw it does not let him
+        // find his feet again: it fires where it stands.
+        let dashes = self.rooms.dashes.is_some_and(|t| self.now < t + 90);
+        if !dashes && task.stage == Stage::GoesIn && task.peeks < 3 && self.my_rank() == 1 && self.may_go_back(&task) && !on_trial("fires-in-the-door") {
             self.now_does(Stage::Opens);
             let t = self.rooms.task.as_mut()?;
             (t.peeks, t.backs, t.angle) = (t.peeks + 1, 0, 1.0);
@@ -518,7 +586,7 @@ impl Survivor {
         }
         let edge = edge || self.rooms.task?.stage == Stage::Opens;
         // It has had its burst and been found: back behind the edge, and out again.
-        if edge && (signs.hurt || task.peeks > 0) && signs.mag.is_some() && !on_trial("no-peeks") {
+        if edge && !dashes && (signs.hurt || task.peeks > 0) && signs.mag.is_some() && !on_trial("no-peeks") {
             if let Some(act) = self.comes_out_at(signs, yaw) {
                 return Some(act);
             }
@@ -539,6 +607,44 @@ impl Survivor {
                 owed -= now * s.repeat.0 as f32;
             }
         }
+        Some(act)
+    }
+
+    /// Hit out of a dark room by somebody it does not see: his shot says where he is. On his way back behind the wall, which takes a second with the legs it has,
+    /// it fires there, as high as its own eyes, and does not turn its side to him without a word.
+    fn answers_one_it_does_not_see(&mut self, signs: &Signs, foe: Option<Sight>, yaw: f32) -> Option<Vec<StepInput>> {
+        let task = self.rooms.task?;
+        if foe.is_some() || !signs.hurt || self.third || signs.mag.is_none_or(|m| m < 4) || matches!(task.stage, Stage::Sweeps(_) | Stage::Flies) || on_trial("waits-for-eyes") {
+            return None;
+        }
+        let at = self.behind.stands_at();
+        let shots = self.sounds.beliefs(NoiseKind::Shot, self.now).into_iter().filter(|b| b.age < 0.6 && b.sure > 0.5 && b.metres < 20.0);
+        let him = shots.map(|b| ([at[0] + b.at.sin() * b.metres, at[1] + b.at.cos() * b.metres], b.age)).filter(|(p, _)| { let (out, along) = task.gap.of(*p); (-13.0..0.0).contains(&out) && along.abs() < 11.0 }).min_by(|a, b| a.1.total_cmp(&b.1))?.0;
+        // Through the doorway, or there is a wall between them and somebody else has hit it.
+        let (o, a) = (task.gap.of(at), task.gap.of(him));
+        let through = o.1 + (a.1 - o.1) * (o.0 / (o.0 - a.0).max(0.1));
+        if o.0 < 0.0 || through.abs() > task.gap.half + 0.5 || !self.line_is_clear(at, way(at, him), 10.0) {
+            return None;
+        }
+        self.says_it_stays();
+        if let Some(t) = &mut self.rooms.task {
+            (t.angle, t.peeks) = (BEGINS, 0);
+        }
+        self.now_does(Stage::Beside);
+        self.rooms.did.bursts += 1;
+        let to = self.beside(&task);
+        let goes = self.sidles(yaw, to, way(at, him), false, 10, &[]);
+        let mut act: Vec<StepInput> = goes.into_iter().flat_map(|s| (0..s.repeat.0).map(move |_| StepInput { repeat: Repeat(1), ..s.clone() })).collect();
+        let turns = act.iter().take_while(|s| s.dx != 0).count();
+        let burst: Vec<StepInput> = if self.own.knows() { self.own.burst(signs.single, false, 1.0) } else { vec![StepInput { buttons: vec!["0".into(), "1".into()], dy: 4, repeat: Repeat(9), ..Default::default() }] };
+        for (k, s) in burst.into_iter().flat_map(|s| (0..s.repeat.0).map(move |_| StepInput { repeat: Repeat(1), ..s.clone() })).enumerate() {
+            if turns + k == act.len() {
+                act.push(StepInput::wait(1));
+            }
+            let step = &mut act[turns + k];
+            (step.buttons, step.dy) = (s.buttons, step.dy + s.dy);
+        }
+        self.fires_short_near_the_others(&mut act, way(at, him));
         Some(act)
     }
 
@@ -667,6 +773,26 @@ impl Survivor {
     fn goes_on_with_the_room(&mut self, signs: &Signs, look: &Look, yaw: f32) -> Option<Vec<StepInput>> {
         let task = self.rooms.task?;
         let (at, gap) = (self.behind.stands_at(), task.gap);
+        if let Some((then, side)) = self.rooms.goes_at.filter(|_| matches!(task.stage, Stage::Beside | Stage::Opens)) {
+            if self.now + DASH < then {
+                // Beside the frame with the rifle up, and not before the doorway: what it threw looks out of it too.
+                // Near to the frame: from there it is two paces to the middle of the doorway.
+                let mut act = self.sidles(yaw, self.near_the_frame(&task), gap.out + PI, false, (then - self.now).min(6) as u32, &[]);
+                let long: u32 = act.iter().map(|s| s.repeat.0).sum();
+                let left = ((then - self.now) as u32).saturating_sub(long + DASH as u32).min(6);
+                if left > 0 {
+                    act.push(StepInput::wait(left));
+                }
+                return Some(act);
+            }
+            self.rooms.goes_at = None;
+            self.rooms.dashes = Some(self.now);
+            self.now_does(Stage::GoesIn);
+            self.rooms.did.went_in += 1;
+            self.says_it_goes();
+            self.rooms.task.as_mut()?.to = side;
+            return self.goes_through(yaw, &Look::default());
+        }
         match task.stage {
             Stage::Comes => {
                 self.does_not_cross();
@@ -793,6 +919,10 @@ impl Survivor {
             task.peeks = 0;
         }
         if task.angle > ENDS {
+            // All of the room has been looked into but the corners beside the door: whoever was heard in there is in one of them.
+            if let Some(act) = self.throws_by_a_plan(signs, yaw, &task, true) {
+                return Some(act);
+            }
             self.now_does(Stage::GoesIn);
             self.rooms.did.went_in += 1;
             self.says_it_goes();
@@ -839,6 +969,19 @@ impl Survivor {
         // Looking in, what lies to the right of who comes out is on the left.
         let (in_, left) = (gap.out + PI, -task.to);
         let free = (gap.half - 0.38).max(0.0);
+        if self.rooms.dashes.is_some_and(|t| self.now < t + 60) && out > -0.5 {
+            // Into the doorway and through it, with the rifle on the side of the room that it has not seen: while he who holds it is blind or on his feet.
+            let to = if along.abs() > free { gap.place(out.clamp(0.25, 0.45), along.signum() * free * 0.4) } else { gap.place(-1.2, along * 0.5) };
+            let look = way(gap.place(-0.2, 0.0), gap.place(-3.0, task.to * 3.2));
+            let mut act = self.sidles(yaw, to, look, false, 16, &[]);
+            if along.abs() > free {
+                // One foot is in the doorway: and on.
+                let keys = self.keys_towards(look, way(gap.place(0.35, 0.0), gap.place(-1.2, 0.0)));
+                act.push(StepInput { keys, repeat: Repeat(9), ..Default::default() });
+                self.meant = away(at, gap.place(-0.6, 0.0));
+            }
+            return Some(act);
+        }
         if out > 0.15 && along.abs() > free + 0.07 {
             // Square before it first, or the frame holds the shoulder: one stood so at the post of a door and was shot there (980503).
             return Some(self.sidles(yaw, gap.place(out.clamp(0.45, 0.6), along.clamp(-free * 0.6, free * 0.6)), in_ + left * 0.5, false, 8, &[]));
@@ -901,6 +1044,9 @@ impl Survivor {
 
     /// Something that blinds, over the doorstep, when somebody is known to be in there.
     fn throws_it_in(&mut self, signs: &Signs, yaw: f32, task: &Task) -> Option<Vec<StepInput>> {
+        if self.rooms.place.is_some() && !on_trial("throws-straight") {
+            return self.throws_by_a_plan(signs, yaw, task, false);
+        }
         let him = self.him_behind(&task.gap).or_else(|| self.heard_behind(&task.gap))?;
         if signs.stuns + signs.grenades == 0 || !self.like || !self.real || task.leaves || self.a_mate_is_inside(&task.gap) {
             return None;
@@ -946,6 +1092,17 @@ impl Survivor {
         act.extend(turn(turn_between(aside, back), &["w"]));
         act.push(StepInput::hold(&["w"], 5));
         Some(act)
+    }
+
+    /// Where it waits for its own throw to burst.
+    pub(super) fn near_the_frame(&self, task: &Task) -> P {
+        task.gap.place(0.75, task.side * (task.gap.half + 0.42))
+    }
+
+    /// The keys that take it one way while it looks another.
+    fn keys_towards(&self, look: f32, goes: f32) -> Vec<String> {
+        const WAYS8: [&[&str]; 8] = [&["w"], &["w", "d"], &["d"], &["s", "d"], &["s"], &["s", "a"], &["a"], &["w", "a"]];
+        WAYS8[((turn_between(look, goes) / (PI / 4.0)).round() as i32).rem_euclid(8) as usize].iter().map(|k| k.to_string()).collect()
     }
 
     /// Sideways, forwards or back to a place with the rifle on another: by the one of the eight ways of the keys that fits best.
@@ -1057,6 +1214,54 @@ mod tests {
         }
         // Who is in the corner beside the door is hidden from nearly everywhere outside.
         assert!(Survivor::past_the_edge(&DOOR, 1.0, [0.0, 1.0], [4.0, -0.8]) > 0.5);
+    }
+
+    #[test]
+    fn who_slides_keeps_his_rifle_on_the_man() {
+        // To the right at a run, with somebody six metres before it: it slides past him and turns left by as much.
+        let mut p = Survivor::of(&BattleConfig::field());
+        let acts = |p: &Survivor| { let mut act = vec![StepInput { buttons: vec!["0".into(), "1".into()], ..Default::default() }; 12]; p.keeps_on_him_as_it_runs_out(&mut act, &[], [0.0, 6.0]); act.iter().map(|s| s.dx as f32 * RAD_PER_COUNT * 0.5).sum::<f32>() };
+        assert_eq!(acts(&p), 0.0, "who stands");
+        p.behind.covers.goes_for_a_test(&[StepInput::hold(&["d"], 30)], 0.0);
+        let slid = p.behind.covers.runs_out().nth(11).unwrap();
+        assert!(slid[0] > 0.6 && slid[1].abs() < 0.1, "{slid:?}");
+        assert!((acts(&p) + (slid[0] / 6.0).atan()).abs() < 0.01, "{}", acts(&p));
+        // Also out of a turn that is as fast as a hand goes.
+        p.behind.covers.goes_for_a_test(&[StepInput::hold(&["a"], 30)], 0.0);
+        let mut act = vec![StepInput { dx: super::super::super::MAX_DX, ..Default::default() }, StepInput { buttons: vec!["1".into()], repeat: Repeat(9), ..Default::default() }];
+        p.keeps_on_him_as_it_runs_out(&mut act, &[], [0.0, 3.0]);
+        assert!(act[0].dx == super::super::super::MAX_DX && act[1].dx > 0, "{act:?}");
+        // And standing it leans to the left: its head goes there, and the rifle turns right.
+        p.behind.covers = Default::default();
+        let mut act = vec![StepInput { buttons: vec!["1".into()], ..Default::default() }; 12];
+        p.keeps_on_him_as_it_runs_out(&mut act, &["q"], [0.0, 6.0]);
+        let (turns, goes) = (act.iter().map(|s| s.dx as f32 * RAD_PER_COUNT * 0.5).sum::<f32>(), super::super::super::lean::eye_goes(false)[0]);
+        assert!((turns - (goes / 6.0).atan()).abs() < 0.01 && goes > 0.2, "{turns} of {goes}");
+    }
+
+    #[test]
+    fn who_is_hit_out_of_the_dark_fires_at_the_shot_on_his_way_back() {
+        use super::super::super::hearing::Noise;
+        let heard = |p: &mut Survivor, at: f32| p.sounds.add(&Noise::known(NoiseKind::Shot, at, 7.0), 0.0, p.now);
+        let signs = Signs { hurt: true, mag: Some(30), spare: 30, health: 80.0, ..Signs::default() };
+        let stands = || {
+            let mut p = Survivor::of(&BattleConfig { size_m: 400.0, ..BattleConfig::field() });
+            (p.now, p.third) = (300, false);
+            there(&mut p, DOOR, 1.0);
+            p.now_does(Stage::Opens);
+            p.behind.is_back_at([0.3, 1.2]);
+            p
+        };
+        let mut p = stands();
+        assert!(p.answers_one_it_does_not_see(&signs, None, PI).is_none(), "nothing was heard");
+        heard(&mut p, PI);
+        let act = p.answers_one_it_does_not_see(&signs, None, PI).expect("an answer");
+        assert!(act.iter().filter(|s| s.presses("0")).count() >= 4 && act.iter().any(|s| s.has("a") || s.has("d")), "{act:?}");
+        assert!(p.rooms.task.unwrap().stage == Stage::Beside);
+        // A shot from behind it is none of the room's.
+        let mut p = stands();
+        heard(&mut p, 0.0);
+        assert!(p.answers_one_it_does_not_see(&signs, None, PI).is_none());
     }
 
     fn there(p: &mut Survivor, gap: Gap, side: f32) -> Task {

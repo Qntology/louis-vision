@@ -129,8 +129,8 @@ fn near(p: [u8; 3], c: C, by: f32) -> bool {
 }
 
 /// A dark plate of these signs stands there.
-fn plate(frame: &GameFrame, (x, y, w, h): (usize, usize, usize, usize)) -> bool {
-    [(1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2)].iter().all(|(a, b)| near(frame.pixel((x + a) as u32, (y + b) as u32), DARK, 34.0))
+fn plate(frame: &GameFrame, at: (usize, usize, usize, usize)) -> bool {
+    super::bodycam_eyes::written_on(frame, at)
 }
 
 /// The open bag lies over the picture.
