@@ -59,6 +59,9 @@ impl Plant {
 /// Which crown a tree has: 0 round, 1 pointed in tiers, 2 fronds; with `close` also 3 slender and 4 a flat roof of leaves on bare branches.
 pub fn crown_of(land: &Land, b: &Block, close: bool) -> u32 {
     let (x, z) = ((b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0);
+    if let Some(kind) = land.kind_of_tree(x, z) {
+        return kind;
+    }
     if close {
         let (dice, high) = (hash2(17, (x * 8.0) as i32, (z * 8.0) as i32) % 100, land.height(x, z));
         return match land.cover(x, z) {
@@ -77,7 +80,7 @@ pub fn crown_of(land: &Land, b: &Block, close: bool) -> u32 {
 pub fn leaves_at(shape: u32, u: f32, up: f32, clump: f32) -> bool {
     match shape {
         // Wide below and pointed above, in tiers.
-        1 => {
+        1 | 5 => {
             let t = (1.0 - up) / 2.0;
             up.abs() < 1.0 && u.abs() < t * (0.72 + 0.28 * (t * 4.0).fract()) + 0.05
         }
@@ -86,6 +89,7 @@ pub fn leaves_at(shape: u32, u: f32, up: f32, clump: f32) -> bool {
             let hangs = 0.75 - 1.3 * u * u;
             up < hangs + 0.22 && up > hangs - 0.25 - 0.5 * clump * u.abs()
         }
+        7 => false,
         _ => u * u + up * up < 0.8 + 0.2 * clump,
     }
 }
@@ -181,7 +185,7 @@ pub fn wood_of(shape: u32, trunk: &Block, crown: &Block, mut each: impl FnMut(Wo
         each(Wood { a: before.0, b: at, r: [before.1, by * r] });
         before = (at, by * r);
     };
-    to([x, foot + COVER_M, z], if shape == 1 { 0.96 } else { 1.0 });
+    to([x, foot + COVER_M, z], if matches!(shape, 1 | 5) { 0.96 } else { 1.0 });
     let from = foot + COVER_M;
     if shape == 2 {
         // Straight at the height of a man, then bent to its heart.
@@ -192,8 +196,8 @@ pub fn wood_of(shape: u32, trunk: &Block, crown: &Block, mut each: impl FnMut(Wo
         return;
     }
     let (kx, kz) = (x + dice.within(-0.12, 0.12), z + dice.within(-0.12, 0.12));
-    if shape == 1 || shape == 3 {
-        let up = if shape == 1 { top - 0.25 } else { top - 0.12 * (top - from) };
+    if matches!(shape, 1 | 3 | 5) {
+        let up = if shape != 3 { top - 0.25 } else { top - 0.12 * (top - from) };
         to([kx, from + (up - from) * 0.45, kz], 0.62);
         to([x, up, z], 0.14);
         return;
@@ -283,6 +287,19 @@ pub fn parts_of(shape: u32, b: &Block, mut each: impl FnMut(Part)) {
                 for s in [0.35f32, 0.62, 0.88] {
                     let along = s * out * f.long;
                     each(Part { at: [h[0] + f.way[0] * along, h[1] + (lift * s - drop * s * s) * f.long, h[2] + f.way[1] * along], r: f.long * 0.15, v: f.long * 0.15 });
+                }
+            }
+        }
+        // A spruce: many thin tiers that hang at their ends, wide apart below, and a top like a spear.
+        5 => {
+            for tier in 0..15 {
+                let t = (tier as f32 + dice.within(0.0, 0.7)) / 15.0;
+                let many = [6, 6, 6, 6, 5, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2][tier];
+                let wide = ((1.0 - t).powf(0.86) * dice.within(0.82, 1.08)).max(0.1);
+                for k in 0..many {
+                    let way = first + tier as f32 * 1.13 + k as f32 * std::f32::consts::TAU / many as f32 + dice.within(-0.28, 0.28);
+                    let long = wide * dice.within(0.62, 1.12);
+                    each(part(way, long * 0.52, -0.95 + 1.9 * t + dice.within(-0.05, 0.05), long * 0.54, 0.10 + 0.22 * (1.0 - t)));
                 }
             }
         }
@@ -481,9 +498,10 @@ impl Green {
         };
         let (low, high) = if self.close {
             // It grows lower towards a road, not in steps of the squares the ground is kept in.
-            let (u, v) = (x / 4.0, z / 4.0);
+            let side = land.cell();
+            let (u, v) = (x / side, z / side);
             let (iu, iv) = (u.floor(), v.floor());
-            let c = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(a, b)| of(land.cover((iu + a) * 4.0, (iv + b) * 4.0)));
+            let c = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(a, b)| of(land.cover((iu + a) * side, (iv + b) * side)));
             if c.iter().all(|k| *k == c[0]) {
                 c[0]
             } else {

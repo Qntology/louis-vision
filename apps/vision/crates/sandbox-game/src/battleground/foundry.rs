@@ -98,6 +98,68 @@ pub struct Plan {
     pub size: f32,
     /// From where to where anybody gets: along this line stands the outer wall.
     pub bounds: [[f32; 2]; 2],
+    /// Where there is real land between the slabs, and the trees on it.
+    pub meadows: Vec<Meadow>,
+    pub trees: Vec<Tree>,
+    /// What stands out of doors, or in halls, and is more than boxes (outdoor_things.rs).
+    pub things: Vec<super::outdoor_things::Standing>,
+    /// Whether its houses are furnished as those of the island are, each room by what it is for.
+    pub furnished: bool,
+}
+
+/// A piece of real land, from whole metre to whole metre: grass and bushes grow on it by themselves. No slab lies on it, and nothing is under it.
+#[derive(Clone, Copy, Debug)]
+pub struct Meadow {
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+    /// Field: high grass and some bushes. Forest: needles and leaves on the ground, more bushes. Sand: a beach, bare. Village: trodden earth, hardly any grass.
+    pub cover: super::land::Cover,
+    /// So much higher than the ground its middle is, as a bank or a hill; less than nothing: a hollow or the bed of a river. What lies lower than 0 is water: the ground is at 4.25.
+    pub rise: f32,
+    /// Whether it goes on across its edges along x, along z, and is not levelled there: for a river, or two pieces beside one another.
+    pub open: [bool; 2],
+}
+
+/// Trees, by the numbers of their crowns in green.rs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Round = 0,
+    /// Slender, as a birch.
+    Birch = 3,
+    /// A pine: a long bare stem, and a flat roof of needles.
+    Pine = 4,
+    /// Boughs down to the ground that hang, and a thin top.
+    Spruce = 5,
+    /// A tree with the red and yellow leaves of October.
+    Autumn = 6,
+    /// Nothing but its limbs.
+    Dead = 7,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tree {
+    pub at: [f32; 2],
+    pub kind: Kind,
+    pub high: f32,
+}
+
+impl Tree {
+    /// Its stem and its crown, in this order: one is known by the other.
+    pub(super) fn blocks(&self, foot: f32) -> [Block; 2] {
+        // Half as wide as the crown is, where it begins, and how thick the stem is.
+        let (wide, from, thick) = match self.kind {
+            Kind::Spruce => (0.19, 0.06, 0.017),
+            Kind::Pine => (0.19, 0.58, 0.016),
+            Kind::Birch => (0.17, 0.24, 0.011),
+            Kind::Round | Kind::Autumn => (0.33, 0.26, 0.02),
+            Kind::Dead => (0.28, 0.3, 0.018),
+        };
+        let ([x, z], r, t) = (self.at, self.high * wide, (self.high * thick).max(0.09));
+        [
+            Block { lo: [x - t, z - t], hi: [x + t, z + t], y: [foot - 0.6, foot + self.high * 0.86], solid: Solid::Trunk },
+            Block { lo: [x - r, z - r], hi: [x + r, z + r], y: [foot + self.high * from, foot + self.high], solid: Solid::Leaves },
+        ]
+    }
 }
 
 /// A way out, and what one has to have in the bag for it.
@@ -108,6 +170,22 @@ pub struct Exit {
 }
 
 impl Plan {
+    /// What the rooms on a storey of a house are furnished for, if the plan says what they are.
+    pub(super) fn use_of(&self, house: usize, storey: u32) -> Option<super::furniture::Use> {
+        use super::furniture::Use as For;
+        let (h, y) = (&self.houses[house], self.houses[house].floor + storey as f32 * STOREY);
+        let at = [(h.lo[0] + h.hi[0]) / 2.0, y, (h.lo[1] + h.hi[1]) / 2.0];
+        let room = self.rooms.iter().find(|r| (r.1.y - y).abs() < 0.3 && r.1.holds(at))?.0;
+        Some(match room {
+            Use::Office => For::Office,
+            Use::Canteen => For::Kitchen,
+            Use::Lockers => For::Bedroom,
+            Use::FirstAid => For::Bath,
+            Use::Workshop => For::Workshop,
+            _ => For::Store,
+        })
+    }
+
     /// The gate that is open to everybody.
     pub fn gate(&self) -> Area {
         self.exits[0].area
@@ -277,6 +355,33 @@ impl Plan {
         }
     }
 
+    /// Trees over a piece of land, no nearer to one another than `apart`, and as many kinds as are named: one named twice comes twice as often.
+    pub(super) fn plants(&mut self, dice: &mut Rng, lo: [f32; 2], hi: [f32; 2], apart: f32, kinds: &[Kind], high: [f32; 2]) {
+        let many = ((hi[0] - lo[0]) * (hi[1] - lo[1]) / (apart * apart) * 2.0) as usize;
+        for _ in 0..many {
+            let at = [0, 1].map(|k| (dice.range_f32(lo[k], hi[k]) * 4.0).round() / 4.0);
+            let (kind, tall) = (kinds[dice.below(kinds.len() as u32) as usize], dice.range_f32(high[0], high[1]));
+            if self.trees.iter().all(|t| (t.at[0] - at[0]).hypot(t.at[1] - at[1]) > apart) {
+                self.trees.push(Tree { at, kind, high: tall });
+            }
+        }
+    }
+
+    /// The woods behind the outer wall, out to the edge of the land: what one sees over it, instead of an empty sky.
+    pub(super) fn woods_about(&mut self, dice: &mut Rng) {
+        let ([lo, hi], s) = (self.bounds.map(|p| p.map(|v| v.round())), self.size);
+        for (a, b) in [([0.0, 0.0], [s, lo[1]]), ([0.0, hi[1]], [s, s]), ([0.0, lo[1]], [lo[0], hi[1]]), ([hi[0], lo[1]], [s, hi[1]])] {
+            if b[0] - a[0] < 1.0 || b[1] - a[1] < 1.0 {
+                continue;
+            }
+            self.meadows.push(Meadow { lo: a, hi: b, cover: super::land::Cover::Forest, rise: 1.2, open: [true, true] });
+            let (a, b) = (a.map(|v| v + 1.5), b.map(|v| v - 1.5));
+            if (0..2).all(|k| b[k] > a[k]) {
+                self.plants(dice, a, b, 3.1, &[Kind::Spruce, Kind::Spruce, Kind::Spruce, Kind::Spruce, Kind::Pine, Kind::Autumn], [9.0, 17.0]);
+            }
+        }
+    }
+
     /// Turns all of it about the middle of the land, along x or z.
     pub(super) fn mirrors(&mut self, k: usize) {
         let size = self.size;
@@ -296,6 +401,15 @@ impl Plan {
         }
         for a in self.rooms.iter_mut().map(|r| &mut r.1).chain(&mut self.parts).chain(self.exits.iter_mut().map(|e| &mut e.area)) {
             flip(&mut a.lo, &mut a.hi);
+        }
+        for m in &mut self.meadows {
+            flip(&mut m.lo, &mut m.hi);
+        }
+        for t in &mut self.trees {
+            t.at[k] = size - t.at[k];
+        }
+        for t in &mut self.things {
+            (t.at[k], t.x[k], t.z[k]) = (size - t.at[k], -t.x[k], -t.z[k]);
         }
         for c in &mut self.chests {
             point(&mut c.at);
@@ -618,11 +732,11 @@ impl super::Battle {
         out.extend(plan.floors.iter().filter(|f| !comes(f.0)).map(|f| format!("a thing {f:?}")));
         out.extend(plan.rooms.iter().filter(|r| ways.places.iter().filter(|p| r.1.holds(**p)).count() < 100).map(|r| format!("a room {r:?}")));
         // All along the outer wall, on both floors, at the height of a knee and of a head.
-        let [low, high] = plan.bounds;
+        let ([low, high], open) = (plan.bounds, self.is_open());
         for (k, side) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             let (wall, way) = if side == 0 { (low[1 - k], -1.0) } else { (high[1 - k], 1.0) };
             let long = high[k] - low[k];
-            let holes = (0..(long / 0.3) as usize).flat_map(|n| [0.4, 1.6, STOREY + 0.4, STOREY + 1.6].map(|up| (n as f32 * 0.3 + 0.15, up))).find(|(along, up)| {
+            let holes = (0..(long / 0.3) as usize).flat_map(|n| [0.4, 1.6, if open { 2.2 } else { STOREY + 0.4 }, if open { 2.6 } else { STOREY + 1.6 }].map(|up| (n as f32 * 0.3 + 0.15, up))).find(|(along, up)| {
                 let (mut o, mut d) = ([0.0, GROUND + up, 0.0], [0.0; 3]);
                 (o[k * 2], o[2 - k * 2], d[2 - k * 2]) = (low[k] + along, wall - way * 0.2, way);
                 self.first_solid(o, d, 0.5) >= 0.5

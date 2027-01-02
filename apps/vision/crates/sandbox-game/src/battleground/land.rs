@@ -35,6 +35,10 @@ pub struct Land {
     heights: Vec<f32>,
     cover: Vec<Cover>,
     pub villages: Vec<Village>,
+    /// Side of the squares it is kept in.
+    cell: f32,
+    /// The kinds of the trees that were planted one by one, by the place of their stem: see [`Land::kind_of_tree`].
+    kinds: std::collections::HashMap<(i32, i32), u8>,
 }
 
 fn smooth(t: f32) -> f32 {
@@ -52,13 +56,54 @@ fn beside(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
 impl Land {
     pub fn flat(size: f32) -> Self {
         let n = (size / CELL).ceil() as usize + 1;
-        Land { size, n, heights: vec![1.0; n * n], cover: vec![Cover::Field; n * n], villages: Vec::new() }
+        Land { size, n, heights: vec![1.0; n * n], cover: vec![Cover::Field; n * n], villages: Vec::new(), cell: CELL, kinds: Default::default() }
     }
 
     /// The same with nothing that grows: what a works stands on.
     pub(super) fn paved(size: f32) -> Self {
         let flat = Land::flat(size);
         Land { cover: vec![Cover::Road; flat.cover.len()], ..flat }
+    }
+
+    /// Land under the slabs of a raid: as low as what is paved, and where a meadow was asked for it rises through them. Its squares are as wide as a step, so that it
+    /// ends where the slab beside it begins.
+    pub(super) fn laid(size: f32, seed: u64, meadows: &[super::foundry::Meadow], trees: &[super::foundry::Tree]) -> Self {
+        let cell = 1.0;
+        let n = (size / cell).ceil() as usize + 1;
+        let mut land = Land { size, n, heights: vec![1.0; n * n], cover: vec![Cover::Road; n * n], villages: Vec::new(), cell, kinds: Default::default() };
+        for m in meadows {
+            land.each_in((m.lo[0], m.lo[1], m.hi[0], m.hi[1]), |x, z, h, cover| {
+                if x < m.lo[0] - 0.01 || z < m.lo[1] - 0.01 || x > m.hi[0] + 0.01 || z > m.hi[1] + 0.01 {
+                    return;
+                }
+                // Level at its edges, where somebody steps onto it from a road; a bank rises from there as steeply as one can walk.
+                let edge = (0..2).filter(|k| !m.open[*k]).map(|k| { let v = [x, z][k]; (v - m.lo[k]).min(m.hi[k] - v) }).fold(f32::INFINITY, f32::min);
+                let broad = (m.rise.abs() * 2.2).max(4.0);
+                let uneven = 0.45 * (fbm(seed ^ 0x6d65, x / 11.0, z / 11.0, 3) - 0.45) * smooth(edge / 3.0);
+                let bank = m.rise * smooth(edge / broad) * if m.rise < 0.0 { 1.0 } else { (0.8 + 0.5 * (fbm(seed ^ 0x6e65, x / 23.0, z / 23.0, 2) - 0.3)).min(1.0) };
+                *h = super::foundry::GROUND - 0.02 + bank + uneven;
+                *cover = m.cover;
+            });
+        }
+        land.kinds = trees.iter().map(|t| (Land::stem(t.at[0], t.at[1]), t.kind as u8)).collect();
+        land
+    }
+
+    fn stem(x: f32, z: f32) -> (i32, i32) {
+        ((x * 4.0).round() as i32, (z * 4.0).round() as i32)
+    }
+
+    /// Which tree was planted here, if they were planted one by one (green.rs: the number of its crown).
+    pub fn kind_of_tree(&self, x: f32, z: f32) -> Option<u32> {
+        if self.kinds.is_empty() { None } else { self.kinds.get(&Land::stem(x, z)).map(|k| u32::from(*k)) }
+    }
+
+    pub(super) fn is_planted(&self) -> bool {
+        !self.kinds.is_empty()
+    }
+
+    pub(super) fn cell(&self) -> f32 {
+        self.cell
     }
 
     pub fn new(seed: u64, size: f32, rng: &mut Rng) -> Self {
@@ -139,17 +184,18 @@ impl Land {
     }
 
     fn each(&mut self, change: impl FnMut(f32, f32, &mut f32, &mut Cover)) {
-        self.each_in((0.0, 0.0, self.size + CELL, self.size + CELL), change);
+        self.each_in((0.0, 0.0, self.size + self.cell, self.size + self.cell), change);
     }
 
     /// The same between two corners: x and z of the one, x and z of the other.
     fn each_in(&mut self, (x0, z0, x1, z1): (f32, f32, f32, f32), mut change: impl FnMut(f32, f32, &mut f32, &mut Cover)) {
-        let part = |a: f32, b: f32| (a / CELL).floor().max(0.0) as usize..((b / CELL).ceil().max(0.0) as usize + 1).min(self.n);
+        let cell = self.cell;
+        let part = |a: f32, b: f32| (a / cell).floor().max(0.0) as usize..((b / cell).ceil().max(0.0) as usize + 1).min(self.n);
         let (across, along) = (part(x0, x1), part(z0, z1));
         for j in along {
             for i in across.clone() {
                 let k = j * self.n + i;
-                change(i as f32 * CELL, j as f32 * CELL, &mut self.heights[k], &mut self.cover[k]);
+                change(i as f32 * cell, j as f32 * cell, &mut self.heights[k], &mut self.cover[k]);
             }
         }
     }
@@ -160,7 +206,7 @@ impl Land {
         if x < -40.0 || z < -40.0 || x > self.size + 40.0 || z > self.size + 40.0 {
             return -5.0;
         }
-        let (a, b) = ((x / CELL).clamp(0.0, last), (z / CELL).clamp(0.0, last));
+        let (a, b) = ((x / self.cell).clamp(0.0, last), (z / self.cell).clamp(0.0, last));
         let (i, j) = (a as usize, b as usize);
         let (u, v) = (a - i as f32, b - j as f32);
         let k = j * self.n + i;
@@ -180,7 +226,7 @@ impl Land {
     }
 
     pub fn cover(&self, x: f32, z: f32) -> Cover {
-        let at = |v: f32| ((v / CELL).round().max(0.0) as usize).min(self.n - 1);
+        let at = |v: f32| ((v / self.cell).round().max(0.0) as usize).min(self.n - 1);
         self.cover[at(z) * self.n + at(x)]
     }
 
@@ -239,5 +285,27 @@ mod tests {
         assert!((t - 2.0 / 0.6).abs() < 1.0, "{t}");
         land.each(|_, z, h, _| *h = if (90.0..110.0).contains(&z) { 9.0 } else { 1.0 });
         assert!(land.first_ground([50.0, 2.6, 50.0], [0.0, 0.0, 1.0], 100.0) < 45.0);
+    }
+}
+
+#[cfg(test)]
+mod meadows {
+    use super::super::foundry::{Kind, Meadow, Tree, GROUND, UNDER};
+    use super::*;
+
+    #[test]
+    fn a_meadow_rises_through_the_slabs_and_ends_where_it_was_asked_to() {
+        let m = |lo: [f32; 2], hi: [f32; 2], cover, rise| Meadow { lo, hi, cover, rise, open: [false, false] };
+        let trees = [Tree { at: [12.25, 14.5], kind: Kind::Spruce, high: 9.0 }];
+        let land = Land::laid(96.0, 3, &[m([10.0, 10.0], [40.0, 50.0], Cover::Field, 2.0), m([50.0, 10.0], [80.0, 50.0], Cover::Sand, -5.5)], &trees);
+        assert!(land.height(5.0, 5.0) == UNDER && land.height(45.0, 30.0) == UNDER, "under a slab it is deep");
+        assert!((land.height(10.0, 30.0) - GROUND).abs() < 0.1 && (land.height(40.0, 30.0) - GROUND).abs() < 0.1, "one steps onto it without a step");
+        assert!(land.height(25.0, 30.0) > GROUND + 1.0 && land.height(65.0, 30.0) < WATER, "{} {}", land.height(25.0, 30.0), land.height(65.0, 30.0));
+        assert!(land.cover(25.0, 30.0) == Cover::Field && land.cover(45.0, 30.0) == Cover::Road);
+        // Never steeper than feet go.
+        let steep = (10..40).map(|x| (land.height(x as f32 + 1.0, 30.0) - land.height(x as f32, 30.0)).abs()).fold(0.0, f32::max);
+        assert!(steep < 0.9, "{steep}");
+        let [stem, _] = trees[0].blocks(GROUND);
+        assert!(land.kind_of_tree((stem.lo[0] + stem.hi[0]) / 2.0, (stem.lo[1] + stem.hi[1]) / 2.0) == Some(5) && land.kind_of_tree(20.0, 20.0).is_none());
     }
 }

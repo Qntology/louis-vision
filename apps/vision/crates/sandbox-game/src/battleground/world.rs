@@ -194,6 +194,9 @@ pub struct BattleConfig {
     /// Which of the maps a raid goes through (maps.rs).
     #[serde(default)]
     pub map: super::maps::Map,
+    /// A day without a sun behind a pale mist: the sky is bright, and what lies under it dark (look.rs).
+    #[serde(default)]
+    pub misty: bool,
     /// All of the game in every mode: a bag and what it weighs, seven parts of a body, hunger and thirst, kinds of rounds. Only how a match is won is the
     /// matter of `mode`. A raid always has it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -252,7 +255,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, whole: false, inertia: false, treads: false, furnished: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, misty: false, whole: false, inertia: false, treads: false, furnished: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -853,7 +856,17 @@ impl Battle {
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
         let mut plan = (config.mode == super::raid::Mode::Raid).then(|| (config.map.about().build)(seed));
-        let land = if plan.is_some() { Land::paved(size) } else { Land::new(seed, size, &mut rng) };
+        let land = if let Some(p) = &mut plan {
+            let land = if p.meadows.is_empty() { Land::paved(size) } else { Land::laid(size, seed, &p.meadows, &p.trees) };
+            p.blocks.extend(p.trees.iter().flat_map(|t| t.blocks(land.height(t.at[0], t.at[1]))));
+            for t in &p.things {
+                for (b, paint) in t.hull(&land) {
+                    p.paint.insert(p.blocks.len() as u32, paint);
+                    p.blocks.push(b);
+                }
+            }
+            land
+        } else { Land::new(seed, size, &mut rng) };
         let (mut blocks, mut loot, mut houses) = match &mut plan {
             Some(p) => (std::mem::take(&mut p.blocks), Vec::new(), p.houses.clone()),
             None => lay_out(&land, &mut rng, config.floors, config.whole),
@@ -886,7 +899,7 @@ impl Battle {
         let lying = if config.parts { super::kit::strew(seed, &land, &blocks) } else { Vec::new() };
         let makes = if config.parts_fit { super::fitting::marks(seed, &mut loot, &lying) } else { Default::default() };
         let homes = config.close.then(|| Arc::new(super::houses::Homes::build(seed, &mut houses, &mut blocks, cells)));
-        if config.close {
+        if config.close && !land.is_planted() {
             super::green::fuller(&land, &mut blocks);
         }
         // Last of all that has a number.
@@ -895,10 +908,26 @@ impl Battle {
         let homes = homes.map(|mut h| {
             if let Some(h) = Arc::get_mut(&mut h).filter(|_| config.furnished) {
                 let lies: Vec<[f32; 3]> = loot.iter().map(|l| [l.x, l.y, l.z]).chain(lying.iter().map(|l| l.at)).collect();
-                (h.pieces, h.shades) = match &plan {
-                    Some(plan) => super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE),
-                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies),
+                (h.pieces, h.shades, h.props) = match &plan {
+                    Some(plan) => {
+                        let (mut pieces, mut shades) = super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE);
+                        let mut props = Vec::new();
+                        if plan.furnished {
+                            let (more, dark, drawn) = super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|house, storey| plan.use_of(house, storey));
+                            pieces.extend(more);
+                            dark.into_iter().for_each(|(at, all)| shades.entry(at).or_default().extend(all));
+                            props = drawn;
+                        }
+                        if config.detailed {
+                            props.extend(plan.things.iter().filter_map(|t| t.drawn(&land)));
+                        }
+                        (pieces, shades, props)
+                    }
+                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|_, _| None),
                 };
+                if config.detailed && plan.as_ref().is_none_or(|p| p.furnished) {
+                    h.props.extend(houses.iter().enumerate().flat_map(|(n, home)| super::railings::of_a_house(home, n as u32)));
+                }
             }
             h
         });

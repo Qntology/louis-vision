@@ -8,9 +8,9 @@ pub const SLAB: f32 = 0.25;
 /// From one floor to the next.
 pub const STOREY: f32 = HIGH + SLAB;
 const THICK: f32 = 0.2;
-const STEPS: usize = 11;
-const TREAD: f32 = 0.32;
-const STAIR_WIDE: f32 = 1.2;
+pub(super) const STEPS: usize = 11;
+pub(super) const TREAD: f32 = 0.32;
+pub(super) const STAIR_WIDE: f32 = 1.2;
 /// Of the houses with two storeys so many have a third, where the whole game is played.
 const TALL: f32 = 0.4;
 
