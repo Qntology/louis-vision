@@ -84,7 +84,10 @@ impl Survivor {
             self.rooms.marks = marks.to_vec();
         }
         if let Some(o) = &mut self.others {
-            o.squad.marked_alone(|k| marks.iter().any(|m| m.0 == k), now);
+            // Without marks over their heads who is not to be seen is not down: he has gone round a corner.
+            if !o.seldom {
+                o.squad.marked_alone(|k| marks.iter().any(|m| m.0 == k), now);
+            }
             marks.iter().for_each(|(k, at)| o.squad.marked(*k, [me[0] + at[0], me[1] + at[1]], now));
         }
     }
@@ -391,6 +394,14 @@ struct Hand {
     before: P,
 }
 
+/// Without marks one knows his own by his eyes: those whom no wall hides, and who stands right beside him. Everybody else he has to ask (asks.rs).
+fn sees_him(game: &Battle, who: usize, mate: usize) -> bool {
+    const BESIDE_M: f32 = 3.0;
+    let (a, b) = (&game.fighters[who], &game.fighters[mate]);
+    let far = (a.x - b.x).hypot(a.z - b.z);
+    far < BESIDE_M && (a.y - b.y).abs() < 2.0 || far < SEEN_M && !game.blocked(a.eye(), b.chest())
+}
+
 /// Several players on one side through one match, each deciding when his own act is done. `radio`: turned off they know each other's marks and nothing else.
 pub fn play_together(game: &mut Battle, players: &mut [Survivor], senses: &mut dyn Senses, radio: &mut Radio, until: u64, told: Told, trace: bool) -> Result<u32, String> {
     play_together_and(game, players, senses, radio, until, told, trace, &mut |_, _| {})
@@ -420,12 +431,11 @@ pub fn play_together_and(game: &mut Battle, players: &mut [Survivor], senses: &m
                 player.has_done(game, hand.before, trace);
             }
             let me = [game.fighters[k].x, game.fighters[k].z];
-            let marks: Vec<(usize, P)> = (0..n).filter(|j| *j != k && game.fighters[*j].alive && !game.config.unmarked).map(|j| (j, [game.fighters[j].x - me[0], game.fighters[j].z - me[1]])).collect();
-            if !game.config.unmarked {
-                player.sees_marks(&marks, game.step);
-            } else if let Some(o) = &mut player.others {
-                o.seldom = true;
+            let marks: Vec<(usize, P)> = (0..n).filter(|j| *j != k && game.fighters[*j].alive && (!game.config.unmarked || sees_him(game, k, *j))).map(|j| (j, [game.fighters[j].x - me[0], game.fighters[j].z - me[1]])).collect();
+            if let Some(o) = &mut player.others {
+                o.seldom = game.config.unmarked;
             }
+            player.sees_marks(&marks, game.step);
             player.hears_words(&radio.hears(k, game.step), game.step);
             game.signs_only = player.told_all && !player.looks_for_openings() && !player.behind.needs_picture;
             let (frame, audio, now) = (game.frame(), std::mem::take(&mut hand.audio), game.mixer.heard.len());
