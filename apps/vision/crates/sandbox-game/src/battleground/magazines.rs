@@ -1,6 +1,6 @@
 //! Magazines as things: each has its size and its own rounds in it. A reload takes the fullest one out of a pouch of the vest, which is quick, or out of the bag,
-//! which is slow, and the gun has then what was in that one and not a full one. The old one goes where the new one was. Pressed twice the key throws the old one away
-//! and is quicker. Rounds out of a carton are loose: with nothing better to put into the gun the key begins to press them into the magazines, one after the other, and
+//! which is slow, and the gun has then what was in that one and not a full one. The old one goes where the new one was. With the key for haste held the old one is
+//! thrown away, and that is quicker. Rounds out of a carton are loose: with nothing better to put into the gun the key begins to press them into the magazines, one after the other, and
 //! that takes its time; who fires, sprints or throws breaks it off. With `magazines`, for players; a bot has always had what its pouches hold at hand, which is as if its
 //! magazines were filled by themselves. (The user's wish, 2027-01-02.)
 //!
@@ -21,8 +21,7 @@ pub const FROM_BAG: u32 = 5 * STEPS_PER_S / 2;
 pub const PRESS: u32 = STEPS_PER_S / 3;
 /// Before the first round he takes the magazine and the carton in his hands, and after the last he puts them away.
 const HANDS_FULL: u32 = STEPS_PER_S * 2 / 3;
-/// Within so many steps the key counts as pressed twice, and what it then takes.
-const TWICE: u64 = STEPS_PER_S as u64 / 2;
+/// What it takes when the old one is thrown away.
 const QUICK: f32 = 0.72;
 /// With so many in it a magazine that is being filled is worth putting in.
 const ENOUGH: u32 = 10;
@@ -55,6 +54,8 @@ pub struct Magazines {
     /// A reload under way: which one it takes, since when, and whether the old one was thrown away.
     pub taking: Option<(usize, u64, bool)>,
     pub pressing: Option<Pressing>,
+    /// The key for haste was held with that for loading.
+    pub hastes: bool,
     /// For the scorer: reloads out of the vest and out of the bag, quick ones, rounds pressed.
     pub did: [u32; 4],
 }
@@ -130,7 +131,7 @@ impl Battle {
     }
 
     /// The key for loading. `time`: what the gun and his wounds make of it.
-    pub(super) fn loads_a_magazine(&mut self, i: usize, time: impl Fn(&super::world::Fighter) -> u32) {
+    pub(super) fn loads_a_magazine(&mut self, i: usize, hastes: bool, time: impl Fn(&super::world::Fighter) -> u32) {
         self.sorts_magazines(i);
         let (step, (chosen, loaded)) = (self.step, self.kinds_of(i));
         let f = &self.fighters[i];
@@ -138,13 +139,6 @@ impl Battle {
             return;
         }
         if f.reload_left > 0 {
-            let f = &mut self.fighters[i];
-            if let Some((_, since, quick @ false)) = &mut f.mags.taking {
-                if step > *since + 2 && step <= *since + TWICE {
-                    *quick = true;
-                    f.reload_left = (f.reload_left as f32 * QUICK) as u32;
-                }
-            }
             return;
         }
         let best = self.best_magazine(i);
@@ -157,9 +151,9 @@ impl Battle {
             let n = best.expect("it has rounds");
             let slow = n >= Magazines::pouches(f.vest);
             let (at, empty) = (f.chest(), f.mag == 0);
-            let takes = time(f) + if slow { FROM_BAG } else { 0 };
+            let takes = (time(f) as f32 * if hastes { QUICK } else { 1.0 }) as u32 + if slow { FROM_BAG } else { 0 };
             let f = &mut self.fighters[i];
-            (f.reload_left, f.mags.pressing, f.mags.taking) = (takes, None, Some((n, step, false)));
+            (f.reload_left, f.mags.pressing, f.mags.taking) = (takes, None, Some((n, step, hastes)));
             f.mags.did[usize::from(slow)] += 1;
             if i == self.seat() {
                 self.tally.reloads += u32::from(empty);
@@ -247,7 +241,7 @@ impl Battle {
         self.sound(SoundKind::Press, i, at);
         if full && self.fighters[i].mag > 0 {
             // And the next one, as long as there is one.
-            self.loads_a_magazine(i, |_| 0);
+            self.loads_a_magazine(i, false, |_| 0);
             let f = &mut self.fighters[i];
             if f.mags.taking.is_some() && f.reload_left == 0 {
                 f.mags.taking = None;
@@ -382,15 +376,19 @@ mod tests {
     }
 
     #[test]
-    fn out_of_the_bag_it_takes_longer_and_twice_pressed_it_is_quicker_and_costs_the_old_one() {
+    fn out_of_the_bag_it_takes_longer_and_in_haste_it_is_quicker_and_costs_the_old_one() {
         let vest = until_loaded(&mut with(&[(30, 30)], 3, 30, true));
         // Without a vest there is one pocket.
         let mut b = with(&[(30, 0), (30, 30)], 3, 30, false);
         let bag = until_loaded(&mut b);
         assert!(bag >= vest + u64::from(FROM_BAG) - 2 && b.fighters[0].mag == 30, "{vest} {bag}");
         let mut b = with(&[(30, 30)], 3, 30, true);
-        b.act_unseen(&[StepInput::hold(&["r"], 1), StepInput::wait(5)]).unwrap();
-        let quick = until_loaded(&mut b) + 6;
+        let from = b.step;
+        b.act_unseen(&[StepInput::hold(&["LeftShift", "r"], 1)]).unwrap();
+        while b.fighters[0].reload_left > 0 {
+            b.act_unseen(&[StepInput::wait(1)]).unwrap();
+        }
+        let quick = b.step - from;
         let f = &b.fighters[0];
         assert!(quick < vest * 9 / 10 && f.mag == 30 && f.spare == 0 && f.mags.all.is_empty(), "{quick} {vest} {:?}", f.mags);
     }

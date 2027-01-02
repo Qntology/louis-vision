@@ -253,6 +253,7 @@ impl Battle {
         v.heal_left = 0;
         let dead = v.health <= 0.0;
         self.feels_hit(j, by);
+        self.costs_standing(j, by, harm, dead);
         self.is_wronged(j, by);
         self.in_his_seat(by, |b| {
             b.tally.hits += 1;
