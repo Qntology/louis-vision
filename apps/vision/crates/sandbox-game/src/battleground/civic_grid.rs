@@ -4,6 +4,7 @@
 //! the main street from a yard in the north to a square in the south.
 //!
 //! A house of more than three storeys is two houses, one standing on the other: the painter and the ear know at most three storeys of one.
+//! Every room of a flat or of the hotel is a house of its own within its house, so that it is furnished for what it is.
 
 use sandbox_world::rng::Rng;
 
@@ -295,7 +296,8 @@ fn house(p: &mut Plan, dice: &mut Rng, s: &Spec) {
         for local in 0..count {
             let (g, y) = (base + local, floor + local as f32 * STOREY);
             // The spine between the lanes, and the wall beside the core with a door from each landing.
-            partition(p, 1, (c.x[0] + c.x[1]) / 2.0, c.z + LANDING, c.z + LANDING + RUN, &[], y);
+            // It ends short of the landings: one who turns there would catch on its end.
+            partition(p, 1, (c.x[0] + c.x[1]) / 2.0, c.z + LANDING + 0.35, c.z + LANDING + RUN - 0.35, &[], y);
             let (south, north) = (c.z + LANDING / 2.0, c.z + CORE_LONG - LANDING / 2.0);
             partition(p, 1, c.wall, s.lo[1] + 0.1, s.hi[1] - 0.1, &[south, north], y);
             for (axis, across, a, b, doors) in layout(s, &c, g).1 {
@@ -571,6 +573,16 @@ fn facade(p: &mut Plan, dice: &mut Rng, s: &Spec) {
     band(p, [top - 0.3, top - 0.05], 0.34, shade(STONE, 0.85));
     band(p, [top - 0.05, top + 0.7], 0.16, shade(paint, 0.85));
     fronts(p, dice, s);
+    // The tall ones have their fronts parted by pilasters, every second window.
+    if s.storeys > 3 {
+        let r = inner(s, &core(s));
+        let n = row(r[0], r[1], 3.0).len();
+        for k in (1..n).step_by(2) {
+            let x = r[0] + (r[1] - r[0]) * k as f32 / n as f32;
+            let (a, b) = before(s, x - 0.18, x + 0.18, 0.1, 0.24);
+            p.stands(a, b, [GROUND + STOREY, top], Solid::Wall, paint);
+        }
+    }
     for (x, z) in [(lo[0], lo[1]), (hi[0], lo[1]), (lo[0], hi[1]), (hi[0], hi[1])] {
         block(p, [x, z], [0.24, 0.24], [GROUND, top], paint);
     }
@@ -687,7 +699,10 @@ fn fills(p: &mut Plan, dice: &mut Rng) {
             }
             let at = [LOW + (x + ROOMY / 2) as f32 + dice.range_f32(-0.8, 0.8), LOW + (z + ROOMY / 2) as f32 + dice.range_f32(-0.8, 0.8)];
             let (first, thing) = (p.blocks.len(), p.things.len());
-            match dice.below(5) {
+            // The square is kept clear of heaps: there a bench stands.
+            let square = (36.0..64.0).contains(&at[0]) && (30.0..58.0).contains(&at[1]);
+            match if square { 5 } else { dice.below(5) } {
+                5 => bench(p, at, dice.below(4)),
                 0 | 1 => rubble(p, dice, at),
                 2 => litter(p, dice, at),
                 3 => rubbish(p, dice, at),
@@ -719,7 +734,7 @@ fn bare_grid(p: &Plan) -> Vec<bool> {
     let houses = p.houses.iter().map(|h| (h.lo, h.hi));
     let mut need_nothing: Vec<Rect> = vec![([LOW, 81.0], [HIGH_END, 95.0])];
     need_nothing.extend([(56.0, 99.0, HIGH_END), (112.0, 99.0, HIGH_END), (72.0, LOW, 77.0), (128.0, LOW, 77.0)].map(|(x, a, b)| ([x + 1.8, a], [x + 6.2, b])));
-    need_nothing.extend(p.meadows.iter().map(|m| (m.lo, m.hi)));
+    need_nothing.extend(p.meadows.iter().filter(|m| m.cover != Cover::Road).map(|m| (m.lo, m.hi)));
     need_nothing.extend(p.exits.iter().map(|e| (e.area.lo, e.area.hi)));
     need_nothing.extend(p.starts.iter().map(|s| ([s[0] - 1.0, s[2] - 1.0], [s[0] + 1.0, s[2] + 1.0])));
     for (lo, hi) in stands.chain(things).chain(houses).chain(need_nothing) {
@@ -1290,6 +1305,35 @@ fn below_things(p: &mut Plan, dice: &mut Rng) {
     }
 }
 
+fn grown(r: Rect, by: f32) -> Rect {
+    (r.0.map(|v| v - by), r.1.map(|v| v + by))
+}
+
+/// Flat land just under the slabs, with nothing growing on it. A walker who steps from a slab onto a lawn is stopped where the land under the slab lies
+/// lower than the lawn, as the engine compares the two lands and not the floors: so the land lies as high under all slabs but where something is below.
+/// In strips a metre wide, whose land is level.
+fn beds(p: &mut Plan) {
+    let below: Vec<Rect> = std::iter::once(SEWER).chain(CELLARS.map(|c| c.1)).map(|r| grown(r, 1.0)).collect();
+    let mut strips = Vec::new();
+    for z in 0..CELLS {
+        let bare = |x: usize| {
+            let (a, b) = ([LOW + x as f32, LOW + z as f32], [LOW + x as f32 + 1.0, LOW + z as f32 + 1.0]);
+            let on = |r: &Rect| (0..2).all(|k| r.0[k] < b[k] - 0.01 && r.1[k] > a[k] + 0.01);
+            !below.iter().any(on) && !p.meadows.iter().any(|m| on(&(m.lo, m.hi)))
+        };
+        let mut x = 0;
+        while x < CELLS {
+            let long = (x..CELLS).take_while(|i| bare(*i)).count();
+            if long > 0 {
+                strips.push(Meadow { lo: [LOW + x as f32, LOW + z as f32], hi: [LOW + (x + long) as f32, LOW + z as f32 + 1.0], cover: Cover::Road, rise: 0.0, open: [false, false] });
+            }
+            x += long + 1;
+        }
+    }
+    // Before the lawns: where they share an edge, the grass is theirs.
+    p.meadows.splice(0..0, strips);
+}
+
 /// The squares of a metre that are set, as rectangles: the longest run along x, drawn on along z as far as it goes.
 fn rectangles(mut cells: Vec<bool>) -> Vec<Rect> {
     let mut all = Vec::new();
@@ -1461,7 +1505,8 @@ fn land(p: &mut Plan) {
     holes.push(r(x - 0.7, SEWER_NORTH - RUN - 0.02, x + 0.7, SEWER_NORTH - 0.02));
     holes.push(r(x - 0.7, SEWER_SOUTH, x + 0.7, SEWER_SOUTH + RUN));
     // What is neither paved nor built on, and has nothing under it, is real land: square metre by square metre.
-    let under: Vec<Rect> = std::iter::once(SEWER).chain(holes.iter().copied()).collect();
+    // Two metres are kept from the sewer: see [`beds`].
+    let under: Vec<Rect> = std::iter::once(grown(SEWER, 2.0)).chain(holes.iter().copied()).collect();
     let earth = |c: C| c == SOIL || c == GRASS;
     for (paint, cover) in [(GRASS, Cover::Field), (SOIL, Cover::Village)] {
         let mut cells = vec![false; CELLS * CELLS];
@@ -1506,7 +1551,7 @@ fn street(p: &mut Plan, dice: &mut Rng) {
         put(p, Out::Rails { long: 20.0, seed: lot(x, 91.0) }, [x.min(HIGH_END - 10.0), 91.2], GROUND, 0);
         x += 20.0;
     }
-    put(p, Out::Tram { c: [150.0, 70.0, 56.0], state: State::Wrecked, seed: 41 }, [80.0 + shift, 91.2], GROUND, 0);
+    put(p, Out::Tram { c: [150.0, 70.0, 56.0], state: State::Wrecked, seed: 41 }, [46.0 + shift, 91.2], GROUND, 0);
     put(p, Out::Bus { c: [176.0, 140.0, 58.0], state: State::Wrecked, seed: 42 }, [61.4 + shift, 87.0], GROUND, 1);
     put(p, Out::Bus { c: [70.0, 104.0, 130.0], state: State::Burnt, seed: 43 }, [110.0 + shift, 85.0], GROUND, 0);
     for (x, z, k) in [(19.0, 83.5, 0), (33.0, 92.5, 0), (46.0, 85.0, 1), (73.0, 83.5, 0), (88.0, 84.0, 0), (97.0, 87.0, 1), (122.0, 84.0, 0), (139.0, 91.5, 0), (153.0, 85.0, 1), (24.0, 97.5, 0), (131.0, 78.8, 0)] {
@@ -1785,6 +1830,7 @@ fn laid(seed: u64) -> (Plan, Rng) {
     ];
     fills(&mut p, &mut dice);
     trees(&mut p, &mut dice);
+    beds(&mut p);
     centres(&mut p);
     // The woods behind the wall, but for where the houses of the town beyond stand.
     let walls = p.blocks.clone();
@@ -1805,6 +1851,35 @@ mod tests {
     }
 
     #[test]
+    fn shots() {
+        let Some(folder) = std::env::var_os("SHOW") else { return };
+        let mut b = town(1);
+        b.third = false;
+        let plan = b.raid.as_ref().unwrap().stage.plan.clone();
+        let (fx, fz) = (plan.gate().middle()[0] < SIZE / 2.0, plan.exits[1].area.lo[1] > SIZE / 2.0);
+        let g = GROUND;
+        let list: [(&str, [f32; 3], [f32; 2], f32); 24] = [
+            ("theatre", [76.0, g, 84.0], [90.0, 104.0], 0.12), ("foyer", [76.5, g, 106.0], [96.0, 109.0], -0.05), ("theatre_in", [89.0, g, 113.0], [89.0, 129.0], 0.0),
+            ("hotel", [94.0, g, 93.5], [103.0, 76.0], 0.15), ("lobby", [88.0, g, 74.0], [108.0, 64.0], -0.08), ("flats", [122.0, g, 90.0], [142.0, 104.0], 0.28),
+            ("site", [46.0, g, 115.0], [28.0, 134.0], 0.28), ("square", [37.0, g, 33.0], [52.0, 46.0], 0.1), ("boss", [134.0, g, 46.0], [152.0, 28.0], 0.05),
+            ("park", [124.0, g, 145.0], [145.0, 160.0], 0.0), ("street_w", [12.0, g, 85.0], [60.0, 88.0], 0.05), ("street_mid", [96.0, g, 93.0], [60.0, 86.0], 0.03),
+            ("yard", [124.0, g, 117.0], [160.0, 124.0], 0.0), ("yard_s", [10.0, g, 56.0], [50.0, 45.0], 0.0), ("shop", [29.0, g, 74.0], [20.0, 66.0], -0.08),
+            ("shops", [40.0, g, 91.0], [24.0, 76.0], 0.08), ("stairwell", [15.3, g, 101.0], [15.3, 110.0], 0.25), ("sewer", [68.8, UNDER, 60.0], [68.8, 100.0], 0.0),
+            ("cellar", [29.0, UNDER, 71.0], [22.0, 65.0], -0.1), ("living", [135.0, ABOVE, 111.0], [130.0, 114.0], -0.15), ("flat_room", [135.0, ABOVE, 104.0], [142.0, 101.0], -0.15),
+            ("hotel_room", [99.0, ABOVE, 73.0], [105.0, 76.0], -0.15), ("side", [60.0, g, 101.0], [60.0, 150.0], 0.08), ("entrance", [19.0, g, 93.0], [15.5, 100.0], 0.12),
+        ];
+        for (name, at, to, pitch) in list {
+            let turn = |x: f32, z: f32| (if fx { SIZE - MARGIN - x } else { x + MARGIN }, if fz { SIZE - MARGIN - z } else { z + MARGIN });
+            let ((x, z), (tx, tz)) = (turn(at[0], at[2]), turn(to[0], to[1]));
+            let f = &mut b.fighters[0];
+            (f.x, f.y, f.z, f.yaw, f.pitch, f.armed) = (x, at[1], z, (tx - x).atan2(tz - z), pitch, false);
+            f.stays_put();
+            let f = b.frame();
+            std::fs::write(std::path::Path::new(&folder).join(format!("{name}.ppm")), [format!("P6 {} {} 255\n", f.width, f.height).into_bytes(), f.rgb.clone()].concat()).unwrap();
+        }
+    }
+
+    #[test]
     fn the_second_flight_of_a_house_is_turned_with_it() {
         for seed in 0..8 {
             let p = build(seed);
@@ -1813,6 +1888,37 @@ mod tests {
                     assert!([foot, head].iter().all(|q| (0..2).all(|k| q[k * 2] > h.lo[k] && q[k * 2] < h.hi[k])), "seed {seed}: {q:?} out of {:?}", h.lo, q = foot);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn one_steps_from_every_paving_onto_the_land_beside_it() {
+        for seed in 0..3 {
+            let b = town(seed);
+            let stage = b.raid.as_ref().unwrap().stage.clone();
+            let ways = &stage.ways;
+            // Every step of the net on the ground that ends off the slabs can be walked.
+            let bare = |p: [f32; 3]| (p[1] - b.land.height(p[0], p[2])).abs() < 0.001;
+            let mut stuck = Vec::new();
+            let mut c = b.clone();
+            c.fighters.truncate(1);
+            (0..c.doors.len()).for_each(|d| c.sets_door(d, 1.0));
+            for from in ways.places.iter().filter(|p| (p[1] - GROUND).abs() < 0.3) {
+                for (dx, dz) in [(0.5f32, 0.0f32), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+                    let Some(to) = ways.near([from[0] + dx, from[1], from[2] + dz]).map(|n| ways.places[n as usize]) else { continue };
+                    if bare(*from) || !bare(to) || (to[0] - from[0] - dx).abs() + (to[2] - from[2] - dz).abs() > 0.01 {
+                        continue;
+                    }
+                    let f = &mut c.fighters[0];
+                    (f.x, f.y, f.z) = (from[0], from[1], from[2]);
+                    (0..12).for_each(|_| { c.sets_his_feet(0, dx.atan2(dz), 3.0); });
+                    let f = &c.fighters[0];
+                    if (f.x - from[0]) * dx + (f.z - from[2]) * dz < 0.15 {
+                        stuck.push((*from, to));
+                    }
+                }
+            }
+            assert!(stuck.len() < 12, "seed {seed}: {} places, {:?}", stuck.len(), &stuck[..12.min(stuck.len())]);
         }
     }
 
@@ -1836,7 +1942,7 @@ mod tests {
 
     #[test]
     fn one_walks_from_the_street_to_the_top_floor_of_the_flats_and_down_into_the_sewer() {
-        for seed in 0..3 {
+        for seed in 0..std::env::var("WALKS").ok().and_then(|v| v.parse().ok()).unwrap_or(6) {
             let mut b = town(seed);
             (0..b.doors.len()).for_each(|d| b.sets_door(d, 1.0));
             let stage = b.raid.as_ref().unwrap().stage.clone();
@@ -1852,7 +1958,8 @@ mod tests {
                     let me = b.player();
                     let here = [me.x, me.y, me.z];
                     let Some(next) = stage.ways.next(&mut way, here) else { break };
-                    b.walk(0, (next[0] - here[0]).atan2(next[2] - here[2]), 3.0);
+                    // Without a run-up: with it one circles a place that lies behind him.
+                    b.sets_his_feet(0, (next[0] - here[0]).atan2(next[2] - here[2]), 3.0);
                 }
                 let me = b.player();
                 assert!((me.x - to[0]).hypot(me.z - to[2]) < 1.5 && (me.y - to[1]).abs() < 0.1, "seed {seed}: at {},{},{} and not {to:?}", me.x, me.y, me.z);
