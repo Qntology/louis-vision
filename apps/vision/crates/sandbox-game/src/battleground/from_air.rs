@@ -288,7 +288,7 @@ pub fn filmed(game: &Battle, hung: &Hung, turns: [f32; 2]) -> GameFrame {
 
 /// `film`: it comes onto the film of a body camera that turns so fast.
 fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> GameFrame {
-    let style = Style::of(game.seed, game.config.strange);
+    let style = Style::in_match(game);
     let warm = cam.tube == THERMAL;
     let part = if warm { night_sights::SMOKE_HIDES } else { 1.0 };
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
@@ -359,7 +359,7 @@ pub fn shown_through(game: &Battle, hung: &Hung) -> Vec<(usize, u32, f32, f32, u
 }
 
 fn shown_by(game: &Battle, cam: &AirCam, frame: Frame) -> Vec<(usize, u32, f32, f32, usize, usize)> {
-    let style = Style::of(game.seed, game.config.strange);
+    let style = Style::in_match(game);
     let part = if cam.tube == THERMAL { night_sights::SMOKE_HIDES } else { 1.0 };
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
         return Vec::new();
@@ -401,7 +401,7 @@ fn lukewarm(rgb: &mut [u8], whose: &[u16]) {
 /// Truth: how many metres of its line of sight go by until something stands in the way of every second point of every second row, 512 to a row; not finite
 /// where that is the sky. For measuring, and for drills that are to go faster than pictures can be painted.
 pub fn metres_to_all(game: &Battle, cam: &AirCam) -> Vec<f32> {
-    let style = Style::of(game.seed, game.config.strange);
+    let style = Style::in_match(game);
     let scene = Scene::made(game, cam, cam.frame(), &style, For::Metres);
     let done = scene.parts();
     (0..W / 2 * (H / 2)).map(|i| (i % (W / 2) * 2 + 1, i / (W / 2) * 2 + 1)).map(|(x, y)| done[y / PART * PARTS.0 + x / PART].as_ref().map_or(f32::INFINITY, |p| p.far[y % PART * PART + x % PART])).collect()

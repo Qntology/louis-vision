@@ -232,7 +232,7 @@ impl BattleConfig {
     /// The same on any of the maps.
     pub fn raid_on(map: super::maps::Map, dark: f32) -> Self {
         let about = map.about();
-        BattleConfig { mode: Mode::Raid, map, whole: true, size_m: about.size_m, bots: about.bots, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, ..BattleConfig::field() }
+        BattleConfig { mode: Mode::Raid, map, misty: about.open, whole: true, size_m: about.size_m, bots: about.bots, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, ..BattleConfig::field() }
     }
 }
 

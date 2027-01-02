@@ -992,7 +992,10 @@ impl Eye<'_> {
         let tone = [dice.next(), dice.next()];
         let (base, first, tile_many) = match shape {
             1 => (mix([66.0, 88.0, 50.0], [86.0, 102.0, 56.0], tone[0]), NEEDLES, 2),
+            5 => (mix([52.0, 66.0, 46.0], [72.0, 80.0, 52.0], tone[0]), NEEDLES, 2),
+            6 => (mix(mix([150.0, 66.0, 34.0], [176.0, 104.0, 42.0], tone[0]), [122.0, 104.0, 48.0], step(0.55, 0.9, tone[1]) * 0.8), LEAFY, 4),
             2 => (mix([88.0, 110.0, 54.0], [106.0, 120.0, 62.0], tone[0]), FEATHER, 1),
+            3 if self.style.autumn > 0.0 => (mix([146.0, 126.0, 52.0], [122.0, 116.0, 58.0], tone[0]), FINE, 2),
             3 => (mix([88.0, 106.0, 52.0], [116.0, 122.0, 62.0], tone[0]), FINE, 2),
             4 => (mix([78.0, 96.0, 44.0], [98.0, 108.0, 52.0], tone[0]), FINE, 2),
             _ => (mix([66.0, 88.0, 40.0], [96.0, 108.0, 50.0], tone[0]), LEAFY, 4),
@@ -1053,7 +1056,7 @@ impl Eye<'_> {
                 // The dice are thrown for every cluster, so that each keeps its look at any distance.
                 let (which, turned, hue, some) = (dice.next(), dice.next() < 0.5, dice.within(-1.0, 1.0), dice.within(0.9, 1.1));
                 let left = 1.0 - if k % 2 == 0 { fewer[0] } else if k % 4 == 1 { fewer[1] } else { 0.0 };
-                if left <= 0.0 {
+                if left <= 0.0 || shape == 7 {
                     return;
                 }
                 let base = times(base, [1.0 + 0.1 * hue, 1.0 + 0.05 * hue, 1.0 - 0.05 * hue]);
@@ -1064,7 +1067,8 @@ impl Eye<'_> {
         let (tr, foot) = ((t.hi[0] - t.lo[0]) / 2.0, t.y[0] + 0.6);
         let (skin, wood): (usize, [f32; 3]) = match shape {
             2 => (BARK + 1, mix([146.0, 124.0, 96.0], [116.0, 98.0, 76.0], tone[1])),
-            1 => (BARK, [112.0, 84.0, 64.0]),
+            1 | 5 => (BARK, [112.0, 84.0, 64.0]),
+            7 => (BARK, mix([132.0, 122.0, 110.0], [104.0, 94.0, 84.0], tone[1])),
             3 => (BARK + 2, mix([176.0, 164.0, 144.0], [150.0, 132.0, 108.0], tone[1])),
             _ => (BARK, mix([128.0, 110.0, 90.0], [112.0, 92.0, 70.0], tone[1])),
         };
@@ -1103,11 +1107,11 @@ impl Eye<'_> {
         }
         let mut limb = |a: [f32; 3], b: [f32; 3], r: [f32; 2], open: f32, solid: bool, cover: f32| out.extend(self.limb(sun, a, b, r, (skin, around, (TAU * tr).max(0.6)), wood, open, (solid, cover * there, foot)));
         let twigs = 1.0 - step(PLAIN_M - 14.0, PLAIN_M, far);
-        if twigs > 0.0 && matches!(shape, 0 | 3 | 4) {
-            let hubs = if shape == 0 { lobes(b).map(|l| l.0) } else { [[cx, middle, cz]; 5] };
+        if twigs > 0.0 && matches!(shape, 0 | 3 | 4 | 6 | 7) {
+            let hubs = if matches!(shape, 0 | 6 | 7) { lobes(b).map(|l| l.0) } else { [[cx, middle, cz]; 5] };
             for (i, m) in middles[..n].iter().enumerate() {
                 // Thin ones: from the middle of its part of the crown, or from the stem, some way below.
-                let from = if shape == 0 {
+                let from = if matches!(shape, 0 | 6 | 7) {
                     hubs[(i * 2 / 5).min(4)]
                 } else {
                     let up = (m[1] - (0.5 + 0.5 * dice.next()) * (m[0] - cx).hypot(m[2] - cz)).max(foot + 1.6);
@@ -1130,7 +1134,7 @@ impl Eye<'_> {
             return;
         }
         let low = b.y[0];
-        for k in 0..if shape == 1 { 5 } else { 3 } {
+        for k in 0..if matches!(shape, 1 | 5) { 5 } else { 3 } {
             let (way, size, turned) = (dice.within(0.0, TAU), dice.within(0.28, 0.6), k % 2 == 0);
             let y = low - dice.within(0.0, 0.35) * (low - foot - 1.9).max(0.0);
             let at = [cx + way.sin() * (tr + size * 0.5), y, cz + way.cos() * (tr + size * 0.5)];
@@ -1161,6 +1165,9 @@ impl Eye<'_> {
         } else {
             (FINE, 2, mix([86.0, 100.0, 50.0], [122.0, 120.0, 66.0], tone))
         };
+        // In October some have turned.
+        let turned = hash2(97, (p.x * 8.0) as i32, (p.z * 8.0) as i32) % 100;
+        let base = if (turned as f32) < 100.0 * self.style.autumn { mix([142.0, 62.0, 36.0], [158.0, 112.0, 54.0], turned as f32 / 60.0) } else { base };
         let base = self.muted(base, hash2(self.style.seed ^ 62, (p.x * 8.0) as i32, (p.z * 8.0) as i32));
         let open = (self.sunny)([p.x, middle + half * 0.8, p.z]);
         let fewer = step(PLAIN_M - 18.0, PLAIN_M, far);
