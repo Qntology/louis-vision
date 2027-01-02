@@ -368,6 +368,7 @@ impl<'a> View<'a> {
                 }
                 rgb
             };
+            super::shaken::doubles(&mut rgb, game.player().shaken.hold(), game.step);
             super::dazed::veils(&mut rgb, game.player().kit.dazed.veil());
             if let Some(h) = &hung {
                 super::bodycam::air_signs(&mut rgb, game, h);
@@ -440,6 +441,7 @@ impl<'a> View<'a> {
             self.glares(&mut rgb);
         }
         self.through_the_tube(&mut rgb, &whose);
+        super::shaken::doubles(&mut rgb, self.game.player().shaken.hold(), self.game.step);
         super::dazed::veils(&mut rgb, self.game.player().kit.dazed.veil());
         GameFrame { width: FRAME_W, height: FRAME_H, rgb }
     }
@@ -1374,6 +1376,7 @@ impl<'a> View<'a> {
             self.number(MAG_AT.0, MAG_AT.1, me.mag, MAG_AT.2, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
             self.number(SPARE_AT.0, SPARE_AT.1, me.spare, SPARE_AT.2, [190.0; 3]);
         }
+        self.magazine_signs();
         if me.armed && game.config.like {
             self.fill(MODE_AT.0 - 4, MODE_AT.1 - 4, 40, 16, [30.0; 3]);
             for k in 0..if super::real::GUNS[me.gun as usize].auto { 3 } else { 1 } {

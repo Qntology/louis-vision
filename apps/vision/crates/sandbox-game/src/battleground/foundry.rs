@@ -106,6 +106,8 @@ pub struct Plan {
     pub things: Vec<super::outdoor_things::Standing>,
     /// Lamps under its ceilings, where it says itself where they hang (house_lamps.rs). Each can be shot out.
     pub lamps: Vec<Hangs>,
+    /// What a round finds in blocks whose paint does not say it.
+    pub matter: HashMap<u32, super::through_walls::Matter>,
     /// Whether its houses are furnished as those of the island are, each room by what it is for.
     pub furnished: bool,
     /// Houses that are left unfurnished all the same, by their number: where the plan's own racks and machines leave no room.
@@ -439,6 +441,22 @@ impl Plan {
     }
 }
 
+/// What something loose is made of for a round, by its paint and how thick it is.
+pub(super) fn matter_of(c: &C, thick: f32) -> super::through_walls::Matter {
+    use super::through_walls::{Matter, CONCRETE, STEEL as IRON};
+    if BOXES.contains(c) {
+        return Matter::Full(1.3);
+    }
+    if *c == RACK || *c == TABLE {
+        return Matter::Hollow(0.2);
+    }
+    if *c == STEEL || *c == POST || PRESS.contains(c) {
+        return IRON;
+    }
+    // A panel, a plate, a board: thin things are of wood or sheet iron. Else it is masonry.
+    if thick < 0.07 { Matter::Hollow(0.25) } else { CONCRETE }
+}
+
 /// A place of the works on the land.
 pub(super) fn at(x: f32, z: f32) -> [f32; 2] {
     [AT[0] + x, AT[1] + z]
@@ -459,7 +477,11 @@ impl super::Battle {
         out.extend(plan.starts.iter().filter(|s| !comes(**s)).map(|s| format!("a start {s:?}")));
         out.extend(plan.chests.iter().filter(|c| !comes(c.before) || !self.room_for(c.before)).map(|c| format!("{c:?}")));
         out.extend(plan.floors.iter().filter(|f| !comes(f.0)).map(|f| format!("a thing {f:?}")));
-        out.extend(plan.rooms.iter().filter(|r| ways.places.iter().filter(|p| r.1.holds(**p)).count() < 100).map(|r| format!("a room {r:?}")));
+        out.extend(plan.rooms.iter().filter(|r| {
+            // A large one has room for a fight; of a small one that is furnished a fifth is left to walk on.
+            let squares = ((r.1.hi[0] - r.1.lo[0]) * (r.1.hi[1] - r.1.lo[1]) * 4.0) as usize;
+            ways.places.iter().filter(|p| r.1.holds(**p)).count() < (squares / 5).min(100)
+        }).map(|r| format!("a room {r:?}")));
         // All along the outer wall, on both floors, at the height of a knee and of a head.
         let ([low, high], open) = (plan.bounds, self.is_open());
         for (k, side) in [(0, 0), (0, 1), (1, 0), (1, 1)] {

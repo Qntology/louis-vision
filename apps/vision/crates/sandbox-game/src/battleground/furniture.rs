@@ -41,6 +41,23 @@ pub(super) struct Piece {
     pub thin: bool,
 }
 
+impl Piece {
+    /// What a round finds in it. Cupboards are boards about air, books are as good as a sand bag.
+    pub(super) fn matter(&self) -> super::through_walls::Matter {
+        use super::through_walls::Matter::{Full, Hollow};
+        match self.stuff {
+            _ if self.thin => Hollow(0.03),
+            Stuff::Cloth => Full(0.35),
+            Stuff::Card => Full(0.5),
+            Stuff::Glass => Hollow(0.02),
+            Stuff::Books => Full(4.5),
+            Stuff::Steel => Hollow(0.3),
+            Stuff::Wood | Stuff::Doors => Hollow(0.28),
+            Stuff::Face(_) => Hollow(0.35),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Thing {
     Bed,
@@ -461,7 +478,7 @@ fn off_the_way(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// From the line of a wall to what stands before it; and what somebody needs who goes through a room.
 const OFF_M: f32 = 0.14;
-const WAY_M: f32 = 0.55;
+const WAY_M: f32 = 0.6;
 
 /// The inner face of a wall, from the line of its house.
 const FACE_M: f32 = 0.1;
@@ -482,6 +499,8 @@ struct Room<'a> {
     windows: Vec<[f32; 2]>,
     doors: Vec<[f32; 2]>,
     stands: Vec<([f32; 2], [f32; 2])>,
+    /// On a map of the raids: where one can walk, which nothing may cut in two.
+    net: Option<super::room_net::Net>,
 }
 
 impl Room<'_> {
@@ -510,7 +529,7 @@ impl Room<'_> {
         let taken = self.stands.iter().any(|(a, b)| a[0] < hi[0] + 0.04 && b[0] > lo[0] - 0.04 && a[1] < hi[1] + 0.04 && b[1] > lo[1] - 0.04);
         let spots = || (0..=6).flat_map(|i| (0..=4).map(move |j| (i as f32 / 6.0, j as f32 / 4.0))).map(|(u, v)| [lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v]);
         let shuts = self.doors.iter().any(|d| gap(*d) < 1.15)
-            || self.windows.iter().any(|w| gap(*w) < if high > 0.95 { 0.85 } else { 0.0 })
+            || self.windows.iter().any(|w| gap(*w) < if high > 0.95 { 0.85 } else { 0.65 })
             || spots().any(|p| self.ways.iter().any(|(a, b)| off_the_way(p, *a, *b) < WAY_M) || self.flights.iter().any(|(a, b)| off_the_way(p, *a, *b) < 0.95));
         (!taken && !shuts).then_some((lo, hi))
     }
@@ -563,6 +582,9 @@ impl Furnishing<'_> {
         let along = 1 - k;
         let long = thing.size()[0];
         let floor = room.floor;
+        if room.net.as_mut().is_some_and(|n| !n.leaves_the_ways(lo, hi)) {
+            return;
+        }
         for Part(x, z, y, stuff, c, thin) in parts {
             let x = if turned { [long - x[1], long - x[0]] } else { x };
             let (mut a, mut b) = ([0.0f32; 2], [0.0f32; 2]);
@@ -749,6 +771,7 @@ pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, li
                     clear
                 },
                 stands: near.iter().filter(|b| !matches!(b.solid, Solid::Roof | Solid::Slope | Solid::Leaves) && b.y[1] > floor + 0.06 && b.y[0] < floor + 2.1).map(|b| (b.lo, b.hi)).collect(),
+                net: told(n, storey).is_some().then(|| super::room_net::Net::of(h, floor, &near, lies)),
             };
             room.stands.extend(lies.iter().filter(|p| (p[1] - floor).abs() < 1.0).map(|p| ([p[0] - 0.25, p[2] - 0.25], [p[0] + 0.25, p[2] + 0.25])));
             let mut of = use_of(&mut dice, storey, h.works != Works::No);

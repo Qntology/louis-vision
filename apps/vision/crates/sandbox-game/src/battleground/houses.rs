@@ -174,6 +174,15 @@ struct Stands {
     shade: f32,
 }
 
+/// What is under the paint of a wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Within {
+    Bricks,
+    Blocks,
+    Boards,
+    Sheets,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Made {
     Plaster,
@@ -507,6 +516,9 @@ impl Design {
     /// What is built for machines and not to live in: flat roofs, concrete, painted plaster and sheets, floors of screed.
     fn of_a_works(self, home: &House) -> Self {
         let made = if home.works == Works::Hall { Made::Metal } else { [Made::Plaster, Made::Blocks, Made::Plaster, Made::Metal][(self.seed >> 17) as usize % 4] };
+        // Nobody sleeps or writes between sheets of iron: small rooms and houses of more than one storey have plaster.
+        let small = (home.hi[0] - home.lo[0]) * (home.hi[1] - home.lo[1]) < 90.0;
+        let made = if home.works != Works::Hall && made == Made::Metal && (small || home.storeys > 1) { Made::Plaster } else { made };
         let wall = match made { Made::Metal => [138.0, 146.0, 150.0], Made::Blocks => [170.0, 164.0, 152.0], _ => [[178.0, 184.0, 172.0], [190.0, 178.0, 152.0], [160.0, 174.0, 184.0]][(self.seed >> 21) as usize % 3] };
         Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 3], ..self }
     }
@@ -630,6 +642,8 @@ pub struct Homes {
     pub(super) paint: std::collections::HashMap<u32, C>,
     /// What people live with, box by box (furniture.rs).
     pub(super) pieces: std::collections::HashMap<u32, super::furniture::Piece>,
+    /// What a round finds in things whose looks do not say it (through_walls.rs).
+    pub(super) matter: std::collections::HashMap<u32, super::through_walls::Matter>,
     /// Where furniture keeps the light from the floor, by house and storey.
     pub(super) shades: std::collections::HashMap<(u32, u32), Vec<super::furniture::Shade>>,
     /// What of the houses is only drawn (props.rs).
@@ -751,7 +765,7 @@ impl Homes {
                 }
             }
         }
-        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), pieces: Default::default(), shades: Default::default(), props: Vec::new(), near, cells }
+        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), pieces: Default::default(), matter: Default::default(), shades: Default::default(), props: Vec::new(), near, cells }
     }
 
     /// Slabs are not drawn themselves: the roof on them is.
@@ -828,6 +842,16 @@ impl Homes {
     pub(super) fn holds(&self, house: u32, y: f32) -> bool {
         let d = &self.designs[house as usize];
         y > d.floor - 0.3 && y < d.ends_at()
+    }
+
+    /// What the wall is made of that a block belongs to.
+    pub(super) fn made_of(&self, i: u32) -> Option<Within> {
+        self.design(i).map(|d| match d.made {
+            Made::Plaster => Within::Bricks,
+            Made::Blocks => Within::Blocks,
+            Made::Timber(_) => Within::Boards,
+            Made::Metal => Within::Sheets,
+        })
     }
 
     pub(super) fn design(&self, i: u32) -> Option<&Design> {

@@ -233,7 +233,7 @@ impl BattleConfig {
     pub fn raid_on(map: super::maps::Map, dark: f32) -> Self {
         let about = map.about();
         let dark = if map.is_sunless() { 1.0 } else { dark };
-        BattleConfig { mode: Mode::Raid, map, misty: about.open, whole: true, size_m: about.size_m, bots: about.bots, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, ..BattleConfig::field() }
+        BattleConfig { mode: Mode::Raid, map, unmarked: true, misty: about.open, whole: true, size_m: about.size_m, bots: about.bots, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, ..BattleConfig::field() }
     }
 }
 
@@ -359,6 +359,7 @@ impl Battle {
 
     /// Puts everybody into the works: called once, when the match has been made as every other is.
     pub(super) fn begins_raid(&mut self, plan: Plan) {
+        self.wires = Arc::new(super::barbed::of_things(&plan.things, &self.land));
         // None of what belongs to the island: no plane, no cars, nothing under its roofs, and a zone that holds all and stays.
         (self.air, self.descent) = (None, Default::default());
         self.cars.clear();
@@ -371,6 +372,7 @@ impl Battle {
         (self.phase_left, self.goes_on) = (LASTS as u32 - 1, true);
         if let Some(homes) = self.homes.as_mut().and_then(Arc::get_mut) {
             homes.paint = plan.paint.clone();
+            homes.matter = plan.matter.clone();
         }
         let mut dice = Rng::new(self.seed ^ 0x7261_6964);
         let exit = plan.gate().middle();

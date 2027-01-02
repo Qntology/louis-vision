@@ -35,7 +35,17 @@ pub enum SoundKind {
     Search,
     /// The four screws of a drone. Not among [`SoundKind::ALL`]: its voices come after all others, whose dice fall as they did.
     Rotor,
+    /// Wire that rattles (barbed.rs). This and what follows are not among [`SoundKind::ALL`] either.
+    Wire,
+    /// A round that is pressed into a magazine (magazines.rs).
+    Press,
+    /// Somebody calls who is there, and somebody answers (asks.rs).
+    Call,
+    Answer,
 }
+
+/// Those whose voices come last of all.
+const LATER: [SoundKind; 4] = [SoundKind::Wire, SoundKind::Press, SoundKind::Call, SoundKind::Answer];
 
 /// What is under somebody's feet. Of soil and wood there were always voices; steel rings and is heard much farther.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -95,6 +105,10 @@ impl SoundKind {
             SoundKind::Crack => (0.3, 5.0, 40.0),
             SoundKind::Search => (0.15, 4.0, 24.0),
             SoundKind::Rotor => (0.11, 9.0, 95.0),
+            SoundKind::Wire => (0.24, 5.0, 42.0),
+            SoundKind::Press => (0.09, 2.5, 12.0),
+            SoundKind::Call => (0.3, 7.0, 62.0),
+            SoundKind::Answer => (0.26, 6.0, 52.0),
         }
     }
 }
@@ -155,6 +169,8 @@ struct Voice {
 
 #[derive(Clone)]
 pub struct Mixer {
+    /// How much a bang near by has taken of his hearing for now (shaken.rs).
+    pub(super) deaf: f32,
     voices: std::sync::Arc<Vec<Voice>>,
     made: Vec<Made>,
     pub heard: Vec<Heard>,
@@ -169,7 +185,7 @@ pub struct Mixer {
 
 impl Default for Mixer {
     fn default() -> Self {
-        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), own: 0, rng: Rng::new(0), wind: [0.0; 2], gust: 0.0, worn: Default::default() }
+        Mixer { voices: Default::default(), made: Vec::new(), heard: Vec::new(), own: 0, rng: Rng::new(0), wind: [0.0; 2], gust: 0.0, worn: Default::default(), deaf: 0.0 }
     }
 }
 
@@ -188,7 +204,7 @@ impl Mixer {
             let floors = [Floor::Steel, Floor::Concrete].into_iter().flat_map(|f| [SoundKind::Run, SoundKind::Walk].into_iter().flat_map(move |k| (0..VARIANTS / 2).map(move |n| (k, n, f))));
             let rotors = (0..VARIANTS).map(|n| (SoundKind::Rotor, n, Floor::Soil));
             let treads = TREADS.into_iter().flat_map(|f| [SoundKind::Run, SoundKind::Walk].into_iter().flat_map(move |k| (0..VARIANTS / 2).map(move |n| (k, n, f))));
-            std::sync::Arc::new(first.chain(floors).chain(rotors).chain(treads).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
+            std::sync::Arc::new(first.chain(floors).chain(rotors).chain(treads).chain(LATER.into_iter().flat_map(|k| (0..VARIANTS).map(move |n| (k, n, Floor::Soil)))).map(|(k, n, f)| voice(k, n, f, family, &mut rng)).collect())
         });
         Mixer { voices: voices.clone(), rng: Rng::new(seed ^ 0x6561_7273), ..Mixer::default() }
     }
@@ -216,6 +232,10 @@ impl Mixer {
             (f, SoundKind::Run | SoundKind::Walk) if TREADS.contains(&f) => {
                 let k = TREADS.iter().position(|t| *t == f).expect("it is among them");
                 SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + VARIANTS + (2 * k + usize::from(kind == SoundKind::Walk)) * (VARIANTS / 2) + which % (VARIANTS / 2)
+            }
+            (_, k) if LATER.contains(&k) => {
+                let n = LATER.iter().position(|l| *l == k).expect("it is among them");
+                SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + VARIANTS + 2 * TREADS.len() * (VARIANTS / 2) + n * VARIANTS + any
             }
             (_, SoundKind::Rotor) => SoundKind::ALL.len() * VARIANTS + 4 * (VARIANTS / 2) + any,
             (Floor::Steel | Floor::Concrete, SoundKind::Run | SoundKind::Walk) => SoundKind::ALL.len() * VARIANTS + (usize::from(floor == Floor::Concrete) * 2 + usize::from(kind == SoundKind::Walk)) * (VARIANTS / 2) + which,
@@ -247,6 +267,7 @@ impl Mixer {
         let n = (s1 - s0) as usize;
         let mut mix = vec![[0.0f32; 2]; n];
         let (voices, heard, self_own, worn) = (&self.voices, &mut self.heard, self.own, self.worn.worn);
+        let deaf = self.deaf;
         self.made.retain_mut(|m| {
             let (loud, half, reach) = m.kind.carries();
             let (loud, half, reach) = if m.carries != 1.0 { (loud * m.carries.sqrt(), half * m.carries.sqrt(), reach * m.carries) } else { (loud, half, reach) };
@@ -274,12 +295,12 @@ impl Mixer {
             let side = if own { 0.0 } else { (bearing.sin() * dx.hypot(dz) / near.max(1e-3)).clamp(-1.0, 1.0) };
             let lag = HEAD_R / SPEED_OF_SOUND * (side.asin() + side) * AUDIO_RATE as f32;
             // The last fifth of the way it dies down, so that nothing stops at a line.
-            let whole = loud * half / (half + far) * taken.left * ((reach - far) / (reach * 0.2)).clamp(0.0, 1.0);
+            let whole = loud * half / (half + far) * taken.left * ((reach - far) / (reach * 0.2)).clamp(0.0, 1.0) * (1.0 - 0.8 * deaf);
             let delay = far / SPEED_OF_SOUND * AUDIO_RATE as f32 + 16.0;
             let gain = [whole * (1.0 - 0.6 * side.max(0.0)), whole * (1.0 - 0.6 * (-side).max(0.0))];
             let late = [delay + lag / 2.0, delay - lag / 2.0];
             let behind = if own { 0.0 } else { (-bearing.cos()).max(0.0) * 0.35 };
-            let dull = (far / reach * 0.8 + behind + taken.dull).min(1.0);
+            let dull = (far / reach * 0.8 + behind + taken.dull + 0.9 * deaf).min(1.0);
             // In a room its walls answer about as loud wherever one stands.
             let answers = 0.45 * taken.room * loud * half / (half + if taken.room > 0.9 { far.min(3.0) } else { far }) * taken.left.max(0.6);
             // The outer ear takes away a band that rises with the height of the sound: the only sign of above and below.
@@ -439,6 +460,10 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
         SoundKind::Kick => 0.6,
         SoundKind::Crack => 0.28,
         SoundKind::Rotor => 0.34,
+        SoundKind::Wire => 0.75,
+        SoundKind::Press => 0.12,
+        SoundKind::Call => 0.55,
+        SoundKind::Answer => 0.42,
     } * if kind == SoundKind::Rotor { 1.0 } else { long };
     let n = (secs * AUDIO_RATE as f32) as usize;
     let noise: Vec<f32> = (0..n).map(|_| rng.range_f32(-1.0, 1.0)).collect();
@@ -516,6 +541,55 @@ fn voice(kind: SoundKind, number: usize, floor: Floor, family: u32, rng: &mut Rn
                     let tones: f32 = hz.iter().map(|hz| [(1.0, 1.0), (2.0, 0.7), (3.0, 0.45), (4.0, 0.4), (6.0, 0.25), (9.0, 0.12)].iter().map(|(of, much)| much * (std::f32::consts::TAU * hz * of * t).sin()).sum::<f32>()).sum();
                     let swells = (std::f32::consts::PI * i as f32 / n as f32).sin().powi(2);
                     swells * (0.22 * tones + 1.1 * air[i])
+                })
+                .collect()
+        }
+        SoundKind::Wire => {
+            // Many thin rings that do not agree, each struck a little later than the last, and cloth that tears.
+            let rings: Vec<(f32, f32)> = (0..9).map(|k| (rng.range_f32(1100.0, 5200.0) * deep, 0.03 * k as f32 * rng.range_f32(0.6, 1.5))).collect();
+            let cloth = low_pass(&noise, 3800.0);
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    let sings: f32 = rings.iter().filter(|(_, at)| t > *at).map(|(hz, at)| (std::f32::consts::TAU * hz * (t - at)).sin() * (-(t - at) / 0.11).exp()).sum();
+                    0.22 * sings + 0.5 * cloth[i] * (-t / 0.09).exp()
+                })
+                .collect()
+        }
+        SoundKind::Call | SoundKind::Answer => {
+            // A voice: pulses of the throat through the two hollows of the mouth, which move from one vowel to the next. A question goes up, an answer comes down.
+            let asks = kind == SoundKind::Call;
+            let hz = rng.range_f32(105.0, 150.0) * deep;
+            let (a, b) = if asks { ([480.0, 1900.0], [420.0, 900.0]) } else { ([700.0, 1250.0], [380.0, 2100.0]) };
+            let breath = low_pass(&noise, 3000.0);
+            let (mut turn, mut state) = (0.0f32, [[0.0f32; 2]; 2]);
+            (0..n)
+                .map(|i| {
+                    let part = i as f32 / n as f32;
+                    let pitch = hz * if asks { 1.0 + 0.45 * part } else { 1.25 - 0.35 * part };
+                    turn += pitch / AUDIO_RATE as f32;
+                    if turn > 1.0 { turn -= 1.0; }
+                    let throat = (1.0 - turn * 2.6).max(-0.25) + 0.12 * breath[i];
+                    let mut out = 0.0;
+                    for (k, s) in state.iter_mut().enumerate() {
+                        let f = (a[k] + (b[k] - a[k]) * part) * deep.sqrt();
+                        let (w, r) = (std::f32::consts::TAU * f / AUDIO_RATE as f32, 0.985f32);
+                        let v = throat * (1.0 - r) * 2.0 + 2.0 * r * w.cos() * s[0] - r * r * s[1];
+                        (s[1], s[0]) = (s[0], v);
+                        out += v * if k == 0 { 1.0 } else { 0.6 };
+                    }
+                    // Two syllables.
+                    out * (std::f32::consts::PI * (part * 2.0).fract()).sin().powf(0.6) * (1.0 - part * 0.3)
+                })
+                .collect()
+        }
+        SoundKind::Press => {
+            // Brass that slides under the lips of a magazine, and its spring.
+            let hz = rng.range_f32(2600.0, 3600.0) * deep;
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / AUDIO_RATE as f32;
+                    (std::f32::consts::TAU * hz * t).sin() * (-t / 0.012).exp() * 0.6 + noise[i] * (-((t - 0.05) / 0.012).powi(2)).exp() * 0.5
                 })
                 .collect()
         }

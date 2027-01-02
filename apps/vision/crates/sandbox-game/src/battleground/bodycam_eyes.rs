@@ -97,6 +97,7 @@ fn signs(frame: &GameFrame) -> Vec<[usize; 4]> {
             all.push(around);
         }
     }
+    all.extend(super::magazines::place(frame));
     all.extend(super::raid_signs::places(frame));
     let [x, y] = [BIG_AT.0 - 3, BIG_AT.1 - 3];
     if frame.pixel(x as u32, y as u32).iter().all(|v| *v >= 250) && frame.pixel(x as u32 + 200, y as u32).iter().all(|v| *v >= 250) {

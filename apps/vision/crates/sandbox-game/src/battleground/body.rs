@@ -269,6 +269,27 @@ impl Battle {
         if b.loses(part, harm, true) { has } else { has - b.sum() / ALL * 100.0 }
     }
 
+    /// Something sharp cuts one of his limbs: so much of a hundred, and whether it bleeds. What that costs of his health.
+    pub(super) fn is_cut(&mut self, j: usize, limb: usize, harm: f32, bleeds: bool) -> f32 {
+        let has = self.fighters[j].health;
+        let Some(b) = self.body_mut(j) else { return harm };
+        if bleeds {
+            b.limbs[limb].bleeds = b.limbs[limb].bleeds.max(1);
+        }
+        if b.loses(limb, harm, true) { has } else { (has - b.sum() / ALL * 100.0).max(0.0) }
+    }
+
+    /// The health that wire took from somebody: nobody did it to him.
+    pub(super) fn hurt_by_wire(&mut self, j: usize, harm: f32) {
+        let f = &mut self.fighters[j];
+        // It tears at him, and kills nobody.
+        f.health = (f.health - harm).max(1.0_f32.min(f.health));
+        f.heal_left = 0;
+        if self.is_a_player(j) {
+            self.in_his_seat(j, |b| b.hurt_mark = 0);
+        }
+    }
+
     /// What strikes all of him at once: a blast, a door. `harm` of a hundred.
     pub(super) fn body_shakes(&mut self, j: usize, harm: f32) -> f32 {
         let has = self.fighters[j].health;

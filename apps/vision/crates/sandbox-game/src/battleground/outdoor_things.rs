@@ -33,6 +33,10 @@ pub enum Out {
     Station(super::station_things::Station),
     /// A thing of the old works (foundry_things.rs).
     Metal(super::foundry_things::Metal),
+    /// What only Galleria has (galleria_things.rs); it stands in the light of a house.
+    Galleria(super::galleria_things::Piece),
+    /// Any of these within a house: it stands in its light, and is hidden as its things are.
+    Within { what: Box<Out>, house: u32, storey: u32 },
     /// A car, van or pick-up, 4 to 5.2 m long, its nose to +x.
     Car { body: Body, c: C, state: State, seed: u32 },
     /// A lorry of 7.4 m.
@@ -360,6 +364,24 @@ impl Out {
         Standing { what: self, at, y, x: [c, s], z: [-s, c] }
     }
 
+    /// What a round finds in it (through_walls.rs).
+    pub(super) fn matter(&self) -> super::through_walls::Matter {
+        use super::through_walls::{Matter, CONCRETE, STEEL};
+        match self {
+            // Two doors and a seat, or two skins of a box.
+            Out::Car { .. } | Out::Lorry { .. } | Out::Bus { .. } | Out::Tram { .. } | Out::Wagon { .. } | Out::Container { .. } | Out::Skip { .. } | Out::CementMixer { .. } | Out::ForkLift { .. } => Matter::Hollow(0.3),
+            Out::Tank { .. } | Out::Carrier { .. } | Out::Locomotive { .. } => Matter::Stops,
+            Out::Excavator { .. } | Out::Transformer { .. } | Out::PipeStack { .. } | Out::Beams { .. } | Out::BufferStop { .. } => STEEL,
+            Out::Panel { .. } | Out::ConcreteBlock { .. } | Out::Chimney { .. } | Out::WaterTower { .. } | Out::Monument { .. } | Out::NoticePillar { .. } | Out::RadarDome { .. } => CONCRETE,
+            Out::SandbagWall { .. } | Out::Heap { .. } => Matter::Full(8.0),
+            Out::Pallets { .. } | Out::Crates { .. } | Out::Planks { .. } => Matter::Full(1.3),
+            Out::CableDrum { .. } | Out::Tyres { .. } => Matter::Full(1.8),
+            Out::ChainLink { .. } | Out::IronFence { .. } | Out::RazorCoil { .. } | Out::Scaffold { .. } | Out::Gate { .. } | Out::CamoNet { .. } | Out::Tent { .. } | Out::Trolley { .. } => Matter::Hollow(0.03),
+            Out::Within { what, .. } => what.matter(),
+            _ => Matter::Hollow(0.25),
+        }
+    }
+
     /// From how far it is drawn as it is.
     fn reach(&self) -> f32 {
         match self {
@@ -368,6 +390,8 @@ impl Out {
             Out::Barrel { .. } => 45.0,
             Out::Station(s) => s.reach(),
             Out::Metal(m) => m.reach(),
+            Out::Galleria(piece) => piece.fit.reach(),
+            Out::Within { what, .. } => what.reach().min(45.0),
             Out::Car { .. } => 140.0,
             Out::ForkLift { .. } => 100.0,
             Out::Lorry { .. } | Out::Bus { .. } | Out::Tram { .. } | Out::Tank { .. } | Out::Carrier { .. } | Out::Excavator { .. } => 200.0,
@@ -400,6 +424,8 @@ impl Out {
             Out::Barrel { c } => vec![([-0.2, 0.0, -0.2], [0.2, 0.86, 0.2], c.map(|v| v * 0.8))],
             Out::Station(s) => s.hull(),
             Out::Metal(m) => m.hull(),
+            Out::Galleria(piece) => piece.fit.hull(),
+            Out::Within { what, .. } => what.hull(),
             Out::Car { body, c, state, seed } => vehicles::car_hull(*body, *c, *state, *seed),
             Out::Lorry { bed, c, state, seed } => vehicles::lorry_hull(*bed, *c, *state, *seed),
             Out::Bus { c, state, seed } => vehicles::bus_hull(*c, *state, *seed),
@@ -499,6 +525,8 @@ impl Out {
                 }
                 b.drum([0.14, 0.88, 0.0], [0.14, 0.9, 0.0], 0.035, metal([150.0, 146.0, 138.0]));
             }
+            Out::Galleria(piece) => piece.fit.sketch(b),
+            Out::Within { what, .. } => what.sketch(b),
             Out::Car { body, c, state, seed } => vehicles::car(b, *body, *c, *state, *seed),
             Out::Lorry { bed, c, state, seed } => vehicles::lorry(b, *bed, *c, *state, *seed),
             Out::Bus { c, state, seed } => vehicles::bus(b, *c, *state, *seed),
@@ -598,6 +626,20 @@ impl Standing {
         }).collect()
     }
 
+    /// The barbed wire on it, if it has any.
+    pub(super) fn wire(&self, land: &Land) -> Option<super::barbed::Stretch> {
+        let (a, b): (V, V) = match &self.what {
+            Out::RazorCoil { long, .. } => ([-long / 2.0, 0.0, -0.4], [long / 2.0, 0.85, 0.4]),
+            Out::Panel { stance: wall_things::Stance::Upright, wire: true, .. } => ([-1.25, 2.5, -0.25], [1.25, 3.0, 0.25]),
+            _ => return None,
+        };
+        let foot = self.foot(land);
+        let corners = [[a[0], a[2]], [a[0], b[2]], [b[0], a[2]], [b[0], b[2]]].map(|[u, w]| [0, 1].map(|k| self.at[k] + self.x[k] * u + self.z[k] * w));
+        let low = [0, 1].map(|k| corners.iter().map(|c| c[k]).fold(f32::INFINITY, f32::min));
+        let high = [0, 1].map(|k| corners.iter().map(|c| c[k]).fold(f32::NEG_INFINITY, f32::max));
+        Some(super::barbed::Stretch { lo: low, hi: high, y: [foot[1] + a[1], foot[1] + b[1]] })
+    }
+
     pub(super) fn drawn(&self, land: &Land) -> Option<Prop> {
         // A railing is laid as those of the stairs of houses are (railings.rs).
         let railing = match self.what {
@@ -620,7 +662,14 @@ impl Standing {
         let mut b = Sketch::default();
         self.what.sketch(&mut b);
         let level = |w: [f32; 2]| [w[0], 0.0, w[1]];
-        b.stands(self.foot(land), level(self.x), level(self.z), self.what.reach())
+        let mut prop = b.stands(self.foot(land), level(self.x), level(self.z), self.what.reach())?;
+        // A thing of a house stands in its light and is hidden as its things are.
+        match &self.what {
+            Out::Galleria(piece) => (prop.house, prop.storey, prop.climbs) = (piece.house, piece.storey, piece.climbs),
+            Out::Within { house, storey, .. } => (prop.house, prop.storey) = (*house, *storey),
+            _ => {}
+        }
+        Some(prop)
     }
 }
 

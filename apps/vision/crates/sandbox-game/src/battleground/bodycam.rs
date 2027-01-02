@@ -961,6 +961,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     let me = game.player();
     if me.blind > 0 {
         let mut rgb = vec![250; W * H * 3];
+        super::shaken::doubles(&mut rgb, me.shaken.hold(), game.step);
         super::dazed::veils(&mut rgb, me.kit.dazed.veil());
         return rgb;
     }
@@ -1005,6 +1006,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     if over.style.is_some() {
         over.dazzles(&mut rgb);
     }
+    super::shaken::doubles(&mut rgb, me.shaken.hold(), game.step);
     super::dazed::veils(&mut rgb, me.kit.dazed.veil());
     shades_the_signs(&mut rgb);
     recording(&mut rgb, game);
@@ -1108,7 +1110,10 @@ impl Film {
         let Scene { usual, roofed, lamp, overcast, misty } = *scene;
         let to = if misty && !roofed && !lamp { 46.0 } else if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
         // In a room beside a white window the walls are dark, and one still sees what stands there.
-        let to = if misty && roofed && !lamp { to.max(30.0) } else { to };
+        let to = if misty && roofed && !lamp {
+            // Not so far that in a cellar without a lamp the own gun would stand out white.
+            to.max(24.0 * (usual / 40.0).clamp(0.1, 1.0))
+        } else { to };
         let steep = if lamp { 1.45 } else if overcast && !roofed { 1.45 } else { 1.65 };
         let curve = std::array::from_fn(|v| {
             let x = to / 255.0 * (taken_out(v as f32) / usual).powf(steep);
@@ -1565,7 +1570,9 @@ pub(super) mod tests {
         let Some(n) = std::env::var("PLAYS").ok().and_then(|n| n.parse::<u64>().ok()) else { return };
         let from = std::env::var("FROM").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(977_200);
         let all: Vec<[[f32; 5]; 2]> = (from..from + n).into_par_iter().map(|seed| [false, true].map(|furnished| {
-            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished, ..BattleConfig::field() });
+            // With OF=magazines the same is asked of these.
+            let of = std::env::var("OF").is_ok_and(|v| v == "magazines");
+            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished: furnished || of, magazines: furnished && of, ..BattleConfig::field() });
             let mut p = Survivor::of(&b.config);
             let (mut still, mut armed, mut before, mut since) = (0.0f32, 180.0f32, [0.0f32; 3], 0.0f32);
             // How long it lived and how long of that it was within.
@@ -1584,6 +1591,7 @@ pub(super) mod tests {
                 before = at;
                 if f.alive { lived = step as f32 / 30.0; within += if b.room_of(at).is_some() { 0.5 } else { 0.0 }; }
             }
+            if of { println!("{seed} {furnished}: did {:?} kills {}", b.player().mags.did, b.truth().kills); }
             [armed, b.truth().walked_m, still, lived, within]
         })).collect();
         for (k, [a, c]) in all.iter().enumerate() { println!("{}: gun {:.0} {:.0} went {:.0} {:.0} still {:.1} {:.1} lived {:.0} {:.0} within {:.0} {:.0}", from + k as u64, a[0], c[0], a[1], c[1], a[2], c[2], a[3], c[3], a[4], c[4]); }
