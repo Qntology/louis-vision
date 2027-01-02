@@ -642,7 +642,8 @@ impl Survivor {
                 act.push(StepInput::wait(1));
             }
             let step = &mut act[turns + k];
-            (step.buttons, step.dy) = (s.buttons, step.dy + s.dy);
+            // The turn and the hold against the climb of one step together are still one step of the mouse: no hand moves it farther.
+            (step.buttons, step.dy) = (s.buttons, (step.dy + s.dy).clamp(-super::super::MAX_DY, super::super::MAX_DY));
         }
         self.fires_short_near_the_others(&mut act, way(at, him));
         Some(act)

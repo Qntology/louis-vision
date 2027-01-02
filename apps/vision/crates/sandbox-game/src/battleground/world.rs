@@ -907,7 +907,9 @@ impl Battle {
         let homes = homes.map(|mut h| { if let Some(h) = Arc::get_mut(&mut h) { h.paint.extend(painted); } h });
         let homes = homes.map(|mut h| {
             if let Some(h) = Arc::get_mut(&mut h).filter(|_| config.furnished) {
-                let lies: Vec<[f32; 3]> = loot.iter().map(|l| [l.x, l.y, l.z]).chain(lying.iter().map(|l| l.at)).collect();
+                // What lies on a floor keeps its place, and so does where one stands to open a chest.
+                let opens = stands.iter().flat_map(|(s, _)| [[0.0, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]].map(|[x, z]| [s.before[0] + x, s.before[1], s.before[2] + z]));
+                let lies: Vec<[f32; 3]> = loot.iter().map(|l| [l.x, l.y, l.z]).chain(lying.iter().map(|l| l.at)).chain(opens).collect();
                 (h.pieces, h.shades, h.props) = match &plan {
                     Some(plan) => {
                         let (mut pieces, mut shades) = super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE);

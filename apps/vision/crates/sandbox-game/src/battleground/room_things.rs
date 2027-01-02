@@ -764,7 +764,7 @@ pub(super) fn pallets(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
             all.push(Part([0.66, 1.05], [0.20, 0.55], [y, y + 0.26], Stuff::Card, times(CARD, 0.9), true));
         }
         1 => {
-            let sack = of(Kind::Cloth, [150.0, 132.0, 96.0]);
+            let sack = of(Kind::Drab, [146.0, 128.0, 92.0]);
             for (x, z, turn) in [(0.34, 0.27, 0.0), (0.80, 0.30, 0.02), (0.55, 0.57, -0.02)] {
                 sketch.egg([x, y + 0.08, z + turn], [0.25, 0.09, 0.16], sack);
                 sketch.egg([x - 0.04, y + 0.11, z + turn], [0.16, 0.08, 0.12], sack);
@@ -779,7 +779,7 @@ pub(super) fn sacks(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
     let cloth = [[168.0, 150.0, 112.0], [190.0, 188.0, 176.0], [124.0, 120.0, 92.0]][dice.below(3) as usize];
     all.push(Part([0.12, 0.98], [0.10, 0.48], [0.0, 0.20], Stuff::Cloth, times(cloth, 0.85), true));
     let mut sack = |sketch: &mut Build, [x, y, z]: V, k: f32| {
-        let paint = of(Kind::Cloth, times(cloth, k));
+        let paint = of(Kind::Drab, times(cloth, k * 0.9));
         // Fat below, slumped over, with its neck tied.
         sketch.egg([x, y - 0.025, z], [0.22, 0.10, 0.17], paint);
         sketch.egg([x + dice.range_f32(-0.06, 0.06), y + 0.03, z], [0.15, 0.10, 0.13], paint);
@@ -1397,6 +1397,35 @@ mod tests {
         assert!(props.len() > b.houses.len() * 10, "{}", props.len());
         let again = island(3, 0.0);
         assert!(again.props().len() == props.len() && again.props().iter().zip(props).all(|(a, b)| a.at == b.at && a.solids.len() == b.solids.len()));
+    }
+
+    /// Nothing stands right before a window that one climbs through, and the ways from door to door and stairs are as wide as somebody with a gun.
+    #[test]
+    fn windows_and_ways_stay_clear() {
+        let b = island(3, 0.0);
+        let pieces = b.furniture().unwrap();
+        let near = |p: [f32; 2], floor: f32, reach: f32| pieces.keys().any(|i| { let k = b.blocks[*i as usize]; k.y[1] > floor + 0.06 && k.y[0] < floor + 1.7 && (p[0] - p[0].clamp(k.lo[0], k.hi[0])).hypot(p[1] - p[1].clamp(k.lo[1], k.hi[1])) < reach });
+        let (mut windows, mut ways) = (0, 0);
+        for h in b.houses.iter() {
+            for s in 0..h.storeys {
+                let floor = h.floor + s as f32 * STOREY;
+                for o in h.openings.iter().filter(|o| o.storey == s && o.window && !o.is_well(h.floor)) {
+                    // Half a metre inwards of it, where one comes down.
+                    let p = [o.at[0] - 0.5 * o.out.sin(), o.at[2] - 0.5 * o.out.cos()];
+                    assert!(!near(p, floor, 0.12), "something stands before a window of {h:?}");
+                    windows += 1;
+                }
+                let doors: Vec<[f32; 2]> = h.openings.iter().filter(|o| o.storey == s && !o.window).map(|o| [o.at[0], o.at[2]]).collect();
+                for (a, b_) in doors.iter().flat_map(|a| doors.iter().map(move |b| (*a, *b))).filter(|(a, b)| a != b) {
+                    for k in 2..=18 {
+                        let t = k as f32 / 20.0;
+                        assert!(!near([a[0] + (b_[0] - a[0]) * t, a[1] + (b_[1] - a[1]) * t], floor, 0.55), "a narrow way in {h:?}");
+                    }
+                    ways += 1;
+                }
+            }
+        }
+        assert!(windows > 100 && ways > 100, "{windows} {ways}");
     }
 
     /// With `detailed` off nothing is drawn of it that has no box, and the boxes are the same.
