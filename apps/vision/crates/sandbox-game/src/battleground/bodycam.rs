@@ -1557,6 +1557,33 @@ pub(super) mod tests {
         assert!((a.0 - c.0).hypot(a.1 - c.1) < 14.0, "{a:?} {c:?}");
     }
 
+    /// `PLAYS=24`: how the told player fares among furniture and without: how long until it has a gun, how far it went, and how long it stood still in rooms.
+    #[test]
+    fn furniture_does_not_hold_up_who_looks_for_a_gun() {
+        use super::super::senses::Numb;
+        use super::super::survivor::{play_on, Survivor, Told};
+        let Some(n) = std::env::var("PLAYS").ok().and_then(|n| n.parse::<u64>().ok()) else { return };
+        let from = std::env::var("FROM").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(977_200);
+        let all: Vec<[(f32, f32, f32); 2]> = (from..from + n).into_par_iter().map(|seed| [false, true].map(|furnished| {
+            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished, ..BattleConfig::field() });
+            let mut p = Survivor::of(&b.config);
+            let (mut still, mut armed, mut before, mut since) = (0.0f32, 180.0f32, [0.0f32; 3], 0.0f32);
+            for step in (0..5400).step_by(15) {
+                play_on(&mut b, &mut p, &mut Numb, step, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
+                let f = b.player();
+                let at = [f.x, f.y, f.z];
+                if f.armed { armed = armed.min(step as f32 / 30.0); }
+                since = if b.room_of(at).is_some() && f.alive && !f.armed && (at[0] - before[0]).hypot(at[2] - before[2]) < 0.15 { since + 0.5 } else { 0.0 };
+                if since > 2.0 { still += 0.5; }
+                before = at;
+            }
+            (armed, b.truth().walked_m, still)
+        })).collect();
+        for (k, a) in all.iter().enumerate() { println!("{}: gun {:.0} {:.0} s, went {:.0} {:.0} m, still {:.1} {:.1} s", from + k as u64, a[0].0, a[1].0, a[0].1, a[1].1, a[0].2, a[1].2); }
+        let mean = |f: &dyn Fn(&[(f32, f32, f32); 2]) -> f32| all.iter().map(f).sum::<f32>() / all.len() as f32;
+        println!("mean: gun {:.1} -> {:.1} s, went {:.0} -> {:.0} m, still without a gun in rooms {:.1} -> {:.1} s", mean(&|a| a[0].0), mean(&|a| a[1].0), mean(&|a| a[0].1), mean(&|a| a[1].1), mean(&|a| a[0].2), mean(&|a| a[1].2));
+    }
+
     #[test]
     fn a_player_comes_down_and_plays_by_it() {
         use super::super::senses::Numb;

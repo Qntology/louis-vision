@@ -2265,6 +2265,23 @@ impl Survivor {
             }
             self.after_thing += 2;
             self.passed.goes_to(heading + thing.right, far(&thing));
+            // Something low stands between, which the ways do not show: round it, wider each time and then on the other side, and after some tries it lets it be.
+            match self.passed.in_vain(far(&thing), self.now) {
+                0 => {}
+                n @ 1..=4 => {
+                    let mut act = Vec::new();
+                    self.stand(&mut act);
+                    act.extend(turn(thing.right, &[]));
+                    act.push(StepInput::hold(&[if n % 2 == 1 { "d" } else { "a" }], 8 + 7 * n));
+                    act.push(StepInput::hold(&["w"], 14));
+                    self.last_way = None;
+                    return act;
+                }
+                _ => {
+                    self.passed.gives_up(self.now);
+                    return turn(1.2, &[]);
+                }
+            }
             let mut act = Vec::new();
             self.stand(&mut act);
             act.extend(turn(thing.right, &[]));

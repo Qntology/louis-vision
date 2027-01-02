@@ -245,25 +245,6 @@ fn gaps_of(s: &Spec, c: &Core, base: u32, count: u32) -> Vec<(u32, usize, Gap)> 
     gaps
 }
 
-/// The painter knows one gap for a side of a storey, and every pane there is put into that one: so one window of a side keeps its glass, and none where a
-/// door is. The other windows are holes, their glass long gone.
-fn glazes(home: &mut House) {
-    let side = |o: &Opening| (o.storey, ((o.out / std::f32::consts::FRAC_PI_2).round() as i32).rem_euclid(4));
-    let all = home.openings.clone();
-    let mut seen = Vec::new();
-    home.openings.retain(|o| {
-        let here = side(o);
-        if !o.window || o.is_well(home.floor) {
-            return true;
-        }
-        if all.iter().any(|d| !d.window && side(d) == here) || seen.contains(&here) {
-            return false;
-        }
-        seen.push(here);
-        true
-    });
-}
-
 /// Walls, floors, stairs and rooms of a house; two of them where it is higher than three storeys.
 fn house(p: &mut Plan, s: &Spec) {
     let c = core(s);
@@ -274,7 +255,6 @@ fn house(p: &mut Plan, s: &Spec) {
         let gaps = gaps_of(s, &c, base, count);
         let from = p.blocks.len();
         let mut home = p.walls(&Room { lo: s.lo, hi: s.hi, floor, storeys: count, works: Works::Lit, gaps: &gaps });
-        glazes(&mut home);
         // The outer walls in the colour of the house.
         for i in from..p.blocks.len() {
             p.paint.insert(i as u32, FACINGS[s.facing]);
@@ -745,7 +725,6 @@ fn theatre_house(p: &mut Plan) {
     // A hall, as its upper floor goes only over the foyer: nothing is put there by itself.
     let from = p.blocks.len();
     let mut home = p.walls(&Room { lo, hi, floor: GROUND, storeys: 2, works: Works::Hall, gaps: &gaps });
-    glazes(&mut home);
     for i in from..p.blocks.len() {
         p.paint.insert(i as u32, [134.0, 112.0, 90.0]);
     }
@@ -852,7 +831,6 @@ fn boss_house(p: &mut Plan) {
         gaps.push((1, 3, Gap::Window(z)));
     }
     let mut home = p.walls(&Room { lo, hi, floor: GROUND, storeys: 2, works: Works::Lit, gaps: &gaps });
-    glazes(&mut home);
     let x = hi[0] - 0.9;
     let from = lo[1] + 3.0;
     p.slab(lo, hi, [ABOVE - SLAB, ABOVE], &[([hi[0] - 1.7, from], [hi[0] - 0.1, from + RUN])]);
@@ -1633,18 +1611,10 @@ pub fn build(seed: u64) -> Plan {
     let (mut p, mut dice) = laid(seed);
     for k in 0..2 {
         if dice.below(2) == 0 {
-            turns(&mut p, k);
+            p.mirrors(k);
         }
     }
     p
-}
-
-/// Turns the town about the middle of the land. The shared turning knows of one flight in a house only: the second is turned here.
-fn turns(p: &mut Plan, k: usize) {
-    p.mirrors(k);
-    for (foot, head) in p.houses.iter_mut().filter_map(|h| h.upper.as_mut()) {
-        (foot[k * 2], head[k * 2]) = (SIZE - foot[k * 2], SIZE - head[k * 2]);
-    }
 }
 
 /// The town before the seed turns it.
