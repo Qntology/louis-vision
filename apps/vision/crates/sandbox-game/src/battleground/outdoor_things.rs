@@ -621,6 +621,20 @@ impl Standing {
         }).collect()
     }
 
+    /// The barbed wire on it, if it has any.
+    pub(super) fn wire(&self, land: &Land) -> Option<super::barbed::Stretch> {
+        let (a, b): (V, V) = match &self.what {
+            Out::RazorCoil { long, .. } => ([-long / 2.0, 0.0, -0.4], [long / 2.0, 0.85, 0.4]),
+            Out::Panel { stance: wall_things::Stance::Upright, wire: true, .. } => ([-1.25, 2.5, -0.25], [1.25, 3.0, 0.25]),
+            _ => return None,
+        };
+        let foot = self.foot(land);
+        let corners = [[a[0], a[2]], [a[0], b[2]], [b[0], a[2]], [b[0], b[2]]].map(|[u, w]| [0, 1].map(|k| self.at[k] + self.x[k] * u + self.z[k] * w));
+        let low = [0, 1].map(|k| corners.iter().map(|c| c[k]).fold(f32::INFINITY, f32::min));
+        let high = [0, 1].map(|k| corners.iter().map(|c| c[k]).fold(f32::NEG_INFINITY, f32::max));
+        Some(super::barbed::Stretch { lo: low, hi: high, y: [foot[1] + a[1], foot[1] + b[1]] })
+    }
+
     pub(super) fn drawn(&self, land: &Land) -> Option<Prop> {
         // A railing is laid as those of the stairs of houses are (railings.rs).
         if let Out::Station(super::station_things::Station::Rail { long, rise }) = self.what {

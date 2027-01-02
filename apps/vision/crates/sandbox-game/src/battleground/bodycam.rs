@@ -961,6 +961,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     let me = game.player();
     if me.blind > 0 {
         let mut rgb = vec![250; W * H * 3];
+        super::shaken::doubles(&mut rgb, me.shaken.hold(), game.step);
         super::dazed::veils(&mut rgb, me.kit.dazed.veil());
         return rgb;
     }
@@ -1005,6 +1006,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     if over.style.is_some() {
         over.dazzles(&mut rgb);
     }
+    super::shaken::doubles(&mut rgb, me.shaken.hold(), game.step);
     super::dazed::veils(&mut rgb, me.kit.dazed.veil());
     shades_the_signs(&mut rgb);
     recording(&mut rgb, game);

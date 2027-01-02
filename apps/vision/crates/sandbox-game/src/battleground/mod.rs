@@ -40,6 +40,8 @@ mod border_corridor;
 mod civic_grid;
 pub mod throw_plans;
 pub mod through_walls;
+mod shaken;
+mod barbed;
 mod mosaic;
 pub mod bodycam_eyes;
 mod falling_light;

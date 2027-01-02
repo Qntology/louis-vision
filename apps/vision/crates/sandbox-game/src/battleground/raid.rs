@@ -359,6 +359,7 @@ impl Battle {
 
     /// Puts everybody into the works: called once, when the match has been made as every other is.
     pub(super) fn begins_raid(&mut self, plan: Plan) {
+        self.wires = Arc::new(super::barbed::of_things(&plan.things, &self.land));
         // None of what belongs to the island: no plane, no cars, nothing under its roofs, and a zone that holds all and stays.
         (self.air, self.descent) = (None, Default::default());
         self.cars.clear();

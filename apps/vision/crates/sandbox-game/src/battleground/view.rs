@@ -368,6 +368,7 @@ impl<'a> View<'a> {
                 }
                 rgb
             };
+            super::shaken::doubles(&mut rgb, game.player().shaken.hold(), game.step);
             super::dazed::veils(&mut rgb, game.player().kit.dazed.veil());
             if let Some(h) = &hung {
                 super::bodycam::air_signs(&mut rgb, game, h);
@@ -440,6 +441,7 @@ impl<'a> View<'a> {
             self.glares(&mut rgb);
         }
         self.through_the_tube(&mut rgb, &whose);
+        super::shaken::doubles(&mut rgb, self.game.player().shaken.hold(), self.game.step);
         super::dazed::veils(&mut rgb, self.game.player().kit.dazed.veil());
         GameFrame { width: FRAME_W, height: FRAME_H, rgb }
     }

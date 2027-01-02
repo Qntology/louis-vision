@@ -387,6 +387,10 @@ pub struct Fighter {
     pub reload_left: u32,
     pub heal_left: u32,
     pub flash_left: u32,
+    /// What a blast near by has left of his command over himself (shaken.rs).
+    pub shaken: super::shaken::Shaken,
+    /// Barbed wire he went into (barbed.rs).
+    pub barbs: super::barbed::Barbs,
     cooldown: u32,
     recoil: f32,
     /// Strength, breath and what the rifle does to its aim, with the closer look.
@@ -486,7 +490,7 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, side: 0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0, worn: Default::default(), boots: Default::default(),
-            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, throw_flight: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
+            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, throw_flight: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, shaken: Default::default(), barbs: Default::default(), cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
             momentum: Default::default(), stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, lean: 0.0, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
@@ -742,6 +746,8 @@ pub struct Battle {
     pub wrecks: Vec<[f32; 3]>,
     /// Wires that are stretched.
     pub trips: Vec<super::tripwire::Trip>,
+    /// Barbed wire on the land (barbed.rs).
+    pub(super) wires: Arc<Vec<super::barbed::Stretch>>,
     /// Sounds of the last moments, for the bots: each hears by its own distance.
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
@@ -966,7 +972,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, makes, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, watched: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), felt: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, watched: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), felt: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), wires: Default::default(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -1761,6 +1767,7 @@ impl Battle {
         }
         self.lands_on(i);
         self.tires(i);
+        self.sways(i);
         let f = &mut self.fighters[i];
         f.cooldown = f.cooldown.saturating_sub(1);
         f.flash_left = f.flash_left.saturating_sub(1);
@@ -1986,9 +1993,9 @@ impl Battle {
             self.looks_aside = (self.looks_aside + input.dx as f32 * RAD_PER_COUNT).clamp(-2.4, 2.4);
         } else {
             self.looks_aside = 0.0;
-            me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
+            me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom * me.answers();
         }
-        me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
+        me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom * me.answers()).clamp(-1.3, 1.3);
         me.arms.drawn_down(input.dy as f32 * RAD_PER_COUNT * zoom);
         me.arms.holds = self.config.handling && steadies && breathes && input.has("LeftShift");
         if crouch {
@@ -2301,19 +2308,27 @@ impl Battle {
             for j in 0..self.fighters.len() {
                 let v = &self.fighters[j];
                 let far = (v.x - at[0]).hypot(v.z - at[2]);
-                if !v.alive || far > 20.0 || self.blocked(at, v.eye()) {
+                if !v.alive || far > 20.0 {
+                    continue;
+                }
+                if self.blocked(at, v.eye()) {
+                    // Behind a table of the same room, or behind the wall of it.
+                    if let Some(s) = self.stun_in_a_room(j, at) {
+                        self.stuns(j, s);
+                    }
                     continue;
                 }
                 // Within a hundred degrees of where it looks 5.5 s close by and one second at twenty metres; else at most three, near by.
                 let before = turn_between(v.yaw, (at[0] - v.x).atan2(at[2] - v.z)).abs() < 0.873;
                 // Between walls the light comes back from all of them and the bang is in his ears: who has turned away in time is not himself for a moment either. Assumed.
                 let walls = if self.config.inertia && self.room_of(at).is_some() { 1.6 * (1.0 - far / 14.0).max(0.0) } else { 0.0 };
-                let s = if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { (3.0 * (1.0 - far / 6.5)).max(walls) } else { walls };
+                let s = if let Some(s) = self.stun_in_a_room(j, at) { s } else if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { (3.0 * (1.0 - far / 6.5)).max(walls) } else { walls };
                 self.stuns(j, s);
             }
             return;
         }
         self.blast_puts_out(at, g.by);
+        self.blast_shakes(at);
         if self.config.drones {
             self.blast_meets_drones(at, g.by);
             self.blast_shakes_wires(at);
@@ -2445,7 +2460,10 @@ impl Battle {
         let speed = self.wounds_slow(i, speed);
         let speed = self.legs_allow(i, speed) * self.fighters[i].pace() * self.burden(i);
         let speed = if self.fighters[i].swims { speed.min(if self.config.real { real::SWIM } else { SWIM }) } else { speed };
-        let (way, speed) = self.gathers(i, way, speed);
+        let (pace, aside) = self.fighters[i].staggers(self.step);
+        let (way, speed) = (way + aside, speed * pace);
+        let (way, speed) = self.gathers(i, way, speed * self.is_held(i));
+        self.meets_wire(i, [way.sin() * speed * STEP_S, way.cos() * speed * STEP_S], speed);
         self.steps_by(i, [way.sin() * speed * STEP_S, way.cos() * speed * STEP_S], speed)
     }
 
@@ -2463,7 +2481,9 @@ impl Battle {
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
         let ground = self.land.height(x, z);
         let here = if self.fighters[i].swims { ground } else { self.fighters[i].y };
-        let climbs = |a: f32, b: f32| self.support(a, b, here) > self.land.height(a, b) + 0.01 || self.land.height(a, b) - ground < TOO_STEEP * (a - x).hypot(b - z).max(1e-4) || self.land.swims(x, z);
+        // From paving and floors he steps from where his feet are: the land under a slab lies lower than the meadow beside it, and nobody came over that edge.
+        let from = if self.raid.is_some() { ground.max(here) } else { ground };
+        let climbs = |a: f32, b: f32| self.support(a, b, here) > self.land.height(a, b) + 0.01 || self.land.height(a, b) - from < TOO_STEEP * (a - x).hypot(b - z).max(1e-4) || self.land.swims(x, z);
         let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free_at(*x, *z, self.support(*x, *z, here)) && climbs(*x, *z) && !self.runs_into_a_mate(i, *x, *z));
         let swims = to.is_some_and(|(x, z)| self.land.swims(x, z));
         let height = to.map_or(here, |(x, z)| if swims { WATER - SWIMS_LOW } else { let to = self.support(x, z, here); if here - to > FALLS_FROM { here } else { to } });
@@ -2512,6 +2532,7 @@ impl Battle {
         let o = f.eye();
         let way = if i == self.me { self.to_the_cross() } else { (f.yaw, f.pitch) };
         let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
+        let spread = spread + self.fighters[i].shoots_wide();
         let beside = self.points_beside(i);
         let f = &mut self.fighters[i];
         let way = (way.0 + beside[0], way.1 + beside[1]);
