@@ -2647,6 +2647,12 @@ impl Survivor {
         }
     }
 
+    /// What it is about, for somebody who looks for why it stands still.
+    #[cfg(test)]
+    pub(super) fn says(&self) -> String {
+        format!("indoors {} search {} hold {} stuck {} after a thing {} wants {:?} house {:?} door {:?} out {}", self.indoors, self.search, self.hold, self.stuck, self.after_thing, self.want, self.wants_house, self.door.is_some(), self.got_out)
+    }
+
     /// How the head went during the last act, step by step.
     pub fn went(&self) -> &[f32] {
         &self.went

@@ -1575,6 +1575,10 @@ pub(super) mod tests {
                 if f.armed { armed = armed.min(step as f32 / 30.0); }
                 since = if b.room_of(at).is_some() && f.alive && !f.armed && (at[0] - before[0]).hypot(at[2] - before[2]) < 0.15 { since + 0.5 } else { 0.0 };
                 if since > 2.0 { still += 0.5; }
+                if since > 2.0 && std::env::var("TRACE").is_ok() {
+                    let about: Vec<String> = b.blocks.iter().filter(|k| k.lo[0] < at[0] + 0.7 && k.hi[0] > at[0] - 0.7 && k.lo[1] < at[2] + 0.7 && k.hi[1] > at[2] - 0.7 && k.y[1] > at[1] + 0.1 && k.y[0] < at[1] + 2.0).map(|k| format!("{:?} {:.1?}-{:.1?} {:.1?}", k.solid, k.lo, k.hi, k.y)).collect();
+                    println!("t{step} furnished {furnished} at {at:.1?} yaw {:.1} stance {} {}; about {about:?}", f.yaw, f.stance, p.says());
+                }
                 before = at;
             }
             (armed, b.truth().walked_m, still)
