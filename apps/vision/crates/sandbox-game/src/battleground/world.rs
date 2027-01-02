@@ -191,6 +191,9 @@ pub struct BattleConfig {
     /// What the match is about. A raid has a map, an end and a bag of its own (raid.rs); best made by [`BattleConfig::raid`].
     #[serde(default, skip_serializing_if = "super::raid::Mode::is_zone")]
     pub mode: super::raid::Mode,
+    /// Which of the maps a raid goes through (maps.rs).
+    #[serde(default)]
+    pub map: super::maps::Map,
     /// All of the game in every mode: a bag and what it weighs, seven parts of a body, hunger and thirst, kinds of rounds. Only how a match is won is the
     /// matter of `mode`. A raid always has it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -249,7 +252,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, whole: false, inertia: false, treads: false, furnished: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, whole: false, inertia: false, treads: false, furnished: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -849,7 +852,7 @@ impl Battle {
         let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, ..config };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
-        let mut plan = (config.mode == super::raid::Mode::Raid).then(|| super::foundry::build(seed));
+        let mut plan = (config.mode == super::raid::Mode::Raid).then(|| (config.map.about().build)(seed));
         let land = if plan.is_some() { Land::paved(size) } else { Land::new(seed, size, &mut rng) };
         let (mut blocks, mut loot, mut houses) = match &mut plan {
             Some(p) => (std::mem::take(&mut p.blocks), Vec::new(), p.houses.clone()),

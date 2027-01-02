@@ -22,25 +22,26 @@ pub const SIZE: f32 = 128.0;
 pub const UNDER: f32 = 1.0;
 pub const GROUND: f32 = UNDER + STOREY;
 pub const ABOVE: f32 = GROUND + STOREY;
-const TOP: f32 = ABOVE + STOREY;
+pub(super) const TOP: f32 = ABOVE + STOREY;
 /// Its corner, and how long and deep it is.
 const AT: [f32; 2] = [12.0, 28.0];
 const LONG: [f32; 2] = [104.0, 72.0];
-const STEPS: usize = 11;
-const TREAD: f32 = 0.32;
-const RUN: f32 = STEPS as f32 * TREAD;
+pub(super) const STEPS: usize = 11;
+pub(super) const TREAD: f32 = 0.32;
+/// How long a flight is over the ground.
+pub(super) const RUN: f32 = STEPS as f32 * TREAD;
 const HALF_WINDOW: f32 = 0.9;
 
 type C = [f32; 3];
 pub const STEEL: C = [120.0, 126.0, 132.0];
 const RAIL: C = [206.0, 168.0, 52.0];
-const POST: C = [134.0, 130.0, 122.0];
-const PRESS: [C; 3] = [[74.0, 104.0, 98.0], [92.0, 104.0, 122.0], [118.0, 112.0, 84.0]];
+pub(super) const POST: C = [134.0, 130.0, 122.0];
+pub(super) const PRESS: [C; 3] = [[74.0, 104.0, 98.0], [92.0, 104.0, 122.0], [118.0, 112.0, 84.0]];
 const OVEN: C = [128.0, 70.0, 48.0];
 const BELT: C = [70.0, 72.0, 76.0];
-const RACK: C = [96.0, 110.0, 136.0];
+pub(super) const RACK: C = [96.0, 110.0, 136.0];
 pub(super) const TABLE: C = [156.0, 132.0, 98.0];
-const BOXES: [C; 3] = [[150.0, 122.0, 82.0], [116.0, 124.0, 92.0], [138.0, 104.0, 84.0]];
+pub(super) const BOXES: [C; 3] = [[150.0, 122.0, 82.0], [116.0, 124.0, 92.0], [138.0, 104.0, 84.0]];
 /// The gate: seen from afar, and nothing else in the works has its green.
 pub const GATE: C = [58.0, 176.0, 92.0];
 /// The same for one that wants a key.
@@ -93,6 +94,10 @@ pub struct Plan {
     pub exits: Vec<Exit>,
     /// The middles of the doors that are locked, and the key they want.
     pub locks: Vec<([f32; 3], u8)>,
+    /// Side of the square of land it is laid out on.
+    pub size: f32,
+    /// From where to where anybody gets: along this line stands the outer wall.
+    pub bounds: [[f32; 2]; 2],
 }
 
 /// A way out, and what one has to have in the bag for it.
@@ -111,7 +116,7 @@ impl Plan {
 
 /// What a wall has in it: a door, a window, or just a hole, by the place along the wall.
 #[derive(Clone, Copy)]
-enum Gap {
+pub(super) enum Gap {
     Door(f32),
     Window(f32),
     /// From, to, and from which height to which.
@@ -129,37 +134,37 @@ impl Gap {
 }
 
 /// The middle of a door lies on a place of the net of ways: through a doorway not a hand wider than somebody else the way would graze its frame.
-fn amid(p: f32) -> f32 {
+pub(super) fn amid(p: f32) -> f32 {
     (p / PART_M).floor() * PART_M + PART_M / 2.0
 }
 
 /// A house to be built: where, on which floor, and what is in the walls: storey, side (0 to z, 1 to x, 2 and 3 the other way), gap.
-struct Room<'a> {
-    lo: [f32; 2],
-    hi: [f32; 2],
-    floor: f32,
-    storeys: u32,
-    works: Works,
-    gaps: &'a [(u32, usize, Gap)],
+pub(super) struct Room<'a> {
+    pub(super) lo: [f32; 2],
+    pub(super) hi: [f32; 2],
+    pub(super) floor: f32,
+    pub(super) storeys: u32,
+    pub(super) works: Works,
+    pub(super) gaps: &'a [(u32, usize, Gap)],
 }
 
 impl Plan {
-    fn solid(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], solid: Solid) {
+    pub(super) fn solid(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], solid: Solid) {
         self.blocks.push(Block { lo, hi, y, solid });
     }
 
     /// Something loose, painted.
-    fn stands(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], solid: Solid, c: C) {
+    pub(super) fn stands(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], solid: Solid, c: C) {
         self.paint.insert(self.blocks.len() as u32, c);
         self.solid(lo, hi, y, solid);
     }
 
     /// The same by its middle and size, on the ground floor.
-    fn puts(&mut self, at: [f32; 2], size: [f32; 3], c: C) {
+    pub(super) fn puts(&mut self, at: [f32; 2], size: [f32; 3], c: C) {
         self.stands([at[0] - size[0] / 2.0, at[1] - size[1] / 2.0], [at[0] + size[0] / 2.0, at[1] + size[1] / 2.0], [GROUND, GROUND + size[2]], Solid::Wall, c);
     }
 
-    fn walls(&mut self, r: &Room) -> House {
+    pub(super) fn walls(&mut self, r: &Room) -> House {
         let mut home = House { lo: r.lo, hi: r.hi, floor: r.floor, storeys: r.storeys, openings: Vec::new(), stairs: None, upper: None, works: r.works };
         for (storey, side) in (0..r.storeys).flat_map(|s| (0..4).map(move |k| (s, k))) {
             let base = r.floor + storey as f32 * STOREY;
@@ -192,7 +197,7 @@ impl Plan {
     }
 
     /// The roof ends the blocks of a house. One can stand on it: from the catwalk somebody may come to be there.
-    fn roof(&mut self, home: House) {
+    pub(super) fn roof(&mut self, home: House) {
         let top = home.floor + home.storeys as f32 * STOREY;
         if home.storeys == 1 {
             self.solid(home.lo, home.hi, [top - SLAB + 0.05, top], Solid::Floor);
@@ -203,7 +208,7 @@ impl Plan {
     }
 
     /// Steps from `from`, the middle of the lowest edge, up along an axis, one way or the other. `deep`: how far the steps go down below the floor they begin on.
-    fn flight(&mut self, from: [f32; 2], axis: usize, way: f32, half: f32, floor: f32, paint: Option<C>) {
+    pub(super) fn flight(&mut self, from: [f32; 2], axis: usize, way: f32, half: f32, floor: f32, paint: Option<C>) {
         for n in 0..STEPS {
             let (a, b) = (from[axis] + way * n as f32 * TREAD, from[axis] + way * (n + 1) as f32 * TREAD);
             let (mut lo, mut hi) = ([from[0] - half, from[1] - half], [from[0] + half, from[1] + half]);
@@ -214,7 +219,7 @@ impl Plan {
     }
 
     /// A slab with holes in it, as few pieces as go from one hole to the next.
-    fn slab(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], holes: &[([f32; 2], [f32; 2])]) {
+    pub(super) fn slab(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], holes: &[([f32; 2], [f32; 2])]) {
         let mut cuts: Vec<f32> = holes.iter().flat_map(|h| [h.0[1], h.1[1]]).chain([lo[1], hi[1]]).filter(|z| (lo[1]..=hi[1]).contains(z)).collect();
         cuts.sort_by(f32::total_cmp);
         cuts.dedup();
@@ -235,7 +240,7 @@ impl Plan {
     }
 
     /// Two bars and posts from one place to another along an axis: one sees and shoots through, and does not fall.
-    fn rail(&mut self, a: [f32; 2], b: [f32; 2], floor: f32) {
+    pub(super) fn rail(&mut self, a: [f32; 2], b: [f32; 2], floor: f32) {
         let k = usize::from((b[1] - a[1]).abs() > (b[0] - a[0]).abs());
         let grown = |lo: [f32; 2], hi: [f32; 2]| (lo.map(|v| v - 0.03), hi.map(|v| v + 0.03));
         let (lo, hi) = grown([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
@@ -252,7 +257,7 @@ impl Plan {
     }
 
     /// Something to search with its back to a wall: `at` on that wall, `side` the way it looks.
-    fn chest(&mut self, chest: Chest, at: [f32; 2], side: usize, floor: f32, room: Use) {
+    pub(super) fn chest(&mut self, chest: Chest, at: [f32; 2], side: usize, floor: f32, room: Use) {
         let ([wide, deep, high], k) = (chest.size(), 1 - side % 2);
         let way = if side < 2 { 1.0 } else { -1.0 };
         let (mut mid, mut before) = (at, at);
@@ -264,10 +269,19 @@ impl Plan {
         self.chests.push(Stand { chest, at: [mid[0], floor, mid[1]], before: [before[0], floor, before[1]], room });
     }
 
+    /// The wall about a map that lies under the sky, and with it how far anybody gets. It is no house: behind it one is not in a room.
+    pub(super) fn fences(&mut self, lo: [f32; 2], hi: [f32; 2], y: [f32; 2], paint: C) {
+        self.bounds = [lo, hi];
+        for (a, b) in [(lo, [hi[0], lo[1] + 0.3]), ([lo[0], hi[1] - 0.3], hi), ([lo[0], lo[1] + 0.3], [lo[0] + 0.3, hi[1] - 0.3]), ([hi[0] - 0.3, lo[1] + 0.3], [hi[0], hi[1] - 0.3])] {
+            self.stands(a, b, y, Solid::Wall, paint);
+        }
+    }
+
     /// Turns all of it about the middle of the land, along x or z.
-    fn mirrors(&mut self, k: usize) {
-        let flip = |lo: &mut [f32; 2], hi: &mut [f32; 2]| (lo[k], hi[k]) = (SIZE - hi[k], SIZE - lo[k]);
-        let point = |p: &mut [f32; 3]| p[k * 2] = SIZE - p[k * 2];
+    pub(super) fn mirrors(&mut self, k: usize) {
+        let size = self.size;
+        let flip = |lo: &mut [f32; 2], hi: &mut [f32; 2]| (lo[k], hi[k]) = (size - hi[k], size - lo[k]);
+        let point = |p: &mut [f32; 3]| p[k * 2] = size - p[k * 2];
         self.blocks.iter_mut().for_each(|b| flip(&mut b.lo, &mut b.hi));
         for h in &mut self.houses {
             flip(&mut h.lo, &mut h.hi);
@@ -308,7 +322,7 @@ const PASSAGE: [[f32; 2]; 2] = [[30.9, 77.1], [34.0, 37.0]];
 
 pub fn build(seed: u64) -> Plan {
     let mut dice = Rng::new(seed ^ 0x666f_756e_6472_79);
-    let mut p = Plan::default();
+    let mut p = Plan { size: SIZE, bounds: [at(0.0, 0.0), at(LONG[0], LONG[1])], ..Plan::default() };
     let (whole, end) = (at(0.0, 0.0), at(LONG[0], LONG[1]));
     // Which room is what, and which of the two gates in the south is open.
     let mut uses = [Use::Stores, Use::Strongroom, Use::Workshop, Use::Canteen, Use::Lockers, Use::FirstAid, Use::Pumps];
@@ -604,13 +618,13 @@ impl super::Battle {
         out.extend(plan.floors.iter().filter(|f| !comes(f.0)).map(|f| format!("a thing {f:?}")));
         out.extend(plan.rooms.iter().filter(|r| ways.places.iter().filter(|p| r.1.holds(**p)).count() < 100).map(|r| format!("a room {r:?}")));
         // All along the outer wall, on both floors, at the height of a knee and of a head.
-        let whole = plan.houses.last().expect("the works");
+        let [low, high] = plan.bounds;
         for (k, side) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            let (wall, way) = if side == 0 { (whole.lo[1 - k], -1.0) } else { (whole.hi[1 - k], 1.0) };
-            let long = whole.hi[k] - whole.lo[k];
+            let (wall, way) = if side == 0 { (low[1 - k], -1.0) } else { (high[1 - k], 1.0) };
+            let long = high[k] - low[k];
             let holes = (0..(long / 0.3) as usize).flat_map(|n| [0.4, 1.6, STOREY + 0.4, STOREY + 1.6].map(|up| (n as f32 * 0.3 + 0.15, up))).find(|(along, up)| {
                 let (mut o, mut d) = ([0.0, GROUND + up, 0.0], [0.0; 3]);
-                (o[k * 2], o[2 - k * 2], d[2 - k * 2]) = (whole.lo[k] + along, wall - way * 0.2, way);
+                (o[k * 2], o[2 - k * 2], d[2 - k * 2]) = (low[k] + along, wall - way * 0.2, way);
                 self.first_solid(o, d, 0.5) >= 0.5
             });
             out.extend(holes.map(|h| format!("a hole in the outer wall, side {k} {side} at {h:?}")));

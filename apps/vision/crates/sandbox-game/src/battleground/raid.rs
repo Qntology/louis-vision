@@ -226,7 +226,13 @@ pub struct RaidTruth {
 impl BattleConfig {
     /// A raid through Foundry: the game of the field, won by carrying something out. `dark`: 0 for the day, 1 for the same works at night.
     pub fn raid(dark: f32) -> Self {
-        BattleConfig { mode: Mode::Raid, whole: true, size_m: foundry::SIZE, bots: BOTS, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, ..BattleConfig::field() }
+        Self::raid_on(super::maps::Map::Foundry, dark)
+    }
+
+    /// The same on any of the maps.
+    pub fn raid_on(map: super::maps::Map, dark: f32) -> Self {
+        let about = map.about();
+        BattleConfig { mode: Mode::Raid, map, whole: true, size_m: about.size_m, bots: about.bots, bots_play: Level::Low, dark, lamps: true, parts: true, dim_rooms: true, ..BattleConfig::field() }
     }
 }
 
@@ -456,7 +462,8 @@ impl Battle {
         // What carries him: the highest of what is under his feet.
         let under = self.ids_around(at[0], at[2], 0.05).filter(|i| { let b = &self.blocks[*i as usize]; b.solid == Solid::Floor && b.y[1] < at[1] + 0.2 && at[0] >= b.lo[0] && at[0] <= b.hi[0] && at[2] >= b.lo[1] && at[2] <= b.hi[1] });
         let top = under.max_by(|a, b| self.blocks[*a as usize].y[1].total_cmp(&self.blocks[*b as usize].y[1]))?;
-        Some(if homes.paint.get(&top) == Some(&foundry::STEEL) { Floor::Steel } else if self.config.treads && self.blocks[top as usize].y[1] < foundry::GROUND + 0.1 && homes.is_wet(at) { Floor::Puddle } else if self.blocks[top as usize].y[1] > foundry::GROUND + 0.1 { Floor::Wood } else { Floor::Concrete })
+        let painted = homes.paint.get(&top).and_then(super::maps::floor_of);
+        Some(if let Some(floor) = painted { floor } else if self.config.treads && self.blocks[top as usize].y[1] < foundry::GROUND + 0.1 && homes.is_wet(at) { Floor::Puddle } else if self.blocks[top as usize].y[1] > foundry::GROUND + 0.1 { Floor::Wood } else { Floor::Concrete })
     }
 
     /// The key a door still wants. None: it is not locked.

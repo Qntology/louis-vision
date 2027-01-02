@@ -405,7 +405,7 @@ pub(super) fn floor_plan(game: &Battle, across: usize) -> Vec<C> {
     let raid = game.raid.as_ref().expect("a raid");
     let plan = &raid.stage.plan;
     let scale = game.config.size_m / across as f32;
-    let whole = plan.houses.last().expect("the works");
+    let [low, high] = plan.bounds;
     let mut out = vec![[64.0, 70.0, 66.0]; across * across];
     let mut paint = |lo: [f32; 2], hi: [f32; 2], c: C| {
         let cell = |v: f32| ((v / scale).round().max(0.0) as usize).min(across);
@@ -413,8 +413,8 @@ pub(super) fn floor_plan(game: &Battle, across: usize) -> Vec<C> {
             out[(across - 1 - z) * across + cell(lo[0])..(across - 1 - z) * across + cell(hi[0]).max(cell(lo[0]) + 1).min(across)].fill(c);
         }
     };
-    paint(whole.lo, whole.hi, [146.0, 142.0, 134.0]);
-    for h in plan.houses.iter().filter(|h| (h.floor - GROUND).abs() < 0.1 && h.lo != whole.lo) {
+    paint(low, high, [146.0, 142.0, 134.0]);
+    for h in plan.houses.iter().filter(|h| (h.floor - GROUND).abs() < 0.1 && h.lo != low) {
         paint(h.lo, h.hi, [172.0, 160.0, 138.0]);
     }
     for e in &plan.exits {

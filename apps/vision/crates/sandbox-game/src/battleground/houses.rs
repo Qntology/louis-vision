@@ -821,6 +821,11 @@ impl Homes {
         near.into_iter().flatten().map(|h| &self.designs[*h as usize]).filter(move |d| x > d.lo[0] - HALF_WALL && x < d.hi[0] + HALF_WALL && z > d.lo[1] - HALF_WALL && z < d.hi[1] + HALF_WALL)
     }
 
+    /// Whether a place of a works lies in one of its houses, and not under the sky.
+    fn is_roofed(&self, p: [f32; 3]) -> bool {
+        self.all_over(p[0], p[2]).any(|d| (0..2).all(|k| p[k * 2] > d.lo[k] && p[k * 2] < d.hi[k]) && p[1] > d.floor - 0.3 && p[1] < d.ends_at())
+    }
+
     /// The colour of something loose in a works, a little uneven.
     fn painted(&self, i: u32, u: f32, v: f32, p: f32) -> Option<C> {
         self.paint.get(&i).map(|c| times(*c, 0.84 + 0.32 * cloud(u / 1.7 + i as f32 * 0.37, v / 1.7, p / 1.7)))
@@ -1572,8 +1577,15 @@ impl View<'_> {
                     [0, 1, 2].map(|k| c[k] * light[k])
                 }
                 _ if loose.is_some() => {
-                    let c = loose.and_then(|h| h.painted(i, p[0], p[2], px.max(pz))).unwrap_or(CONCRETE);
-                    let light = in_a_room(style, n, 0.0, 1.0);
+                    let free = self.game.is_open() && !loose.is_some_and(|h| h.is_roofed([p[0], high + n[1] * 0.1, p[2]]));
+                    let across = at * line.square / self.focal;
+                    let point = super::soils::Point { across, along: across * (1.0 + (at / (ey - high).abs().max(0.02)).powi(2)).sqrt(), way: [line.dx, line.dz] };
+                    let ground = if above && self.game.is_open() { loose.and_then(|h| h.paint.get(&i)).and_then(|c| super::maps::laid(c, p[0], p[2], point)) } else { None };
+                    let (c, n) = match ground {
+                        Some((c, lean)) => { let long = (1.0 + lean[0] * lean[0] + lean[1] * lean[1]).sqrt(); (c, [-lean[0] / long, 1.0 / long, -lean[1] / long]) }
+                        None => (loose.and_then(|h| h.painted(i, p[0], p[2], px.max(pz))).unwrap_or(CONCRETE), n),
+                    };
+                    let light = if free { outdoors(style, n, self.sun_on(style, None, false, p, n)) } else { in_a_room(style, n, 0.0, 1.0) };
                     [0, 1, 2].map(|k| c[k] * light[k])
                 }
                 _ => {
@@ -1655,11 +1667,18 @@ impl View<'_> {
                 return;
             }
             if let Some(homes) = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i)) {
-                let (light, s, long) = (in_a_room(style, n, 0.0, 1.0), if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] });
+                let free = self.game.is_open() && !homes.is_roofed([hx + n[0] * 0.1, b.y[0].max(ey.min(b.y[1])) - 0.05, hz + n[2] * 0.1]);
+                let bare = free && homes.paint.get(&i) == Some(&super::maps::CONCRETE);
+                let (mut light, s, long) = (in_a_room(style, n, 0.0, 1.0), if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] });
                 let chest = self.game.chest_drawn(i, facing_x);
+                let first = rows.clone().find(|y| to.depth[*y] >= near).unwrap_or(0);
                 for y in rows.filter(|y| to.depth[*y] >= near) {
                     let up = up_at(y);
+                    if free && (y % SUN_ROWS == 0 || y == first) {
+                        light = outdoors(style, n, self.sun_on(style, None, false, [hx, up, hz], n));
+                    }
                     let c = homes.painted(i, s, up, ps.max(pv)).unwrap_or(CONCRETE);
+                    let c = if bare { times(c, super::maps::stood(if facing_x { hz } else { hx }, up - b.y[0], b.y[1] - b.y[0], ps.max(pv))) } else { c };
                     if let Some((kind, front)) = chest {
                         let c = super::home_chests::side_of_a_chest(kind, front, c, [s, long], [up - b.y[0], b.y[1] - b.y[0]], [ps, pv], i);
                         to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * light[k]), near, curtain));

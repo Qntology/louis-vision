@@ -521,7 +521,7 @@ impl<'a> View<'a> {
     /// The sun in the dust of the room he is in, by day and with more detail.
     fn beams(&self) -> Vec<super::houses::Beam> {
         let game = self.game;
-        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && !game.in_works())) else { return Vec::new() };
+        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && (!game.in_works() || game.is_open()))) else { return Vec::new() };
         game.room_of(self.eye).map_or(Vec::new(), |(house, storey)| homes.beams(house, storey as usize, style.sun, &|at| self.sunny(at)))
     }
 
@@ -750,8 +750,8 @@ impl<'a> View<'a> {
         // The highest the ground rises in the picture, to a part of a row.
         let mut crest = H as f32;
         let lately = super::houses::Lately::new();
-        // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them.
-        let ends = if game.in_works() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them. Some maps have a sky, and land beyond their walls.
+        let ends = if game.in_works() && !game.is_open() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
         // Every row of a step gets the look of its own place, else the steps would show as bands.
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
@@ -887,7 +887,7 @@ impl<'a> View<'a> {
             }
         }
         let t = took::add(4, t);
-        for y in 0..if game.in_works() { 0 } else { filled } {
+        for y in 0..if game.in_works() && !game.is_open() { 0 } else { filled } {
             if let Some(style) = &self.style {
                 if y > 0 && y + 1 < filled && !wanted(wants, y) {
                     out[y] = out[y - 1];

@@ -73,7 +73,7 @@ fn say_spent(spent: &[Spent]) -> String {
 
 /// `rules`: `island`(지금까지의 섬), `official_screen`(주최 측이 공개한 화각, 어깨 너머 시점, 체력 막대, 단추와 회복 키를 쓰는 `official_like`), `official_green`(수풀과 풀이 숨기고 나무와 집이 더 자세한 `official_like`), `official_close`(`official_screen` 의 화면에 사람, 집, 나무, 땅, 빛을 가까이서 본 듯이 그린 것), `official_graded`(그 그림자와 색을 실제 경기의 화면에 가깝게 한 것), `field`(우리 규칙: 가슴에 단 카메라로 보고, 드론이 떠 있을 때만 바깥에서 본다. 밤 장비, 집의 등, 드론, 줄) 또는 `official_like`(비행기에서 시작, 공식 키, 4km 섬, 진짜 원의 시간표와 총알, 차. 알려진 만큼만 같습니다)
 /// `mode`: 무엇으로 이기는가. `zone`(줄어드는 원 안에서 마지막까지 살아남기) 또는 `raid`(공장에서 물건을 지니고 시간 안에 나가기). 나머지 구성은 같은 게임입니다.
-/// `hour`: `day`, `dusk`, `night`. `whole: false`: 자기장의 섬에서 가방, 부위별 체력, 배고픔, 두목, 잠긴 집을 뺍니다(기본은 모두 있는 것)
+/// `map`: 탈출의 맵(`foundry` 등, 만들어진 것만). `hour`: `day`, `dusk`, `night`. `whole: false`: 자기장의 섬에서 가방, 부위별 체력, 배고픔, 두목, 잠긴 집을 뺍니다(기본은 모두 있는 것)
 fn config_of(args: &Value) -> Result<BattleConfig, String> {
     let rules = match args.get("rules").and_then(Value::as_str).unwrap_or("island") {
         "island" => BattleConfig::default(),
@@ -87,7 +87,12 @@ fn config_of(args: &Value) -> Result<BattleConfig, String> {
     };
     let rules = match args.get("mode").and_then(Value::as_str) {
         None | Some("zone") => BattleConfig { whole: rules.whole && args.get("whole").and_then(Value::as_bool).unwrap_or(true), ..rules },
-        Some("raid") if rules.body_camera => BattleConfig::raid(0.0),
+        Some("raid") if rules.body_camera => {
+            use sandbox_game::battleground::maps::Map;
+            let named = || Map::built().map(|m| m.about().id).collect::<Vec<_>>().join(", ");
+            let map = args.get("map").and_then(Value::as_str).map_or(Ok(Map::Foundry), |id| Map::from_id(id).filter(|m| m.about().built).ok_or_else(|| format!("map 은 {} 가운데 하나입니다 ({id} 아님)", named())))?;
+            BattleConfig::raid_on(map, 0.0)
+        }
         Some("raid") => return Err("mode raid 는 rules field 에서만 합니다".into()),
         Some(other) => return Err(format!("mode 는 zone, raid 가운데 하나입니다 ({other} 아님)")),
     };
@@ -420,7 +425,7 @@ mod tests {
         let of = |args: Value| config_of(&args).unwrap();
         let (zone, raid) = (of(json!({"rules": "field", "mode": "zone", "whole": true, "hour": "night"})), of(json!({"rules": "field", "mode": "raid", "hour": "night"})));
         assert!(zone.whole && raid.whole && zone.body_camera && raid.body_camera && zone.drones && raid.drones && zone.dark == 1.0 && raid.dark == 1.0);
-        assert!(config_of(&json!({"rules": "official_like", "mode": "raid"})).is_err() && config_of(&json!({"rules": "field", "mode": "dance"})).is_err() && config_of(&json!({"hour": "noon"})).is_err());
+        assert!(config_of(&json!({"rules": "official_like", "mode": "raid"})).is_err() && config_of(&json!({"rules": "field", "mode": "dance"})).is_err() && config_of(&json!({"rules": "field", "mode": "raid", "map": "nowhere"})).is_err() && of(json!({"rules": "field", "mode": "raid", "map": "foundry"})).size_m == 128.0 && config_of(&json!({"hour": "noon"})).is_err());
         assert!(!of(json!({"rules": "official_close", "whole": true})).whole, "the published rules take none of it");
         // Somebody from outside begins a raid, looks about and takes a step.
         let mut rt = runtime("battleground");
