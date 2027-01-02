@@ -40,6 +40,8 @@ impl Battle {
                 let f = &mut self.fighters[who];
                 (f.x, f.y, f.z, f.yaw, f.stance, f.pitch) = (x, feet, z, rng.next_f32() * std::f32::consts::TAU, stance, (rng.next_f32() - 0.5) * 0.3);
                 (f.raised, f.legs.set) = (if rng.below(2) == 0 { 1.0 } else { 0.0 }, false);
+                // Out of the water, off the sill and out of the sprint he was taken from: nobody swims or leans into a run on dry ground where he was put.
+                (f.swims, f.vault, f.momentum, f.throw_left, f.reload_left) = (false, None, Default::default(), 0, 0);
                 f.lean = if stance < 2 && rng.below(4) == 0 { [-1.0, 1.0][rng.below(2) as usize] } else { 0.0 };
                 f.gone = rng.next_f32() * 9.0;
                 for (kind, level) in [(LootKind::Vest, vest), (LootKind::Helmet, helmet)] {
@@ -53,5 +55,23 @@ impl Battle {
 
     pub fn as_before(&mut self, before: Vec<Fighter>) {
         self.fighters = before;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_swam_stands_on_the_ground_he_is_put_on() {
+        let mut b = Battle::new(984_902, super::super::BattleConfig { size_m: 400.0, bots: 12, like: false, ..super::super::BattleConfig::field() });
+        b.set_down(200.0, 200.0, 0.3);
+        for f in b.fighters.iter_mut().skip(1) {
+            (f.swims, f.momentum.pulls) = (true, [6.0, 0.0]);
+        }
+        let was: Vec<_> = b.fighters.iter().map(|f| (f.x, f.z)).collect();
+        b.crowd(6, &mut Rng::new(3));
+        let put: Vec<_> = b.fighters.iter().zip(was).skip(1).filter(|(f, w)| (f.x, f.z) != *w).map(|(f, _)| f).collect();
+        assert!(put.len() >= 3 && put.iter().all(|f| !f.swims && f.momentum.pulls == [0.0; 2]));
     }
 }

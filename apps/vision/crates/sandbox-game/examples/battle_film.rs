@@ -58,7 +58,7 @@ fn main() -> anyhow::Result<()> {
             return;
         }
         let sound: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let ok = out.write_all(&game.clear_frame().rgb).and_then(|()| out.write_all(&(sound.len() as u32 / 2).to_le_bytes())).and_then(|()| out.write_all(&sound)).and_then(|()| if game.over() { out.flush() } else { Ok(()) });
+        let ok = out.write_all(&game.for_people().rgb).and_then(|()| out.write_all(&(sound.len() as u32 / 2).to_le_bytes())).and_then(|()| out.write_all(&sound)).and_then(|()| if game.over() { out.flush() } else { Ok(()) });
         ok.expect("somebody reads what is filmed");
     }));
     play_on(&mut game, &mut player, &mut senses, u64::MAX, Told::default(), false).map_err(anyhow::Error::msg)?;

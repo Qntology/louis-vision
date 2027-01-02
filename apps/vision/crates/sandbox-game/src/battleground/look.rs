@@ -21,6 +21,10 @@ pub struct Style {
     pub leaf: [f32; 3],
     /// 0 to 1: how old and dirty walls are.
     pub worn: f32,
+    /// How many of the bushes have turned, 0 to 1.
+    pub autumn: f32,
+    /// By how much more of the day comes into rooms than a clear day gives.
+    pub indoors: f32,
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -50,6 +54,39 @@ impl Style {
             half_gone_m: if strange { dice.range_f32(110.0, 220.0) } else { dice.range_f32(330.0, 700.0) },
             leaf,
             worn: dice.next_f32(),
+            autumn: 0.0,
+            indoors: 1.0,
+        }
+    }
+
+    /// The light of a match.
+    pub(super) fn in_match(game: &super::Battle) -> Self {
+        if game.config.misty { Style::misty(game.seed) } else { Style::of(game.seed, game.config.strange) }
+    }
+
+    /// A day late in the year behind mist: a pale warm sky, hardly any sun, ground and houses five times as dark as the sky (bodycam.rs sets the film for it), and woods
+    /// that fade one row after another. Some days are greyer, some end in red.
+    pub fn misty(seed: u64) -> Self {
+        let was = Style::of(seed, false);
+        let mut dice = Rng::new(seed ^ 0x6d69_7374);
+        let (kind, round, high) = (dice.next_f32(), dice.range_f32(0.0, std::f32::consts::TAU), dice.range_f32(0.35, 0.7));
+        let (sky, haze, sunlight) = if kind < 0.6 {
+            ([[186.0, 170.0, 156.0], [216.0, 196.0, 176.0]], [196.0, 178.0, 160.0], [0.075, 0.062, 0.045])
+        } else if kind < 0.85 {
+            ([[172.0, 176.0, 178.0], [206.0, 206.0, 200.0]], [186.0, 187.0, 182.0], [0.05, 0.05, 0.047])
+        } else {
+            ([[166.0, 132.0, 122.0], [232.0, 168.0, 110.0]], [206.0, 156.0, 116.0], [0.24, 0.14, 0.07])
+        };
+        Style {
+            sun: [high.cos() * round.sin(), high.sin(), high.cos() * round.cos()],
+            sunlight, sky, haze,
+            skylight: [0.60, 0.57, 0.53],
+            half_gone_m: dice.range_f32(62.0, 125.0),
+            leaf: [dice.range_f32(0.96, 1.12), dice.range_f32(0.84, 0.95), dice.range_f32(0.74, 0.88)],
+            autumn: dice.range_f32(0.25, 0.5),
+            // The film is set by the pale sky (bodycam.rs): without this the rooms come out black.
+            indoors: 2.1,
+            ..was
         }
     }
 
@@ -65,6 +102,15 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misty_day_is_dark_below_and_light_above_and_has_no_hard_shadows() {
+        for s in (0..100).map(Style::misty) {
+            let (lit, shade) = (s.light([0.0, 1.0, 0.0], 1.0), s.light([0.0, 1.0, 0.0], 0.0));
+            assert!((0..3).all(|k| lit[k] < shade[k] * 1.5 && shade[k] > 0.4 && shade[k] < 0.7), "{s:?}");
+            assert!(s.half_gone_m < 130.0 && s.sky[1][0] > s.sky[1][2] && s.autumn > 0.2, "{s:?}");
+        }
+    }
 
     #[test]
     fn every_match_has_its_own_light_and_nothing_is_black_or_burnt() {

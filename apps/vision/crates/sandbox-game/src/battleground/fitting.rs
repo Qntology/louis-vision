@@ -305,7 +305,16 @@ mod tests {
 
     /// Two on a plain by the rules for a field, nothing lying about.
     fn plain() -> Battle {
-        let mut b = Battle::new(5, BattleConfig { size_m: 400.0, bots: 1, like: false, drones: false, ..BattleConfig::field() });
+        ground(true)
+    }
+
+    /// Without the bag: rounds are counted by the gun they are for, and the key swaps parts.
+    fn bagless() -> Battle {
+        ground(false)
+    }
+
+    fn ground(whole: bool) -> Battle {
+        let mut b = Battle::new(5, BattleConfig { whole, size_m: 400.0, bots: 1, like: false, drones: false, ..BattleConfig::field() });
         (b.config.like, b.goes_on, b.green) = (true, true, None);
         b.clear_field();
         b.loot.clear();
@@ -338,7 +347,7 @@ mod tests {
 
     #[test]
     fn rounds_go_into_their_own_gun_only() {
-        let mut b = plain();
+        let mut b = bagless();
         // A bot with a carbine leaves those of the AK, and takes its own.
         for (gun, left) in [(1, true), (0, false)] {
             b.loot.clear();
@@ -371,7 +380,7 @@ mod tests {
     #[test]
     fn a_part_made_for_another_gun_stays_where_it_lies() {
         for (slot, kind, make, gun, goes) in [(MUZZLE, COMPENSATOR, 0, 0, true), (MUZZLE, COMPENSATOR, 1, 0, false), (MAGAZINE, QUICK, 2, 2, true), (MAGAZINE, QUICK, 0, 2, false), (SIGHT, DOT, RAILED, 1, false), (SIGHT, DOT, 1, 1, true), (SIGHT, FOUR, RAILED, 2, false), (GRIP, UPRIGHT, RAILED, 1, false), (GRIP, UPRIGHT, 1, 1, true), (GRIP, UPRIGHT, RAILED, 3, false)] {
-            let mut b = plain();
+            let mut b = bagless();
             (b.fighters[0].gun, b.fighters[0].mag) = (gun, 5);
             lay_part(&mut b, slot, kind, make);
             let find = b.lying[0].what;
@@ -380,7 +389,7 @@ mod tests {
             assert_eq!(b.player().kit.parts.0[slot], if goes { kind } else { 0 }, "gun {gun} slot {slot} made for {make}");
         }
         // What falls off a gun says for what it is.
-        let mut b = plain();
+        let mut b = bagless();
         b.fighters[0].kit.parts = Parts([DOT, COMPENSATOR, 0, 0, 0]);
         lay_part(&mut b, MUZZLE, SILENCER, 0);
         press(&mut b, "f", 1);

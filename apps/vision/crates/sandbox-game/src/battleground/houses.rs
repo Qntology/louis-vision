@@ -8,7 +8,7 @@ use sandbox_world::rng::{hash2, value_noise, Rng};
 
 use super::doors::{Door, Leaf, HALF_GAP, HALF_SINGLE};
 use super::look::Style;
-use super::rooms::{House, Works, HIGH, STOREY};
+use super::rooms::{House, Works, HIGH, SLAB, STOREY};
 use super::view::{Line, View, H};
 use super::world::{Block, Solid, CELL};
 
@@ -97,7 +97,7 @@ fn paper() -> &'static [Vec<f32>] {
 }
 
 /// Clouds, 0 to 1 and 0.5 in the middle; `u` and `v` in whole sheets of paper, `px` how much of a sheet a point is wide.
-fn cloud(u: f32, v: f32, px: f32) -> f32 {
+pub(super) fn cloud(u: f32, v: f32, px: f32) -> f32 {
     let paper = paper();
     let mut level = 0;
     let mut wide = px * SIDE as f32 * 0.8;
@@ -174,6 +174,15 @@ struct Stands {
     shade: f32,
 }
 
+/// What is under the paint of a wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Within {
+    Bricks,
+    Blocks,
+    Boards,
+    Sheets,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Made {
     Plaster,
@@ -244,16 +253,18 @@ pub(super) struct Design {
     /// The top of the walls, and of the roof.
     pub(super) eaves: f32,
     pub(super) top: f32,
-    rooms: [C; 2],
+    rooms: [C; 3],
     below: Option<C>,
     ceiling: C,
     boards_above: bool,
-    floors: [Floor; 2],
+    floors: [Floor; 3],
     floor_paint: C,
     pipe: bool,
     cable: bool,
     /// By storey and side: 0 to z, 1 to x, 2 and 3 the other way.
-    gaps: [[Option<Gap>; 4]; 2],
+    gaps: [[Option<Gap>; 4]; 3],
+    /// Where a side of a storey has more than one, as on the maps of the raids: the others, by storey and side.
+    more: Vec<(u8, u8, Gap)>,
     /// Where its clouds begin: no two houses are stained alike.
     shift: [f32; 2],
     /// Whether the plaster has come off in places.
@@ -265,9 +276,10 @@ pub(super) struct Design {
     /// Half of how wide its doorways are: one leaf or two hang in them.
     doorway: f32,
     /// The middles of the openings of each storey, how large they are, and the way out through them.
-    lights: [Vec<([f32; 3], f32, [f32; 3])>; 2],
+    lights: [Vec<([f32; 3], f32, [f32; 3])>; 3],
+    storeys: usize,
     /// Along which axis the stairs run, where they begin, how far they go and which way.
-    stairs: Option<(usize, f32, f32, f32)>,
+    stairs: [Option<(usize, f32, f32, f32)>; 2],
 }
 
 /// How much light a window lets in.
@@ -427,7 +439,8 @@ impl Design {
         let below = (!rough && dice.next_f32() < 0.45).then(|| { let c = [[122.0, 142.0, 132.0], [146.0, 112.0, 88.0], [112.0, 128.0, 142.0], [152.0, 146.0, 132.0]][dice.below(4) as usize]; tint(&mut dice, c, 0.1) });
         let lies = |dice: &mut Rng| match dice.below(5) { 0 | 1 => Floor::Tiles, 2 | 3 => Floor::Planks, _ => Floor::Screed };
         let floors = [if made == Made::Metal { Floor::Screed } else { lies(&mut dice) }, if dice.next_f32() < 0.7 { Floor::Planks } else { Floor::Tiles }];
-        let mut gaps = [[None; 4]; 2];
+        let mut gaps = [[None::<Gap>; 4]; 3];
+        let mut more = Vec::new();
         let doors: Vec<usize> = home.openings.iter().filter(|o| !o.window).map(|o| side_of(o.out)).collect();
         // People live in houses of plaster and in those with two storeys; of what is built of sheets, bare blocks or boards most only keeps things.
         let stores = match made { Made::Metal => 1.0, Made::Blocks => 0.9, Made::Timber(_) => 0.8, Made::Plaster => 0.0 };
@@ -441,18 +454,22 @@ impl Design {
             let k = side_of(o.out);
             let half = if !o.window { doorway } else if !works && doors.contains(&k) { 1.1 } else { 0.9 };
             let s = if k % 2 == 0 { o.at[0] - home.lo[0] } else { o.at[2] - home.lo[1] };
-            gaps[(o.storey as usize).min(1)][k] = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
+            let own = &mut gaps[(o.storey as usize).min(2)][k];
+            if let (true, Some(was)) = (works, *own) {
+                more.push((o.storey.min(2) as u8, k as u8, was));
+            }
+            *own = Some(Gap { a: s - half, b: s + half, low: if o.window { 1.0 } else { 0.0 }, high: 2.2, door: !o.window });
         }
-        let mut lights = [Vec::new(), Vec::new()];
+        let mut lights = [Vec::new(), Vec::new(), Vec::new()];
         for o in open() {
-            lights[(o.storey as usize).min(1)].push((o.at, if o.window { WINDOW_LIGHT } else { 2.18 * 2.0 * doorway }, [o.out.sin(), 0.0, o.out.cos()]));
+            lights[(o.storey as usize).min(2)].push((o.at, if o.window { WINDOW_LIGHT } else { 2.18 * 2.0 * doorway }, [o.out.sin(), 0.0, o.out.cos()]));
         }
-        let stairs = home.stairs.map(|(foot, head)| {
+        let stairs = [home.stairs, home.upper].map(|flight| flight.map(|(foot, head)| {
             let axis = usize::from((head[2] - foot[2]).abs() > (head[0] - foot[0]).abs());
             let run = head[axis * 2] - foot[axis * 2];
             // Foot and head lie a step before and behind them.
             (axis, foot[axis * 2] + 0.6 * run.signum(), run.abs() - 1.2, run.signum())
-        });
+        }));
         let look = Design {
             shift: [dice01(place, 1, 90) * 47.0, dice01(place, 2, 90) * 31.0],
             bricks: dice01(place, 3, 90) < 0.5,
@@ -460,6 +477,7 @@ impl Design {
             within: works,
             doorway,
             lights,
+            storeys: home.storeys as usize,
             stairs,
             seed: place,
             number,
@@ -480,15 +498,17 @@ impl Design {
             planes,
             eaves,
             top,
-            rooms,
+            // The third storey, where there is one, has dice of its own: nobody else's room is of another colour for it.
+            rooms: [rooms[0], rooms[1], mix(rooms[1], [[196.0, 186.0, 164.0], [168.0, 184.0, 188.0], [190.0, 170.0, 150.0]][(dice01(place, 9, 90) * 2.99) as usize], 0.6)],
             below,
             ceiling: if rough { [138.0, 114.0, 86.0] } else { [196.0, 192.0, 182.0] },
             boards_above: rough || dice.next_f32() < 0.4,
-            floors,
+            floors: [floors[0], floors[1], if dice01(place, 10, 90) < 0.8 { Floor::Planks } else { Floor::Tiles }],
             floor_paint: { let c = [[176.0, 150.0, 122.0], [150.0, 158.0, 156.0], [170.0, 112.0, 86.0], [190.0, 184.0, 170.0]][dice.below(4) as usize]; tint(&mut dice, c, 0.1) },
             pipe: made != Made::Metal && dice.next_f32() < 0.6,
             cable: dice.next_f32() < 0.6,
             gaps,
+            more,
         };
         if works { look.of_a_works(home) } else { look }
     }
@@ -496,8 +516,11 @@ impl Design {
     /// What is built for machines and not to live in: flat roofs, concrete, painted plaster and sheets, floors of screed.
     fn of_a_works(self, home: &House) -> Self {
         let made = if home.works == Works::Hall { Made::Metal } else { [Made::Plaster, Made::Blocks, Made::Plaster, Made::Metal][(self.seed >> 17) as usize % 4] };
+        // Nobody sleeps or writes between sheets of iron: small rooms and houses of more than one storey have plaster.
+        let small = (home.hi[0] - home.lo[0]) * (home.hi[1] - home.lo[1]) < 90.0;
+        let made = if home.works != Works::Hall && made == Made::Metal && (small || home.storeys > 1) { Made::Plaster } else { made };
         let wall = match made { Made::Metal => [138.0, 146.0, 150.0], Made::Blocks => [170.0, 164.0, 152.0], _ => [[178.0, 184.0, 172.0], [190.0, 178.0, 152.0], [160.0, 174.0, 184.0]][(self.seed >> 21) as usize % 3] };
-        Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 2], ..self }
+        Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 3], ..self }
     }
 
     /// The slabs that stop looks and rounds under the slopes: each as broad as the roof is at half its height.
@@ -519,13 +542,26 @@ impl Design {
             .collect()
     }
 
+    /// The gap of a side that is nearest to a place along it.
+    fn gap_near(&self, storey: usize, side: usize, s: f32) -> Option<Gap> {
+        let far = |g: &Gap| ((g.a + g.b) / 2.0 - s).abs();
+        let first = self.gaps[storey][side];
+        if self.more.is_empty() { first } else { first.into_iter().chain(self.more.iter().filter(|m| (m.0 as usize, m.1 as usize) == (storey, side)).map(|m| m.2)).min_by(|a, b| far(a).total_cmp(&far(b))) }
+    }
+
+    /// Whether no gap of a side comes nearer than `off` to what is `half` broad on both sides of a place.
+    fn clear_of_gaps(&self, storey: usize, side: usize, s: f32, half: f32, off: f32) -> bool {
+        let clear = |g: &Gap| s + half < g.a - off || s - half > g.b + off;
+        self.gaps[storey][side].as_ref().is_none_or(clear) && self.more.iter().filter(|m| (m.0 as usize, m.1 as usize) == (storey, side)).all(|m| clear(&m.2))
+    }
+
     /// Up to where a place is in it. On the roof of a part of a works stands the next.
     fn ends_at(&self) -> f32 {
         if self.within { self.eaves - 0.1 } else { self.eaves }
     }
 
     fn storey(&self, y: f32) -> usize {
-        usize::from(y - self.floor > HIGH + 0.1)
+        usize::from(y - self.floor > HIGH + 0.1) + usize::from(self.storeys > 2 && y - self.floor > HIGH + STOREY + 0.1)
     }
 
     /// How light it is at a place inside that looks along `n`: 1 on the whole, more near a door or a window that it faces, less at the back.
@@ -560,7 +596,7 @@ impl Design {
         let (tx, tz) = (way(0), way(1));
         let (t, side) = if tx < tz { (tx, if sun[0] > 0.0 { 1 } else { 3 }) } else { (tz, if sun[2] > 0.0 { 0 } else { 2 }) };
         let (v, s) = (p[1] + sun[1] * t - base, if side % 2 == 0 { p[0] + sun[0] * t - self.lo[0] } else { p[2] + sun[2] * t - self.lo[1] });
-        let Some(g) = self.gaps[storey][side].filter(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)])) else { return 0.0 };
+        let Some(g) = self.gap_near(storey, side, s).filter(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)])) else { return 0.0 };
         let soft = 0.006 + 0.0093 * t;
         let past = |off: f32| (off / (2.0 * soft) + 0.5).clamp(0.0, 1.0);
         let whole = past((s - g.a).min(g.b - s)) * past((v - g.low).min(g.high - v));
@@ -582,7 +618,7 @@ impl Design {
         let (tx, tz) = (way(0), way(1));
         let (t, side) = if tx < tz { (tx, if sun[0] > 0.0 { 1 } else { 3 }) } else { (tz, if sun[2] > 0.0 { 0 } else { 2 }) };
         let (v, s) = (p[1] + sun[1] * t - base, if side % 2 == 0 { p[0] + sun[0] * t - self.lo[0] } else { p[2] + sun[2] * t - self.lo[1] });
-        self.gaps[storey][side].is_some_and(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)]) && s > g.a && s < g.b && v > g.low && v < g.high)
+        self.gap_near(storey, side, s).is_some_and(|g| !(g.door && shut[side][usize::from(s > (g.a + g.b) / 2.0)]) && s > g.a && s < g.b && v > g.low && v < g.high)
     }
 }
 
@@ -604,6 +640,14 @@ pub struct Homes {
     rock_of: std::collections::HashMap<u32, u32>,
     /// The colour of what stands loose in a works, by the number of its block.
     pub(super) paint: std::collections::HashMap<u32, C>,
+    /// What people live with, box by box (furniture.rs).
+    pub(super) pieces: std::collections::HashMap<u32, super::furniture::Piece>,
+    /// What a round finds in things whose looks do not say it (through_walls.rs).
+    pub(super) matter: std::collections::HashMap<u32, super::through_walls::Matter>,
+    /// Where furniture keeps the light from the floor, by house and storey.
+    pub(super) shades: std::collections::HashMap<(u32, u32), Vec<super::furniture::Shade>>,
+    /// What of the houses is only drawn (props.rs).
+    pub(super) props: Vec<super::props::Prop>,
     /// Which houses stand on a square of the grid.
     near: Vec<Vec<u32>>,
     cells: usize,
@@ -680,8 +724,8 @@ impl Homes {
             }
         }
         for (i, h) in houses.iter().enumerate().filter(|(_, h)| h.storeys > 1) {
-            let y = [h.floor + HIGH, h.floor + STOREY];
-            for (k, at) in [(0, h.lo[0]), (0, h.hi[0]), (1, h.lo[1]), (1, h.hi[1])] {
+            for (level, k, at) in (1..h.storeys).flat_map(|l| [(0, h.lo[0]), (0, h.hi[0]), (1, h.lo[1]), (1, h.hi[1])].map(|(k, at)| (l as f32, k, at))) {
+                let y = [h.floor + (level * STOREY - SLAB), h.floor + level * STOREY];
                 let mut b = Block { lo: h.lo, hi: h.hi, y, solid: Solid::Wall };
                 (b.lo[k], b.hi[k]) = (at - HALF_WALL, at + HALF_WALL);
                 blocks.push(b);
@@ -692,8 +736,8 @@ impl Homes {
             let floor = h.floor;
             for o in h.openings.iter_mut().filter(|o| o.window && o.pane.is_none() && !o.is_well(floor)) {
                 let k = side_of(o.out);
-                let Some(g) = designs[i].gaps[(o.storey as usize).min(1)][k] else { continue };
                 let (base, along) = (o.at[1] - 1.6, k % 2);
+                let Some(g) = designs[i].gap_near((o.storey as usize).min(2), k, o.at[along * 2] - h.lo[along]).filter(|g| !g.door) else { continue };
                 let mut b = Block { lo: [o.at[0] - 0.02, o.at[2] - 0.02], hi: [o.at[0] + 0.02, o.at[2] + 0.02], y: [base + g.low, base + g.high], solid: Solid::Glass };
                 (b.lo[along], b.hi[along]) = (h.lo[along] + g.a, h.lo[along] + g.b);
                 o.pane = Some(blocks.len() as u32);
@@ -721,7 +765,7 @@ impl Homes {
                 }
             }
         }
-        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), near, cells }
+        Homes { designs, of, first_rim, rims, first_slab, doors, doors_from, first_leaf, rocks, rock_of, paint: Default::default(), pieces: Default::default(), matter: Default::default(), shades: Default::default(), props: Vec::new(), near, cells }
     }
 
     /// Slabs are not drawn themselves: the roof on them is.
@@ -736,6 +780,24 @@ impl Homes {
     /// Where a ray meets the rock with this number, in lengths of `d`: what one sees beside a stone one can also hit. Feet stay out of its box.
     pub fn meets_a_rock(&self, i: u32, o: [f32; 3], d: [f32; 3]) -> Option<f32> {
         self.rock(i)?.meets(o, d).map(|m| m.t)
+    }
+
+    /// What one steps on in a room, and on the flights between: as they are drawn.
+    pub(super) fn underfoot(&self, house: usize, storey: u32, stairs: bool, at: [f32; 2]) -> super::sound::Floor {
+        use super::sound::Floor as Under;
+        let d = &self.designs[house];
+        if stairs {
+            return if d.seed >> 5 & 1 == 0 { Under::Wood } else { Under::Concrete };
+        }
+        if d.pool((storey as usize).min(2), at[0] - d.lo[0], at[1] - d.lo[1], 0.01) > 0.5 {
+            return Under::Puddle;
+        }
+        match d.floors[(storey as usize).min(2)] { Floor::Tiles => Under::Tile, Floor::Planks => Under::Wood, Floor::Screed => Under::Concrete }
+    }
+
+    /// Whether water stands on the ground floor of a works there.
+    pub(super) fn is_wet(&self, at: [f32; 3]) -> bool {
+        self.all_over(at[0], at[2]).any(|d| d.within && (at[1] - d.floor).abs() < 0.4 && d.pool(0, at[0] - d.lo[0], at[2] - d.lo[1], 0.01) > 0.5)
     }
 
     /// The house a place is in, between its walls and under its roof.
@@ -782,6 +844,16 @@ impl Homes {
         y > d.floor - 0.3 && y < d.ends_at()
     }
 
+    /// What the wall is made of that a block belongs to.
+    pub(super) fn made_of(&self, i: u32) -> Option<Within> {
+        self.design(i).map(|d| match d.made {
+            Made::Plaster => Within::Bricks,
+            Made::Blocks => Within::Blocks,
+            Made::Timber(_) => Within::Boards,
+            Made::Metal => Within::Sheets,
+        })
+    }
+
     pub(super) fn design(&self, i: u32) -> Option<&Design> {
         self.of.get(i as usize).or_else(|| self.rims.get(i.checked_sub(self.first_rim)? as usize)).map(|h| &self.designs[*h as usize])
     }
@@ -796,12 +868,30 @@ impl Homes {
         near.into_iter().flatten().map(|h| &self.designs[*h as usize]).filter(move |d| x > d.lo[0] - HALF_WALL && x < d.hi[0] + HALF_WALL && z > d.lo[1] - HALF_WALL && z < d.hi[1] + HALF_WALL)
     }
 
+    /// Whether a place of a works lies in one of its houses, and not under the sky.
+    fn is_roofed(&self, p: [f32; 3]) -> bool {
+        self.all_over(p[0], p[2]).any(|d| (0..2).all(|k| p[k * 2] > d.lo[k] && p[k * 2] < d.hi[k]) && p[1] > d.floor - 0.3 && p[1] < d.ends_at())
+    }
+
+    /// By how much the paint of a thing in a room of a house has to change, so that it is as light as the boxes beside it.
+    pub(super) fn indoors(&self, style: &Style, game: &super::world::Battle, house: usize, at: [f32; 3]) -> Option<C> {
+        let n = [0.6, 0.55, 0.58];
+        let p = [at[0], at[1] + 0.9, at[2]];
+        // What belongs to no house may stand in one all the same: in a hall, or under the roof of a garage.
+        let h = self.designs.get(house).or_else(|| self.all_over(p[0], p[2]).find(|d| (0..2).all(|k| p[k * 2] > d.lo[k] && p[k * 2] < d.hi[k]) && p[1] > d.floor - 0.3 && p[1] < d.ends_at()))?;
+        let room = in_a_room(style, n, 0.0, h.daylight(h.storey(at[1] + 0.3), p, n, game.shut_sides(h.number)));
+        let open = super::figure::solid::lights(style, super::figure::solid::Kind::Plain, [100.0; 3], n, 0.0, 0.0, 1.0, n);
+        Some([0, 1, 2].map(|k| (room[k] * 100.0 / open[k].max(1.0)).clamp(0.35, 2.2)))
+    }
+
     /// The colour of something loose in a works, a little uneven.
     fn painted(&self, i: u32, u: f32, v: f32, p: f32) -> Option<C> {
-        self.paint.get(&i).map(|c| times(*c, 0.84 + 0.32 * cloud(u / 1.7 + i as f32 * 0.37, v / 1.7, p / 1.7)))
+        self.paint.get(&i).map(|c| times(*c, 0.92 + 0.16 * cloud(u / 1.7 + i as f32 * 0.37, v / 1.7, p / 1.7)))
     }
 }
 
+/// Farther off nobody tells what stands in a room through its window.
+const PIECES_M: f32 = 45.0;
 /// The grey of unpainted concrete.
 const CONCRETE: C = [156.0, 151.0, 142.0];
 const RUST: C = [122.0, 70.0, 44.0];
@@ -854,6 +944,21 @@ fn sheets(seed: u64, c: C, x: f32, y: f32, px: f32, py: f32, rust: f32) -> C {
     times(c, (1.0 + 0.2 * wave) * (1.0 - seam))
 }
 
+/// The same under the roof of a works, where no rain falls: paint that holds, and rust in a few large patches that rise from the foot and creep from seams.
+pub(super) fn sheets_within(seed: u64, c: C, x: f32, y: f32, px: f32, py: f32) -> C {
+    let p = px.max(py);
+    let wave = (x / 0.11 * std::f32::consts::TAU).sin() * seen(0.11, px);
+    let (col, row) = (floor(x / 0.88), floor(y / 2.4));
+    let one = 0.5 + (dice01(seed, col, row) - 0.5) * seen(0.88, p);
+    let cloudy = cloud(x / 4.6 + (seed % 97) as f32, y / 2.2, p / 3.0) * 0.8 + 0.2 * cloud(x / 0.7, y / 0.9, p / 0.8);
+    let low = (1.0 - y / 1.1).clamp(0.0, 1.0);
+    let joint = lines(x, 0.88, 0.07, px).max(lines(y, 2.4, 0.09, py));
+    let eaten = rise(0.76, 0.86, cloudy + 0.26 * low + 0.1 * joint * low.max(0.3));
+    let seam = (lines(y, 2.4, 0.03, py) * 0.4).max(lines(x, 0.88, 0.02, px) * 0.3);
+    let c = mix(times(c, 0.94 + 0.12 * one), times(RUST, 0.9 + 0.35 * cloudy), eaten * 0.85);
+    times(c, (1.0 + 0.2 * wave) * (1.0 - seam))
+}
+
 impl Design {
     /// The wall as it is made, without what hangs on it.
     fn bare(&self, side: usize, at: &Spot) -> C {
@@ -891,6 +996,7 @@ impl Design {
                 let c = if upright { boards(self.seed, c, s, at.up, at.ps, at.pv, 0.19, false) } else { boards(self.seed, c, at.up, s, at.pv, at.ps, 0.17, true) };
                 times(c, 0.9 + 0.2 * broad)
             }
+            Made::Metal if self.within => times(sheets_within(self.seed, self.wall, s, at.up, at.ps, at.pv), 0.9 + 0.2 * broad),
             Made::Metal => times(sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn), 0.9 + 0.2 * broad),
         }
     }
@@ -926,15 +1032,18 @@ impl Design {
             c = times(c, 1.0 + 0.16 * band(at.g, high - 0.03, high, pv) - 0.22 * band(at.g, high - 0.07, high - 0.03, pv));
         }
         if two_storeys {
-            let ring = band(at.up, HIGH, STOREY, pv);
+            // The rings of all storeys but the last.
+            let above = ((at.up + SLAB) / STOREY - 1.0).round().clamp(0.0, self.storeys.max(2) as f32 - 2.0) * STOREY;
+            let (high, next) = (HIGH + above, STOREY + above);
+            let ring = band(at.up, high, next, pv);
             c = mix(c, times(mix(self.trim, CONCRETE, 0.6), 0.88 + 0.24 * cloud(u / 3.0, w / 1.2, p / 1.2)), ring);
-            c = times(c, (1.0 + 0.1 * band(at.up, STOREY - 0.03, STOREY, pv)) * (1.0 - 0.3 * band(at.up, HIGH - 0.05, HIGH, pv)));
+            c = times(c, (1.0 + 0.1 * band(at.up, next - 0.03, next, pv)) * (1.0 - 0.3 * band(at.up, high - 0.05, high, pv)));
         }
         // Rain draws dirt down from the roof and from under every sill.
         let dirty = 0.35 + 0.65 * (0.5 * self.worn + 0.5 * worn);
-        let gap = self.gaps[storey][side];
+        let gap = self.gap_near(storey, side, at.s);
         let under = |g: Gap, below: f32| { let down = g.low + below - at.v; !g.door && down > 0.0 && down < 1.5 && at.s > g.a - 0.3 && at.s < g.b + 0.3 };
-        let above = if storey == 0 && two_storeys { self.gaps[1][side] } else { None };
+        let above = if storey + 1 < self.storeys.max(if two_storeys { 2 } else { 1 }) { self.gap_near(storey + 1, side, at.s) } else { None };
         let runs = to_eaves < 1.9 || gap.is_some_and(|g| under(g, 0.0)) || above.is_some_and(|g| under(g, STOREY));
         let streak = if !runs { 0.0 } else { 0.5 + 0.72 * (cloud(u / 1.7, w / 19.0, (ps / 1.7).max(pv / 19.0)) + cloud(u / 4.9 + 0.3, w / 27.0, (ps / 4.9).max(pv / 27.0)) - 1.0) };
         let mut stain = rise(0.42, 0.85, streak) * (1.0 - to_eaves / 1.9).clamp(0.0, 1.0);
@@ -1113,7 +1222,7 @@ impl Design {
             c = mix(c, times(self.trim, 0.9), foot);
             c = times(c, 1.0 - 0.3 * band(at.g, 0.12, 0.14, pv));
             let hung = 1.2 + dice01(self.seed, side as i32, 60 + storey as i32) * (long - 2.4);
-            let free = self.gaps[storey][side].is_none_or(|g| hung < g.a - 0.8 || hung > g.b + 0.8);
+            let free = self.clear_of_gaps(storey, side, hung, 0.0, 0.8);
             if free && at.v > 1.2 && (at.s - hung).abs() < 0.7 {
                 let kind = dice01(self.seed, side as i32, 70 + storey as i32);
                 let (w, h) = (0.24 + 0.24 * kind, 0.3 + 0.12 * kind);
@@ -1128,7 +1237,7 @@ impl Design {
             }
         }
         let mut sky = 1.0;
-        if let Some(g) = self.gaps[storey][side] {
+        if let Some(g) = self.gap_near(storey, side, at.s) {
             let frame = band(at.s, g.a - 0.09, g.b + 0.09, ps) * band(at.v, if g.door { -1.0 } else { g.low - 0.05 }, g.high + 0.09, pv);
             c = mix(c, times(self.trim, 0.85 + 0.25 * fine), frame);
             let turn = band(at.s, g.b + 0.22, g.b + 0.31, ps) * band(at.v, 1.15, 1.25, pv);
@@ -1401,7 +1510,7 @@ fn in_a_room(style: &Style, n: [f32; 3], sun: f32, day: f32) -> C {
     let (sky, all) = (style.light(n, 0.0), style.light(n, 1.0));
     // One wall of a room is always nearer to its window than the next.
     let turned = (1.0 + 0.08 * n[0] - 0.05 * n[2]) * day;
-    [0, 1, 2].map(|k| ([0.6, 0.565, 0.51][k] + 0.66 * sky[k]) * turned + (all[k] - sky[k]) * sun)
+    [0, 1, 2].map(|k| ([0.6, 0.565, 0.51][k] + 0.66 * sky[k]) * turned * style.indoors + (all[k] - sky[k]) * sun)
 }
 
 impl View<'_> {
@@ -1476,6 +1585,7 @@ impl View<'_> {
         let c = if self.game.config.detailed { home.fine_floor(storey, x, z, px, pz, lately) } else { home.ground(storey, x, z, px, pz) };
         let wall = x.min(z).min(home.hi[0] - p[0]).min(home.hi[1] - p[2]) - HALF_WALL;
         let sky = 1.0 - 0.34 * (1.0 - wall / 0.7).clamp(0.0, 1.0).powi(2);
+        let sky = sky * self.game.homes.as_ref().and_then(|h| h.shades.get(&(home.number, storey as u32))).map_or(1.0, |s| super::furniture::shaded(s, [p[0], p[2]]));
         let n = [0.0, 1.0, 0.0];
         let light = in_a_room(style, n, self.sun_on(style, Some(home), true, p, n), home.daylight(storey, p, n, self.game.shut_sides(home.number)));
         [0, 1, 2].map(|k| c[k] * light[k] * sky)
@@ -1500,6 +1610,10 @@ impl View<'_> {
         let n = [0.0, if above { 1.0 } else { -1.0 }, 0.0];
         let loose = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i));
         let mut air = Air::new();
+        let piece = self.game.homes.as_ref().and_then(|h| h.pieces.get(&i).map(|p| (p, &h.designs[p.house as usize])));
+        if piece.is_some() && near > PIECES_M {
+            return;
+        }
         let lately = Lately::new();
         for y in super::view::rows(row(far).min(row(near)), row(far).max(row(near))) {
             let at = (self.focal * (ey - high) / ((y as f32 + 0.5 - self.horizon) * line.square)).clamp(near, far);
@@ -1516,7 +1630,7 @@ impl View<'_> {
                         let light = in_a_room(style, n, self.sun_on(style, home, true, p, n), h.daylight(0, p, n, self.game.shut_sides(h.number)));
                         [0, 1, 2].map(|k| c[k] * light[k] * 0.92)
                     } else {
-                        self.on_the_floor(style, h, 1, p, at, ey - high, line, &lately)
+                        self.on_the_floor(style, h, h.storey(high + 0.2).max(1), p, at, ey - high, line, &lately)
                     }
                 }
                 (Some(h), Solid::Floor | Solid::Roof) if !above => {
@@ -1528,9 +1642,25 @@ impl View<'_> {
                     let sky = if wall < 0.0 { 1.0 } else { 1.0 - 0.32 * (1.0 - (wall - HALF_WALL) / 0.9).clamp(0.0, 1.0).powi(2) };
                     [0, 1, 2].map(|k| c[k] * light[k] * sky)
                 }
+                _ if piece.is_some() => {
+                    let (p_, h) = piece.unwrap();
+                    let ([s, long], [v, wide]) = ([p[0] - b.lo[0], b.hi[0] - b.lo[0]], [p[2] - b.lo[1], b.hi[1] - b.lo[1]]);
+                    let c = super::furniture::colour(p_, false, true, [s, long], [v, wide], [px, pz], i);
+                    let storey = h.storey(b.y[0]);
+                    let light = in_a_room(style, n, if above { self.sun_on(style, Some(h), true, p, n) } else { 0.0 }, h.daylight(storey, p, n, self.game.shut_sides(h.number)) * if above { 1.0 } else { 0.5 });
+                    [0, 1, 2].map(|k| c[k] * light[k])
+                }
                 _ if loose.is_some() => {
-                    let c = loose.and_then(|h| h.painted(i, p[0], p[2], px.max(pz))).unwrap_or(CONCRETE);
-                    let light = in_a_room(style, n, 0.0, 1.0);
+                    let free = self.game.is_open() && !loose.is_some_and(|h| h.is_roofed([p[0], high + n[1] * 0.1, p[2]]));
+                    let across = at * line.square / self.focal;
+                    let point = super::soils::Point { across, along: across * (1.0 + (at / (ey - high).abs().max(0.02)).powi(2)).sqrt(), way: [line.dx, line.dz] };
+                    let ground = if self.game.in_works() { loose.and_then(|h| h.paint.get(&i)).and_then(|c| super::maps::laid(c, p[0], p[2], point)) } else { None };
+                    let (c, n) = match ground {
+                        Some((c, lean)) if above => { let long = (1.0 + lean[0] * lean[0] + lean[1] * lean[1]).sqrt(); (c, [-lean[0] / long, 1.0 / long, -lean[1] / long]) }
+                        Some((c, _)) => (c, n),
+                        None => (loose.and_then(|h| h.painted(i, p[0], p[2], px.max(pz))).unwrap_or(CONCRETE), n),
+                    };
+                    let light = if free { outdoors(style, n, self.sun_on(style, None, false, p, n)) } else { in_a_room(style, n, 0.0, 1.0) };
                     [0, 1, 2].map(|k| c[k] * light[k])
                 }
                 _ => {
@@ -1588,11 +1718,48 @@ impl View<'_> {
         let mut air = Air::new();
         let detailed = self.game.config.detailed;
         let Some(h) = home else {
-            if let Some(homes) = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i)) {
-                let (light, s, long) = (in_a_room(style, n, 0.0, 1.0), if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] });
+            if let Some((piece, h)) = self.game.homes.as_ref().and_then(|h| h.pieces.get(&i).map(|p| (p, &h.designs[p.house as usize]))) {
+                if near > PIECES_M {
+                    return;
+                }
+                let (s, long) = if facing_x { (hz - b.lo[1], b.hi[1] - b.lo[1]) } else { (hx - b.lo[0], b.hi[0] - b.lo[0]) };
+                let looks = if facing_x { u8::from(n[0] > 0.0) } else { 2 + u8::from(n[2] > 0.0) };
+                let (storey, shut) = (h.storey(b.y[0]), self.game.shut_sides(h.number));
+                let floor = h.floor + storey as f32 * STOREY;
+                let mut lit = (usize::MAX, [0.0f32; 3]);
                 for y in rows.filter(|y| to.depth[*y] >= near) {
                     let up = up_at(y);
+                    if lit.0 != y / SUN_ROWS {
+                        let p = [hx, up, hz];
+                        lit = (y / SUN_ROWS, in_a_room(style, n, self.sun_on(style, Some(h), true, p, n), h.daylight(storey, p, n, shut)));
+                    }
+                    // Less light comes to what is near the floor.
+                    let low = 0.72 + 0.28 * rise(0.0, 0.45, up - floor);
+                    let c = super::furniture::colour(piece, looks == piece.front, false, [s, long], [up - b.y[0], b.y[1] - b.y[0]], [ps, pv], i);
+                    to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * lit.1[k] * low), near, curtain));
+                    to.whose[y] = 0;
+                }
+                return;
+            }
+            if let Some(homes) = self.game.homes.as_ref().filter(|h| h.paint.contains_key(&i)) {
+                let free = self.game.is_open() && !homes.is_roofed([hx + n[0] * 0.1, b.y[0].max(ey.min(b.y[1])) - 0.05, hz + n[2] * 0.1]);
+                let bare = free && homes.paint.get(&i) == Some(&super::maps::CONCRETE);
+                let (mut light, s, long) = (in_a_room(style, n, 0.0, 1.0), if facing_x { hz - b.lo[1] } else { hx - b.lo[0] }, if facing_x { b.hi[1] - b.lo[1] } else { b.hi[0] - b.lo[0] });
+                let chest = self.game.chest_drawn(i, facing_x);
+                let first = rows.clone().find(|y| to.depth[*y] >= near).unwrap_or(0);
+                for y in rows.filter(|y| to.depth[*y] >= near) {
+                    let up = up_at(y);
+                    if free && (y % SUN_ROWS == 0 || y == first) {
+                        light = outdoors(style, n, self.sun_on(style, None, false, [hx, up, hz], n));
+                    }
                     let c = homes.painted(i, s, up, ps.max(pv)).unwrap_or(CONCRETE);
+                    let c = if bare { times(c, super::maps::stood(if facing_x { hz } else { hx }, up - b.y[0], b.y[1] - b.y[0], ps.max(pv))) } else if !free && long > 1.4 && b.y[1] - b.y[0] > 0.9 { times(c, super::maps::plastered(if facing_x { hz } else { hx }, up - b.y[0], b.y[1] - b.y[0], ps.max(pv))) } else { c };
+                    if let Some((kind, front)) = chest {
+                        let c = super::home_chests::side_of_a_chest(kind, front, c, [s, long], [up - b.y[0], b.y[1] - b.y[0]], [ps, pv], i);
+                        to.out[y] = point(air.through(self, [0, 1, 2].map(|k| c[k] * light[k]), near, curtain));
+                        to.whose[y] = 0;
+                        continue;
+                    }
                     // A darker rim, so that one box is told from the next, and dirt at its foot.
                     let rim = band(s, 0.03, long - 0.03, ps) * band(up, b.y[0] + 0.03, b.y[1] - 0.03, pv);
                     let c = times(c, (0.72 + 0.28 * rim) * (0.84 + 0.16 * rise(0.0, 0.35, up - b.y[0])));
@@ -1689,11 +1856,11 @@ impl View<'_> {
                     let c = if wood { boards(h.seed ^ 13, [146.0, 114.0, 80.0], up, s, pv, ps, 0.3, false) } else { times(CONCRETE, 0.8 + 0.3 * cloud(s / 1.7, up / 1.7, pv)) };
                     // Every step has a lip with a shadow under it.
                     let c = times(c, 1.0 + 0.16 * band(down, 0.0, 0.035, pv) - 0.35 * band(down, 0.035, 0.07, pv));
-                    match h.stairs {
+                    match h.stairs[storey.min(1)] {
                         // From the side: a slanting board that carries the steps, and what closes the room under them.
                         Some((axis, begin, run, way)) if usize::from(!facing_x) != axis => {
                             let line = (if axis == 0 { hx } else { hz } - begin) * way / run * STOREY;
-                            let v = up - h.floor;
+                            let v = up - h.floor - storey.min(1) as f32 * STOREY;
                             let below = if wood { boards(h.seed ^ 21, times(h.trim, 0.9), s, up, ps, pv, 0.16, false) } else if detailed { times(h.rooms[0], h.worn_plaster(s, up, ps, pv)) } else { times(h.rooms[0], 0.92 + 0.12 * cloud(s / 2.7, up / 2.7, pv)) };
                             let below = times(mix(below, times(h.trim, 0.85), band(v, -2.0, 0.13, pv)), 1.0 - 0.3 * (1.0 - (line - 0.3 - v) / 0.35).clamp(0.0, 1.0));
                             let carries = times(if wood { h.trim } else { CONCRETE }, 0.95 + 0.15 * cloud(s / 1.9, up / 1.9, pv));

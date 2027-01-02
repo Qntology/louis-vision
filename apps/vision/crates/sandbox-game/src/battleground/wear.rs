@@ -235,7 +235,7 @@ impl Battle {
 /// Over the plate of the guns: one figure for each place, and what is before the eyes. Each a little more than it is, so that no number begins with a nought.
 /// And with a sight for the night how much of its battery is left, 1 to 9, and what the cell on it says while it is on: 1 dark, 2 light, 3 it is off,
 /// 4 as good as no light.
-const PLATE_AT: (usize, usize, usize, usize) = (112, 508, 86, 22);
+pub(super) const PLATE_AT: (usize, usize, usize, usize) = (112, 508, 86, 22);
 const DOT_PX: usize = 3;
 const NUMBER_AT: (usize, usize, usize) = (PLATE_AT.0 + 52, PLATE_AT.1 + 4, DOT_PX);
 const POWER_AT: (usize, usize, usize) = (PLATE_AT.0 + 82, PLATE_AT.1 + 4, DOT_PX);

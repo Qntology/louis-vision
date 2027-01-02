@@ -280,7 +280,7 @@ mod tests {
         let mut p = Survivor::of(&BattleConfig::official_close());
         p.now = 400;
         let either = |i: usize| if [0.3f32, PI - 0.3].iter().any(|a| turn_between(*a, super::super::super::hearing::middle_of(i)).abs() < 0.1) { 0.0 } else { -9.0 };
-        p.sounds.add(&Noise { kind: NoiseKind::Steps, sure: 1.0, chances: std::array::from_fn(either), metres: 25.0, up: 0.0, tone: [0.0; super::super::super::hearing::TONES] }, 1.0, 395);
+        p.sounds.add(&Noise { kind: NoiseKind::Steps, sure: 1.0, chances: std::array::from_fn(either), metres: 25.0, up: 0.0, tone: [0.0; super::super::super::hearing::TONES], on: [0.0; 12], within: 0.0 }, 1.0, 395);
         let mut look = there(0.3);
         p.asks_ears_and_steps(&frame, &signs, &mut look);
         assert!(look.sights.is_empty(), "it may be behind");

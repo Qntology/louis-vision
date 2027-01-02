@@ -32,6 +32,10 @@ pub const FAST: f32 = 13.0;
 const CLIMBS: f32 = 5.0;
 const LOADED: f32 = 0.7;
 const GATHERS: f32 = 9.0;
+/// How hard it answers to what is missing of its speed, how long it takes to lean over, and what the air takes. Assumed for one of a kilogram.
+const ANSWERS: f32 = 9.0;
+const LEANS_S: f32 = 0.10;
+const DRAG: f32 = 0.022;
 /// The wind of its own turns: it stands off so far from what is solid.
 const STANDS_OFF: f32 = 0.45;
 /// How far from the point the camera may be, and where it begins.
@@ -103,6 +107,8 @@ pub struct Drone {
     pub camera: u8,
     pub at: [f32; 3],
     pub speed: [f32; 3],
+    /// What its blades push it with just now, metres in a second each second: it leans that way, and it takes them a while to turn it round.
+    pub pulls: [f32; 3],
     /// The point its camera goes round, from which side, how steeply it looks down on it and from how far.
     pub about: [f32; 3],
     pub round: f32,
@@ -256,7 +262,7 @@ impl Battle {
         let before = (self.first_solid(eye, [yaw.sin(), 0.0, yaw.cos()], 1.3) - 0.5).clamp(0.0, 0.8);
         let f = &mut self.fighters[i];
         let d = Drone {
-            by: i, camera: p.drone - 1, at: [eye[0] + yaw.sin() * before, eye[1] + 0.1, eye[2] + yaw.cos() * before], speed: [0.0; 3],
+            by: i, camera: p.drone - 1, at: [eye[0] + yaw.sin() * before, eye[1] + 0.1, eye[2] + yaw.cos() * before], speed: [0.0; 3], pulls: [0.0; 3],
             about: [f.x, f.y + 1.2, f.z], round: yaw, steep: BEGINS.1, far: BEGINS.0, left: p.left, health: HEALTH, goes: Goes::Flies, load: f.kit.pack.load.take(), follow: Default::default(),
         };
         (f.kit.pack.drone, f.kit.pack.left) = (0, 0);
@@ -328,7 +334,7 @@ impl Battle {
         let Some(kind) = d.load.take() else { return };
         let (at, speed, by) = ([d.at[0], d.at[1] - 0.25, d.at[2]], d.speed, d.by);
         self.sound(SoundKind::Pin, usize::MAX, at);
-        self.flying.push(Flying { kind, at, speed, left: super::tripwire::burns(kind), by, touched: false });
+        self.flying.push(Flying { kind, at, speed, left: super::tripwire::burns(kind), by, touched: false, flown: 0 });
         self.tally.dropped += 1;
     }
 
@@ -458,8 +464,19 @@ impl Battle {
         }
         want[1] = want[1].clamp(-CLIMBS, CLIMBS * part);
         let most = GATHERS * part * STEP_S;
+        // Slow and near to where it goes, as in a doorway, it is flown with small leans and answers at once.
+        let slow = 1.0 - ((want[0].hypot(want[2]) - 1.5) / 3.0).clamp(0.0, 1.0);
+        let (answers, leans) = (ANSWERS * (1.0 + slow), LEANS_S * (1.0 - 0.6 * slow));
         for k in 0..3 {
-            d.speed[k] += (want[k] - d.speed[k]).clamp(-most, most);
+            if self.config.inertia && !super::survivor::on_trial("stiff-drone") {
+                // It has to lean before it can push: what it pushes with follows what it should, and so it comes a little late and runs a little over.
+                let should = ((want[k] - d.speed[k]) * answers).clamp(-GATHERS * part, GATHERS * part);
+                d.pulls[k] += (should - d.pulls[k]) * (STEP_S / leans).min(1.0);
+                // And the air holds it back, the more the faster it goes.
+                d.speed[k] += (d.pulls[k] - DRAG * d.speed[k] * d.speed[k].abs()) * STEP_S;
+            } else {
+                d.speed[k] += (want[k] - d.speed[k]).clamp(-most, most);
+            }
         }
         // Along a wall it slides, and over a roof it climbs.
         for k in [1, 0, 2] {
@@ -470,7 +487,7 @@ impl Battle {
             let free = self.first_solid(d.at, way, by.abs() + off) - off;
             if free < by.abs() - 1e-3 {
                 d.at[k] += way[k] * free.max(0.0);
-                d.speed[k] = 0.0;
+                (d.speed[k], d.pulls[k]) = (0.0, 0.0);
                 if k != 1 && to[k] != d.at[k] {
                     d.speed[1] = d.speed[1].max(2.0);
                 }

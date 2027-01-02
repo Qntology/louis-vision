@@ -37,6 +37,10 @@ pub struct HouseLamp {
     /// When it was struck, and for how many steps it still flickers.
     pub broke: Option<u64>,
     flickers: u64,
+    /// Farther than this it adds nothing: for the many of a hall. None: it lights all of its room.
+    ends: Option<f32>,
+    /// It hangs in a hall that is open from its floor to its roof.
+    tall: bool,
 }
 
 /// All lamps of an island, those of a house one after the other.
@@ -86,7 +90,7 @@ impl HouseLamp {
 
     fn falls(&self, far: f32) -> f32 {
         let (strong, half) = STRONG[self.kind as usize];
-        strong / (1.0 + (far / half).powi(2)) * if self.kind == Fixture::Wall { (1.0 - far / REACH_M).max(0.0) } else { 1.0 }
+        strong / (1.0 + (far / half).powi(2)) * if self.kind == Fixture::Wall { (1.0 - far / REACH_M).max(0.0) } else { self.ends.map_or(1.0, |ends| (1.0 - far / ends).max(0.0)) }
     }
 
     /// What it adds at a place it can shine to.
@@ -120,7 +124,7 @@ impl HouseLamps {
 
     /// The light of the lamps in one room, at a place in it.
     pub(super) fn in_room(&self, house: usize, storey: u32, p: [f32; 3], step: u64) -> ([f32; 3], f32) {
-        sum(self.of_house(house).iter().filter(|l| l.kind != Fixture::Wall && l.storey == storey), p, step)
+        sum(self.of_house(house).iter().filter(|l| l.kind != Fixture::Wall && (l.storey == storey || l.tall) && l.ends.is_none_or(|ends| (l.at[0] - p[0]).abs() < ends && (l.at[2] - p[2]).abs() < ends)), p, step)
     }
 
     /// Those outside that burn within so many metres of a place.
@@ -139,7 +143,10 @@ pub(super) fn sum<'a>(lamps: impl Iterator<Item = &'a HouseLamp>, p: [f32; 3], s
 
 impl Battle {
     /// Hangs them all, with dice of their own: nothing else on the island moves.
-    pub(super) fn hangs_lamps(&mut self) {
+    ///
+    /// `given`: a map may say itself where they are. Then none hangs but those, each in the house it is in, and they end after some metres: so a hall is made of
+    /// pools of light.
+    pub(super) fn hangs_lamps(&mut self, given: &[super::foundry::Hangs]) {
         if !self.config.lamps_break || !self.config.close {
             return;
         }
@@ -147,9 +154,23 @@ impl Battle {
         let mut hung = HouseLamps::default();
         for (n, h) in self.houses.iter().enumerate() {
             hung.first.push(hung.all.len() as u32);
+            if !given.is_empty() {
+                let of = |p: [f32; 3]| self.houses.iter().position(|h| (0..2).all(|k| p[k * 2] > h.lo[k] && p[k * 2] < h.hi[k]) && p[1] > h.floor && p[1] < h.floor + h.storeys as f32 * STOREY);
+                for l in given.iter().filter(|l| of(l.at) == Some(n)) {
+                    let flickers = if l.tube && dice.next_f32() < 0.3 { FLICKERS } else { 0 };
+                    let kind = if l.tube { Fixture::Tube } else { Fixture::Bulb };
+                    let storey = ((l.at[1] - h.floor) / STOREY) as u32;
+                    hung.all.push(HouseLamp { house: n as u32, storey, kind, at: l.at, along_x: l.along_x, out: 0.0, burns: l.burns, broke: None, flickers, ends: Some(13.0), tall: h.works == super::rooms::Works::Hall });
+                }
+                continue;
+            }
+            // The passage under the works has none: whoever goes there takes a lamp along.
+            if !self.config.mode.is_zone() && h.floor < super::foundry::GROUND - 0.5 {
+                continue;
+            }
             let mut hangs = |storey: u32, kind: Fixture, at: [f32; 3], out: f32, dice: &mut Rng| {
                 let (burns, flickers) = (dice.next_f32() < BURN[kind as usize], dice.next_f32() < 0.3);
-                hung.all.push(HouseLamp { house: n as u32, storey, kind, at, along_x: h.hi[0] - h.lo[0] > h.hi[1] - h.lo[1], out, burns, broke: None, flickers: if flickers && kind == Fixture::Tube { FLICKERS } else { 0 } });
+                hung.all.push(HouseLamp { house: n as u32, storey, kind, at, along_x: h.hi[0] - h.lo[0] > h.hi[1] - h.lo[1], out, burns, broke: None, flickers: if flickers && kind == Fixture::Tube { FLICKERS } else { 0 }, ends: None, tall: false });
             };
             for storey in 0..h.storeys {
                 let kind = if dice.next_f32() < 0.6 { Fixture::Bulb } else { Fixture::Tube };
@@ -300,7 +321,8 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool
         let half = if l.kind != Fixture::Tube { 0.0 } else if l.along_x { 0.6 * d[2].abs() } else { 0.6 * d[0].abs() };
         let one = bent(l.at).unwrap_or(focal / ahead);
         let (long, r) = (half * one, (if l.kind == Fixture::Tube { 0.03 } else if l.broke.is_some() { 0.035 } else { 0.08 }) * one);
-        let halo = if much > 0.0 { (10.0 + 0.5 * one * dark) * much } else { 0.0 };
+        // Where a map hangs them in rows each has a small glow: many large ones would run together into white clouds.
+        let (halo, full) = if much <= 0.0 { (0.0, 0.0) } else if l.ends.is_some() { ((5.0 + 0.13 * one * dark).min(26.0) * much, 0.42) } else { ((10.0 + 0.5 * one * dark) * much, 0.55) };
         let ink = if much > 0.0 { INKS[l.kind as usize].map(|k| 250.0 * k) } else if l.broke.is_some() { [38.0, 36.0, 34.0] } else { [176.0, 176.0, 170.0] };
         let light = game.light_at(l.at);
         let ink = if much > 0.0 { ink } else { ink.map(|v| v * light) };
@@ -311,7 +333,7 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool
         for row in (y - reach).max(0.0) as usize..((y + reach + 1.0).max(0.0) as usize).min(H) {
             for column in (x - long - reach).max(0.0) as usize..((x + long + reach + 1.0).max(0.0) as usize).min(W) {
                 let off = ((column as f32 + 0.5 - x).abs() - long).max(0.0).hypot(row as f32 + 0.5 - y);
-                let glow = if halo > 0.0 { 0.55 * dark * (-(off / halo).powi(2) * 1.4).exp() } else { 0.0 };
+                let glow = if halo > 0.0 { full * dark * (-(off / halo).powi(2) * 1.4).exp() } else { 0.0 };
                 let part = (r.max(0.6) + 0.5 - off).clamp(0.0, 1.0).max(glow);
                 if part > 0.01 {
                     let s = off / r;
@@ -455,7 +477,7 @@ pub(super) mod tests {
 
     #[test]
     fn it_flares_up_and_a_tube_may_flicker_before_it_dies() {
-        let l = HouseLamp { house: 3, storey: 0, kind: Fixture::Tube, at: [0.0; 3], along_x: true, out: 0.0, burns: true, broke: Some(100), flickers: FLICKERS };
+        let l = HouseLamp { house: 3, storey: 0, kind: Fixture::Tube, at: [0.0; 3], along_x: true, out: 0.0, burns: true, broke: Some(100), flickers: FLICKERS, ends: None, tall: false };
         assert!(l.glows(100) > 1.0 && l.glows(100 + FLICKERS) == 0.0);
         let on = (100 + FLARES..100 + FLICKERS).filter(|s| l.glows(*s) > 0.0).count();
         assert!((3..30).contains(&on), "{on}");

@@ -148,7 +148,11 @@ pub fn in_picture(game: &Battle) -> Vec<(SightKind, f32, f32, f32)> {
     let eye = seen_from(game);
     let mut there: Vec<(SightKind, f32, f32, f32)> = people_shown(game).into_iter().map(|p| (SightKind::Person, p.x, p.y, p.metres)).collect();
     let things = game.loot.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.x, l.y + 0.12, l.z], THINGS_M));
-    let things = things.chain(game.lying.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.at[0], l.at[1] + 0.05, l.at[2]], THINGS_M)));
+    // What goes into a bag (raid.rs) is drawn no farther than that.
+    let wares = game.raid.iter().flat_map(|r| &r.lying).filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.at[0], l.at[1] + 0.05, l.at[2]], THINGS_M.min(40.0)));
+    // What can be searched and has not been is something to go to.
+    let chests = game.raid.iter().flat_map(|r| &r.chests).filter(|c| !c.searched).map(|c| (SightKind::Thing, [c.stand.at[0] + 0.45 * (c.stand.before[0] - c.stand.at[0]), c.stand.at[1] + 0.5 * c.stand.chest.size()[2], c.stand.at[2] + 0.45 * (c.stand.before[2] - c.stand.at[2])], THINGS_M.min(40.0)));
+    let things = things.chain(wares).chain(chests).chain(game.lying.iter().filter(|l| !l.taken).map(|l| (SightKind::Thing, [l.at[0], l.at[1] + 0.05, l.at[2]], THINGS_M)));
     let near = |at: &[f32; 3], reach: f32| (at[0] - eye[0]).hypot(at[2] - eye[2]) < reach;
     let things = things.filter(|(_, at, reach)| near(at, *reach)).filter_map(|(kind, at, _)| pixel_of(game, at).filter(|_| game.player().blind == 0 && !game.blocked(eye, at) && !game.smoked(eye, at) && !game.green.as_ref().is_some_and(|g| g.hides(&game.land, eye, at))).filter(|(x, y, _)| !under_map(*x, *y) && !(game.player().armed && game.config.like && under_signs(*x, *y))).map(|(x, y, far)| (kind, x, y, far)));
     // What the player's own back or somebody else stands before cannot be seen either. The old rules look from the eye, and keep their counts.
@@ -257,7 +261,7 @@ pub fn kind_of(kind: SoundKind) -> Option<NoiseKind> {
         SoundKind::Run | SoundKind::Walk => Some(NoiseKind::Steps),
         SoundKind::Reload => Some(NoiseKind::Reload),
         SoundKind::Pin => Some(NoiseKind::Pin),
-        SoundKind::Blast | SoundKind::Glass | SoundKind::Door | SoundKind::Kick | SoundKind::Crack | SoundKind::Search | SoundKind::Rotor => None,
+        SoundKind::Blast | SoundKind::Glass | SoundKind::Door | SoundKind::Kick | SoundKind::Crack | SoundKind::Search | SoundKind::Rotor | SoundKind::Wire | SoundKind::Press | SoundKind::Call | SoundKind::Answer => None,
     }
 }
 
@@ -271,7 +275,12 @@ pub fn told_noises(heard: &[Heard], samples: std::ops::Range<u64>, yaw: f32) -> 
         let Some(kind) = kind_of(h.kind) else { continue };
         if !said.contains(&(kind, h.by)) && said.iter().filter(|s| s.0 == kind).count() < 4 {
             said.push((kind, h.by));
-            noises.push(Noise { up: if h.up.abs() < 1.8 { 0.0 } else { h.up.signum() }, ..Noise::known(kind, turn_between(yaw, h.world), h.distance_m) });
+            let mut on = [0.0; super::ground_sense::FLOORS];
+            if kind == NoiseKind::Steps && h.floor != super::Floor::Soil {
+                on = [-6.0; super::ground_sense::FLOORS];
+                on[h.floor as usize] = 0.0;
+            }
+            noises.push(Noise { on, up: if h.up.abs() < 1.8 { 0.0 } else { h.up.signum() }, ..Noise::known(kind, turn_between(yaw, h.world), h.distance_m) });
         }
     }
     noises

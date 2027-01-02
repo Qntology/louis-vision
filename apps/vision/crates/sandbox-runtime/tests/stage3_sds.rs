@@ -206,21 +206,21 @@ fn floor_is_unchanged_on_a_steady_label_and_drift_falls_back_or_restarts() {
 }
 
 #[test]
-#[should_panic(expected = "provenance guard")]
+#[cfg_attr(debug_assertions, should_panic(expected = "provenance guard"))]
 fn decisions_read_drift_only_on_decision_axes_blocks_reference() {
     let sds = SdsStore::memory();
     let fb = FeedbackHub::live();
     let ref_scope = Scope::new(Track::Balance, "nn:S4", "brake_1.5");
-    let _ = fb.drift_state(FeedbackPath::F, &sds, &ref_scope, "score");
+    assert_eq!(fb.drift_state(FeedbackPath::F, &sds, &ref_scope, "score"), DriftState::Stable, "a program without debug assertions gets nothing");
 }
 
 #[test]
-#[should_panic(expected = "provenance guard")]
+#[cfg_attr(debug_assertions, should_panic(expected = "provenance guard"))]
 fn decisions_read_drift_only_on_decision_axes_blocks_truth() {
     let sds = SdsStore::memory();
     let fb = FeedbackHub::live();
     let truth_scope = Scope::new(Track::Depth, "stand-in", "tree");
-    let _ = fb.drift_state(FeedbackPath::E, &sds, &truth_scope, "absrel");
+    assert_eq!(fb.drift_state(FeedbackPath::E, &sds, &truth_scope, "absrel"), DriftState::Stable, "a program without debug assertions gets nothing");
 }
 
 #[test]

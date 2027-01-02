@@ -426,7 +426,7 @@ impl Battle {
 
     pub(super) fn holds(&self, i: usize) -> Holds {
         let f = &self.fighters[i];
-        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, rounds: if self.config.calibres() { Some(f.rounds_by_calibre()) } else if i == self.me { self.rounds_for_each() } else { None }, fit: self.config.parts_fit, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight(), flier: (self.config.drones && self.is_a_player(i)).then(|| (if self.drones.iter().any(|d| d.by == i) { u8::MAX } else { f.kit.pack.drone }, f.kit.pack.wires)) }
+        Holds { hand: f.piece(), other: f.kit.other, spare: f.spare, rounds: if self.counts_calibres(i) { Some(f.rounds_by_calibre()) } else if i == self.me { self.rounds_for_each() } else { None }, fit: self.config.parts_fit, two: self.config.two_guns, gear: f.kit.gear, tight: f.is_tight(), flier: (self.config.drones && self.is_a_player(i)).then(|| (if self.drones.iter().any(|d| d.by == i) { u8::MAX } else { f.kit.pack.drone }, f.kit.pack.wires)) }
     }
 
     /// Everything somebody can take up where he stands, in the one order that the key, the sign and the bots go by: what he wants before what he does not, and
@@ -475,7 +475,7 @@ impl Battle {
         let on_the_back = self.config.two_guns && self.fighters[i].armed && self.fighters[i].kit.other.is_none();
         let done = match what {
             Find::Gun(gun) if want == Want::Rounds => {
-                if self.config.calibres() {
+                if self.counts_calibres(i) {
                     self.fighters[i].gets_calibre(gun.gun, gun.mag);
                 } else {
                     self.gets_rounds(i, Some(origin.kind), gun.mag);
@@ -522,7 +522,7 @@ impl Battle {
             }
             self.drops(i, Find::Gun(old));
         }
-        let calibres = self.config.calibres();
+        let calibres = self.counts_calibres(i);
         let f = &mut self.fighters[i];
         if calibres {
             f.sorts_rounds(new.gun);
@@ -560,7 +560,7 @@ impl Battle {
         } else {
             return false;
         };
-        if self.config.calibres() {
+        if self.counts_calibres(i) {
             self.fighters[i].gets_calibre(gun, over);
         } else {
             let kind = self.kind_in(i, hand);
@@ -598,7 +598,7 @@ impl Battle {
 
     /// The two guns change places at once, and the time for it begins.
     fn changes_places(&mut self, i: usize) -> bool {
-        let calibres = self.config.calibres();
+        let calibres = self.counts_calibres(i);
         let f = &mut self.fighters[i];
         let (Some(hand), Some(other)) = (f.piece(), f.kit.other) else { return false };
         if calibres {

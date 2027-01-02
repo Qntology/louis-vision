@@ -39,7 +39,7 @@ const REAL_FUSE: u32 = real::FUSE_STEPS;
 /// Steps from the button that is let go to the hand that opens.
 pub(super) const THROWN_IN: u32 = 12;
 /// A stun grenade bursts 0.7 s after it first touched anything, or at the end of its fuse (update 6.2).
-const STUN_AFTER_TOUCH: u32 = 21;
+pub(super) const STUN_AFTER_TOUCH: u32 = 21;
 /// Read frame by frame from three standing throws in the training place of the PC version, landing after 3.0 to 3.3 s at about 45 m
 /// (docs of the benchmark harness, battleground_frames.md): 19 to 22 m/s at 9.8 m/s², and it leaves the hand 14 to 20 degrees above the look.
 pub(super) const REAL_THROW: (f32, f32) = (20.5, 0.30);
@@ -173,7 +173,7 @@ pub struct BattleConfig {
     /// or less: it is the picture alone.
     #[serde(default)]
     pub detailed: bool,
-    /// Every face lies under a mosaic (mosaic.rs): what one sees of people is their outline, and no more of a face than its light.
+    /// For people who look on every head whose face shows lies under a mosaic (mosaic.rs). The player's eye gets the picture without it.
     #[serde(default)]
     pub faces_blurred: bool,
     /// With `detailed`: whoever is on a side wears its colour on both arms, and who sees it knows him by it (armband.rs).
@@ -191,6 +191,40 @@ pub struct BattleConfig {
     /// What the match is about. A raid has a map, an end and a bag of its own (raid.rs); best made by [`BattleConfig::raid`].
     #[serde(default, skip_serializing_if = "super::raid::Mode::is_zone")]
     pub mode: super::raid::Mode,
+    /// Which of the maps a raid goes through (maps.rs).
+    #[serde(default)]
+    pub map: super::maps::Map,
+    /// A day without a sun behind a pale mist: the sky is bright, and what lies under it dark (look.rs).
+    #[serde(default)]
+    pub misty: bool,
+    /// All of the game in every mode: a bag and what it weighs, seven parts of a body, hunger and thirst, kinds of rounds. Only how a match is won is the
+    /// matter of `mode`. A raid always has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// Nobody is at his full speed at once, and nobody stops at once (momentum.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inertia: bool,
+    /// Steps sound after what one steps on, as it is to be seen: grass, leaves, gravel, sand, mud, water that stands, tar, tiles (sound.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub treads: bool,
+    /// Tables, beds, shelves and what else people live with stand in the houses (furniture.rs). With `close`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub furnished: bool,
+    /// Rounds go through what is thin or soft enough (through_walls.rs).
+    #[serde(default)]
+    pub pierces: bool,
+    /// Who stands near a blast, also behind a wall, or in a room with a stun grenade, has not the full command of his body for a while (shaken.rs).
+    #[serde(default)]
+    pub shakes: bool,
+    /// Barbed wire rattles, catches and cuts (barbed.rs).
+    #[serde(default)]
+    pub wire_cuts: bool,
+    /// Magazines are things with rounds of their own, and loose rounds have to be pressed into them (magazines.rs).
+    #[serde(default)]
+    pub magazines: bool,
+    /// Nothing over their heads says who is of one's own side: players know it by words, bands and their eyes (asks.rs).
+    #[serde(default)]
+    pub unmarked: bool,
     /// After a stun grenade eyes come back bit by bit (dazed.rs).
     #[serde(default)]
     pub eyes_come_back: bool,
@@ -236,7 +270,7 @@ impl BattleConfig {
 
 impl Default for BattleConfig {
     fn default() -> Self {
-        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
+        BattleConfig { size_m: 800.0, bots: 99, first_wait_s: 60.0, voices: 0, bots_play: Level::Old, throwables: false, real: false, like: false, streamed: false, floors: true, green: false, official_screen: false, close: false, strange: false, handling: false, arms_tire: false, legs_tire: false, two_guns: false, parts: false, parts_fit: false, lamps: false, dim_rooms: false, dark: 0.0, armour_levels: false, open_faces: false, kicks_doors: false, leans: false, mode: super::raid::Mode::Zone, map: super::maps::Map::Foundry, misty: false, whole: false, inertia: false, treads: false, furnished: false, pierces: false, shakes: false, wire_cuts: false, magazines: false, unmarked: false, eyes_come_back: false, eyewear: false, earwear: false, lamps_break: false, night_sights: false, graded: false, lamps_draw_fire: false, drones: false, rooms: false, detailed: false, faces_blurred: false, armbands: false, body_camera: false }
     }
 }
 
@@ -351,12 +385,22 @@ pub struct Fighter {
     in_hand: LootKind,
     /// Steps until the grenade in the hand leaves it; it lives already.
     pub(super) throw_left: u32,
+    /// Of a bot: so long after it left the hand it bursts, as it has let it burn; 0: as the fuse is.
+    pub(super) throw_flight: u32,
     pub kills: u32,
     pub place: u32,
     pub died_of: Option<DeathCause>,
     pub reload_left: u32,
     pub heal_left: u32,
     pub flash_left: u32,
+    /// What a blast near by has left of his command over himself (shaken.rs).
+    pub shaken: super::shaken::Shaken,
+    /// Barbed wire he went into (barbed.rs).
+    pub barbs: super::barbed::Barbs,
+    /// What he can put into his guns (magazines.rs).
+    pub mags: super::magazines::Magazines,
+    /// With his own side (standing.rs).
+    pub standing: super::standing::Standing,
     cooldown: u32,
     recoil: f32,
     /// Strength, breath and what the rifle does to its aim, with the closer look.
@@ -390,6 +434,7 @@ pub struct Fighter {
     /// How high the thing lies that it goes for.
     pub(super) goal_y: f32,
     pub moving: bool,
+    pub momentum: super::momentum::Momentum,
     pub swims: bool,
     pub(super) goal: (f32, f32),
     target: Option<usize>,
@@ -430,6 +475,7 @@ impl Fighter {
     /// Set down somewhere else, it was there before.
     pub(super) fn stays_put(&mut self) {
         self.trail = [(self.x, self.z); TRAIL];
+        self.momentum = Default::default();
     }
 
     /// How fast it went over the last steps, east and north.
@@ -454,8 +500,8 @@ impl Fighter {
     fn at(x: f32, z: f32, yaw: f32) -> Self {
         Fighter {
             x, y: 0.0, z, yaw, pitch: 0.0, side: 0, stance: 0, health: 100.0, alive: true, fell: None, armed: false, mag: 0, spare: 0, gun: 0, scope: false, vest: false, helmet: false, vest_left: 0.0, helmet_left: 0.0, worn: Default::default(), boots: Default::default(),
-            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
-            stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, lean: 0.0, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
+            medkits: 0, grenades: 0, smokes: 0, stuns: 0, blind: 0, in_hand: LootKind::Grenade, throw_left: 0, throw_flight: 0, kills: 0, place: 0, died_of: None, reload_left: 0, heal_left: 0, flash_left: 0, shaken: Default::default(), barbs: Default::default(), mags: Default::default(), standing: Default::default(), cooldown: 0, recoil: 0.0, arms: Default::default(), fired_at: None, throw_hard: 1.0,
+            momentum: Default::default(), stride: 0.0, gone: 0.0, raised: 0.0, stretched: false, rise: [0.0; 2], room: -LIES_TO, falls: 0.0, flies: 0, lands: None, vault: None, lean: 0.0, legs: Default::default(), kit: Default::default(), goal_y: 0.0, moving: false, swims: false, goal: (x, z), target: None, seen_for: 0, turn_side: 1.0, mind: Mind::default(), trail: [(x, z); TRAIL],
         }
     }
 }
@@ -482,6 +528,8 @@ pub struct Flying {
     pub(super) left: u32,
     pub(super) by: usize,
     pub(super) touched: bool,
+    /// Steps since it left the hand.
+    pub(super) flown: u32,
 }
 
 /// A pane that broke: its number among the blocks, when, and which way it was struck, over the ground.
@@ -601,7 +649,7 @@ pub(super) struct Tally {
     shots: u32,
     at_dead: u32,
     pub hits: u32,
-    reloads: u32,
+    pub(super) reloads: u32,
     picked: u32,
     outside: u32,
     pub walked: f32,
@@ -624,6 +672,8 @@ pub(super) struct Tally {
     covered: u32,
     /// For a drill: when the player fired first, and how many of his rounds something solid took within three metres.
     pub first_shot: Option<u64>,
+    /// Rounds of his that went through something (through_walls.rs).
+    pub pierced: u32,
     pub into_cover: u32,
 }
 
@@ -679,6 +729,8 @@ pub struct Battle {
     pub(super) lies_open: Option<(u32, f32)>,
     /// Diagnosis only: nobody looks at the scenery, so that only the signs and the map are drawn.
     pub signs_only: bool,
+    /// This picture is for people who look on (mosaic.rs), and not for the player's eye.
+    pub(super) watched: bool,
     /// How far the head is turned from the body while LeftAlt is held.
     pub looks_aside: f32,
     /// And how far up: only on the way down from the plane, with `close`.
@@ -704,6 +756,8 @@ pub struct Battle {
     pub wrecks: Vec<[f32; 3]>,
     /// Wires that are stretched.
     pub trips: Vec<super::tripwire::Trip>,
+    /// Barbed wire on the land (barbed.rs).
+    pub(super) wires: Arc<Vec<super::barbed::Stretch>>,
     /// Sounds of the last moments, for the bots: each hears by its own distance.
     pub(super) noises: Vec<Noise>,
     /// The land and the roofs from above, drawn once: they do not change.
@@ -828,11 +882,22 @@ impl Battle {
         let config = BattleConfig { size_m: size, bots: config.bots.min(99), first_wait_s: config.first_wait_s.clamp(5.0, 600.0), voices: config.voices, ..config };
         let mut rng = Rng::new(seed ^ 0x6261_7474_6c65);
         let cells = (size / CELL).ceil() as usize;
-        let mut plan = (config.mode == super::raid::Mode::Raid).then(|| super::foundry::build(seed));
-        let land = if plan.is_some() { Land::paved(size) } else { Land::new(seed, size, &mut rng) };
+        let mut plan = (config.mode == super::raid::Mode::Raid).then(|| (config.map.about().build)(seed));
+        let land = if let Some(p) = &mut plan {
+            let land = if p.meadows.is_empty() { Land::paved(size) } else { Land::laid(size, seed, &p.meadows, &p.trees) };
+            p.blocks.extend(p.trees.iter().flat_map(|t| t.blocks(land.height(t.at[0], t.at[1]))));
+            for t in &p.things {
+                for (b, paint) in t.hull(&land) {
+                    p.paint.insert(p.blocks.len() as u32, paint);
+                    p.matter.insert(p.blocks.len() as u32, t.what.matter());
+                    p.blocks.push(b);
+                }
+            }
+            land
+        } else { Land::new(seed, size, &mut rng) };
         let (mut blocks, mut loot, mut houses) = match &mut plan {
             Some(p) => (std::mem::take(&mut p.blocks), Vec::new(), p.houses.clone()),
-            None => lay_out(&land, &mut rng, config.floors),
+            None => lay_out(&land, &mut rng, config.floors, config.whole),
         };
         if config.throwables {
             // With dice of their own: the island itself and what lay on it stay as they were.
@@ -862,9 +927,43 @@ impl Battle {
         let lying = if config.parts { super::kit::strew(seed, &land, &blocks) } else { Vec::new() };
         let makes = if config.parts_fit { super::fitting::marks(seed, &mut loot, &lying) } else { Default::default() };
         let homes = config.close.then(|| Arc::new(super::houses::Homes::build(seed, &mut houses, &mut blocks, cells)));
-        if config.close {
+        if config.close && !land.is_planted() {
             super::green::fuller(&land, &mut blocks);
         }
+        // Last of all that has a number.
+        let (stands, painted) = if config.whole && plan.is_none() && config.close { super::home_chests::furnishes(seed, &houses, &mut blocks) } else { Default::default() };
+        // The chests of the houses are boards and thin sheet, not the concrete their colours would be taken for.
+        let homes = homes.map(|mut h| { if let Some(h) = Arc::get_mut(&mut h) { h.matter.extend(painted.iter().map(|p| (*p.0, super::through_walls::BOARDS))); h.paint.extend(painted); } h });
+        let homes = homes.map(|mut h| {
+            if let Some(h) = Arc::get_mut(&mut h).filter(|_| config.furnished) {
+                // What lies on a floor keeps its place, and so does where one stands to open a chest.
+                let opens = stands.iter().flat_map(|(s, _)| [[0.0, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]].map(|[x, z]| [s.before[0] + x, s.before[1], s.before[2] + z]));
+                let lies: Vec<[f32; 3]> = loot.iter().map(|l| [l.x, l.y, l.z]).chain(lying.iter().map(|l| l.at)).chain(opens).collect();
+                (h.pieces, h.shades, h.props) = match &plan {
+                    Some(plan) => {
+                        let (mut pieces, mut shades) = super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE);
+                        let mut props = Vec::new();
+                        if plan.furnished {
+                            // Before what can be searched somebody has to stand, and nothing is put onto what lies there.
+                            let lies: Vec<[f32; 3]> = lies.iter().copied().chain(plan.floors.iter().map(|f| f.0)).chain(plan.clear.iter().copied()).chain(plan.chests.iter().flat_map(|c| (1..=3).map(|k| std::array::from_fn(|i| c.at[i] + (c.before[i] - c.at[i]) * k as f32 / 3.0)))).collect();
+                            let (more, dark, drawn) = super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|house, storey| Some(plan.use_of(house, storey)));
+                            pieces.extend(more);
+                            dark.into_iter().for_each(|(at, all)| shades.entry(at).or_default().extend(all));
+                            props = drawn;
+                        }
+                        if config.detailed {
+                            props.extend(plan.things.iter().filter_map(|t| t.drawn(&land)));
+                        }
+                        (pieces, shades, props)
+                    }
+                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|_, _| None),
+                };
+                if config.detailed && plan.as_ref().is_none_or(|p| p.furnished) {
+                    h.props.extend(houses.iter().enumerate().flat_map(|(n, home)| super::railings::of_a_house(home, n as u32)));
+                }
+            }
+            h
+        });
         let mut grid = vec![Vec::new(); cells * cells];
         for (i, b) in blocks.iter().enumerate() {
             let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(cells - 1);
@@ -884,7 +983,7 @@ impl Battle {
         let whole = Zone { x: size / 2.0, z: size / 2.0, r: size * if config.like { 0.7 } else { 0.75 } };
         let mut battle = Battle {
             seed, config, step: 0, land: Arc::new(land), blocks: Arc::new(blocks), houses: Arc::new(houses), homes, green, broken: Default::default(), shards: Vec::new(), doors, swinging: Vec::new(), loot, lying, makes, house_lamps: Default::default(), kits: Default::default(), bits: Vec::new(), fighters: Vec::new(), me: 0, parked: Vec::new(), zone: whole, next_zone: whole, mixer: Mixer::new(seed, config.voices), hit_mark: 999,
-            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), felt: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
+            hurt_mark: 999, under_fire: Vec::new(), aiming: false, map_open: false, map_near: false, ducks_at_once: false, lies_open: None, signs_only: false, watched: false, looks_aside: 0.0, tilts_aside: 0.0, descent: Default::default(), third: config.official_screen && !config.body_camera, worn: Default::default(), picked: false, shouldered: false, sights: false, right_for: 0, flying: Vec::new(), clouds: Vec::new(), bullets: Vec::new(), drones: Vec::new(), felt: Vec::new(), wrecks: Vec::new(), trips: Vec::new(), wires: Default::default(), noises: Vec::new(), from_above: Default::default(), outdoors: Default::default(), grid: Arc::new(grid), cells, phase: 0, phase_left: if config.like { real::ZONES[0].0 * STEPS_PER_S } else { (config.first_wait_s / STEP_S) as u32 }, shrinking: false, from_zone: whole,
             rng, held: Vec::new(), tally: Tally::default(), over: false, goes_on: false, script: Vec::new(), arrives: Vec::new(), air: None, cars: Vec::new(), drives: None, wheel: 0, to_throw: None, pin_out: false, burnt: None, shot_held: false, aims_for: 0, raid: None,
         };
         while battle.fighters.len() < config.bots as usize + 1 {
@@ -904,7 +1003,7 @@ impl Battle {
         battle.deals_armour();
         battle.strews_wear();
         battle.strews_drones();
-        battle.hangs_lamps();
+        battle.hangs_lamps(plan.as_ref().map_or(&[], |p| &p.lamps));
         battle.next_zone = battle.smaller_zone();
         if config.like {
             battle.cars = super::cars::park(&battle.land, seed, |x, z| battle.is_free(x, z));
@@ -912,6 +1011,8 @@ impl Battle {
         }
         if let Some(plan) = plan {
             battle.begins_raid(plan);
+        } else if battle.config.whole {
+            battle.begins_whole(stands);
         }
         battle
     }
@@ -931,6 +1032,9 @@ impl Battle {
         self.swinging.clear();
         self.houses = Arc::default();
         self.outdoors = Arc::default();
+        if let Some(r) = self.raid.as_mut().filter(|_| self.config.mode.is_zone()) {
+            (r.locks, r.chests, r.crew.home) = (Vec::new(), Vec::new(), None);
+        }
         Arc::make_mut(&mut self.grid).iter_mut().for_each(Vec::clear);
         // Whoever stood on a hill stands on the plain now.
         let ground = self.land.clone();
@@ -1057,7 +1161,7 @@ impl Battle {
 
     /// The same without drawing: the step it ends on, the sound, and whether the match is over.
     pub fn act_unseen(&mut self, chunk: &[StepInput]) -> Result<(u64, Vec<i16>, bool), String> {
-        check_act_by(chunk, self.config.drones)?;
+        check_act_by(chunk, self.config.drones || self.config.unmarked)?;
         let mut audio = Vec::new();
         'act: for entry in chunk {
             for _ in 0..entry.repeat.0 {
@@ -1133,15 +1237,21 @@ impl Battle {
 
     /// The same without the ground.
     pub fn first_solid(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
-        self.first_but(o, d, reach, false)
+        self.first_but(o, d, reach, false, false)
     }
 
     /// The same for somebody who walks: with the closer look leaves stop no feet.
     pub fn first_for_feet(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
-        self.first_but(o, d, reach, self.config.close)
+        self.first_but(o, d, reach, self.config.close, false)
     }
 
-    fn first_but(&self, o: [f32; 3], d: [f32; 3], reach: f32, through_leaves: bool) -> f32 {
+    /// The same for a round, ground and all: thin furniture stops none.
+    pub fn first_for_rounds(&self, o: [f32; 3], d: [f32; 3], reach: f32) -> f32 {
+        self.land.first_ground(o, d, self.first_but(o, d, reach, false, true))
+    }
+
+    fn first_but(&self, o: [f32; 3], d: [f32; 3], reach: f32, through_leaves: bool, through_thin: bool) -> f32 {
+        let thin = |i: u32| through_thin && self.homes.as_ref().is_some_and(|h| h.pieces.get(&i).is_some_and(|p| p.thin));
         let flat = d[0].hypot(d[2]).max(1e-6);
         let mut best = reach;
         self.along(o[0], o[2], d[0], d[2], reach * flat, |ids, leaves| {
@@ -1159,6 +1269,7 @@ impl Battle {
                     Solid::Leaves if self.green.is_some() => super::green::meets_a_crown(&self.land, o, d, b, t, best, self.config.close, (i > 0).then(|| &self.blocks[i as usize - 1]).filter(|t| t.solid == Solid::Trunk)),
                     // Every trunk has its crown next to it in the list.
                     Solid::Trunk if self.config.close => self.blocks.get(i as usize + 1).filter(|c| c.solid == Solid::Leaves).map_or(Some(t), |c| super::green::meets_a_trunk(&self.land, o, d, b, c, t)),
+                    Solid::Wall if thin(i) => None,
                     _ => Some(t),
                 };
                 best = best.min(t.unwrap_or(best));
@@ -1172,6 +1283,24 @@ impl Battle {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         far > 1e-3 && self.first_block(a, d.map(|v| v / far), far) < far - 1e-3
+    }
+
+    /// Puts something solid onto a field, for a drill.
+    #[cfg(test)]
+    pub(super) fn adds_block(&mut self, b: Block) {
+        let mut all = self.blocks.to_vec();
+        all.push(b);
+        self.blocks = Arc::new(all);
+        let n = self.blocks.len() as u32 - 1;
+        let cell = |v: f32| ((v / CELL).max(0.0) as usize).min(self.cells - 1);
+        let (xs, zs) = (cell(b.lo[0])..=cell(b.hi[0]), cell(b.lo[1])..=cell(b.hi[1]));
+        let mut grid = (*self.grid).clone();
+        for cz in zs {
+            for cx in xs.clone() {
+                grid[cz * self.cells + cx].push(n);
+            }
+        }
+        self.grid = grid.into();
     }
 
     /// The house and the storey a place is in.
@@ -1215,6 +1344,11 @@ impl Battle {
     pub fn make_sound(&mut self, kind: SoundKind, by: usize, at: [f32; 3], step: u64) {
         let gun = self.fighters.get(by).map_or(0, |f| f.gun);
         let floor = self.floor_for(kind, at);
+        if self.config.inertia && matches!(kind, SoundKind::Run | SoundKind::Walk) {
+            if let Some(f) = self.fighters.get_mut(by) {
+                f.momentum.slips = matches!(floor, super::sound::Floor::Puddle | super::sound::Floor::Mud);
+            }
+        }
         let carries = (kind == SoundKind::Shot).then(|| self.silenced(by));
         // It goes to the ears of every player.
         for mixer in std::iter::once(&mut self.mixer).chain(self.parked.iter_mut().flatten().map(|s| &mut s.mixer)) {
@@ -1226,10 +1360,24 @@ impl Battle {
     }
 
     /// What feet go on there; of other sounds nobody asks.
-    fn floor_for(&self, kind: SoundKind, at: [f32; 3]) -> super::sound::Floor {
+    pub(super) fn floor_for(&self, kind: SoundKind, at: [f32; 3]) -> super::sound::Floor {
         use super::sound::Floor;
         if !matches!(kind, SoundKind::Run | SoundKind::Walk) {
             return Floor::Soil;
+        }
+        if self.config.treads && self.config.detailed {
+            let low = [at[0], at[1] + 0.1, at[2]];
+            return self.floor_of_the_works(at).unwrap_or_else(|| match (self.room_of([at[0], at[1] + 0.3, at[2]]), &self.homes) {
+                (Some((house, storey)), Some(homes)) => {
+                    let over = low[1] - self.houses[house].floor - storey as f32 * super::rooms::STOREY;
+                    // Not a step: he ran into something.
+                    if over > 0.3 && self.touches_furniture([at[0], at[1], at[2]], 0.3).is_some_and(|p| p != super::furniture::Stuff::Cloth) {
+                        return Floor::Wood;
+                    }
+                    homes.underfoot(house, storey, over > 0.3, [at[0], at[2]])
+                }
+                _ => self.outdoors.underfoot(self, at[0], at[2]),
+            });
         }
         self.floor_of_the_works(at).unwrap_or(if self.room_of([at[0], at[1] + 0.3, at[2]]).is_some() { Floor::Wood } else { Floor::Soil })
     }
@@ -1278,6 +1426,10 @@ impl Battle {
         let beyond = (1..=14).map(|k| first + k as f32 * 0.1).find(|far| over(*far).is_some_and(|o| !o.0.is_finite()));
         let clear = (0..=14).map(|k| first + k as f32 * 0.1).take_while(|far| beyond.is_some_and(|b| *far <= b)).all(|far| over(far).is_some_and(|o| o.1));
         let Some(to) = beyond.filter(|_| clear).map(|far| at(far + BODY_R + 0.12)) else { return false };
+        // Nobody climbs over coils of blades.
+        if self.config.wire_cuts && self.wire_between((x, z), to, feet) {
+            return false;
+        }
         let vault = if self.config.close {
             let Some((over, to)) = self.gets_over([x, feet, z], yaw, first) else { return false };
             Vault { to, left: over.over.how.steps(), over: Some(over) }
@@ -1492,6 +1644,7 @@ impl Battle {
         for i in 0..self.fighters.len() {
             if i != self.me && self.is_a_player(i) { self.in_his_seat(i, |b| b.wear(i)) } else { self.wear(i) }
         }
+        self.all_run_out();
         self.fly();
         self.drones_go_on();
         self.wires_go_on();
@@ -1629,6 +1782,10 @@ impl Battle {
         }
         self.lands_on(i);
         self.tires(i);
+        self.sways(i);
+        if self.has_magazines(i) {
+            self.in_his_seat(i, |b| { b.sorts_magazines(i); b.presses_rounds(i); });
+        }
         let f = &mut self.fighters[i];
         f.cooldown = f.cooldown.saturating_sub(1);
         f.flash_left = f.flash_left.saturating_sub(1);
@@ -1639,12 +1796,15 @@ impl Battle {
         f.throw_left = f.throw_left.saturating_sub(1);
         if f.reload_left > 0 {
             f.reload_left -= 1;
-            if f.reload_left == 0 {
+            if f.reload_left == 0 && f.mags.taking.is_some() {
+                self.in_his_seat(i, |b| b.magazine_is_in(i));
+            } else if f.reload_left == 0 {
                 let taken = f.kit.parts.holds(f.gun).saturating_sub(f.mag).min(f.spare);
                 f.mag += taken;
                 f.spare -= taken;
             }
         }
+        let f = &mut self.fighters[i];
         let treated = bodies && f.heal_left == 1;
         if f.heal_left > 0 {
             f.heal_left -= 1;
@@ -1654,7 +1814,8 @@ impl Battle {
             }
         }
         if treated {
-            self.is_treated(i);
+            // With what is in his own bag.
+            if self.is_a_player(i) { self.in_his_seat(i, |b| b.is_treated(i)) } else { self.is_treated(i) }
         }
         let f = &mut self.fighters[i];
         // Over an edge it falls.
@@ -1726,12 +1887,21 @@ impl Battle {
         } else if armed {
             self.loot.push(Loot { kind: LootKind::Rifle, x, y, z, taken: false, gun });
         }
-        if self.config.calibres() {
+        // Another kind than the usual one is no use to the others: it lies there for a bag (rounds.rs).
+        let kind = self.raid.as_ref().filter(|_| !self.in_works()).and_then(|r| r.kinds.get(i).copied()).filter(|k| *k != super::rounds::PLAIN);
+        if let Some((kind, r)) = kind.zip(self.raid.as_mut()) {
+            let left = spare.min(super::wares::CARTON_HOLDS) as u8;
+            if left > 0 {
+                r.lying.push(super::raid::Lies { ware: super::wares::carton(kind, gun), at: [x + 0.4, y, z], found: true, left, taken: false });
+            }
+        } else if self.counts_calibres(i) {
             for (k, _) in sorts.into_iter().enumerate().filter(|s| s.1 > 0) {
                 self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, y, z: z + 0.25 * k as f32, taken: false, gun: k as u8 });
             }
         } else if spare > 0 {
-            self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, y, z, taken: false, gun: 0 });
+            // Of a player with a bag: those at hand are for the gun in his hands.
+            let gun = if self.rounds_have_a_gun() && !self.in_works() { gun } else { 0 };
+            self.loot.push(Loot { kind: LootKind::Ammo, x: x + 0.4, y, z, taken: false, gun });
         }
         self.leaves_armour(i);
     }
@@ -1844,9 +2014,9 @@ impl Battle {
             self.looks_aside = (self.looks_aside + input.dx as f32 * RAD_PER_COUNT).clamp(-2.4, 2.4);
         } else {
             self.looks_aside = 0.0;
-            me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom;
+            me.yaw += input.dx as f32 * RAD_PER_COUNT * zoom * me.answers();
         }
-        me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom).clamp(-1.3, 1.3);
+        me.pitch = (me.pitch - input.dy as f32 * RAD_PER_COUNT * zoom * me.answers()).clamp(-1.3, 1.3);
         me.arms.drawn_down(input.dy as f32 * RAD_PER_COUNT * zoom);
         me.arms.holds = self.config.handling && steadies && breathes && input.has("LeftShift");
         if crouch {
@@ -1885,12 +2055,19 @@ impl Battle {
             let me = &self.fighters[self.me];
             let gone = (me.x - before.0).hypot(me.z - before.1);
             self.tally.walked += gone;
-            self.tally.stuck += u32::from(gone < speed * STEP_S * 0.2);
+            self.tally.stuck += u32::from(gone < self.has_got_to(self.me, speed) * STEP_S * 0.2);
         } else {
             me.moving = false;
         }
         if reload {
+            self.fighters[self.me].mags.hastes = input.has("LeftShift");
             self.reload(self.me);
+        }
+        for (key, kind) in [(super::survivor::asks::CALLS, SoundKind::Call), (super::survivor::asks::ANSWERS, SoundKind::Answer)] {
+            if self.pressed(input, key) {
+                let at = self.fighters[self.me].eye();
+                self.sound(kind, self.me, at);
+            }
         }
         let heal = heal && !self.treats_himself();
         if heal && self.fighters[self.me].medkits > 0 && self.fighters[self.me].health < 80.0 && self.fighters[self.me].heal_left == 0 {
@@ -1927,7 +2104,7 @@ impl Battle {
             // The sights come up in a quarter of a second.
             let does = self.fighters[self.me].does();
             let up = !self.config.official_screen || self.aims_for > self.fighters[self.me].sights_up() + self.fighters[self.me].arms.late();
-            let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming || self.shouldered { u32::from(self.fighters[self.me].arms.is_up()) as usize } else { 0 }] * does.strays * if self.aiming && up { 1.0 } else { does.blind } * self.blind_strays(self.me);
+            let spread = STRAYS[if self.aiming && up { 2 } else if self.aiming || self.shouldered { u32::from(self.fighters[self.me].arms.is_up()) as usize } else { 0 }] * does.strays * if self.aiming && up { 1.0 } else { does.blind } * self.blind_strays(self.me) * self.fighters[self.me].arms.hasty(self.config.inertia);
             let goes = ["w", "a", "s", "d"].iter().any(|k| input.has(k));
             let stance = self.fighters[self.me].stance;
             if !self.config.close {
@@ -1986,7 +2163,9 @@ impl Battle {
                 _ => f.grenades -= 1,
             }
             // It leaves the hand 0.4 s after the button.
-            (f.in_hand, f.throw_left, f.throw_hard, f.heal_left) = (kind, THROWN_IN, 1.0, 0);
+            // With a bent arm from below, where there is little room: half as fast. Only on our own field.
+            let hard = if self.config.inertia && input.has("LeftControl") { super::throw_plans::SOFT } else { 1.0 };
+            (f.in_hand, f.throw_left, f.throw_hard, f.heal_left) = (kind, THROWN_IN, hard, 0);
             (self.to_throw, self.pin_out) = (None, false);
         }
     }
@@ -2016,6 +2195,10 @@ impl Battle {
                 g.left = g.left.saturating_sub(burnt + THROWN_IN).max(1);
             }
         }
+        let flight = std::mem::take(&mut self.fighters[i].throw_flight);
+        if flight > 0 {
+            g.left = g.left.min(flight);
+        }
         self.flying.push(g);
     }
 
@@ -2029,7 +2212,7 @@ impl Battle {
             speed[0] += (now.0 - then.0) / (3.0 * STEP_S) * TAKES_ALONG;
             speed[2] += (now.1 - then.1) / (3.0 * STEP_S) * TAKES_ALONG;
         }
-        Flying { kind, at: f.eye(), speed, left: self.fuse(kind), by: i, touched: false }
+        Flying { kind, at: f.eye(), speed, left: self.fuse(kind), by: i, touched: false, flown: 0 }
     }
 
     /// How far a throw goes at the pitch the bots use.
@@ -2052,6 +2235,7 @@ impl Battle {
         let touched = g.touched;
         self.moves(g);
         g.left -= 1;
+        g.flown += 1;
         if g.touched && !touched && g.kind == LootKind::Stun && self.config.real {
             g.left = g.left.min(STUN_AFTER_TOUCH);
         }
@@ -2063,7 +2247,13 @@ impl Battle {
         let way = speed * STEP_S;
         if speed > 0.5 {
             let d = g.speed.map(|v| v / speed);
-            if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
+            if self.config.inertia && self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
+                // As a ball off a wall: only what went into it comes back, and that with less than half of its speed.
+                g.touched = true;
+                let into: [bool; 3] = std::array::from_fn(|k| { let mut d = [0.0; 3]; d[k] = g.speed[k].signum(); let m = g.speed[k].abs() * STEP_S + 0.12; g.speed[k].abs() > 1e-3 && self.first_solid(g.at, d, m) < m });
+                // Something round or a corner throws it back the way it came.
+                g.speed = if into == [false; 3] { g.speed.map(|v| -v * 0.3) } else { std::array::from_fn(|k| if into[k] { -g.speed[k] * super::throw_plans::BACK } else { g.speed[k] * super::throw_plans::ALONG }) };
+            } else if self.first_solid(g.at, d, way + 0.1) < way + 0.1 {
                 // Off a wall it drops and rolls out.
                 g.touched = true;
                 g.speed = [-g.speed[0] * 0.25, g.speed[1].min(0.0) * 0.3, -g.speed[2] * 0.25];
@@ -2075,7 +2265,7 @@ impl Battle {
         if g.at[1] < ground {
             g.at[1] = ground;
             g.touched = true;
-            g.speed = [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55];
+            g.speed = if self.config.inertia { super::throw_plans::off_the_floor(g.speed) } else { [g.speed[0] * 0.55, 0.0, g.speed[2] * 0.55] };
         }
     }
 
@@ -2090,7 +2280,12 @@ impl Battle {
 
     /// The way of a throw, step by step, until its fuse would end.
     pub(super) fn way_of_a_throw(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32) -> Vec<[f32; 3]> {
-        let mut g = self.leaves_the_hand(i, kind, yaw, pitch, 1.0);
+        self.way_of_a_throw_so(i, kind, yaw, pitch, 1.0)
+    }
+
+    /// The same of an arm that throws so hard.
+    pub(super) fn way_of_a_throw_so(&self, i: usize, kind: LootKind, yaw: f32, pitch: f32, hard: f32) -> Vec<[f32; 3]> {
+        let mut g = self.leaves_the_hand(i, kind, yaw, pitch, hard);
         let mut way = Vec::new();
         while g.left > 0 {
             self.flight(&mut g);
@@ -2126,10 +2321,10 @@ impl Battle {
 
     fn burst(&mut self, g: Flying) {
         let at = [g.at[0], g.at[1] + 0.3, g.at[2]];
-        if g.by == self.me && std::env::var_os("BATTLE_TRACE").is_some() {
+        if g.by == self.me && (std::env::var_os("BATTLE_TRACE").is_some() || std::env::var_os("BATTLE_MATES").is_some()) {
             let near = self.others().filter(|f| f.alive).min_by(|a, b| (a.x - at[0]).hypot(a.z - at[2]).total_cmp(&(b.x - at[0]).hypot(b.z - at[2])));
             if let Some(f) = near {
-                eprintln!("[BATTLE BURST] t{} {:?} {:.1} m beside the nearest and {:.1} m up, {}", self.step, g.kind, (f.x - at[0]).hypot(f.z - at[2]), at[1] - f.y, if self.blocked(at, f.chest()) { "something between" } else { "nothing between" });
+                eprintln!("[BATTLE BURST] t{} {:?} at {:.2},{:.2} {:.1} m beside the nearest and {:.1} m up, {}", self.step, g.kind, at[0], at[2], (f.x - at[0]).hypot(f.z - at[2]), at[1] - f.y, if self.blocked(at, f.chest()) { "something between" } else { "nothing between" });
             }
         }
         if g.kind == LootKind::Smoke {
@@ -2141,17 +2336,27 @@ impl Battle {
             for j in 0..self.fighters.len() {
                 let v = &self.fighters[j];
                 let far = (v.x - at[0]).hypot(v.z - at[2]);
-                if !v.alive || far > 20.0 || self.blocked(at, v.eye()) {
+                if !v.alive || far > 20.0 {
+                    continue;
+                }
+                if self.blocked(at, v.eye()) {
+                    // Behind a table of the same room, or behind the wall of it.
+                    if let Some(s) = self.stun_in_a_room(j, at) {
+                        self.stuns(j, s);
+                    }
                     continue;
                 }
                 // Within a hundred degrees of where it looks 5.5 s close by and one second at twenty metres; else at most three, near by.
                 let before = turn_between(v.yaw, (at[0] - v.x).atan2(at[2] - v.z)).abs() < 0.873;
-                let s = if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { 3.0 * (1.0 - far / 6.5) } else { 0.0 };
+                // Between walls the light comes back from all of them and the bang is in his ears: who has turned away in time is not himself for a moment either. Assumed.
+                let walls = if self.config.inertia && self.room_of(at).is_some() { 1.6 * (1.0 - far / 14.0).max(0.0) } else { 0.0 };
+                let s = if let Some(s) = self.stun_in_a_room(j, at) { s } else if before { 5.5 - 4.5 * far / 20.0 } else if far < 6.5 { (3.0 * (1.0 - far / 6.5)).max(walls) } else { walls };
                 self.stuns(j, s);
             }
             return;
         }
         self.blast_puts_out(at, g.by);
+        self.blast_shakes(at);
         if self.config.drones {
             self.blast_meets_drones(at, g.by);
             self.blast_shakes_wires(at);
@@ -2190,6 +2395,7 @@ impl Battle {
         let harm = self.body_shakes(j, harm).min(self.fighters[j].health);
         self.fighters[j].health -= harm;
         self.fighters[j].heal_left = 0;
+        self.costs_standing(j, by, harm, self.fighters[j].health <= 0.0);
         self.is_wronged(j, by);
         if by != j {
             self.in_his_seat(by, |b| {
@@ -2214,6 +2420,10 @@ impl Battle {
     }
 
     pub(super) fn reload(&mut self, i: usize) {
+        if self.has_magazines(i) {
+            let (hurts, hastes) = (self.wounds_load(i), std::mem::take(&mut self.fighters[i].mags.hastes));
+            return self.loads_a_magazine(i, hastes, |f| { let gun = real::GUNS[f.gun as usize]; (if f.mag == 0 { gun.reload_empty } else { gun.reload } as f32 * f.does().loads * hurts).round() as u32 });
+        }
         self.empties_for_another_kind(i);
         let (close, hurts) = (self.config.close, self.wounds_load(i));
         let f = &mut self.fighters[i];
@@ -2248,7 +2458,7 @@ impl Battle {
             self.notes_armour(i, n);
             self.swaps_armour(i, self.loot[n]);
         }
-        let calibres = self.config.calibres();
+        let calibres = self.counts_calibres(i);
         let f = &mut self.fighters[i];
         match self.loot[n].kind {
             LootKind::Ammo if calibres => f.gets_calibre(self.loot[n].gun, MAG),
@@ -2283,17 +2493,40 @@ impl Battle {
         let speed = self.wounds_slow(i, speed);
         let speed = self.legs_allow(i, speed) * self.fighters[i].pace() * self.burden(i);
         let speed = if self.fighters[i].swims { speed.min(if self.config.real { real::SWIM } else { SWIM }) } else { speed };
-        let (sx, sz) = (way.sin() * speed * STEP_S, way.cos() * speed * STEP_S);
+        let (pace, aside) = self.fighters[i].staggers(self.step);
+        let (way, speed) = (way + aside, speed * pace);
+        let (way, speed) = self.gathers(i, way, speed * self.is_held(i));
+        self.meets_wire(i, [way.sin() * speed * STEP_S, way.cos() * speed * STEP_S], speed);
+        self.steps_by(i, [way.sin() * speed * STEP_S, way.cos() * speed * STEP_S], speed)
+    }
+
+    /// The same to a very place, for who sets his feet with care: without a run-up, and without running out.
+    pub(super) fn sets_his_feet(&mut self, i: usize, way: f32, speed: f32) -> bool {
+        let inertia = std::mem::replace(&mut self.config.inertia, false);
+        let goes = self.walk(i, way, speed);
+        self.config.inertia = inertia;
+        self.fighters[i].momentum = Default::default();
+        goes
+    }
+
+    /// One step of so much, as far as walls, slopes and the others let him.
+    pub(super) fn steps_by(&mut self, i: usize, [sx, sz]: [f32; 2], speed: f32) -> bool {
         let (x, z) = (self.fighters[i].x, self.fighters[i].z);
         let ground = self.land.height(x, z);
         let here = if self.fighters[i].swims { ground } else { self.fighters[i].y };
-        let climbs = |a: f32, b: f32| self.support(a, b, here) > self.land.height(a, b) + 0.01 || self.land.height(a, b) - ground < TOO_STEEP * (a - x).hypot(b - z).max(1e-4) || self.land.swims(x, z);
+        // From paving and floors he steps from where his feet are: the land under a slab lies lower than the meadow beside it, and nobody came over that edge.
+        let from = if self.raid.is_some() { ground.max(here) } else { ground };
+        let climbs = |a: f32, b: f32| self.support(a, b, here) > self.land.height(a, b) + 0.01 || self.land.height(a, b) - from < TOO_STEEP * (a - x).hypot(b - z).max(1e-4) || self.land.swims(x, z);
         let to = [(x + sx, z + sz), (x + sx, z), (x, z + sz)].into_iter().find(|(x, z)| self.is_free_at(*x, *z, self.support(*x, *z, here)) && climbs(*x, *z) && !self.runs_into_a_mate(i, *x, *z));
         let swims = to.is_some_and(|(x, z)| self.land.swims(x, z));
         let height = to.map_or(here, |(x, z)| if swims { WATER - SWIMS_LOW } else { let to = self.support(x, z, here); if here - to > FALLS_FROM { here } else { to } });
         let f = &mut self.fighters[i];
         f.moving = to.is_some();
-        let Some((nx, nz)) = to else { return false };
+        let Some((nx, nz)) = to else {
+            self.knocks(i, [x, here, z], [sx, sz], speed);
+            self.came_to(i, [0.0; 2]);
+            return false;
+        };
         (f.x, f.y, f.z, f.swims) = (nx, height, nz, swims);
         if swims {
             (f.stance, f.reload_left) = (0, 0);
@@ -2308,6 +2541,10 @@ impl Battle {
                 self.sound(kind, i, [nx, height + 0.05, nz]);
             }
         }
+        if (nx - x - sx).abs() + (nz - z - sz).abs() > 1e-4 {
+            self.knocks(i, [x, here, z], [sx, sz], speed);
+        }
+        self.came_to(i, [nx - x, nz - z]);
         true
     }
 
@@ -2325,9 +2562,15 @@ impl Battle {
         if !f.armed || f.swims || f.cooldown > 0 || f.reload_left > 0 || f.mag == 0 || f.kit.change > 0 || self.config.close && f.has_no_hand() {
             return;
         }
+        if f.mags.pressing.is_some() {
+            // First he lets go of magazine and carton.
+            (self.fighters[i].mags.pressing, self.fighters[i].cooldown) = (None, STEPS_PER_S / 3);
+            return;
+        }
         let o = f.eye();
         let way = if i == self.me { self.to_the_cross() } else { (f.yaw, f.pitch) };
         let (a, b) = (self.rng.range_f32(-1.0, 1.0), self.rng.range_f32(-1.0, 1.0));
+        let spread = spread + self.fighters[i].shoots_wide();
         let beside = self.points_beside(i);
         let f = &mut self.fighters[i];
         let way = (way.0 + beside[0], way.1 + beside[1]);
@@ -2357,10 +2600,11 @@ impl Battle {
         }
         if self.config.real {
             let flies = self.flies(i);
-            self.bullets.push(real::Bullet::leaves(i, o, d, gun).of_its_class(flies, d));
+            let power = self.power_of(i);
+            self.bullets.push(real::Bullet::leaves(i, o, d, gun).of_its_class(flies, d).of_power(power));
             return;
         }
-        let wall = self.first_block(o, d, 400.0);
+        let wall = self.first_for_rounds(o, d, 400.0);
         self.breaks_panes(o, d, wall, i);
         let struck = (0..self.fighters.len()).filter(|&j| j != i && self.fighters[j].alive).filter_map(|j| hits(o, d, &self.fighters[j]).map(|(t, head)| (t, j, head)));
         let struck = struck.min_by(|a, b| a.0.total_cmp(&b.0));
@@ -2435,7 +2679,7 @@ impl Battle {
     /// Where the rifle of somebody goes to: 1 to his shoulder, 0 down.
     pub(super) fn raises(&self, i: usize) -> f32 {
         let f = &self.fighters[i];
-        let aims = f.kit.change == 0 && self.holds_it_up(i).map_or_else(|| f.takes_aim(self.step), |up| f.armed && (up || f.flash_left > 0));
+        let aims = f.kit.change == 0 && self.holds_it_up(i).map_or_else(|| f.takes_aim(self.step) || self.config.inertia && f.armed && f.mind.waits_up, |up| f.armed && (up || f.flash_left > 0));
         super::figure::people::raises(self.seed, f, if self.is_a_player(i) { 0 } else { i }, aims, self.goes(i))
     }
 
@@ -2454,7 +2698,7 @@ impl Battle {
         let f = &self.fighters[i];
         // Nobody fires from the hip.
         let raised = if f.flash_left > 0 { 1.0 } else { f.raised };
-        super::figure::people::Doing { raised, aloft: self.is_aloft(i), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten(), detailed: self.config.detailed, side: self.band_of(i), since_shot: f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < 30) }
+        super::figure::people::Doing { clock: self.step as f32 * STEP_S, raised, aloft: self.is_aloft(i), turned: self.body_turns(i), goes: self.goes(i), room: (f.stance == 2).then(|| self.room_behind(f)).flatten(), detailed: self.config.detailed, side: self.band_of(i), since_shot: f.fired_at.map(|at| self.step.saturating_sub(at) as u32).filter(|k| *k < 30) }
     }
 
     /// The side whose band somebody wears; 0: none.
@@ -2552,7 +2796,7 @@ impl Battle {
 
     /// Goes for what it wants: a rifle, things, the zone.
     pub(super) fn wander(&mut self, i: usize) {
-        if self.raid.is_some() {
+        if self.in_works() {
             return self.keeps_to_his_part(i);
         }
         if self.fighters[i].mind.level != Level::Old && (self.step + i as u64) % 45 == 0 {
@@ -2584,7 +2828,7 @@ impl Battle {
         if self.walk(i, way, speed) {
             let f = &self.fighters[i];
             // On its way to a door it may not come nearer at once.
-            if way != straight || (via.0 - f.x).hypot(via.1 - f.z) < dx.hypot(dz) - speed * STEP_S * 0.2 {
+            if way != straight || (via.0 - f.x).hypot(via.1 - f.z) < dx.hypot(dz) - self.has_got_to(i, speed) * STEP_S * 0.2 {
                 return;
             }
         }
@@ -2629,8 +2873,14 @@ impl Battle {
     }
 
     fn choose_goal(&mut self, i: usize) {
+        if let Some(at) = self.holds_the_house(i) {
+            (self.fighters[i].goal, self.fighters[i].goal_y) = ((at[0], at[2]), at[1]);
+            return;
+        }
         let (x, z, armed) = { let f = &self.fighters[i]; (f.x, f.z, f.armed) };
-        let safe = |l: &&Loot| !l.taken && self.next_zone.outside(l.x, l.z) == 0.0;
+        let locked = self.locked_houses();
+        let shut_in = |x: f32, z: f32| locked.iter().any(|h| { let h = &self.houses[*h]; x > h.lo[0] && x < h.hi[0] && z > h.lo[1] && z < h.hi[1] });
+        let safe = |l: &&Loot| !l.taken && self.next_zone.outside(l.x, l.z) == 0.0 && !shut_in(l.x, l.z);
         let wanted = |l: &&Loot| if armed { l.kind != LootKind::Rifle } else { l.kind == LootKind::Rifle };
         let found = self.loot.iter().filter(safe).filter(wanted).filter(|l| self.wants(i, l) && !self.has_no_use(i, l)).map(|l| (l, (l.x - x).hypot(l.z - z))).filter(|(_, d)| *d < 120.0).min_by(|a, b| a.1.total_cmp(&b.1));
         let found = found.map(|(l, far)| ((l.x, l.z, l.y), far));
@@ -2679,7 +2929,7 @@ pub(super) fn hits(o: [f32; 3], d: [f32; 3], f: &Fighter) -> Option<(f32, bool)>
 }
 
 /// Houses in the villages and a few alone, trees thick in the forests and thin elsewhere, rocks on the slopes.
-fn lay_out(land: &Land, rng: &mut Rng, floors: bool) -> (Vec<Block>, Vec<Loot>, Vec<House>) {
+fn lay_out(land: &Land, rng: &mut Rng, floors: bool, tall: bool) -> (Vec<Block>, Vec<Loot>, Vec<House>) {
     let mut houses = Vec::new();
     let size = land.size;
     let (mut blocks, mut loot, mut taken) = (Vec::new(), Vec::new(), Vec::<([f32; 2], f32)>::new());
@@ -2711,14 +2961,14 @@ fn lay_out(land: &Land, rng: &mut Rng, floors: bool) -> (Vec<Block>, Vec<Loot>, 
     }
     for (at, w, d) in homes {
         taken.push((at, w.hypot(d) / 2.0));
-        let home = super::rooms::build(&mut blocks, rng, at, land.height(at[0], at[1]), [w, d], floors);
+        let home = super::rooms::build(&mut blocks, rng, at, land.height(at[0], at[1]), [w, d], floors, tall);
         for _ in 0..4 + rng.below(4) {
             let kind = LootKind::ALL[[0, 0, 0, 1, 1, 1, 2, 3, 4, 5][rng.below(10) as usize]];
             let (x, z) = (at[0] + rng.range_f32(-w / 2.0 + 0.9, w / 2.0 - 0.9), at[1] + rng.range_f32(-d / 2.0 + 0.9, d / 2.0 - 0.9));
             // Of a house with two storeys every other thing lies above, unless there is the hole over the stairs.
-            let above = home.floor + super::rooms::STOREY;
+            let above = home.floor + super::rooms::STOREY * if home.storeys > 2 && loot.len() % 4 == 0 { 2.0 } else { 1.0 };
             let lies = |b: &&Block| b.solid == Solid::Floor && (b.y[1] - above).abs() < 0.01 && x > b.lo[0] && x < b.hi[0] && z > b.lo[1] && z < b.hi[1];
-            let y = if home.storeys > 1 && loot.len() % 2 == 0 && blocks.iter().rev().take(40).any(|b| lies(&b)) { above } else { land.surface(x, z) };
+            let y = if home.storeys > 1 && loot.len() % 2 == 0 && blocks.iter().rev().take(if home.storeys > 2 { 80 } else { 40 }).any(|b| lies(&b)) { above } else { land.surface(x, z) };
             loot.push(Loot { kind, x, y, z, taken: false, gun: 0 });
         }
         houses.push(home);
@@ -2858,7 +3108,7 @@ mod tests {
             b.config.real = true;
             (b.fighters[0].vest, b.fighters[0].vest_left, b.fighters[0].stance) = (vest, real::VEST, stance);
             let at = b.fighters[0].chest();
-            b.burst(Flying { kind: LootKind::Grenade, at: [at[0] + 6.0, at[1] - 0.3, at[2]], speed: [0.0; 3], left: 0, by: 1, touched: true });
+            b.burst(Flying { kind: LootKind::Grenade, at: [at[0] + 6.0, at[1] - 0.3, at[2]], speed: [0.0; 3], left: 0, by: 1, touched: true, flown: 0 });
             let note = b.under_fire.last().unwrap();
             assert_eq!((note.what, note.who), ("blast", 1));
             100.0 - b.fighters[0].health

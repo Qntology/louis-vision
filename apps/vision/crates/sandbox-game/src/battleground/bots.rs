@@ -205,6 +205,8 @@ pub(super) struct Mind {
     stays_in: u64,
     /// What it is at in a room or before its door.
     at_door: in_rooms::AtDoor,
+    /// It waits for somebody with the rifle at its shoulder; that tires its arms as it does everybody's.
+    pub(super) waits_up: bool,
 }
 
 impl Mind {
@@ -227,8 +229,23 @@ impl super::world::Fighter {
 }
 
 impl Battle {
+    /// Whether he knows of a thing in the air: he has it before his eyes, or it has hit a wall or the floor and a third of a second has gone by. Nobody turns from
+    /// what is still behind a wall. By the rules of old he knew of all of them.
+    fn notices_what_flies(&self, i: usize, g: &super::world::Flying) -> bool {
+        const TAKES: u32 = 10;
+        if !self.config.inertia {
+            return true;
+        }
+        let f = &self.fighters[i];
+        let in_view = turn_between(f.yaw, (g.at[0] - f.x).atan2(g.at[2] - f.z)).abs() < 0.9 && !self.blocked(f.eye(), g.at);
+        let heard = g.touched && (g.kind != LootKind::Stun || g.left + TAKES <= super::world::STUN_AFTER_TOUCH);
+        // What he sees come he has to take for what it is as well.
+        heard || in_view && g.flown > TAKES
+    }
+
     pub(super) fn think_with_skill(&mut self, i: usize) {
         self.fighters[i].mind.leans = 0.0;
+        self.fighters[i].mind.waits_up = false;
         self.does_what_it_can(i);
         self.leans(i, self.fighters[i].mind.leans);
     }
@@ -254,7 +271,7 @@ impl Battle {
         }
         // Away from a grenade that lies near and can be seen or was heard.
         if skill.cover > 0.0 {
-            if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0).map(|g| (g.at[0], g.at[2])) {
+            if let Some(g) = self.flying.iter().find(|g| (g.at[0] - here.0).hypot(g.at[2] - here.1) < 10.0 && self.notices_what_flies(i, g)).map(|g| (g.at[0], g.at[2])) {
                 let away = (here.0 - g.0).atan2(here.1 - g.1);
                 self.go(i, away, 6.2);
                 return;
@@ -307,7 +324,7 @@ impl Battle {
             let far = (n.at[0] - here.0).hypot(n.at[2] - here.1);
             // A door that is kicked in says as much as feet, and much farther.
             let kicked = n.kind == super::SoundKind::Kick;
-            let searched = n.kind == super::SoundKind::Search;
+            let searched = matches!(n.kind, super::SoundKind::Search | super::SoundKind::Call | super::SoundKind::Answer);
             let Some(kind) = kind_of(n.kind).or((kicked || searched).then_some(NoiseKind::Steps)) else { continue };
             let reach = n.carries * match kind {
                 NoiseKind::Shot => skill.hears.0,
@@ -579,8 +596,15 @@ impl Battle {
                 }
                 return;
             }
+            // At walls nothing is thrown: to somebody in a house it has to have a way in, by a door or a window.
+            let walls = self.config.inertia && self.room_of([known.at.0, self.fighters[i].y + 0.6, known.at.1]).is_some() && self.room_of([self.fighters[i].x, self.fighters[i].y + 0.1, self.fighters[i].z]).is_none();
+            if walls && now - known.step > 20 && now - known.step < 150 && self.throws_in_first(i, &[known.at]) {
+                mind.pushed = now + 40;
+                self.fighters[i].mind = mind;
+                return;
+            }
             // Blinds him first, then goes in.
-            if self.fighters[i].stuns > 0 && (7.0..17.0).contains(&far) && now - known.step > 20 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
+            if !walls && self.fighters[i].stuns > 0 && (7.0..17.0).contains(&far) && now - known.step > 20 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
                 self.fighters[i].throw_hard = (far / self.throws_to()).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
                 self.pull_pin(i, LootKind::Stun);
@@ -589,7 +613,7 @@ impl Battle {
                 return;
             }
             // Somebody behind something at the length of a throw, and still there.
-            if grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
+            if !walls && grenades > 0 && (12.0..32.0).contains(&far) && now - known.step > 30 && now - known.step < 150 && self.turn_to(i, way, skill) < 0.05 {
                 self.fighters[i].throw_hard = (far / self.throws_to()).sqrt().clamp(0.4, 1.0);
                 self.fighters[i].pitch = 0.3;
                 self.pull_pin(i, LootKind::Grenade);
@@ -634,7 +658,7 @@ impl Battle {
     fn take_cover(&mut self, i: usize, from: (f32, f32), skill: &Skill) -> bool {
         let here = (self.fighters[i].x, self.fighters[i].z);
         // Above, a floor and four walls are cover enough, for as long as there is something to do there.
-        if self.raid.is_none() && self.upstairs(i).is_some() {
+        if !self.in_works() && self.upstairs(i).is_some() {
             let f = &self.fighters[i];
             let busy = f.reload_left > 0 || f.heal_left > 0 || f.mag < 20 && f.spare > 0 || f.health < 60.0 && f.medkits > 0;
             if busy {
@@ -663,12 +687,12 @@ impl Battle {
 
     /// How high somebody stands at a place who comes there from this level: in a works on the floor of that level, on the island on the land.
     pub(super) fn stands_at(&self, at: (f32, f32), level: f32) -> f32 {
-        if self.raid.is_some() { self.support(at.0, at.1, level + 0.1) } else { self.land.surface(at.0, at.1) }
+        if self.in_works() { self.support(at.0, at.1, level + 0.1) } else { self.land.surface(at.0, at.1) }
     }
 
     /// Whether he could stand there, on that level.
     fn free_on(&self, at: (f32, f32), level: f32) -> bool {
-        if self.raid.is_some() { let y = self.stands_at(at, level); (y - level).abs() < 0.6 && self.room_for([at.0, y, at.1]) } else { self.free(at.0, at.1) }
+        if self.in_works() { let y = self.stands_at(at, level); (y - level).abs() < 0.6 && self.room_for([at.0, y, at.1]) } else { self.free(at.0, at.1) }
     }
 
     pub(super) fn nearest_cover(&self, here: (f32, f32), from: (f32, f32), reach: f32) -> Option<(f32, f32)> {
@@ -679,7 +703,7 @@ impl Battle {
     pub(super) fn nearest_cover_on(&self, here: (f32, f32), from: (f32, f32), level: f32, reach: f32) -> Option<(f32, f32)> {
         let mut best: Option<(f32, (f32, f32))> = None;
         self.around(here.0, here.1, reach, |b| {
-            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.stands_at((b.lo[0], b.lo[1]), level) + 1.3 || self.raid.is_some() && b.y[0] > level + 0.5 {
+            if !matches!(b.solid, Solid::Wall | Solid::Rock | Solid::Trunk) || b.y[1] < self.stands_at((b.lo[0], b.lo[1]), level) + 1.3 || self.in_works() && b.y[0] > level + 0.5 {
                 return;
             }
             // Behind its middle, as seen from the other.
@@ -739,7 +763,7 @@ impl Battle {
     pub(super) fn next_on_the_way(&self, i: usize, to: [f32; 3]) -> (f32, f32) {
         let f = &self.fighters[i];
         let (here, there) = (self.room_of([f.x, f.y + 0.1, f.z]), self.room_of([to[0], to[1] + 0.1, to[2]]));
-        let stairs = |house: usize| self.houses[house].stairs;
+        let stairs = |house: usize, from: u32| self.houses[house].flight(from);
         // Whether it is on the line of the stairs, from the one end to the part `until` of the way to the other. Being near an end alone is
         // forgotten with the first step away from it.
         let begun = |a: [f32; 3], b: [f32; 3], until: f32| {
@@ -749,36 +773,45 @@ impl Battle {
             let (along, aside) = ((px * dx + pz * dz) / long, (px * dz - pz * dx).abs() / long);
             aside < 0.5 && along > -0.45 && along < long * until
         };
-        // On the stairs it goes on as it meant to.
-        let rises = |house: usize| { let up = f.y - self.houses[house].floor; up > 0.25 && up < super::rooms::STOREY - 0.05 };
+        let flat = |p: [f32; 3]| (p[0], p[2]);
+        // On the stairs it goes on as it meant to: the storey from which this flight goes up.
+        let climbs = |house: usize| { let up = f.y - self.houses[house].floor; let from = (up / super::rooms::STOREY).max(0.0).floor(); let over = up - from * super::rooms::STOREY; (over > 0.25 && over < super::rooms::STOREY - 0.05).then_some(from as u32) };
+        // Above, round the hole over the stairs that come up to this storey.
+        let round = |house: usize, storey: u32, to: (f32, f32)| {
+            let hole = (1..20).any(|k| { let t = k as f32 / 20.0; self.support(f.x + (to.0 - f.x) * t, f.z + (to.1 - f.z) * t, f.y) < f.y - 0.6 });
+            match storey.checked_sub(1).and_then(|s| stairs(house, s)).filter(|_| hole) {
+                Some((foot, head)) => {
+                    let home = &self.houses[house];
+                    let middle = ((foot[0] + head[0]) / 2.0, (foot[2] + head[2]) / 2.0);
+                    let (cx, cz) = ((home.lo[0] + home.hi[0]) / 2.0 - middle.0, (home.lo[1] + home.hi[1]) / 2.0 - middle.1);
+                    let long_x = (head[0] - foot[0]).abs() > (head[2] - foot[2]).abs();
+                    if long_x { (middle.0, middle.1 + cz.signum() * 1.3) } else { (middle.0 + cx.signum() * 1.3, middle.1) }
+                }
+                None => to,
+            }
+        };
         match (here, there) {
-            (Some((a, _)), Some((b, 1))) if a == b && rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.1[0], s.1[2])),
-            (Some((a, _)), _) if rises(a) => stairs(a).map_or((to[0], to[2]), |s| (s.0[0], s.0[2])),
-            (Some((a, 1)), t) if t != Some((a, 1)) => match stairs(a) {
-                Some((foot, head)) if begun(head, foot, 0.9) => (foot[0], foot[2]),
-                Some((_, head)) => (head[0], head[2]),
-                None => (to[0], to[2]),
+            (Some((a, _)), t) if climbs(a).is_some() => {
+                let from = climbs(a).expect("it was asked");
+                let up = t.is_some_and(|t| t.0 == a && t.1 > from);
+                stairs(a, from).map_or(flat(to), |s| flat(if up { s.1 } else { s.0 }))
+            }
+            // Down, towards a lower storey or out of the house.
+            (Some((a, s)), t) if s > 0 && !t.is_some_and(|t| t.0 == a && t.1 >= s) => match stairs(a, s - 1) {
+                Some((foot, head)) if begun(head, foot, 0.9) => flat(foot),
+                Some((_, head)) => flat(head),
+                None => flat(to),
             },
-            // Above, round the hole over the stairs.
-            (Some((a, 1)), Some((b, 1))) if a == b => {
-                let hole = (1..20).any(|k| { let t = k as f32 / 20.0; self.support(f.x + (to[0] - f.x) * t, f.z + (to[2] - f.z) * t, f.y) < f.y - 0.6 });
-                match stairs(a).filter(|_| hole) {
-                    Some((foot, head)) => {
-                        let home = &self.houses[a];
-                        let middle = ((foot[0] + head[0]) / 2.0, (foot[2] + head[2]) / 2.0);
-                        let (cx, cz) = ((home.lo[0] + home.hi[0]) / 2.0 - middle.0, (home.lo[1] + home.hi[1]) / 2.0 - middle.1);
-                        let long_x = (head[0] - foot[0]).abs() > (head[2] - foot[2]).abs();
-                        if long_x { (middle.0, middle.1 + cz.signum() * 1.3) } else { (middle.0 + cx.signum() * 1.3, middle.1) }
-                    }
-                    None => (to[0], to[2]),
+            (Some((a, s)), Some((b, t))) if a == b && s == t && s > 0 => round(a, s, flat(to)),
+            (h, Some((b, t))) if t > 0 => {
+                let s = h.filter(|h| h.0 == b).map_or(0, |h| h.1);
+                match stairs(b, s) {
+                    Some((foot, head)) if h.is_some_and(|h| h.0 == b) && begun(foot, head, 0.3) => flat(head),
+                    Some((foot, _)) => if s > 0 { round(b, s, flat(foot)) } else { flat(foot) },
+                    None => flat(to),
                 }
             }
-            (h, Some((b, 1))) => match stairs(b) {
-                Some((foot, head)) if h.is_some_and(|h| h.0 == b) && begun(foot, head, 0.3) => (head[0], head[2]),
-                Some((foot, _)) => (foot[0], foot[2]),
-                None => (to[0], to[2]),
-            },
-            _ => (to[0], to[2]),
+            _ => flat(to),
         }
     }
 
@@ -786,7 +819,7 @@ impl Battle {
         // From above it comes down by the stairs, whatever it goes for.
         let f = &self.fighters[i];
         let (x, y, z) = (f.x, f.y, f.z);
-        let way = if self.raid.is_none() && self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
+        let way = if !self.in_works() && self.room_of([x, y + 0.1, z]).is_some_and(|(h, _)| y - self.houses[h].floor > 0.25) {
             let (tx, tz) = self.next_on_the_way(i, [x + way.sin() * 40.0, 0.0, z + way.cos() * 40.0]);
             (tx - x).atan2(tz - z)
         } else {

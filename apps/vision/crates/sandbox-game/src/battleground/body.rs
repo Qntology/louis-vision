@@ -269,6 +269,27 @@ impl Battle {
         if b.loses(part, harm, true) { has } else { has - b.sum() / ALL * 100.0 }
     }
 
+    /// Something sharp cuts one of his limbs: so much of a hundred, and whether it bleeds. What that costs of his health.
+    pub(super) fn is_cut(&mut self, j: usize, limb: usize, harm: f32, bleeds: bool) -> f32 {
+        let has = self.fighters[j].health;
+        let Some(b) = self.body_mut(j) else { return harm };
+        if bleeds {
+            b.limbs[limb].bleeds = b.limbs[limb].bleeds.max(1);
+        }
+        if b.loses(limb, harm, true) { has } else { (has - b.sum() / ALL * 100.0).max(0.0) }
+    }
+
+    /// The health that wire took from somebody: nobody did it to him.
+    pub(super) fn hurt_by_wire(&mut self, j: usize, harm: f32) {
+        let f = &mut self.fighters[j];
+        // It tears at him, and kills nobody.
+        f.health = (f.health - harm).max(1.0_f32.min(f.health));
+        f.heal_left = 0;
+        if self.is_a_player(j) {
+            self.in_his_seat(j, |b| b.hurt_mark = 0);
+        }
+    }
+
     /// What strikes all of him at once: a blast, a door. `harm` of a hundred.
     pub(super) fn body_shakes(&mut self, j: usize, harm: f32) -> f32 {
         let has = self.fighters[j].health;
@@ -352,8 +373,9 @@ impl Battle {
 
     /// One step of all bodies: blood, pain, hunger and thirst.
     pub(super) fn bodies_go_on(&mut self) {
-        let me = self.seat();
+        let (me, players) = (self.seat(), self.players());
         let hungers = self.raid.as_ref().is_some_and(|r| !r.fed);
+        let pace = if self.in_works() { 1.0 } else { super::raid::SLOWER };
         for i in 0..self.fighters.len() {
             let (alive, heals) = (self.fighters[i].alive, self.fighters[i].heal_left > 0);
             let Some(b) = self.body_mut(i).filter(|_| alive) else { continue };
@@ -367,8 +389,8 @@ impl Battle {
             if b.limbs.iter().any(|l| l.broken || l.hp <= 0.0) {
                 b.pain = b.pain.max(STEPS_PER_S);
             }
-            if i == me {
-                let slow = f32::from(u8::from(hungers));
+            if i == me || i < players {
+                let slow = f32::from(u8::from(hungers)) * pace;
                 let bled = FOOD_BLED[b.bleeds() as usize];
                 for (k, more) in [(0, bled), (1, 0.0)] {
                     b.meters[k] = (b.meters[k] - slow * (A_MINUTE[k] + more) / 60.0 * STEP_S).max(0.0);
@@ -559,7 +581,16 @@ mod tests {
     #[test]
     fn what_is_hurt_slows_unsettles_and_takes_the_breath() {
         let mut b = two(-10.0);
-        let goes = |b: &mut Battle, keys: &[&str]| { let was = b.truth().walked_m; b.act_unseen(&[StepInput::hold(keys, 20)]).unwrap(); b.truth().walked_m - was };
+        // Each time from the same place, and the way on which the least stands.
+        let from = [b.player().x, b.player().y, b.player().z];
+        let free = |b: &Battle, yaw: f32| [0.5, 1.2].map(|up| b.first_solid([from[0], from[1] + up, from[2]], [yaw.sin(), 0.0, yaw.cos()], 40.0)).into_iter().fold(40.0, f32::min);
+        let yaw = (0..32).map(|k| k as f32 * std::f32::consts::TAU / 32.0).max_by(|p, q| free(&b, *p).total_cmp(&free(&b, *q))).unwrap();
+        assert!(free(&b, yaw) > 15.0, "no room to run in: {}", free(&b, yaw));
+        let goes = |b: &mut Battle, keys: &[&str]| { // Once he is under way.
+            let f = &mut b.fighters[0];
+            (f.x, f.y, f.z, f.yaw) = (from[0], from[1], from[2], yaw);
+            f.stays_put();
+            b.act_unseen(&[StepInput::hold(keys, 45)]).unwrap(); let was = b.truth().walked_m; b.act_unseen(&[StepInput::hold(keys, 20)]).unwrap(); b.truth().walked_m - was };
         let (walk, run) = (goes(&mut b, &["w"]), goes(&mut b, &["w", "LeftShift"]));
         assert!(run > walk * 1.2 && b.has_breath(0) && b.wounds_stray(0) == 1.0 && b.wounds_load(0) == 1.0);
         mine(&mut b).limbs[LEGS[0]].broken = true;

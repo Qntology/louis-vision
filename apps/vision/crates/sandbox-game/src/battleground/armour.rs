@@ -197,6 +197,9 @@ impl Battle {
 
     /// Whether the key takes it: a helmet or a vest only in place of one that is worth less.
     pub fn wants(&self, i: usize, l: &Loot) -> bool {
+        if matches!(l.kind, LootKind::Helmet | LootKind::Vest) && self.is_known_as_calm(i) {
+            return false;
+        }
         self.kit_of(l).is_none_or(|k| self.fighters[i].wears(l.kind).is_none_or(|on| k.worth() > on.worth() * BETTER))
     }
 
@@ -366,6 +369,9 @@ pub struct Passed {
     /// The thing it went to last, and whether its last act was to go there.
     to: Option<[f32; 2]>,
     going: bool,
+    /// How far off that thing was when it went, when that was, and how often it has come no nearer since.
+    was: Option<(f32, u64)>,
+    vain: u32,
 }
 
 /// So long it remembers a place, and so near to it a thing is the same one.
@@ -387,6 +393,21 @@ impl Passed {
     pub fn goes_to(&mut self, way: f32, metres: f32) {
         self.to = Some([self.at[0] + way.sin() * metres, self.at[1] + way.cos() * metres]);
         self.going = true;
+    }
+
+    /// It is about to go to a thing so many metres off. How often it has now gone there and come no nearer: a chair or a table stands between.
+    pub fn in_vain(&mut self, metres: f32, now: u64) -> u32 {
+        // One step beside a thing it may look farther off; what was seen a while ago says nothing.
+        let held = self.was.is_some_and(|(far, at)| now < at + 2 * STEPS_PER_S as u64 && metres > 0.9 && metres > far - 0.25 && metres < far + 1.5);
+        self.vain = if held { self.vain + 1 } else { 0 };
+        self.was = Some((metres, now));
+        self.vain
+    }
+
+    /// It lets that thing be for a while.
+    pub fn gives_up(&mut self, now: u64) {
+        self.places.extend(self.to.map(|to| (to, now)));
+        (self.was, self.vain) = (None, 0);
     }
 
     /// Whether it went to a thing since it was asked last.

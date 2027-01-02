@@ -98,12 +98,16 @@ pub struct Bullet {
     gun: Gun,
     /// How rounds of its class fly (fly.rs); none: as all of them do here.
     flies: Option<&'static super::fly::Flies>,
+    /// What it can go through (through_walls.rs), as it left the gun, the part of that which is left apart from what the air takes, and through how many things it went.
+    power: f32,
+    left: f32,
+    pub(super) bored: u8,
 }
 
 impl Bullet {
     pub fn leaves(by: usize, at: [f32; 3], d: [f32; 3], gun: Gun) -> Self {
         let flat = d[0].hypot(d[2]).max(1e-4);
-        Bullet { by, at, level: [d[0], d[2]], rises: (d[1] + ZEROED * flat) * gun.speed, gone: 0.0, gun, flies: None }
+        Bullet { by, at, level: [d[0], d[2]], rises: (d[1] + ZEROED * flat) * gun.speed, gone: 0.0, gun, flies: None, power: 1.0, left: 1.0, bored: 0 }
     }
 
     /// The same by the class of the gun, if there is one.
@@ -112,12 +116,48 @@ impl Bullet {
         Bullet { rises: (d[1] + f.zeroed() * d[0].hypot(d[2]).max(1e-4)) * f.speed(0.0), flies, ..self }
     }
 
+    pub(super) fn of_power(self, power: f32) -> Self {
+        Bullet { power, ..self }
+    }
+
+    /// What it can still go through: it falls with the square of its speed.
+    pub(super) fn power_left(&self) -> f32 {
+        self.power * self.left * (self.by_air(self.gone) / self.by_air(0.0)).powi(2)
+    }
+
+    /// It comes out of something so many metres on, with so much power, and a little aside.
+    pub(super) fn comes_out(&mut self, out: f32, d: [f32; 3], left: f32, aside: [f32; 2]) {
+        let was = self.power_left();
+        self.at = [0, 1, 2].map(|k| self.at[k] + d[k] * out);
+        self.gone += out;
+        let part = (left / was).clamp(0.0, 1.0);
+        self.left *= part;
+        // It is slower behind it, as its speed goes with the root of that, and turned a little.
+        self.rises = self.rises * part.sqrt() + aside[1] * self.speed(self.gone);
+        let (s, c) = aside[0].sin_cos();
+        self.level = [self.level[0] * c + self.level[1] * s, self.level[1] * c - self.level[0] * s];
+        self.bored += 1;
+    }
+
+    pub(super) fn at(&self) -> [f32; 3] {
+        self.at
+    }
+
+    pub(super) fn by(&self) -> usize {
+        self.by
+    }
+
     fn speed(&self, gone: f32) -> f32 {
+        if self.left < 1.0 { self.by_air(gone) * self.left.sqrt() } else { self.by_air(gone) }
+    }
+
+    fn by_air(&self, gone: f32) -> f32 {
         self.flies.map_or_else(|| speed_at(gone) * (self.gun.speed / FLIES[0]), |f| f.speed(gone))
     }
 
     fn harm_left(&self, gone: f32) -> f32 {
-        self.flies.map_or_else(|| falls_off(gone), |f| f.harm_left(gone))
+        let far = self.flies.map_or_else(|| falls_off(gone), |f| f.harm_left(gone));
+        if self.left < 1.0 { far * self.left.powf(0.75) } else { far }
     }
 
     #[cfg(test)]
@@ -140,7 +180,7 @@ impl Battle {
         let to = [b.level[0] * speed * time, b.rises * time - GRAVITY / 2.0 * time * time, b.level[1] * speed * time];
         let long = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         let d = to.map(|v| v / long);
-        let wall = self.first_block(b.at, d, long);
+        let wall = self.first_for_rounds(b.at, d, long);
         self.breaks_panes(b.at, d, long.min(wall), b.by);
         let struck = (0..self.fighters.len()).filter(|&j| j != b.by && self.fighters[j].alive).filter_map(|j| hits(b.at, d, &self.fighters[j]).filter(|(t, _)| *t < long && *t < wall).map(|(t, head)| (t, j, head)));
         let struck = struck.min_by(|a, b| a.0.total_cmp(&b.0));
@@ -156,6 +196,9 @@ impl Battle {
             return false;
         }
         self.goes_past(b, d, long.min(wall), wall < long);
+        if wall < long && self.bores(b, d, wall) {
+            return true;
+        }
         if wall < long || b.gone > 1000.0 {
             return false;
         }
@@ -210,6 +253,7 @@ impl Battle {
         v.heal_left = 0;
         let dead = v.health <= 0.0;
         self.feels_hit(j, by);
+        self.costs_standing(j, by, harm, dead);
         self.is_wronged(j, by);
         self.in_his_seat(by, |b| {
             b.tally.hits += 1;

@@ -104,7 +104,7 @@ impl Homes {
         let d = &self.designs[house];
         let base = d.floor + storey as f32 * STOREY;
         let of = |side: usize| {
-            let g = d.gaps[storey.min(1)][side].filter(|g| !g.door && !d.within)?;
+            let g = d.gaps[storey.min(2)][side].filter(|g| !g.door && !d.within)?;
             let (axis, out) = ([1, 0, 1, 0][side], if side < 2 { 1.0 } else { -1.0 });
             let falls = sun[axis * 2] * out;
             if falls < 0.08 {
@@ -187,8 +187,8 @@ fn word(seed: u64, many: i32, u: f32, v: f32, p: f32) -> f32 {
 
 impl Design {
     pub(super) fn hung(&self, side: usize, storey: usize, long: f32, s: f32) -> Hung {
-        let gap = self.gaps[storey][side];
-        let clear = |s: f32, half: f32| gap.is_none_or(|g| s + half < g.a - 1.1 || s - half > g.b + 1.1) && s - half > 0.5 && s + half < long - 0.5;
+        let gap = self.gap_near(storey, side, s);
+        let clear = |s: f32, half: f32| self.clear_of_gaps(storey, side, s, half, 1.1) && s - half > 0.5 && s + half < long - 0.5;
         let die = |k: i32| self.die(side, k);
         let mended = (self.made == Made::Plaster && die(1) < 0.5).then(|| [0.9 + die(2) * (long - 1.8), 0.4 + 1.7 * die(3), 0.3 + 0.5 * die(4), 0.16 + 0.34 * die(5)]).filter(|m| clear(m[0], m[2]) && (s - m[0]).abs() < m[2] * 1.2);
         let stone = gap.is_some() && matches!(self.made, Made::Plaster | Made::Blocks);
@@ -229,18 +229,21 @@ impl Design {
                 let tone = |by: f32| if f.tone < 0.93 { 1.0 - (1.0 - f.tone) * (0.25 + 0.75 * worked) * by } else { f.tone };
                 let light = relief(at, f.lean.map(|l| l * (0.45 + 0.35 * worked))) * tone(1.2) * (0.90 + 0.14 * broad + 0.06 * fine);
                 // The last coat of paint has come off in flakes and shows the one below.
-                let from = 0.90 - 0.15 * self.worn;
-                let n = cloud(u / 1.15 + 0.31, v / 1.15, p / 1.15) * 0.62 + 0.10 * (1.0 - at.g / 1.4).clamp(0.0, 1.0) + 0.22 * (flakes - 0.5);
-                let n = if p > 0.06 { n + 0.19 } else if n + 0.38 < from - 0.01 { n } else { n + 0.38 * cloud(u / 0.27, v / 0.27, p / 0.27) };
+                let from = 0.92 - 0.12 * self.worn;
+                // Few and large places: low on the wall and at its corners, and hardly any in the middle.
+                let long = if side % 2 == 0 { self.hi[0] - self.lo[0] } else { self.hi[1] - self.lo[1] };
+                let corner = (1.0 - at.s.min(long - at.s) / 1.6).clamp(0.0, 1.0);
+                let n = cloud(u / 2.9 + 0.31, v / 2.3, p / 2.3) * 0.62 + 0.30 * (1.0 - at.g / 1.5).clamp(0.0, 1.0) + 0.16 * corner + 0.10 * (flakes - 0.5);
+                let n = if p > 0.06 { n + 0.15 } else if n + 0.30 < from - 0.01 { n } else { n + 0.30 * (0.35 + 0.3 * cloud(u / 0.27, v / 0.27, p / 0.27)) };
                 let off = rise(from, from + 0.018 + p, n);
                 let c = mix(c, times([190.0, 181.0, 164.0], 0.92 + 0.16 * fine), off * 0.8);
                 // The edge of what is left stands over it: light on one side and dark on the other.
                 let c = times(c, 1.0 - 0.16 * rise(from - 0.004, from + 0.012, n) * rise(from + 0.05 + p, from + 0.016, n) * seen(0.02, p));
                 let c = times(c, light);
                 // Bricks, where all of it has fallen: as in the plain picture, with the thickness of the plaster about them.
-                let fell = |u: f32, v: f32, g: f32| falls + 0.10 * (cloud(u / 0.37, v / 0.37, p / 0.37) - 0.5) + 0.05 * (cloud(u / 0.11, v / 0.11, p / 0.11) - 0.5) + 0.12 * (1.0 - g / 1.2).clamp(0.0, 1.0) + 0.07 * (at.v / HIGH - 0.75).max(0.0) * 4.0;
-                let from = 0.95 - 0.15 * self.worn;
-                if falls < from - 0.045 - 0.27 {
+                let fell = |u: f32, v: f32, g: f32| falls + 0.035 * (cloud(u / 0.37, v / 0.37, p / 0.37) - 0.5) + 0.015 * (cloud(u / 0.11, v / 0.11, p / 0.11) - 0.5) + 0.16 * (1.0 - g / 1.2).clamp(0.0, 1.0) + 0.10 * corner + 0.07 * (at.v / HIGH - 0.75).max(0.0) * 4.0;
+                let from = 1.0 - 0.14 * self.worn;
+                if falls < from - 0.045 - 0.31 {
                     return c;
                 }
                 let here = fell(u, v, at.g);
@@ -276,7 +279,7 @@ impl Design {
                 times(c, (0.84 + 0.26 * broad) * relief(at, if upright { [lean[1], lean[0]] } else { lean }))
             }
             Made::Metal => {
-                let c = sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn);
+                let c = if self.within { super::sheets_within(self.seed, self.wall, s, at.up, at.ps, at.pv) } else { sheets(self.seed, self.wall, s, at.up, at.ps, at.pv, 0.2 + 0.6 * self.worn) };
                 // Screws along the beams behind it, and under each the rust that the rain has washed down.
                 let (i, j) = (floor(s / 0.44), floor(at.up / 1.2));
                 let (ds, dv) = (s - (i as f32 + 0.5) * 0.44, at.up - (j as f32 + 0.5) * 1.2);
@@ -284,7 +287,8 @@ impl Design {
                 let head = rise(0.014 + p, 0.008, ds.hypot(dv)) * near;
                 let run = if dv < 0.0 { rise(0.02, 0.0, ds.abs() - 0.01 * cloud(0.3, v / 0.3, 0.01)) * (1.0 + dv / (0.15 + 0.5 * dice01(self.seed, i, j))).max(0.0) * near } else { 0.0 };
                 let dent = (cloud(u / 0.8, v / 0.8, p / 0.8) - cloud((u + 0.05) / 0.8, (v + 0.05) / 0.8, p / 0.8)) * 1.6;
-                let c = mix(c, times(RUST, 0.9 + 0.3 * fine), run * 0.6);
+                // Within no rain washes it down.
+                let c = mix(c, times(RUST, 0.9 + 0.3 * fine), run * if self.within { 0.12 } else { 0.6 });
                 times(mix(c, [92.0, 84.0, 76.0], head * 0.8), (0.88 + 0.2 * broad) * (1.0 + dent).clamp(0.7, 1.3) * (0.96 + 0.08 * fine))
             }
         }
@@ -293,9 +297,9 @@ impl Design {
     /// What hangs, grows and sticks on the outer side of a wall. `it` is what the plain picture shows there.
     pub(super) fn fine_outside(&self, it: &mut Drawn, side: usize, storey: usize, long: f32, at: &Spot, near: f32, hung: &Hung) {
         let (ps, pv, p) = (at.ps, at.pv, at.ps.max(at.pv));
-        let gap = self.gaps[storey][side];
+        let gap = self.gap_near(storey, side, at.s);
         let (u, w) = (at.s + self.shift[0] + side as f32 * 9.7, at.up + self.shift[1]);
-        let clear = |s: f32, half: f32| gap.is_none_or(|g| s + half < g.a - 1.1 || s - half > g.b + 1.1) && s - half > 0.5 && s + half < long - 0.5;
+        let clear = |s: f32, half: f32| self.clear_of_gaps(storey, side, s, half, 1.1) && s - half > 0.5 && s + half < long - 0.5;
         // They fade out, or a poster would come and go at once.
         if near > DECALS_M {
             return;
@@ -537,7 +541,7 @@ impl Design {
         let [broad, mid, falls, low_damp, high_damp, _] = at.slowly(|up| { let v = up + storey as f32 * 7.7 + self.shift[0]; [cloud(far.0 / 5.0, v / 5.0, p / 5.0), two(far.0, v, p, 1.3, 3.1), two(far.0, v, p, 3.7, 9.1), cloud(far.0 / 2.3 + 0.1, 0.3, ps / 2.3), cloud(far.0 / 2.3 + 0.8, 1.0, ps / 2.3), 0.0] });
         let fine = cloud(far.0 / 0.4, far.1 / 0.4, p / 0.4);
         let paint = self.rooms[storey];
-        let gap = self.gaps[storey][side];
+        let gap = self.gap_near(storey, side, at.s);
         let plain = matches!(self.made, Made::Metal) || matches!(self.made, Made::Timber(_)) && self.boards_above;
         let mut c;
         if plain {
@@ -728,6 +732,22 @@ impl Design {
     }
 
     /// What one walks on, as `ground` in houses.rs: `x` and `z` from the corner of the house.
+    /// Where rain came through the roof or a pipe has burst water stands on the floor: 0 to 1. Boards let it through. `p`: how large a point of the picture is.
+    pub(super) fn pool(&self, storey: usize, x: f32, z: f32, p: f32) -> f32 {
+        if self.floors[storey] == Floor::Planks || !self.within && self.die(storey, 130) > 0.45 {
+            return 0.0;
+        }
+        let (w, d) = (self.hi[0] - self.lo[0], self.hi[1] - self.lo[1]);
+        let many = if self.within { ((w * d / 40.0) as i32).clamp(1, 9) } else { 1 + i32::from(self.die(storey, 131) < 0.5) };
+        let wave = 0.34 * (cloud(x / 0.8 + 3.0, z / 0.8, p / 0.8) - 0.5) + 0.10 * (cloud(x / 0.19, z / 0.19, p / 0.19) - 0.5);
+        (0..many).map(|k| {
+            let of = |n: i32| self.die(storey, 132 + 4 * k + n);
+            let (r, long) = (0.45 + 0.75 * of(2), 0.7 + 0.6 * of(3));
+            let far = ((x - w * (0.1 + 0.8 * of(0))) / long).hypot((z - d * (0.1 + 0.8 * of(1))) * long);
+            rise(0.0, (0.05f32).max(p * 1.5), r + wave * r - far)
+        }).fold(0.0, f32::max)
+    }
+
     pub(super) fn fine_floor(&self, storey: usize, x: f32, z: f32, px: f32, pz: f32, lately: &Lately) -> C {
         // What lies there is looked for near by only.
         let close = px.max(pz) < 0.03;
@@ -801,6 +821,14 @@ impl Design {
             if let Some(l) = fine_ground::lies(self.seed ^ storey as u64, &made, x, z, p, [0.5, 0.3]) {
                 c = times(mix(c, times(l.c, lit(l.lean.map(|v| -v)) * 0.9), l.cover), 1.0 - 0.5 * l.shade);
             }
+        }
+        // Water that stands: the floor is darker through it, and it shows the walls and the windows, unsteadily.
+        let wet = self.pool(storey, x, z, p);
+        if wet > 0.0 {
+            let shown = 0.20 + 0.30 * rise(0.35, 0.75, cloud(x / 1.6 - 2.0, z / 1.6, p / 1.6)) + 0.05 * (cloud(x / 0.11, z / 0.06, p / 0.08) - 0.5);
+            let rim = (wet * (1.0 - wet) * 4.0).clamp(0.0, 1.0);
+            c = mix(c, mix(times(c, 0.46), [166.0, 174.0, 176.0], shown), wet);
+            c = times(c, 1.0 - 0.16 * rim);
         }
         c
     }

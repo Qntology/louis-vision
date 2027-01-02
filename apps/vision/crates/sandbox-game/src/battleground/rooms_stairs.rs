@@ -50,7 +50,8 @@ pub fn told_stairs(game: &Battle) -> Option<(P, P, f32)> {
 impl Survivor {
     /// None: nobody is heard above, or it knows of no stairs, or the word is not among those tried.
     pub(super) fn goes_up(&mut self, signs: &Signs, foe: Option<Sight>, yaw: f32) -> Option<Vec<StepInput>> {
-        if !on_trial("climbs") {
+        // Up to somebody who has the head of the stairs before his rifle it goes only with something that goes first.
+        if !on_trial("climbs") && (signs.stuns + signs.grenades == 0 && self.rooms.climb.is_none() || !self.rooms.places || on_trial("stays-below")) {
             return None;
         }
         let at = self.behind.stands_at();
@@ -65,7 +66,8 @@ impl Survivor {
         if std::env::var_os("BATTLE_ROOMS").is_some() {
             eprintln!("[BATTLE STAIRS] t{} indoors {} stairs {} steps {:?}", self.now, self.indoors, self.rooms.stairs.is_some(), self.sounds.beliefs(NoiseKind::Steps, self.now).iter().map(|b| (b.up, b.age, b.metres)).collect::<Vec<_>>());
         }
-        if self.rooms.climb.is_none() && self.indoors && !self.hurry && signs.health > 50.0 && above() {
+        if self.rooms.climb.is_none() && self.indoors && !self.hurry && signs.health > 50.0 && (above() || self.rooms.knows_of_him && foe.is_none() && self.rooms.climbed_for < 1 && self.now > 40) {
+            self.rooms.climbed_for += 1;
             let (stairs, side, _) = self.rooms.stairs.filter(|s| self.now < s.2 + 30 * STEPS_PER_S as u64)?;
             self.rooms.climb = Some(Climb { stairs, side, stage: Up::Comes, since: self.now });
         }
@@ -96,7 +98,22 @@ impl Survivor {
                     self.sidles(yaw, to, way(at, to), false, 10, &[])
                 }
             }
+            Up::Looks if self.rooms.climbs_at.is_none() && signs.stuns + signs.grenades > 0 && !on_trial("throws-nothing") => {
+                match self.throws_up(signs, yaw, c.stairs, c.side) {
+                    Some(act) => act,
+                    // No throw comes up there from here. Without one it stays below.
+                    None if on_trial("climbs") => { c.stage = Up::Climbs; vec![StepInput::wait(1)] }
+                    None => { self.rooms.climb = None; return None; }
+                }
+            }
+            Up::Looks if self.rooms.climbs_at.is_some_and(|t| self.now + 3 < t) => {
+                // Until it has burst.
+                let mut act = self.aim(turn_between(yaw, way(at, head)), edge(at) - self.pitch);
+                act.push(StepInput::wait((self.rooms.climbs_at.unwrap_or(0).saturating_sub(self.now) as u32).clamp(1, 8)));
+                act
+            }
             Up::Looks => {
+                self.rooms.climbs_at = None;
                 c.stage = Up::Climbs;
                 self.sidles(yaw, foot, up, true, 14, &[])
             }

@@ -1,6 +1,6 @@
 //! Raids through our own works, on the processor alone: `battle_raid FIRST MATCHES [night] [straight] [empty]`.
 //! The plain player that is told the truth plays every seed; `straight`: it goes for the gate and takes nothing; `empty`: nobody else is there. One line for
-//! each seed, then all together. `BATTLE_TRY=no-locks,one-round,one-health,no-boss,all-weak,quiet-floors,no-hunger` takes out what the name says.
+//! each seed, then all together. MAP=undercroft: on that map; MAP=all: on all six, each by itself. `BATTLE_TRY=no-locks,one-round,one-health,no-boss,all-weak,quiet-floors,no-hunger` takes out what the name says.
 //!  `battle_raid works FIRST MATCHES`: whether everything of each seed can be come to. `battle_raid look SEED DIR [night]`: pictures of the works and of the signs instead.
 
 use rayon::prelude::*;
@@ -76,9 +76,17 @@ fn main() {
         bad.iter().for_each(|(seed, c)| println!("WORKS {seed}: {c:?}"));
         return println!("ALL {n}: {} with something nobody can come to", bad.len());
     }
+    use sandbox_game::battleground::maps::Map;
+    let maps = match std::env::var("MAP") { Ok(m) if m == "all" => Map::ALL.to_vec(), Ok(m) => vec![Map::from_id(&m).expect("the name of a map")], Err(_) => vec![Map::Foundry] };
+    maps.into_iter().for_each(|map| plays_on(map, &a, dark));
+}
+
+fn plays_on(map: sandbox_game::battleground::maps::Map, a: &[String], dark: f32) {
+    let said = |w: &str| a.iter().any(|b| b == w);
     let (first, n): (u64, u64) = (a[0].parse().expect("FIRST"), a[1].parse().expect("MATCHES"));
+    println!("MAP {}", map.about().id);
     let ends: Vec<(u64, RaidTruth, u32, Option<DeathCause>, f32)> = (first..first + n).into_par_iter().map(|seed| {
-        let mut b = Battle::new(seed, BattleConfig { bots: if said("empty") { 0 } else { sandbox_game::battleground::raid::BOTS }, ..BattleConfig::raid(dark) });
+        let mut b = Battle::new(seed, BattleConfig { bots: if said("empty") { 0 } else { map.about().bots }, ..BattleConfig::raid_on(map, dark) });
         let mut player = if said("straight") { Runner::straight() } else { Runner::default() };
         if said("trace") {
             while !b.over() {

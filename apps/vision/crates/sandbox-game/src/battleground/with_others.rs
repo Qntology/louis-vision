@@ -15,6 +15,9 @@ use super::*;
 
 /// Steps between two words about oneself, and between two about places.
 const ME_EVERY: u64 = 45;
+/// Without marks: often enough that the others never forget where one is ([`super::super::squad`] forgets after six seconds, in rooms after one).
+const SELDOM: u64 = 5 * STEPS_PER_S as u64;
+const SELDOM_IN: u64 = 25;
 const AREAS_EVERY: u64 = 90;
 const SHOTS_EVERY: u64 = 15;
 /// Two who run nearer together than this fall under one burst and one grenade.
@@ -41,6 +44,8 @@ pub struct Together {
     /// The count of its waits when it last went on.
     waits: u32,
     said: [u64; 3],
+    /// Nobody has a mark over his head: one says where he is now and then, as people do, and when he is asked.
+    seldom: bool,
     /// It has told them that it flies.
     flew: bool,
     /// Sights that were mates, sounds that were theirs, bursts held back for one who stood in the way, and shots that two ears placed together.
@@ -79,7 +84,10 @@ impl Survivor {
             self.rooms.marks = marks.to_vec();
         }
         if let Some(o) = &mut self.others {
-            o.squad.marked_alone(|k| marks.iter().any(|m| m.0 == k), now);
+            // Without marks over their heads who is not to be seen is not down: he has gone round a corner.
+            if !o.seldom {
+                o.squad.marked_alone(|k| marks.iter().any(|m| m.0 == k), now);
+            }
             marks.iter().for_each(|(k, at)| o.squad.marked(*k, [me[0] + at[0], me[1] + at[1]], now));
         }
     }
@@ -94,6 +102,13 @@ impl Survivor {
     }
 
     pub fn hears_words(&mut self, all: &[Said], now: u64) {
+        for said in all {
+            match said.word {
+                Word::Who { at } => self.is_asked(at),
+                Word::Mine { at } => self.is_answered(at),
+                _ => {}
+            }
+        }
         let Some(o) = &mut self.others else { return };
         for said in all {
             if let Some(reports) = o.squad.takes(said) {
@@ -353,7 +368,7 @@ impl Survivor {
             o.flew = flies;
             o.says.push(Word::Above { flies, cover, seen });
         }
-        if now >= o.said[0] + ME_EVERY {
+        if now >= o.said[0] + if !o.seldom { ME_EVERY } else if self.indoors { SELDOM_IN } else { SELDOM } {
             o.said[0] = now;
             o.says.push(Word::Me { at: me, doing, to, health: signs.health, rounds: signs.mag.unwrap_or(0) });
         }
@@ -377,6 +392,14 @@ struct Hand {
     known: usize,
     audio: Vec<i16>,
     before: P,
+}
+
+/// Without marks one knows his own by his eyes: those whom no wall hides, and who stands right beside him. Everybody else he has to ask (asks.rs).
+fn sees_him(game: &Battle, who: usize, mate: usize) -> bool {
+    const BESIDE_M: f32 = 3.0;
+    let (a, b) = (&game.fighters[who], &game.fighters[mate]);
+    let far = (a.x - b.x).hypot(a.z - b.z);
+    far < BESIDE_M && (a.y - b.y).abs() < 2.0 || far < SEEN_M && !game.blocked(a.eye(), b.chest())
 }
 
 /// Several players on one side through one match, each deciding when his own act is done. `radio`: turned off they know each other's marks and nothing else.
@@ -408,7 +431,10 @@ pub fn play_together_and(game: &mut Battle, players: &mut [Survivor], senses: &m
                 player.has_done(game, hand.before, trace);
             }
             let me = [game.fighters[k].x, game.fighters[k].z];
-            let marks: Vec<(usize, P)> = (0..n).filter(|j| *j != k && game.fighters[*j].alive).map(|j| (j, [game.fighters[j].x - me[0], game.fighters[j].z - me[1]])).collect();
+            let marks: Vec<(usize, P)> = (0..n).filter(|j| *j != k && game.fighters[*j].alive && (!game.config.unmarked || sees_him(game, k, *j))).map(|j| (j, [game.fighters[j].x - me[0], game.fighters[j].z - me[1]])).collect();
+            if let Some(o) = &mut player.others {
+                o.seldom = game.config.unmarked;
+            }
             player.sees_marks(&marks, game.step);
             player.hears_words(&radio.hears(k, game.step), game.step);
             game.signs_only = player.told_all && !player.looks_for_openings() && !player.behind.needs_picture;

@@ -47,7 +47,7 @@ pub(super) struct Falling<'a> {
 
 impl<'a> Falling<'a> {
     pub fn about(game: &'a Battle, eye: V, sun: V, overcast: bool) -> Self {
-        let day = game.config.dark < 0.25 && game.raid.is_none() && game.homes.is_some();
+        let day = game.config.dark < 0.25 && (!game.in_works() || game.is_open()) && game.homes.is_some();
         let room = game.room_of(eye).filter(|_| day);
         let mut holes = Vec::new();
         if let Some((house, storey)) = room {
@@ -92,12 +92,14 @@ impl<'a> Falling<'a> {
     /// So many times as light it is at this place as its paint says.
     pub fn at(&self, p: V) -> f32 {
         let mut much = 1.0;
+        // Over a cellar of a map the ground lies a hair below where its house ends: the yard over every bunker was shown as a room, nearly black.
+        let lift = if self.game.raid.is_some() { 0.08 } else { 0.0 };
         if let Some((lo, hi, y)) = self.room {
             if p[0] < lo[0] - 0.05 || p[0] > hi[0] + 0.05 || p[2] < lo[1] - 0.05 || p[2] > hi[1] + 0.05 || p[1] < y[0] || p[1] > y[1] {
                 return OUT;
             }
             much = ROOM + self.holes.iter().map(|h| h.gives(p, self.sun)).sum::<f32>().min(MOST + SUN);
-        } else if self.day && self.game.homes.as_ref().is_some_and(|h| h.house_at(p).is_some()) {
+        } else if self.day && self.game.homes.as_ref().is_some_and(|h| h.house_at([p[0], p[1] + lift, p[2]]).is_some()) {
             much = WITHIN;
         }
         if let Some((at, way, strikes, back)) = self.lamp {

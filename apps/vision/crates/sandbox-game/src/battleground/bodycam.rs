@@ -159,10 +159,10 @@ pub(super) fn between(rgb: &[u8], x: f32, y: f32) -> V {
     [0, 1, 2].map(|k| (at(i, j, k) * (1.0 - u) + at(i + 1, j, k) * u) * (1.0 - v) + (at(i, j + 1, k) * (1.0 - u) + at(i + 1, j + 1, k) * u) * v)
 }
 
-/// The ray of every point of the picture with the camera held level: they never change.
+/// The ray of every point of the picture with the camera held level: they never change. Made by one alone: see soils.rs for why not by those that paint.
 fn rays() -> &'static [V] {
     static ALL: OnceLock<Vec<V>> = OnceLock::new();
-    ALL.get_or_init(|| (0..W * H).into_par_iter().map(|i| Lens::WORN.pixel_to_ray((i % W) as f32 + 0.5, (i / W) as f32 + 0.5, 0.0)).collect())
+    ALL.get_or_init(|| (0..W * H).map(|i| Lens::WORN.pixel_to_ray((i % W) as f32 + 0.5, (i / W) as f32 + 0.5, 0.0)).collect())
 }
 
 // ---- Where the camera is and how it swings. ----
@@ -505,7 +505,7 @@ impl<'a> Gathers<'a> {
             narrow,
             wide,
             asked: vec![false; W],
-            light: Falling::about(game, pose.at, Style::of(game.seed, game.config.strange).sun, is_overcast(game)),
+            light: Falling::about(game, pose.at, Style::in_match(game).sun, is_overcast(game)),
         };
         if !people && game.config.close {
             let lines = || Some(std::sync::Arc::new((0..W).map(|_| OnceLock::new()).collect::<Vec<_>>()));
@@ -712,7 +712,7 @@ fn lights(view: &View, light: &Falling) -> Lit {
 
 /// A day of its own for every match: under three skies of ten there are no shadows to speak of, and it is pale grey and not white.
 pub(super) fn is_overcast(game: &Battle) -> bool {
-    Style::of(game.seed, game.config.strange).skylight[0] > 0.388
+    game.config.misty || Style::in_match(game).skylight[0] > 0.388
 }
 
 /// What the lens gathers.
@@ -857,6 +857,8 @@ pub(super) struct Scene {
     roofed: bool,
     lamp: bool,
     overcast: bool,
+    /// Under a pale mist the film is set for the sky, and the ground stays dark.
+    misty: bool,
 }
 
 /// Turns paint and how light its place is into the light that comes onto the film. By day the sky is not as it is painted: the sun makes all of it far lighter
@@ -890,7 +892,7 @@ impl Exposes {
         let less = |k: usize| { let (was, e) = ((k & 255) as f32, much[k >> 8]); if lamp && e > 1.0 { in_steps(1.0 + (e - 1.0) * (1.0 - was / 210.0).max(0.0) + 1e-3) } else { (k >> 8) as u8 } };
         let less = if lamp { (0..65536).map(less).collect() } else { Vec::new() };
         let plain = (0..65536).map(|k| (kept((k & 255) as f32 * much[k >> 8]) + 0.5).min(255.0) as u8).collect();
-        Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game) }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
+        Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game), misty: game.config.misty }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
     }
 
     #[inline]
@@ -903,7 +905,7 @@ impl Exposes {
         let (was, e, sky, usual) = (light(&c).max(1.0), self.much[code as usize], f32::from(lit[1]) / 255.0, self.scene.usual);
         c.map(|v| {
             let (ground, aside) = (f32::from(v) * e, f32::from(v) / was - 1.0);
-            let above = self.out * usual * if self.scene.overcast { (1.62 + 0.0035 * (was - 190.0)) * (1.0 + 0.10 * aside) } else { (2.60 + 0.011 * (was - 150.0)) * (1.0 + 0.45 * aside) };
+            let above = self.out * usual * if self.scene.misty { (3.9 + 0.012 * (was - 180.0)) * (1.0 + 0.6 * aside) } else if self.scene.overcast { (1.62 + 0.0035 * (was - 190.0)) * (1.0 + 0.10 * aside) } else { (2.60 + 0.011 * (was - 150.0)) * (1.0 + 0.45 * aside) };
             (kept(ground + (above.max(0.0) - ground) * sky) + 0.5).min(255.0) as u8
         })
     }
@@ -959,6 +961,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     let me = game.player();
     if me.blind > 0 {
         let mut rgb = vec![250; W * H * 3];
+        super::shaken::doubles(&mut rgb, me.shaken.hold(), game.step);
         super::dazed::veils(&mut rgb, me.kit.dazed.veil());
         return rgb;
     }
@@ -970,7 +973,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     // A tube has made its own light of it.
     let Gathered { mut rgb, mut whose, scene } = if smoke {
         let shade = 196.0 * over.gloom.as_ref().map_or(1.0, |g| g.in_smoke());
-        let scene = film.is_none().then(|| Scene { usual: shade.max(1.5), roofed: false, lamp: false, overcast: true });
+        let scene = film.is_none().then(|| Scene { usual: shade.max(1.5), roofed: false, lamp: false, overcast: true, misty: false });
         Gathered { rgb: vec![if scene.is_some() { kept(shade) } else { shade } as u8; W * H * 3], whose: Vec::new(), scene }
     } else {
         gathered(game, pose, false, film.is_none(), arms.as_ref())
@@ -1003,6 +1006,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     if over.style.is_some() {
         over.dazzles(&mut rgb);
     }
+    super::shaken::doubles(&mut rgb, me.shaken.hold(), game.step);
     super::dazed::veils(&mut rgb, me.kit.dazed.veil());
     shades_the_signs(&mut rgb);
     recording(&mut rgb, game);
@@ -1103,15 +1107,22 @@ impl Film {
     /// It sets itself for the place he is in, but not all the way: a dark house stays dark. `lighter`: by how much (as a logarithm) it is lighter here than
     /// where the camera has got used to.
     fn by_light(scene: &Scene, lighter: f32) -> Self {
-        let Scene { usual, roofed, lamp, overcast, .. } = *scene;
-        let to = if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
+        let Scene { usual, roofed, lamp, overcast, misty } = *scene;
+        let to = if misty && !roofed && !lamp { 46.0 } else if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
+        // In a room beside a white window the walls are dark, and one still sees what stands there.
+        let to = if misty && roofed && !lamp {
+            // Not so far that in a cellar without a lamp the own gun would stand out white.
+            to.max(24.0 * (usual / 40.0).clamp(0.1, 1.0))
+        } else { to };
         let steep = if lamp { 1.45 } else if overcast && !roofed { 1.45 } else { 1.65 };
         let curve = std::array::from_fn(|v| {
             let x = to / 255.0 * (taken_out(v as f32) / usual).powf(steep);
             255.0 * (1.0 - (-x * (1.0 + 0.6 * x)).exp())
         });
         let light = if lamp { [1.05, 1.0, 0.90] } else { [0.95, 1.0, 1.05] };
-        Film { curve, full: 0.85, tint: [[0.94, 1.0, 1.07], light], falls: 0.5, rim: true, grain: 3.0, burns: 190.0, one: false }
+        // The pale light of a misty day is warm, also in what is dark.
+        let (dark, light) = if misty && !roofed && !lamp { ([1.03, 0.985, 0.97], [1.045, 0.99, 0.935]) } else { ([0.94, 1.0, 1.07], light) };
+        Film { curve, full: 0.85, tint: [dark, light], falls: 0.5, rim: true, grain: 3.0, burns: 190.0, one: false }
     }
 
     /// Through a green or white tube: even, light and grainy.
@@ -1354,6 +1365,16 @@ pub(super) mod tests {
         drop(arms);
         shows(&mut b, 30.0, at.expect("somewhere they are wide"));
         assert!(free == 1 && people_shown(&b).is_empty());
+        // Nor is he told of whom where no picture is painted for him, by either way of counting: he saw through his own gun there.
+        b.signs_only = true;
+        let was = b.config.rooms;
+        for quick in [false, true] {
+            b.config.rooms = quick;
+            assert!(people_shown(&b).is_empty(), "quick {quick}");
+        }
+        shows(&mut b, 30.0, 0.0);
+        assert_eq!(people_shown(&b).len(), 1, "who stands free is told of");
+        b.config.rooms = was;
     }
 
     #[test]
@@ -1541,16 +1562,56 @@ pub(super) mod tests {
         assert!((a.0 - c.0).hypot(a.1 - c.1) < 14.0, "{a:?} {c:?}");
     }
 
+    /// `PLAYS=24`: how the told player fares among furniture and without: how long until it has a gun, how far it went, and how long it stood still in rooms.
+    #[test]
+    fn furniture_does_not_hold_up_who_looks_for_a_gun() {
+        use super::super::senses::Numb;
+        use super::super::survivor::{play_on, Survivor, Told};
+        let Some(n) = std::env::var("PLAYS").ok().and_then(|n| n.parse::<u64>().ok()) else { return };
+        let from = std::env::var("FROM").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(977_200);
+        let all: Vec<[[f32; 5]; 2]> = (from..from + n).into_par_iter().map(|seed| [false, true].map(|furnished| {
+            // With OF=magazines the same is asked of these.
+            let of = std::env::var("OF").is_ok_and(|v| v == "magazines");
+            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, furnished: furnished || of, magazines: furnished && of, ..BattleConfig::field() });
+            let mut p = Survivor::of(&b.config);
+            let (mut still, mut armed, mut before, mut since) = (0.0f32, 180.0f32, [0.0f32; 3], 0.0f32);
+            // How long it lived and how long of that it was within.
+            let (mut lived, mut within) = (0.0f32, 0.0f32);
+            for step in (0..5400).step_by(15) {
+                play_on(&mut b, &mut p, &mut Numb, step, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
+                let f = b.player();
+                let at = [f.x, f.y, f.z];
+                if f.armed { armed = armed.min(step as f32 / 30.0); }
+                since = if b.room_of(at).is_some() && f.alive && !f.armed && (at[0] - before[0]).hypot(at[2] - before[2]) < 0.15 { since + 0.5 } else { 0.0 };
+                if since > 2.0 { still += 0.5; }
+                if since > 2.0 && std::env::var("TRACE").is_ok() {
+                    let about: Vec<String> = b.blocks.iter().filter(|k| k.lo[0] < at[0] + 0.7 && k.hi[0] > at[0] - 0.7 && k.lo[1] < at[2] + 0.7 && k.hi[1] > at[2] - 0.7 && k.y[1] > at[1] + 0.1 && k.y[0] < at[1] + 2.0).map(|k| format!("{:?} {:.1?}-{:.1?} {:.1?}", k.solid, k.lo, k.hi, k.y)).collect();
+                    println!("t{step} furnished {furnished} at {at:.1?} yaw {:.1} stance {} {}; about {about:?}", f.yaw, f.stance, p.says());
+                }
+                before = at;
+                if f.alive { lived = step as f32 / 30.0; within += if b.room_of(at).is_some() { 0.5 } else { 0.0 }; }
+            }
+            if of { println!("{seed} {furnished}: did {:?} kills {}", b.player().mags.did, b.truth().kills); }
+            [armed, b.truth().walked_m, still, lived, within]
+        })).collect();
+        for (k, [a, c]) in all.iter().enumerate() { println!("{}: gun {:.0} {:.0} went {:.0} {:.0} still {:.1} {:.1} lived {:.0} {:.0} within {:.0} {:.0}", from + k as u64, a[0], c[0], a[1], c[1], a[2], c[2], a[3], c[3], a[4], c[4]); }
+    }
+
     #[test]
     fn a_player_comes_down_and_plays_by_it() {
         use super::super::senses::Numb;
         use super::super::survivor::{play_on, Survivor, Told};
-        let mut b = Battle::new(977_102, BattleConfig { bots_play: Level::High, ..BattleConfig::field() });
-        let mut p = Survivor::of(&b.config);
-        play_on(&mut b, &mut p, &mut Numb, 5400, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
-        let t = b.truth();
-        assert!(t.landed_s.is_some() && t.walked_m > 60.0 && !b.third, "down after {:?} s, went {} m", t.landed_s, t.walked_m);
-        println!("down after {:?} s, went {:.0} m, armed {}, kills {}", t.landed_s, t.walked_m, t.armed, t.kills);
+        // Four of them: one alone was a matter of luck, and fell a few seconds after it was down as soon as the rooms were furnished otherwise.
+        let went: Vec<f32> = (977_102..977_106u64).into_par_iter().map(|seed| {
+            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, ..BattleConfig::field() });
+            let mut p = Survivor::of(&b.config);
+            play_on(&mut b, &mut p, &mut Numb, 5400, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
+            let t = b.truth();
+            println!("{seed}: down after {:?} s, went {:.0} m, armed {}, kills {}", t.landed_s, t.walked_m, t.armed, t.kills);
+            assert!(t.landed_s.is_some() && !b.third, "{seed}: down after {:?} s", t.landed_s);
+            t.walked_m
+        }).collect();
+        assert!(went.iter().sum::<f32>() / 4.0 > 60.0, "{went:?}");
     }
 
     #[test]

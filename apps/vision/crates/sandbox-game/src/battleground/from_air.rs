@@ -288,7 +288,7 @@ pub fn filmed(game: &Battle, hung: &Hung, turns: [f32; 2]) -> GameFrame {
 
 /// `film`: it comes onto the film of a body camera that turns so fast.
 fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> GameFrame {
-    let style = Style::of(game.seed, game.config.strange);
+    let style = Style::in_match(game);
     let warm = cam.tube == THERMAL;
     let part = if warm { night_sights::SMOKE_HIDES } else { 1.0 };
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
@@ -310,15 +310,14 @@ fn drawn(game: &Battle, cam: &AirCam, frame: Frame, film: Option<[f32; 2]>) -> G
             }
         }
     });
-    if game.config.faces_blurred {
+    if game.config.faces_blurred && game.watched {
         let skin: Vec<super::mosaic::Skin> = done.iter().enumerate().filter_map(|(k, part)| part.as_ref().map(|p| (k, p))).flat_map(|(k, part)| part.faces.iter().enumerate().filter(|(_, f)| **f > 0).map(move |(i, f)| ((k % PARTS.0 * PART + i % PART) as u32, (k / PARTS.0 * PART + i / PART) as u32, f - 1))).collect();
         let heads = |f: u32| {
-            let m = &scene.figures[f as usize].m;
-            let face = m.world(m.face?.0);
+            let face = scene.figures[f as usize].m.shows_face_to(frame.at)?;
             let [x, y, z] = frame.place(face);
             (z > 0.2).then(|| super::mosaic::Head { at: (x, y), wide: if frame.bent.is_some() { frame.points_to_a_metre(face) * super::mosaic::WIDE_M } else { frame.focal * super::mosaic::WIDE_M / z } })
         };
-        let over = super::mosaic::blurred(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] });
+        let over = super::mosaic::covered(&skin, &heads, &|x, y| { let i = (y as usize * W + x as usize) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] }, (W, H));
         over.into_iter().for_each(|(x, y, c)| rgb[(y as usize * W + x as usize) * 3..][..3].copy_from_slice(&c));
     }
     let at = |p: V| { let [x, y, z] = frame.place(p); (z > 0.2).then_some((x, y, z)) };
@@ -360,7 +359,7 @@ pub fn shown_through(game: &Battle, hung: &Hung) -> Vec<(usize, u32, f32, f32, u
 }
 
 fn shown_by(game: &Battle, cam: &AirCam, frame: Frame) -> Vec<(usize, u32, f32, f32, usize, usize)> {
-    let style = Style::of(game.seed, game.config.strange);
+    let style = Style::in_match(game);
     let part = if cam.tube == THERMAL { night_sights::SMOKE_HIDES } else { 1.0 };
     if game.clouds.iter().any(|c| dot(sub(c.at, cam.at), sub(c.at, cam.at)).sqrt() < c.radius() * 0.85 * part) {
         return Vec::new();
@@ -402,7 +401,7 @@ fn lukewarm(rgb: &mut [u8], whose: &[u16]) {
 /// Truth: how many metres of its line of sight go by until something stands in the way of every second point of every second row, 512 to a row; not finite
 /// where that is the sky. For measuring, and for drills that are to go faster than pictures can be painted.
 pub fn metres_to_all(game: &Battle, cam: &AirCam) -> Vec<f32> {
-    let style = Style::of(game.seed, game.config.strange);
+    let style = Style::in_match(game);
     let scene = Scene::made(game, cam, cam.frame(), &style, For::Metres);
     let done = scene.parts();
     (0..W / 2 * (H / 2)).map(|i| (i % (W / 2) * 2 + 1, i / (W / 2) * 2 + 1)).map(|(x, y)| done[y / PART * PARTS.0 + x / PART].as_ref().map_or(f32::INFINITY, |p| p.far[y % PART * PART + x % PART])).collect()
@@ -460,6 +459,8 @@ impl Met {
 
 /// Somebody or something as a true shape.
 struct Figure<'s> {
+    /// A thing of a room (props.rs).
+    thing: bool,
     m: Model,
     look: Look<'s>,
     /// His number and one, 0 if it is nobody who lives.
@@ -662,7 +663,7 @@ impl<'a> Scene<'a> {
                 }
                 // Whatever stands there is no higher than this; a works has storeys below its ground.
                 let y = game.land.surface(x, z);
-                let low = if game.raid.is_some() { 30.0 } else { 6.0 };
+                let low = if game.in_works() { 30.0 } else { 6.0 };
                 if self.frame.holds([x - CELL, y - low, z - CELL], [x + CELL, y + 24.0, z + CELL]).is_none() {
                     continue;
                 }
@@ -728,6 +729,9 @@ impl<'a> Scene<'a> {
         let yaw = if d[0].hypot(d[2]) < 0.05 { self.yaw } else { d[0].atan2(d[2]) };
         let look = Look { eye: [c.x - as_near * yaw.sin(), c.y + 1.0, c.z - as_near * yaw.cos()], yaw, focal: f.focal * as_near / far, horizon: H as f32 / 2.0, style: self.style };
         m.seen_from(&look, &|p| eye.sunny(p));
+        if let What::Prop(p) = c.what {
+            eye.dresses_prop(p, &mut m);
+        }
         let rects: Vec<Rect> = m.all.iter().map(|s| {
             let [a, b] = s.ends.map(|(p, r)| (m.world(p), r));
             let at = |k: usize| ((a.0[k] - a.1).min(b.0[k] - b.1), (a.0[k] + a.1).max(b.0[k] + b.1));
@@ -740,14 +744,20 @@ impl<'a> Scene<'a> {
         let s = self.style.sun;
         let long = (m.tall / s[1].max(0.05)).min(6.0);
         let (from, to) = (m.at, [m.at[0] - s[0] * long, m.at[1], m.at[2] - s[2] * long]);
-        let dark = f.holds([from[0].min(to[0]) - 2.2, from[1] - 0.6, from[2].min(to[2]) - 2.2], [from[0].max(to[0]) + 2.2, from[1] + 0.6, from[2].max(to[2]) + 2.2]);
+        // Of a thing only the patches under it darken the ground: as far as they reach, and nowhere if it has none.
+        let dark = if matches!(c.what, What::Prop(_)) {
+            let patches = m.dark.iter().map(|d| ([d.from[0].min(d.to[0]) - d.wide, d.from[1].min(d.to[1]) - d.wide], [d.from[0].max(d.to[0]) + d.wide, d.from[1].max(d.to[1]) + d.wide]));
+            patches.reduce(|a, b| ([a.0[0].min(b.0[0]), a.0[1].min(b.0[1])], [a.1[0].max(b.1[0]), a.1[1].max(b.1[1])])).and_then(|(lo, hi)| f.holds([m.at[0] + lo[0], m.at[1] - 0.5, m.at[2] + lo[1]], [m.at[0] + hi[0], m.at[1] + 0.5, m.at[2] + hi[1]]))
+        } else {
+            f.holds([from[0].min(to[0]) - 2.2, from[1] - 0.6, from[2].min(to[2]) - 2.2], [from[0].max(to[0]) + 2.2, from[1] + 0.6, from[2].max(to[2]) + 2.2])
+        };
         if rect.is_none() && dark.is_none() {
             return None;
         }
         let (who, given) = match c.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
         let eye_there = m.turn(sub(f.at, m.at));
         let round = m.all.iter().flat_map(|s| s.ends).map(|(p, r)| dot(p, p).sqrt() + r).fold(0.0, f32::max);
-        Some(Figure { look, who, given, far, as_near, rect: rect.unwrap_or([0.0, 0.0, -1.0, -1.0]), rects, dark, eye: eye_there, begin: (dot(eye_there, eye_there).sqrt() - round - 0.5).max(0.0), m })
+        Some(Figure { thing: matches!(c.what, What::Prop(_)), look, who, given, far, as_near, rect: rect.unwrap_or([0.0, 0.0, -1.0, -1.0]), rects, dark, eye: eye_there, begin: (dot(eye_there, eye_there).sqrt() - round - 0.5).max(0.0), m })
     }
 
     /// Trees and bushes as the small pictures they are made of, turned to the camera.
@@ -1030,7 +1040,7 @@ impl<'a> Scene<'a> {
         if let Some(b) = between.filter(|b| n == 0 && best.as_ref().is_none_or(|met| b.t < met.t * 0.98)) {
             return b;
         }
-        let land = if self.game.raid.is_some() && best.is_some() {
+        let land = if self.game.in_works() && best.is_some() {
             None
         } else {
             let most = best.map_or(f32::INFINITY, |b| b.t);
@@ -1538,7 +1548,9 @@ impl Scene<'_> {
     /// People and things over the ground. Says of whom leaves hide nothing: who has just fired is seen through them, here as everywhere.
     fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16], faces: &mut Vec<(u32, V)>) -> Vec<bool> {
         let mut given = Vec::new();
-        let blurs = self.game.config.faces_blurred && !self.truth;
+        // Where a thing of a room has been painted, what comes after has to be nearer than it.
+        let mut things = Vec::new();
+        let blurs = self.game.config.faces_blurred && self.game.watched && !self.truth;
         for (n, f) in list.figures.iter().map(|i| (*i, &self.figures[*i as usize])) {
             let (a, b) = ([x0 as f32, y0 as f32], [(x0 + PART) as f32, (y0 + PART) as f32]);
             let some: Vec<u32> = (0..f.rects.len() as u32).filter(|i| { let r = &f.rects[*i as usize]; r[0] < b[0] + 1.0 && r[2] > a[0] - 1.0 && r[1] < b[1] + 1.0 && r[3] > a[1] - 1.0 }).collect();
@@ -1550,12 +1562,20 @@ impl Scene<'_> {
                 if x < f.rect[0] || x > f.rect[2] || y < f.rect[1] || y > f.rect[3] {
                     continue;
                 }
-                let Some(dot) = f.dot(&self.frame, x, y, &some).filter(|dot| dot.t < own[i].t + 0.12) else { continue };
+                // A thing of a room stands close to walls and other things: it hides behind whatever is nearer, by a finger.
+                let behind = if f.thing { far[i].min(own[i].t) + 0.04 } else if !things.is_empty() && things[i] { far[i] + 0.05 } else { own[i].t + 0.12 };
+                let Some(dot) = f.dot(&self.frame, x, y, &some).filter(|dot| dot.t < behind) else { continue };
                 let hidden = if own[i].key == 0 && !f.given { self.in_grass(x, y, dot.t) } else { 0.0 };
-                let fills = dot.fills * (1.0 - hidden);
+                let fills = dot.fills * (1.0 - hidden) * f.m.fade;
                 rgb[i] = mix(rgb[i], self.hazy(dot.c, dot.t), fills);
                 if fills >= 0.5 {
                     (whose[i], far[i]) = (f.who, dot.t);
+                    if f.thing {
+                        things.resize(PART * PART, false);
+                    }
+                    if !things.is_empty() {
+                        things[i] = f.thing;
+                    }
                     if blurs && (dot.face || !faces.is_empty()) {
                         faces.resize(PART * PART, (0, [0.0; 3]));
                         faces[i] = (if dot.face && fills >= 0.999 { n + 1 } else { 0 }, rgb[i]);

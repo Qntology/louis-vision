@@ -167,7 +167,7 @@ impl Battle {
     /// Begins to kick in a shut door. False: he cannot just now.
     pub(super) fn kicks_in(&mut self, i: usize, d: usize) -> bool {
         let f = &self.fighters[i];
-        if !self.config.kicks_doors || f.boots.kick.is_some() || f.stance == 2 || f.swims || f.has_no_hand() || f.throw_left > 0 || !self.is_shut(d) || self.doors[d].opens || self.wants_key(d).is_some() {
+        if !self.config.kicks_doors || f.boots.kick.is_some() || f.stance == 2 || f.swims || f.has_no_hand() || f.throw_left > 0 || !self.is_shut(d) || self.doors[d].opens || self.in_works() && self.wants_key(d).is_some() {
             return false;
         }
         let (at, _) = self.before_the_lock(i, d);
@@ -197,7 +197,7 @@ impl Battle {
             let aslant = turn_between(ax.atan2(az), (at[0] - to[0]).atan2(at[2] - to[1])).abs();
             let mut there = off < 0.07 || (0.86..1.08).contains(&ax.hypot(az)) && aslant < 0.32;
             if !there {
-                self.walk(i, dx.atan2(dz), COMES_M_PER_S.min(off / STEP_S));
+                self.sets_his_feet(i, dx.atan2(dz), COMES_M_PER_S.min(off / STEP_S));
                 let f = &self.fighters[i];
                 there = (f.x - here.0).hypot(f.z - here.1) < 0.02;
             }
@@ -276,6 +276,8 @@ impl Battle {
             return;
         }
         (s.opens, s.hard, s.shakes) = (true, true, false);
+        // On the island a lock gives way with the door. Those of the works are of steel, and nobody kicks them.
+        self.breaks_the_lock(d);
         self.in_his_seat(i, |b| b.tally.doors += 1);
         self.throws_back(i, d, outside);
         self.leaf_breaks_panes(i, d);

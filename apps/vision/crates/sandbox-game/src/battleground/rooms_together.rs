@@ -63,7 +63,7 @@ impl Survivor {
         o.squad.known(self.now).filter(|(_, m)| m.when + 2 >= self.now && m.doing != Doing::Down).map(|(k, m)| (k, m, [m.at[0] - me[0] + at[0], m.at[1] - me[1] + at[1]])).collect()
     }
 
-    fn my_number(&self) -> usize {
+    pub(super) fn my_number(&self) -> usize {
         self.others.as_ref().map_or(0, |o| o.squad.me)
     }
 

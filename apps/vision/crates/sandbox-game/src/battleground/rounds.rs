@@ -66,7 +66,8 @@ impl Battle {
     /// Of which kind a round is that somebody fires now. In every other match there is one.
     pub(super) fn round_of(&self, i: usize) -> Option<&'static Round> {
         let r = self.raid.as_ref()?;
-        let kind = if i == self.seat() { r.pouch.loaded[usize::from(self.fighters[i].kit.second)] } else { r.kinds.get(i).copied().unwrap_or(PLAIN) };
+        let second = usize::from(self.fighters[i].kit.second);
+        let kind = if i == self.seat() { r.pouch.loaded[second] } else if let Some(p) = self.pack_of(i) { p.pouch.loaded[second] } else { r.kinds.get(i).copied().unwrap_or(PLAIN) };
         Some(&ROUNDS[kind as usize % KINDS])
     }
 

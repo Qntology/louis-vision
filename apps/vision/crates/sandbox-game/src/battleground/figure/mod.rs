@@ -10,8 +10,12 @@ pub mod form;
 pub mod gloves;
 pub mod goods;
 pub mod gun_bodies;
+#[cfg(test)]
+mod hands_look;
 pub mod gun_parts;
 pub mod people;
+pub mod reloads;
+pub mod rig;
 pub mod persons;
 pub mod rifles;
 pub mod stuff;
@@ -21,7 +25,7 @@ pub mod wares;
 
 use super::look::Style;
 use super::view::{FRAME_H, FRAME_W};
-use solid::{add, dot, lights, mul, sub, unit, Hit, Kind, Solid, V};
+use solid::{add, dot, len, lights, mul, sub, unit, Hit, Kind, Solid, V};
 
 const H: usize = FRAME_H as usize;
 /// Nearer than this a figure throws a shadow on itself and on the ground; farther there is only the dark at its feet.
@@ -111,6 +115,8 @@ pub struct Model {
     pub open: [f32; 3],
     /// Nothing of it is seen below this height: the water.
     pub from_y: f32,
+    /// How much of it is there: less than all where it is about to be too far to be drawn, so that it does not vanish at once.
+    pub fade: f32,
     pub(super) tall: f32,
     /// A ball about all of it: its middle and the square of its size.
     round: (V, f32),
@@ -170,7 +176,7 @@ impl Model {
             let r = ends().map(|(p, r)| solid::len(sub(p, mid)) + r).fold(0.0, f32::max);
             ((mid, r * r), some.to_vec())
         }).collect();
-        Model { rows: (0, 0), casts, cast: std::sync::OnceLock::new(), net: (0.0, 0.0), shade: [1.0; 3], turned: yaw.sin_cos(), detailed: false, shades: Vec::new(), face: None, round: (mid, round * round), sun: [0.0, 1.0, 0.0], shadow: [0.0; 3], reach: 0.0, strip: [0.0; 3], at, yaw, lean: [0.0; 2], ground: [0.0; 2], all, dark: Vec::new(), flash: None, stands: true, open: [1.0; 3], from_y: f32::NEG_INFINITY, tall, seen: Vec::new(), order: Vec::new(), columns: None }
+        Model { rows: (0, 0), casts, cast: std::sync::OnceLock::new(), net: (0.0, 0.0), shade: [1.0; 3], turned: yaw.sin_cos(), detailed: false, shades: Vec::new(), face: None, round: (mid, round * round), sun: [0.0, 1.0, 0.0], shadow: [0.0; 3], reach: 0.0, strip: [0.0; 3], at, yaw, lean: [0.0; 2], ground: [0.0; 2], all, dark: Vec::new(), flash: None, stands: true, open: [1.0; 3], from_y: f32::NEG_INFINITY, fade: 1.0, tall, seen: Vec::new(), order: Vec::new(), columns: None }
     }
 
     /// From now on its light is that of stuff.rs.
@@ -196,6 +202,14 @@ impl Model {
     pub fn world(&self, p: V) -> V {
         let (s, c) = self.turned;
         add(self.at, [p[0] * c + p[2] * s, p[1] + p[0] * self.lean[0] + p[2] * self.lean[1], p[2] * c - p[0] * s])
+    }
+
+    /// The middle of his head in the world, if his face can be seen from there: before him, or from a side as far as the ear.
+    pub(crate) fn shows_face_to(&self, from: V) -> Option<V> {
+        let (head, axes) = self.face.as_ref()?;
+        let (at, before) = (self.world(*head), self.world(add(*head, axes[2])));
+        let (to, looks) = (sub(from, at), sub(before, at));
+        (dot(to, looks) > -0.34 * len(to)).then_some(at)
     }
 
     /// A way in the world as it is in the model.

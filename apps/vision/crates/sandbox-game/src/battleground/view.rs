@@ -190,6 +190,8 @@ pub(super) enum What<'a> {
     Drone(u8, f32, bool),
     /// A wire over the ground, and what hangs at its end.
     Trip(&'a super::tripwire::Trip),
+    /// What of a house is only drawn (props.rs).
+    Prop(&'a super::props::Prop),
 }
 
 /// The points of faces in a line, each with the number of its card and its paint; and the number of the card that is being drawn.
@@ -269,7 +271,7 @@ impl<'a> View<'a> {
         let me = game.player();
         let half_view = if game.aiming { 22.0f32 } else { 40.0 };
         let focal = if game.config.official_screen && !game.aiming { OFFICIAL_FOCAL } else { W as f32 / 2.0 / half_view.to_radians().tan() };
-        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::of(game.seed, game.config.strange)), gloom: None, worn: None, fars: None, wants: None }
+        View { game, eye: game.camera(), yaw: me.yaw + game.looks_aside, focal, horizon: H as f32 / 2.0 + focal * game.looks_up().tan(), rgb: vec![0; W * H * 3], style: game.config.close.then(|| Style::in_match(game)), gloom: None, worn: None, fars: None, wants: None }
     }
 
     /// What the camera on his chest looks at, as a pinhole of this focal length would have it, or for what is laid over its picture. `dark`: whether it is
@@ -366,6 +368,7 @@ impl<'a> View<'a> {
                 }
                 rgb
             };
+            super::shaken::doubles(&mut rgb, game.player().shaken.hold(), game.step);
             super::dazed::veils(&mut rgb, game.player().kit.dazed.veil());
             if let Some(h) = &hung {
                 super::bodycam::air_signs(&mut rgb, game, h);
@@ -438,6 +441,7 @@ impl<'a> View<'a> {
             self.glares(&mut rgb);
         }
         self.through_the_tube(&mut rgb, &whose);
+        super::shaken::doubles(&mut rgb, self.game.player().shaken.hold(), self.game.step);
         super::dazed::veils(&mut rgb, self.game.player().kit.dazed.veil());
         GameFrame { width: FRAME_W, height: FRAME_H, rgb }
     }
@@ -461,7 +465,7 @@ impl<'a> View<'a> {
     /// Every upright line of the picture, and to whom each of its points belongs: 0 to nobody, else his number and one.
     /// `people`: only the lines somebody else could stand in; the others stay black and belong to nobody, and so do those that are not `asked` for.
     pub(super) fn columns(&self, people: bool, asked: &(dyn Fn(usize) -> bool + Sync)) -> (Vec<[[u8; 3]; H]>, Vec<[u16; H]>) {
-        let blurs = self.game.config.faces_blurred && !people;
+        let blurs = self.game.config.faces_blurred && self.game.watched && !people;
         let t = took::now();
         let mut cards = self.cards();
         self.shapes(&mut cards);
@@ -472,7 +476,17 @@ impl<'a> View<'a> {
             let far = dx.hypot(dz).max(0.05);
             if let Some(m) = &card.model {
                 if let Some((a, b)) = m.columns {
-                    by_column[a as usize..=b as usize].iter_mut().for_each(|column| column.push((far, i as u32)));
+                    // A thing of a room stands against walls and furniture: along every line it lies where its box begins, not where its middle is.
+                    for (x, column) in (a as usize..).zip(&mut by_column[a as usize..=b as usize]) {
+                        let far = match card.what {
+                            What::Prop(p) => {
+                                let way = self.yaw + ((x as f32 + 0.5 - W as f32 / 2.0) / self.focal).atan();
+                                p.begins([self.eye[0], self.eye[2]], [way.sin(), way.cos()]).map_or(far, |near| near.max(0.05))
+                            }
+                            _ => far,
+                        };
+                        column.push((far, i as u32));
+                    }
                 }
                 continue;
             }
@@ -507,14 +521,13 @@ impl<'a> View<'a> {
         }).unzip();
         let skin = skin.concat();
         let heads = |c: u32| {
-            let m = cards[c as usize].model.as_ref()?;
-            let p = m.world(m.face?.0);
+            let p = cards[c as usize].model.as_ref()?.shows_face_to(self.eye)?;
             let d = [0, 1, 2].map(|k| p[k] - self.eye[k]);
             let (s, c) = self.yaw.sin_cos();
             let (ahead, aside) = (d[0] * s + d[2] * c, d[0] * c - d[2] * s);
             (ahead > 0.1).then(|| super::mosaic::Head { at: (W as f32 / 2.0 + self.focal * aside / ahead, self.horizon - self.focal * d[1] / ahead), wide: self.focal * super::mosaic::WIDE_M / ahead })
         };
-        let over = super::mosaic::blurred(&skin, &heads, &|x, y| lines.0[x as usize][y as usize]);
+        let over = super::mosaic::covered(&skin, &heads, &|x, y| lines.0[x as usize][y as usize], (W, H));
         over.into_iter().for_each(|(x, y, c)| lines.0[x as usize][y as usize] = c);
         lines
     }
@@ -522,7 +535,7 @@ impl<'a> View<'a> {
     /// The sun in the dust of the room he is in, by day and with more detail.
     fn beams(&self) -> Vec<super::houses::Beam> {
         let game = self.game;
-        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && game.raid.is_none())) else { return Vec::new() };
+        let (Some(style), Some(homes)) = (&self.style, game.homes.as_ref().filter(|_| game.config.detailed && game.config.dark < 0.3 && (!game.in_works() || game.is_open()))) else { return Vec::new() };
         game.room_of(self.eye).map_or(Vec::new(), |(house, storey)| homes.beams(house, storey as usize, style.sun, &|at| self.sunny(at)))
     }
 
@@ -580,7 +593,20 @@ impl<'a> View<'a> {
         let drones = game.drones.iter().filter(|d| d.at != self.eye && near(d.at[0], d.at[2], 160.0)).map(|d| Card { x: d.at[0], y: d.at[1] - 0.07, z: d.at[2], half: 0.3, what: What::Drone(d.camera, d.round, d.is_whole()), model: None });
         let wrecks = game.wrecks.iter().filter(|at| near(at[0], at[2], 60.0)).map(|at| Card { x: at[0], y: at[1] - 0.05, z: at[2], half: 0.3, what: What::Drone(0, at[0] * 7.0, false), model: None });
         let trips = game.trips.iter().filter(|t| near(t.ends[0][0], t.ends[0][2], 30.0)).map(|t| Card { x: t.ends[0][0], y: t.ends[0][1], z: t.ends[0][2], half: 5.0, what: What::Trip(t), model: None });
-        people.chain(drones).chain(wrecks).chain(trips).chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
+        // What of the houses is only drawn, as far as each is worth it. One storey is hidden from another, and from outside one sees little.
+        let home = (!game.props().is_empty()).then(|| game.room_of(self.eye)).flatten();
+        let seen = move |p: &&super::props::Prop| {
+            let ([x, z], half) = p.middle();
+            let far = (x - self.eye[0]).hypot(z - self.eye[2]);
+            if p.house == super::outdoor_things::NOWHERE {
+                return far < p.reach + half;
+            }
+            let inside = home.is_some_and(|(h, _)| h == p.house as usize);
+            let same = home.is_some_and(|(_, s)| s == p.storey || p.climbs && s == p.storey + 1);
+            far < p.reach + half && if inside { same } else { far < 30.0 + half && self.eye[1] < p.at[1] + 3.5 + 0.7 * far }
+        };
+        let props = game.props().iter().filter(seen).map(|p| { let ([x, z], half) = p.middle(); Card { x, y: p.at[1], z, half: half + 0.3, what: What::Prop(p), model: None } });
+        props.chain(people).chain(drones).chain(wrecks).chain(trips).chain(wares).chain(lying).chain(bits).chain(kicks).chain(plane).chain(canopy).chain(shards).chain(bodies).chain(boxes).chain(flying).chain(clouds).chain(cars).chain(things.map(|l| Card { x: l.x, y: l.y, z: l.z, half: 0.45, what: What::Thing(l.kind), model: None })).collect()
     }
 
     fn look(&self) -> Option<Look<'_>> {
@@ -605,8 +631,34 @@ impl<'a> View<'a> {
                 return;
             };
             model.seen_from(&look, &|p| self.sunny(p));
+            if let What::Prop(p) = c.what {
+                self.dresses_prop(p, &mut model);
+            }
             c.model = Some(model);
         });
+    }
+
+    /// What a thing gets before it is looked at: the light of its room, and over the last quarter of the way to where it is no more drawn it thins out.
+    pub(super) fn dresses_prop(&self, p: &super::props::Prop, m: &mut Model) {
+        self.lights_indoors(p, m);
+        let ([x, z], half) = p.middle();
+        let far = (x - self.eye[0]).hypot(z - self.eye[2]) - half;
+        m.fade = ((p.reach - far) / (0.25 * p.reach)).clamp(0.0, 1.0);
+        if m.fade < 1.0 {
+            m.dark.iter_mut().for_each(|d| d.deep *= m.fade);
+        }
+    }
+
+    /// A thing of a room gets the light of the room, not that of the open shade: its paints are made so much lighter or darker.
+    pub(super) fn lights_indoors(&self, p: &super::props::Prop, m: &mut Model) {
+        let (Some(style), Some(homes)) = (&self.style, &self.game.homes) else { return };
+        let Some(by) = homes.indoors(style, self.game, p.house as usize, p.at) else { return };
+        m.open = [0.0; 3];
+        for s in &mut m.all {
+            for c in [&mut s.paint.c, &mut s.paint.c2, &mut s.paint.c3] {
+                *c = std::array::from_fn(|k| c[k] * by[k]);
+            }
+        }
     }
 
     /// The true shape of the `n`th of them, where a point of the picture is `point` metres wide. Smoke has none, nor has he into whose neck the eye was pushed.
@@ -617,8 +669,15 @@ impl<'a> View<'a> {
         let at = [c.x, c.y, c.z];
         Some(match c.what {
             What::Smoke(_) => return None,
+            What::Prop(p) => p.model(point)?,
             // The eye behind his shoulder is pushed into his neck by a wall: then he is not drawn.
             What::Person(f, i) if i == game.me && f.is_not_drawn_from(self.eye) => return None,
+            // What a hurt arm adds to a reload is not for the figure to know: it does all of it, only slower.
+            What::Person(f, i) if game.config.detailed && f.reload_left > 0 && game.wounds_load(i) > 1.0 => {
+                let mut as_if = f.clone();
+                as_if.reload_left = figure::reloads::left_when_sound(f, game.wounds_load(i));
+                figure::people::somebody(game.seed, &as_if, i, game.doing(i), lean(c, f.yaw), point)
+            }
             What::Person(f, i) => figure::people::somebody(game.seed, f, i, game.doing(i), lean(c, f.yaw), point),
             What::Body(f, i) if game.config.detailed => figure::persons::fallen(game.seed, f, i, game.band_of(i), lean(c, f.yaw), point),
             What::Body(f, i) => figure::people::fallen(game.seed, f, i, lean(c, f.yaw), point),
@@ -751,8 +810,8 @@ impl<'a> View<'a> {
         // The highest the ground rises in the picture, to a part of a row.
         let mut crest = H as f32;
         let lately = super::houses::Lately::new();
-        // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them.
-        let ends = if game.raid.is_some() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
+        // In a works one stands on slabs everywhere: neither land nor sky is ever seen, and nobody has to paint them. Some maps have a sky, and land beyond their walls.
+        let ends = if game.in_works() && !game.is_open() { 0.0 } else if self.style.is_some() { outdoors::LAND_ENDS_M } else { FAR * 1.4 };
         let turf_at = |green: &super::green::Green, far: f32| plants::Turf::at(green, &game.land, self.style.as_ref().expect("with `close`"), ex + dx * far, ez + dz * far, far);
         // Every row of a step gets the look of its own place, else the steps would show as bands.
         let sod_at = |at: f32, turf: &plants::Turf| self.sod(turf, ex + dx * at, ez + dz * at, at, curtain);
@@ -888,7 +947,7 @@ impl<'a> View<'a> {
             }
         }
         let t = took::add(4, t);
-        for y in 0..if game.raid.is_some() { 0 } else { filled } {
+        for y in 0..if game.in_works() && !game.is_open() { 0 } else { filled } {
             if let Some(style) = &self.style {
                 if y > 0 && y + 1 < filled && !wanted(wants, y) {
                     out[y] = out[y - 1];
@@ -1171,14 +1230,16 @@ impl<'a> View<'a> {
         let square = (1.0 + ((x as f32 + 0.5 - W as f32 / 2.0) / self.focal).powi(2)).sqrt();
         let high = |y: usize, at: f32| self.eye[1] + (self.horizon - y as f32 - 0.5) / self.focal * at / square - card.y;
         let legs = match card.what { What::Person(f, _) => [0.8, 0.45, 0.25][f.stance], _ => 0.0 };
-        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && (depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 || depth_of[y] < at - 0.05 && high(y, at) < legs) } else { depth_of[y] < at - 0.4 };
+        // A floor or a table top hides what of a room lies a finger under it.
+        let under = if matches!(card.what, What::Prop(_)) { 0.06 } else { 0.4 };
+        let hidden = |y: usize, at: f32| if grassy[y] { !seen_through && (depth_of[y] < far.min(at.max(far - 0.6)) - 0.4 || depth_of[y] < at - 0.05 && high(y, at) < legs) } else { depth_of[y] < at - under };
         m.draw(&look, x, &hidden, &mut |y, dot| {
             if dot.far >= nearest[y] {
                 return;
             }
             let glows = dot.far.is_nan();
             // Between the blades the lowest part of him goes over into the grass.
-            let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills };
+            let fills = if !glows && legs > 0.0 && grassy[y] && !seen_through { dot.fills * (0.25 + high(y, dot.far) / 0.2).clamp(0.0, 1.0) } else { dot.fills } * m.fade;
             let c = if glows { dot.c } else { self.lit(dot.c, dot.far, curtain) };
             out[y] = ink(mix(out[y].map(f32::from), c, fills));
             if glows && !flares.is_empty() {
@@ -1213,7 +1274,7 @@ impl<'a> View<'a> {
             What::Box => 0.5,
             What::Thing(_) => 0.4,
             What::Smoke(r) => 2.0 * r,
-            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) => return,
+            What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) | What::Prop(_) => return,
             What::Car(_) => 1.45,
         };
         let row = |h: f32| self.horizon - self.focal * (card.y + h - self.eye[1]) / depth;
@@ -1228,7 +1289,7 @@ impl<'a> View<'a> {
                 What::Body(f, i) => body(f, i, u, h, turn_between(self.yaw + off, f.yaw)),
                 What::Box => death_box(u, h),
                 What::Thing(kind) => thing(kind, u, h),
-                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) => None,
+                What::Shards(_) | What::Plane(_) | What::Canopy(..) | What::Find(_) | What::Ware(_) | What::Bits(_) | What::Kicks(_) | What::Drone(..) | What::Trip(_) | What::Prop(_) => None,
                 What::Car(c) => car(c, u, h, turn_between(self.yaw + off, c.yaw)),
                 What::Smoke(r) => (u.hypot(h - r) < r * (0.9 + 0.1 * grain(9, u * 1.5, h * 1.5))).then(|| ([206.0; 3].map(|v| v * (0.86 + 0.14 * grain(8, u, h))), false)),
             };
@@ -1332,6 +1393,7 @@ impl<'a> View<'a> {
             self.number(MAG_AT.0, MAG_AT.1, me.mag, MAG_AT.2, if me.mag == 0 { [230.0, 60.0, 50.0] } else { white });
             self.number(SPARE_AT.0, SPARE_AT.1, me.spare, SPARE_AT.2, [190.0; 3]);
         }
+        self.magazine_signs();
         if me.armed && game.config.like {
             self.fill(MODE_AT.0 - 4, MODE_AT.1 - 4, 40, 16, [30.0; 3]);
             for k in 0..if super::real::GUNS[me.gun as usize].auto { 3 } else { 1 } {
@@ -1395,7 +1457,7 @@ impl<'a> View<'a> {
         let game = self.game;
         let me = game.player();
         let size = game.config.size_m;
-        let shows = if game.raid.is_some() { super::raid_signs::MAP_M } else { MAP_SHOWS_M };
+        let shows = if game.in_works() { super::raid_signs::MAP_M } else { MAP_SHOWS_M };
         self.chart(MAP_AT, MAP_PX, (me.x, me.z), shows / MAP_PX as f32);
         let (shrinking, left) = game.zone_clock_s();
         if game.config.like || game.config.streamed {
@@ -1481,7 +1543,7 @@ fn plan_px(size: f32) -> usize {
 /// The whole island on [`plan_px`] by as many points, the far side first.
 fn from_above(game: &Battle) -> Vec<[f32; 3]> {
     let across = plan_px(game.config.size_m);
-    if game.raid.is_some() {
+    if game.in_works() {
         return super::raid_signs::floor_plan(game, across);
     }
     let scale = game.config.size_m / across as f32;

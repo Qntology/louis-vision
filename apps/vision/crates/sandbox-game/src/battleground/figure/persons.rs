@@ -9,9 +9,11 @@ use super::super::armour::Kit;
 use super::super::wear::{Before, EARS, EYES, NIGHT};
 use super::super::world::Fighter;
 use super::armour::{helmet_paint, vest_paint, Trunk};
-use super::people::{bend, lies, pose_of, Doing, Head, Pose, Wear, FORE, HIP, MUZZLE, SHIN, SHOULDER, THIGH, UPPER};
+use super::people::{bend, lies, Doing, Head, Pose, Wear, HIP, MUZZLE, SHIN, THIGH};
 use super::gloves::{at_the_fore_end, at_the_grip, free, Soft};
 use super::rifles::{self, of, steel, Bench, Cycle, POLY, RUBBER, STEEL};
+use super::reloads::{Frame, Moment};
+use super::rig::{self, Hand, Rig};
 use super::solid::{add, cross, dot, frame, len, lerp, mul, paint, sub, unit, Heap, Kind, Paint, V};
 use super::{dark, Model};
 
@@ -102,15 +104,18 @@ fn made_sleeve(all: &mut Heap, shoulder: V, elbow: V, wrist: V, out: V, wide: [f
 }
 
 /// Both hands about a gun: palms, and fingers of two joints that close round the grip and the fore end. `left`: how far before the grip the left one holds.
-pub fn hands(b: &mut Bench, left: Option<f32>, c: Paint, backs: Paint) {
+pub fn hands(b: &mut Bench, right: bool, left: Option<f32>, c: Paint, backs: Paint) {
     if b.near(0.0075) {
-        puts(b.all, at_the_grip(), b.o, b.axes, c, backs);
+        if right {
+            puts(b.all, at_the_grip(), b.o, b.axes, c, backs);
+        }
         if let Some(z) = left {
             puts(b.all, at_the_fore_end(), b.at(0.0, 0.0, z), b.axes, c, backs);
         }
         return;
     }
     let all_of_them = b.near(0.009);
+    let from = b.all.all.len();
     b.limb([0.010, -0.040, -0.062], [0.012, -0.096, -0.080], 0.027, 0.027, c);
     b.all.fine = true;
     b.limb([0.030, -0.048, -0.064], [0.030, -0.088, -0.078], 0.0145, 0.0140, backs);
@@ -131,6 +136,9 @@ pub fn hands(b: &mut Bench, left: Option<f32>, c: Paint, backs: Paint) {
         b.limb([0.028, -0.070, -0.030], [0.000, -0.078, 0.000], 0.026, 0.022, c);
     }
     b.all.fine = false;
+    if !right {
+        b.all.all.truncate(from);
+    }
     if let Some(z) = left {
         b.limb([-0.020, -0.050, z - 0.048], [-0.003, -0.049, z + 0.032], 0.0245, 0.0225, c);
         b.all.fine = true;
@@ -153,7 +161,7 @@ pub fn hands(b: &mut Bench, left: Option<f32>, c: Paint, backs: Paint) {
 }
 
 /// A hand that holds nothing of a gun: open, or closed about something. `ahead` from the wrist on, `back` out of the back of the hand.
-fn free_hand(all: &mut Heap, palm: V, ahead: V, back: V, side: f32, shut: bool, c: Paint, point: f32) {
+pub fn free_hand(all: &mut Heap, palm: V, ahead: V, back: V, side: f32, shut: bool, c: Paint, point: f32) {
     let across = unit(cross(ahead, back));
     let back = cross(across, ahead);
     if point < 0.0075 {
@@ -238,7 +246,8 @@ fn boot(all: &mut Heap, w: &Wear, knee: V, foot: V, toe: V, side: f32, point: f3
 
 /// What he wears over his chest: as armour.rs has it, of webbing, with what one carries on it.
 #[allow(clippy::too_many_arguments)]
-fn vest(all: &mut Heap, kit: Option<Kit>, t: &Trunk, w: &Wear, m: &More, gun: u8, point: f32) {
+fn vest(all: &mut Heap, kit: Option<Kit>, t: &Trunk, w: &Wear, m: &More, f: &Fighter, point: f32) {
+    let gun = f.gun;
     let from = all.all.len();
     let seed = u64::from(w.top.seed);
     let kit = kit.unwrap_or(Kit::new(super::super::world::LootKind::Vest, 2));
@@ -257,12 +266,14 @@ fn vest(all: &mut Heap, kit: Option<Kit>, t: &Trunk, w: &Wear, m: &More, gun: u8
     all.fine = true;
     if kit.level > 1 && point < 0.012 {
         // Magazines stand out of their pouches, with a cord over each.
-        for (k, x) in [-0.085f32, 0.0, 0.085].into_iter().enumerate() {
-            if seed >> k & 3 == 3 {
-                continue;
-            }
+        // As many as he has, side by side.
+        let carried = super::reloads::carried(f);
+        let n = carried.pouches.min(6);
+        let apart = (0.255 / n.max(1) as f32).min(0.085);
+        let high = 0.026 * super::reloads::length(usize::from(gun), carried.size);
+        for x in (0..n).map(|k| (k as f32 - (n as f32 - 1.0) / 2.0) * apart) {
             let (o, c) = (chest(x * broad, -0.232, front + 0.012), if gun % 4 == 1 { steel([66.0, 62.0, 58.0], 3) } else { of(Kind::Poly, [62.0, 62.0, 62.0], 3) });
-            all.cube(o, [0.029, 0.026, 0.0105], axes, c);
+            all.cube(add(o, mul(axes[1], high - 0.026)), [(apart * 0.38).min(0.029), high, 0.0105], axes, c);
             if point < 0.005 {
                 all.limb(chest((x - 0.012) * broad, -0.252, front + 0.036), chest((x - 0.004) * broad, -0.205, front + 0.018), 0.0022, 0.0022, dark);
                 all.limb(chest((x + 0.012) * broad, -0.252, front + 0.036), chest((x + 0.004) * broad, -0.205, front + 0.018), 0.0022, 0.0022, dark);
@@ -442,14 +453,9 @@ fn pack(all: &mut Heap, chest: &dyn Fn(f32, f32, f32) -> V, axes: [V; 3], big: f
     all.fine = false;
 }
 
-/// What he has in his hands and how his gun stands just now.
-struct Hands {
-    gun: Option<(V, V, V)>,
-    left: Option<f32>,
-}
-
-fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hands, with_pack: bool, band: Option<V>, point: f32) {
-    let (b, skin) = (w.broad * (0.5 + 0.5 * m.heavy), paint(Kind::Skin, w.skin));
+fn dress(all: &mut Heap, w: &Wear, m: &More, r: &Rig, f: &Fighter, with_pack: bool, band: Option<V>, point: f32) {
+    let p = &r.pose;
+    let (b, skin) = (broad(w, m), paint(Kind::Skin, w.skin));
     let (top, legs) = (finer(w.top), finer(w.legs));
     let spine = sub(p.neck, p.hips);
     let up = unit(spine);
@@ -549,19 +555,11 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
     on_the_head(all, w, p, f, band, point);
 
     // ---- Arms.
-    let grip = holds.gun.map(|(grip, dir, up)| (grip, frame(dir, up)));
+    let grip = p.gun.map(|(grip, dir, up)| (grip, frame(dir, up)));
     let glove = m.gloves.map_or(skin, |c| of(Kind::Mitt, c, w.top.seed ^ 23));
     let backs = m.gloves.map_or(skin, |c| of(Kind::Nylon, mul(c, 0.82), w.top.seed ^ 24));
     for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-        let shoulder = chest(side * (SHOULDER * b - 0.012), -0.075, 0.0);
-        let on_gun = grip.filter(|_| k == 1 || holds.left.is_some());
-        // Where the wrist is for a hand that closes about a gun.
-        let mut hand = match on_gun {
-            Some((o, a)) => { let v = if k == 1 { [0.020, -0.092, -0.122] } else { [-0.036, -0.078, holds.left.unwrap_or(0.2) - 0.088] }; add(o, add(add(mul(a[0], v[0]), mul(a[1], v[1])), mul(a[2], v[2]))) }
-            None => p.hand[k],
-        };
-        let elbow = bend(shoulder, &mut hand, UPPER, if on_gun.is_some() { FORE - 0.02 } else { FORE + 0.03 }, p.elbow_to[k]);
-        let wrist = if on_gun.is_some() { hand } else { lerp(elbow, hand, 0.9) };
+        let (shoulder, elbow, wrist) = (r.shoulder[k], r.elbow[k], r.wrist[k]);
         let out = mul(high, side);
         let wide = m.loose;
         if w.short_sleeves {
@@ -580,12 +578,12 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
                 made_sleeve(all, shoulder, elbow, wrist, out, [0.0625 * b + coat * 0.6, r + 0.0015], top, dim(top, 0.84), m.gloves.is_some().then_some((glove, backs)));
             } else {
                 all.sleeve(shoulder, elbow, 0.0625 * b + coat * 0.6, r, out, 0.0, [0.7, 1.0], top);
-                all.sleeve(elbow, wrist, r - 0.0015, thin, out, UPPER, [1.0, 0.9], top);
+                all.sleeve(elbow, wrist, r - 0.0015, thin, out, rig::UPPER_ARM, [1.0, 0.9], top);
             }
             all.fine = true;
             // Cloth gathers over the elbow and before the cuff.
             if !made {
-                all.sleeve(lerp(elbow, wrist, 0.90), lerp(elbow, wrist, 0.985), thin + 0.0045, thin + 0.0035, out, UPPER + 0.22, [0.0; 2], dim(top, 0.84));
+                all.sleeve(lerp(elbow, wrist, 0.90), lerp(elbow, wrist, 0.985), thin + 0.0045, thin + 0.0035, out, rig::UPPER_ARM + 0.22, [0.0; 2], dim(top, 0.84));
             }
             if w.pads {
                 let bent = unit(add(unit(sub(elbow, shoulder)), unit(sub(elbow, wrist))));
@@ -599,7 +597,7 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
         }
         if let Some(c) = band {
             // Seven centimetres wide, round the middle of the upper arm, over whatever he wears there.
-            let (a, z) = (lerp(shoulder, elbow, 0.36), lerp(shoulder, elbow, 0.36 + 0.07 / UPPER));
+            let (a, z) = (lerp(shoulder, elbow, 0.36), lerp(shoulder, elbow, 0.36 + 0.07 / rig::UPPER_ARM));
             let r = if w.short_sleeves { 0.0665 * b.max(wide * b) } else { 0.0620 * b.max(1.0) * wide.max(1.0) + coat * 0.6 } + 0.0035;
             all.fine = false;
             all.sleeve(a, z, r, r - 0.0012, out, 0.0, [0.0; 2], of(Kind::Band, c, 3));
@@ -612,20 +610,29 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
             all.drum(add(o, mul(out, 0.030)), add(o, mul(out, 0.047)), 0.0190, of(Kind::Poly, [30.0, 32.0, 32.0], 2));
             all.fine = false;
         }
-        if on_gun.is_some() {
-            let (o, a) = grip.unwrap_or((hand, axes));
-            let v = if k == 1 { [0.011, -0.070, -0.074] } else { [-0.016, -0.052, holds.left.unwrap_or(0.2) - 0.040] };
-            all.limb(wrist, add(o, add(add(mul(a[0], v[0]), mul(a[1], v[1])), mul(a[2], v[2]))), 0.0290, 0.0285, glove);
-        } else {
-            let ahead = unit(sub(hand, elbow));
-            let palm = add(hand, mul(ahead, 0.030));
-            all.limb(wrist, palm, 0.0275, 0.0300, glove);
-            free_hand(all, palm, ahead, out, side, holds.gun.is_some(), glove, point);
+        match (r.hand[k], grip) {
+            (Hand::Grip, Some((o, a))) | (Hand::Fore(_), Some((o, a))) => {
+                let v = if k == 1 { [0.011, -0.070, -0.074] } else { [-0.016, -0.052, match r.hand[k] { Hand::Fore(z) => z, _ => 0.2 } - 0.040] };
+                all.limb(wrist, add(o, add(add(mul(a[0], v[0]), mul(a[1], v[1])), mul(a[2], v[2]))), 0.0290, 0.0285, glove);
+            }
+            (Hand::Free(palm, shut), _) => {
+                all.limb(wrist, sub(palm.at, mul(palm.ahead, 0.020)), 0.0275, 0.0300, glove);
+                // The thumb of the left hand is on the other side of it from that of the right one.
+                free_hand(all, palm.at, palm.ahead, palm.back, -side, shut, glove, point);
+            }
+            (hand, _) => {
+                let hand = match hand { Hand::Loose(h) => h, _ => p.hand[k] };
+                let ahead = unit(sub(hand, elbow));
+                let palm = add(hand, mul(ahead, 0.030));
+                all.limb(wrist, palm, 0.0275, 0.0300, glove);
+                free_hand(all, palm, ahead, out, -side, false, glove, point);
+            }
         }
     }
     if let Some((o, a)) = grip {
-        let b = &mut Bench { all, o, axes: a, point };
-        hands(b, holds.left, glove, backs);
+        let right = matches!(r.hand[1], Hand::Grip);
+        let left = match r.hand[0] { Hand::Fore(z) => Some(z), _ => None };
+        hands(&mut Bench { all, o, axes: a, point }, right, left, glove, backs);
     }
 
     // ---- Legs.
@@ -704,7 +711,7 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
 
     // ---- What is worn over it.
     if f.vest {
-        vest(all, f.vest_worn(), &Trunk { chest: &chest, axes, long, broad: b, coat, deep: 0.72 }, w, m, f.gun, point);
+        vest(all, f.vest_worn(), &Trunk { chest: &chest, axes, long, broad: b, coat, deep: 0.72 }, w, m, f, point);
     } else if m.holster || w.pockets {
         // A belt with a few pouches.
         all.fine = true;
@@ -718,9 +725,17 @@ fn dress(all: &mut Heap, w: &Wear, m: &More, p: &Pose, f: &Fighter, holds: &Hand
         }
         all.fine = false;
     }
-    if let Some((big, c)) = w.pack.filter(|_| with_pack) {
+    let swung = r.act.map_or((0.0, 0.0), |a| (a.bag, a.open));
+    // Whoever takes a magazine out of a bag has one.
+    let bag = w.pack.or((swung.0 > 0.0).then_some((0.85, [92.0, 94.0, 70.0])));
+    if let Some((big, c)) = bag.filter(|_| with_pack || swung.0 > 0.0) {
         let back = -0.130 * b - coat - if f.vest { 0.035 } else { 0.0 };
-        pack(all, &chest, axes, big, c, back, if f.vest { 0.035 } else { 0.0 } + coat, w.top.seed, band, point);
+        let out = if f.vest { 0.035 } else { 0.0 } + coat;
+        if swung.0 <= 0.0 {
+            pack(all, &chest, axes, big, c, back, out, w.top.seed, band, point);
+        } else {
+            swung_round(all, &r.chest, &chest, axes, big, c, back, out, w.top.seed, band, point, swung);
+        }
     }
 }
 
@@ -740,44 +755,118 @@ fn heap(point: f32) -> Heap {
     Heap { all: Vec::with_capacity(320), least: (point * LEAST).min(0.035), ..Heap::default() }
 }
 
-/// With the rifle up its butt sits before the shoulder and not in the neck: gun and hands come down and to the right, and the head goes to the stock with a cheek on it.
-fn shouldered(mut p: Pose, f: &Fighter, raised: f32) -> Pose {
-    let much = if f.armed && !f.swims && f.throw_left == 0 { raised.clamp(0.0, 1.0) * (2.0 - f.level()).clamp(0.0, 1.0) } else { 0.0 };
-    if let Some((grip, _, _)) = p.gun.as_mut().filter(|_| much > 0.0) {
-        let by = mul([0.037, -0.058, 0.018], much);
-        *grip = add(*grip, by);
-        p.hand = p.hand.map(|h| add(h, by));
-        p.head = add(p.head, mul([0.014, -0.006, 0.010], much));
-        p.crown = unit(add(p.crown, [0.12 * much, 0.0, 0.0]));
+/// His bag as he sees it come round before him: none of it is drawn while it is on his back.
+pub fn own_bag(all: &mut Heap, seed: u64, who: usize, of_chest: &Frame, swung: (f32, f32), point: f32) {
+    let w = Wear::of(seed, who);
+    let (big, c) = w.pack.unwrap_or((0.85, [92.0, 94.0, 70.0]));
+    let chest = |x: f32, y: f32, z: f32| of_chest.at([x, y, z]);
+    swung_round(all, of_chest, &chest, of_chest.a, big, c, -0.165, 0.035, w.top.seed, None, point, swung);
+}
+
+/// How broad his trunk and shoulders are.
+fn broad(w: &Wear, m: &More) -> f32 {
+    w.broad * (0.5 + 0.5 * m.heavy)
+}
+
+/// What is in his hands or falls out of them besides the gun: magazines, a cartridge and the carton it came out of, a grenade.
+pub fn in_his_hands(all: &mut Heap, (act, grenade, chest): (Option<Moment>, Option<V>, &Frame), f: &Fighter, odd: u64, point: f32) {
+    if let Some(a) = act {
+        for m in [a.held, a.fallen].into_iter().flatten() {
+            rifles::magazine_by_itself(all, m.top, m.down, m.fore, f.gun, odd, m.length, point, m.rounds > 0);
+        }
+        let brass = of(Kind::Brass, [206.0, 158.0, 78.0], 2);
+        let (copper, small) = (of(Kind::Brass, [176.0, 104.0, 66.0], 2), std::mem::replace(&mut all.fine, true));
+        if let Some((at, way)) = a.cartridge {
+            all.drum(sub(at, mul(way, 0.026)), add(at, mul(way, 0.012)), 0.0056, brass);
+            all.limb(add(at, mul(way, 0.012)), add(at, mul(way, 0.029)), 0.0046, 0.0015, copper);
+        }
+        if let Some(c) = a.carton {
+            // Open at its top, the rounds stand in rows with their bottoms up.
+            let axes = frame(chest.a[2], chest.a[1]);
+            let card = of(Kind::Canvas, [150.0, 118.0, 74.0], 5);
+            let at = |x: f32, y: f32, z: f32| add(c, add(add(mul(axes[0], x), mul(axes[1], y)), mul(axes[2], z)));
+            all.cube(at(0.0, -0.030, 0.0), [0.048, 0.004, 0.034], axes, card);
+            for s in [-1.0f32, 1.0] {
+                all.cube(at(s * 0.046, -0.010, 0.0), [0.003, 0.022, 0.034], axes, card);
+                all.cube(at(0.0, -0.010, s * 0.033), [0.048, 0.022, 0.002], axes, card);
+            }
+            for (i, k) in (0..6).flat_map(|i| (0..4).map(move |k| (i, k))) {
+                let (x, z) = (-0.033 + 0.013 * i as f32, -0.021 + 0.014 * k as f32);
+                all.drum(at(x, -0.024, z), at(x, 0.012, z), 0.0054, brass);
+            }
+        }
+        all.fine = small;
     }
-    p
+    if let Some(at) = grenade {
+        let green = of(Kind::Poly, [76.0, 84.0, 60.0], 3);
+        all.ball(at, [0.031, 0.038, 0.031], frame(chest.a[2], chest.a[1]), green);
+        all.drum(add(at, mul(chest.a[1], 0.030)), add(at, mul(chest.a[1], 0.055)), 0.012, steel(STEEL, 3));
+    }
+}
+
+fn c_of(p: Paint) -> V {
+    p.c
+}
+
+/// His bag on its way round under his left arm, and its flap up while he is in it.
+#[allow(clippy::too_many_arguments)]
+pub fn swung_round(all: &mut Heap, of_chest: &Frame, chest: &dyn Fn(f32, f32, f32) -> V, axes: [V; 3], big: f32, c: V, back: f32, out: f32, seed: u32, band: Option<V>, point: f32, (swung, open): (f32, f32)) {
+    // About the upright through him, so that the back of the bag stays outward.
+    let (s, cs) = (swung * super::reloads::BAG_ROUND).sin_cos();
+    let turned = |v: V| [v[0] * cs + v[2] * s, v[1], -v[0] * s + v[2] * cs];
+    let rest = back - 0.075 * big;
+    let there = super::reloads::bag_at(swung);
+    let part = super::super::moves::soft(0.0, 0.15, swung);
+    let moved = |x: f32, y: f32, z: f32| lerp(chest(x, y, z), of_chest.at(add(there, turned([x, y + 0.20, z - rest]))), part);
+    let along = axes.map(|a| unit(lerp(a, of_chest.way(turned(a)), part)));
+    pack(all, &moved, along, big, c, back, out * (1.0 - part), seed, band, point);
+    if open > 0.0 {
+        let cloth = of(Kind::Canvas, mul(c, 0.82), seed ^ 13);
+        let inside = of(Kind::Hole, [16.0, 16.0, 14.0], 1);
+        let top = 0.215 * big - 0.20;
+        all.cube(moved(0.0, top + 0.004, rest), [0.105 * big, 0.006, 0.045 * big], along, inside);
+        // The flap is thrown back over the far side, away from him, and hangs a little down: he looks into the mouth.
+        let (down, over) = (along[1], along[2]);
+        let thrown = 2.25 * open;
+        let (s, c) = thrown.sin_cos();
+        // Hinged at the edge that lies away from his body, which is the bag's own front.
+        let hinge = rest - 0.060 * big;
+        let lies = frame(add(mul(over, c), mul(down, s)), add(mul(down, c), mul(over, -s)));
+        let mid = add(moved(0.0, top + 0.012, hinge), mul(add(mul(over, c), mul(down, s)), -0.055 * big));
+        all.cube(mid, [0.100 * big, 0.007, 0.055 * big], lies, cloth);
+        all.limb(add(mid, mul(lies[0], -0.075 * big)), add(mid, mul(lies[0], 0.075 * big)), 0.012, 0.012, of(Kind::Nylon, mul(c_of(cloth), 0.7), 5));
+    }
 }
 
 /// As [`super::people::somebody`], who is the plainer one.
 pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2], point: f32) -> Model {
     let mut wear = Wear::of(seed, who);
+    wear.skin = super::people::weathered(wear.skin);
     let more = More::of(seed, who, &wear);
-    let (level, pose) = (f.level(), shouldered(pose_of(seed, f, who, doing, lean), f, doing.raised));
+    let (level, r) = (f.level(), rig::rig(rig::posed(seed, f, who, doing, lean), f, doing, broad(&wear, &more)));
+    let pose = r.pose;
     let mut all = heap(point);
     if f.stance == 2 {
         wear.pack = wear.pack.map(|(big, c)| (big * 0.62, c));
     }
     let band = armband::colour(doing.side);
-    // Whether his left hand is at the fore end just now, and how far along it.
-    let left = pose.gun.and_then(|(grip, dir, _)| {
-        let v = sub(pose.hand[0], grip);
-        let z = dot(v, dir);
-        (f.reload_left == 0 && f.throw_left == 0 && (0.12..0.36).contains(&z) && len(sub(v, mul(dir, z))) < 0.10).then_some(z)
-    });
-    let cycle = Cycle { since: doing.since_shot, empty: f.reload_left > 0 && (f.reload_left as f32 * 0.16).sin().abs() > 0.55 };
-    dress(&mut all, &wear, &more, &pose, f, &Hands { gun: pose.gun, left }, !f.swims, band, point);
+    let act = r.act;
+    let cycle = Cycle { since: doing.since_shot, empty: act.is_some_and(|a| !a.in_gun), bolt: act.map_or(0.0, |a| a.bolt), handle: act.map_or(0.0, |a| a.handle), length: act.map_or_else(|| super::reloads::own_length(f), |a| a.length) };
+    dress(&mut all, &wear, &more, &r, f, !f.swims, band, point);
     let mut flash = None;
     if let Some((grip, dir, up)) = pose.gun {
-        let hung = left.is_some();
-        rifles::rifle(&mut all, grip, dir, up, f.gun, f.kit.parts, f.scope, hash2(seed, who as i32, 5), point, cycle, hung);
-        rifles::fit(&mut all, grip, dir, up, f.gun, f.kit.parts, f.kit.lamp_on, point);
+        let odd = hash2(seed, who as i32, 5);
+        // The sling hangs on it while a hand is at the fore end, or while it hangs on him.
+        let hung = matches!(r.hand[0], Hand::Fore(_)) || act.is_some();
+        rifles::rifle(&mut all, grip, dir, up, f.gun, f.kit.parts, f.scope, odd, point, cycle, hung);
+        if cycle.empty {
+            rifles::fit_without_magazine(&mut all, grip, dir, up, f.gun, f.kit.parts, f.kit.lamp_on, point);
+        } else {
+            rifles::fit(&mut all, grip, dir, up, f.gun, f.kit.parts, f.kit.lamp_on, point);
+        }
         flash = f.kit.flashes(f.flash_left).then(|| add(grip, mul(dir, MUZZLE[f.gun as usize % 4] + 0.08)));
     }
+    in_his_hands(&mut all, (r.act, r.grenade, &r.chest), f, hash2(seed, who as i32, 5), point);
     if let Some(other) = f.kit.other.filter(|_| f.armed && f.stance < 2 && !f.swims && f.vault.is_none() && doing.aloft.is_none()) {
         rifles::on_the_back(&mut all, pose.hips, pose.neck, &other, hash2(seed, who as i32, 6), point);
     }
@@ -794,11 +883,16 @@ pub fn somebody(seed: u64, f: &Fighter, who: usize, doing: Doing, lean: [f32; 2]
 
 /// As [`super::people::fallen`].
 pub fn fallen(seed: u64, f: &Fighter, who: usize, side: u8, lean: [f32; 2], point: f32) -> Model {
-    let wear = Wear::of(seed, who);
+    let mut wear = Wear::of(seed, who);
+    wear.skin = super::people::weathered(wear.skin);
     let more = More::of(seed, who, &wear);
     let odd = hash2(seed ^ 0x6661_6c6c, who as i32, (f.x * 3.0) as i32 ^ (f.z * 7.0) as i32);
-    let (mut all, pose) = (heap(point), lies(odd));
-    dress(&mut all, &wear, &more, &pose, f, &Hands { gun: None, left: None }, odd % 4 >= 2, armband::colour(side), point);
+    let mut all = heap(point);
+    let mut dead = f.clone();
+    (dead.reload_left, dead.heal_left, dead.armed) = (0, 0, false);
+    let r = rig::rig(lies(odd), &dead, Doing::default(), broad(&wear, &more));
+    let pose = r.pose;
+    dress(&mut all, &wear, &more, &r, &dead, odd % 4 >= 2, armband::colour(side), point);
     let mut m = Model::new([f.x, f.y, f.z], f.yaw, all.all);
     m.in_detail(shades(&pose, 1.0, false));
     m.face = Some((pose.head, frame(pose.looks, pose.crown)));

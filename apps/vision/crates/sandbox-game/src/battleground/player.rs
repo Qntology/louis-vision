@@ -396,6 +396,8 @@ fn circle(ring: &[(f32, f32)]) -> Option<(f32, f32, f32)> {
 pub struct Chart {
     walls: Vec<bool>,
     bumps: Vec<u8>,
+    /// What lies where.
+    lands: Vec<super::ground_sense::Land>,
     /// How much longer than it is every step is taken to be where it is dangerous: 0 to 6. Empty: nothing is known.
     pub dread: Vec<u8>,
     /// Middles of the houses.
@@ -422,7 +424,14 @@ impl Chart {
         };
         self.walls = (0..GRID * GRID).map(|i| roof(i % GRID, i / GRID)).collect();
         self.bumps = vec![0; GRID * GRID];
+        self.lands = super::ground_sense::read(frame);
         self.houses = roofs(&self.walls, GRID).into_iter().filter(|b| b.len() >= 3).map(|b| middle_of(&b)).map(|m| (m.0 + self.origin.0, m.1 + self.origin.1)).collect();
+    }
+
+    /// What the map showed at a place, in cells of the island.
+    pub fn land(&self, at: (f32, f32)) -> Option<super::ground_sense::Land> {
+        let (x, y) = (at.0 - self.origin.0, at.1 - self.origin.1);
+        (x >= 0.0 && y >= 0.0 && x < GRID as f32 && y < GRID as f32).then(|| self.lands.get(y as usize * GRID + x as usize).copied()).flatten()
     }
 
     /// Whether the open map shows water around this place, close to it. The player's own mark lies over the middle.

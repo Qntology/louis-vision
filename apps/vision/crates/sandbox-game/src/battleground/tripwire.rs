@@ -223,7 +223,7 @@ impl Battle {
     fn draws(&mut self, t: &Trip) {
         let at = t.ends[0];
         self.sound(SoundKind::Pin, usize::MAX, at);
-        self.flying.push(Flying { kind: t.kind, at, speed: [0.0; 3], left: TRIPPED, by: t.by, touched: true });
+        self.flying.push(Flying { kind: t.kind, at, speed: [0.0; 3], left: TRIPPED, by: t.by, touched: true, flown: 0 });
     }
 
     /// Something burst near by.
@@ -266,6 +266,8 @@ mod tests {
     /// The other one goes straight on over the place, so fast.
     fn walks_over(b: &mut Battle, steps: u32) {
         b.fighters[1].armed = false;
+        // He is at his speed already.
+        b.fighters[1].momentum.v = [0.0, -5.0];
         for _ in 0..steps {
             b.fighters[1].yaw = std::f32::consts::PI;
             b.walk(1, std::f32::consts::PI, 5.0);
@@ -354,6 +356,7 @@ mod tests {
                 b.stand(0, (300.0, 270.0), 0);
                 b.stand(1, (300.0, 304.0), 0);
                 b.fighters[1].stays_put();
+                b.fighters[1].momentum.v = [0.0, -1.7];
                 for _ in 0..60 {
                     b.fighters[1].yaw = std::f32::consts::PI;
                     b.walk(1, std::f32::consts::PI, 1.7);
