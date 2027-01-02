@@ -505,7 +505,7 @@ impl<'a> Gathers<'a> {
             narrow,
             wide,
             asked: vec![false; W],
-            light: Falling::about(game, pose.at, Style::of(game.seed, game.config.strange).sun, is_overcast(game)),
+            light: Falling::about(game, pose.at, Style::in_match(game).sun, is_overcast(game)),
         };
         if !people && game.config.close {
             let lines = || Some(std::sync::Arc::new((0..W).map(|_| OnceLock::new()).collect::<Vec<_>>()));
@@ -712,7 +712,7 @@ fn lights(view: &View, light: &Falling) -> Lit {
 
 /// A day of its own for every match: under three skies of ten there are no shadows to speak of, and it is pale grey and not white.
 pub(super) fn is_overcast(game: &Battle) -> bool {
-    Style::of(game.seed, game.config.strange).skylight[0] > 0.388
+    game.config.misty || Style::in_match(game).skylight[0] > 0.388
 }
 
 /// What the lens gathers.
@@ -857,6 +857,8 @@ pub(super) struct Scene {
     roofed: bool,
     lamp: bool,
     overcast: bool,
+    /// Under a pale mist the film is set for the sky, and the ground stays dark.
+    misty: bool,
 }
 
 /// Turns paint and how light its place is into the light that comes onto the film. By day the sky is not as it is painted: the sun makes all of it far lighter
@@ -890,7 +892,7 @@ impl Exposes {
         let less = |k: usize| { let (was, e) = ((k & 255) as f32, much[k >> 8]); if lamp && e > 1.0 { in_steps(1.0 + (e - 1.0) * (1.0 - was / 210.0).max(0.0) + 1e-3) } else { (k >> 8) as u8 } };
         let less = if lamp { (0..65536).map(less).collect() } else { Vec::new() };
         let plain = (0..65536).map(|k| (kept((k & 255) as f32 * much[k >> 8]) + 0.5).min(255.0) as u8).collect();
-        Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game) }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
+        Exposes { scene: Scene { usual, roofed, lamp, overcast: is_overcast(game), misty: game.config.misty }, day, out: if roofed && day { 5.0 } else { 1.0 }, much, less, plain }
     }
 
     #[inline]
@@ -903,7 +905,7 @@ impl Exposes {
         let (was, e, sky, usual) = (light(&c).max(1.0), self.much[code as usize], f32::from(lit[1]) / 255.0, self.scene.usual);
         c.map(|v| {
             let (ground, aside) = (f32::from(v) * e, f32::from(v) / was - 1.0);
-            let above = self.out * usual * if self.scene.overcast { (1.62 + 0.0035 * (was - 190.0)) * (1.0 + 0.10 * aside) } else { (2.60 + 0.011 * (was - 150.0)) * (1.0 + 0.45 * aside) };
+            let above = self.out * usual * if self.scene.misty { (3.9 + 0.012 * (was - 180.0)) * (1.0 + 0.6 * aside) } else if self.scene.overcast { (1.62 + 0.0035 * (was - 190.0)) * (1.0 + 0.10 * aside) } else { (2.60 + 0.011 * (was - 150.0)) * (1.0 + 0.45 * aside) };
             (kept(ground + (above.max(0.0) - ground) * sky) + 0.5).min(255.0) as u8
         })
     }
@@ -970,7 +972,7 @@ fn filmed(game: &Battle, pose: Pose, over: &mut View) -> Vec<u8> {
     // A tube has made its own light of it.
     let Gathered { mut rgb, mut whose, scene } = if smoke {
         let shade = 196.0 * over.gloom.as_ref().map_or(1.0, |g| g.in_smoke());
-        let scene = film.is_none().then(|| Scene { usual: shade.max(1.5), roofed: false, lamp: false, overcast: true });
+        let scene = film.is_none().then(|| Scene { usual: shade.max(1.5), roofed: false, lamp: false, overcast: true, misty: false });
         Gathered { rgb: vec![if scene.is_some() { kept(shade) } else { shade } as u8; W * H * 3], whose: Vec::new(), scene }
     } else {
         gathered(game, pose, false, film.is_none(), arms.as_ref())
@@ -1103,15 +1105,17 @@ impl Film {
     /// It sets itself for the place he is in, but not all the way: a dark house stays dark. `lighter`: by how much (as a logarithm) it is lighter here than
     /// where the camera has got used to.
     fn by_light(scene: &Scene, lighter: f32) -> Self {
-        let Scene { usual, roofed, lamp, overcast, .. } = *scene;
-        let to = if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
+        let Scene { usual, roofed, lamp, overcast, misty } = *scene;
+        let to = if misty && !roofed && !lamp { 46.0 } else if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
         let steep = if lamp { 1.45 } else if overcast && !roofed { 1.45 } else { 1.65 };
         let curve = std::array::from_fn(|v| {
             let x = to / 255.0 * (taken_out(v as f32) / usual).powf(steep);
             255.0 * (1.0 - (-x * (1.0 + 0.6 * x)).exp())
         });
         let light = if lamp { [1.05, 1.0, 0.90] } else { [0.95, 1.0, 1.05] };
-        Film { curve, full: 0.85, tint: [[0.94, 1.0, 1.07], light], falls: 0.5, rim: true, grain: 3.0, burns: 190.0, one: false }
+        // The pale light of a misty day is warm, also in what is dark.
+        let (dark, light) = if misty && !roofed && !lamp { ([1.03, 0.985, 0.97], [1.045, 0.99, 0.935]) } else { ([0.94, 1.0, 1.07], light) };
+        Film { curve, full: 0.85, tint: [dark, light], falls: 0.5, rim: true, grain: 3.0, burns: 190.0, one: false }
     }
 
     /// Through a green or white tube: even, light and grainy.
