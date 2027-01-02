@@ -482,6 +482,8 @@ struct Room<'a> {
     windows: Vec<[f32; 2]>,
     doors: Vec<[f32; 2]>,
     stands: Vec<([f32; 2], [f32; 2])>,
+    /// On a map of the raids: where one can walk, which nothing may cut in two.
+    net: Option<super::room_net::Net>,
 }
 
 impl Room<'_> {
@@ -563,6 +565,9 @@ impl Furnishing<'_> {
         let along = 1 - k;
         let long = thing.size()[0];
         let floor = room.floor;
+        if room.net.as_mut().is_some_and(|n| !n.leaves_the_ways(lo, hi)) {
+            return;
+        }
         for Part(x, z, y, stuff, c, thin) in parts {
             let x = if turned { [long - x[1], long - x[0]] } else { x };
             let (mut a, mut b) = ([0.0f32; 2], [0.0f32; 2]);
@@ -749,6 +754,7 @@ pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, li
                     clear
                 },
                 stands: near.iter().filter(|b| !matches!(b.solid, Solid::Roof | Solid::Slope | Solid::Leaves) && b.y[1] > floor + 0.06 && b.y[0] < floor + 2.1).map(|b| (b.lo, b.hi)).collect(),
+                net: told(n, storey).is_some().then(|| super::room_net::Net::of(h, floor, &near, lies)),
             };
             room.stands.extend(lies.iter().filter(|p| (p[1] - floor).abs() < 1.0).map(|p| ([p[0] - 0.25, p[2] - 0.25], [p[0] + 0.25, p[2] + 0.25])));
             let mut of = use_of(&mut dice, storey, h.works != Works::No);

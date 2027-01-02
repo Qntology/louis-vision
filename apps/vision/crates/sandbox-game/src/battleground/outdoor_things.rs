@@ -31,6 +31,10 @@ pub enum Out {
     Barrel { c: C },
     /// A thing of the station under the ground (station_things.rs).
     Station(super::station_things::Station),
+    /// What only Galleria has (galleria_things.rs); it stands in the light of a house.
+    Galleria(super::galleria_things::Piece),
+    /// Any of these within a house: it stands in its light, and is hidden as its things are.
+    Within { what: Box<Out>, house: u32, storey: u32 },
     /// A car, van or pick-up, 4 to 5.2 m long, its nose to +x.
     Car { body: Body, c: C, state: State, seed: u32 },
     /// A lorry of 7.4 m.
@@ -365,6 +369,8 @@ impl Out {
             Out::Wire { .. } => 110.0,
             Out::Barrel { .. } => 45.0,
             Out::Station(s) => s.reach(),
+            Out::Galleria(piece) => piece.fit.reach(),
+            Out::Within { what, .. } => what.reach().min(45.0),
             Out::Car { .. } => 140.0,
             Out::ForkLift { .. } => 100.0,
             Out::Lorry { .. } | Out::Bus { .. } | Out::Tram { .. } | Out::Tank { .. } | Out::Carrier { .. } | Out::Excavator { .. } => 200.0,
@@ -396,6 +402,8 @@ impl Out {
             Out::Wire { .. } => Vec::new(),
             Out::Barrel { c } => vec![([-0.2, 0.0, -0.2], [0.2, 0.86, 0.2], c.map(|v| v * 0.8))],
             Out::Station(s) => s.hull(),
+            Out::Galleria(piece) => piece.fit.hull(),
+            Out::Within { what, .. } => what.hull(),
             Out::Car { body, c, state, seed } => vehicles::car_hull(*body, *c, *state, *seed),
             Out::Lorry { bed, c, state, seed } => vehicles::lorry_hull(*bed, *c, *state, *seed),
             Out::Bus { c, state, seed } => vehicles::bus_hull(*c, *state, *seed),
@@ -494,6 +502,8 @@ impl Out {
                 }
                 b.drum([0.14, 0.88, 0.0], [0.14, 0.9, 0.0], 0.035, metal([150.0, 146.0, 138.0]));
             }
+            Out::Galleria(piece) => piece.fit.sketch(b),
+            Out::Within { what, .. } => what.sketch(b),
             Out::Car { body, c, state, seed } => vehicles::car(b, *body, *c, *state, *seed),
             Out::Lorry { bed, c, state, seed } => vehicles::lorry(b, *bed, *c, *state, *seed),
             Out::Bus { c, state, seed } => vehicles::bus(b, *c, *state, *seed),
@@ -610,7 +620,14 @@ impl Standing {
         let mut b = Sketch::default();
         self.what.sketch(&mut b);
         let level = |w: [f32; 2]| [w[0], 0.0, w[1]];
-        b.stands(self.foot(land), level(self.x), level(self.z), self.what.reach())
+        let mut prop = b.stands(self.foot(land), level(self.x), level(self.z), self.what.reach())?;
+        // A thing of a house stands in its light and is hidden as its things are.
+        match &self.what {
+            Out::Galleria(piece) => (prop.house, prop.storey, prop.climbs) = (piece.house, piece.storey, piece.climbs),
+            Out::Within { house, storey, .. } => (prop.house, prop.storey) = (*house, *storey),
+            _ => {}
+        }
+        Some(prop)
     }
 }
 

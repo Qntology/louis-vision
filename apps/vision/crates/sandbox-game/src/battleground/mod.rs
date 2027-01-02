@@ -22,6 +22,8 @@ mod bodycam_arms;
 pub mod armband;
 pub mod maps;
 pub mod outdoor_things;
+mod room_net;
+pub mod galleria_things;
 pub mod heavy_things;
 pub mod street_things;
 pub mod vehicles;

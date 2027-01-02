@@ -507,6 +507,9 @@ impl Design {
     /// What is built for machines and not to live in: flat roofs, concrete, painted plaster and sheets, floors of screed.
     fn of_a_works(self, home: &House) -> Self {
         let made = if home.works == Works::Hall { Made::Metal } else { [Made::Plaster, Made::Blocks, Made::Plaster, Made::Metal][(self.seed >> 17) as usize % 4] };
+        // Nobody sleeps or writes between sheets of iron: small rooms and houses of more than one storey have plaster.
+        let small = (home.hi[0] - home.lo[0]) * (home.hi[1] - home.lo[1]) < 90.0;
+        let made = if home.works != Works::Hall && made == Made::Metal && (small || home.storeys > 1) { Made::Plaster } else { made };
         let wall = match made { Made::Metal => [138.0, 146.0, 150.0], Made::Blocks => [170.0, 164.0, 152.0], _ => [[178.0, 184.0, 172.0], [190.0, 178.0, 152.0], [160.0, 174.0, 184.0]][(self.seed >> 21) as usize % 3] };
         Design { made, wall, cover: Cover::Slab, planes: Vec::new(), top: self.eaves, shutter: None, pipe: false, boards_above: false, ceiling: [148.0, 150.0, 150.0], floors: [Floor::Screed; 3], ..self }
     }

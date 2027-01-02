@@ -1108,7 +1108,10 @@ impl Film {
         let Scene { usual, roofed, lamp, overcast, misty } = *scene;
         let to = if misty && !roofed && !lamp { 46.0 } else if overcast && !roofed { 90.0 } else { 78.0 } * (usual / 130.0).powf(1.05) * if roofed { 0.6 } else { 1.0 } * if lamp { 1.25 } else { 1.0 } * (0.8 * lighter).clamp(-1.6, 1.7).exp();
         // In a room beside a white window the walls are dark, and one still sees what stands there.
-        let to = if misty && roofed && !lamp { to.max(30.0) } else { to };
+        let to = if misty && roofed && !lamp {
+            // Not so far that in a cellar without a lamp the own gun would stand out white.
+            to.max(24.0 * (usual / 40.0).clamp(0.1, 1.0))
+        } else { to };
         let steep = if lamp { 1.45 } else if overcast && !roofed { 1.45 } else { 1.65 };
         let curve = std::array::from_fn(|v| {
             let x = to / 255.0 * (taken_out(v as f32) / usual).powf(steep);
