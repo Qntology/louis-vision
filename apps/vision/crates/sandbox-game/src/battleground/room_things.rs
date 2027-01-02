@@ -470,7 +470,7 @@ pub(super) fn lockers(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
         sketch.cube([x + 0.012, 0.13, 0.497], [x + 0.295, 1.79, 0.503], plain([22.0, 22.0, 22.0]));
         let (a, b): (f32, f32) = (0.9, 0.14);
         let (sin, cos) = (a.sin(), a.cos());
-        sketch.leaning([x + 0.012 + b * cos, 0.96, 0.505 + b * sin], [b, 0.83, 0.008], [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]], metal(times(c, 1.05)));
+        sketch.leaning([x + 0.012 + b * cos, 0.96, 0.505 + b * sin], [b, 0.83, 0.008], [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]], plain(times(c, 0.95)));
         sketch.tube([x + 0.012 + 2.0 * b * cos, 0.92, 0.53 + 2.0 * b * sin], [x + 0.012 + 2.0 * b * cos, 1.02, 0.53 + 2.0 * b * sin], 0.01, metal(CHROME));
     }
     if dice.below(2) == 0 {
@@ -531,28 +531,9 @@ pub(super) fn tool_cabinet(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Bui
     sketch.drum([0.56, 0.965, 0.16], [0.56, 1.08, 0.16], 0.05, metal([150.0, 120.0, 60.0]));
 }
 
-/// A workbench with its vice and the board of tools over it.
-pub(super) fn workbench(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
-    let c = [[70.0, 90.0, 84.0], [80.0, 82.0, 86.0], [66.0, 78.0, 104.0]][dice.below(3) as usize];
-    for x in [0.04, 1.70] {
-        for z in [0.05, 0.63] {
-            side(all, [x, x + 0.06], [z, z + 0.06], [0.0, 0.80], Face::Enamel, c, true);
-        }
-    }
-    side(all, [0.05, 1.75], [0.07, 0.65], [0.18, 0.21], Face::Enamel, c, true);
-    side(all, [0.0, 1.80], [0.0, 0.70], [0.80, 0.87], Face::Bench, TIMBER, true);
-    side(all, [1.20, 1.66], [0.10, 0.67], [0.64, 0.80], Face::Desk, c, true);
+/// A board with holes over a bench: hammer, saw, spanners and pliers on their hooks.
+fn tool_board(all: &mut Vec<Part>, sketch: &mut Build) {
     side(all, [0.05, 1.75], [0.0, 0.025], [1.05, 1.80], Face::Pegboard, [142.0, 116.0, 84.0], true);
-    sketch.tube([1.31, 0.72, 0.69], [1.55, 0.72, 0.69], 0.011, metal(CHROME));
-    // The vice at the left corner: two jaws on a foot, the screw and its bar.
-    let iron = metal([62.0, 82.0, 112.0]);
-    sketch.cube([0.16, 0.87, 0.50], [0.34, 0.91, 0.70], iron);
-    sketch.cube([0.17, 0.91, 0.56], [0.33, 1.02, 0.62], iron);
-    sketch.cube([0.17, 0.91, 0.66], [0.33, 1.02, 0.72], iron);
-    sketch.cube([0.17, 1.00, 0.615], [0.33, 1.035, 0.665], metal(BARE));
-    sketch.drum([0.25, 0.945, 0.72], [0.25, 0.945, 0.80], 0.028, metal(BARE));
-    sketch.tube([0.18, 0.89, 0.79], [0.32, 1.00, 0.79], 0.008, metal(CHROME));
-    // Hammer, saw, spanners and pliers on their hooks.
     let wood = of(Kind::Timber, [168.0, 120.0, 66.0]);
     sketch.tube([0.22, 1.28, 0.045], [0.22, 1.58, 0.045], 0.016, wood);
     sketch.cube([0.14, 1.56, 0.03], [0.30, 1.62, 0.07], metal(DARK));
@@ -568,6 +549,31 @@ pub(super) fn workbench(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build)
     for s in [-1.0f32, 1.0] {
         sketch.tube([1.55, 1.52, 0.04], [1.55 + s * 0.05, 1.30, 0.04], 0.012, plain([166.0, 48.0, 36.0]));
         sketch.tube([1.55, 1.52, 0.04], [1.55 - s * 0.02, 1.62, 0.04], 0.010, metal(DARK));
+    }
+}
+
+/// A workbench with its vice; against a wall with the board of tools over it.
+pub(super) fn workbench(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build, board: bool) {
+    let c = [[70.0, 90.0, 84.0], [80.0, 82.0, 86.0], [66.0, 78.0, 104.0]][dice.below(3) as usize];
+    for x in [0.04, 1.70] {
+        for z in [0.05, 0.63] {
+            side(all, [x, x + 0.06], [z, z + 0.06], [0.0, 0.80], Face::Enamel, c, true);
+        }
+    }
+    side(all, [0.05, 1.75], [0.07, 0.65], [0.18, 0.21], Face::Enamel, c, true);
+    side(all, [0.0, 1.80], [0.0, 0.70], [0.80, 0.87], Face::Bench, TIMBER, true);
+    side(all, [1.20, 1.66], [0.10, 0.67], [0.64, 0.80], Face::Desk, c, true);
+    sketch.tube([1.31, 0.72, 0.69], [1.55, 0.72, 0.69], 0.011, metal(CHROME));
+    // The vice at the left corner: two jaws on a foot, the screw and its bar.
+    let iron = metal([62.0, 82.0, 112.0]);
+    sketch.cube([0.16, 0.87, 0.50], [0.34, 0.91, 0.70], iron);
+    sketch.cube([0.17, 0.91, 0.56], [0.33, 1.02, 0.62], iron);
+    sketch.cube([0.17, 0.91, 0.66], [0.33, 1.02, 0.72], iron);
+    sketch.cube([0.17, 1.00, 0.615], [0.33, 1.035, 0.665], metal(BARE));
+    sketch.drum([0.25, 0.945, 0.72], [0.25, 0.945, 0.80], 0.028, metal(BARE));
+    sketch.tube([0.18, 0.89, 0.79], [0.32, 1.00, 0.79], 0.008, metal(CHROME));
+    if board {
+        tool_board(all, sketch);
     }
     // What lies on it: tins, a box of screws, a rag, a length of pipe.
     sketch.drum([0.66, 0.87, 0.16], [0.66, 0.99, 0.16], 0.05, metal([150.0, 60.0, 44.0]));
@@ -758,9 +764,11 @@ pub(super) fn pallets(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
             all.push(Part([0.66, 1.05], [0.20, 0.55], [y, y + 0.26], Stuff::Card, times(CARD, 0.9), true));
         }
         1 => {
-            let sack = of(Kind::Canvas, [176.0, 160.0, 120.0]);
-            sketch.limb([0.25, y + 0.09, 0.25], [0.80, y + 0.09, 0.30], 0.12, 0.10, sack);
-            sketch.limb([0.30, y + 0.09, 0.56], [0.88, y + 0.09, 0.52], 0.11, 0.12, sack);
+            let sack = of(Kind::Cloth, [150.0, 132.0, 96.0]);
+            for (x, z, turn) in [(0.34, 0.27, 0.0), (0.80, 0.30, 0.02), (0.55, 0.57, -0.02)] {
+                sketch.egg([x, y + 0.08, z + turn], [0.25, 0.09, 0.16], sack);
+                sketch.egg([x - 0.04, y + 0.11, z + turn], [0.16, 0.08, 0.12], sack);
+            }
         }
         _ => sketch.tube([0.08, y + 0.04, 0.2], [1.1, y + 0.04, 0.45], 0.04, metal(RUST)),
     }
@@ -770,16 +778,17 @@ pub(super) fn pallets(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
 pub(super) fn sacks(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
     let cloth = [[168.0, 150.0, 112.0], [190.0, 188.0, 176.0], [124.0, 120.0, 92.0]][dice.below(3) as usize];
     all.push(Part([0.12, 0.98], [0.10, 0.48], [0.0, 0.20], Stuff::Cloth, times(cloth, 0.85), true));
-    let sack = |sketch: &mut Build, a: V, b: V, r: f32, k: f32| {
-        let paint = of(Kind::Canvas, times(cloth, k));
-        sketch.limb(a, b, r, r * 0.9, paint);
-        // The tied neck.
-        sketch.limb(b, [b[0] + (b[0] - a[0]) * 0.22, b[1] + 0.04, b[2] + (b[2] - a[2]) * 0.22], r * 0.45, r * 0.22, paint);
+    let mut sack = |sketch: &mut Build, [x, y, z]: V, k: f32| {
+        let paint = of(Kind::Cloth, times(cloth, k));
+        // Fat below, slumped over, with its neck tied.
+        sketch.egg([x, y - 0.025, z], [0.22, 0.10, 0.17], paint);
+        sketch.egg([x + dice.range_f32(-0.06, 0.06), y + 0.03, z], [0.15, 0.10, 0.13], paint);
+        sketch.limb([x + 0.19, y, z], [x + 0.27, y + 0.05, z + dice.range_f32(-0.05, 0.05)], 0.05, 0.025, paint);
     };
-    sack(sketch, [0.16, 0.13, 0.18], [0.56, 0.12, 0.20], 0.14, 1.0);
-    sack(sketch, [0.70, 0.13, 0.22], [1.00, 0.12, 0.28], 0.14, 0.92);
-    sack(sketch, [0.20, 0.13, 0.45], [0.62, 0.12, 0.43], 0.13, 0.96);
-    sack(sketch, [0.36, 0.36, 0.28], [0.78, 0.35, 0.32], 0.13, 1.08);
+    sack(sketch, [0.30, 0.13, 0.19], 0.9);
+    sack(sketch, [0.76, 0.13, 0.22], 0.8);
+    sack(sketch, [0.32, 0.13, 0.43], 0.85);
+    sack(sketch, [0.56, 0.32, 0.30], 0.95);
 }
 
 /// Three jerrycans on the floor.
@@ -814,11 +823,12 @@ pub(super) fn bathtub(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
     sketch.tube([0.06, 0.62, 0.02], [0.14, 0.62, 0.02], 0.014, chrome);
     // A curtain rail, and half of a torn curtain.
     sketch.tube([0.0, 1.95, 0.80], [1.72, 1.95, 0.80], 0.012, chrome);
-    let cloth = of(Kind::Cloth, [[150.0, 170.0, 166.0], [186.0, 174.0, 140.0]][dice.below(2) as usize]);
+    let cloth = [[150.0, 170.0, 166.0], [186.0, 174.0, 140.0]][dice.below(2) as usize];
     for k in 0..6 {
         let x = 1.70 - 0.08 * k as f32;
         let low = if k > 3 { 1.0 } else { 0.35 };
-        sketch.limb([x, 1.92, 0.80 + 0.02 * (k % 2) as f32], [x + 0.015, low, 0.80 + 0.04 * (k % 2) as f32], 0.035, 0.05, cloth);
+        let turn = if k % 2 == 0 { 0.6 } else { -0.6 };
+        fold(sketch, [x, 0.81], [low, 1.93], turn, times(cloth, 1.0 - 0.12 * (k % 2) as f32));
     }
 }
 
@@ -848,6 +858,164 @@ pub(super) fn basin(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+// What stands free in the middle of a large room.
+
+fn made(f: impl FnOnce(&mut Vec<Part>, &mut Build)) -> (Vec<Part>, Build) {
+    let (mut parts, mut drawn) = (Vec::new(), Build::new());
+    f(&mut parts, &mut drawn);
+    (parts, drawn)
+}
+
+/// Puts what another maker made into these boxes: `x0` along, from `z0` into the room, or with `turned` facing the other way with its z counted back.
+fn joins(all: &mut Vec<Part>, sketch: &mut Build, (parts, drawn): (Vec<Part>, Build), x0: f32, z0: f32, turned: bool) {
+    for Part(x, z, y, stuff, c, thin) in parts {
+        let z = if turned { [z0 - z[1], z0 - z[0]] } else { [z0 + z[0], z0 + z[1]] };
+        all.push(Part([x0 + x[0], x0 + x[1]], z, y, stuff, c, thin));
+    }
+    sketch.takes(drawn, [x0, 0.0, z0], turned);
+}
+
+/// Two desks back to back, each with its chair, and a low screen between them.
+pub(super) fn desk_pair(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build, cloth: C) {
+    let one = made(|a, s| office_desk(dice, a, s, cloth));
+    joins(all, sketch, one, 0.0, 1.21, true);
+    let two = made(|a, s| office_desk(dice, a, s, cloth));
+    joins(all, sketch, two, 0.0, 1.23, false);
+    all.push(Part([0.03, 1.37], [1.205, 1.235], [0.745, 1.18], Stuff::Cloth, times(cloth, 0.8), true));
+    sketch.cube([0.02, 1.18, 1.20], [1.38, 1.20, 1.24], metal(CHROME));
+}
+
+/// A row of racks that stands free, two by two, back to back.
+pub(super) fn rack_row(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
+    for x in [0.0, 1.32] {
+        let one = made(|a, s| rack(dice, a, s));
+        joins(all, sketch, one, x, 0.47, true);
+        let two = made(|a, s| rack(dice, a, s));
+        joins(all, sketch, two, x, 0.49, false);
+    }
+}
+
+/// An engine that was taken out and stripped, on its stand, with its parts about it.
+pub(super) fn engine(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
+    let frame = [[150.0, 46.0, 38.0], [62.0, 86.0, 120.0]][dice.below(2) as usize];
+    for z in [0.22, 0.66] {
+        side(all, [0.15, 1.15], [z, z + 0.07], [0.08, 0.15], Face::Enamel, frame, true);
+    }
+    for x in [0.18, 1.05] {
+        for z in [0.22, 0.66] {
+            side(all, [x, x + 0.07], [z, z + 0.07], [0.15, 0.50], Face::Enamel, frame, true);
+        }
+    }
+    let iron = [86.0, 84.0, 80.0];
+    side(all, [0.28, 1.04], [0.30, 0.66], [0.44, 0.76], Face::Enamel, iron, false);
+    side(all, [0.32, 1.00], [0.36, 0.60], [0.76, 0.90], Face::Enamel, times(iron, 1.25), false);
+    let (dark, bare) = (metal([56.0, 56.0, 58.0]), metal(BARE));
+    // The holes of four cylinders, the pipes of the exhaust, pulleys and belts.
+    for k in 0..4 {
+        let x = 0.41 + 0.17 * k as f32;
+        sketch.drum([x, 0.90, 0.48], [x, 0.93, 0.48], 0.062, bare);
+        sketch.drum([x, 0.93, 0.48], [x, 0.933, 0.48], 0.045, plain([20.0, 18.0, 16.0]));
+        sketch.tube([x, 0.72, 0.66], [x, 0.62, 0.76], 0.032, metal(RUST));
+        sketch.tube([x, 0.62, 0.76], [x + 0.08, 0.50, 0.78], 0.030, metal(RUST));
+    }
+    sketch.drum([0.22, 0.60, 0.48], [0.28, 0.60, 0.48], 0.12, dark);
+    sketch.drum([0.24, 0.80, 0.40], [0.28, 0.80, 0.40], 0.055, bare);
+    sketch.tube([0.235, 0.72, 0.48], [0.25, 0.85, 0.40], 0.012, of(Kind::Rubber, [26.0, 26.0, 26.0]));
+    sketch.tube([0.235, 0.48, 0.48], [0.25, 0.80, 0.34], 0.012, of(Kind::Rubber, [26.0, 26.0, 26.0]));
+    sketch.drum([1.04, 0.60, 0.48], [1.10, 0.60, 0.48], 0.17, dark);
+    sketch.drum([1.10, 0.60, 0.48], [1.115, 0.60, 0.48], 0.05, bare);
+    // On the floor: the sump, a wheel that lies flat, a tray of bolts and spanners.
+    sketch.cube([0.40, 0.002, 0.0], [0.86, 0.08, 0.18], metal([70.0, 64.0, 56.0]));
+    for k in 0..14 {
+        let at = |k: u32| [1.24 + 0.19 * (k as f32 * 0.4488).cos(), 0.09, 0.30 + 0.19 * (k as f32 * 0.4488).sin()];
+        sketch.tube(at(k), at(k + 1), 0.082, of(Kind::Rubber, [30.0, 30.0, 30.0]));
+    }
+    sketch.drum([1.24, 0.02, 0.30], [1.24, 0.13, 0.30], 0.11, metal(CHROME));
+    sketch.cube([0.0, 0.002, 0.66], [0.22, 0.04, 0.90], metal([120.0, 40.0, 34.0]));
+    for _ in 0..10 {
+        sketch.ball([dice.range_f32(0.03, 0.19), 0.05, dice.range_f32(0.70, 0.86)], 0.012, bare);
+    }
+    for _ in 0..3 {
+        let (x, z) = (dice.range_f32(0.25, 0.9), dice.range_f32(0.80, 0.86));
+        sketch.tube([x, 0.012, z], [x + 0.22, 0.012, z + dice.range_f32(-0.06, 0.06)], 0.011, bare);
+    }
+}
+
+/// Cartons stacked as they were delivered, one fallen.
+pub(super) fn cartons(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build) {
+    for (x, z) in [(0.05, 0.05), (0.66, 0.08), (0.08, 0.64), (0.68, 0.66)] {
+        if dice.below(5) == 0 {
+            continue;
+        }
+        let mut y = 0.0;
+        for _ in 0..1 + dice.below(3) {
+            let (w, d, h) = (dice.range_f32(0.40, 0.54), dice.range_f32(0.38, 0.52), dice.range_f32(0.22, 0.40));
+            let (dx, dz) = (dice.range_f32(-0.04, 0.04), dice.range_f32(-0.04, 0.04));
+            let (lo, hi) = ([x + dx + 0.01, z + dz + 0.01], [(x + dx + w).min(1.3), (z + dz + d).min(1.3)]);
+            all.push(Part([lo[0], hi[0]], [lo[1], hi[1]], [y, y + h], Stuff::Card, times(CARD, dice.range_f32(0.8, 1.15)), true));
+            if dice.below(2) == 0 {
+                sketch.cube([lo[0] + 0.07, y + h * 0.3, hi[1]], [lo[0] + 0.23, y + h * 0.62, hi[1] + 0.004], printed(PAPER, DARK, dice.below(99)));
+            }
+            y += h;
+        }
+    }
+    sketch.leaning([1.05, 0.13, 1.38], [0.2, 0.125, 0.16], [[0.87, 0.0, 0.5], [0.0, 1.0, 0.0], [-0.5, 0.0, 0.87]], of(Kind::Canvas, CARD));
+}
+
+/// A sofa before a low table, and the television it looks at. `sofa`: its boxes, at the back.
+pub(super) fn lounge(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build, sofa: Vec<Part>, cloth: C) {
+    all.extend(sofa);
+    let wood = [[120.0, 84.0, 52.0], [86.0, 60.0, 44.0], [170.0, 138.0, 98.0]][dice.below(3) as usize];
+    // Cushions that have been thrown about.
+    for x in [0.34, 1.52] {
+        sketch.leaning([x, 0.58, 0.32], [0.17, 0.15, 0.06], [[1.0, 0.0, 0.0], [0.0, 0.96, -0.28], [0.0, 0.28, 0.96]], of(Kind::Cloth, times(cloth, 1.35)));
+    }
+    for x in [0.52, 1.36] {
+        for z in [1.28, 1.66] {
+            side(all, [x - 0.03, x + 0.03], [z - 0.03, z + 0.03], [0.0, 0.38], Face::Desk, times(wood, 0.8), true);
+        }
+    }
+    side(all, [0.44, 1.46], [1.20, 1.74], [0.38, 0.42], Face::Bench, wood, true);
+    sketch.drum([0.66, 0.42, 1.40], [0.66, 0.52, 1.40], 0.04, plain([168.0, 60.0, 48.0]));
+    sketch.drum([1.22, 0.42, 1.55], [1.22, 0.445, 1.55], 0.09, metal(CHROME));
+    sketch.tube([0.86, 0.455, 1.58], [1.04, 0.455, 1.50], 0.035, of(Kind::Glass, [70.0, 108.0, 64.0]));
+    sketch.leaning([1.0, 0.425, 1.34], [0.14, 0.002, 0.10], [[0.9, 0.0, 0.43], [0.0, 1.0, 0.0], [-0.43, 0.0, 0.9]], printed(PAPER, DARK, 9));
+    // The television on its stand.
+    side(all, [0.35, 1.55], [2.38, 2.80], [0.06, 0.48], Face::Desk, times(wood, 0.9), true);
+    let black = plain([30.0, 30.0, 34.0]);
+    sketch.cube([0.80, 0.48, 2.50], [1.10, 0.50, 2.70], black);
+    sketch.cube([0.92, 0.50, 2.58], [0.98, 0.60, 2.62], black);
+    all.push(Part([0.52, 1.38], [2.56, 2.64], [0.60, 1.10], Stuff::Glass, [34.0, 40.0, 48.0], true));
+    for (lo, hi) in [([0.49, 0.57], [1.41, 0.60]), ([0.49, 1.10], [1.41, 1.13]), ([0.49, 0.57], [0.52, 1.13]), ([1.38, 0.57], [1.41, 1.13])] {
+        sketch.cube([lo[0], lo[1], 2.545], [hi[0], hi[1], 2.655], black);
+    }
+}
+
+/// A bed that stands into the room, with a small table and its lamp beside the head. `bed`: its boxes, at the back.
+pub(super) fn bed_and_table(dice: &mut Rng, all: &mut Vec<Part>, sketch: &mut Build, bed: Vec<Part>) {
+    all.extend(bed);
+    let wood = [[132.0, 92.0, 58.0], [98.0, 66.0, 44.0], [178.0, 170.0, 154.0]][dice.below(3) as usize];
+    side(all, [0.0, 0.46], [1.06, 1.50], [0.08, 0.52], Face::Desk, wood, true);
+    for x in [0.02, 0.40] {
+        for z in [1.08, 1.44] {
+            side(all, [x, x + 0.04], [z, z + 0.04], [0.0, 0.08], Face::Enamel, DARK, true);
+        }
+    }
+    let brass = metal([150.0, 130.0, 96.0]);
+    sketch.drum([0.20, 0.52, 1.24], [0.20, 0.54, 1.24], 0.07, brass);
+    sketch.tube([0.20, 0.54, 1.24], [0.20, 0.76, 1.24], 0.012, brass);
+    sketch.limb([0.20, 0.84, 1.24], [0.20, 0.76, 1.24], 0.06, 0.12, plain([206.0, 184.0, 140.0]));
+    sketch.drum([0.34, 0.52, 1.36], [0.34, 0.65, 1.36], 0.03, of(Kind::Glass, [120.0, 150.0, 160.0]));
+    // A blanket that hangs to the floor, and slippers.
+    let cloth = of(Kind::Cloth, [[128.0, 66.0, 56.0], [88.0, 106.0, 128.0], [120.0, 120.0, 92.0]][dice.below(3) as usize]);
+    sketch.limb([1.0, 0.52, 0.93], [1.16, 0.06, 1.06], 0.07, 0.04, cloth);
+    sketch.limb([1.25, 0.52, 0.93], [1.30, 0.20, 1.02], 0.06, 0.03, cloth);
+    for x in [0.75, 0.94] {
+        sketch.limb([x, 0.035, 1.14], [x + 0.03, 0.035, 1.36], 0.04, 0.052, of(Kind::Hide, [96.0, 62.0, 40.0]));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
 // What hangs on walls and stands or lies about: drawn only.
 
 /// A radiator of ribs under a window, `long` of it, with the pipe into the floor.
@@ -867,6 +1035,12 @@ pub(super) fn radiator(dice: &mut Rng, sketch: &mut Build, long: f32) {
     sketch.drum([-0.07, 0.17, 0.065], [-0.07, 0.23, 0.065], 0.026, metal(RUST));
 }
 
+/// A fold of hanging cloth: a flat strip from `top` down to `low`, turned a little one way or the other.
+fn fold(sketch: &mut Build, [x, z]: [f32; 2], [low, top]: [f32; 2], turn: f32, cloth: C) {
+    let (sin, cos) = (turn.sin(), turn.cos());
+    sketch.leaning([x, (low + top) / 2.0, z], [0.042, (top - low) / 2.0, 0.005], [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]], of(Kind::Cloth, cloth));
+}
+
 /// Curtains at both sides of a window `wide` metres across, or blinds in it. `x` 0 is its left edge.
 pub(super) fn curtains(dice: &mut Rng, sketch: &mut Build, wide: f32) {
     let rod = metal([96.0, 80.0, 58.0]);
@@ -879,11 +1053,11 @@ pub(super) fn curtains(dice: &mut Rng, sketch: &mut Build, wide: f32) {
     for side in 0..2u32 {
         let low = if torn == side { dice.range_f32(1.35, 1.8) } else { dice.range_f32(0.72, 0.9) };
         for k in 0..4 {
-            let off = -0.17 + 0.065 * k as f32;
+            let off = -0.17 + 0.068 * k as f32;
             let x = if side == 0 { off } else { wide - off };
-            let fold = 0.03 * ((k % 2) as f32);
-            let sway = dice.range_f32(-0.02, 0.02);
-            sketch.limb([x, 2.29, 0.06 + fold], [x + sway, low + 0.03 * k as f32 * side as f32, 0.07 + fold], 0.028, 0.044, of(Kind::Cloth, times(cloth, 1.0 - 0.14 * (k % 2) as f32)));
+            let turn = if k % 2 == 0 { 0.55 } else { -0.55 };
+            let low = low + dice.range_f32(0.0, 0.05);
+            fold(sketch, [x, 0.07], [low, 2.29], turn, times(cloth, 1.0 - 0.14 * (k % 2) as f32));
         }
     }
 }
@@ -904,6 +1078,102 @@ pub(super) fn blinds(dice: &mut Rng, sketch: &mut Build, wide: f32) {
     }
     for x in [0.15, wide - 0.15] {
         sketch.tube([x, 2.2, 0.045], [x, 2.15 - 0.065 * n as f32, 0.045], 0.004, plain(DARK));
+    }
+}
+
+/// A framed picture, its lower left corner at x 0, y 0: a hill under a sky, as any of them.
+pub(super) fn picture(dice: &mut Rng, sketch: &mut Build) {
+    let (w, h) = (dice.range_f32(0.42, 0.85), dice.range_f32(0.32, 0.55));
+    let frame = of(Kind::Timber, [[118.0, 84.0, 48.0], [44.0, 38.0, 32.0], [168.0, 138.0, 76.0]][dice.below(3) as usize]);
+    for (a, b) in [([-0.035, -0.035], [w + 0.035, 0.0]), ([-0.035, h], [w + 0.035, h + 0.035]), ([-0.035, 0.0], [0.0, h]), ([w, 0.0], [w + 0.035, h])] {
+        sketch.cube([a[0], a[1], 0.0], [b[0], b[1], 0.03], frame);
+    }
+    let sky = [[150.0, 172.0, 196.0], [190.0, 160.0, 130.0], [170.0, 176.0, 172.0]][dice.below(3) as usize];
+    let land = [[84.0, 100.0, 60.0], [128.0, 104.0, 66.0], [70.0, 84.0, 96.0]][dice.below(3) as usize];
+    let waist = h * dice.range_f32(0.35, 0.55);
+    sketch.cube([0.0, waist, 0.0], [w, h, 0.012], plain(sky));
+    sketch.cube([0.0, 0.0, 0.0], [w, waist, 0.012], plain(land));
+    sketch.leaning([w * 0.38, waist, 0.012], [w * 0.16, w * 0.09, 0.002], [[0.86, 0.5, 0.0], [-0.5, 0.86, 0.0], [0.0, 0.0, 1.0]], plain(times(land, 0.8)));
+    sketch.drum([w * 0.74, h * 0.76, 0.010], [w * 0.74, h * 0.76, 0.016], h * 0.08, plain([232.0, 222.0, 188.0]));
+}
+
+/// A calendar on a nail: a picture over, the days under it. Its lower left corner is at x 0, y 0.
+pub(super) fn calendar(dice: &mut Rng, sketch: &mut Build) {
+    sketch.cube([0.0, 0.36, 0.0], [0.34, 0.56, 0.008], plain([[96.0, 132.0, 160.0], [160.0, 96.0, 70.0], [92.0, 120.0, 82.0]][dice.below(3) as usize]));
+    sketch.cube([0.0, 0.0, 0.0], [0.34, 0.36, 0.008], printed(WHITE, DARK, dice.below(99)));
+    sketch.cube([0.0, 0.30, 0.008], [0.34, 0.35, 0.010], plain([166.0, 44.0, 36.0]));
+    sketch.ball([0.17, 0.57, 0.012], 0.012, metal(DARK));
+    // A day is ringed.
+    let (x, y) = (dice.range_f32(0.05, 0.29), dice.range_f32(0.05, 0.24));
+    for k in 0..8 {
+        let at = |k: u32| [x + 0.022 * (k as f32 * 0.785).cos(), y + 0.022 * (k as f32 * 0.785).sin(), 0.011];
+        sketch.tube(at(k), at(k + 1), 0.004, plain([182.0, 40.0, 32.0]));
+    }
+}
+
+/// A shelf on two brackets with files and jars, its middle at x 0, its board at y 0.
+pub(super) fn wall_shelf(dice: &mut Rng, sketch: &mut Build) {
+    let wood = of(Kind::Timber, [[152.0, 112.0, 72.0], [104.0, 72.0, 48.0]][dice.below(2) as usize]);
+    sketch.cube([-0.55, 0.0, 0.0], [0.55, 0.028, 0.24], wood);
+    for x in [-0.42, 0.42] {
+        sketch.tube([x, -0.18, 0.012], [x, 0.0, 0.012], 0.01, metal(DARK));
+        sketch.tube([x, -0.17, 0.012], [x, -0.004, 0.2], 0.01, metal(DARK));
+    }
+    let mut x = -0.52;
+    while x < 0.42 {
+        match dice.below(4) {
+            0 | 3 => {
+                let tall = dice.range_f32(0.24, 0.30);
+                sketch.cube([x, 0.028, 0.02], [x + 0.06, 0.028 + tall, 0.22], of(Kind::Canvas, [[40.0, 60.0, 100.0], [120.0, 44.0, 40.0], [52.0, 52.0, 56.0], [170.0, 150.0, 104.0]][dice.below(4) as usize]));
+                sketch.cube([x + 0.012, 0.15, 0.22], [x + 0.048, 0.22, 0.224], plain(PAPER));
+                x += 0.068;
+            }
+            1 => {
+                sketch.drum([x + 0.06, 0.028, 0.12], [x + 0.06, 0.17, 0.12], 0.05, of(Kind::Glass, [150.0, 150.0, 120.0]));
+                sketch.drum([x + 0.06, 0.17, 0.12], [x + 0.06, 0.19, 0.12], 0.052, metal(RUST));
+                x += 0.14;
+            }
+            _ => x += 0.09,
+        }
+    }
+}
+
+/// A lamp on the wall that does not burn: its plate, arm and shade. Its middle is at x 0, y 0.
+pub(super) fn wall_lamp(sketch: &mut Build) {
+    let brass = metal([150.0, 124.0, 76.0]);
+    sketch.cube([-0.05, -0.08, 0.0], [0.05, 0.08, 0.018], brass);
+    sketch.tube([0.0, -0.03, 0.018], [0.0, 0.0, 0.13], 0.012, brass);
+    sketch.tube([0.0, 0.0, 0.13], [0.0, 0.06, 0.13], 0.012, brass);
+    sketch.limb([0.0, 0.17, 0.13], [0.0, 0.08, 0.13], 0.06, 0.105, plain([208.0, 196.0, 160.0]));
+    sketch.ball([0.0, 0.07, 0.13], 0.035, plain([236.0, 230.0, 204.0]));
+}
+
+/// Pipes along a wall under the ceiling with their clips, one coming down at the end with its valve; or a cable duct with its box.
+pub(super) fn pipes(dice: &mut Rng, sketch: &mut Build, long: f32, ceiling: f32) {
+    let y = ceiling - 0.14;
+    let iron = metal([[128.0, 120.0, 104.0], [96.0, 112.0, 100.0], [150.0, 148.0, 140.0]][dice.below(3) as usize]);
+    if dice.below(3) == 0 {
+        sketch.cube([0.0, y + 0.02, 0.0], [long, y + 0.10, 0.05], metal([188.0, 184.0, 170.0]));
+        sketch.tube([0.3, y + 0.02, 0.025], [0.3, 1.5, 0.025], 0.014, plain([40.0, 40.0, 40.0]));
+        sketch.cube([0.22, 1.36, 0.0], [0.38, 1.54, 0.06], metal([120.0, 124.0, 128.0]));
+        return;
+    }
+    sketch.tube([0.0, y, 0.06], [long, y, 0.06], 0.032, iron);
+    sketch.tube([0.0, y - 0.10, 0.045], [long, y - 0.10, 0.045], 0.018, metal(RUST));
+    let mut x = 0.25;
+    while x < long {
+        sketch.cube([x - 0.02, y - 0.13, 0.0], [x + 0.02, y + 0.045, 0.028], metal(DARK));
+        x += 1.4;
+    }
+    let down = long - 0.06;
+    sketch.tube([down, y, 0.06], [down, 0.0, 0.06], 0.032, iron);
+    for at in [0.25, y - 0.4] {
+        sketch.drum([down, at, 0.06], [down, at + 0.05, 0.06], 0.046, metal(RUST));
+    }
+    sketch.tube([down, 1.30, 0.06], [down, 1.30, 0.13], 0.012, iron);
+    for k in 0..6 {
+        let at = |k: u32| [down + 0.055 * (k as f32 * 1.047).cos(), 1.30 + 0.055 * (k as f32 * 1.047).sin(), 0.13];
+        sketch.tube(at(k), at(k + 1), 0.01, metal([160.0, 40.0, 34.0]));
     }
 }
 
@@ -999,7 +1269,53 @@ pub(super) fn fallen_chair(dice: &mut Rng, sketch: &mut Build) {
 /// What lies on a floor: sheets of paper, a bottle, a flattened carton, plaster that fell. `x`, `z` from its place, within a metre.
 pub(super) fn litter(dice: &mut Rng, sketch: &mut Build) {
     let turned = |a: f32| [[a.cos(), 0.0, a.sin()], [0.0, 1.0, 0.0], [-a.sin(), 0.0, a.cos()]];
-    match dice.below(5) {
+    match dice.below(10) {
+        // A heap of plaster and brick that came down.
+        5 => {
+            for k in 0..16 + dice.below(12) {
+                let (a, far) = (dice.range_f32(0.0, 6.28), dice.range_f32(0.0, 0.42));
+                let r = (0.085 - 0.13 * far).max(0.022) * dice.range_f32(0.6, 1.2);
+                let c = if k % 4 == 0 { [150.0, 88.0, 66.0] } else { [178.0, 172.0, 158.0] };
+                sketch.leaning([far * a.cos(), r * 0.6 + (0.42 - far) * 0.12, far * a.sin()], [r, r * 0.55, r * 0.8], turned(dice.range_f32(0.0, 6.28)), plain(times(c, dice.range_f32(0.75, 1.05))));
+            }
+        }
+        // Planks that were torn up, across one another.
+        6 => {
+            for k in 0..2 + dice.below(3) {
+                let at = [dice.range_f32(-0.2, 0.2), 0.016 + 0.03 * k as f32, dice.range_f32(-0.2, 0.2)];
+                let wood = of(Kind::Timber, times([150.0, 116.0, 76.0], dice.range_f32(0.7, 1.1)));
+                sketch.leaning(at, [dice.range_f32(0.4, 0.75), 0.015, 0.06], turned(dice.range_f32(0.0, 6.28)), wood);
+            }
+        }
+        // Clothes that were pulled out and left.
+        7 => {
+            let c = [[92.0, 100.0, 80.0], [128.0, 60.0, 52.0], [80.0, 92.0, 120.0], [170.0, 160.0, 140.0]][dice.below(4) as usize];
+            for _ in 0..4 {
+                let (x, z) = (dice.range_f32(-0.25, 0.25), dice.range_f32(-0.18, 0.18));
+                let cloth = of(Kind::Cloth, times(c, dice.range_f32(0.8, 1.15)));
+                sketch.limb([x, 0.03, z], [x + dice.range_f32(-0.3, 0.3), 0.025, z + dice.range_f32(-0.3, 0.3)], dice.range_f32(0.04, 0.08), 0.03, cloth);
+            }
+        }
+        // A bucket on its side.
+        8 => {
+            let c = [[118.0, 122.0, 124.0], [52.0, 84.0, 140.0], [150.0, 46.0, 40.0]][dice.below(3) as usize];
+            sketch.limb([-0.16, 0.12, 0.0], [0.08, 0.14, 0.02], 0.10, 0.13, metal(c));
+            sketch.drum([0.20, 0.14, 0.03], [0.215, 0.14, 0.031], 0.11, plain([30.0, 28.0, 26.0]));
+            sketch.tube([0.0, 0.29, -0.06], [0.06, 0.29, 0.10], 0.006, metal(CHROME));
+        }
+        // Tins and bottles that were kicked over.
+        9 => {
+            for _ in 0..3 + dice.below(4) {
+                let (x, z, a) = (dice.range_f32(-0.4, 0.4), dice.range_f32(-0.4, 0.4), dice.range_f32(0.0, 6.28));
+                if dice.below(2) == 0 {
+                    sketch.drum([x, 0.034, z], [x + 0.10 * a.cos(), 0.034, z + 0.10 * a.sin()], 0.034, metal([[170.0, 170.0, 164.0], [150.0, 60.0, 44.0], [60.0, 100.0, 70.0]][dice.below(3) as usize]));
+                } else {
+                    let glass = of(Kind::Glass, [[62.0, 96.0, 58.0], [110.0, 76.0, 40.0]][dice.below(2) as usize]);
+                    sketch.drum([x, 0.0, z], [x, 0.19, z], 0.035, glass);
+                    sketch.tube([x, 0.19, z], [x, 0.27, z], 0.013, glass);
+                }
+            }
+        }
         0 | 1 => {
             for k in 0..2 + dice.below(5) {
                 let at = [dice.range_f32(-0.5, 0.5), 0.004 + 0.002 * k as f32, dice.range_f32(-0.5, 0.5)];
@@ -1039,6 +1355,8 @@ mod tests {
         let mut b = Battle::new(seed, BattleConfig { size_m: 800.0, bots: 1, whole: true, dark, ..BattleConfig::field() });
         (b.third, b.config.body_camera, b.goes_on) = (false, false, true);
         b.fighters[1].alive = false;
+        // Nobody is on the way down: the eye is where he stands.
+        b.air = None;
         b.loot.clear();
         b.lying.clear();
         b
@@ -1146,9 +1464,9 @@ mod tests {
             let mid = [(foot[0] + head[0]) / 2.0, foot[1], (foot[2] + head[2]) / 2.0];
             let middle = [(h.lo[0] + h.hi[0]) / 2.0, (h.lo[1] + h.hi[1]) / 2.0];
             let aside = if s.abs() > c.abs() { [0.0, (middle[1] - mid[2]).signum()] } else { [(middle[0] - mid[0]).signum(), 0.0] };
-            for far in [4.6, 3.8, 3.0, 5.4, -3.8] {
+            for far in [4.6, 3.8, 3.0, 5.4, 2.4, 6.2, 2.0, -3.8] {
                 let from = [mid[0] + aside[0] * far - 1.2 * s, foot[1], mid[2] + aside[1] * far - 1.2 * c];
-                if b.room_for([from[0], from[1] + 0.02, from[2]]) && !b.blocked([from[0], from[1] + 1.6, from[2]], [mid[0], mid[1] + 1.9, mid[2]]) {
+                if b.room_for([from[0], from[1] + 0.02, from[2]]) && !b.furniture().is_some_and(|p| p.keys().any(|i| { let k = b.blocks[*i as usize]; k.y[0] < from[1] + 1.8 && k.y[1] > from[1] + 0.3 && (from[0] - from[0].clamp(k.lo[0], k.hi[0])).hypot(from[2] - from[2].clamp(k.lo[1], k.hi[1])) < 0.6 })) && !b.blocked([from[0], from[1] + 1.6, from[2]], [mid[0], mid[1] + 1.9, mid[2]]) {
                     look(&mut b, from, (mid[0] - from[0]).atan2(mid[2] - from[2]), 0.0);
                     save(&folder, &format!("stair{n}_side"), &mut b);
                     break;

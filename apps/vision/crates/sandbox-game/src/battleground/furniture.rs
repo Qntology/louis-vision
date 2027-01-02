@@ -67,6 +67,14 @@ enum Thing {
     Canisters,
     Bathtub,
     Basin,
+    /// From here on what stands free in the middle of a room.
+    DeskPair,
+    Lounge,
+    RackRow,
+    Engine,
+    Cartons,
+    BedTable,
+    FreeBench,
 }
 
 /// A box in the measure of its thing: from the left along the wall, from the wall into the room, and up.
@@ -102,6 +110,13 @@ impl Thing {
             Thing::Canisters => [0.93, 0.44],
             Thing::Bathtub => [1.73, 0.86],
             Thing::Basin => [1.25, 0.46],
+            Thing::DeskPair => [1.40, 2.46],
+            Thing::Lounge => [1.90, 2.84],
+            Thing::RackRow => [2.64, 0.96],
+            Thing::Engine => [1.54, 0.94],
+            Thing::Cartons => [1.36, 1.56],
+            Thing::BedTable => [2.05, 1.52],
+            Thing::FreeBench => [1.80, 0.72],
             Thing::Fridge => [0.62, 0.62],
             Thing::Cupboard => [1.20, 0.42],
             Thing::Boxes => [1.00, 0.75],
@@ -188,6 +203,16 @@ impl Thing {
                 if dice.below(2) == 0 {
                     all.push(Part([0.62, 0.72], [0.96, 1.06], [0.755, 0.98], Glass, [58.0, 86.0, 62.0], true));
                 }
+                // Plates, mugs and what was left of a meal.
+                for (x, at) in [(0.40, 0.74), (1.05, 0.74), (0.44, 1.26), (1.03, 1.26)] {
+                    if dice.below(3) > 0 {
+                        sketch.drum([x, 0.755, at], [x, 0.768, at], 0.105, super::props::plain([212.0, 208.0, 196.0]));
+                        sketch.drum([x, 0.768, at], [x, 0.771, at], 0.07, super::props::plain([150.0, 122.0, 86.0]));
+                    }
+                    if dice.below(2) == 0 {
+                        sketch.drum([x + 0.17, 0.755, at], [x + 0.17, 0.85, at], 0.038, super::props::plain([[170.0, 60.0, 48.0], [60.0, 96.0, 140.0], [206.0, 200.0, 184.0]][dice.below(3) as usize]));
+                    }
+                }
             }
             Thing::Sofa => {
                 all.push(Part([0.03, 1.87], [0.05, 0.84], [0.0, 0.10], Wood, DARK, true));
@@ -205,8 +230,28 @@ impl Thing {
             Thing::Lockers => room_things::lockers(dice, &mut all, sketch),
             Thing::Dispenser => room_things::dispenser(dice, &mut all, sketch),
             Thing::ToolCabinet => room_things::tool_cabinet(dice, &mut all, sketch),
-            Thing::Workbench => room_things::workbench(dice, &mut all, sketch),
-            Thing::OfficeDesk => room_things::office_desk(dice, &mut all, sketch, cloth),
+            Thing::Workbench => room_things::workbench(dice, &mut all, sketch, true),
+            Thing::FreeBench => room_things::workbench(dice, &mut all, sketch, false),
+            Thing::OfficeDesk => {
+                room_things::office_desk(dice, &mut all, sketch, cloth);
+                if dice.below(3) > 0 {
+                    let mut shelf = Build::new();
+                    room_things::wall_shelf(dice, &mut shelf);
+                    sketch.takes(shelf, [0.66, 1.52, 0.0], false);
+                }
+            }
+            Thing::DeskPair => room_things::desk_pair(dice, &mut all, sketch, cloth),
+            Thing::RackRow => room_things::rack_row(dice, &mut all, sketch),
+            Thing::Engine => room_things::engine(dice, &mut all, sketch),
+            Thing::Cartons => room_things::cartons(dice, &mut all, sketch),
+            Thing::Lounge => {
+                let sofa = Thing::Sofa.parts(dice, sketch);
+                room_things::lounge(dice, &mut all, sketch, sofa, cloth);
+            }
+            Thing::BedTable => {
+                let bed = Thing::Bed.parts(dice, sketch);
+                room_things::bed_and_table(dice, &mut all, sketch, bed);
+            }
             Thing::Kitchen => room_things::kitchen_row(dice, &mut all, sketch),
             Thing::Rack => room_things::rack(dice, &mut all, sketch),
             Thing::Pallets => room_things::pallets(dice, &mut all, sketch),
@@ -323,6 +368,20 @@ impl Use {
             Use::Bath => (&[Bathtub, Basin], &[Lockers, Cupboard, Shelf, Boxes, Wardrobe]),
         }
     }
+
+    /// What stands free in the middle: the groups it asks for, and what may fill what is left.
+    fn middle(self) -> (&'static [Thing], &'static [Thing]) {
+        use Thing::*;
+        match self {
+            Use::Living => (&[Lounge, Table], &[Cartons, Lounge, Table, Boxes, Cartons]),
+            Use::Bedroom => (&[BedTable, BedTable], &[BedTable, Cartons, Lounge, Table, Boxes]),
+            Use::Kitchen => (&[Table, Table], &[Cartons, Table, Pallets, Sacks, Boxes]),
+            Use::Office => (&[DeskPair, DeskPair], &[DeskPair, Cartons, Table, DeskPair, Boxes]),
+            Use::Workshop => (&[FreeBench, Engine, RackRow], &[Engine, FreeBench, Pallets, Cartons, Canisters, RackRow]),
+            Use::Store => (&[RackRow, RackRow, Pallets], &[RackRow, Cartons, Pallets, Sacks, Cartons, Boxes]),
+            Use::Bath => (&[Cartons], &[Boxes, Cartons, Sacks]),
+        }
+    }
 }
 
 impl Thing {
@@ -332,8 +391,8 @@ impl Thing {
         match self {
             Kitchen | Fridge | Dispenser | Workbench | Bathtub | Basin => 1,
             Table | Sofa | ToolCabinet | Lockers | Desk | Wardrobe | Sacks | Pallets => 2,
-            Rack | Filing => 5,
-            _ => 3,
+            Rack | Filing => 7,
+            _ => 4,
         }
     }
 }
@@ -407,13 +466,18 @@ const WAY_M: f32 = 0.55;
 /// The inner face of a wall, from the line of its house.
 const FACE_M: f32 = 0.1;
 /// So much of the free length of the walls of a room gets something.
-const FILLED: f32 = 0.7;
+const FILLED: f32 = 0.76;
+/// Half the width of the way that stays clear between doors, windows and stairs, and the room left about what stands free.
+const CLEAR_M: f32 = 0.62;
+const ABOUT_M: f32 = 0.5;
 
 /// What a storey leaves to stand things: its walls, its ways, and what is there already.
 struct Room<'a> {
     home: &'a House,
     floor: f32,
     ways: Vec<([f32; 2], [f32; 2])>,
+    /// The ways that what stands free keeps clear.
+    clear: Vec<([f32; 2], [f32; 2])>,
     flights: Vec<([f32; 2], [f32; 2])>,
     windows: Vec<[f32; 2]>,
     doors: Vec<[f32; 2]>,
@@ -449,6 +513,27 @@ impl Room<'_> {
             || self.windows.iter().any(|w| gap(*w) < if high > 0.95 { 0.85 } else { 0.0 })
             || spots().any(|p| self.ways.iter().any(|(a, b)| off_the_way(p, *a, *b) < WAY_M) || self.flights.iter().any(|(a, b)| off_the_way(p, *a, *b) < 0.95));
         (!taken && !shuts).then_some((lo, hi))
+    }
+
+    /// The same for what stands free: clear of the ways, which here go from door to door and stair and from every window to the nearest of them, and with
+    /// room to go about it.
+    fn fits_free(&self, lo: [f32; 2], hi: [f32; 2], high: f32) -> bool {
+        let h = self.home;
+        if (0..2).any(|k| lo[k] < h.lo[k] + OFF_M + 0.4 || hi[k] > h.hi[k] - OFF_M - 0.4) {
+            return false;
+        }
+        if self.stands.iter().any(|(a, b)| a[0] < hi[0] + ABOUT_M && b[0] > lo[0] - ABOUT_M && a[1] < hi[1] + ABOUT_M && b[1] > lo[1] - ABOUT_M) {
+            return false;
+        }
+        let gap = |p: [f32; 2]| (p[0] - p[0].clamp(lo[0], hi[0])).hypot(p[1] - p[1].clamp(lo[1], hi[1]));
+        if self.doors.iter().any(|d| gap(*d) < 1.3) || self.windows.iter().any(|w| gap(*w) < if high > 0.95 { 1.0 } else { 0.7 }) {
+            return false;
+        }
+        let n = [0, 1].map(|k| ((hi[k] - lo[k]) / 0.25).ceil().max(1.0) as u32);
+        !(0..=n[0]).flat_map(|i| (0..=n[1]).map(move |j| (i, j))).any(|(i, j)| {
+            let p = [lo[0] + (hi[0] - lo[0]) * i as f32 / n[0] as f32, lo[1] + (hi[1] - lo[1]) * j as f32 / n[1] as f32];
+            self.clear.iter().any(|(a, b)| off_the_way(p, *a, *b) < CLEAR_M) || self.flights.iter().any(|(a, b)| off_the_way(p, *a, *b) < 1.1)
+        })
     }
 
     /// How much of the walls could hold something low and narrow.
@@ -498,13 +583,55 @@ impl Furnishing<'_> {
         room.stands.push((lo, hi));
     }
 
+    /// Fills the middle of a room: the groups of its use first, then more as long as anything finds a place.
+    fn fills_the_middle(&mut self, room: &mut Room, dice: &mut Rng, of: Use) {
+        let (first, then) = of.middle();
+        let mut queue: Vec<Thing> = first.to_vec();
+        for _ in 0..5 {
+            let mut turn = then.to_vec();
+            for i in (1..turn.len()).rev() {
+                turn.swap(i, dice.below(i as u32 + 1) as usize);
+            }
+            queue.extend(turn);
+        }
+        let h = room.home;
+        let area = (h.hi[0] - h.lo[0]) * (h.hi[1] - h.lo[1]);
+        let mut most = (area / 9.0) as u32;
+        for thing in queue {
+            if most == 0 {
+                break;
+            }
+            let mut sketch = Build::new();
+            let mut of_it = Rng::new(u64::from(dice.below(u32::MAX)));
+            let parts = thing.parts(&mut of_it, &mut sketch);
+            let size = thing.size();
+            let high = parts.iter().map(|p| p.2[1]).fold(0.0, f32::max);
+            let place = (0..40).find_map(|_| {
+                let side = dice.below(4) as usize;
+                let along = 1 - side / 2;
+                let mut wide = [0.0; 2];
+                (wide[along], wide[1 - along]) = (size[0], size[1]);
+                if (0..2).any(|k| h.hi[k] - h.lo[k] < wide[k] + 1.2) {
+                    return None;
+                }
+                let lo = [0, 1].map(|k| dice.range_f32(h.lo[k] + 0.55, h.hi[k] - 0.55 - wide[k]));
+                let hi = [lo[0] + wide[0], lo[1] + wide[1]];
+                room.fits_free(lo, hi, high).then_some((side, lo, hi))
+            });
+            if let Some((side, lo, hi)) = place {
+                self.put(room, thing, side, lo, hi, parts, sketch, false);
+                most -= 1;
+            }
+        }
+    }
+
     /// Furnishes a room by its use: what belongs there first, then along the walls until enough of them is taken.
     fn fills(&mut self, room: &mut Room, dice: &mut Rng, of: Use) {
         let (first, then) = of.wants();
         let mut queue: Vec<Thing> = first.to_vec();
         let mut rest: Vec<Thing> = then.to_vec();
         // Each turn through them in another order.
-        for _ in 0..4 {
+        for _ in 0..6 {
             for i in (1..rest.len()).rev() {
                 rest.swap(i, dice.below(i as u32 + 1) as usize);
             }
@@ -585,6 +712,8 @@ pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, li
     let (mut pieces, mut shades, mut props) = (HashMap::new(), HashMap::<(u32, u32), Vec<Shade>>::new(), Vec::new());
     // What stands in and about each house already: chests, steps, leaves of doors.
     let before = blocks.len();
+    // No room is used as the one before it.
+    let mut last = None;
     // Through the halls of a works one runs and fights; what stands there was put there by its plan.
     for (n, h) in houses.iter().enumerate().filter(|(_, h)| h.works != Works::Hall) {
         let near: Vec<Block> = blocks[..before].iter().filter(|b| b.lo[0] < h.hi[0] && b.hi[0] > h.lo[0] && b.lo[1] < h.hi[1] && b.hi[1] > h.lo[1]).copied().collect();
@@ -604,12 +733,34 @@ pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, li
                 flights: [Some(storey), storey.checked_sub(1)].into_iter().flatten().filter_map(|s| h.flight(s)).map(|f| (flat(f.0), flat(f.1))).collect(),
                 windows: h.openings.iter().filter(|o| o.window && o.storey == storey).map(|o| [o.at[0], o.at[2]]).collect(),
                 doors: h.openings.iter().filter(|o| !o.window && o.storey == storey).map(|o| [o.at[0], o.at[2]]).collect(),
+                clear: {
+                    let flat = |p: [f32; 3]| [p[0], p[2]];
+                    let doors: Vec<[f32; 2]> = h.openings.iter().filter(|o| !o.window && o.storey == storey).map(|o| flat(o.at)).collect();
+                    let mut ends = doors.clone();
+                    ends.extend(h.flight(storey).map(|f| flat(f.0)));
+                    ends.extend(storey.checked_sub(1).and_then(|s| h.flight(s)).map(|f| flat(f.1)));
+                    let mut clear: Vec<([f32; 2], [f32; 2])> = (0..ends.len()).flat_map(|i| (i + 1..ends.len()).map(move |j| (i, j))).map(|(i, j)| (ends[i], ends[j])).collect();
+                    // From a door somebody comes towards the middle, and through a window towards the nearest door or stair.
+                    clear.extend(doors.iter().map(|d| (*d, [d[0] + (middle[0] - d[0]) * 0.85, d[1] + (middle[1] - d[1]) * 0.85])));
+                    for w in h.openings.iter().filter(|o| o.window && o.storey == storey && !o.is_well(h.floor)).map(|o| flat(o.at)) {
+                        let far = |p: &[f32; 2]| (p[0] - w[0]).hypot(p[1] - w[1]);
+                        clear.extend(ends.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|e| (w, *e)));
+                    }
+                    clear
+                },
                 stands: near.iter().filter(|b| !matches!(b.solid, Solid::Roof | Solid::Slope | Solid::Leaves) && b.y[1] > floor + 0.06 && b.y[0] < floor + 2.1).map(|b| (b.lo, b.hi)).collect(),
             };
             room.stands.extend(lies.iter().filter(|p| (p[1] - floor).abs() < 1.0).map(|p| ([p[0] - 0.25, p[2] - 0.25], [p[0] + 0.25, p[2] + 0.25])));
-            let of = use_of(&mut dice, storey, h.works != Works::No);
+            let mut of = use_of(&mut dice, storey, h.works != Works::No);
+            for _ in 0..4 {
+                if last == Some(of) {
+                    of = use_of(&mut dice, storey, h.works != Works::No);
+                }
+            }
+            last = Some(of);
             let mut into = Furnishing { house: n as u32, storey, detailed, blocks, pieces: &mut pieces, props: &mut props, shades: &mut shades };
             into.fills(&mut room, &mut dice, of);
+            into.fills_the_middle(&mut room, &mut dice, of);
             if detailed {
                 // With dice of its own: nothing that has a body stands elsewhere for it.
                 let mut dice = Rng::new(seed ^ 0x6465_636f_72 ^ (n as u64) << 20 ^ u64::from(storey) << 40);
@@ -640,12 +791,20 @@ fn decorates(room: &Room, near: &[Block], stands: &[Block], dice: &mut Rng, of: 
         props.push(sketch.stands(origin, x, z, None, house, storey, reach));
     };
     let side_of = |p: [f32; 3]| (0..4).min_by(|a, b| { let off = |s: &usize| (p[(*s / 2) * 2] - if s % 2 == 1 { h.hi[s / 2] } else { h.lo[s / 2] }).abs(); off(a).total_cmp(&off(b)) }).unwrap_or(0);
+    // Whether a flight runs along a stretch of a wall.
+    let stair_by = |side: usize, from: f32, to: f32| {
+        let (k, far) = (side / 2, side % 2 == 1);
+        let along = 1 - k;
+        let line = if far { h.hi[k] - 0.6 } else { h.lo[k] + 0.6 };
+        room.flights.iter().any(|(a, b)| (a[k] - line).abs() < 0.9 && (b[k] - line).abs() < 0.9 && a[along].min(b[along]) < to && a[along].max(b[along]) > from)
+    };
     // Whether nothing stands before a stretch of a wall between two heights, and no opening is in it.
     let bare = |side: usize, from: f32, to: f32, y: [f32; 2]| {
         let (k, far) = (side / 2, side % 2 == 1);
         let along = 1 - k;
         let strip = if far { [h.hi[k] - 0.55, h.hi[k]] } else { [h.lo[k], h.lo[k] + 0.55] };
         from > h.lo[along] + 0.15 && to < h.hi[along] - 0.15
+            && !stair_by(side, from, to)
             && !h.openings.iter().any(|o| o.storey == storey && side_of(o.at) == side && o.at[along * 2] + 1.25 > from && o.at[along * 2] - 1.25 < to)
             && !near.iter().chain(stands).any(|b| b.solid != Solid::Roof && b.lo[along] < to && b.hi[along] > from && b.lo[k] < strip[1] && b.hi[k] > strip[0] && b.y[0] < floor + y[1] && b.y[1] > floor + y[0] && b.hi[k] - b.lo[k] > 0.005 && !(b.hi[k] - b.lo[k] < 0.25 && (b.lo[k] < h.lo[k] + FACE_M - 0.02 || b.hi[k] > h.hi[k] - FACE_M + 0.02)))
     };
@@ -697,23 +856,49 @@ fn decorates(room: &Room, near: &[Block], stands: &[Block], dice: &mut Rng, of: 
             place(side, at + 0.25, sketch, WALL_M, props);
         }
     }
-    if matches!(of, Use::Office | Use::Workshop | Use::Store) || dice.below(4) == 0 {
-        if let Some((side, at)) = somewhere(dice, 1.1, [1.2, 2.1]) {
+    // Along every wall, over what is low: pictures, a calendar, a board, a shelf, a lamp, and now and then the clock.
+    let mut clock = of != Use::Bath;
+    for side in 0..4usize {
+        let along = 1 - side / 2;
+        let mut at = h.lo[along] + dice.range_f32(0.4, 1.4);
+        while at < h.hi[along] - 0.8 {
+            let what = dice.below(6);
+            let (wide, y) = match what {
+                0 => (0.9, [1.4, 2.15]),
+                1 => (0.4, [1.35, 1.95]),
+                2 => (1.1, [1.25, 2.0]),
+                3 => (1.15, [1.5, 2.05]),
+                4 => (0.35, [1.75, 2.25]),
+                _ => (0.4, [1.95, 2.4]),
+            };
+            if what == 5 && !clock || !bare(side, at, at + wide, y) {
+                at += 0.5;
+                continue;
+            }
+            let mut drawn = Build::new();
+            match what {
+                0 => room_things::picture(dice, &mut drawn),
+                1 => room_things::calendar(dice, &mut drawn),
+                2 => room_things::notice_board(dice, &mut drawn),
+                3 => room_things::wall_shelf(dice, &mut drawn),
+                4 => room_things::wall_lamp(&mut drawn),
+                _ => {
+                    room_things::clock(dice, &mut drawn);
+                    clock = false;
+                }
+            }
+            // Where its own zero hangs on the wall.
+            let (x, high) = match what { 3 => (wide / 2.0, 1.72), 4 => (wide / 2.0, 1.9), 5 => (wide / 2.0, 2.18), 2 => (0.05, 1.28), 1 => (0.03, 1.36), _ => (0.04, 1.45) };
             let mut sketch = Build::new();
-            room_things::notice_board(dice, &mut sketch);
-            // Its own heights are counted from its lower edge.
-            let before = props.len();
-            place(side, at, sketch, WALL_M, props);
-            lift(&mut props[before], 1.28);
+            sketch.takes(drawn, [0.0, high, 0.0], false);
+            place(side, at + x, sketch, WALL_M, props);
+            at += wide + dice.range_f32(0.5, 1.8);
         }
-    }
-    if of != Use::Bath && dice.below(3) > 0 {
-        if let Some((side, at)) = somewhere(dice, 0.45, [1.9, 2.5]) {
+        // Pipes or a cable duct under the ceiling.
+        if dice.below(5) < 2 && !stair_by(side, h.lo[along], h.hi[along]) {
             let mut sketch = Build::new();
-            room_things::clock(dice, &mut sketch);
-            let before = props.len();
-            place(side, at + 0.22, sketch, WALL_M, props);
-            lift(&mut props[before], 2.18);
+            room_things::pipes(dice, &mut sketch, h.hi[along] - h.lo[along] - 2.0 * FACE_M - 0.1, STOREY - super::rooms::SLAB);
+            place(side, h.lo[along] + FACE_M + 0.05, sketch, DETAIL_M, props);
         }
     }
     // Bins along the walls.
@@ -729,30 +914,28 @@ fn decorates(room: &Room, near: &[Block], stands: &[Block], dice: &mut Rng, of: 
         let p = [dice.range_f32(h.lo[0] + 0.8, h.hi[0] - 0.8), dice.range_f32(h.lo[1] + 0.8, h.hi[1] - 0.8)];
         (!room.flights.iter().any(|(a, b)| off_the_way(p, *a, *b) < 1.3)).then_some(p)
     });
-    let much = 4 + ((h.hi[0] - h.lo[0]) * (h.hi[1] - h.lo[1]) / 16.0) as u32;
-    for _ in 0..much.min(12) {
-        // Most of it has been pushed to the walls.
-        let Some(mut p) = flat(dice) else { continue };
-        if dice.below(2) == 0 {
-            let k = dice.below(2) as usize;
-            p[k] = if p[k] - h.lo[k] < h.hi[k] - p[k] { h.lo[k] + 0.7 } else { h.hi[k] - 0.7 };
+    // No stretch of floor is left clean: something has fallen or was thrown down on every other step.
+    let cells = [0, 1].map(|k| ((h.hi[k] - h.lo[k] - 2.1) / 1.45).max(1.0) as u32);
+    for i in 0..cells[0] {
+        for j in 0..cells[1] {
+            let p = [0, 1].map(|k| h.lo[k] + 1.05 + (h.hi[k] - h.lo[k] - 2.1) * ([i, j][k] as f32 + dice.range_f32(0.05, 0.95)) / cells[k] as f32);
+            let under = stands.iter().any(|b| b.y[0] < floor + 0.3 && b.y[1] > floor - 0.1 && b.lo[0] < p[0] && b.hi[0] > p[0] && b.lo[1] < p[1] && b.hi[1] > p[1]);
+            if under || dice.below(8) == 0 || room.flights.iter().any(|(a, b)| off_the_way(p, *a, *b) < 1.3) {
+                continue;
+            }
+            let mut sketch = Build::new();
+            room_things::litter(dice, &mut sketch);
+            props.push(sketch.done([p[0], floor + 0.001, p[1]], house, storey, LITTER_M));
         }
-        let mut sketch = Build::new();
-        room_things::litter(dice, &mut sketch);
-        props.push(sketch.done([p[0], floor + 0.001, p[1]], house, storey, LITTER_M));
     }
-    if dice.below(5) == 0 {
+    // Chairs that were knocked over.
+    for _ in 0..dice.below(3) {
         if let Some(p) = flat(dice).filter(|p| !stands.iter().any(|b| b.lo[0] < p[0] + 0.6 && b.hi[0] > p[0] - 0.6 && b.lo[1] < p[1] + 0.6 && b.hi[1] > p[1] - 0.6)) {
             let mut sketch = Build::new();
             room_things::fallen_chair(dice, &mut sketch);
             props.push(sketch.done([p[0], floor, p[1]], house, storey, WALL_M));
         }
     }
-}
-
-/// Hangs a thing on a wall so much higher than it was made.
-fn lift(prop: &mut Prop, by: f32) {
-    prop.solids.iter_mut().for_each(|s| s.shift([0.0, by, 0.0]));
 }
 
 /// The colour of a box at a place of one of its sides, or of its top. `s`, `v`: along it and up it, `long` and `high`: how large that side is.
@@ -976,6 +1159,11 @@ mod tests {
             let mut b = Battle::new(3, BattleConfig { size_m: 800.0, bots: 1, whole: true, ..BattleConfig::field() });
             (b.third, b.config.body_camera, b.goes_on) = (false, chest, true);
             b.fighters[1].alive = false;
+            b.air = None;
+            // What of the time is the things that are only drawn.
+            if std::env::var_os("NOPROPS").is_some() {
+                b.sets_props(Vec::new());
+            }
             let mut places = Vec::new();
             for h in b.houses.clone().iter() {
                 for s in 0..h.storeys {
@@ -1011,6 +1199,7 @@ mod tests {
         let mut b = Battle::new(3, BattleConfig { size_m: 800.0, bots: 1, whole: true, ..BattleConfig::field() });
         (b.third, b.config.body_camera, b.goes_on) = (false, false, true);
         b.fighters[1].alive = false;
+        b.air = None;
         let mut n = 0;
         for (i, h) in b.houses.clone().iter().enumerate() {
             for s in 0..h.storeys {

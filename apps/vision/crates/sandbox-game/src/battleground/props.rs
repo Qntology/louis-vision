@@ -69,6 +69,8 @@ enum Op {
     Limb(V, V, f32, f32),
     Drum(V, V, f32),
     Ball(V, f32),
+    /// A ball drawn out: half its size along x, up and along z.
+    Egg(V, V),
 }
 
 /// A thing while it is made. Where it stands is said only when it is done: how long it is comes before the search for its place.
@@ -113,8 +115,32 @@ impl Build {
         self.ops.push((Op::Ball(at, r), paint));
     }
 
+    /// Soft and lumpy: a ball drawn out, half so large along x, up and along z.
+    pub fn egg(&mut self, at: V, half: V, paint: Paint) {
+        self.ops.push((Op::Egg(at, half), paint));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
+    }
+
+    /// Takes over what another has made, moved: `x0` along the wall, and into the room from `z0`, or turned about so that it faces the wall, with its
+    /// old z counted back from there.
+    pub fn takes(&mut self, other: Build, [x0, y0, z0]: V, turned: bool) {
+        let s = if turned { -1.0 } else { 1.0 };
+        let at = |[x, y, z]: V| [x + x0, y + y0, z0 + s * z];
+        self.ops.extend(other.ops.into_iter().map(|(op, paint)| {
+            let op = match op {
+                Op::Cube(a, b) => Op::Cube(at(a), at(b)),
+                // A way of the box that lies along z looks the other way; the box itself is the same on both sides.
+                Op::Leaning(m, half, ways) => Op::Leaning(at(m), half, ways.map(|[x, y, z]| [x, y, s * z])),
+                Op::Limb(a, b, ra, rb) => Op::Limb(at(a), at(b), ra, rb),
+                Op::Drum(a, b, r) => Op::Drum(at(a), at(b), r),
+                Op::Ball(o, r) => Op::Ball(at(o), r),
+                Op::Egg(o, half) => Op::Egg(at(o), half),
+            };
+            (op, paint)
+        }));
     }
 
     /// The thing in the world itself: x is x, and z is z, from this place.
@@ -159,6 +185,11 @@ impl Build {
                 Op::Limb(a, b, ra, rb) => heap.limb(at(a), at(b), ra, rb, paint),
                 Op::Drum(a, b, r) => heap.drum(at(a), at(b), r, paint),
                 Op::Ball(o, r) => heap.ball(at(o), [r; 3], UPRIGHT, paint),
+                Op::Egg(o, half) => {
+                    let zero = at([0.0; 3]);
+                    let ways = UPRIGHT.map(|w| unit(sub(at(w), zero)));
+                    heap.ball(at(o), half, ways, paint);
+                }
             }
             if matches!(op, Op::Drum(..)) {
                 continue;
