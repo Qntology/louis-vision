@@ -32,6 +32,8 @@ pub mod yard_things;
 mod things_look;
 mod undercroft;
 mod station_things;
+mod foundry_things;
+mod foundry_works;
 mod galleria;
 mod garrison;
 mod border_corridor;

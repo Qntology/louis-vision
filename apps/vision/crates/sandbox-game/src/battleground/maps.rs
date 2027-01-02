@@ -163,7 +163,7 @@ impl Map {
 
     pub fn about(self) -> About {
         match self {
-            Map::Foundry => About { id: "foundry", built: true, size_m: foundry::SIZE, open: false, bots: super::raid::BOTS, build: foundry::build },
+            Map::Foundry => About { id: "foundry", built: true, size_m: foundry::SIZE, open: false, bots: super::raid::BOTS, build: super::foundry_works::build },
             Map::Undercroft => super::undercroft::ABOUT,
             Map::Galleria => super::galleria::ABOUT,
             Map::Garrison => super::garrison::ABOUT,

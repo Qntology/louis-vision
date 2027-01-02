@@ -720,7 +720,8 @@ impl Battle {
             let ware = match l.kind {
                 // Of the kind he fired himself.
                 LootKind::Ammo => {
-                    let whose = self.fighters.iter().enumerate().filter(|(_, f)| !f.alive).min_by(|a, b| (a.1.x - l.x).hypot(a.1.z - l.z).total_cmp(&(b.1.x - l.x).hypot(b.1.z - l.z)));
+                    // Who fell, and not one who has not come yet: he may stand right there and is not there at all.
+                    let whose = self.fighters.iter().enumerate().filter(|(_, f)| !f.alive && f.fell.is_some()).min_by(|a, b| (a.1.x - l.x).hypot(a.1.z - l.z).total_cmp(&(b.1.x - l.x).hypot(b.1.z - l.z)));
                     in_it = whose.map(|(_, f)| f.spare.min(wares::CARTON_HOLDS) as u8);
                     whose.and_then(|(i, f)| Some(wares::carton(*r.kinds.get(i)?, if self.config.parts_fit { f.gun } else { 0 }))).unwrap_or(CARTON)
                 }
