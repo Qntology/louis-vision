@@ -31,6 +31,7 @@ pub mod yard_things;
 #[cfg(test)]
 mod things_look;
 mod undercroft;
+mod station_things;
 mod galleria;
 mod garrison;
 mod border_corridor;
