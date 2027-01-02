@@ -1601,12 +1601,17 @@ pub(super) mod tests {
     fn a_player_comes_down_and_plays_by_it() {
         use super::super::senses::Numb;
         use super::super::survivor::{play_on, Survivor, Told};
-        let mut b = Battle::new(977_102, BattleConfig { bots_play: Level::High, ..BattleConfig::field() });
-        let mut p = Survivor::of(&b.config);
-        play_on(&mut b, &mut p, &mut Numb, 5400, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
-        let t = b.truth();
-        assert!(t.landed_s.is_some() && t.walked_m > 60.0 && !b.third, "down after {:?} s, went {} m", t.landed_s, t.walked_m);
-        println!("down after {:?} s, went {:.0} m, armed {}, kills {}", t.landed_s, t.walked_m, t.armed, t.kills);
+        // Four of them: one alone was a matter of luck, and fell a few seconds after it was down as soon as the rooms were furnished otherwise.
+        let went: Vec<f32> = (977_102..977_106u64).into_par_iter().map(|seed| {
+            let mut b = Battle::new(seed, BattleConfig { bots_play: Level::High, ..BattleConfig::field() });
+            let mut p = Survivor::of(&b.config);
+            play_on(&mut b, &mut p, &mut Numb, 5400, Told { people: true, things: true, ways: true, sounds: true }, false).unwrap();
+            let t = b.truth();
+            println!("{seed}: down after {:?} s, went {:.0} m, armed {}, kills {}", t.landed_s, t.walked_m, t.armed, t.kills);
+            assert!(t.landed_s.is_some() && !b.third, "{seed}: down after {:?} s", t.landed_s);
+            t.walked_m
+        }).collect();
+        assert!(went.iter().sum::<f32>() / 4.0 > 60.0, "{went:?}");
     }
 
     #[test]

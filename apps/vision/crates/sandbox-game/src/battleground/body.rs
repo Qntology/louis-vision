@@ -581,7 +581,15 @@ mod tests {
     #[test]
     fn what_is_hurt_slows_unsettles_and_takes_the_breath() {
         let mut b = two(-10.0);
+        // Each time from the same place, and the way on which the least stands.
+        let from = [b.player().x, b.player().y, b.player().z];
+        let free = |b: &Battle, yaw: f32| [0.5, 1.2].map(|up| b.first_solid([from[0], from[1] + up, from[2]], [yaw.sin(), 0.0, yaw.cos()], 40.0)).into_iter().fold(40.0, f32::min);
+        let yaw = (0..32).map(|k| k as f32 * std::f32::consts::TAU / 32.0).max_by(|p, q| free(&b, *p).total_cmp(&free(&b, *q))).unwrap();
+        assert!(free(&b, yaw) > 15.0, "no room to run in: {}", free(&b, yaw));
         let goes = |b: &mut Battle, keys: &[&str]| { // Once he is under way.
+            let f = &mut b.fighters[0];
+            (f.x, f.y, f.z, f.yaw) = (from[0], from[1], from[2], yaw);
+            f.stays_put();
             b.act_unseen(&[StepInput::hold(keys, 45)]).unwrap(); let was = b.truth().walked_m; b.act_unseen(&[StepInput::hold(keys, 20)]).unwrap(); b.truth().walked_m - was };
         let (walk, run) = (goes(&mut b, &["w"]), goes(&mut b, &["w", "LeftShift"]));
         assert!(run > walk * 1.2 && b.has_breath(0) && b.wounds_stray(0) == 1.0 && b.wounds_load(0) == 1.0);
