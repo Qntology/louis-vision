@@ -386,7 +386,15 @@ fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, 
     let west = dice.below(2) == 0;
     let door = amid(if west { x0 + 1.9 } else { x1 - 1.9 });
     let mid = (x0 + x1) / 2.0;
-    glazed(p, 0, front, [x0 + 0.1, x1 - 0.1], [floor, floor + 2.45], &[[door - 0.85, door + 0.85]]);
+    // Of every other front a pane is gone.
+    let broken = (dice.below(2) == 0).then(|| if west { [door + 1.0, door + 3.0] } else { [door - 3.0, door - 1.0] });
+    let mut ways = vec![[door - 0.85, door + 0.85]];
+    ways.extend(broken);
+    ways.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    glazed(p, 0, front, [x0 + 0.1, x1 - 0.1], [floor, floor + 2.45], &ways);
+    if let Some([a, b]) = broken {
+        fit(p, Fit::Shards { wide: b - a, seed: dice.below(100_000) }, BODY, [(a + b) / 2.0, front], floor, 0);
+    }
     stack(p, [x0 + 0.1, x1 - 0.1], [front - 0.09, front + 0.09], floor + 2.45, HIGH - 2.45, PLASTER);
     stack(p, [x0 + 1.0, x1 - 1.0], between(-0.14, -0.09), floor + 2.5, 0.48, board);
     for x in [mid - 1.6, mid, mid + 1.6] {
@@ -394,7 +402,7 @@ fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, 
     }
     // And one that sticks out into the gallery, to be seen along it.
     fit(p, Fit::Sign { trade, board, rods: 0.4 }, BODY, [x0 + 0.7, front - way * 0.75], floor + 2.32, 1);
-    if dice.below(3) == 0 {
+    if dice.below(5) < 3 {
         // The shutter over the window beside the door.
         let x = if west { [door + 1.0, x1 - 0.15] } else { [x0 + 0.15, door - 1.0] };
         let low = dice.range_f32(0.9, 1.4);
@@ -412,8 +420,12 @@ fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, 
     for (n, x) in [x0 + 1.5, x1 - 1.5].into_iter().enumerate() {
         fit(p, Fit::Shelf { trade, seed: seed + n as u32 }, BODY, [x, back - way * 0.27], floor, out);
     }
-    let (side, quarter) = if west { (x0 + 0.34, 3) } else { (x1 - 0.34, 1) };
-    fit(p, Fit::Shelf { trade, seed: seed + 2 }, BODY, [side, front + way * 4.9], floor, quarter);
+    // Both side walls carry something along all their length, and before one stands another unit.
+    for (x, quarter, n) in [(x0 + 0.11, 3, 7), (x1 - 0.11, 1, 8)] {
+        fit(p, Fit::ShopWall { trade, seed: seed + n }, BODY, [x, front + way * 4.0], floor, quarter);
+    }
+    let (side, quarter) = if west { (x0 + 0.5, 3) } else { (x1 - 0.5, 1) };
+    fit(p, Fit::Shelf { trade, seed: seed + 2 }, BODY, [side, front + way * 5.4], floor, quarter);
     let middle = mid + dice.range_f32(-0.4, 0.4);
     let depth = |d: f32| front + way * d;
     match trade {
@@ -1033,21 +1045,22 @@ fn fallen(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32) {
 }
 
 /// A stall of a market that was held on the car park: a table with what was for sale, four poles and a cloth over it.
-fn stall(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, cloth: C) {
-    stack(p, [x - 1.3, x + 1.3], [z - 0.5, z + 0.5], GROUND + 0.75, 0.07, WOOD);
+/// `floor`: where it stands.
+fn stall(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32, cloth: C) {
+    stack(p, [x - 1.3, x + 1.3], [z - 0.5, z + 0.5], floor + 0.75, 0.07, WOOD);
     for (dx, dz) in [(-1.25, -0.45), (1.15, -0.45), (-1.25, 0.35), (1.15, 0.35)] {
-        stack(p, [x + dx, x + dx + 0.1], [z + dz, z + dz + 0.1], GROUND, 0.75, DARK);
+        stack(p, [x + dx, x + dx + 0.1], [z + dz, z + dz + 0.1], floor, 0.75, DARK);
     }
     for (dx, dz) in [(-1.5, -0.9), (1.42, -0.9), (-1.5, 0.82), (1.42, 0.82)] {
-        stack(p, [x + dx, x + dx + 0.08], [z + dz, z + dz + 0.08], GROUND, 2.25, METAL);
+        stack(p, [x + dx, x + dx + 0.08], [z + dz, z + dz + 0.08], floor, 2.25, METAL);
     }
-    p.stands([x - 1.6, z - 1.0], [x + 1.6, z + 1.0], [GROUND + 2.25, GROUND + 2.38], Solid::Roof, cloth);
-    stack(p, [x - 1.5, x + 1.5], [z - 1.0, z - 0.98], GROUND + 1.85, 0.4, cloth.map(|v| v * 0.85));
+    p.stands([x - 1.6, z - 1.0], [x + 1.6, z + 1.0], [floor + 2.25, floor + 2.38], Solid::Roof, cloth);
+    stack(p, [x - 1.5, x + 1.5], [z - 1.0, z - 0.98], floor + 1.85, 0.4, cloth.map(|v| v * 0.85));
     for n in 0..5 {
         let at = x - 1.15 + 0.48 * n as f32;
-        stack(p, [at, at + 0.34], [z - 0.3, z + 0.25], GROUND + 0.82, dice.range_f32(0.08, 0.34), GOODS[dice.below(6) as usize]);
+        stack(p, [at, at + 0.34], [z - 0.3, z + 0.25], floor + 0.82, dice.range_f32(0.08, 0.34), GOODS[dice.below(6) as usize]);
     }
-    stack(p, [x - 0.9, x - 0.1], [z + 0.65, z + 1.15], GROUND, 0.45, CARTON[dice.below(3) as usize]);
+    stack(p, [x - 0.9, x - 0.1], [z + 0.65, z + 1.15], floor, 0.45, CARTON[dice.below(3) as usize]);
 }
 
 /// What was left in groups, each for a reason: a delivery at a dock, a barricade, stalls, trolleys pushed out and dropped.
@@ -1097,9 +1110,9 @@ fn leftovers(p: &mut Plan, dice: &mut Rng) {
     // A market that was held on the car park, two rows of stalls with an aisle between them.
     for (n, x) in [46.0, 51.0, 56.0, 61.0, 120.0, 125.0, 130.0, 135.0].into_iter().enumerate() {
         let cloth = [[120.0, 62.0, 50.0], [58.0, 84.0, 96.0], [126.0, 106.0, 58.0], [74.0, 94.0, 66.0]][n % 4];
-        stall(p, dice, x, 61.5, cloth);
+        stall(p, dice, x, 61.5, GROUND, cloth);
         if n % 3 != 2 {
-            stall(p, dice, x + 1.5, 67.5, cloth.map(|v| v * 0.9));
+            stall(p, dice, x + 1.5, 67.5, GROUND, cloth.map(|v| v * 0.9));
         }
     }
     // Drums in groups where something was worked with them, and wires from lamp to lamp.
@@ -1316,6 +1329,90 @@ fn fittings(p: &mut Plan) {
             fit(p, Fit::Duct { long: (x0 + long - x).min(8.0) }, house, [x, z], floor + HIGH - 0.46, 0);
             x += 8.0;
         }
+    }
+}
+
+/// The atrium, the entrance and the food court as a crowd left them: stalls half taken down, kiosks, overturned tables, benches, dry planters, a banner,
+/// a barricade, trolleys, and under the roof that is open what blew in.
+fn crowded(p: &mut Plan, dice: &mut Rng) {
+    // Under the skylight.
+    for (x, z) in [(77.0, 92.5), (84.0, 99.5), (88.0, 92.0), (95.0, 99.5), (98.0, 91.5), (102.0, 96.0), (91.0, 100.5), (75.5, 100.5), (91.0, 91.5), (85.0, 95.0)] {
+        fit(p, Fit::Leaves { seed: seeded([x, z]) }, BODY, [x, z], GROUND, 0);
+    }
+    for (x, z, c) in [(97.5, 94.5, PLUM), (74.5, 87.0, BLUE)] {
+        tall_fit(p, Fit::Banner { c }, [x, z], GROUND, 0);
+    }
+    // Rubbish in the dry fountain, and about it.
+    for (x, z) in [(89.6, 95.0), (91.8, 97.2), (89.4, 97.0)] {
+        set(p, Out::RubbishBags { seed: seeded([x, z]) }, [x, z], GROUND, 0);
+    }
+    fit(p, Fit::Strewn { trade: Trade::Cafe, seed: 71 }, BODY, [91.4, 95.2], GROUND, 0);
+    fit(p, Fit::Leaves { seed: 72 }, BODY, [90.7, 96.0], GROUND + 0.05, 0);
+    // Kiosks and what was left of two stalls.
+    for (x, z, c, floor, q) in [(100.8, 93.0, ORANGE, GROUND, 2), (83.5, 100.2, LEAF, GROUND, 0), (70.0, 104.5, PLUM, ABOVE, 1)] {
+        fit(p, Fit::Kiosk { c, seed: seeded([x, z]) }, BODY, [x, z], floor, q);
+    }
+    stall(p, dice, 101.0, 99.6, GROUND, [58.0, 84.0, 96.0]);
+    stall(p, dice, 75.5, 103.8, GROUND, [120.0, 62.0, 50.0]);
+    // Furniture heaped inside the entrance.
+    for (x, z, q) in [(88.2, 79.6, 0), (91.6, 79.9, 2), (84.2, 81.6, 0), (98.8, 86.6, 1), (73.0, 91.0, 1)] {
+        fit(p, Fit::Barricade { seed: seeded([x, z]) }, BODY, [x, z], GROUND, q);
+    }
+    // Tables thrown over, benches, planters.
+    for (x, z, floor, q) in [
+        (97.5, 89.0, GROUND, 0), (73.0, 97.5, GROUND, 1), (104.0, 105.5, GROUND, 2), (86.0, 104.0, GROUND, 0), (95.0, 86.5, GROUND, 3),
+        (109.5, 90.5, ABOVE, 1), (112.0, 97.0, ABOVE, 0), (108.0, 101.5, ABOVE, 2), (110.5, 106.0, ABOVE, 3), (109.0, 86.0, ABOVE, 0), (95.0, 105.0, ABOVE, 1), (71.0, 88.0, ABOVE, 2),
+    ] {
+        fit(p, Fit::TippedTable { seed: seeded([x, z]) }, BODY, [x, z], floor, q);
+    }
+    for (x, z, floor) in [(73.0, 94.8, GROUND), (107.5, 94.0, GROUND), (107.5, 102.0, GROUND), (78.0, 106.6, GROUND), (97.0, 106.6, GROUND), (86.0, 85.2, GROUND), (81.0, 105.0, ABOVE), (92.0, 87.0, ABOVE)] {
+        bench(p, x, z, floor);
+    }
+    for (x, z, floor) in [(72.8, 89.5, GROUND), (107.5, 88.0, GROUND), (93.0, 86.2, GROUND), (84.5, 107.0, GROUND), (107.6, 96.0, ABOVE), (84.0, 106.8, ABOVE), (96.0, 85.0, ABOVE), (71.5, 100.0, ABOVE)] {
+        planter(p, dice, x, z, floor);
+    }
+    for (x, z, floor) in [(78.5, 86.0, GROUND), (99.0, 103.8, GROUND), (104.5, 92.5, GROUND), (72.0, 106.0, GROUND), (89.5, 103.5, GROUND), (82.5, 88.0, GROUND), (108.5, 94.0, ABOVE), (77.0, 86.5, ABOVE), (104.0, 106.5, ABOVE)] {
+        trolley(p, x, z, floor, dice.below(3) == 0);
+    }
+    for (x, z, floor) in [(107.6, 103.5, ABOVE), (113.2, 95.0, ABOVE), (66.9, 91.0, GROUND), (113.0, 91.5, GROUND), (67.5, 97.0, ABOVE)] {
+        set(p, Out::Bin { what: Bin::Large, c: [62.0, 88.0, 70.0], seed: seeded([x, z]) }, [x, z], floor, 0);
+    }
+    for (x, z, floor) in [(110.0, 94.0, ABOVE), (108.0, 106.0, ABOVE), (111.0, 87.0, ABOVE), (80.0, 88.0, GROUND), (92.5, 104.0, GROUND), (70.5, 97.0, GROUND)] {
+        fit(p, Fit::Strewn { trade: Trade::Cafe, seed: seeded([x, z]) }, BODY, [x, z], floor, 0);
+    }
+}
+
+/// The garage: numbers on its pillars, water on its floor, pipes along its walls, a barricade before the ramp, dead lamps that hang.
+fn below(p: &mut Plan) {
+    let mut n = 1;
+    for x in [74.0, 82.0, 90.0, 98.0, 106.0] {
+        for z in [86.0, 96.0, 106.0] {
+            fit(p, Fit::Number { n }, GARAGE, [x, z], UNDER + 1.4, 0);
+            n += 1;
+        }
+    }
+    for (x, z, w, d) in [(78.0, 92.0, 3.4, 2.2), (95.0, 103.0, 2.6, 3.0), (103.0, 81.0, 2.2, 5.0), (70.0, 109.0, 2.0, 1.6), (86.5, 83.0, 1.8, 1.4), (110.0, 99.0, 2.4, 2.0)] {
+        mark(p, [x - w / 2.0, x + w / 2.0], [z - d / 2.0, z + d / 2.0], UNDER + 0.002, WATER);
+        mark(p, [x - w / 3.0, x + w / 1.7], [z + d / 2.0, z + d / 2.0 + 0.5], UNDER + 0.004, WATER);
+    }
+    // Pipes along the west and east walls under the ceiling, and down two pillars.
+    for x in [CORE.0[0] + 0.18, CORE.1[0] - 0.18] {
+        for (up, c) in [(2.35, RUST), (2.62, [72.0, 100.0, 116.0])] {
+            cube(p, [x - 0.06, CORE.0[1] + 0.3], [x + 0.06, CORE.1[1] - 0.3], [UNDER + up, UNDER + up + 0.12], c);
+        }
+    }
+    for (x, z) in [(74.36, 86.0), (106.36, 106.0)] {
+        cube(p, [x - 0.06, z - 0.06], [x + 0.06, z + 0.06], [UNDER, UNDER + HIGH], RUST);
+    }
+    for (x, z, q) in [(99.5, 82.5, 0), (106.0, 82.8, 0)] {
+        set(p, Out::ConcreteBlock { cube: false, seed: seeded([x, z]) }, [x, z], UNDER, q);
+    }
+    set(p, Out::SandbagWall { line: Sandbags::Straight, seed: 44 }, [96.0, 83.5], UNDER, 0);
+    for (x, z) in [(78.0, 101.0), (94.0, 91.0), (102.0, 101.0), (110.0, 108.0), (70.0, 86.0), (86.0, 111.0)] {
+        fit(p, Fit::HangingTube { drop: HIGH, seed: seeded([x, z]) }, GARAGE, [x, z], UNDER, 0);
+    }
+    for (x, z) in [(71.0, 96.5), (112.0, 85.0)] {
+        set(p, Out::Tyres { seed: seeded([x, z]) }, [x, z], UNDER, 0);
     }
 }
 
@@ -1613,6 +1710,9 @@ pub fn build(seed: u64) -> Plan {
     outdoors(&mut p, &mut dice);
     faces(&mut p, &mut dice);
     fittings(&mut p);
+    let mut left = Rng::new(seed ^ 0x6372_6f77);
+    crowded(&mut p, &mut left);
+    below(&mut p);
 
     // The open gate in the south wall, in the west or the east of it; one in the north for a key, one by the house of power for another.
     let gate = if open_west { 38.0 } else { 124.0 };
