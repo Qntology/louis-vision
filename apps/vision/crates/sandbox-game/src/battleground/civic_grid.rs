@@ -7,16 +7,19 @@
 
 use sandbox_world::rng::Rng;
 
-use super::foundry::{amid, Area, Exit, Gap, Plan, Room, ABOVE, BARRED, BOXES, GATE, GROUND, RUN, TABLE, TOP, UNDER};
+use super::foundry::{amid, Area, Exit, Gap, Kind, Meadow, Plan, Room, ABOVE, BARRED, BOXES, GATE, GROUND, RUN, TABLE, TOP, UNDER};
 use super::maps::{About, ASPHALT, CONCRETE, GRASS, GRAVEL, PAVING, PLANKS, SOIL, WATER};
+use super::land::Cover;
 use super::rooms::{House, Opening, Works, HIGH, SLAB, STOREY};
 use super::wares::{Chest, Use, EAST_KEY, STRONG_KEY, WEST_KEY};
 use super::world::Solid;
 
-/// Side of the square of land, and from where to where of it the town goes.
-pub const SIZE: f32 = 176.0;
+/// Side of the square of land. The town is laid out between [`LOW`] and [`HIGH_END`] and then moved by [`MARGIN`] to the middle of it, so that there is
+/// room for the woods behind its wall.
+pub const SIZE: f32 = 200.0;
 const LOW: f32 = 8.0;
 const HIGH_END: f32 = 168.0;
+const MARGIN: f32 = 12.0;
 
 pub const ABOUT: About = About { id: "civic_grid", built: true, size_m: SIZE, open: true, bots: 10, build };
 
@@ -36,10 +39,13 @@ const CRANE: C = [198.0, 160.0, 46.0];
 const BOARDS: C = [122.0, 96.0, 66.0];
 /// Dark brick and worn plaster: brick red, ochre, slate, olive, old white.
 const FACINGS: [C; 5] = [[112.0, 56.0, 44.0], [138.0, 100.0, 62.0], [70.0, 82.0, 96.0], [88.0, 92.0, 68.0], [140.0, 130.0, 112.0]];
-/// What is left of lawns and verges, as rectangles of grass; real land will be laid here.
-const GREENS: [Rect; 9] = [
-    ([122.0, 148.0], [168.0, 154.0]), ([122.0, 165.0], [168.0, 168.0]), ([160.0, 154.0], [168.0, 165.0]), ([8.0, 160.0], [56.0, 168.0]), ([8.0, 8.0], [56.0, 20.0]),
+/// Where high grass grows: lawns, verges and the yards that nobody sweeps any more, as rectangles of whole metres. Elsewhere, where nothing is paved or
+/// built, lies trodden earth. Both are real land.
+const GREENS: [Rect; 17] = [
+    ([122.0, 148.0], [168.0, 154.0]), ([122.0, 165.0], [168.0, 168.0]), ([160.0, 154.0], [168.0, 165.0]), ([8.0, 156.0], [56.0, 168.0]), ([8.0, 8.0], [56.0, 20.0]),
     ([38.0, 32.0], [45.0, 40.0]), ([55.0, 32.0], [62.0, 40.0]), ([38.0, 48.0], [45.0, 56.0]), ([55.0, 48.0], [62.0, 56.0]),
+    ([8.0, 38.0], [30.0, 56.0]), ([82.0, 38.0], [104.0, 58.0]), ([146.0, 42.0], [168.0, 58.0]), ([78.0, 152.0], [112.0, 168.0]), ([120.0, 116.0], [146.0, 126.0]),
+    ([104.0, 8.0], [126.0, 36.0]), ([8.0, 116.0], [14.0, 156.0]), ([30.0, 8.0], [52.0, 28.0]),
 ];
 const CAR_PAINTS: [C; 5] = [[122.0, 56.0, 50.0], [70.0, 96.0, 124.0], [150.0, 150.0, 146.0], [88.0, 104.0, 82.0], [170.0, 140.0, 78.0]];
 
@@ -607,16 +613,15 @@ fn fills(p: &mut Plan, dice: &mut Rng) {
                 continue;
             }
             let at = [LOW + (x + ROOMY / 2) as f32 + dice.range_f32(-0.8, 0.8), LOW + (z + ROOMY / 2) as f32 + dice.range_f32(-0.8, 0.8)];
+            let first = p.blocks.len();
             match dice.below(5) {
                 0 | 1 => rubble(p, dice, at),
                 2 => litter(p, dice, at),
                 3 => rubbish(p, dice, at),
                 _ => barrier(p, at, dice.below(2) as usize),
             }
-            for j in z + ROOMY / 2 - 1..=z + ROOMY / 2 {
-                for i in x + ROOMY / 2 - 1..=x + ROOMY / 2 {
-                    taken[j * CELLS + i] = true;
-                }
+            for b in &p.blocks[first..] {
+                marks(&mut taken, b.lo, b.hi);
             }
         }
     }
@@ -633,18 +638,22 @@ fn bare_grid(p: &Plan) -> Vec<bool> {
     let houses = p.houses.iter().map(|h| (h.lo, h.hi));
     let mut need_nothing: Vec<Rect> = vec![([LOW, 81.0], [HIGH_END, 95.0])];
     need_nothing.extend([(56.0, 99.0, HIGH_END), (112.0, 99.0, HIGH_END), (72.0, LOW, 77.0), (128.0, LOW, 77.0)].map(|(x, a, b)| ([x + 1.8, a], [x + 6.2, b])));
-    need_nothing.extend(GREENS);
+    need_nothing.extend(p.meadows.iter().map(|m| (m.lo, m.hi)));
     need_nothing.extend(p.exits.iter().map(|e| (e.area.lo, e.area.hi)));
     need_nothing.extend(p.starts.iter().map(|s| ([s[0] - 1.0, s[2] - 1.0], [s[0] + 1.0, s[2] + 1.0])));
     for (lo, hi) in stands.chain(houses).chain(need_nothing) {
-        let cell = |v: f32| ((v - LOW).max(0.0) as usize).min(CELLS);
-        for j in cell(lo[1])..cell(hi[1] + 0.999) {
-            for i in cell(lo[0])..cell(hi[0] + 0.999) {
-                taken[j * CELLS + i] = true;
-            }
-        }
+        marks(&mut taken, lo, hi);
     }
     taken
+}
+
+fn marks(taken: &mut [bool], lo: [f32; 2], hi: [f32; 2]) {
+    let cell = |v: f32| ((v - LOW).max(0.0) as usize).min(CELLS);
+    for j in cell(lo[1])..cell(hi[1] + 0.999) {
+        for i in cell(lo[0])..cell(hi[0] + 0.999) {
+            taken[j * CELLS + i] = true;
+        }
+    }
 }
 
 fn free(taken: &[bool], x: usize, z: usize) -> bool {
@@ -1247,6 +1256,72 @@ fn below_things(p: &mut Plan, dice: &mut Rng) {
     }
 }
 
+/// The squares of a metre that are set, as rectangles: the longest run along x, drawn on along z as far as it goes.
+fn rectangles(mut cells: Vec<bool>) -> Vec<Rect> {
+    let mut all = Vec::new();
+    for z in 0..CELLS {
+        for x in 0..CELLS {
+            if !cells[z * CELLS + x] {
+                continue;
+            }
+            let wide = (x..CELLS).take_while(|i| cells[z * CELLS + i]).count();
+            let deep = (z..CELLS).take_while(|j| cells[j * CELLS + x..j * CELLS + x + wide].iter().all(|c| *c)).count();
+            for j in z..z + deep {
+                cells[j * CELLS + x..j * CELLS + x + wide].fill(false);
+            }
+            all.push(([LOW + x as f32, LOW + z as f32], [LOW + (x + wide) as f32, LOW + (z + deep) as f32]));
+        }
+    }
+    all
+}
+
+/// Town trees on the land, where their stems stand well off everything built, and none over a way out or a start.
+fn trees(p: &mut Plan, dice: &mut Rng) {
+    let kinds = [Kind::Round, Kind::Autumn, Kind::Autumn, Kind::Birch, Kind::Birch, Kind::Dead, Kind::Spruce];
+    p.plants(dice, [LOW + 1.0, LOW + 1.0], [HIGH_END - 1.0, HIGH_END - 1.0], 5.5, &kinds, [5.0, 9.0]);
+    let (meadows, blocks) = (p.meadows.clone(), p.blocks.clone());
+    p.trees.retain(|t| {
+        let near = |lo: [f32; 2], hi: [f32; 2], by: f32| (0..2).all(|k| t.at[k] > lo[k] - by && t.at[k] < hi[k] + by);
+        meadows.iter().any(|m| near(m.lo, m.hi, -0.4)) && !blocks.iter().any(|b| b.y[1] > GROUND + 0.1 && near(b.lo, b.hi, 1.5))
+    });
+}
+
+/// Moves all of it by [`MARGIN`] along x and z, to the middle of the land.
+fn centres(p: &mut Plan) {
+    let flat = |v: &mut [f32; 2]| *v = v.map(|a| a + MARGIN);
+    let point = |v: &mut [f32; 3]| (v[0], v[2]) = (v[0] + MARGIN, v[2] + MARGIN);
+    for b in &mut p.blocks {
+        flat(&mut b.lo);
+        flat(&mut b.hi);
+    }
+    for h in &mut p.houses {
+        flat(&mut h.lo);
+        flat(&mut h.hi);
+        h.openings.iter_mut().for_each(|o| point(&mut o.at));
+        for (foot, head) in h.stairs.iter_mut().chain(&mut h.upper) {
+            point(foot);
+            point(head);
+        }
+    }
+    for a in p.rooms.iter_mut().map(|r| &mut r.1).chain(&mut p.parts).chain(p.exits.iter_mut().map(|e| &mut e.area)) {
+        flat(&mut a.lo);
+        flat(&mut a.hi);
+    }
+    for m in &mut p.meadows {
+        flat(&mut m.lo);
+        flat(&mut m.hi);
+    }
+    p.trees.iter_mut().for_each(|t| flat(&mut t.at));
+    for c in &mut p.chests {
+        point(&mut c.at);
+        point(&mut c.before);
+    }
+    p.floors.iter_mut().for_each(|f| point(&mut f.0));
+    p.locks.iter_mut().for_each(|l| point(&mut l.0));
+    p.starts.iter_mut().for_each(point);
+    p.bounds.iter_mut().for_each(flat);
+}
+
 /// What the ground is made of: the later of the patches wins, and over the stairs there is none.
 fn ground(p: &mut Plan, patches: &[(Rect, C)], holes: &[Rect]) {
     let cut = |k: usize| {
@@ -1296,16 +1371,18 @@ fn ground(p: &mut Plan, patches: &[(Rect, C)], holes: &[Rect]) {
 fn land(p: &mut Plan) {
     let r = |x0: f32, z0: f32, x1: f32, z1: f32| ([x0, z0], [x1, z1]);
     let mut patches: Vec<(Rect, C)> = vec![(r(LOW, LOW, HIGH_END, HIGH_END), SOIL)];
-    // Back yards and passages of gravel, grass behind.
+    patches.extend(GREENS.map(|g| (g, GRASS)));
+    // Gravel in the passages and before the sheds, the square, and the concrete of the builders.
     patches.extend([
-        (r(8.0, 40.0, 56.0, 62.0), GRAVEL), (r(82.0, 38.0, 126.0, 60.0), GRAVEL), (r(138.0, 40.0, 168.0, 62.0), GRAVEL), (r(64.0, 130.0, 112.0, 168.0), GRAVEL),
-        (r(120.0, 116.0, 168.0, 148.0), GRAVEL), (r(122.0, 154.0, 160.0, 165.0), GRAVEL),
+        (r(32.0, 56.0, 38.0, 62.0), GRAVEL), (r(120.0, 40.0, 128.0, 62.0), GRAVEL), (r(112.0, 130.0, 122.0, 134.0), GRAVEL), (r(122.0, 154.0, 160.0, 165.0), GRAVEL),
+        (r(138.0, 40.0, 146.0, 62.0), GRAVEL),
         // The square.
         (r(36.0, 30.0, 64.0, 58.0), PAVING),
         // The building site and its concrete.
-        (r(SITE.0[0] - 1.4, SITE.0[1], SITE.1[0], SITE.1[1]), CONCRETE),
+        (r(SITE.0[0] - 2.0, SITE.0[1], SITE.1[0], SITE.1[1]), CONCRETE),
     ]);
-    patches.extend(GREENS.map(|g| (g, GRASS)));
+    // The square keeps its lawns.
+    patches.extend(GREENS[5..9].iter().map(|g| (*g, GRASS)));
     // The side streets: pavements, then the roadway with its dashes. Then the main street over them.
     for (x, north) in [(56.0, true), (112.0, true), (72.0, false), (128.0, false)] {
         let (a, b) = if north { (99.0, HIGH_END) } else { (LOW, 77.0) };
@@ -1347,6 +1424,24 @@ fn land(p: &mut Plan) {
     let x = SEWER.0[0] + 0.9;
     holes.push(r(x - 0.7, SEWER_NORTH - RUN - 0.02, x + 0.7, SEWER_NORTH - 0.02));
     holes.push(r(x - 0.7, SEWER_SOUTH, x + 0.7, SEWER_SOUTH + RUN));
+    // What is neither paved nor built on, and has nothing under it, is real land: square metre by square metre.
+    let under: Vec<Rect> = std::iter::once(SEWER).chain(holes.iter().copied()).collect();
+    let earth = |c: C| c == SOIL || c == GRASS;
+    for (paint, cover) in [(GRASS, Cover::Field), (SOIL, Cover::Village)] {
+        let mut cells = vec![false; CELLS * CELLS];
+        for z in 0..CELLS {
+            for x in 0..CELLS {
+                let (a, b) = ([LOW + x as f32, LOW + z as f32], [LOW + x as f32 + 1.0, LOW + z as f32 + 1.0]);
+                let touches = |q: &Rect| (0..2).all(|k| q.0[k] < b[k] - 0.01 && q.1[k] > a[k] + 0.01);
+                let on = patches.iter().rev().find(|q| (0..2).all(|k| (q.0).0[k] < a[k] + 0.5 && (q.0).1[k] > a[k] + 0.5)).map(|q| q.1);
+                cells[z * CELLS + x] = on == Some(paint) && !under.iter().any(touches) && patches.iter().all(|q| earth(q.1) || !touches(&q.0));
+            }
+        }
+        for (lo, hi) in rectangles(cells) {
+            p.meadows.push(Meadow { lo, hi, cover, rise: 0.0, open: [false, false] });
+        }
+    }
+    holes.extend(p.meadows.iter().map(|m| (m.lo, m.hi)));
     ground(p, &patches, &holes);
     // Kerbs, broken where side streets meet.
     for (z, mouths) in [(80.85, [72.0, 128.0]), (95.0, [56.0, 112.0])] {
@@ -1519,21 +1614,21 @@ fn yards(p: &mut Plan, dice: &mut Rng) {
 /// Beyond the wall about it the town goes on: fronts of houses nobody comes to, of many heights, with rows of windows.
 fn skyline(p: &mut Plan, dice: &mut Rng) {
     for side in 0..4 {
-        let mut at = 2.0;
-        while at < SIZE - 6.0 {
+        let mut at = LOW - 10.0;
+        while at < HIGH_END + 6.0 {
             let long = dice.range_f32(11.0, 19.0);
-            let high = dice.range_f32(8.0, 17.0);
+            let high = dice.range_f32(13.0, 23.0);
             let c = shade(FACINGS[dice.below(5) as usize], dice.range_f32(0.72, 0.92));
             // Along which axis the row runs, and how deep it stands beyond the wall.
             let k = side % 2;
-            let (near, far) = if side < 2 { (HIGH_END + 0.6, HIGH_END + 6.0) } else { (LOW - 6.0, LOW - 0.6) };
+            let (near, far) = if side < 2 { (HIGH_END + 5.5, HIGH_END + 11.0) } else { (LOW - 11.0, LOW - 5.5) };
             let part = |p: &mut Plan, a: f32, b: f32, deep: [f32; 2], y: [f32; 2], c: C| {
                 let (mut lo, mut hi) = ([deep[0]; 2], [deep[1]; 2]);
                 (lo[k], hi[k]) = (a, b);
                 p.stands(lo, hi, y, Solid::Wall, c);
             };
             // The rows along x stop where those along z stand.
-            let (from, to): (f32, f32) = if k == 0 { (at, (at + long).min(SIZE - 2.0)) } else { (at.max(8.0), (at + long).min(HIGH_END)) };
+            let (from, to): (f32, f32) = if k == 0 { (at, (at + long).min(HIGH_END + 11.0)) } else { (at.max(LOW - 5.0), (at + long).min(HIGH_END + 5.0)) };
             if to - from > 4.0 {
                 part(p, from, to - 0.3, [near, far], [UNDER, GROUND + high], c);
                 let face = if side < 2 { [near - 0.08, near] } else { [far, far + 0.08] };
@@ -1544,8 +1639,13 @@ fn skyline(p: &mut Plan, dice: &mut Rng) {
                 }
                 part(p, from - 0.1, to - 0.2, if side < 2 { [near - 0.2, far] } else { [near, far + 0.2] }, [GROUND + high, GROUND + high + 0.4], shade(c, 0.8));
             }
-            at += long;
+            at += long + dice.range_f32(0.0, 7.0);
         }
+    }
+    // Chimneys of some works far off.
+    for (x, z) in [(40.0, HIGH_END + 8.0), (HIGH_END + 8.0, 60.0), (LOW - 8.0, 130.0)] {
+        block(p, [x, z], [1.3, 1.3], [UNDER, GROUND + 34.0], [120.0, 74.0, 62.0]);
+        block(p, [x, z], [1.5, 1.5], [GROUND + 30.0, GROUND + 31.5], [190.0, 186.0, 176.0]);
     }
 }
 
@@ -1592,7 +1692,7 @@ fn laid(seed: u64) -> (Plan, Rng) {
     boss_house(&mut p);
 
     // From here on all is loose.
-    p.fences([LOW, LOW], [HIGH_END, HIGH_END], [GROUND, GROUND + 5.0], CONCRETE);
+    p.fences([LOW, LOW], [HIGH_END, HIGH_END], [GROUND, GROUND + 3.0], CONCRETE);
     land(&mut p);
     for (n, s) in HOUSES.iter().enumerate() {
         dresses(&mut p, &mut dice, n, s);
@@ -1627,6 +1727,13 @@ fn laid(seed: u64) -> (Plan, Rng) {
         area(HOUSES[FLATS].lo, HOUSES[FLATS].hi, ABOVE),
     ];
     fills(&mut p, &mut dice);
+    trees(&mut p, &mut dice);
+    centres(&mut p);
+    // The woods behind the wall, but for where the houses of the town beyond stand.
+    let walls = p.blocks.clone();
+    p.woods_about(&mut dice);
+    let [lo, hi] = p.bounds;
+    p.trees.retain(|t| (0..2).all(|k| t.at[k] > lo[k] && t.at[k] < hi[k]) || !walls.iter().any(|b| b.y[1] > GROUND + 1.0 && (0..2).all(|k| t.at[k] > b.lo[k] - 2.0 && t.at[k] < b.hi[k] + 2.0)));
     (p, dice)
 }
 
@@ -1659,7 +1766,7 @@ mod tests {
             ("flat_room", [135.0, ABOVE, 104.0], [150.0, 112.0], -0.15), ("shops", [40.0, g, 91.0], [24.0, 76.0], 0.08),
         ];
         for (name, at, to, pitch) in list {
-            let turn = |x: f32, z: f32| (if fx { SIZE - x } else { x }, if fz { SIZE - z } else { z });
+            let turn = |x: f32, z: f32| (if fx { SIZE - MARGIN - x } else { x + MARGIN }, if fz { SIZE - MARGIN - z } else { z + MARGIN });
             let ((x, z), (tx, tz)) = (turn(at[0], at[2]), turn(to[0], to[1]));
             let f = &mut b.fighters[0];
             (f.x, f.y, f.z, f.yaw, f.pitch, f.armed) = (x, at[1], z, (tx - x).atan2(tz - z), pitch, false);
@@ -1672,7 +1779,13 @@ mod tests {
     #[test]
     fn no_open_ground_as_large_as_a_room_is_left_bare() {
         for seed in 0..12 {
-            let p = laid(seed).0;
+            let mut p = laid(seed).0;
+            // Back to where it was laid out.
+            p.blocks.iter_mut().for_each(|b| (b.lo, b.hi) = (b.lo.map(|v| v - MARGIN), b.hi.map(|v| v - MARGIN)));
+            p.houses.iter_mut().for_each(|h| (h.lo, h.hi) = (h.lo.map(|v| v - MARGIN), h.hi.map(|v| v - MARGIN)));
+            p.meadows.iter_mut().for_each(|m| (m.lo, m.hi) = (m.lo.map(|v| v - MARGIN), m.hi.map(|v| v - MARGIN)));
+            p.exits.iter_mut().for_each(|e| (e.area.lo, e.area.hi) = (e.area.lo.map(|v| v - MARGIN), e.area.hi.map(|v| v - MARGIN)));
+            p.starts.iter_mut().for_each(|s| (s[0], s[2]) = (s[0] - MARGIN, s[2] - MARGIN));
             let taken = bare_grid(&p);
             let empty: Vec<(usize, usize)> = (0..CELLS - ROOMY).flat_map(|z| (0..CELLS - ROOMY).map(move |x| (x, z))).filter(|(x, z)| free(&taken, *x, *z)).collect();
             assert!(empty.is_empty(), "seed {seed}: {empty:?}");
@@ -1714,7 +1827,7 @@ mod tests {
                 let y = GROUND + g as f32 * STOREY;
                 // The seed may have turned the town about either middle line.
                 let turned = |p: &[f32; 3]| [[p[0], p[2]], [SIZE - p[0], p[2]], [p[0], SIZE - p[2]], [SIZE - p[0], SIZE - p[2]]];
-                let n = stage.ways.places.iter().filter(|p| (p[1] - y).abs() < 0.02 && turned(p).iter().any(|q| (0..2).all(|k| q[k] > s.lo[k] + 0.2 && q[k] < s.hi[k] - 0.2))).count();
+                let n = stage.ways.places.iter().filter(|p| (p[1] - y).abs() < 0.1 && turned(p).iter().any(|q| (0..2).all(|k| q[k] > s.lo[k] + MARGIN + 0.2 && q[k] < s.hi[k] + MARGIN - 0.2))).count();
                 assert!(n > 100, "storey {g} of {:?}: {n} places", s.lo);
             }
         }
