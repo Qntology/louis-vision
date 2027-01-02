@@ -38,7 +38,7 @@ fn dice(seed: u32, what: u64) -> Rng {
 }
 
 fn stone(c: C, seed: u32) -> Paint {
-    Paint { c, c2: dim(c, 0.84), c3: c, kind: Kind::Camo, seed }
+    Paint { c, c2: dim(c, 0.84), c3: c, kind: Kind::Canvas, seed }
 }
 
 /// A coil of razor wire along x about the height `y`: turns of wire with their barbs.
@@ -154,10 +154,10 @@ pub(super) fn chain_link(b: &mut Sketch, gap: bool, seed: u32) {
     for k in 1..9 {
         let x = -1.25 + k as f32 * 0.278;
         if !hole(x) {
-            b.tube([x, 0.04, 0.0], [x, 2.03, 0.0], 0.012, wire);
+            b.tube([x, 0.04, 0.0], [x, 2.03, 0.0], 0.016, wire);
         } else {
-            b.tube([x, 1.55, 0.0], [x, 2.03, 0.0], 0.012, wire);
-            b.tube([x, 1.55, 0.0], [x + d.range_f32(-0.1, 0.1), 1.25, d.range_f32(0.2, 0.4)], 0.012, wire);
+            b.tube([x, 1.55, 0.0], [x, 2.03, 0.0], 0.016, wire);
+            b.tube([x, 1.55, 0.0], [x + d.range_f32(-0.1, 0.1), 1.25, d.range_f32(0.2, 0.4)], 0.016, wire);
         }
     }
     for way in [-1.0f32, 1.0] {
@@ -172,11 +172,11 @@ pub(super) fn chain_link(b: &mut Sketch, gap: bool, seed: u32) {
             if gap && a < 0.45 && e > -0.45 {
                 for (a, e) in [(a, e.min(-0.45)), (a.max(0.45), e)] {
                     if e - a > 0.1 {
-                        b.tube([a, y(a), 0.0], [e, y(e), 0.0], 0.007, wire);
+                        b.tube([a, y(a), 0.0], [e, y(e), 0.0], 0.011, wire);
                     }
                 }
             } else {
-                b.tube([a, y(a), 0.0], [e, y(e), 0.0], 0.007, wire);
+                b.tube([a, y(a), 0.0], [e, y(e), 0.0], 0.011, wire);
             }
         }
     }
@@ -333,9 +333,8 @@ fn sack(b: &mut Sketch, a: V, e: V, d: &mut Rng, seed: u32) {
     let lerp = |t: f32| -> V { std::array::from_fn(|k| a[k] + (e[k] - a[k]) * t) };
     let (p, q) = (lerp(0.2), lerp(0.8));
     b.limb([p[0], p[1] + sag, p[2]], [q[0], q[1] - sag, q[2]], 0.105, 0.1, paint);
-    // Its flat belly, and the ears where it is tied.
+    // Its flat belly.
     beam(b, lerp(0.14), lerp(0.86), 0.25, 0.14, paint);
-    b.limb(lerp(0.9), lerp(1.0), 0.055, 0.03, paint);
 }
 
 const COURSE: f32 = 0.17;
@@ -385,7 +384,7 @@ pub(super) fn sandbags_hull(line: Sandbags) -> Vec<Hull> {
 
 /// A works gate of two leaves of sheet and bars between two posts, 4 m clear; `open` from 0 shut to 1 swung right back towards +z.
 pub(super) fn gate(b: &mut Sketch, open: f32, c: C, seed: u32) {
-    let paint = Paint { c, c2: mix(c, RUST, 0.35), c3: c, kind: Kind::Camo, seed };
+    let paint = Paint { c, c2: mix(c, RUST, 0.35), c3: c, kind: Kind::Metal, seed };
     let iron = metal(dim(c, 0.65));
     let swing = open.clamp(0.0, 1.0) * 1.75;
     for side in [-1.0f32, 1.0] {
@@ -428,7 +427,7 @@ pub(super) fn gate_hull(open: f32) -> Vec<Hull> {
 /// A lifting barrier of a check point: its pier at -x, the striped arm of 4 m along +x, down or up.
 pub(super) fn lift_barrier(b: &mut Sketch, up: bool, seed: u32) {
     let (white, red) = (metal([176.0, 172.0, 162.0]), metal([146.0, 48.0, 38.0]));
-    let body = Paint { c: [168.0, 134.0, 46.0], c2: [118.0, 90.0, 40.0], c3: [168.0, 134.0, 46.0], kind: Kind::Camo, seed };
+    let body = Paint { c: [168.0, 134.0, 46.0], c2: [118.0, 90.0, 40.0], c3: [168.0, 134.0, 46.0], kind: Kind::Metal, seed };
     b.cube([-2.35, 0.0, -0.18], [-1.95, 1.05, 0.18], body);
     b.cube([-2.42, 0.0, -0.24], [-1.88, 0.08, 0.24], stone(CONCRETE, seed));
     let angle: f32 = if up { 1.4 } else { 0.0 };
@@ -459,7 +458,7 @@ pub(super) fn lift_barrier_hull(up: bool) -> Vec<Hull> {
 
 /// The booth of a guard: 2 by 2 m, windows round its upper half, its door to +z left open.
 pub(super) fn booth(b: &mut Sketch, c: C, seed: u32) {
-    let paint = Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Camo, seed };
+    let paint = Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Metal, seed };
     let (trim, pane) = (metal(dim(c, 0.6)), glass([92.0, 106.0, 112.0]));
     let w = 1.0f32;
     b.cube([-w - 0.08, 0.0, -w - 0.08], [w + 0.08, 0.12, w + 0.08], stone(CONCRETE, seed));

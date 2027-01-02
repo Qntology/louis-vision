@@ -14,7 +14,7 @@ const WOOD: C = [150.0, 118.0, 80.0];
 const CONCRETE: C = [142.0, 138.0, 128.0];
 
 fn worn(c: C, k: f32, seed: u32) -> Paint {
-    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Camo, seed }
+    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Metal, seed }
 }
 
 fn dice(seed: u32, what: u64) -> Rng {

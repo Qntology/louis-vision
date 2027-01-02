@@ -99,7 +99,7 @@ impl Lot {
 
     /// The paint of the body in this state.
     fn body(&self, c: C) -> Paint {
-        let patched = |a: C, b: C| Paint { c: a, c2: b, c3: a, kind: Kind::Camo, seed: self.seed };
+        let patched = |a: C, b: C| Paint { c: a, c2: b, c3: a, kind: Kind::Rubber, seed: self.seed };
         match self.state {
             // Lacquer: one clean colour with a high shine.
             State::Whole => of(Kind::Lamp, c),

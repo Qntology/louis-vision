@@ -35,7 +35,7 @@ pub enum Bin {
 }
 
 fn worn(c: C, k: f32, seed: u32) -> Paint {
-    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Camo, seed }
+    Paint { c, c2: dim(c, k), c3: c, kind: Kind::Metal, seed }
 }
 
 fn dice(seed: u32, what: u64) -> Rng {
@@ -52,7 +52,7 @@ pub(super) fn container(b: &mut Sketch, long: bool, c: C, open: bool, seed: u32)
     let mut d = dice(seed, 1);
     let half = if long { 6.095 } else { 3.03 };
     let (w, high) = (1.22f32, 2.59f32);
-    let (skin, frame, rib) = (worn(c, 0.86, seed), metal(dim(c, 0.72)), metal(dim(c, 0.93)));
+    let (skin, frame, rib) = (worn(c, 0.86, seed), metal(dim(c, 0.7)), metal(dim(c, 1.18)));
     // The frame: posts at the corners and rails along the edges, with the blocks by which it is lifted.
     for x in [-half, half - 0.14] {
         for z in [-w, w - 0.12] {

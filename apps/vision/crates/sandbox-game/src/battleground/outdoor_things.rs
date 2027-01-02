@@ -235,6 +235,14 @@ impl std::ops::DerefMut for Sketch {
 }
 
 impl Sketch {
+    /// A box from one corner to the other, in the measure of the thing. Said as one that leans by nothing, so that it turns with the thing by any angle:
+    /// an upright box of props.rs turns by quarters only and grows to a slab at any other.
+    pub fn cube(&mut self, lo: V, hi: V, paint: Paint) {
+        let mid = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+        let half = std::array::from_fn(|k| ((hi[k] - lo[k]) / 2.0).abs().max(0.0015));
+        self.b.leaning(mid, half, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], paint);
+    }
+
     /// A block whose ends and sides may lean: at y0 it reaches from `foot[0]` to `foot[1]` along x and from `wide[0]` to `wide[1]` across, at y1 from
     /// `head[0]` to `head[1]` and from `narrow[0]` to `narrow[1]`.
     #[allow(clippy::too_many_arguments)]
@@ -308,6 +316,14 @@ pub(super) fn wheel(b: &mut Build, x: f32, y: f32, z: f32, side: f32, r: f32, wi
         let a = f32::from(k) * std::f32::consts::TAU / f32::from(holes) + x;
         let (dx, dy) = (a.cos() * r * 0.34, a.sin() * r * 0.34);
         b.drum([x + dx, y + dy, z + side * 0.01], [x + dx, y + dy, z + side * 0.017], r * 0.075, metal([30.0, 30.0, 30.0]));
+    }
+}
+
+/// A cone or a funnel of `n` round slices, from radius `r0` at y0 to `r1` at y1: a limb has round ends and swells to a ball.
+pub(super) fn cone(b: &mut Build, y0: f32, y1: f32, r0: f32, r1: f32, n: u32, paint: Paint) {
+    for k in 0..n {
+        let (a, e) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+        b.drum([0.0, y0 + (y1 - y0) * a, 0.0], [0.0, y0 + (y1 - y0) * e, 0.0], r0 + (r1 - r0) * (a + e) / 2.0, paint);
     }
 }
 
@@ -561,7 +577,13 @@ impl Standing {
         let foot = self.foot(land);
         let over = |p: V| [0, 1].map(|k| self.at[k] + self.x[k] * p[0] + self.z[k] * p[2]);
         self.what.hull().into_iter().map(|(a, b, c)| {
-            let (p, q) = (over(a), over(b));
+            let (mut p, mut q) = (over(a), over(b));
+            // At any other angle than a quarter a box cannot follow: a square about its middle that lies within it.
+            if self.x[0].abs().min(self.x[1].abs()) > 1e-4 {
+                let mid = over([(a[0] + b[0]) / 2.0, 0.0, (a[2] + b[2]) / 2.0]);
+                let half = (b[0] - a[0]).abs().min((b[2] - a[2]).abs()) * 0.35;
+                (p, q) = (mid.map(|v| v - half), mid.map(|v| v + half));
+            }
             (Block { lo: [p[0].min(q[0]), p[1].min(q[1])], hi: [p[0].max(q[0]), p[1].max(q[1])], y: [foot[1] + a[1], foot[1] + b[1]], solid: Solid::Wall }, c)
         }).collect()
     }
@@ -654,6 +676,7 @@ pub(crate) mod tests {
             let most = match what {
                 Out::Lamp { .. } | Out::Wire { .. } | Out::Barrel { .. } | Out::BufferStop { .. } => 25,
                 Out::Car { .. } => 130,
+                Out::Pylon { .. } => 90,
                 _ => 200,
             };
             if n == 0 || n > most {

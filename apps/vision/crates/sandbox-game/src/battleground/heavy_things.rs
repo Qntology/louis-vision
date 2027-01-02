@@ -24,11 +24,11 @@ pub const RAIL_TOP: f32 = 0.2;
 
 fn worn(c: C, state: State, seed: u32) -> Paint {
     let (a, b) = match state {
-        State::Whole => return Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Camo, seed },
+        State::Whole => return Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Metal, seed },
         State::Wrecked => (mix(c, RUST, 0.45), mix(RUST, c, 0.25)),
         State::Burnt => ([98.0, 70.0, 54.0], [66.0, 54.0, 46.0]),
     };
-    Paint { c: a, c2: b, c3: a, kind: Kind::Camo, seed }
+    Paint { c: a, c2: b, c3: a, kind: Kind::Rubber, seed }
 }
 
 /// A band of links round two wheels, on one side: from x0 to x1, `high` above the ground, `wide` across from z.
