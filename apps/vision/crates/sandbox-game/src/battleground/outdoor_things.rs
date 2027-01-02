@@ -23,6 +23,8 @@ pub enum Out {
     Wire { from: V, to: V, sags: f32 },
     /// A drum for oil.
     Barrel { c: C },
+    /// A thing of the station under the ground (station_things.rs).
+    Station(super::station_things::Station),
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +60,7 @@ impl Out {
             Out::Lamp { .. } => 90.0,
             Out::Wire { .. } => 110.0,
             Out::Barrel { .. } => 45.0,
+            Out::Station(s) => s.reach(),
         }
     }
 
@@ -66,6 +69,7 @@ impl Out {
             Out::Lamp { high } => vec![([-0.07, 0.0, -0.07], [0.07, high * 0.9, 0.07], [92.0, 92.0, 90.0])],
             Out::Wire { .. } => Vec::new(),
             Out::Barrel { c } => vec![([-0.2, 0.0, -0.2], [0.2, 0.86, 0.2], c.map(|v| v * 0.8))],
+            Out::Station(s) => s.hull(),
         }
     }
 
@@ -92,6 +96,7 @@ impl Out {
                 }
                 b.drum([0.14, 0.88, 0.0], [0.14, 0.9, 0.0], 0.035, metal([150.0, 146.0, 138.0]));
             }
+            Out::Station(s) => s.sketch(b),
         }
     }
 }
@@ -112,6 +117,19 @@ impl Standing {
     }
 
     pub(super) fn drawn(&self, land: &Land) -> Option<Prop> {
+        // A railing is laid as those of the stairs of houses are (railings.rs).
+        if let Out::Station(super::station_things::Station::Rail { long, rise }) = self.what {
+            let from = self.foot(land);
+            let to = [from[0] + self.x[0] * long, from[1] + rise, from[2] + self.x[1] * long];
+            // A flight's line goes through the front edges of its steps.
+            let run = if rise == 0.0 {
+                super::railings::Run::level(from, to)
+            } else {
+                let high = super::rooms::STOREY / super::rooms::STEPS as f32;
+                super::railings::Run { from: [from[0], from[1] + high, from[2]], to, wall: None, steps: Some((super::rooms::TREAD, high)), beyond: [0.25; 2] }
+            };
+            return super::railings::along(&[run], NOWHERE, 0, false, [104.0, 110.0, 114.0]).pop().map(|p| Prop { reach: self.what.reach(), ..p });
+        }
         let mut b = Build::new();
         self.what.sketch(&mut b);
         let level = |w: [f32; 2]| [w[0], 0.0, w[1]];

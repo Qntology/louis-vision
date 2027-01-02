@@ -23,6 +23,7 @@ pub mod armband;
 pub mod maps;
 pub mod outdoor_things;
 mod undercroft;
+mod station_things;
 mod galleria;
 mod garrison;
 mod border_corridor;
