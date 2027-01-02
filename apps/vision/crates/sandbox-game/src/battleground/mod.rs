@@ -22,6 +22,14 @@ mod bodycam_arms;
 pub mod armband;
 pub mod maps;
 pub mod outdoor_things;
+pub mod heavy_things;
+pub mod street_things;
+pub mod vehicles;
+pub mod wall_things;
+pub mod works_things;
+pub mod yard_things;
+#[cfg(test)]
+mod things_look;
 mod undercroft;
 mod galleria;
 mod garrison;
