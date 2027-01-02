@@ -8,13 +8,17 @@
 
 use sandbox_world::rng::Rng;
 
-use super::foundry::{amid, Area, Exit, Gap, Plan, Room, ABOVE, BARRED, GATE, GROUND, RUN, TOP, UNDER};
-use super::maps::{About, ASPHALT, CONCRETE, GRASS, PAVING, PLANKS, WATER};
+use super::foundry::{amid, Area, Exit, Gap, Kind, Meadow, Plan, Room, Tree, ABOVE, BARRED, GATE, GROUND, RUN, TOP, UNDER};
+use super::land::Cover;
+use super::maps::{About, ASPHALT, CONCRETE, PAVING, PLANKS, WATER};
 use super::rooms::{House, Opening, Works, HIGH, SLAB, STOREY};
 use super::wares::{Chest, Use, EAST_KEY, STRONG_KEY, WEST_KEY};
 use super::world::Solid;
 
-const SIZE: f32 = 176.0;
+/// What one walks on is 164 m on a side; around it the woods behind the fence want 20 m more.
+const SIZE: f32 = 204.0;
+/// All of it is laid out from [6, 6] to [170, 170] and moved by so much onto the land when it is done.
+const ONTO: f32 = 14.0;
 
 pub const ABOUT: About = About { id: "galleria", built: true, size_m: SIZE, open: true, bots: 8, build };
 
@@ -36,10 +40,15 @@ const RAMP: Rect = ([100.0, 63.0], [105.0, 76.0]);
 const UP: [Rect; 2] = [([66.4, 85.5], [68.0, 85.5 + RUN]), ([112.0, 103.0], [113.6, 103.0 + RUN])];
 const DOWN: [Rect; 2] = [([68.8, 103.0], [70.4, 103.0 + RUN]), ([108.4, 85.5], [110.0, 85.5 + RUN])];
 
-/// The ground that is green. It lies as flat slabs of grass until real land comes into the engine; nothing is planted on it here.
-const GREEN: [Rect; 9] = [
-    ([6.0, 6.0], [170.0, 10.0]), ([6.0, 166.0], [170.0, 170.0]), ([6.0, 10.0], [10.0, 166.0]), ([166.0, 10.0], [170.0, 166.0]),
-    ([22.0, 27.4], [78.0, 29.4]), ([98.0, 27.4], [152.0, 29.4]), ([22.0, 46.0], [78.0, 48.2]), ([98.0, 46.0], [152.0, 48.2]), ([18.0, 134.0], [34.0, 156.0]),
+/// The ground that is not paved, from whole metre to whole metre, each with its cover and how much its middle rises: real land, on which nothing is laid.
+const GREEN: [(Rect, Cover, f32); 14] = [
+    // The verge between the road and the fence.
+    (([6.0, 6.0], [170.0, 10.0]), Cover::Field, 0.5), (([6.0, 166.0], [170.0, 170.0]), Cover::Field, 0.5), (([6.0, 10.0], [10.0, 166.0]), Cover::Field, 0.5), (([166.0, 10.0], [170.0, 166.0]), Cover::Field, 0.5),
+    // The strips between the rows of the southern car park.
+    (([22.0, 27.0], [78.0, 29.0]), Cover::Village, 0.3), (([98.0, 27.0], [152.0, 29.0]), Cover::Village, 0.3), (([22.0, 46.0], [78.0, 48.0]), Cover::Field, 0.3), (([98.0, 46.0], [152.0, 48.0]), Cover::Field, 0.3),
+    // Beside the pavement, and the waste ground behind the house.
+    (([25.0, 72.0], [29.0, 118.0]), Cover::Field, 0.3), (([149.0, 72.0], [152.0, 126.0]), Cover::Field, 0.3), (([18.0, 124.0], [29.0, 134.0]), Cover::Forest, 0.6),
+    (([18.0, 134.0], [36.0, 156.0]), Cover::Forest, 0.9), (([36.0, 136.0], [60.0, 156.0]), Cover::Field, 0.4), (([114.0, 146.0], [147.0, 158.0]), Cover::Field, 0.4),
 ];
 
 // Colours, all a little muted.
@@ -49,11 +58,13 @@ const KERB: C = [158.0, 154.0, 144.0];
 const DARK: C = [46.0, 48.0, 52.0];
 const METAL: C = [112.0, 118.0, 124.0];
 const FRAME: C = [68.0, 74.0, 80.0];
-const PLASTER: C = [178.0, 170.0, 154.0];
-const STONE: C = [164.0, 146.0, 118.0];
+const PLASTER: C = [142.0, 132.0, 112.0];
+const STONE: C = [136.0, 114.0, 84.0];
+const BRICK: C = [108.0, 68.0, 54.0];
+const RUST: C = [112.0, 70.0, 46.0];
 const ROOF: C = [96.0, 94.0, 92.0];
 const WOOD: C = [142.0, 110.0, 76.0];
-const WHITE: C = [198.0, 198.0, 192.0];
+const WHITE: C = [176.0, 174.0, 164.0];
 const TYRE: C = [28.0, 28.0, 30.0];
 const GLASS: C = [150.0, 180.0, 190.0];
 const STEELWORK: C = [146.0, 150.0, 154.0];
@@ -985,7 +996,7 @@ fn outdoors(p: &mut Plan, dice: &mut Rng) {
         }
         stack(p, [x + 1.4, x + 4.0], [z - 0.7, z + 0.7], GROUND, 1.25, [LEAF, [96.0, 84.0, 70.0]][dice.below(2) as usize]);
     }
-    for (x, z, side) in [(117.0, 126.0, 0), (66.0, 150.0, 0), (146.0, 146.0, 2), (28.0, 120.0, 1), (96.0, 60.0, 2)] {
+    for (x, z, side) in [(117.0, 126.0, 0), (66.0, 150.0, 0), (146.0, 146.0, 2), (31.0, 120.0, 1), (96.0, 60.0, 2)] {
         p.chest(Chest::Crate, [x, z], side, GROUND, Use::Hall);
     }
     for (x, z) in [(45.0, 26.0), (120.0, 44.0), (66.0, 49.5), (38.0, 140.0), (124.0, 143.0)] {
@@ -997,8 +1008,12 @@ fn outdoors(p: &mut Plan, dice: &mut Rng) {
 fn trolley(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32) {
     let c = [146.0, 150.0, 156.0];
     if dice.below(2) == 0 {
-        stack(p, [x - 0.3, x + 0.3], [z - 0.45, z + 0.45], floor + 0.45, 0.45, c);
-        stack(p, [x - 0.22, x + 0.22], [z - 0.4, z + 0.4], floor, 0.45, DARK);
+        // A basket one looks into, on a frame.
+        stack(p, [x - 0.3, x + 0.3], [z - 0.45, z + 0.45], floor + 0.45, 0.05, c);
+        for (dx, dz) in [([-0.3, -0.26], [-0.45, 0.45]), ([0.26, 0.3], [-0.45, 0.45]), ([-0.26, 0.26], [0.41, 0.45])] {
+            stack(p, [x + dx[0], x + dx[1]], [z + dz[0], z + dz[1]], floor + 0.5, 0.4, c);
+        }
+        stack(p, [x - 0.22, x + 0.22], [z - 0.4, z + 0.4], floor, 0.12, DARK);
         stack(p, [x - 0.3, x + 0.3], [z - 0.58, z - 0.5], floor + 0.95, 0.07, [160.0, 60.0, 50.0]);
     } else {
         // The basket lies, the wheels stand out to the side, and what was in it is beside it.
@@ -1195,19 +1210,83 @@ fn clutter(p: &mut Plan, dice: &mut Rng) {
         strew(p, dice, what, rect, floor, 4.4, &keep);
     }
     // Out of doors the same, more thinly, over all but the houses and the green.
-    keep.extend([CORE, FURNITURE, TOOLS, MARKET, POWER].into_iter().chain(GREEN).chain([RAMP]));
+    keep.extend([CORE, FURNITURE, TOOLS, MARKET, POWER].into_iter().chain(GREEN.map(|green| green.0)).chain([RAMP]));
     litter(p, dice, ([17.0, 17.0], [159.0, 72.0]), GROUND, 40);
     strew(p, dice, Litter::Outside, ([10.0, 10.0], [166.0, 166.0]), GROUND, 6.0, &keep);
+}
+
+/// The land itself and what grows on it: rows of trees in the strips, a young wood on the waste ground. Autumn: red, yellow, and dark spruces.
+fn plant(p: &mut Plan, dice: &mut Rng) {
+    p.meadows.extend(GREEN.map(|((lo, hi), cover, rise)| Meadow { lo, hi, cover, rise, open: [false, false] }));
+    for ((lo, hi), _, _) in &GREEN[4..8] {
+        let mut x = lo[0] + 4.0;
+        while x < hi[0] - 2.0 {
+            let kind = [Kind::Autumn, Kind::Birch, Kind::Autumn, Kind::Dead][dice.below(4) as usize];
+            p.trees.push(Tree { at: [(x + dice.range_f32(-1.0, 1.0)).round(), (lo[1] + hi[1]) / 2.0], kind, high: dice.range_f32(4.5, 7.0) });
+            x += 10.0;
+        }
+    }
+    let kinds = [Kind::Spruce, Kind::Spruce, Kind::Autumn, Kind::Birch, Kind::Round];
+    for ((lo, hi), apart) in [(GREEN[10].0, 4.0), (GREEN[11].0, 4.2), (GREEN[12].0, 6.0), (GREEN[13].0, 6.0)] {
+        p.plants(dice, lo.map(|v| v + 1.5), hi.map(|v| v - 1.5), apart, &kinds, [5.0, 11.0]);
+    }
+    // What is to be come to stands free of stems.
+    let wanted: Vec<[f32; 3]> = p.chests.iter().map(|c| c.before).chain(p.floors.iter().map(|f| f.0)).chain(p.starts.iter().copied()).collect();
+    p.trees.retain(|t| wanted.iter().all(|at| (at[0] - t.at[0]).hypot(at[2] - t.at[1]) > 1.6));
+}
+
+/// Moves all of it over the land.
+fn moved(p: &mut Plan, by: f32) {
+    let flat = |v: &mut [f32; 2]| *v = v.map(|v| v + by);
+    let point = |v: &mut [f32; 3]| (v[0], v[2]) = (v[0] + by, v[2] + by);
+    for b in &mut p.blocks {
+        flat(&mut b.lo);
+        flat(&mut b.hi);
+    }
+    for h in &mut p.houses {
+        flat(&mut h.lo);
+        flat(&mut h.hi);
+        h.openings.iter_mut().for_each(|o| point(&mut o.at));
+        if let Some((foot, head)) = &mut h.stairs {
+            point(foot);
+            point(head);
+        }
+    }
+    for a in p.rooms.iter_mut().map(|r| &mut r.1).chain(&mut p.parts).chain(p.exits.iter_mut().map(|e| &mut e.area)) {
+        flat(&mut a.lo);
+        flat(&mut a.hi);
+    }
+    for m in &mut p.meadows {
+        flat(&mut m.lo);
+        flat(&mut m.hi);
+    }
+    p.trees.iter_mut().for_each(|t| flat(&mut t.at));
+    for c in &mut p.chests {
+        point(&mut c.at);
+        point(&mut c.before);
+    }
+    p.floors.iter_mut().map(|f| &mut f.0).chain(p.locks.iter_mut().map(|l| &mut l.0)).chain(&mut p.starts).for_each(point);
+    p.bounds.iter_mut().for_each(flat);
 }
 
 /// The faces of the houses from outside: boards of their own colour, pilasters, canopies, parapets and windows.
 fn faces(p: &mut Plan, dice: &mut Rng) {
     // Parapets on all flat roofs.
     for ((lo, hi), top, c) in [(CORE, TOP, STONE), (FURNITURE, TOP, BLUE), (TOOLS, TOP, ORANGE), (MARKET, GROUND + STOREY, LEAF), (POWER, GROUND + STOREY, PLASTER)] {
-        let c = c.map(|v| v * 0.6 + 56.0);
+        let c = c.map(|v| v * 0.55 + 34.0);
         for (a, b) in [([lo[0] - 0.2, lo[1] - 0.2], [hi[0] + 0.2, lo[1] + 0.05]), ([lo[0] - 0.2, hi[1] - 0.05], [hi[0] + 0.2, hi[1] + 0.2]), ([lo[0] - 0.2, lo[1] + 0.05], [lo[0] + 0.05, hi[1] - 0.05]), ([hi[0] - 0.05, lo[1] + 0.05], [hi[0] + 0.2, hi[1] - 0.05])] {
             cube(p, a, b, [top - 0.05, top + 0.7], c);
         }
+    }
+    // Dark brick to the height of a man and more on the blind walls, with a plinth of stained concrete and rust running from the pipes.
+    for (x, z) in [([66.0, 81.8], [75.78, 75.9]), ([98.2, 99.6], [75.78, 75.9]), ([105.4, 114.0], [75.78, 75.9]), ([32.0, 36.8], [75.78, 75.9]), ([55.2, 60.0], [75.78, 75.9]), ([120.0, 123.8], [79.78, 79.9]), ([142.2, 146.0], [79.78, 79.9])] {
+        stack(p, x, z, GROUND + 0.5, 2.5, BRICK);
+        stack(p, x, [z[0] - 0.05, z[1]], GROUND, 0.5, CONCRETE.map(|v| v * 0.75));
+        let at = dice.range_f32(x[0], x[1] - 0.3);
+        stack(p, [at, at + 0.25], [z[0] - 0.02, z[0]], GROUND + 0.5, dice.range_f32(0.8, 2.4), RUST);
+    }
+    for (x, z) in [([31.76, 31.88], [76.0, 95.2]), ([31.76, 31.88], [96.9, 114.0]), ([146.12, 146.24], [80.0, 99.2]), ([146.12, 146.24], [100.9, 120.0])] {
+        stack(p, x, z, GROUND, 2.4, BRICK.map(|v| v * 0.9));
     }
     // The band of each store's colour under its parapet; that of the market over its glass.
     for ((lo, hi), c, y, high) in [(FURNITURE, BLUE, TOP - 1.3, 0.8), (TOOLS, ORANGE, TOP - 1.3, 0.8), (MARKET, LEAF, GROUND + 3.02, 0.22)] {
@@ -1278,7 +1357,6 @@ fn faces(p: &mut Plan, dice: &mut Rng) {
 /// The ground of everything inside the wall with its holes, the floor of the gallery, the roof of the body and the ramp.
 fn floors(p: &mut Plan) {
     let mut patches: Vec<(Rect, Option<C>)> = vec![(([6.0, 6.0], [170.0, 170.0]), Some(ASPHALT))];
-    patches.extend(GREEN.map(|green| (green, Some(GRASS))));
     // The pavement round the houses, and the yards of concrete behind them.
     patches.push((([29.0, 72.0], [149.0, 122.0]), Some(PAVING)));
     patches.push((([66.0, 66.0], [99.5, 76.0]), Some(PAVING)));
@@ -1295,6 +1373,7 @@ fn floors(p: &mut Plan) {
     patches.push((MARKET, Some(PAVING)));
     patches.push((POWER, Some(CONCRETE)));
     patches.extend([RAMP, DOWN[0], DOWN[1]].map(|hole| (hole, None)));
+    patches.extend(GREEN.map(|green| (green.0, None)));
     floored(p, &patches, [GROUND - SLAB, GROUND]);
     // The floor of the gallery: open over the atrium and the stairs.
     floored(p, &[(CORE, Some([140.0, 132.0, 120.0])), (ATRIUM, None), (UP[0], None), (UP[1], None)], [ABOVE - SLAB, ABOVE]);
@@ -1331,7 +1410,7 @@ pub fn build(seed: u64) -> Plan {
         light(&mut home, 0, (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
     }
     light(&mut home, 0, 102.5, 77.0);
-    for (x, z) in [(86.0, 91.0), (94.0, 108.0)] {
+    for (x, z) in [(86.0, 91.0), (94.0, 108.0), (102.5, 84.0), (78.0, 99.0), (108.0, 101.0)] {
         burning(&mut lamps, &mut home, 0, x, z);
     }
     // A beam under its ceiling ends its blocks; the ceiling itself is the floor above.
@@ -1386,7 +1465,7 @@ pub fn build(seed: u64) -> Plan {
             light(&mut home, storey, x, 78.0);
         }
     }
-    for (x, z) in [(58.5, 96.0), (46.0, 88.0), (40.0, 104.9), (52.0, 111.0)] {
+    for (x, z) in [(58.5, 96.0), (46.0, 83.0), (46.0, 91.0), (40.0, 100.3), (52.0, 104.9), (46.0, 111.0)] {
         burning(&mut lamps, &mut home, 0, x, z);
     }
     covered(&mut p, home, FURNITURE, [TOP - SLAB, TOP]);
@@ -1398,7 +1477,7 @@ pub fn build(seed: u64) -> Plan {
             light(&mut home, storey, x, 82.0);
         }
     }
-    for (x, z) in [(121.5, 96.0), (133.0, 91.0), (138.6, 109.0), (127.4, 115.0)] {
+    for (x, z) in [(121.5, 96.0), (133.0, 91.0), (133.0, 104.0), (138.6, 113.0), (127.4, 115.0)] {
         burning(&mut lamps, &mut home, 0, x, z);
     }
     covered(&mut p, home, TOOLS, [TOP - SLAB, TOP]);
@@ -1408,7 +1487,7 @@ pub fn build(seed: u64) -> Plan {
     for (x, z) in [(98.5, 123.5), (103.5, 123.5), (90.5, 123.0)] {
         light(&mut home, 0, x, z);
     }
-    for (x, z) in [(78.0, 137.5), (88.6, 130.0), (101.0, 137.5)] {
+    for (x, z) in [(78.0, 137.5), (79.4, 126.0), (88.6, 132.0), (101.0, 137.5)] {
         burning(&mut lamps, &mut home, 0, x, z);
     }
     covered(&mut p, home, MARKET, [GROUND + HIGH, GROUND + STOREY]);
@@ -1418,7 +1497,7 @@ pub fn build(seed: u64) -> Plan {
     covered(&mut p, home, POWER, [GROUND + HIGH, GROUND + STOREY]);
 
     // From here on all is loose.
-    p.fences([6.0, 6.0], [170.0, 170.0], [GROUND, GROUND + 5.0], CONCRETE);
+    p.fences([6.0, 6.0], [170.0, 170.0], [GROUND, GROUND + 3.0], CONCRETE);
     floors(&mut p);
     // Their boxes, a white tube in a dark housing.
     for at in lamps {
@@ -1455,7 +1534,7 @@ pub fn build(seed: u64) -> Plan {
         let (mut a, mut b) = (lo, hi);
         a[1 - k] = if side < 2 { 169.58 } else { 6.3 };
         b[1 - k] = a[1 - k] + 0.12;
-        cube(p, a, b, [GROUND, GROUND + 3.2], c);
+        cube(p, a, b, [GROUND, GROUND + 2.9], c);
         for (a, b) in [(lo, [hi[0], lo[1] + 0.2]), ([lo[0], hi[1] - 0.2], hi), ([lo[0], lo[1] + 0.2], [lo[0] + 0.2, hi[1] - 0.2]), ([hi[0] - 0.2, lo[1] + 0.2], [hi[0], hi[1] - 0.2])] {
             slab(p, a, b, [GROUND + 0.012, GROUND + 0.024], c);
         }
@@ -1478,6 +1557,10 @@ pub fn build(seed: u64) -> Plan {
     p.rooms.push((Use::Hall, part(([20.0, 18.0], [156.0, 72.0]), GROUND)));
     p.rooms.push((Use::Gate, part(([gate - 2.0, 6.3], [gate + 16.0, 18.0]), GROUND)));
 
+    let mut wild = Rng::new(seed ^ 0x776f_6f64);
+    plant(&mut p, &mut wild);
+    moved(&mut p, ONTO);
+    p.woods_about(&mut wild);
     if dice.below(2) == 0 {
         p.mirrors(0);
     }
