@@ -321,7 +321,8 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool
         let half = if l.kind != Fixture::Tube { 0.0 } else if l.along_x { 0.6 * d[2].abs() } else { 0.6 * d[0].abs() };
         let one = bent(l.at).unwrap_or(focal / ahead);
         let (long, r) = (half * one, (if l.kind == Fixture::Tube { 0.03 } else if l.broke.is_some() { 0.035 } else { 0.08 }) * one);
-        let halo = if much > 0.0 { (10.0 + 0.5 * one * dark) * much } else { 0.0 };
+        // Where a map hangs them in rows each has a small glow: many large ones would run together into white clouds.
+        let (halo, full) = if much <= 0.0 { (0.0, 0.0) } else if l.ends.is_some() { ((5.0 + 0.13 * one * dark).min(26.0) * much, 0.42) } else { ((10.0 + 0.5 * one * dark) * much, 0.55) };
         let ink = if much > 0.0 { INKS[l.kind as usize].map(|k| 250.0 * k) } else if l.broke.is_some() { [38.0, 36.0, 34.0] } else { [176.0, 176.0, 170.0] };
         let light = game.light_at(l.at);
         let ink = if much > 0.0 { ink } else { ink.map(|v| v * light) };
@@ -332,7 +333,7 @@ pub(super) fn hung(game: &Battle, eye: [f32; 3], focal: f32, (worn, film): (bool
         for row in (y - reach).max(0.0) as usize..((y + reach + 1.0).max(0.0) as usize).min(H) {
             for column in (x - long - reach).max(0.0) as usize..((x + long + reach + 1.0).max(0.0) as usize).min(W) {
                 let off = ((column as f32 + 0.5 - x).abs() - long).max(0.0).hypot(row as f32 + 0.5 - y);
-                let glow = if halo > 0.0 { 0.55 * dark * (-(off / halo).powi(2) * 1.4).exp() } else { 0.0 };
+                let glow = if halo > 0.0 { full * dark * (-(off / halo).powi(2) * 1.4).exp() } else { 0.0 };
                 let part = (r.max(0.6) + 0.5 - off).clamp(0.0, 1.0).max(glow);
                 if part > 0.01 {
                     let s = off / r;
