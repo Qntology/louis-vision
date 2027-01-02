@@ -54,7 +54,7 @@ pub struct Gloom<'a> {
 impl<'a> Gloom<'a> {
     pub fn of(game: &'a Battle, eye: [f32; 3], yaw: f32) -> Option<Self> {
         let dark = game.config.dark.clamp(0.0, 1.0);
-        let rooms = if game.knows_the_dark() { game.homes.as_ref().map_or(Vec::new(), |h| h.dim_near(eye, yaw, ROOMS_M, dark > 0.0 || game.in_works() && game.config.map.lamps_show_by_day())) } else { Vec::new() };
+        let rooms = if game.knows_the_dark() { game.homes.as_ref().map_or(Vec::new(), |h| h.dim_near(eye, yaw, ROOMS_M, dark > 0.0)) } else { Vec::new() };
         if dark <= 0.0 && rooms.is_empty() {
             return None;
         }
