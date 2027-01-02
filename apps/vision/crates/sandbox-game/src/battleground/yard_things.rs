@@ -463,11 +463,11 @@ pub(super) fn scaffold(b: &mut Sketch, fields: u32, tiers: u32, seed: u32) {
     for k in 0..=fields {
         let x = -half + k as f32 * 2.5;
         for z in [-0.4f32, 0.4] {
-            b.tube([x, 0.0, z], [x, tiers as f32 * 2.0 + 1.05, z], 0.025, tube);
+            b.tube([x, 0.0, z], [x, tiers as f32 * 2.0 + 1.05, z], 0.036, tube);
             b.cube([x - 0.09, 0.0, z - 0.09], [x + 0.09, 0.025, z + 0.09], dull);
         }
         for t in 1..=tiers {
-            b.tube([x, t as f32 * 2.0 - 0.06, -0.4], [x, t as f32 * 2.0 - 0.06, 0.4], 0.022, tube);
+            b.tube([x, t as f32 * 2.0 - 0.06, -0.4], [x, t as f32 * 2.0 - 0.06, 0.4], 0.028, tube);
         }
     }
     for t in 1..=tiers {
@@ -479,7 +479,7 @@ pub(super) fn scaffold(b: &mut Sketch, fields: u32, tiers: u32, seed: u32) {
             }
         }
         for up in [0.55f32, 1.05] {
-            b.tube([-half, y + up, 0.4], [half, y + up, 0.4], 0.018, tube);
+            b.tube([-half, y + up, 0.4], [half, y + up, 0.4], 0.024, tube);
         }
         b.cube([-half, y, 0.37], [half, y + 0.14, 0.39], wood(&mut d, [150.0, 124.0, 88.0]));
     }
@@ -488,15 +488,12 @@ pub(super) fn scaffold(b: &mut Sketch, fields: u32, tiers: u32, seed: u32) {
         for t in 0..tiers {
             let y = t as f32 * 2.0;
             let (p, q) = if (k + t) % 2 == 0 { (x, x + 2.5) } else { (x + 2.5, x) };
-            b.tube([p, y + 0.15, -0.42], [q, y + 1.9, -0.42], 0.018, dull);
+            b.tube([p, y + 0.15, -0.42], [q, y + 1.9, -0.42], 0.026, dull);
         }
     }
     // A ladder in the first field.
-    for z in [0.46f32, 0.5] {
-        let _ = z;
-    }
     for x in [-half + 0.25, -half + 0.65] {
-        b.tube([x, 0.0, 0.72], [x, 2.9, 0.41], 0.018, dull);
+        b.tube([x, 0.0, 0.72], [x, 2.9, 0.41], 0.026, dull);
     }
     (1..9).for_each(|k| { let t = k as f32 / 9.5; b.tube([-half + 0.25, 2.9 * t, 0.72 - 0.31 * t], [-half + 0.65, 2.9 * t, 0.72 - 0.31 * t], 0.013, dull); });
 }

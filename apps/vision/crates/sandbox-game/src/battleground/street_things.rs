@@ -109,7 +109,7 @@ pub(super) fn bench_hull(c: C) -> Vec<Hull> {
 /// A round pillar for notices with its cap, papered over and torn.
 pub(super) fn notice_pillar(b: &mut Sketch, seed: u32) {
     let mut d = dice(seed, 18);
-    let (base, cap) = (of(Kind::Canvas, CONCRETE), metal([66.0, 86.0, 74.0]));
+    let (base, cap) = (of(Kind::Rubber, CONCRETE), metal([66.0, 86.0, 74.0]));
     b.drum([0.0, 0.0, 0.0], [0.0, 0.3, 0.0], 0.66, base);
     b.drum([0.0, 0.3, 0.0], [0.0, 2.75, 0.0], 0.57, metal([156.0, 150.0, 132.0]));
     b.drum([0.0, 2.75, 0.0], [0.0, 2.95, 0.0], 0.68, cap);
@@ -333,8 +333,8 @@ pub(super) fn climbing_frame_hull(c: C, seed: u32) -> Vec<Hull> {
 /// A monument: steps, a plinth with a dark tablet, and on it an obelisk with a star or a column with a ball.
 pub(super) fn monument(b: &mut Sketch, seed: u32) {
     let mut d = dice(seed, 22);
-    let stone = of(Kind::Canvas, [156.0, 150.0, 138.0].map(|v| v * d.range_f32(0.88, 1.05)));
-    let dark = of(Kind::Canvas, [86.0, 78.0, 74.0]);
+    let stone = of(Kind::Rubber, [156.0, 150.0, 138.0].map(|v| v * d.range_f32(0.88, 1.05)));
+    let dark = of(Kind::Rubber, [86.0, 78.0, 74.0]);
     for k in 0..3 {
         let r = 2.1 - k as f32 * 0.35;
         b.cube([-r, k as f32 * 0.18, -r], [r, (k + 1) as f32 * 0.18, r], stone);
@@ -372,7 +372,7 @@ pub(super) fn monument_hull(seed: u32) -> Vec<Hull> {
 pub(super) fn flag_pole(b: &mut Sketch, high: f32, c: C, seed: u32) {
     let mut d = dice(seed, 23);
     let pole = metal([150.0, 152.0, 150.0]);
-    b.drum([0.0, 0.0, 0.0], [0.0, 0.18, 0.0], 0.22, of(Kind::Canvas, CONCRETE));
+    b.drum([0.0, 0.0, 0.0], [0.0, 0.18, 0.0], 0.22, of(Kind::Rubber, CONCRETE));
     b.limb([0.0, 0.18, 0.0], [0.0, high, 0.0], 0.065, 0.03, pole);
     b.ball([0.0, high + 0.05, 0.0], 0.06, metal([160.0, 134.0, 70.0]));
     b.tube([0.07, 1.1, 0.0], [0.04, high - 0.05, 0.0], 0.004, metal([60.0, 60.0, 60.0]));
@@ -393,7 +393,7 @@ pub(super) fn flag_pole(b: &mut Sketch, high: f32, c: C, seed: u32) {
 pub(super) fn radar_dome(b: &mut Sketch, seed: u32) {
     let mut d = dice(seed, 24);
     let r: f32 = d.range_f32(2.3, 2.7);
-    let house = of(Kind::Canvas, CONCRETE);
+    let house = of(Kind::Rubber, CONCRETE);
     b.drum([0.0, 0.0, 0.0], [0.0, 3.0, 0.0], r * 0.82, house);
     b.drum([0.0, 3.0, 0.0], [0.0, 3.25, 0.0], r * 0.92, metal(STEEL));
     let mid = 3.25 + r * 0.72;
@@ -483,7 +483,7 @@ pub(super) fn tent(b: &mut Sketch, c: C, seed: u32) {
         b.frustum([-half, half], [-half + 0.08, half - 0.08], [0.0, wall], [-w, w], [-w + 0.08, w - 0.08], canvas);
     }
     b.frustum([-half + 0.08, half - 0.08], [-half + 0.1, half - 0.1], [wall, ridge], [-w + 0.02, w - 0.02], [-0.02, 0.02], canvas);
-    b.tube([-half + 0.02, ridge, 0.0], [half - 0.02, ridge, 0.0], 0.04, of(Kind::Canvas, dim(c, 0.8)));
+    b.tube([-half + 0.02, ridge, 0.0], [half - 0.02, ridge, 0.0], 0.04, of(Kind::Rubber, dim(c, 0.8)));
     // Ropes and pegs.
     let rope = plain([150.0, 140.0, 112.0]);
     for x in [-half + 0.3, 0.0, half - 0.3] {
@@ -575,9 +575,9 @@ pub(super) fn camp_fire(b: &mut Sketch, burns: bool, seed: u32) {
     let mut d = dice(seed, 28);
     for k in 0..8 {
         let a = k as f32 * 0.785 + d.range_f32(-0.15, 0.15);
-        b.ball([0.48 * a.cos(), 0.06, 0.48 * a.sin()], d.range_f32(0.08, 0.13), of(Kind::Canvas, [112.0, 106.0, 96.0].map(|v| v * d.range_f32(0.7, 1.1))));
+        b.ball([0.48 * a.cos(), 0.06, 0.48 * a.sin()], d.range_f32(0.08, 0.13), of(Kind::Rubber, [112.0, 106.0, 96.0].map(|v| v * d.range_f32(0.7, 1.1))));
     }
-    b.drum([0.0, 0.0, 0.0], [0.0, 0.035, 0.0], 0.42, of(Kind::Canvas, [58.0, 54.0, 50.0]));
+    b.drum([0.0, 0.0, 0.0], [0.0, 0.035, 0.0], 0.42, of(Kind::Rubber, [58.0, 54.0, 50.0]));
     for k in 0..4 {
         let a = k as f32 * 1.57 + d.range_f32(-0.4, 0.4);
         b.limb([0.36 * a.cos(), 0.06, 0.36 * a.sin()], [-0.06 * a.cos(), 0.17, -0.06 * a.sin()], 0.05, 0.04, of(Kind::Wood, [50.0, 38.0, 28.0]));

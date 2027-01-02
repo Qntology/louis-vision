@@ -230,7 +230,7 @@ fn underframe(b: &mut Sketch, half: f32) {
 pub(super) fn wagon(b: &mut Sketch, kind: Wagon, c: C, seed: u32) {
     let mut dice = Rng::new(u64::from(seed) ^ 0x7761_676f);
     let paint = worn(c, State::Whole, seed);
-    let (rib, steel) = (worn(dim(c, 0.76), State::Whole, seed + 1), metal(STEEL));
+    let (rib, steel) = (worn(dim(c, 1.28), State::Whole, seed + 1), metal(STEEL));
     let half = 5.9f32;
     bogie(b, -3.9);
     bogie(b, 3.9);

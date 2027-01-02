@@ -103,7 +103,7 @@ impl Lot {
         match self.state {
             // Lacquer: one clean colour with a high shine.
             State::Whole => of(Kind::Lamp, c),
-            State::Wrecked => patched(mix(mix(c, [140.0, 128.0, 112.0], 0.3), RUST, 0.3), mix(RUST, c, 0.3)),
+            State::Wrecked => patched(mix(mix(c, [140.0, 128.0, 112.0], 0.25), RUST, 0.48), mix(RUST, c, 0.2)),
             State::Burnt => patched([98.0, 70.0, 54.0], [66.0, 54.0, 46.0]),
         }
     }

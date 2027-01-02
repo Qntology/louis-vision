@@ -115,7 +115,7 @@ pub(super) fn pylon(b: &mut Sketch, high: f32, seed: u32) {
         }
     }
     // The blocks it stands on.
-    (0..4).for_each(|k| { let p = leg(k, 0.0); b.cube([p[0] - 0.22, -0.05, p[2] - 0.22], [p[0] + 0.22, 0.3, p[2] + 0.22], of(Kind::Canvas, CONCRETE)); });
+    (0..4).for_each(|k| { let p = leg(k, 0.0); b.cube([p[0] - 0.22, -0.05, p[2] - 0.22], [p[0] + 0.22, 0.3, p[2] + 0.22], of(Kind::Rubber, CONCRETE)); });
 }
 
 pub(super) fn pylon_hull(high: f32) -> Vec<Hull> {
@@ -140,7 +140,7 @@ pub(super) fn power_pole(b: &mut Sketch, high: f32, concrete: bool, seed: u32) {
     let mut d = dice(seed, 32);
     let steel = metal([84.0, 82.0, 78.0]);
     if concrete {
-        let stone = of(Kind::Canvas, CONCRETE.map(|v| v * d.range_f32(0.85, 1.05)));
+        let stone = of(Kind::Rubber, CONCRETE.map(|v| v * d.range_f32(0.85, 1.05)));
         b.frustum([-0.17, 0.17], [-0.11, 0.11], [0.0, high], [-0.14, 0.14], [-0.09, 0.09], stone);
         beam(b, [0.14, high, -0.85], [0.14, high, 0.85], 0.07, 0.07, steel);
         for z in [-0.75f32, -0.25, 0.25, 0.75] {
@@ -177,7 +177,7 @@ pub(super) fn transformer(b: &mut Sketch, seed: u32) {
     let mut d = dice(seed, 33);
     let c = [[96.0, 104.0, 98.0], [120.0, 124.0, 122.0], [78.0, 90.0, 72.0]][(seed % 3) as usize];
     let (paint, shade) = (Paint { c, c2: mix(c, RUST, 0.3), c3: c, kind: Kind::Metal, seed }, metal(dim(c, 0.78)));
-    b.cube([-1.6, 0.0, -1.25], [1.6, 0.28, 1.25], of(Kind::Canvas, CONCRETE));
+    b.cube([-1.6, 0.0, -1.25], [1.6, 0.28, 1.25], of(Kind::Rubber, CONCRETE));
     for x in [-0.8f32, 0.8] {
         b.cube([x - 0.08, 0.28, -0.85], [x + 0.08, 0.42, 0.85], metal(SOOT));
     }
@@ -223,7 +223,7 @@ pub(super) fn switch_cabinet(b: &mut Sketch, seed: u32) {
     let mut d = dice(seed, 34);
     let c = if seed % 2 == 0 { [128.0, 130.0, 124.0] } else { [92.0, 106.0, 90.0] };
     let (paint, shade, dark) = (metal(c.map(|v| v * d.range_f32(0.9, 1.06))), metal(dim(c, 0.75)), plain([28.0, 28.0, 28.0]));
-    b.cube([-0.68, 0.0, -0.24], [0.68, 0.16, 0.24], of(Kind::Canvas, CONCRETE));
+    b.cube([-0.68, 0.0, -0.24], [0.68, 0.16, 0.24], of(Kind::Rubber, CONCRETE));
     b.cube([-0.62, 0.16, -0.2], [0.62, 1.52, 0.18], paint);
     b.frustum([-0.68, 0.68], [-0.66, 0.66], [1.52, 1.62], [-0.26, 0.27], [-0.22, 0.2], shade);
     let open = seed % 4 == 3;
@@ -331,7 +331,7 @@ fn lagged(b: &mut Sketch, a: V, e: V, r: f32, d: &mut Rng) {
 
 /// A support of heating pipes: two posts (or one of concrete) and a cross bar under them.
 fn support(b: &mut Sketch, x: f32, under: f32, concrete: bool) {
-    let paint = if concrete { of(Kind::Canvas, CONCRETE) } else { metal([92.0, 70.0, 56.0]) };
+    let paint = if concrete { of(Kind::Rubber, CONCRETE) } else { metal([92.0, 70.0, 56.0]) };
     if concrete {
         b.cube([x - 0.18, 0.0, -0.18], [x + 0.18, under - 0.2, 0.18], paint);
     } else {
@@ -457,7 +457,7 @@ pub(super) fn valve(b: &mut Sketch, seed: u32) {
     let mut d = dice(seed, 38);
     let pipe = metal(mix([92.0, 96.0, 98.0], RUST, d.range_f32(0.1, 0.5)));
     let red = metal([128.0, 52.0, 40.0]);
-    b.cube([-0.35, 0.0, -0.3], [0.35, 0.28, 0.3], of(Kind::Canvas, CONCRETE));
+    b.cube([-0.35, 0.0, -0.3], [0.35, 0.28, 0.3], of(Kind::Rubber, CONCRETE));
     b.drum([-1.0, 0.6, 0.0], [1.0, 0.6, 0.0], 0.19, pipe);
     for x in [-0.34f32, -0.26, 0.2, 0.28] {
         b.drum([x, 0.6, 0.0], [x + 0.06, 0.6, 0.0], 0.29, pipe);
@@ -482,7 +482,7 @@ pub(super) fn low_pipe(b: &mut Sketch, long: f32, seed: u32) {
     let n = (long / 2.5).round().max(1.0) as u32;
     for k in 0..n {
         let x = -half + (k as f32 + 0.5) * long / n as f32;
-        b.cube([x - 0.15, 0.0, -0.4], [x + 0.15, 0.2, 0.4], of(Kind::Canvas, CONCRETE.map(|v| v * d.range_f32(0.8, 1.05))));
+        b.cube([x - 0.15, 0.0, -0.4], [x + 0.15, 0.2, 0.4], of(Kind::Rubber, CONCRETE.map(|v| v * d.range_f32(0.8, 1.05))));
     }
     let r = 0.2;
     if seed % 2 == 0 {
@@ -512,7 +512,7 @@ pub(super) fn gas_tank(b: &mut Sketch, c: C, seed: u32) {
         b.drum([way * 2.8, y, 0.0], [way * 3.02, y, 0.0], r * 0.66, paint);
         b.ball([way * 2.72, y, 0.0], 0.62, paint);
         let x = way * 1.6;
-        b.cube([x - 0.22, 0.0, -0.75], [x + 0.22, 0.75, 0.75], of(Kind::Canvas, CONCRETE));
+        b.cube([x - 0.22, 0.0, -0.75], [x + 0.22, 0.75, 0.75], of(Kind::Rubber, CONCRETE));
         b.drum([x - 0.12, y, 0.0], [x + 0.12, y, 0.0], r + 0.02, shade);
     }
     b.drum([0.4, y + r - 0.05, 0.0], [0.4, y + r + 0.22, 0.0], 0.34, shade);
@@ -536,8 +536,8 @@ pub(super) fn water_tower(b: &mut Sketch, seed: u32) {
     let brick = seed % 2 == 0;
     let c: C = if brick { [124.0, 78.0, 62.0] } else { [146.0, 142.0, 132.0] };
     let c = c.map(|v| v * d.range_f32(0.9, 1.08));
-    let body = Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Canvas, seed };
-    let (trim, steel) = (of(Kind::Canvas, [150.0, 144.0, 132.0]), metal([66.0, 58.0, 50.0]));
+    let body = Paint { c, c2: dim(c, 0.82), c3: c, kind: Kind::Rubber, seed };
+    let (trim, steel) = (of(Kind::Rubber, [150.0, 144.0, 132.0]), metal([66.0, 58.0, 50.0]));
     b.drum([0.0, 0.0, 0.0], [0.0, 0.5, 0.0], 2.15, trim);
     b.limb([0.0, 0.5, 0.0], [0.0, 12.0, 0.0], 1.9, 1.55, body);
     for y in [4.4f32, 8.4] {
@@ -618,16 +618,16 @@ pub(super) fn chimney(b: &mut Sketch, high: f32, seed: u32) {
     let c = c.map(|v| v * d.range_f32(0.88, 1.08));
     let (foot, top) = (high * 0.055 + 0.3, high * 0.028 + 0.25);
     let radius = |y: f32| foot + (top - foot) * y / high;
-    b.cube([-foot - 0.35, 0.0, -foot - 0.35], [foot + 0.35, 1.2, foot + 0.35], of(Kind::Canvas, [134.0, 128.0, 116.0]));
+    b.cube([-foot - 0.35, 0.0, -foot - 0.35], [foot + 0.35, 1.2, foot + 0.35], of(Kind::Rubber, [134.0, 128.0, 116.0]));
     // Drums, not limbs: their round ends would swell at every joint.
     let n = 8;
     for k in 0..n {
         let (y0, y1) = (1.0 + (high - 1.0) * k as f32 / n as f32, 1.0 + (high - 1.0) * (k + 1) as f32 / n as f32);
         let band = if k >= n - 3 { if (n - k) % 2 == 1 { [140.0, 56.0, 44.0] } else { [168.0, 162.0, 148.0] } } else { c };
-        b.drum([0.0, y0, 0.0], [0.0, y1, 0.0], radius((y0 + y1) / 2.0), Paint { c: band, c2: mix(band, SOOT, 0.25), c3: band, kind: Kind::Canvas, seed: seed + k });
+        b.drum([0.0, y0, 0.0], [0.0, y1, 0.0], radius((y0 + y1) / 2.0), Paint { c: band, c2: mix(band, SOOT, 0.25), c3: band, kind: Kind::Rubber, seed: seed + k });
     }
     for y in [high * 0.34, high * 0.66, high - 0.35] {
-        b.drum([0.0, y, 0.0], [0.0, y + 0.3, 0.0], radius(y) + 0.09, of(Kind::Canvas, [110.0, 102.0, 92.0]));
+        b.drum([0.0, y, 0.0], [0.0, y + 0.3, 0.0], radius(y) + 0.09, of(Kind::Rubber, [110.0, 102.0, 92.0]));
     }
     b.drum([0.0, high - 0.04, 0.0], [0.0, high + 0.012, 0.0], top * 0.8, plain([20.0, 18.0, 16.0]));
     let iron = metal([50.0, 44.0, 40.0]);

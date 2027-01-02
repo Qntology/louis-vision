@@ -38,7 +38,7 @@ fn dice(seed: u32, what: u64) -> Rng {
 }
 
 fn stone(c: C, seed: u32) -> Paint {
-    Paint { c, c2: dim(c, 0.84), c3: c, kind: Kind::Canvas, seed }
+    Paint { c, c2: dim(c, 0.84), c3: c, kind: Kind::Rubber, seed }
 }
 
 /// A coil of razor wire along x about the height `y`: turns of wire with their barbs.
@@ -77,8 +77,8 @@ pub(super) fn razor_coil_hull(long: f32) -> Vec<Hull> {
 pub(super) fn panel(b: &mut Sketch, stance: Stance, wire: bool, seed: u32) {
     let mut d = dice(seed, 52);
     let c = CONCRETE.map(|v| v * d.range_f32(0.86, 1.08));
-    let paint = stone(c, seed);
-    let raised = stone(dim(c, 1.05), seed + 1);
+    let paint = stone(dim(c, 0.84), seed);
+    let raised = stone(dim(c, 1.16), seed + 1);
     let lean: f32 = match stance {
         Stance::Upright => 0.0,
         Stance::Leaning => d.range_f32(0.16, 0.34),
@@ -101,7 +101,7 @@ pub(super) fn panel(b: &mut Sketch, stance: Stance, wire: bool, seed: u32) {
         for k in 0..4 {
             let u = -1.08 + k as f32 * 0.58;
             let lost = d.next_f32() < 0.04;
-            let w = if lost { 0.056 } else { 0.082 };
+            let w = if lost { 0.056 } else { 0.095 };
             let paint = if lost { stone(dim(c, 0.74), seed + 2) } else { raised };
             part(b, [u, u + 0.46], [v, v + 0.4], [0.04, w], paint);
             if row % 2 == 0 || k % 2 == 0 {
