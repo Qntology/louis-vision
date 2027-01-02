@@ -39,14 +39,16 @@ pub(super) fn laid(paint: &C, x: f32, z: f32, point: Point) -> Option<(C, [f32; 
     let (c, lean, deep) = match *paint {
         ASPHALT => {
             let f = feel(Soil::Asphalt);
-            let c = mix([92.0, 91.0, 91.0], [122.0, 118.0, 112.0], 0.5 + 1.1 * broad + 0.9 * patch);
+            // The cloth has worn places of its own, and under a dark day they would stand out like a pattern.
+            let f = super::soils::Feel { tone: 1.0 + (f.tone - 1.0) * 0.4, ..f };
+            let c = mix([122.0, 120.0, 118.0], [150.0, 145.0, 137.0], 0.5 + 0.9 * broad + 0.5 * patch);
             // Mended squares, oil where cars stood, and cracks that wander.
             let (i, j) = ((x / 6.1).floor(), (z / 4.7).floor());
             let (u, v) = (x / 6.1 - i, z / 4.7 - j);
             let mended = hash2(92, i as i32, j as i32) % 7 == 0 && u > 0.2 && u < 0.73 && v > 0.25 && v < 0.8;
-            let c = if mended { c.map(|v| v * 0.7) } else { c };
+            let c = if mended { c.map(|v| v * 0.84) } else { c };
             let crack = if wide < 0.08 { let d = (hill(3.1, 11.0) + 0.35 * hill(0.8, 12.0)).abs(); step(0.012, 0.003, d) * seen(0.03) * step(-0.05, 0.12, patch) } else { 0.0 };
-            let oil = step(0.36, 0.45, hill(2.3, 14.0)) * 0.35;
+            let oil = step(0.38, 0.5, hill(1.3, 14.0)) * 0.22;
             (mix(c, [46.0, 45.0, 44.0], crack.max(oil)).map(|v| v * f.tone), f.lean, 0.6)
         }
         CONCRETE | PAVING => {

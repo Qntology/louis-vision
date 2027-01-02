@@ -325,7 +325,7 @@ impl Outdoors {
             return Floor::Puddle;
         }
         let mut kept = Wide::default();
-        let _ = self.earth(game, &Style::of(game.seed, game.config.strange), [x + 0.3, high + 1.6, z + 0.3], 640.0, x, z, 0.0, true, &mut kept);
+        let _ = self.earth(game, &Style::in_match(game), [x + 0.3, high + 1.6, z + 0.3], 640.0, x, z, 0.0, true, &mut kept);
         let [turf, litter, stones, mud, sand, tar, grit, wet] = kept.made;
         if wet > 0.5 {
             return Floor::Puddle;
