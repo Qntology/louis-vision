@@ -32,6 +32,8 @@ pub enum Out {
     Barrel { c: C },
     /// A thing of the station under the ground (station_things.rs).
     Station(super::station_things::Station),
+    /// A thing of the old works (foundry_things.rs).
+    Metal(super::foundry_things::Metal),
     /// What only Galleria has (galleria_things.rs); it stands in the light of a house.
     Galleria(super::galleria_things::Piece),
     /// Any of these within a house: it stands in its light, and is hidden as its things are.
@@ -388,6 +390,7 @@ impl Out {
             Out::Wire { .. } => 110.0,
             Out::Barrel { .. } => 45.0,
             Out::Station(s) => s.reach(),
+            Out::Metal(m) => m.reach(),
             Out::Galleria(piece) => piece.fit.reach(),
             Out::Within { what, .. } => what.reach().min(45.0),
             Out::Car { .. } => 140.0,
@@ -421,6 +424,7 @@ impl Out {
             Out::Wire { .. } => Vec::new(),
             Out::Barrel { c } => vec![([-0.2, 0.0, -0.2], [0.2, 0.86, 0.2], c.map(|v| v * 0.8))],
             Out::Station(s) => s.hull(),
+            Out::Metal(m) => m.hull(),
             Out::Galleria(piece) => piece.fit.hull(),
             Out::Within { what, .. } => what.hull(),
             Out::Car { body, c, state, seed } => vehicles::car_hull(*body, *c, *state, *seed),
@@ -514,6 +518,7 @@ impl Out {
                 (0..14).for_each(|k| b.tube(at(k as f32 / 14.0), at((k + 1) as f32 / 14.0), 0.022, plain([34.0, 33.0, 32.0])));
             }
             Out::Station(s) => s.sketch(&mut b.b),
+            Out::Metal(m) => m.sketch(&mut b.b),
             Out::Barrel { c } => {
                 b.drum([0.0, 0.0, 0.0], [0.0, 0.88, 0.0], 0.292, metal(*c));
                 for y in [0.02, 0.3, 0.59, 0.86] {
@@ -638,7 +643,12 @@ impl Standing {
 
     pub(super) fn drawn(&self, land: &Land) -> Option<Prop> {
         // A railing is laid as those of the stairs of houses are (railings.rs).
-        if let Out::Station(super::station_things::Station::Rail { long, rise }) = self.what {
+        let railing = match self.what {
+            Out::Station(super::station_things::Station::Rail { long, rise }) => Some((long, rise)),
+            Out::Metal(super::foundry_things::Metal::Rail { long }) => Some((long, 0.0)),
+            _ => None,
+        };
+        if let Some((long, rise)) = railing {
             let from = self.foot(land);
             let to = [from[0] + self.x[0] * long, from[1] + rise, from[2] + self.x[1] * long];
             // A flight's line goes through the front edges of its steps.
