@@ -459,6 +459,8 @@ impl Met {
 
 /// Somebody or something as a true shape.
 struct Figure<'s> {
+    /// A thing of a room (props.rs).
+    thing: bool,
     m: Model,
     look: Look<'s>,
     /// His number and one, 0 if it is nobody who lives.
@@ -727,6 +729,9 @@ impl<'a> Scene<'a> {
         let yaw = if d[0].hypot(d[2]) < 0.05 { self.yaw } else { d[0].atan2(d[2]) };
         let look = Look { eye: [c.x - as_near * yaw.sin(), c.y + 1.0, c.z - as_near * yaw.cos()], yaw, focal: f.focal * as_near / far, horizon: H as f32 / 2.0, style: self.style };
         m.seen_from(&look, &|p| eye.sunny(p));
+        if let What::Prop(p) = c.what {
+            eye.lights_indoors(p, &mut m);
+        }
         let rects: Vec<Rect> = m.all.iter().map(|s| {
             let [a, b] = s.ends.map(|(p, r)| (m.world(p), r));
             let at = |k: usize| ((a.0[k] - a.1).min(b.0[k] - b.1), (a.0[k] + a.1).max(b.0[k] + b.1));
@@ -746,7 +751,7 @@ impl<'a> Scene<'a> {
         let (who, given) = match c.what { What::Person(f, i) => (i as u16 + 1, self.game.given_away(f)), _ => (0, false) };
         let eye_there = m.turn(sub(f.at, m.at));
         let round = m.all.iter().flat_map(|s| s.ends).map(|(p, r)| dot(p, p).sqrt() + r).fold(0.0, f32::max);
-        Some(Figure { look, who, given, far, as_near, rect: rect.unwrap_or([0.0, 0.0, -1.0, -1.0]), rects, dark, eye: eye_there, begin: (dot(eye_there, eye_there).sqrt() - round - 0.5).max(0.0), m })
+        Some(Figure { thing: matches!(c.what, What::Prop(_)), look, who, given, far, as_near, rect: rect.unwrap_or([0.0, 0.0, -1.0, -1.0]), rects, dark, eye: eye_there, begin: (dot(eye_there, eye_there).sqrt() - round - 0.5).max(0.0), m })
     }
 
     /// Trees and bushes as the small pictures they are made of, turned to the camera.
@@ -1537,6 +1542,8 @@ impl Scene<'_> {
     /// People and things over the ground. Says of whom leaves hide nothing: who has just fired is seen through them, here as everywhere.
     fn stand_there(&self, list: &List, own: &[Point], (x0, y0): (usize, usize), rgb: &mut [V], far: &mut [f32], whose: &mut [u16], faces: &mut Vec<(u32, V)>) -> Vec<bool> {
         let mut given = Vec::new();
+        // Where a thing of a room has been painted, what comes after has to be nearer than it.
+        let mut things = Vec::new();
         let blurs = self.game.config.faces_blurred && self.game.watched && !self.truth;
         for (n, f) in list.figures.iter().map(|i| (*i, &self.figures[*i as usize])) {
             let (a, b) = ([x0 as f32, y0 as f32], [(x0 + PART) as f32, (y0 + PART) as f32]);
@@ -1549,12 +1556,20 @@ impl Scene<'_> {
                 if x < f.rect[0] || x > f.rect[2] || y < f.rect[1] || y > f.rect[3] {
                     continue;
                 }
-                let Some(dot) = f.dot(&self.frame, x, y, &some).filter(|dot| dot.t < own[i].t + 0.12) else { continue };
+                // A thing of a room stands close to walls and other things: it hides behind whatever is nearer, by a finger.
+                let behind = if f.thing { far[i].min(own[i].t) + 0.04 } else if !things.is_empty() && things[i] { far[i] + 0.05 } else { own[i].t + 0.12 };
+                let Some(dot) = f.dot(&self.frame, x, y, &some).filter(|dot| dot.t < behind) else { continue };
                 let hidden = if own[i].key == 0 && !f.given { self.in_grass(x, y, dot.t) } else { 0.0 };
                 let fills = dot.fills * (1.0 - hidden);
                 rgb[i] = mix(rgb[i], self.hazy(dot.c, dot.t), fills);
                 if fills >= 0.5 {
                     (whose[i], far[i]) = (f.who, dot.t);
+                    if f.thing {
+                        things.resize(PART * PART, false);
+                    }
+                    if !things.is_empty() {
+                        things[i] = f.thing;
+                    }
                     if blurs && (dot.face || !faces.is_empty()) {
                         faces.resize(PART * PART, (0, [0.0; 3]));
                         faces[i] = (if dot.face && fills >= 0.999 { n + 1 } else { 0 }, rgb[i]);

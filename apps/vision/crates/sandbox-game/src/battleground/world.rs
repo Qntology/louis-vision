@@ -859,6 +859,12 @@ impl Battle {
         let land = if let Some(p) = &mut plan {
             let land = if p.meadows.is_empty() { Land::paved(size) } else { Land::laid(size, seed, &p.meadows, &p.trees) };
             p.blocks.extend(p.trees.iter().flat_map(|t| t.blocks(land.height(t.at[0], t.at[1]))));
+            for t in &p.things {
+                for (b, paint) in t.hull(&land) {
+                    p.paint.insert(p.blocks.len() as u32, paint);
+                    p.blocks.push(b);
+                }
+            }
             land
         } else { Land::new(seed, size, &mut rng) };
         let (mut blocks, mut loot, mut houses) = match &mut plan {
@@ -902,10 +908,26 @@ impl Battle {
         let homes = homes.map(|mut h| {
             if let Some(h) = Arc::get_mut(&mut h).filter(|_| config.furnished) {
                 let lies: Vec<[f32; 3]> = loot.iter().map(|l| [l.x, l.y, l.z]).chain(lying.iter().map(|l| l.at)).collect();
-                (h.pieces, h.shades) = match &plan {
-                    Some(plan) => super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE),
-                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies),
+                (h.pieces, h.shades, h.props) = match &plan {
+                    Some(plan) => {
+                        let (mut pieces, mut shades) = super::furniture::dresses(seed, &houses, &mut blocks, &plan.paint, super::foundry::TABLE);
+                        let mut props = Vec::new();
+                        if plan.furnished {
+                            let (more, dark, drawn) = super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|house, storey| plan.use_of(house, storey));
+                            pieces.extend(more);
+                            dark.into_iter().for_each(|(at, all)| shades.entry(at).or_default().extend(all));
+                            props = drawn;
+                        }
+                        if config.detailed {
+                            props.extend(plan.things.iter().filter_map(|t| t.drawn(&land)));
+                        }
+                        (pieces, shades, props)
+                    }
+                    None => super::furniture::furnishes(seed, &houses, &mut blocks, &lies, config.detailed, &|_, _| None),
                 };
+                if config.detailed && plan.as_ref().is_none_or(|p| p.furnished) {
+                    h.props.extend(houses.iter().enumerate().flat_map(|(n, home)| super::railings::of_a_house(home, n as u32)));
+                }
             }
             h
         });
