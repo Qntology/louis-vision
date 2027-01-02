@@ -19,6 +19,9 @@ pub const SOIL: C = [112.0, 92.0, 68.0];
 pub const GRAVEL: C = [128.0, 122.0, 110.0];
 pub const WATER: C = [58.0, 74.0, 78.0];
 pub const PLANKS: C = [128.0, 98.0, 66.0];
+/// Within houses: tiles of a hand and a half on a floor, and plates under a ceiling, some of them stained or gone.
+pub const TILES: C = [168.0, 172.0, 170.0];
+pub const PLATES: C = [158.0, 159.0, 156.0];
 
 /// The ground out of doors as a picture shows it: its colour and which way it leans there. `point`: how wide a point of the picture is on it. None: no ground.
 /// Cracks in tar and edges of slabs are drawn only where a point is narrower than they are, so that nothing sparkles far off.
@@ -82,9 +85,37 @@ pub(super) fn laid(paint: &C, x: f32, z: f32, point: Point) -> Option<(C, [f32; 
             let own = 0.84 + 0.3 * (hash2(78, n as i32, 0) & 255) as f32 / 255.0;
             (mix([142.0, 118.0, 88.0].map(|v| v * f.tone * if wide < 0.1 { own } else { 1.0 }), [40.0, 33.0, 26.0], gap), f.lean, 0.4)
         }
+        TILES => {
+            let f = feel(Soil::Plaster);
+            let (joint, one) = joints(0.3, 0.006);
+            let own = 1.0 + ((one & 255) as f32 / 255.0 - 0.5) * 0.10 * seen(0.25);
+            // Some are broken or gone, and where many walk they are worn and grey.
+            let gone = if one % 47 == 0 { 0.7 } else { 0.0 };
+            let worn = step(-0.05, 0.3, patch + 0.5 * hill(1.7, 22.0));
+            let c = mix([178.0, 182.0, 180.0], [134.0, 134.0, 128.0], worn * 0.6).map(|v| v * own * (0.6 + 0.4 * f.tone));
+            (mix(mix(c, [104.0, 99.0, 90.0], gone), [70.0, 68.0, 64.0], joint), f.lean, 0.15)
+        }
+        PLATES => {
+            let (joint, one) = joints(0.6, 0.014);
+            let c = [166.0, 167.0, 163.0].map(|v| v * (1.0 + ((one & 255) as f32 / 255.0 - 0.5) * 0.08));
+            // Water has come through above some, and some have fallen down: there one looks into the dark.
+            let wet = step(0.16, 0.34, hill(1.9, 23.0));
+            let gone = one % 23 == 0;
+            (if gone { [26.0, 26.0, 27.0] } else { mix(mix(c, [122.0, 100.0, 70.0], wet * 0.6), [60.0, 60.0, 60.0], joint) }, [0.0; 2], 0.0)
+        }
         _ => return None,
     };
     Some((c, lean.map(|l| l * deep)))
+}
+
+/// How light a painted wall within a house is at a place: the grain of plaster, scuffs and dirt at its foot, runs from above. As [`stood`].
+pub(super) fn plastered(s: f32, up: f32, high: f32, p: f32) -> f32 {
+    let step = |a: f32, b: f32, v: f32| { let t = ((v - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+    let seen = |broad: f32| ((broad / p - 0.5) / 1.5).clamp(0.0, 1.0);
+    let f = cloth(Soil::Plaster).feel(s, up, Point { across: p, along: p, way: [1.0, 0.0] }).tone;
+    let runs = (value_noise(83, s / 0.16, 0.5) - 0.62).max(0.0) * seen(0.16) * step(0.3, 1.0, up / high);
+    let scuffs = step(0.62, 0.78, value_noise(84, s / 0.35, up / 0.06)) * step(0.5, 0.1, up) * seen(0.06);
+    (0.55 + 0.45 * f) * (1.0 - 0.8 * runs) * (1.0 - 0.3 * scuffs) * (0.72 + 0.28 * step(0.0, 0.35, up + 0.2 * value_noise(85, s / 0.6, 1.0)))
 }
 
 /// A wall of concrete panels or blocks that stands out of doors: its joints, what rain has drawn down from its top, and dirt at its foot. `s` along it, `up` from
@@ -139,6 +170,11 @@ impl Map {
             Map::BorderCorridor => super::border_corridor::ABOUT,
             Map::CivicGrid => super::civic_grid::ABOUT,
         }
+    }
+
+    /// All of it lies under the ground: it is as dark there by day as by night, and its lamps burn.
+    pub fn is_sunless(self) -> bool {
+        self == Map::Undercroft
     }
 
     pub fn from_id(id: &str) -> Option<Map> {
@@ -197,6 +233,43 @@ mod tests {
             let free = places.iter().step_by(7).filter(|p| b.first_solid([p[0], p[1] + 1.6, p[2]], [0.0, 1.0, 0.0], 60.0) >= 59.9).count() * 7;
             let part = free as f32 / places.len() as f32;
             assert!(if map.about().open { part > 0.25 } else { part < 0.001 }, "{map:?}: {part:.2} under the sky");
+        }
+    }
+
+    #[test]
+    fn where_rooms_are_furnished_nothing_hangs_in_the_air_or_bars_what_is_to_be_searched() {
+        for map in asked() {
+            let b = Battle::new(3, BattleConfig::raid_on(map, 0.0));
+            let plan = &b.raid.as_ref().unwrap().stage.plan;
+            let Some(pieces) = b.furniture().filter(|_| plan.furnished) else { continue };
+            for c in &plan.chests {
+                let barred = pieces.keys().map(|i| &b.blocks[*i as usize]).find(|k| (0..2).all(|i| c.before[i * 2] > k.lo[i] - 0.15 && c.before[i * 2] < k.hi[i] + 0.15) && k.y[0] < c.before[1] + 1.6 && k.y[1] > c.before[1] + 0.3);
+                assert!(barred.is_none(), "{map:?}: {c:?} behind {barred:?}");
+            }
+            let own: Vec<_> = plan.paint.iter().filter(|(_, c)| **c == super::super::foundry::TABLE).map(|(i, _)| b.blocks[*i as usize]).collect();
+            for (i, p) in pieces {
+                let (k, h) = (&b.blocks[*i as usize], &b.houses[p.house as usize]);
+                // A desk the plan itself has put there, on a floor of its own.
+                if own.iter().any(|o| (0..2).all(|k_| k.lo[k_] < o.hi[k_] + 0.01 && k.hi[k_] > o.lo[k_] - 0.01) && (k.y[0] - o.y[0]).abs() < 1.2) {
+                    continue;
+                }
+                let storey = ((k.y[0] - h.floor + 0.05) / super::super::rooms::STOREY) as u32;
+                assert!(plan.use_of(p.house as usize, storey).is_some(), "{map:?}: {k:?} stands where no room is, on storey {storey}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_window_of_a_wall_has_its_own_glass_and_no_door_has_any() {
+        for map in asked() {
+            let b = Battle::new(2, BattleConfig::raid_on(map, 0.0));
+            for h in b.houses.iter() {
+                for o in h.openings.iter().filter(|o| o.pane.is_some()) {
+                    let p = &b.blocks[o.pane.unwrap() as usize];
+                    let k = if (o.out / std::f32::consts::FRAC_PI_2).round() as i32 % 2 == 0 { 0 } else { 1 };
+                    assert!(o.window != (p.solid == super::super::world::Solid::Door) && (!o.window || ((p.lo[k] + p.hi[k]) / 2.0 - o.at[k * 2]).abs() < 0.05), "{map:?}: {o:?} {p:?}");
+                }
+            }
         }
     }
 

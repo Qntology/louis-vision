@@ -580,7 +580,7 @@ impl Furnishing<'_> {
 /// Puts furniture into the houses, after all else that has a number among the blocks, and with `detailed` what is only drawn: the round and aslant
 /// parts of the things, and what hangs on the walls and lies on the floors. `lies`: where something lies on a floor already.
 #[allow(clippy::type_complexity)]
-pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, lies: &[[f32; 3]], detailed: bool, told: &dyn Fn(usize, u32) -> Option<Use>) -> (HashMap<u32, Piece>, HashMap<(u32, u32), Vec<Shade>>, Vec<Prop>) {
+pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, lies: &[[f32; 3]], detailed: bool, told: &dyn Fn(usize, u32) -> Option<Option<Use>>) -> (HashMap<u32, Piece>, HashMap<(u32, u32), Vec<Shade>>, Vec<Prop>) {
     let mut dice = Rng::new(seed ^ 0x6675_726e);
     let (mut pieces, mut shades, mut props) = (HashMap::new(), HashMap::<(u32, u32), Vec<Shade>>::new(), Vec::new());
     // What stands in and about each house already: chests, steps, leaves of doors.
@@ -608,8 +608,8 @@ pub(super) fn furnishes(seed: u64, houses: &[House], blocks: &mut Vec<Block>, li
             };
             room.stands.extend(lies.iter().filter(|p| (p[1] - floor).abs() < 1.0).map(|p| ([p[0] - 0.25, p[2] - 0.25], [p[0] + 0.25, p[2] + 0.25])));
             let of = use_of(&mut dice, storey, h.works != Works::No);
-            // On a map of the raids its plan knows what each room is for.
-            let of = told(n, storey).unwrap_or(of);
+            // On a map of the raids its plan knows what each room is for, and where there is none: in the upper half of a high one nothing may stand.
+            let Some(of) = told(n, storey).unwrap_or(Some(of)) else { continue };
             let mut into = Furnishing { house: n as u32, storey, detailed, blocks, pieces: &mut pieces, props: &mut props, shades: &mut shades };
             into.fills(&mut room, &mut dice, of);
             if detailed {
