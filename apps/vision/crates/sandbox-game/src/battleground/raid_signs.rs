@@ -47,6 +47,13 @@ const FIRST: u32 = 10;
 /// Beside the sign for a door: a padlock, red without the key and green with it. And under the bar: the key that this gate wants.
 const LOCK_AT: (usize, usize) = (DOOR_AT.0 + 64, DOOR_AT.1);
 const ASKS: (usize, usize, usize, usize) = (W / 2 - 30, 218, 60, 23);
+/// Upper right, under the record: a row for every way out. An arrow that turns with his head, its tip green where he can go out and red where a key is wanted that he has
+/// not; how many metres; a bar above or below where it is on another storey; and the key. (The user's wish, 2027-01-02.)
+const EXITS: (usize, usize, usize) = (W - 146, 86, 138);
+const EXIT_ROW: usize = 24;
+const MOST_EXITS: usize = 5;
+/// Beside the bar, while he goes out: the seconds that are left.
+const SECONDS: (usize, usize, usize, usize) = (W / 2 + 110, 192, 42, 27);
 /// Right of the rounds: two figures, the kind in the gun and the next.
 const KINDS_AT: (usize, usize, usize, usize) = (SPARE_AT.0 + 14, SPARE_AT.1 - 8, 40, 28);
 /// Left of the middle, under the open bag: a row for each part of the body from the head down, one for food, one for drink and one for pain.
@@ -101,6 +108,19 @@ pub struct BodySigns {
     pub meters: [f32; 2],
 }
 
+/// A way out as its row says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExitSign {
+    /// Where it is from where he looks, to the right, and how far.
+    pub bearing: f32,
+    pub metres: u32,
+    /// Nothing but the way keeps him from it.
+    pub open: bool,
+    /// On a storey above (1) or below (-1).
+    pub storey: i8,
+    pub key: Option<u8>,
+}
+
 /// What these signs say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RaidSigns {
@@ -111,6 +131,9 @@ pub struct RaidSigns {
     pub free: Option<u32>,
     pub searching: Option<f32>,
     pub leaving: Option<f32>,
+    /// Seconds until he is out, and the ways out.
+    pub seconds: Option<u32>,
+    pub exits: Vec<ExitSign>,
     pub can_search: bool,
     /// The door before him is locked, and whether he has the key; and the key that the gate he stands in wants.
     pub locked: Option<bool>,
@@ -149,6 +172,13 @@ pub(super) fn places(frame: &GameFrame) -> Vec<[usize; 4]> {
         // The dull square says that there is no room for it.
         all.push([PICK_AT.0, PICK_AT.1, 58, 26]);
     }
+    if plate(frame, SECONDS) {
+        all.push([SECONDS.0, SECONDS.1, SECONDS.2, SECONDS.3]);
+    }
+    let n = exits(frame).len();
+    if n > 0 {
+        all.push([EXITS.0, EXITS.1, EXITS.2, 4 + n * EXIT_ROW]);
+    }
     if says(frame, SEARCH_AT) {
         all.push([SEARCH_AT.0, SEARCH_AT.1, 58, 26]);
     }
@@ -158,9 +188,34 @@ pub(super) fn places(frame: &GameFrame) -> Vec<[usize; 4]> {
     all
 }
 
+/// The rows of the ways out, as many as there are.
+fn exits(frame: &GameFrame) -> Vec<ExitSign> {
+    let at = |x: usize, y: usize| frame.pixel(x as u32, y as u32);
+    let row = |k: usize| -> Option<ExitSign> {
+        let (x, y) = (EXITS.0, EXITS.1 + 2 + k * EXIT_ROW);
+        if ![(2, 1), (2, EXIT_ROW - 2), (EXITS.2 - 2, 1), (EXITS.2 - 2, EXIT_ROW - 2)].iter().all(|(a, b)| near(at(x + a, y + b), DARK, 40.0)) {
+            return None;
+        }
+        let metres = read_number(frame, (x + 78, y + 4, DOT), INK)?;
+        // The tip of the arrow about the middle of its field.
+        let tip = |c: C| { let all: Vec<(f32, f32)> = (0..22).flat_map(|b| (0..26).map(move |a| (a, b))).filter(|(a, b)| near(at(x + 2 + a, y + 1 + b), c, 60.0)).map(|(a, b)| (a as f32 - 12.5, b as f32 - 10.5)).collect(); all };
+        let (green, red) = (tip(OPENS), tip(BARS));
+        let open = green.len() > red.len();
+        let all = if open { green } else { red };
+        if all.len() < 6 {
+            return None;
+        }
+        let (a, b) = all.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+        let bar = |b: usize| near(at(x + 88, y + b), SEARCHES, 60.0);
+        let key = read_number(frame, (x + 132, y + 4, DOT), INK).and_then(|n| n.checked_sub(FIRST)).filter(|w| (*w as usize) < WARES.len()).map(|w| w as u8);
+        Some(ExitSign { bearing: a.atan2(-b), metres, open, storey: if bar(5) { 1 } else if bar(18) { -1 } else { 0 }, key })
+    };
+    (0..MOST_EXITS).map_while(row).collect()
+}
+
 pub fn read(frame: &GameFrame) -> RaidSigns {
     let at = |x: usize, y: usize| frame.pixel(x as u32, y as u32);
-    let mut s = RaidSigns::default();
+    let mut s = RaidSigns { exits: exits(frame), ..RaidSigns::default() };
     let plate = |p: (usize, usize, usize, usize)| plate(frame, p);
     if plate(PLATE) {
         let row = |k: usize, ink| read_number(frame, (RIGHT, ROWS[k], DOT), ink);
@@ -175,6 +230,9 @@ pub fn read(frame: &GameFrame) -> RaidSigns {
         let (seeks, goes, cures) = (full(SEARCHES), full(LEAVES_INK), full(CURES));
         s.treating = (cures > 0.0).then_some(cures);
         (s.searching, s.leaving) = ((seeks > 0.0).then_some(seeks), (goes > 0.0).then_some(goes));
+    }
+    if s.leaving.is_some() && plate(SECONDS) {
+        s.seconds = read_number(frame, (SECONDS.0 + 38, SECONDS.1 + 4, 4), [70, 214, 110]);
     }
     s.can_search = says(frame, SEARCH_AT) && near(at(SEARCH_AT.0 + 45, SEARCH_AT.1 + 18), SEARCHES, 60.0);
     let (x, y) = LOCK_AT;
@@ -261,6 +319,12 @@ impl View<'_> {
             self.fill(x - 4, y - 4, w + 8, h + 8, DARK);
             self.fill(x, y, ((part.min(1.0) * w as f32).round() as usize).max(1), h, c);
         }
+        if raid.leaving > 0 && cures.is_none() {
+            let (x, y, w, h) = SECONDS;
+            self.fill(x, y, w, h, DARK);
+            self.number(x + 38, y + 4, LEAVES.saturating_sub(raid.leaving).div_ceil(super::STEPS_PER_S), 4, LEAVES_INK);
+        }
+        self.exit_signs();
         if let Some(key) = raid.at_gate.and_then(|g| raid.stage.plan.exits[g].asks).filter(|key| raid.bag.count(*key) == 0) {
             let (x, y, w, h) = ASKS;
             self.fill(x, y, w, h, DARK);
@@ -314,6 +378,38 @@ impl View<'_> {
             self.number(right, THING.1 + 4, n, DOT, WHITE);
         }
         true
+    }
+
+    /// Where the ways out are from here.
+    fn exit_signs(&mut self) {
+        let game = self.game;
+        let Some(raid) = game.raid.as_ref().filter(|_| game.in_works() && !game.map_open) else { return };
+        let me = game.player();
+        let mut all: Vec<_> = raid.stage.plan.exits.iter().map(|e| { let m = e.area.middle(); ((m[0] - me.x).hypot(m[2] - me.z), m, e.asks) }).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.truncate(MOST_EXITS);
+        self.fill(EXITS.0, EXITS.1, EXITS.2, 4 + all.len() * EXIT_ROW, DARK);
+        for (k, (far, m, asks)) in all.into_iter().enumerate() {
+            let (x, y) = (EXITS.0, EXITS.1 + 2 + k * EXIT_ROW);
+            let open = asks.is_none_or(|key| raid.bag.count(key) > 0);
+            let b = super::world::turn_between(me.yaw, (m[0] - me.x).atan2(m[2] - me.z));
+            let mut dot = |along: f32, aside: f32, px: f32, c: C| {
+                let (u, v) = (b.sin() * along + b.cos() * aside, -b.cos() * along + b.sin() * aside);
+                self.fill((x as f32 + 15.0 + u - px / 2.0).round() as usize, (y as f32 + 12.0 + v - px / 2.0).round() as usize, px as usize, px as usize, c);
+            };
+            (-4..2).for_each(|k| dot(k as f32 * 2.0, 0.0, 3.0, LIGHT));
+            let tip = if open { OPENS } else { BARS };
+            [(4.0, -4.0), (4.0, 4.0), (5.0, -2.0), (5.0, 2.0), (5.0, 0.0), (8.0, 0.0)].into_iter().for_each(|(a, s)| dot(a, s, 3.0, tip));
+            self.number(x + 78, y + 4, (far.round() as u32).min(999), DOT, WHITE);
+            let up = m[1] - me.y;
+            if up.abs() > 1.6 {
+                self.fill(x + 82, y + if up > 0.0 { 3 } else { 16 }, 13, 5, SEARCHES);
+            }
+            if let Some(key) = asks {
+                self.fill(x + 100, y + 19, 32, 3, of(key).paint);
+                self.number(x + 132, y + 4, u32::from(key) + FIRST, DOT, WHITE);
+            }
+        }
     }
 
     /// Rows of a mark, a bar and two small signs: blood, and what is broken.
@@ -456,7 +552,7 @@ mod tests {
         let said = read(&clean);
         // The end of a bar may be a point or two farther.
         let whole = |b: &BodySigns| BodySigns { meters: b.meters.map(|v| (v * 11.0).round()), parts: b.parts.map(|p| PartSign { left: (p.left * 11.0).round(), ..p }), ..*b };
-        let but_bars = |s: &RaidSigns| RaidSigns { searching: None, leaving: None, treating: s.treating.map(|v| (v * 10.0).round()), body: s.body.as_ref().map(whole), ..s.clone() };
+        let but_bars = |s: &RaidSigns| RaidSigns { searching: None, leaving: None, exits: s.exits.iter().map(|e| ExitSign { bearing: 0.0, ..*e }).collect(), treating: s.treating.map(|v| (v * 10.0).round()), body: s.body.as_ref().map(whole), ..s.clone() };
         let through = read(&streamed(&clean, 10.0));
         assert!([(said.searching, through.searching), (said.leaving, through.leaving)].iter().all(|(a, b)| a.zip(*b).is_none_or(|(a, b)| (a - b).abs() < 0.02)), "{what}: {said:?} and {through:?}");
         assert_eq!(but_bars(&through), but_bars(&said), "{what}: through a stream");
@@ -495,6 +591,31 @@ mod tests {
         assert!(same(&mut b, "at his feet").thing.is_some());
         b.raid.as_mut().unwrap().open = true;
         assert!(same(&mut b, "the open bag").bag.is_some());
+    }
+
+    #[test]
+    fn the_ways_out_are_read_with_where_they_are_and_what_they_want() {
+        for (seed, dark) in [(1, 0.0), (2, 1.0)] {
+            let mut b = raid(seed, dark);
+            let plan = b.raid.as_ref().unwrap().stage.plan.exits.iter().map(|e| (e.area.middle(), e.asks)).collect::<Vec<_>>();
+            for turn in 0..6 {
+                b.fighters[0].yaw = turn as f32 * 1.05 - 3.0;
+                let s = both(&b, "the ways out").exits;
+                assert_eq!(s.len(), plan.len());
+                let me = b.player();
+                for e in &s {
+                    let fits = |(m, asks): &([f32; 3], Option<u8>)| ((m[0] - me.x).hypot(m[2] - me.z) - e.metres as f32).abs() < 1.0 && *asks == e.key && e.open == asks.is_none()
+                        && super::super::world::turn_between(me.yaw + e.bearing, (m[0] - me.x).atan2(m[2] - me.z)).abs() < 0.2;
+                    assert!(plan.iter().any(fits), "{e:?}");
+                }
+            }
+            let key = plan.iter().find_map(|p| p.1).expect("a gate that wants a key");
+            b.raid.as_mut().unwrap().bag.takes(key, true, 0.0);
+            assert!(read(&b.frame()).exits.iter().all(|e| e.open || e.key != Some(key)));
+            // And while he goes out it counts down.
+            b.raid.as_mut().unwrap().leaving = LEAVES / 2;
+            assert_eq!(both(&b, "going out").seconds, Some((LEAVES - LEAVES / 2).div_ceil(super::super::STEPS_PER_S)));
+        }
     }
 
     #[test]
