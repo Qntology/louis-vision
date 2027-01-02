@@ -8,10 +8,12 @@
 
 use sandbox_world::rng::Rng;
 
+use super::foundry::Hangs;
+use super::galleria_things::{Fit, Piece, Trade};
 use super::foundry::{amid, Area, Exit, Gap, Kind, Meadow, Plan, Room, Tree, ABOVE, BARRED, GATE, GROUND, RUN, TOP, UNDER};
 use super::land::Cover;
-use super::outdoor_things::Out;
-use super::maps::{About, ASPHALT, CONCRETE, PAVING, PLANKS, WATER};
+use super::outdoor_things::{Out, NOWHERE};
+use super::maps::{About, ASPHALT, CONCRETE, PAVING, PLANKS, PLATES, TILES, WATER};
 use super::rooms::{House, Opening, Works, HIGH, SLAB, STOREY};
 use super::wares::{Chest, Use, EAST_KEY, STRONG_KEY, WEST_KEY};
 use super::world::Solid;
@@ -32,6 +34,16 @@ const FURNITURE: Rect = ([32.0, 76.0], [60.0, 114.0]);
 const TOOLS: Rect = ([120.0, 80.0], [146.0, 120.0]);
 const MARKET: Rect = ([70.0, 122.0], [110.0, 142.0]);
 const POWER: Rect = ([150.0, 132.0], [158.0, 142.0]);
+/// The houses by their numbers, in the order in which they are built.
+const BODY: u32 = 2;
+const FURNITURE_HOUSE: u32 = 3;
+const TOOLS_HOUSE: u32 = 4;
+const MARKET_HOUSE: u32 = 5;
+const GARAGE: u32 = 0;
+/// The strips of glass that is gone in the roofs of the stores: from x to x, and from z to z.
+const FURNITURE_STRIPS: [Rect; 3] = [([39.0, 80.0], [40.4, 110.0]), ([45.3, 80.0], [46.7, 110.0]), ([51.6, 80.0], [53.0, 110.0])];
+const TOOL_STRIPS: [Rect; 3] = [([125.4, 84.0], [126.8, 116.0]), ([132.3, 84.0], [133.7, 116.0]), ([139.2, 84.0], [140.6, 116.0])];
+const MARKET_STRIPS: [Rect; 3] = [([79.0, 125.0], [80.4, 139.0]), ([89.3, 125.0], [90.7, 139.0]), ([101.4, 125.0], [102.8, 139.0])];
 /// The locked shop in the north-west corner of the body.
 const JEWELLER: Rect = ([66.4, 108.0], [74.0, 115.6]);
 const ATRIUM: Rect = ([74.0, 90.0], [106.0, 102.0]);
@@ -210,20 +222,21 @@ fn light(home: &mut House, storey: u32, x: f32, z: f32) {
     home.openings.push(Opening { storey, at: [x, y, z], out: 0.0, window: true, pane: None });
 }
 
-/// What comes in through the many small holes of a roof that nobody mends, from high up: faint, and everywhere, so that a shape is seen a few metres off.
-fn dusk(home: &mut House, storey: u32, xs: &[f32], zs: &[f32]) {
-    for &x in xs {
-        for &z in zs {
-            let y = home.floor + storey as f32 * STOREY + 4.5;
-            home.openings.push(Opening { storey, at: [x, y, z], out: 0.0, window: true, pane: None });
-        }
-    }
+/// One of the things of its own, in the light of a house. `quarter`: which way its front looks: 0 north, 1 west, 2 south, 3 east.
+fn fit(p: &mut Plan, fit: Fit, house: u32, at: [f32; 2], floor: f32, quarter: u32) {
+    // A sign high up on the ground floor is still of the ground floor.
+    let storey = u32::from(floor > GROUND + 2.9 && house == BODY);
+    p.things.push(Out::Galleria(Piece { fit, house, storey, climbs: false }).stands(at, Some(floor), quarter));
 }
 
-/// A lamp that still burns on what is left of the current: its light in the house, and its box to be hung under the ceiling once all houses stand.
-fn burning(lamps: &mut Vec<[f32; 3]>, home: &mut House, storey: u32, x: f32, z: f32) {
-    light(home, storey, x, z);
-    lamps.push([x, home.floor + storey as f32 * STOREY + HIGH - 0.08, z]);
+/// The same, seen from the gallery as well as from below it.
+fn tall_fit(p: &mut Plan, fit: Fit, at: [f32; 2], floor: f32, quarter: u32) {
+    p.things.push(Out::Galleria(Piece { fit, house: BODY, storey: 0, climbs: true }).stands(at, Some(floor), quarter));
+}
+
+/// A tube under the ceiling of the storey whose floor is at `floor`; one that does not burn hangs there all the same.
+fn hang(p: &mut Plan, x: f32, floor: f32, z: f32, along_x: bool, burns: bool) {
+    p.lamps.push(Hangs { at: [x, floor + HIGH - 0.1, z], tube: true, along_x, burns });
 }
 
 /// A plate that ends the blocks of a house, and the house among the others.
@@ -269,6 +282,9 @@ fn car(p: &mut Plan, at: [f32; 2], k: usize, back: f32, floor: f32, c: C) {
 fn lamp_post(p: &mut Plan, at: [f32; 2]) {
     stack(p, [at[0] - 0.22, at[0] + 0.22], [at[1] - 0.22, at[1] + 0.22], GROUND, 0.35, CONCRETE);
     p.things.push(Out::Lamp { high: 7.0 }.stands(at, Some(GROUND), 0));
+    // The island about its foot, where only dry shrubs are left.
+    let island = Piece { fit: Fit::Planter { seed: (at[0] * 7.0 + at[1]) as u32 }, house: NOWHERE, storey: 0, climbs: false };
+    p.things.push(Out::Galleria(island).stands([at[0] + 1.1, at[1]], Some(GROUND), 0));
 }
 
 /// A shelter for trolleys, and some of them left in it.
@@ -350,28 +366,9 @@ fn rack(p: &mut Plan, dice: &mut Rng, k: usize, off: f32, run: [f32; 2], paint: 
     }
 }
 
-/// A low shelf full of tins and packs on both sides: cover to the chest.
-fn shelf(p: &mut Plan, dice: &mut Rng, x: f32, z: [f32; 2]) {
-    stack(p, [x - 0.06, x + 0.06], z, GROUND, 1.5, METAL);
-    stack(p, [x - 0.45, x + 0.45], z, GROUND, 0.14, DARK);
-    let mut at = z[0];
-    while at < z[1] - 0.5 {
-        let long = dice.range_f32(0.7, 1.4).min(z[1] - at);
-        for (side, up) in [(-0.4, 0.14), (0.06, 0.14), (-0.4, 0.78), (0.06, 0.78)] {
-            if dice.below(4) > 0 {
-                stack(p, [x + side, x + side + 0.34], [at + 0.06, at + long - 0.06], GROUND + up, dice.range_f32(0.25, 0.56), GOODS[dice.below(6) as usize]);
-            }
-        }
-        at += long;
-    }
-}
-
-/// A counter with a till on it.
-fn till(p: &mut Plan, x: f32, z: f32, floor: f32) {
-    stack(p, [x - 0.9, x + 0.9], [z - 0.35, z + 0.35], floor, 0.9, WOOD);
-    stack(p, [x - 0.96, x + 0.96], [z - 0.4, z + 0.4], floor + 0.9, 0.06, DARK);
-    stack(p, [x + 0.3, x + 0.65], [z - 0.15, z + 0.15], floor + 0.96, 0.24, FRAME);
-    stack(p, [x - 0.6, x - 0.2], [z - 0.2, z + 0.2], floor + 0.96, 0.05, DARK);
+/// A checkout with its belt and till.
+fn till(p: &mut Plan, x: f32, z: f32, floor: f32, house: u32) {
+    fit(p, Fit::Till, house, [x, z], floor, 0);
 }
 
 /// A table of a food court with its chairs, some of them gone.
@@ -391,12 +388,12 @@ fn dining(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32) {
     }
 }
 
-/// What a shop sells: the colour of its board, and what kind of room it is to whoever searches it.
-const SHOPS: [(C, Use); 15] = [
-    ([150.0, 60.0, 60.0], Use::Lockers), ([56.0, 100.0, 124.0], Use::Office), ([200.0, 196.0, 186.0], Use::FirstAid), ([110.0, 124.0, 70.0], Use::Canteen),
-    ([176.0, 132.0, 52.0], Use::Workshop), ([96.0, 70.0, 128.0], Use::Lockers), ([50.0, 122.0, 108.0], Use::Office), ([164.0, 96.0, 56.0], Use::Canteen),
-    ([70.0, 76.0, 92.0], Use::Stores), ([168.0, 88.0, 106.0], Use::Lockers), ([84.0, 110.0, 150.0], Use::Office), ([130.0, 100.0, 70.0], Use::Stores),
-    ([60.0, 96.0, 66.0], Use::Workshop), ([186.0, 160.0, 80.0], Use::Canteen), ([120.0, 52.0, 72.0], Use::FirstAid),
+/// What a shop sells, the colour of its board, and what kind of room it is to whoever searches it.
+const SHOPS: [(Trade, C, Use); 15] = [
+    (Trade::Clothes, [128.0, 58.0, 98.0], Use::Lockers), (Trade::Electronics, [48.0, 76.0, 124.0], Use::Office), (Trade::Chemist, [48.0, 118.0, 92.0], Use::FirstAid), (Trade::Cafe, [106.0, 68.0, 46.0], Use::Canteen),
+    (Trade::Toys, [176.0, 116.0, 44.0], Use::Stores), (Trade::Clothes, [128.0, 58.0, 98.0], Use::Lockers), (Trade::Books, [58.0, 88.0, 56.0], Use::Office), (Trade::Shoes, [132.0, 78.0, 46.0], Use::Stores),
+    (Trade::Sports, [152.0, 54.0, 48.0], Use::Lockers), (Trade::Electronics, [48.0, 76.0, 124.0], Use::Office), (Trade::Books, [58.0, 88.0, 56.0], Use::Office), (Trade::Chemist, [48.0, 118.0, 92.0], Use::FirstAid),
+    (Trade::Shoes, [132.0, 78.0, 46.0], Use::Stores), (Trade::Cafe, [106.0, 68.0, 46.0], Use::Canteen), (Trade::Clothes, [128.0, 58.0, 98.0], Use::Lockers),
 ];
 /// The shops of the body: from x to x, the row (south or north) and the floor. Those of a floor from west to east.
 const UNITS: [([f32; 2], usize, f32); 15] = [
@@ -404,11 +401,14 @@ const UNITS: [([f32; 2], usize, f32); 15] = [
     ([66.0, 74.0], 0, ABOVE), ([74.0, 82.0], 0, ABOVE), ([98.0, 106.0], 0, ABOVE), ([106.0, 114.0], 0, ABOVE), ([66.0, 74.0], 1, ABOVE), ([74.0, 82.0], 1, ABOVE), ([98.0, 106.0], 1, ABOVE), ([106.0, 114.0], 1, ABOVE),
 ];
 
-/// One shop: a front of glass with its door and board, sometimes a shutter that stopped half way down, and inside a counter, shelves and something to search.
-fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, f32), (board, what): (C, Use)) {
+/// One shop: a front of glass with its door, board and sign, sometimes a shutter that stopped half way down; inside, what belongs to its trade, half of
+/// it gone and some on the floor, and something to search.
+fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, f32), (trade, board, what): (Trade, C, Use), lit: bool) {
     // From the front at the gallery to the outer wall.
     let (front, back, way) = if row == 0 { (84.0f32, 76.1f32, -1.0f32) } else { (108.0, 115.9, 1.0) };
     let between = |a: f32, b: f32| { let (a, b) = (front + way * a, front + way * b); [a.min(b), a.max(b)] };
+    // Which way the front of a thing looks that is turned to the gallery.
+    let out = if row == 0 { 0 } else { 2 };
     // A wall to each neighbour, built once: every shop builds the one to its west, and one with nobody east of it that one too.
     let alone = !UNITS.iter().any(|u| (u.0[0] - x1).abs() < 0.1 && u.1 == row && u.2 == floor);
     for (x, mine) in [(x0, true), (x1, alone)] {
@@ -420,10 +420,15 @@ fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, 
     }
     let west = dice.below(2) == 0;
     let door = amid(if west { x0 + 1.9 } else { x1 - 1.9 });
+    let mid = (x0 + x1) / 2.0;
     glazed(p, 0, front, [x0 + 0.1, x1 - 0.1], [floor, floor + 2.45], &[[door - 0.85, door + 0.85]]);
     stack(p, [x0 + 0.1, x1 - 0.1], [front - 0.09, front + 0.09], floor + 2.45, HIGH - 2.45, PLASTER);
-    stack(p, [x0 + 1.0, x1 - 1.0], between(-0.14, -0.09), floor + 2.52, 0.42, board);
-    stack(p, [x0 + 2.0, x1 - 2.4], between(-0.17, -0.14), floor + 2.66, 0.14, WHITE);
+    stack(p, [x0 + 1.0, x1 - 1.0], between(-0.14, -0.09), floor + 2.5, 0.48, board);
+    for x in [mid - 1.6, mid, mid + 1.6] {
+        fit(p, Fit::Sign { trade, board, rods: 0.0 }, BODY, [x, front - way * 0.17], floor + 2.74, out);
+    }
+    // And one that sticks out into the gallery, to be seen along it.
+    fit(p, Fit::Sign { trade, board, rods: 0.4 }, BODY, [x0 + 0.7, front - way * 0.75], floor + 2.32, 1);
     if dice.below(3) == 0 {
         // The shutter over the window beside the door.
         let x = if west { [door + 1.0, x1 - 0.15] } else { [x0 + 0.15, door - 1.0] };
@@ -435,40 +440,52 @@ fn shop(p: &mut Plan, dice: &mut Rng, ([x0, x1], row, floor): ([f32; 2], usize, 
             y += 0.28;
         }
     }
-    // The counter on the side away from the door, shelves along the back and a stand in the middle.
-    till(p, if west { x1 - 2.2 } else { x0 + 2.2 }, front + way * 2.2, floor);
-    for (a, b) in [(x0 + 0.5, x0 + 3.5), (x1 - 3.5, x1 - 0.5)] {
-        stack(p, [a, b], between(7.25, 7.75), floor, 1.9, WOOD);
-        let mut at = a + 0.15;
-        while at < b - 0.5 {
-            for up in [0.55, 1.15] {
-                stack(p, [at, at + 0.4], between(7.16, 7.25), floor + up, dice.range_f32(0.25, 0.45), GOODS[dice.below(6) as usize]);
+    hang(p, mid, floor, front + way * 3.6, true, lit);
+    // The counter on the side away from the door.
+    till(p, if west { x1 - 2.2 } else { x0 + 2.2 }, front + way * 2.2, floor, BODY);
+    let seed = dice.below(100_000);
+    for (n, x) in [x0 + 1.5, x1 - 1.5].into_iter().enumerate() {
+        fit(p, Fit::Shelf { trade, seed: seed + n as u32 }, BODY, [x, back - way * 0.27], floor, out);
+    }
+    let (side, quarter) = if west { (x0 + 0.34, 3) } else { (x1 - 0.34, 1) };
+    fit(p, Fit::Shelf { trade, seed: seed + 2 }, BODY, [side, front + way * 4.9], floor, quarter);
+    let middle = mid + dice.range_f32(-0.4, 0.4);
+    let depth = |d: f32| front + way * d;
+    match trade {
+        Trade::Clothes | Trade::Sports => {
+            fit(p, Fit::ClothesRail { seed }, BODY, [middle - 0.4, depth(4.3)], floor, 0);
+            if trade == Trade::Clothes {
+                fit(p, Fit::ClothesRail { seed: seed + 1 }, BODY, [middle + 0.4, depth(5.7)], floor, 0);
+                for (n, dx) in [-0.5, 0.35].into_iter().enumerate() {
+                    let x = if west { x1 - 2.0 } else { x0 + 2.0 };
+                    fit(p, Fit::Mannequin { dress: GOODS[(seed as usize + n) % 6] }, BODY, [x + dx, depth(0.75)], floor, out);
+                }
+            } else {
+                fit(p, Fit::Shelf { trade, seed: seed + 3 }, BODY, [middle + 0.5, depth(5.6)], floor, out);
             }
-            at += 0.55;
+        }
+        Trade::Cafe => {
+            for (n, (dx, d)) in [(-1.6, 4.4), (1.4, 5.2)].into_iter().enumerate() {
+                dining(p, dice, mid + dx + 0.1 * n as f32, depth(d), floor);
+            }
+        }
+        Trade::Shoes => {
+            bench(p, middle, depth(4.2), floor);
+            fit(p, Fit::Shelf { trade, seed: seed + 3 }, BODY, [middle, depth(5.6)], floor, out);
+        }
+        Trade::Books | Trade::Electronics => {
+            fit(p, Fit::Shelf { trade, seed: seed + 3 }, BODY, [middle - 0.6, depth(4.4)], floor, out);
+            fit(p, Fit::Toppled { trade, seed: seed + 4 }, BODY, [middle + 0.7, depth(5.6)], floor, out);
+        }
+        Trade::Chemist | Trade::Toys => {
+            for (n, d) in [4.2, 5.8].into_iter().enumerate() {
+                fit(p, Fit::Shelf { trade, seed: seed + 3 + n as u32 }, BODY, [middle, depth(d)], floor, out);
+            }
         }
     }
-    let middle = (x0 + x1) / 2.0 + dice.range_f32(-0.4, 0.4);
-    if what == Use::Lockers {
-        // A shop of clothes: rails of them, and figures in the window.
-        for d in [4.2, 5.6] {
-            clothes(p, dice, [middle - 1.7, middle + 1.7], front + way * d, floor);
-        }
-        for dx in [-0.5, 0.4] {
-            let x = if west { x1 - 2.0 } else { x0 + 2.0 };
-            mannequin(p, x + dx, front + way * 0.8, floor, GOODS[dice.below(6) as usize]);
-        }
-    } else {
-        stack(p, [middle - 1.2, middle + 1.2], between(4.4, 5.0), floor, 1.15, METAL);
-        for n in 0..4 {
-            let at = middle - 1.1 + 0.58 * n as f32;
-            stack(p, [at, at + 0.4], between(4.5, 4.9), floor + 1.15, dice.range_f32(0.1, 0.35), GOODS[dice.below(6) as usize]);
-        }
-    }
-    // Shelves along one of the side walls.
-    let (side, into) = if west { (x0 + 0.1, 1.0) } else { (x1 - 0.1, -1.0) };
-    wall_shelves(p, dice, side, into, between(3.4, 6.4), floor);
-    p.chest(what.furniture(), [(x0 + x1) / 2.0, back], if row == 0 { 0 } else { 2 }, floor, what);
-    p.floors.push(([x0 + dice.range_f32(1.4, 6.6), floor, front + way * 3.4], what));
+    fit(p, Fit::Strewn { trade, seed: seed + 5 }, BODY, [middle + if west { 0.6 } else { -0.6 }, depth(2.9)], floor, 0);
+    p.chest(what.furniture(), [mid, back], if row == 0 { 0 } else { 2 }, floor, what);
+    p.floors.push(([x0 + dice.range_f32(1.4, 6.6), floor, depth(3.4)], what));
     p.rooms.push((what, Area { lo: [x0, front.min(back)], hi: [x1, front.max(back)], y: floor }));
 }
 
@@ -478,25 +495,31 @@ fn body(p: &mut Plan, dice: &mut Rng) {
     for i in (1..kinds.len()).rev() {
         kinds.swap(i, dice.below(i as u32 + 1) as usize);
     }
-    for (unit, kind) in UNITS.into_iter().zip(kinds) {
-        shop(p, dice, unit, kind);
+    for (n, (unit, kind)) in UNITS.into_iter().zip(kinds).enumerate() {
+        // Some were left lit; most are dark.
+        shop(p, dice, unit, kind, [0, 2, 5, 8, 10, 13].contains(&n));
     }
     let ([ax0, az0], [ax1, az1]) = ATRIUM;
-    // Escalators: two at the southern edge that climb southwards, two at the northern, and their painted sides, stepped.
+    // Escalators: two at the southern edge that climb southwards, two at the northern; their steps stopped, dark, the edges still yellow.
     for (x, foot, way) in [(79.7, az0 + RUN, -1.0f32), (81.7, az0 + RUN, -1.0), (97.4, az1 - RUN, 1.0), (99.4, az1 - RUN, 1.0)] {
-        p.flight([x, foot], 1, way, 0.7, GROUND, Some([92.0, 96.0, 102.0]));
-        for side in [x - 0.78, x + 0.78] {
-            for n in 0..6 {
-                let (a, b) = (foot + way * RUN * n as f32 / 6.0, foot + way * RUN * (n + 1) as f32 / 6.0);
-                let up = STOREY * (n + 1) as f32 / 6.0;
-                cube(p, [side - 0.08, a.min(b)], [side + 0.08, a.max(b)], [GROUND, GROUND + up + 0.55], STEELWORK.map(|v| v * if n % 2 == 0 { 1.0 } else { 0.94 }));
-                cube(p, [side - 0.1, a.min(b)], [side + 0.1, a.max(b)], [GROUND + up + 0.55, GROUND + up + 0.65], DARK);
-            }
+        p.flight([x, foot], 1, way, 0.7, GROUND, Some([58.0, 60.0, 64.0]));
+        for side in [-0.78f32, 0.78] {
+            // The side whose own x points inwards draws the grooves of the steps.
+            let treads = if side * way < 0.0 { 1.42 } else { 0.0 };
+            tall_fit(p, Fit::Escalator { rise: STOREY, run: RUN, treads }, [x + side, foot], GROUND, if way > 0.0 { 0 } else { 2 });
         }
-        // It stopped long ago: the edges of its steps are still yellow.
         for n in 0..11 {
             let at = foot + way * 0.32 * n as f32;
             mark(p, [x - 0.66, x + 0.66], [at.min(at + way * 0.05), at.max(at + way * 0.05)], GROUND + STOREY * (n + 1) as f32 / 11.0, YELLOW);
+        }
+        // The plates one steps off and onto.
+        for (at, floor) in [(foot - way * 0.9, GROUND), (foot + way * RUN + way * 0.05, ABOVE)] {
+            let (a, b) = (at, at + way * 0.85);
+            mark(p, [x - 0.7, x + 0.7], [a.min(b), a.max(b)], floor, STEELWORK);
+            for k in 1..5 {
+                let z = a.min(b) + 0.17 * k as f32;
+                mark(p, [x - 0.62, x + 0.62], [z, z + 0.025], floor + 0.012, DARK);
+            }
         }
     }
     // Two bridges, and rails all round but where one steps onto a bridge or an escalator.
@@ -522,27 +545,20 @@ fn body(p: &mut Plan, dice: &mut Rng) {
     }
     for x in [73.6, 84.0, 91.0, 106.4] {
         for z in [az0 - 0.4, az1 + 0.4] {
-            for floor in [GROUND, ABOVE] {
-                stack(p, [x - 0.25, x + 0.25], [z - 0.25, z + 0.25], floor, HIGH, STONE);
-                stack(p, [x - 0.32, x + 0.32], [z - 0.32, z + 0.32], floor, 0.18, FRAME);
-            }
+            fit(p, Fit::Pillar { high: HIGH, band: PLUM }, BODY, [x, z], GROUND, 0);
+            fit(p, Fit::Pillar { high: HIGH, band: ORANGE }, BODY, [x, z], ABOVE, 0);
         }
     }
-    // The one thing everybody remembers: a dry fountain with a figure of steel and brass between the bridges, and a planter gone dry at each end.
+    for (lo, hi) in [([ax0, az0 - 0.06], [ax1, az0 - 0.04]), ([ax0, az1 + 0.04], [ax1, az1 + 0.06])] {
+        cube(p, lo, hi, [ABOVE - 0.42, ABOVE - 0.28], PLUM);
+    }
+    // The one thing everybody remembers: a dry fountain with blades of brass between the bridges, and a planter gone dry at each end.
     let (fx, fz) = (90.7, 96.0);
-    for (lo, hi) in [([fx - 2.0, fz - 2.0], [fx + 2.0, fz - 1.6]), ([fx - 2.0, fz + 1.6], [fx + 2.0, fz + 2.0]), ([fx - 2.0, fz - 1.6], [fx - 1.6, fz + 1.6]), ([fx + 1.6, fz - 1.6], [fx + 2.0, fz + 1.6])] {
-        cube(p, lo, hi, [GROUND, GROUND + 0.55], STONE);
-    }
+    tall_fit(p, Fit::Fountain, [fx, fz], GROUND, 0);
     slab(p, [fx - 1.6, fz - 1.6], [fx + 1.6, fz + 1.6], [GROUND, GROUND + 0.04], WATER);
-    for (half, up, high, c) in [(0.5, 0.04, 0.9, STONE), (0.18, 0.94, 1.6, METAL), (0.6, 2.54, 0.3, GOLD), (0.14, 2.84, 1.3, METAL), (0.36, 4.14, 0.5, GOLD)] {
-        stack(p, [fx - half, fx + half], [fz - half, fz + half], GROUND + up, high, c);
-    }
-    for x in [76.5, 103.5] {
-        cube(p, [x - 1.1, 94.9], [x + 1.1, 97.1], [GROUND, GROUND + 0.6], WOOD);
-        mark(p, [x - 1.0, x + 1.0], [95.0, 97.0], GROUND + 0.6, [96.0, 78.0, 58.0]);
-        for _ in 0..26 {
-            let (dx, dz) = (dice.range_f32(-0.9, 0.85), dice.range_f32(-0.9, 0.85));
-            stack(p, [x + dx, x + dx + 0.04], [96.0 + dz, 96.04 + dz], GROUND + 0.6, dice.range_f32(0.15, 0.8), [112.0, 100.0, 62.0]);
+    for (n, x) in [76.5, 103.5].into_iter().enumerate() {
+        for z in [94.6, 97.4] {
+            fit(p, Fit::Planter { seed: n as u32 * 7 + z as u32 }, BODY, [x, z], GROUND, 0);
         }
     }
     // Benches, a stall that sold something, and the tables of the food court on the eastern gallery and below.
@@ -689,7 +705,7 @@ fn furniture(p: &mut Plan, dice: &mut Rng) {
         p.chest(Chest::Cabinet, [if way > 0.0 { lo[0] + 0.1 } else { hi[0] - 0.1 }, z + 4.4], if way > 0.0 { 1 } else { 3 }, GROUND, Use::Stores);
     }
     for x in [41.0, 51.0] {
-        till(p, x, 80.6, GROUND);
+        till(p, x, 80.6, GROUND, FURNITURE_HOUSE);
     }
     // The warehouse: rows of racks from side to side with a way through their middle.
     for z in [98.0, 102.6, 107.2] {
@@ -769,7 +785,7 @@ fn tools(p: &mut Plan, dice: &mut Rng) {
     }
     stack(p, [x - 0.75, x + 0.75], [z - 1.0, z + 0.1], GROUND + 2.1, 0.1, DARK);
     for x in [126.0, 139.0] {
-        till(p, x, 82.8, GROUND);
+        till(p, x, 82.8, GROUND, TOOLS_HOUSE);
     }
     for (x, z, side) in [(hi[0], 93.0, 3), (hi[0], 106.0, 3), (lo[0], 104.0, 1), (lo[0], 88.0, 1)] {
         p.chest(Chest::Tools, [if side == 1 { x + 0.1 } else { x - 0.1 }, z], side, GROUND, Use::Workshop);
@@ -786,24 +802,23 @@ fn tools(p: &mut Plan, dice: &mut Rng) {
 /// The market of food: low shelves in rows, cold counters along the back, tills before the way in.
 fn market(p: &mut Plan, dice: &mut Rng) {
     let (lo, hi) = MARKET;
-    for x in [74.0, 77.6, 81.2, 84.8, 92.4, 96.0, 99.6] {
-        shelf(p, dice, x, [128.4, 136.2]);
-        // A board over each row, that one finds the way to the bread.
-        stack(p, [x - 0.5, x + 0.5], [132.2, 132.3], GROUND + 2.45, 0.3, LEAF);
+    for (n, x) in [74.0, 77.6, 81.2, 84.8, 92.4, 96.0, 99.6].into_iter().enumerate() {
+        // Units back to back in a row, with a board over it that shows the way to the bread.
+        for k in 0..4 {
+            let (z, seed) = (129.3 + 1.82 * k as f32, dice.below(100_000));
+            let trade = if n % 3 == 1 { Trade::Chemist } else { Trade::Cafe };
+            fit(p, Fit::Shelf { trade, seed }, MARKET_HOUSE, [x - 0.23, z], GROUND, 1);
+            fit(p, Fit::Shelf { trade, seed: seed + 1 }, MARKET_HOUSE, [x + 0.23, z], GROUND, 3);
+        }
+        stack(p, [x - 0.5, x + 0.5], [132.2, 132.3], GROUND + 2.25, 0.3, LEAF);
     }
     for x in [75.5, 80.5, 97.5, 102.5] {
-        till(p, x, 124.8, GROUND);
+        till(p, x, 124.8, GROUND, MARKET_HOUSE);
     }
-    // Cold counters: a white chest with a lit lip and glass over it.
-    for run in [[83.0, 90.0], [91.0, 101.0]] {
-        stack(p, run, [139.4, 140.6], GROUND, 0.9, WHITE);
-        stack(p, run, [139.34, 139.4], GROUND + 0.7, 0.12, [96.0, 170.0, 190.0]);
-        p.stands([run[0], 139.45], [run[1], 139.5], [GROUND + 0.9, GROUND + 1.25], Solid::Glass, WHITE);
-        let mut x = run[0] + 0.3;
-        while x < run[1] - 0.6 {
-            stack(p, [x, x + 0.5], [139.8, 140.4], GROUND + 0.9, dice.range_f32(0.08, 0.2), GOODS[dice.below(6) as usize]);
-            x += 0.75;
-        }
+    // Cold counters along the back.
+    for (x, long) in [(86.5, 7.0), (96.0, 10.0)] {
+        let seed = dice.below(100_000);
+        fit(p, Fit::Cooler { long, seed }, MARKET_HOUSE, [x, 140.0], GROUND, 2);
     }
     // Standing coolers with glass doors in the north-west, and stands of fruit gone bad in the east.
     for n in 0..4 {
@@ -868,7 +883,7 @@ fn garage(p: &mut Plan, dice: &mut Rng) {
     for (x, z) in [(78.0, 101.0), (94.0, 99.0), (102.0, 111.0), (86.0, 108.6), (110.0, 96.0)] {
         p.floors.push(([x + dice.range_f32(-1.5, 1.5), UNDER, z], Use::Passage));
     }
-    p.rooms.push((Use::Passage, Area { lo: CORE.0, hi: CORE.1, y: UNDER }));
+    p.rooms.push((Use::Passage, Area { lo: CORE.0, hi: [89.0, CORE.1[1]], y: UNDER }));
 }
 
 /// The house of power in the north-east, and the transformers behind their fence.
@@ -1061,36 +1076,6 @@ fn pallet(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32) {
     }
 }
 
-/// Clothes on a rail, along x.
-fn clothes(p: &mut Plan, dice: &mut Rng, [x0, x1]: [f32; 2], z: f32, floor: f32) {
-    for x in [x0, x1 - 0.05] {
-        stack(p, [x, x + 0.05], [z - 0.03, z + 0.03], floor, 1.55, METAL);
-    }
-    stack(p, [x0, x1], [z - 0.02, z + 0.02], floor + 1.55, 0.04, METAL);
-    let mut x = x0 + 0.1;
-    while x < x1 - 0.2 {
-        if dice.below(4) > 0 {
-            let low = dice.range_f32(0.45, 0.85);
-            stack(p, [x, x + 0.09], [z - 0.24, z + 0.24], floor + low, 1.52 - low, GOODS[dice.below(6) as usize].map(|v| v * 0.8));
-        }
-        x += 0.17;
-    }
-}
-
-/// A figure of a shop window, without a face.
-fn mannequin(p: &mut Plan, x: f32, z: f32, floor: f32, dress: C) {
-    let skin = [188.0, 170.0, 146.0];
-    stack(p, [x - 0.22, x + 0.22], [z - 0.22, z + 0.22], floor, 0.05, DARK);
-    for dx in [-0.13, 0.04] {
-        stack(p, [x + dx, x + dx + 0.09], [z - 0.05, z + 0.05], floor + 0.05, 0.82, skin);
-    }
-    stack(p, [x - 0.2, x + 0.2], [z - 0.11, z + 0.11], floor + 0.87, 0.58, dress);
-    for dx in [-0.28, 0.21] {
-        stack(p, [x + dx, x + dx + 0.07], [z - 0.04, z + 0.04], floor + 0.78, 0.62, skin);
-    }
-    stack(p, [x - 0.09, x + 0.09], [z - 0.09, z + 0.09], floor + 1.5, 0.22, skin);
-}
-
 fn bench(p: &mut Plan, x: f32, z: f32, floor: f32) {
     stack(p, [x - 0.9, x + 0.9], [z - 0.24, z + 0.24], floor + 0.38, 0.08, WOOD);
     stack(p, [x - 0.9, x + 0.9], [z - 0.27, z - 0.21], floor + 0.62, 0.3, WOOD.map(|v| v * 0.85));
@@ -1100,11 +1085,7 @@ fn bench(p: &mut Plan, x: f32, z: f32, floor: f32) {
 }
 
 fn planter(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32) {
-    stack(p, [x - 0.7, x + 0.7], [z - 0.35, z + 0.35], floor, 0.55, STONE);
-    for _ in 0..14 {
-        let (dx, dz) = (dice.range_f32(-0.6, 0.55), dice.range_f32(-0.28, 0.24));
-        stack(p, [x + dx, x + dx + 0.04], [z + dz, z + dz + 0.04], floor + 0.55, dice.range_f32(0.15, 0.6), [104.0, 92.0, 56.0]);
-    }
+    fit(p, Fit::Planter { seed: dice.below(100_000) }, BODY, [x, z], floor, 0);
 }
 
 /// Panels of the ceiling that came down together, the rail that held them and a cable.
@@ -1116,22 +1097,6 @@ fn fallen(p: &mut Plan, dice: &mut Rng, x: f32, z: f32, floor: f32) {
     mark(p, [x - 1.4, x + 1.2], [z - 0.04, z + 0.02], floor + 0.012, METAL);
     mark(p, [x + 0.3, x + 0.35], [z - 1.2, z + 0.9], floor + 0.014, TYRE);
     stack(p, [x + 0.3, x + 0.33], [z + 0.9, z + 0.93], floor + 2.1, HIGH - 2.1, TYRE);
-}
-
-/// Shelving against a wall that runs along z, its front towards `way`.
-fn wall_shelves(p: &mut Plan, dice: &mut Rng, x: f32, way: f32, [z0, z1]: [f32; 2], floor: f32) {
-    let across = |a: f32, b: f32| [(x + way * a).min(x + way * b), (x + way * a).max(x + way * b)];
-    stack(p, across(0.0, 0.06), [z0, z1], floor, 2.0, FRAME);
-    for up in [0.35, 0.95, 1.55] {
-        stack(p, across(0.06, 0.46), [z0, z1], floor + up, 0.05, METAL);
-        let mut at = z0 + 0.1;
-        while at < z1 - 0.4 {
-            if dice.below(5) > 1 {
-                stack(p, across(0.1, 0.4), [at, at + 0.32], floor + up + 0.05, dice.range_f32(0.16, 0.45), GOODS[dice.below(6) as usize]);
-            }
-            at += 0.42;
-        }
-    }
 }
 
 /// A stall of a market that was held on the car park: a table with what was for sale, four poles and a cloth over it.
@@ -1257,10 +1222,7 @@ fn leftovers(p: &mut Plan, dice: &mut Rng) {
     }
     // Checkouts in a row inside the doors of the furniture and of the tools.
     for x in [37.0, 55.0] {
-        till(p, x, 93.0, GROUND);
-    }
-    for x in [130.5, 134.5] {
-        till(p, x, 82.8, GROUND);
+        till(p, x, 93.0, GROUND, FURNITURE_HOUSE);
     }
     // Sofas set out in a row to be sat on before one bought, and sacks of cement on their pallets.
     for (x, c) in [(35.5, GOODS[1]), (39.5, GOODS[0])] {
@@ -1322,12 +1284,93 @@ fn moved(p: &mut Plan, by: f32) {
     }
     p.trees.iter_mut().for_each(|t| flat(&mut t.at));
     p.things.iter_mut().for_each(|t| flat(&mut t.at));
+    p.lamps.iter_mut().for_each(|l| point(&mut l.at));
     for c in &mut p.chests {
         point(&mut c.at);
         point(&mut c.before);
     }
     p.floors.iter_mut().map(|f| &mut f.0).chain(p.locks.iter_mut().map(|l| &mut l.0)).chain(&mut p.starts).for_each(point);
     p.bounds.iter_mut().for_each(flat);
+}
+
+/// A painted lining on the inner side of the walls of a store, in its own colour, darker to the height of a hand rail; the ways through are left open.
+/// `open`: by side (north, east, south, west), from and to along it.
+fn lining(p: &mut Plan, (lo, hi): Rect, c: C, open: &[(usize, f32, f32)], storeys: u32) {
+    for side in 0..4 {
+        let k = side % 2;
+        let off = [hi[1] - 0.12, hi[0] - 0.12, lo[1] + 0.12, lo[0] + 0.12][side];
+        let mut ways: Vec<(f32, f32)> = open.iter().filter(|o| o.0 == side).map(|o| (o.1, o.2)).collect();
+        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut from = lo[k] + 0.14;
+        for (a, b) in ways.into_iter().chain([(hi[k] - 0.14, hi[k])]) {
+            if a - from > 0.05 {
+                let (mut q, mut w) = ([off - 0.02; 2], [off + 0.02; 2]);
+                (q[k], w[k]) = (from, a);
+                cube(p, q, w, [GROUND, GROUND + 1.2], c.map(|v| v * 0.62));
+                cube(p, q, w, [GROUND + 1.2, GROUND + 1.28], WHITE);
+                cube(p, q, w, [GROUND + 1.28, GROUND + HIGH], c);
+                if storeys > 1 {
+                    cube(p, q, w, [ABOVE, TOP - SLAB], c.map(|v| v * 0.9));
+                }
+            }
+            from = b;
+        }
+    }
+}
+
+/// The lamps of all that is not a shop, the linings of the stores, the signs that hang, and the ducts under the ceilings.
+fn fittings(p: &mut Plan) {
+    // The garage: a tube every ten metres, one of three dead.
+    for (i, x) in [71.0, 81.0, 91.0, 101.0, 111.0].into_iter().enumerate() {
+        for (j, z) in [81.0, 91.0, 101.0, 111.0].into_iter().enumerate() {
+            hang(p, x, UNDER, z, false, (i + j) % 3 != 2);
+        }
+    }
+    // Market, tools and furniture: rows, every second one dead.
+    for (row, z) in [126.0, 130.5, 135.0, 139.5].into_iter().enumerate() {
+        for x in [74.5, 82.5, 88.0, 94.5, 104.0] {
+            hang(p, x, GROUND, z, true, row % 2 == 0);
+        }
+    }
+    for (row, x) in [122.6, 127.4, 133.0, 138.6, 143.5].into_iter().enumerate() {
+        for z in [86.0, 94.0, 104.0, 113.0] {
+            hang(p, x, GROUND, z, false, row % 2 == 0);
+        }
+    }
+    for (row, z) in [82.0, 91.0, 100.3, 104.9, 111.0].into_iter().enumerate() {
+        for x in [36.5, 46.0, 55.5] {
+            hang(p, x, GROUND, z, true, row % 2 == 0);
+        }
+    }
+    // The galleries: one here and there.
+    for (n, (x, z)) in [(70.0, 81.0), (70.0, 96.0), (70.0, 111.0), (110.0, 81.0), (110.0, 96.0), (110.0, 111.0), (80.0, 87.0), (100.0, 87.0), (80.0, 105.0), (100.0, 105.0), (90.0, 106.0)].into_iter().enumerate() {
+        if !(x < 74.0 && z > 106.0) {
+            hang(p, x, GROUND, z, false, n % 3 != 2);
+        }
+        hang(p, x, ABOVE, z, false, n % 2 == 0);
+    }
+    hang(p, 70.2, GROUND, 112.0, true, true);
+    hang(p, 154.0, GROUND, 137.0, true, true);
+    lining(p, FURNITURE, [92.0, 106.0, 132.0], &[(2, 37.0, 55.0), (1, 93.2, 98.8), (3, 95.3, 96.7), (0, 39.3, 40.7), (0, 55.3, 56.7)], 2);
+    lining(p, TOOLS, [150.0, 100.0, 62.0], &[(2, 124.0, 142.0), (3, 93.2, 98.8), (3, 111.3, 112.7), (1, 99.3, 100.7), (0, 132.3, 133.7)], 2);
+    lining(p, MARKET, [92.0, 122.0, 94.0], &[(2, 76.3, 77.7), (2, 87.2, 93.8), (2, 96.0, 106.0), (0, 78.3, 79.7), (0, 104.3, 105.7), (3, 131.3, 132.7), (1, 131.3, 132.7)], 1);
+    for (x, z, floor, trade, board, house) in [
+        (86.0, 87.0, GROUND, Trade::Cafe, PLUM, BODY), (95.0, 87.0, ABOVE, Trade::Clothes, PLUM, BODY), (90.0, 105.0, GROUND, Trade::Chemist, LEAF, BODY),
+        (46.0, 92.5, GROUND, Trade::Books, BLUE, FURNITURE_HOUSE), (38.0, 95.5, GROUND, Trade::Books, BLUE, FURNITURE_HOUSE), (133.0, 91.0, GROUND, Trade::Sports, ORANGE, TOOLS_HOUSE),
+        (81.2, 127.0, GROUND, Trade::Cafe, LEAF, MARKET_HOUSE), (96.0, 127.0, GROUND, Trade::Chemist, LEAF, MARKET_HOUSE),
+    ] {
+        fit(p, Fit::Sign { trade, board, rods: HIGH - 2.6 }, house, [x, z], floor + 2.36, 0);
+    }
+    for (x0, long, z, floor, house) in [
+        (66.3f32, 47.4f32, 85.6, GROUND, BODY), (66.3, 47.4, 106.2, GROUND, BODY), (66.3, 47.4, 85.6, ABOVE, BODY), (66.3, 47.4, 106.2, ABOVE, BODY),
+        (70.3, 39.4, 128.2, GROUND, MARKET_HOUSE), (70.3, 39.4, 136.8, GROUND, MARKET_HOUSE), (66.5, 47.0, 88.4, UNDER, GARAGE), (66.5, 47.0, 103.0, UNDER, GARAGE),
+    ] {
+        let mut x = x0;
+        while x < x0 + long - 0.5 {
+            fit(p, Fit::Duct { long: (x0 + long - x).min(8.0) }, house, [x, z], floor + HIGH - 0.46, 0);
+            x += 8.0;
+        }
+    }
 }
 
 /// The faces of the houses from outside: boards of their own colour, pilasters, canopies, parapets and windows.
@@ -1426,18 +1469,17 @@ fn floors(p: &mut Plan) {
     patches.push((([118.0, 122.0], [148.0, 150.0]), Some(CONCRETE)));
     patches.push((([148.0, 130.0], [159.5, 151.0]), Some(PAVING)));
     // The floors inside.
-    patches.push((CORE, Some([150.0, 142.0, 126.0])));
-    patches.push((ATRIUM, Some(PAVING)));
+    patches.push((CORE, Some(TILES)));
     patches.push((FURNITURE, Some(CONCRETE)));
     patches.push(((FURNITURE.0, [FURNITURE.1[0], 94.0]), Some(PLANKS)));
     patches.push((TOOLS, Some(CONCRETE)));
-    patches.push((MARKET, Some(PAVING)));
+    patches.push((MARKET, Some(TILES)));
     patches.push((POWER, Some(CONCRETE)));
     patches.extend([RAMP, DOWN[0], DOWN[1]].map(|hole| (hole, None)));
     patches.extend(GREEN.map(|green| (green.0, None)));
     floored(p, &patches, [GROUND - SLAB, GROUND]);
     // The floor of the gallery: open over the atrium and the stairs.
-    floored(p, &[(CORE, Some([140.0, 132.0, 120.0])), (ATRIUM, None), (UP[0], None), (UP[1], None)], [ABOVE - SLAB, ABOVE]);
+    floored(p, &[(CORE, Some(TILES)), (ATRIUM, None), (UP[0], None), (UP[1], None)], [ABOVE - SLAB, ABOVE]);
     // The flat roof of the body, open in three strips over the atrium; the beam that ends the blocks of the body lies in the middle one.
     let mut roof: Vec<(Rect, Option<C>)> = vec![(CORE, Some(ROOF))];
     roof.extend([[91.0, 93.6], [94.8, 97.4], [98.6, 101.0]].map(|z| (([75.0, z[0]], [105.0, z[1]]), None)));
@@ -1445,6 +1487,27 @@ fn floors(p: &mut Plan) {
     let from = p.blocks.len();
     floored(p, &roof, [TOP - SLAB, TOP]);
     p.blocks[from..].iter_mut().for_each(|b| b.solid = Solid::Roof);
+    // Plates under the ceilings, where the houses have ceilings at all, and the roofs of the stores with their strips.
+    floored(p, &[(CORE, Some(PLATES)), (ATRIUM, None), (UP[0], None), (UP[1], None)], [ABOVE - SLAB - 0.04, ABOVE - SLAB]);
+    floored(p, &[(CORE, Some(PLATES)), (([75.0, 91.0], [105.0, 101.0]), None)], [TOP - SLAB - 0.04, TOP - SLAB]);
+    let mut market: Vec<(Rect, Option<C>)> = vec![(MARKET, Some(PLATES))];
+    market.extend(MARKET_STRIPS.map(|strip| (strip, None)));
+    floored(p, &market, [GROUND + HIGH - 0.04, GROUND + HIGH]);
+    for (house, strips, y) in [(FURNITURE, FURNITURE_STRIPS, [TOP - SLAB, TOP]), (TOOLS, TOOL_STRIPS, [TOP - SLAB, TOP]), (MARKET, MARKET_STRIPS, [GROUND + HIGH, GROUND + STOREY])] {
+        let mut roof: Vec<(Rect, Option<C>)> = vec![(house, Some(ROOF))];
+        roof.extend(strips.map(|strip| (strip, None)));
+        let from = p.blocks.len();
+        floored(p, &roof, y);
+        p.blocks[from..].iter_mut().for_each(|b| b.solid = Solid::Roof);
+        // The bars that held the glass.
+        for (lo, hi) in strips {
+            let mut z = lo[1] + 1.8;
+            while z < hi[1] - 0.5 {
+                p.stands([lo[0], z], [hi[0], z + 0.1], [y[0] + 0.05, y[0] + 0.17], Solid::Roof, FRAME);
+                z += 2.4;
+            }
+        }
+    }
     // The ramp: steps as long as a pace down into the garage, its walls, and rails along its edges.
     for n in 0..13 {
         let z = RAMP.0[1] + n as f32;
@@ -1461,7 +1524,6 @@ pub fn build(seed: u64) -> Plan {
     let mut p = Plan { size: SIZE, furnished: true, ..Plan::default() };
     let open_west = dice.below(2) == 0;
 
-    let mut lamps = Vec::new();
     // The garage first: what lies lowest is asked for first where one house stands over another.
     let (lo, hi) = CORE;
     let mut home = p.walls(&Room { lo, hi, floor: UNDER, storeys: 1, works: Works::Dim, gaps: &[(0, 2, wide(RAMP.0[0], RAMP.1[0]))] });
@@ -1472,19 +1534,14 @@ pub fn build(seed: u64) -> Plan {
     }
     light(&mut home, 0, 102.5, 77.0);
     light(&mut home, 0, 102.5, 81.0);
-    dusk(&mut home, 0, &[72.0, 82.0, 92.0, 102.0, 110.0], &[81.0, 91.0, 101.0, 111.0]);
-    for (x, z) in [(86.0, 91.0), (94.0, 108.0), (102.5, 84.0), (78.0, 99.0), (108.0, 101.0), (78.0, 84.0), (90.0, 109.0), (70.0, 96.0), (110.0, 90.0)] {
-        burning(&mut lamps, &mut home, 0, x, z);
-    }
     // A beam under its ceiling ends its blocks; the ceiling itself is the floor above.
     covered(&mut p, home, ([90.0, 101.0], [114.0, 101.4]), [UNDER + HIGH - 0.25, UNDER + HIGH]);
 
     // The locked shop, within the body and so before it.
     let (lo, hi) = JEWELLER;
     let doors = [(0, 2, Gap::Door(70.2)), (0, 1, Gap::Door(112.5))];
-    let mut home = p.walls(&Room { lo, hi, floor: GROUND, storeys: 1, works: Works::Dim, gaps: &doors });
-    light(&mut home, 0, 70.2, 112.0);
-    covered(&mut p, home, JEWELLER, [GROUND + HIGH - 0.06, GROUND + HIGH]);
+    let home = p.walls(&Room { lo, hi, floor: GROUND, storeys: 1, works: Works::Dim, gaps: &doors });
+        covered(&mut p, home, JEWELLER, [GROUND + HIGH - 0.06, GROUND + HIGH]);
     p.locks.push(([amid(70.2), GROUND, lo[1]], STRONG_KEY));
     p.locks.push(([hi[0], GROUND, amid(112.5)], STRONG_KEY));
 
@@ -1510,25 +1567,16 @@ pub fn build(seed: u64) -> Plan {
         for x in [86.0, 94.0] {
             light(&mut home, storey, x, 77.5);
         }
-        light(&mut home, storey, 90.0, 114.5);
     }
     for x in [67.5, 112.5] {
         light(&mut home, 0, x, 96.0);
     }
-    for storey in 0..2 {
-        dusk(&mut home, storey, &[70.0, 80.0, 90.0, 100.0, 110.0], &[80.0, 88.0, 104.0, 112.0]);
-        dusk(&mut home, storey, &[69.0, 111.0], &[96.0]);
-    }
-    // Glass lets the day in for some metres; and in some shops the light was left on.
+    // Glass lets the day in for some metres.
     for x in [86.0, 94.0] {
         light(&mut home, 0, x, 82.0);
     }
-    for (storey, x, z) in [(0, 70.0, 80.0), (0, 110.0, 112.0), (0, 78.0, 112.0), (1, 78.0, 80.0), (1, 110.0, 80.0), (1, 102.0, 112.0)] {
-        burning(&mut lamps, &mut home, storey, x, z);
-    }
-    for (storey, x, z) in [(0, 78.0, 87.0), (0, 103.0, 105.0), (1, 70.0, 106.0), (1, 110.0, 87.0)] {
-        burning(&mut lamps, &mut home, storey, x, z);
-    }
+    light(&mut home, 0, 90.0, 114.5);
+    light(&mut home, 1, 90.0, 114.5);
     covered(&mut p, home, ([74.9, 95.95], [105.1, 96.25]), [TOP - SLAB, TOP]);
 
     // The furniture: tall glass in the south, its door to the covered way, doors to the west and to the dock.
@@ -1539,14 +1587,19 @@ pub fn build(seed: u64) -> Plan {
             light(&mut home, storey, x, 78.0);
         }
     }
-    for (x, z) in [(58.5, 96.0), (46.0, 83.0), (46.0, 91.0), (37.0, 82.0), (55.0, 91.0), (40.0, 100.3), (52.0, 104.9), (46.0, 111.0)] {
-        burning(&mut lamps, &mut home, 0, x, z);
-    }
     for x in [40.0, 46.0, 52.0] {
         light(&mut home, 0, x, 83.5);
     }
-    dusk(&mut home, 0, &[37.0, 46.0, 55.0], &[80.0, 88.0, 96.0, 104.0, 111.0]);
-    covered(&mut p, home, FURNITURE, [TOP - SLAB, TOP]);
+    // Under the strips of the roof it is day.
+    for strip in FURNITURE_STRIPS {
+        for n in 0..5 {
+            let z = strip.0[1] + 2.0 + (strip.1[1] - strip.0[1] - 4.0) * n as f32 / 4.0;
+            for storey in 0..2 {
+                light(&mut home, storey, (strip.0[0] + strip.1[0]) / 2.0, z);
+            }
+        }
+    }
+    covered(&mut p, home, ([FURNITURE.0[0], FURNITURE.0[1] + 1.0], [FURNITURE.1[0], FURNITURE.0[1] + 1.15]), [TOP - SLAB - 0.12, TOP - SLAB - 0.02]);
 
     let gaps = [(0, 2, wide(124.0, 142.0)), (1, 2, wide(124.0, 142.0)), (0, 3, wide(93.2, 98.8)), (0, 1, Gap::Door(100.0)), (0, 0, Gap::Door(133.0)), (0, 3, Gap::Door(112.0))];
     let mut home = shell(&mut p, TOOLS, 2, &gaps);
@@ -1555,41 +1608,45 @@ pub fn build(seed: u64) -> Plan {
             light(&mut home, storey, x, 82.0);
         }
     }
-    for (x, z) in [(121.5, 96.0), (133.0, 91.0), (133.0, 104.0), (138.6, 113.0), (127.4, 115.0)] {
-        burning(&mut lamps, &mut home, 0, x, z);
-    }
     for x in [128.0, 138.0] {
         light(&mut home, 0, x, 87.0);
     }
-    dusk(&mut home, 0, &[124.0, 133.0, 142.0], &[92.0, 101.0, 109.0, 117.0]);
-    covered(&mut p, home, TOOLS, [TOP - SLAB, TOP]);
+    // Under the strips of the roof it is day.
+    for strip in TOOL_STRIPS {
+        for n in 0..5 {
+            let z = strip.0[1] + 2.0 + (strip.1[1] - strip.0[1] - 4.0) * n as f32 / 4.0;
+            for storey in 0..2 {
+                light(&mut home, storey, (strip.0[0] + strip.1[0]) / 2.0, z);
+            }
+        }
+    }
+    covered(&mut p, home, ([TOOLS.0[0], TOOLS.0[1] + 1.0], [TOOLS.1[0], TOOLS.0[1] + 1.15]), [TOP - SLAB - 0.12, TOP - SLAB - 0.02]);
 
     let gaps = [(0, 2, wide(87.2, 93.8)), (0, 2, wide(96.0, 106.0)), (0, 2, Gap::Door(77.0)), (0, 0, Gap::Door(79.0)), (0, 0, Gap::Door(105.0)), (0, 3, Gap::Door(132.0)), (0, 1, Gap::Door(132.0))];
     let mut home = shell(&mut p, MARKET, 1, &gaps);
     for (x, z) in [(98.5, 123.5), (103.5, 123.5), (90.5, 123.0)] {
         light(&mut home, 0, x, z);
     }
-    for (x, z) in [(78.0, 137.5), (79.4, 126.0), (88.6, 132.0), (101.0, 137.5)] {
-        burning(&mut lamps, &mut home, 0, x, z);
-    }
     for x in [98.5, 103.5] {
         light(&mut home, 0, x, 128.0);
     }
-    dusk(&mut home, 0, &[74.0, 84.0, 94.0, 104.0], &[127.0, 137.0]);
-    covered(&mut p, home, MARKET, [GROUND + HIGH, GROUND + STOREY]);
+    // Under the strips of the roof it is day.
+    for strip in MARKET_STRIPS {
+        for n in 0..5 {
+            let z = strip.0[1] + 2.0 + (strip.1[1] - strip.0[1] - 4.0) * n as f32 / 4.0;
+            for storey in 0..1 {
+                light(&mut home, storey, (strip.0[0] + strip.1[0]) / 2.0, z);
+            }
+        }
+    }
+    covered(&mut p, home, ([MARKET.0[0], MARKET.0[1] + 1.0], [MARKET.1[0], MARKET.0[1] + 1.15]), [GROUND + HIGH - 0.12, GROUND + HIGH - 0.02]);
 
-    let mut home = shell(&mut p, POWER, 1, &[(0, 2, Gap::Door(154.0)), (0, 3, Gap::Door(136.0))]);
-    burning(&mut lamps, &mut home, 0, 154.0, 137.0);
+    let home = shell(&mut p, POWER, 1, &[(0, 2, Gap::Door(154.0)), (0, 3, Gap::Door(136.0))]);
     covered(&mut p, home, POWER, [GROUND + HIGH, GROUND + STOREY]);
 
     // From here on all is loose.
     p.fences([6.0, 6.0], [170.0, 170.0], [GROUND, GROUND + 3.0], CONCRETE);
     floors(&mut p);
-    // Their boxes, a white tube in a dark housing.
-    for at in lamps {
-        cube(&mut p, [at[0] - 0.65, at[2] - 0.12], [at[0] + 0.65, at[2] + 0.12], [at[1], at[1] + 0.07], DARK);
-        cube(&mut p, [at[0] - 0.55, at[2] - 0.07], [at[0] + 0.55, at[2] + 0.07], [at[1] - 0.05, at[1]], [244.0, 240.0, 214.0]);
-    }
     // The glass of the houses: tall fronts on both floors, each with its ways in.
     glazed(&mut p, 0, CORE.0[1], [82.0, 98.0], [GROUND, GROUND + HIGH], &[[83.6, 86.3], [93.7, 96.4]]);
     glazed(&mut p, 0, CORE.0[1], [82.0, 98.0], [ABOVE, ABOVE + HIGH], &[]);
@@ -1609,6 +1666,7 @@ pub fn build(seed: u64) -> Plan {
     power(&mut p, &mut dice);
     outdoors(&mut p, &mut dice);
     faces(&mut p, &mut dice);
+    fittings(&mut p);
 
     // The open gate in the south wall, in the west or the east of it; one in the north for a key, one by the house of power for another.
     let gate = if open_west { 38.0 } else { 124.0 };
@@ -1638,7 +1696,7 @@ pub fn build(seed: u64) -> Plan {
     ];
     leftovers(&mut p, &mut Rng::new(seed ^ 0x6a75_6e6b));
     // The atrium, the gallery, the car park and the gate are rooms too.
-    p.rooms.insert(0, (Use::Hall, part(ATRIUM, GROUND)));
+    p.rooms.insert(0, (Use::Hall, part((ATRIUM.0, [89.0, ATRIUM.1[1]]), GROUND)));
     p.rooms.push((Use::Hall, part(([66.0, 84.0], [114.0, 90.0]), ABOVE)));
     p.rooms.push((Use::Hall, part(([20.0, 18.0], [156.0, 72.0]), GROUND)));
     p.rooms.push((Use::Gate, part(([gate - 2.0, 6.3], [gate + 16.0, 18.0]), GROUND)));
@@ -1682,19 +1740,22 @@ mod tests {
     }
 
     #[test]
-    fn the_atrium_is_light_under_its_skylight_and_the_stores_and_the_garage_are_dim() {
+    fn the_day_comes_into_the_atrium_more_than_into_the_garage_and_many_lamps_are_dead() {
         for seed in 0..6 {
             let b = galleria(seed);
             let stage = b.raid.as_ref().unwrap().stage.clone();
-            // How light it is on the whole where one can stand in an area, the lamps that hang there left aside.
+            // How much of the day there is on the whole where one can stand in an area, the lamps left aside.
             let mean = |area: &Area| {
                 let all: Vec<f32> = stage.ways.places.iter().filter(|p| area.holds(**p) && (p[1] - area.y).abs() < 0.05).step_by(11).map(|p| b.light_without_lamps([p[0], p[1] + 1.2, p[2]])).collect();
                 all.iter().sum::<f32>() / all.len() as f32
             };
-            // The atrium is the first room; the second part is the furniture, the seventh the garage.
-            let (atrium, store, garage) = (mean(&stage.plan.rooms[0].1), mean(&stage.plan.parts[1]), mean(&stage.plan.parts[6]));
-            println!("seed {seed}: atrium {atrium:.2}, furniture {store:.2}, garage {garage:.2}");
-            assert!(atrium > 0.75 && store < 0.8 && garage < 0.65 && atrium > store + 0.2 && store > 0.25 && garage > 0.2, "seed {seed}: {atrium} {store} {garage}");
+            // The atrium is the first room; the second part is the furniture, the fifth the tools, the sixth the market, the seventh the garage.
+            let atrium = mean(&stage.plan.rooms[0].1);
+            let rest = [1, 4, 5, 6].map(|n| mean(&stage.plan.parts[n]));
+            let dead = stage.plan.lamps.iter().filter(|l| !l.burns).count();
+            println!("seed {seed}: atrium {atrium:.2}, furniture, tools, market, garage {rest:.2?}; {dead} of {} lamps dead", stage.plan.lamps.len());
+            assert!(atrium > 0.6 && rest.iter().all(|r| *r > 0.15) && rest[3] < 0.5 && rest[3] + 0.2 < atrium, "seed {seed}: {atrium} {rest:?}");
+            assert!(dead * 4 > stage.plan.lamps.len() && stage.plan.lamps.len() > 80, "seed {seed}: {dead} of {}", stage.plan.lamps.len());
         }
     }
 

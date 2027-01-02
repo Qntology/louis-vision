@@ -23,6 +23,8 @@ pub enum Out {
     Wire { from: V, to: V, sags: f32 },
     /// A drum for oil.
     Barrel { c: C },
+    /// What only Galleria has (galleria_things.rs); it stands in the light of a house.
+    Galleria(super::galleria_things::Piece),
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +60,7 @@ impl Out {
             Out::Lamp { .. } => 90.0,
             Out::Wire { .. } => 110.0,
             Out::Barrel { .. } => 45.0,
+            Out::Galleria(piece) => piece.fit.reach(),
         }
     }
 
@@ -66,6 +69,7 @@ impl Out {
             Out::Lamp { high } => vec![([-0.07, 0.0, -0.07], [0.07, high * 0.9, 0.07], [92.0, 92.0, 90.0])],
             Out::Wire { .. } => Vec::new(),
             Out::Barrel { c } => vec![([-0.2, 0.0, -0.2], [0.2, 0.86, 0.2], c.map(|v| v * 0.8))],
+            Out::Galleria(piece) => piece.fit.hull(),
         }
     }
 
@@ -92,6 +96,7 @@ impl Out {
                 }
                 b.drum([0.14, 0.88, 0.0], [0.14, 0.9, 0.0], 0.035, metal([150.0, 146.0, 138.0]));
             }
+            Out::Galleria(piece) => piece.fit.sketch(b),
         }
     }
 }
@@ -115,7 +120,8 @@ impl Standing {
         let mut b = Build::new();
         self.what.sketch(&mut b);
         let level = |w: [f32; 2]| [w[0], 0.0, w[1]];
-        (!b.is_empty()).then(|| b.stands(self.foot(land), level(self.x), level(self.z), None, NOWHERE, 0, self.what.reach()))
+        let (house, storey, climbs) = match &self.what { Out::Galleria(piece) => (piece.house, piece.storey, piece.climbs), _ => (NOWHERE, 0, false) };
+        (!b.is_empty()).then(|| super::props::Prop { climbs, ..b.stands(self.foot(land), level(self.x), level(self.z), None, house, storey, self.what.reach()) })
     }
 }
 

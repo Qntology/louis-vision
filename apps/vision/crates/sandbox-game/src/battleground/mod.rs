@@ -22,6 +22,7 @@ mod bodycam_arms;
 pub mod armband;
 pub mod maps;
 pub mod outdoor_things;
+pub mod galleria_things;
 mod undercroft;
 mod galleria;
 mod garrison;
