@@ -253,6 +253,7 @@ pub(super) fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
             let seen = shows(if big { 0.012 } else { 0.0042 });
             (mul(lerp(p.c, p.c2, 0.28 + (much * 0.9 - 0.28) * seen), 0.92 + 0.14 * v), n, 0.05)
         }
+        Kind::Enamel | Kind::Weathered => painted_steel(s, h, at, point, n),
         Kind::Band => {
             let (v, n) = wave(1, [24.0, 40.0, 24.0], 0.10 * shows(0.03), n);
             let strip = step(0.0115, 0.0095, (own[1] - s.along - s.long_of_limb() * 0.5).abs()) * shows(0.05);
@@ -261,6 +262,51 @@ pub(super) fn skin(s: &Solid, h: &Hit, at: V, point: f32) -> (V, V, f32) {
         }
         _ => (p.c, n, 0.05),
     }
+}
+
+/// Paint on steel out of doors. Its marks go by the place in the thing, so that they run on from one of its solids to the next, and on a box also by how
+/// near its edges a place is: there paint chips first and rust begins.
+fn painted_steel(s: &Solid, h: &Hit, at: V, point: f32, n: V) -> (V, V, f32) {
+    let p = &s.paint;
+    let shows = |size: f32| 1.0 - step(size * 0.35, size * 1.1, point);
+    let edge = if matches!(s.shape, Shape::Cube) {
+        let a = h.p.map(f32::abs);
+        let face = (0..3).max_by(|i, j| a[*i].total_cmp(&a[*j])).unwrap_or(0);
+        (0..3).filter(|k| *k != face).map(|k| (1.0 - a[k]) * s.long[k]).fold(f32::MAX, f32::min)
+    } else {
+        1.0
+    };
+    let wave = |seed: u32, by: f32| noise(p.seed ^ seed, mul(at, by)).0;
+    let broad = wave(11, 1.7);
+    let fine = 0.5 + (wave(13, 21.0) - 0.5) * shows(0.05);
+    // Mud is thrown up from below.
+    let low = step(0.55, 0.05, at[1]) * (0.4 + 0.6 * broad);
+    if p.kind == Kind::Enamel {
+        let mut c = mul(p.c, 0.93 + 0.14 * broad);
+        let chip = step(0.025, 0.004, edge) * step(0.64, 0.78, wave(15, 11.0)) * shows(0.02);
+        c = lerp(c, [118.0, 104.0, 88.0], chip);
+        // An edge catches the light: by it a rib is told from the wall it stands on.
+        c = mul(c, 1.0 + 0.2 * step(0.022, 0.006, edge) * shows(0.012));
+        c = lerp(c, [96.0, 84.0, 64.0], low * 0.4);
+        if n[1] > 0.8 {
+            c = lerp(c, [132.0, 124.0, 106.0], 0.25 * fine);
+        }
+        return (c, n, 0.2 * (1.0 - low));
+    }
+    let mid = wave(17, 5.5);
+    let much = 0.60 * broad + 0.40 * mid + 0.22 * step(0.10, 0.0, edge) + 0.12 * step(0.75, 0.2, at[1]) + 0.12 * (fine - 0.5);
+    let rust = step(0.56, 0.68, much);
+    // Where the paint lifts at the rim of the rust it shows its pale underside.
+    let flake = step(0.50, 0.56, much) * (1.0 - step(0.56, 0.60, much)) * shows(0.03);
+    let bare = step(0.64, 0.70, wave(19, 3.4)) * (1.0 - rust);
+    let streak = noise(p.seed ^ 23, [at[0] * 24.0, at[1] * 1.7, at[2] * 24.0]).0;
+    let run = step(0.62, 0.80, streak) * step(0.32, 0.52, much) * shows(0.04) * (1.0 - rust);
+    let mut c = mul(p.c, 0.88 + 0.24 * mid);
+    c = lerp(c, mul(p.c3, 0.85 + 0.3 * fine), bare);
+    c = lerp(c, [166.0, 152.0, 130.0], flake * 0.55);
+    let orange = mul(p.c2, 0.62 + 0.55 * wave(29, 9.0) + 0.35 * (fine - 0.5));
+    c = lerp(c, orange, rust.max(run * 0.65));
+    (c, n, 0.14 * (1.0 - rust))
 }
 
 /// The colour that comes to the eye from a hit on something drawn in detail: the sky lights it from above and the ground from below, cloth has a soft rim

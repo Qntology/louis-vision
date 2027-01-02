@@ -134,7 +134,7 @@ pub fn along(runs: &[Run], house: u32, storey: u32, climbs: bool, colour: V) -> 
         let origin = [(run.from[0] + run.to[0]) / 2.0, run.from[1].min(run.to[1]), (run.from[2] + run.to[2]) / 2.0];
         let mut b = Build::new();
         lay(&mut b, origin, run, colour);
-        (!b.is_empty()).then(|| Prop { climbs, ..b.done(origin, house, storey, 30.0) })
+        (!b.is_empty()).then(|| Prop { climbs, ..b.done(origin, house, storey, 45.0) })
     }).collect()
 }
 

@@ -45,17 +45,20 @@ fn stone(c: C, seed: u32) -> Paint {
 fn coil(b: &mut Sketch, long: f32, y: f32, z: f32, r: f32, seed: u32) {
     let mut d = dice(seed, 51);
     let wire = metal(mix(GALVANISED, RUST, if seed % 3 == 0 { 0.4 } else { 0.08 }));
-    let turns = (long / 0.42).round().max(1.0) as u32;
-    let sides = 7u32;
-    let n = turns * sides;
-    let at = |k: u32| -> V {
-        let a = k as f32 * std::f32::consts::TAU / sides as f32;
-        [-long / 2.0 + long * k as f32 / n as f32, y + r * a.sin(), z + r * a.cos()]
-    };
-    (0..n).for_each(|k| b.tube(at(k), at(k + 1), 0.011, wire));
-    // Barbs where the eye would find them.
-    for k in (0..n).step_by(2) {
-        let p = at(k);
+    // Loop after loop, each leaning a little one way or the other, so that they are seen as loops and cross one another.
+    let loops = (long / 0.3).round().max(1.0) as u32;
+    let sides = 10u32;
+    for n in 0..loops {
+        let x = -long / 2.0 + long * (n as f32 + 0.5) / loops as f32;
+        let lean: f32 = if n % 2 == 0 { 0.42 } else { -0.42 } + d.range_f32(-0.12, 0.12);
+        let r = r * d.range_f32(0.9, 1.06);
+        let at = |k: u32| -> V {
+            let a = k as f32 * std::f32::consts::TAU / sides as f32;
+            [x + r * a.cos() * lean.sin(), y + r * a.sin(), z + r * a.cos() * lean.cos()]
+        };
+        (0..sides).for_each(|k| b.tube(at(k), at(k + 1), 0.009, wire));
+        // Barbs where the eye would find them.
+        let p = at(d.below(sides));
         b.cube([p[0] - 0.035, p[1] - 0.008, p[2] - 0.022], [p[0] + 0.035, p[1] + 0.008 + d.range_f32(0.0, 0.02), p[2] + 0.022], wire);
     }
 }
