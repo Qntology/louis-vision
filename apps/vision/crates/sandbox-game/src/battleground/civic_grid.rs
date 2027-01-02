@@ -1851,35 +1851,6 @@ mod tests {
     }
 
     #[test]
-    fn shots() {
-        let Some(folder) = std::env::var_os("SHOW") else { return };
-        let mut b = town(1);
-        b.third = false;
-        let plan = b.raid.as_ref().unwrap().stage.plan.clone();
-        let (fx, fz) = (plan.gate().middle()[0] < SIZE / 2.0, plan.exits[1].area.lo[1] > SIZE / 2.0);
-        let g = GROUND;
-        let list: [(&str, [f32; 3], [f32; 2], f32); 24] = [
-            ("theatre", [76.0, g, 84.0], [90.0, 104.0], 0.12), ("foyer", [76.5, g, 106.0], [96.0, 109.0], -0.05), ("theatre_in", [89.0, g, 113.0], [89.0, 129.0], 0.0),
-            ("hotel", [94.0, g, 93.5], [103.0, 76.0], 0.15), ("lobby", [88.0, g, 74.0], [108.0, 64.0], -0.08), ("flats", [122.0, g, 90.0], [142.0, 104.0], 0.28),
-            ("site", [46.0, g, 115.0], [28.0, 134.0], 0.28), ("square", [37.0, g, 33.0], [52.0, 46.0], 0.1), ("boss", [134.0, g, 46.0], [152.0, 28.0], 0.05),
-            ("park", [124.0, g, 145.0], [145.0, 160.0], 0.0), ("street_w", [12.0, g, 85.0], [60.0, 88.0], 0.05), ("street_mid", [96.0, g, 93.0], [60.0, 86.0], 0.03),
-            ("yard", [124.0, g, 117.0], [160.0, 124.0], 0.0), ("yard_s", [10.0, g, 56.0], [50.0, 45.0], 0.0), ("shop", [29.0, g, 74.0], [20.0, 66.0], -0.08),
-            ("shops", [40.0, g, 91.0], [24.0, 76.0], 0.08), ("stairwell", [15.3, g, 101.0], [15.3, 110.0], 0.25), ("sewer", [68.8, UNDER, 60.0], [68.8, 100.0], 0.0),
-            ("cellar", [29.0, UNDER, 71.0], [22.0, 65.0], -0.1), ("living", [135.0, ABOVE, 111.0], [130.0, 114.0], -0.15), ("flat_room", [135.0, ABOVE, 104.0], [142.0, 101.0], -0.15),
-            ("hotel_room", [99.0, ABOVE, 73.0], [105.0, 76.0], -0.15), ("side", [60.0, g, 101.0], [60.0, 150.0], 0.08), ("entrance", [19.0, g, 93.0], [15.5, 100.0], 0.12),
-        ];
-        for (name, at, to, pitch) in list {
-            let turn = |x: f32, z: f32| (if fx { SIZE - MARGIN - x } else { x + MARGIN }, if fz { SIZE - MARGIN - z } else { z + MARGIN });
-            let ((x, z), (tx, tz)) = (turn(at[0], at[2]), turn(to[0], to[1]));
-            let f = &mut b.fighters[0];
-            (f.x, f.y, f.z, f.yaw, f.pitch, f.armed) = (x, at[1], z, (tx - x).atan2(tz - z), pitch, false);
-            f.stays_put();
-            let f = b.frame();
-            std::fs::write(std::path::Path::new(&folder).join(format!("{name}.ppm")), [format!("P6 {} {} 255\n", f.width, f.height).into_bytes(), f.rgb.clone()].concat()).unwrap();
-        }
-    }
-
-    #[test]
     fn the_second_flight_of_a_house_is_turned_with_it() {
         for seed in 0..8 {
             let p = build(seed);
